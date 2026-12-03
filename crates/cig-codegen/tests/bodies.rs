@@ -401,6 +401,223 @@ fn a_loop_that_reads_a_list_by_an_int_gets_a_body() {
     assert_eq!(out.report[0].inline, (5, 10));
 }
 
+/// A loop that builds `"k${i}"` each turn and hands it to `last`, as
+/// the lowering has it: the two marks a loop's first statement makes,
+/// the constant, the value moved beside it, the string built.
+///
+/// ```text
+/// 0..2                 the window: 0, 4, 1
+/// 3 forprep R1 -> past the loop
+/// 4 steps 1, 1         <- the loop
+/// 5 steps 1, 1
+/// 6 loadk R7, "k"
+/// 7 mov R8, R4
+/// 8 interp R6, R7, x1
+/// ...                  `last`
+/// forloop R1 -> 4
+/// ret R0
+/// ```
+fn built_string_loop(last: Vec<Instr>) -> Module {
+    let turn = 6 + last.len() as i16;
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 1, 0),
+        Instr::asbx(Op::LOADINT, 2, 4),
+        Instr::asbx(Op::LOADINT, 3, 1),
+        Instr::asbx(Op::FORPREP, 1, turn),
+        steps(1, 1),
+        steps(1, 1),
+        Instr::abx(Op::LOADK, 7, 0),
+        Instr::abc(Op::MOV, 8, 4, 0),
+        Instr::abc(Op::INTERP, 6, 7, 1),
+    ];
+    instrs.extend(last);
+    instrs.push(Instr::asbx(Op::FORLOOP, 1, -turn));
+    instrs.push(Instr::abc(Op::RET, 0, 0, 0));
+    let mut f = function(10, 1, instrs);
+    f.constants = vec![
+        Constant::Str("k".to_string()),
+        Constant::Str("push".to_string()),
+    ];
+    module(f)
+}
+
+/// What the plan says of the one function of `m`: whether it has a
+/// body, and why not.
+fn weighed(m: &Module) -> (bool, String) {
+    let out = bodies(m, Rule::Loops, Arch::X86_64).expect("bodies");
+    (!out.bodies.is_empty(), out.report[0].why.clone())
+}
+
+#[test]
+fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
+    let no = "none of its loops would run faster as machine code";
+    // `m["k${i}"] = i`: the write by a string meets no list, and its
+    // two `nop`s are nobody's work. What is left for machine code is
+    // the two marks, a move and the loop's own instruction
+    // (cig-compile#117: the first loop of `maps`).
+    let write = vec![
+        Instr::abc(Op::SETINDEX, 0, 6, 4),
+        Instr::abc(Op::NOP, 0, 0, 0),
+        Instr::abc(Op::NOP, 0, 0, 0),
+    ];
+    assert_eq!(weighed(&built_string_loop(write)), (false, no.to_string()));
+    // `xs.push("k${i}")`: the push is the runtime's own function, at
+    // half the interpreter's method call, and the loop keeps its body
+    // (`strings`).
+    let push = vec![Instr::abc(Op::MOV, 5, 0, 0), Instr::abc(Op::CALLM, 5, 1, 1)];
+    assert_eq!(weighed(&built_string_loop(push)), (true, String::new()));
+}
+
+/// `fn(m) { hits = 0; for i in 0..4 { if m.has("k${i * 2}") { hits += 1 } }; return hits }`
+/// as the lowering has the second loop of `maps` (cig-script's
+/// `bench/compute`).
+///
+/// ```text
+/// 0 loadint R1, 0      hits
+/// 1..3                 the window: 0, 4, 1
+/// 4 forprep R2 -> 17
+/// 5 steps 1, 1         <- the loop
+/// 6 steps 1, 1
+/// 7 mulk R6, R5, 2
+/// 8 loadk R9, "k"
+/// 9 mov R10, R6
+/// 10 interp R8, R9, x1
+/// 11 mov R7, R0        the map
+/// 12 callm R7, "has", 1
+/// 13 testn R7 -> 16
+/// 14 steps 1, 1
+/// 15 addk R1, R1, 1
+/// 16 forloop R2 -> 5
+/// 17 ret R1
+/// ```
+fn has_loop() -> Module {
+    let mut f = function(
+        11,
+        1,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 4),
+            Instr::asbx(Op::LOADINT, 4, 1),
+            Instr::asbx(Op::FORPREP, 2, 12),
+            steps(1, 1),
+            steps(1, 1),
+            Instr::abc(Op::MULK, 6, 5, 0),
+            Instr::abx(Op::LOADK, 9, 1),
+            Instr::abc(Op::MOV, 10, 6, 0),
+            Instr::abc(Op::INTERP, 8, 9, 1),
+            Instr::abc(Op::MOV, 7, 0, 0),
+            Instr::abc(Op::CALLM, 7, 2, 1),
+            Instr::asbx(Op::TESTN, 7, 2),
+            steps(1, 1),
+            Instr::abc(Op::ADDK, 1, 1, 3),
+            Instr::asbx(Op::FORLOOP, 2, -12),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+    );
+    f.constants = vec![
+        Constant::Int(2),
+        Constant::Str("k".to_string()),
+        Constant::Str("has".to_string()),
+        Constant::Int(1),
+    ];
+    module(f)
+}
+
+#[test]
+fn the_has_loop_of_maps_keeps_its_body_at_120_against_135() {
+    // Twelve instructions a turn, nine of them the interpreter's work
+    // by the figures (135) against machine code with three calls of
+    // the runtime and a guess that fails (120): native, entered at the
+    // loop. It measures 1.5% slower than its bytecode in `maps`
+    // (cig-compile#117): the VM runs the two marks as one instruction,
+    // and the ring still weighs two (`plan.rs`, "What the interpreter
+    // does not run").
+    let out = bodies(&has_loop(), Rule::Loops, Arch::X86_64).expect("bodies");
+    assert_eq!(out.bodies[0].resumes, vec![5]);
+    assert_eq!(out.report[0].inline, (12, 18), "the loop whole");
+}
+
+/// A loop of four turns whose one statement is `work`, after the
+/// function's first instructions `first` (which end with the loop's
+/// window in R2..R4, so the index is R5), as the lowering has it: the
+/// two marks a loop's first statement makes, the statement, the loop's
+/// own instruction.
+fn small_loop(first: Vec<Instr>, work: Vec<Instr>) -> (Module, u32) {
+    let head = first.len() as u32 + 1;
+    let turn = work.len() as i16 + 3;
+    let mut instrs = first;
+    instrs.push(Instr::asbx(Op::FORPREP, 2, turn));
+    instrs.extend([steps(1, 1), steps(1, 1)]);
+    instrs.extend(work);
+    instrs.push(Instr::asbx(Op::FORLOOP, 2, -turn));
+    instrs.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(9, 2, instrs);
+    f.constants = vec![Constant::Float(0.0)];
+    (module(f), head)
+}
+
+#[test]
+fn a_small_loop_of_inline_forms_keeps_its_body() {
+    // Each of these runs 1.9 to 3.4 times the instructions as bytecode
+    // (`docs/research/data/plan-costs/micro`). A loop of one or two
+    // inline forms pays by little on the figures (a share of an entry
+    // and a leave is charged every turn): for the first three, whatever
+    // makes the bytecode look cheaper by one instruction a turn takes
+    // the machine code away. `countto` is the plainest loop of the
+    // kind and keeps its body by a wider margin.
+    let window = |limit: Instr| {
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            limit,
+            Instr::asbx(Op::LOADINT, 4, 1),
+        ]
+    };
+    let four = || Instr::asbx(Op::LOADINT, 3, 4);
+    let with = |total: Instr, limit: Instr| {
+        let mut first = vec![total];
+        first.extend(window(limit));
+        first
+    };
+    let cases = [
+        // `addany`: `t += x`, x of unknown type (an argument here, a
+        // list's element there).
+        (
+            "addany",
+            with(Instr::asbx(Op::LOADINT, 1, 0), four()),
+            vec![Instr::abc(Op::ADD, 1, 1, 0)],
+        ),
+        // `float`: the same on a float total.
+        (
+            "float",
+            with(Instr::abx(Op::LOADK, 1, 0), four()),
+            vec![Instr::abc(Op::ADD, 1, 1, 0)],
+        ),
+        // `sumidx`: `t += xs[k]`, k of unknown type.
+        (
+            "sumidx",
+            with(Instr::asbx(Op::LOADINT, 1, 0), four()),
+            vec![
+                Instr::abc(Op::GETINDEX, 7, 0, 1),
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::ADD, 1, 1, 7),
+            ],
+        ),
+        // `countto`: `for i in 0..n { t += i }`, n of unknown type.
+        (
+            "countto",
+            with(Instr::asbx(Op::LOADINT, 1, 0), Instr::abc(Op::MOV, 3, 0, 0)),
+            vec![Instr::abc(Op::ADD, 1, 1, 5)],
+        ),
+    ];
+    for (name, first, work) in cases {
+        let (m, head) = small_loop(first, work);
+        let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+        assert_eq!(out.bodies.len(), 1, "{name} has a body");
+        assert_eq!(out.bodies[0].resumes, vec![head], "{name}");
+    }
+}
+
 #[test]
 fn the_rule_none_gives_no_function_a_body() {
     let out = bodies(&sum_loop(), Rule::None, Arch::X86_64).expect("bodies");

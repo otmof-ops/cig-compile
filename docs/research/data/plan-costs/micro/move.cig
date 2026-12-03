@@ -1,0 +1,14 @@
+# A string moved: the inline move tests for a value that owns no memory, and meets one every turn.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  s = u
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

@@ -378,6 +378,14 @@ with the old figure gave bodies to functions the bytecode now runs
 faster (`trees`, whose work is calls, took 0.85 where its bytecode
 took 0.77). They were fit again by sweeps over the 21 programs.
 
+**Only what the interpreter runs is weighed.** After an instruction
+that reads or writes a list's element the bytecode carries one or two
+`nop`s; the VM goes past them and machine code emits nothing for them,
+so they are no items of a loop. Counted as work, they made a loop of
+dictionary lookups look worth a body it lost on. What each figure
+stands for is measured, a statement at a time, in
+[`docs/research/data/plan-costs/`](../../docs/research/data/plan-costs/).
+
 Entering at a function's first instruction is the cheap way in: the
 frame is new, no register is held in a machine register yet, and
 nothing is read back from it. Anywhere else the body reads back, and

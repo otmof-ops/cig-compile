@@ -1,0 +1,13 @@
+# The base loop with no turn: what a turn of it costs is base less this, over 100,000.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..0 {
+  t += 1
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

@@ -1,0 +1,8 @@
+# A small loop of inline forms that has to keep its machine code: one float add, its operand read from a list.
+roll xs = [0.5]
+roll x = xs[0]
+roll t = 0.0
+for i in 0..3000000 {
+  t = t + x
+}
+exhale t

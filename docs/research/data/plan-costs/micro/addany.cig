@@ -1,0 +1,9 @@
+# A small loop of inline forms that has to keep its machine code (count it as a build makes it, not with
+# CIGCOMPILE_BODIES=every): one add whose operand's type is not proven, read from a list before the loop.
+roll xs = [5]
+roll x = xs[0]
+roll t = 0
+for i in 0..3000000 {
+  t += x
+}
+exhale t

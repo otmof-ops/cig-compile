@@ -1,0 +1,10 @@
+# A small loop of inline forms that has to keep its machine code: a list read by an index whose type is not
+# proven, summed.
+roll xs = [1, 2, 3, 4]
+roll ks = [2]
+roll k = ks[0]
+roll t = 0
+for i in 0..3000000 {
+  t += xs[k]
+}
+exhale t

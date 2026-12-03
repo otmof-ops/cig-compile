@@ -5,6 +5,32 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The plan no longer weighs what the interpreter does not run** (#117).
+  After an instruction that reads or writes a list's element the
+  bytecode carries one or two `nop`s. The VM goes past them without
+  running them and machine code emits nothing for them, but the plan
+  counted each as an instruction of its loop: work the interpreter did
+  and machine code saved. They are out of a loop's count, so a loop of
+  dictionary lookups and strings, which gained nothing from machine
+  code, is left to the VM.
+  - **Measured** in machine instructions, a stage `c` program over its
+    stage `b` program: `words` 1.013 before, 0.970 now; `maps` 1.036
+    before, 1.015 now. The other 19 compute programs are byte for byte
+    the programs they were. cigo's own script goes from 22 native
+    bodies to 15 and runs `help` in 0.985 of the instructions it took.
+  - **The plan's figures, measured one by one for the first time**
+    (`docs/research/data/plan-costs/`): a base loop and one statement
+    more, counted as machine code and with native code off. Until now
+    the figures had only been fit, by sweeps over whole programs.
+  - **A tie leaves a loop to the VM, and the code now says so.** Level
+    does not pay for a body.
+  - **Still open in #117:** `maps` is 1.5% over its bytecode, not level.
+    The second of two step counts in a row is still weighed where the
+    VM runs the pair as one instruction; taking it off alone would
+    leave small arithmetic loops as bytecode that run 2.5 times faster
+    as machine code, so it waits for the figures it depends on
+    (`turns`, `quick`) to be measured again together.
+
 - **The differential suite compares its cases side by side, and a pull
   request no longer waits an hour for it.** `DIFF_JOBS=<n>` is how many
   cases are compared at once: unset, one for each core; `1`, one after
