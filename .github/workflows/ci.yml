@@ -135,18 +135,17 @@ jobs:
           path: cigscript-src
       # The suite makes a folder for every case under the system's temporary folder, and a
       # run that burns flushes what it records to the disk (`FlushFileBuffers`; on macOS
-      # `F_FULLFSYNC`, which empties the drive's own cache). Measured side by side against one
-      # after another: on windows-latest the 100 random programs, which burn, took 998 s
-      # against 909 s, and the 100 typed ones, which do not, 199 s against 385 s; on
-      # macos-15-intel 605 s against 973 s and 322 s against 703 s. A new executable starts in
-      # 35 to 56 ms there and the windows image has its scanner turned off, so what the
-      # burning cases wait for is taken to be the flush, which a volume does for one writer at
-      # a time. This step tests that: on these two systems the folders are made somewhere
-      # else, on windows-latest on the work drive (the temporary folder is in the user's
-      # profile, on the system drive), on macos-15-intel on a disk in memory. What the suite
-      # compares is the same. The step prints the scanner's state, and what a flush costs in
-      # the old place and in the new, from one writer and from four at once: one run's log
-      # says whether the place is what the suite's time depends on.
+      # `F_FULLFSYNC`, which empties the drive's own cache). A volume does that for one writer
+      # at a time, so side by side the cases that burn waited on each other. Measured on
+      # these runners, a flush from one writer and from four at once:
+      #   windows-latest   the temporary folder (the system drive) 2.8 ms and 27.5 ms;
+      #                    the work drive 0.1 ms and 14 to 17 ms
+      #   macos-15-intel   the temporary folder 3.6 to 7.2 ms and 17 to 18 ms;
+      #                    a disk in memory 0.9 ms and 3.1 to 3.5 ms
+      # So on these two systems the cases' folders are made there, and the 200 generated
+      # programs went from 1,197 s to 279 s and from 926 s to 476 s. What the suite compares
+      # is the same. What it gives up: on macos-15-intel the suite's burns no longer reach a
+      # real drive (macos-latest's still do, and so do cig-script's own tests on both).
       - name: where the suite's cases make their folders
         if: matrix.os == 'windows-latest' || matrix.os == 'macos-15-intel'
         shell: bash
@@ -155,8 +154,6 @@ jobs:
             Windows)
               mkdir -p "$RUNNER_TEMP/suite"
               new=$(cygpath -w "$RUNNER_TEMP/suite")
-              powershell -NoProfile -Command "Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AntivirusEnabled; 'excluded: ' + ((Get-MpPreference).ExclusionPath -join ', ')" \
-                || echo "::warning::the scanner's state could not be read"
               ;;
             macOS)
               # 3 GiB, counted in sectors of 512 bytes. Memory is taken as the disk is written:
@@ -172,45 +169,6 @@ jobs:
               ;;
             *) echo "::error::no place is named for the suite's folders on $RUNNER_OS"; exit 1 ;;
           esac
-          df -h
-          py=$(command -v python3 || command -v python)
-          "$py" - "$new" <<'EOF' || echo "::warning::the flushes could not be timed"
-          import os, sys, tempfile, threading, time
-
-          def flush(fd):
-              if sys.platform == "darwin":
-                  import fcntl
-                  try:
-                      fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-                      return
-                  except OSError:
-                      pass
-              os.fsync(fd)
-
-          def writer(folder, count, took):
-              path = os.path.join(folder, "flush-%d" % threading.get_ident())
-              fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-              started = time.perf_counter()
-              for _ in range(count):
-                  os.write(fd, b"x" * 4096)
-                  flush(fd)
-              took.append((time.perf_counter() - started) / count * 1000)
-              os.close(fd)
-              os.remove(path)
-
-          for folder in (tempfile.gettempdir(), sys.argv[1]):
-              alone, four = [], []
-              writer(folder, 100, alone)
-              writers = [threading.Thread(target=writer, args=(folder, 100, four)) for _ in range(4)]
-              started = time.perf_counter()
-              for w in writers:
-                  w.start()
-              for w in writers:
-                  w.join()
-              wall = time.perf_counter() - started
-              print("%s: a flush takes %.2f ms from one writer and %.2f ms from four at once (400 flushes in %.1f s)"
-                    % (folder, alone[0], sum(four) / len(four), wall))
-          EOF
           echo "SUITE_TMP=$new" >> "$GITHUB_ENV"
       # 100 generated programs ride along, and 100 typed ones (their
       # arithmetic in functions that stage c compiles to native code), from
