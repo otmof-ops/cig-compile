@@ -22,9 +22,14 @@
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
+//! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
+//! machine has cores; `1`, one after another. The log, the counts and
+//! the exit status are the same for every `n` ([`log`]).
 
 #[path = "differential/gen.rs"]
 mod gen;
+#[path = "differential/log.rs"]
+mod log;
 #[path = "differential/real_world.rs"]
 mod real_world;
 #[path = "differential/typed.rs"]
@@ -34,6 +39,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
@@ -121,6 +128,51 @@ struct Tally {
     /// Cases that were not compared, because the compiler could not write
     /// a program into the suite's own folder (see [`unwritten`]).
     unwritten: Vec<String>,
+    /// Where the rows counted here print: the suite's log, and the place
+    /// in it of the job they belong to ([`compare`]). A tally without one
+    /// (the sum of the jobs' tallies) only counts: it has no turn in the
+    /// log, so it must not print.
+    lines: Option<(Arc<log::Log>, usize)>,
+}
+
+impl Tally {
+    /// Prints a line, or several, where this tally's rows go.
+    fn say(&self, text: &str) {
+        match &self.lines {
+            Some((log, place)) => log.say(*place, text),
+            None => panic!("a row was reported into a tally that has no place in the log: {text}"),
+        }
+    }
+
+    /// An empty tally whose rows print where this one's do: what a
+    /// shrinker counts each smaller program into.
+    fn beside(&self) -> Tally {
+        Tally {
+            lines: self.lines.clone(),
+            ..Tally::default()
+        }
+    }
+
+    /// Adds what a later job counted, after what is counted here.
+    fn add(&mut self, later: Tally) {
+        let Tally {
+            passed,
+            skipped,
+            failed,
+            native,
+            typed,
+            typed_native,
+            unwritten,
+            lines: _,
+        } = later;
+        self.passed += passed;
+        self.skipped.extend(skipped);
+        self.failed.extend(failed);
+        self.native += native;
+        self.typed += typed;
+        self.typed_native += typed_native;
+        self.unwritten.extend(unwritten);
+    }
 }
 
 fn main() {
@@ -147,26 +199,27 @@ fn main() {
         "CIGSCRIPT_SRC is CigScript {theirs}; cigcompile pins {}",
         cigscript::VERSION
     );
+    let at_once = jobs_at_once();
     knows_an_unwritten_build(&tools);
+    log::keeps_the_order();
+    knows_a_stopped_command();
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
-    let cases: Vec<Case> = all_cases(&src)
+    // Every job, in the order the log shows them: a job's number in this
+    // list is its place in the log, however many are compared at once.
+    let mut jobs: Vec<Job> = all_cases(&src)
         .into_iter()
         .filter(|c| c.script.contains(&filter))
+        .map(Job::Case)
         .collect();
-    let mut tally = Tally::default();
-    let started = Instant::now();
-    for case in &cases {
-        run_case(&tools, &src, case, &mut tally);
-    }
     if "explain pages".contains(filter.as_str()) {
-        explain_pages(&tools, &mut tally);
+        jobs.push(Job::ExplainPages);
     }
     // The edges a seed rarely reaches (#39), by hand: float bits, i64's
     // edges and their overflows, text past ASCII.
     for (name, text) in gen::edges() {
         let case = edge_case(name, &text);
         if case.script.contains(&filter) {
-            run_case(&tools, &src, &case, &mut tally);
+            jobs.push(Job::Case(case));
         }
     }
     // A real-world corpus (#39): the cig-orchestrator scripts, run against
@@ -175,7 +228,7 @@ fn main() {
     // live entry points (--version, help, toolchains --markdown).
     for case in real_world::cases() {
         if case.script.contains(&filter) {
-            run_case(&tools, &src, &case, &mut tally);
+            jobs.push(Job::Case(case));
         }
     }
     // The typed corpus: small programs whose arithmetic lives
@@ -185,7 +238,7 @@ fn main() {
     // loop already reads each `(stage, path)` row it finds.
     for case in typed::cases() {
         if case.script.contains(&filter) {
-            run_case(&tools, &src, &case, &mut tally);
+            jobs.push(Job::Case(case));
         }
     }
     // The typed generator's hand-written edges: NaN as a
@@ -194,7 +247,7 @@ fn main() {
     for (name, text) in gen::typed_edges() {
         let case = edge_case(&format!("typed-{name}"), &text);
         if case.script.contains(&filter) {
-            run_case(&tools, &src, &case, &mut tally);
+            jobs.push(Job::Case(case));
         }
     }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
@@ -206,21 +259,7 @@ fn main() {
         Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
     }) {
         for k in 0..count {
-            let seed = seed.wrapping_add(k);
-            let stmts = gen::typed_program(seed);
-            let case = typed::random_case(seed, &stmts);
-            if !case.script.contains(&filter) {
-                continue;
-            }
-            let before = tally.failed.len();
-            run_case(&tools, &src, &case, &mut tally);
-            if tally.failed.len() > before {
-                let smallest = shrink_typed(&tools, &src, seed, stmts);
-                println!(
-                    "the smallest typed program that differs, from seed {seed}:\n{}\n",
-                    smallest.join("\n")
-                );
-            }
+            jobs.push(Job::TypedRandom(seed.wrapping_add(k)));
         }
     }
     // Random programs (#7): DIFF_RANDOM=<seed>:<count>. A program that
@@ -230,22 +269,21 @@ fn main() {
         Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
     }) {
         for k in 0..count {
-            let seed = seed.wrapping_add(k);
-            let stmts = gen::program(seed);
-            let case = random_case(seed, &stmts);
-            if !case.script.contains(&filter) {
-                continue;
-            }
-            let before = tally.failed.len();
-            run_case(&tools, &src, &case, &mut tally);
-            if tally.failed.len() > before {
-                let smallest = shrink(&tools, &src, seed, stmts);
-                println!(
-                    "the smallest program that differs, from seed {seed}:\n{}\n",
-                    smallest.join("\n")
-                );
-            }
+            jobs.push(Job::Random(seed.wrapping_add(k)));
         }
+    }
+    let started = Instant::now();
+    let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
+    // A command stopped at the limit differs from everything it is
+    // compared with ([`stopped_at_the_limit`]). Where its outcome is read
+    // without a comparison (a fence's check, a run's total of steps) it
+    // could still pass for an answer, so no run with one passes.
+    let stopped = STOPPED.load(Ordering::Relaxed);
+    if stopped > 0 {
+        tally.failed.push(format!(
+            "{stopped} command(s) still ran at the limit of {} seconds and were stopped",
+            LIMIT.as_secs()
+        ));
     }
     // The typed programs are what holds native code to the tree-walker.
     // A build that stopped making any would leave them comparing stage b
@@ -307,6 +345,178 @@ fn main() {
             tally.passed
         );
     }
+}
+
+/// `DIFF_JOBS`: how many cases are compared at once. Unset, as many as the
+/// machine has cores. Anything but a number of 1 or more stops the suite: a
+/// typo must not pass for a choice. So does more than four cases a core:
+/// that many only slow each command toward its time limit.
+fn jobs_at_once() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let Some(asked) = std::env::var_os("DIFF_JOBS") else {
+        return cores;
+    };
+    match asked.to_str().and_then(|a| a.trim().parse::<usize>().ok()) {
+        Some(n) if (1..=4 * cores).contains(&n) => n,
+        Some(n) if n > 4 * cores => panic!(
+            "DIFF_JOBS is {n}: this machine has {cores} cores, and the most cases compared at once is four a core, {}",
+            4 * cores
+        ),
+        _ => panic!(
+            "DIFF_JOBS is `{}`: it is how many cases are compared at once, a number of 1 or more",
+            asked.to_string_lossy()
+        ),
+    }
+}
+
+/// One place in the suite's order: what one worker does from start to
+/// end, into a tally of its own.
+enum Job {
+    Case(Case),
+    ExplainPages,
+    /// `DIFF_TYPED_RANDOM`'s program of this seed.
+    TypedRandom(u64),
+    /// `DIFF_RANDOM`'s program of this seed.
+    Random(u64),
+}
+
+/// Whether a job is compared with nothing beside it. A case that needs a
+/// program of the machine's own is: the suite made neither that program
+/// nor the time the script gives it. Today that is examples/shell-out.cig,
+/// which gives `git status` five seconds (`timeout_ms`), so on a machine
+/// busy with other cases the clock could decide a row. For every other
+/// case the suite starts only `cig`, the compiler and the programs it
+/// made, each with the case's own folder for its work and its home, and
+/// no script that is run for real reads a clock for anything but a time
+/// the comparison masks.
+fn runs_alone(job: &Job) -> bool {
+    matches!(job, Job::Case(case) if !case.needs.is_empty())
+}
+
+fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally) {
+    match job {
+        Job::Case(case) => run_case(tools, src, case, tally),
+        Job::ExplainPages => explain_pages(tools, tally),
+        // A program that differs is shrunk here, as part of its job: the
+        // smaller programs' rows and the smallest program follow its own
+        // rows in the log.
+        &Job::TypedRandom(seed) => {
+            let stmts = gen::typed_program(seed);
+            let case = typed::random_case(seed, &stmts);
+            if !case.script.contains(filter) {
+                return;
+            }
+            let before = tally.failed.len();
+            run_case(tools, src, &case, tally);
+            if tally.failed.len() > before {
+                let smallest = shrink_typed(tools, src, seed, stmts, tally);
+                tally.say(&format!(
+                    "the smallest typed program that differs, from seed {seed}:\n{}\n",
+                    smallest.join("\n")
+                ));
+            }
+        }
+        &Job::Random(seed) => {
+            let stmts = gen::program(seed);
+            let case = random_case(seed, &stmts);
+            if !case.script.contains(filter) {
+                return;
+            }
+            let before = tally.failed.len();
+            run_case(tools, src, &case, tally);
+            if tally.failed.len() > before {
+                let smallest = shrink(tools, src, seed, stmts, tally);
+                tally.say(&format!(
+                    "the smallest program that differs, from seed {seed}:\n{}\n",
+                    smallest.join("\n")
+                ));
+            }
+        }
+    }
+}
+
+/// Runs every job, `at_once` of them side by side, and gives the tally
+/// that running them one after another gives: each job counts into a
+/// tally of its own and prints through the log at its place, and the
+/// tallies are added up in the jobs' order. With `at_once` 1 nothing is
+/// started beside this thread, and every row prints as it is decided.
+///
+/// The jobs go in stretches, in their order: the jobs up to the next
+/// one that runs alone, side by side; then that one, with nothing
+/// beside it; then on from there. So no job starts before every job
+/// ahead of a job that runs alone has ended.
+fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize) -> Tally {
+    let log = Arc::new(log::Log::default());
+    let stopped = AtomicBool::new(false);
+    // What a worker does: the next place of a stretch, until the stretch
+    // is done or a job has panicked (a setup command that failed, a
+    // command that would not start). Then no new job starts, the log
+    // stops at the last line that job printed, as it does when the cases
+    // run one after another, and the panic goes on to `main`.
+    let work = |next: &AtomicUsize, end: usize| {
+        let mut done: Vec<(usize, Tally)> = Vec::new();
+        while !stopped.load(Ordering::Relaxed) {
+            let place = next.fetch_add(1, Ordering::Relaxed);
+            if place >= end {
+                break;
+            }
+            let mut tally = Tally {
+                lines: Some((log.clone(), place)),
+                ..Tally::default()
+            };
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_job(tools, src, filter, &jobs[place], &mut tally);
+            }));
+            if let Err(panic) = ran {
+                stopped.store(true, Ordering::Relaxed);
+                std::panic::resume_unwind(panic);
+            }
+            log.finish(place);
+            done.push((place, tally));
+        }
+        done
+    };
+    let alone = |place: usize| at_once > 1 && runs_alone(&jobs[place]);
+    let mut done: Vec<(usize, Tally)> = Vec::new();
+    let mut from = 0;
+    while from < jobs.len() {
+        // The stretch from `from`: one job that runs alone, or every job
+        // up to the next one that does.
+        let (end, workers) = if alone(from) {
+            (from + 1, 1)
+        } else {
+            let end = (from..jobs.len())
+                .find(|&place| alone(place))
+                .unwrap_or(jobs.len());
+            (end, at_once.min(end - from))
+        };
+        let next = AtomicUsize::new(from);
+        std::thread::scope(|s| {
+            let others: Vec<_> = (1..workers).map(|_| s.spawn(|| work(&next, end))).collect();
+            done.extend(work(&next, end));
+            for other in others {
+                match other.join() {
+                    Ok(theirs) => done.extend(theirs),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+        });
+        from = end;
+    }
+    done.sort_by_key(|(place, _)| *place);
+    // Every job came back, once: a job lost here would be rows that
+    // were never compared, in a run that says it passed.
+    assert!(
+        done.iter().map(|(place, _)| *place).eq(0..jobs.len()),
+        "{} of the {} jobs came back",
+        done.len(),
+        jobs.len()
+    );
+    let mut tally = Tally::default();
+    for (_, one) in done {
+        tally.add(one);
+    }
+    tally
 }
 
 /// The manifest's cases, then the corpus, tests/scripts and the docs fences
@@ -947,13 +1157,19 @@ fn edge_case(name: &str, text: &str) -> Case {
 }
 
 /// Drop statements, newest first, while the program still differs.
-fn shrink(tools: &Tools, src: &Path, seed: u64, mut stmts: Vec<String>) -> Vec<String> {
+fn shrink(
+    tools: &Tools,
+    src: &Path,
+    seed: u64,
+    mut stmts: Vec<String>,
+    tally: &Tally,
+) -> Vec<String> {
     let mut k = stmts.len();
     while k > 0 {
         k -= 1;
         let mut candidate = stmts.clone();
         candidate.remove(k);
-        let mut t = Tally::default();
+        let mut t = tally.beside();
         run_case(tools, src, &random_case(seed, &candidate), &mut t);
         if !t.failed.is_empty() {
             stmts = candidate;
@@ -964,13 +1180,19 @@ fn shrink(tools: &Tools, src: &Path, seed: u64, mut stmts: Vec<String>) -> Vec<S
 
 /// The same shrinker for the typed random mode, through
 /// [`typed::random_case`] so the case is named like its full siblings.
-fn shrink_typed(tools: &Tools, src: &Path, seed: u64, mut stmts: Vec<String>) -> Vec<String> {
+fn shrink_typed(
+    tools: &Tools,
+    src: &Path,
+    seed: u64,
+    mut stmts: Vec<String>,
+    tally: &Tally,
+) -> Vec<String> {
     let mut k = stmts.len();
     while k > 0 {
         k -= 1;
         let mut candidate = stmts.clone();
         candidate.remove(k);
-        let mut t = Tally::default();
+        let mut t = tally.beside();
         run_case(tools, src, &typed::random_case(seed, &candidate), &mut t);
         if !t.failed.is_empty() {
             stmts = candidate;
@@ -1063,9 +1285,9 @@ fn explain_pages(tools: &Tools, tally: &mut Tally) {
 fn report(tally: &mut Tally, name: &str, same: bool, why: impl FnOnce() -> String) {
     if same {
         tally.passed += 1;
-        println!("same     {name}");
+        tally.say(&format!("same     {name}"));
     } else {
-        println!("DIFFERS  {name}\n{}", why());
+        tally.say(&format!("DIFFERS  {name}\n{}", why()));
         tally.failed.push(name.to_string());
     }
 }
@@ -1133,7 +1355,70 @@ fn knows_an_unwritten_build(tools: &Tools) {
     );
 }
 
+/// How long a command may run.
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// How many commands this run has stopped at the limit.
+static STOPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// The outcome of a command stopped at the limit: code -9, and a last
+/// line on stderr that says so and carries its number in this run. No
+/// two such lines are alike and no command writes one, so a stopped
+/// command differs from everything it is compared with, another
+/// stopped command too (on a machine too busy both sides of a row can
+/// be stopped, and two bare -9s would be `same`), and the row's detail
+/// shows the line.
+fn stopped_at_the_limit(stdout: String, mut stderr: String) -> Outcome {
+    let nth = STOPPED.fetch_add(1, Ordering::Relaxed) + 1;
+    if !stderr.is_empty() && !stderr.ends_with('\n') {
+        stderr.push('\n');
+    }
+    stderr.push_str(&format!(
+        "differential: this command still ran at the limit of {} seconds and was stopped (stop {nth} of this run)\n",
+        LIMIT.as_secs()
+    ));
+    Outcome {
+        code: Some(-9),
+        stdout,
+        stderr,
+    }
+}
+
+/// The suite's own check, before it compares anything, that what
+/// [`stopped_at_the_limit`] adds comes through everything an outcome is
+/// compared after ([`canon`], as the interpreter's and as a program's,
+/// with and without `--json`; [`normal`]), and that two stopped
+/// commands with the same output still differ.
+fn knows_a_stopped_command() {
+    let before = STOPPED.load(Ordering::Relaxed);
+    let stop = || stopped_at_the_limit("out\n".to_string(), "warning[W1]: w\n  at 1\n".to_string());
+    let (a, b) = (stop(), stop());
+    let said = a.stderr.lines().last().unwrap_or_default();
+    for (interpreter, json) in [(false, false), (false, true), (true, false), (true, true)] {
+        let ca = canon(std::slice::from_ref(&a), interpreter, json);
+        let cb = canon(std::slice::from_ref(&b), interpreter, json);
+        assert!(
+            ca[0].stderr.contains(said),
+            "the line of a command stopped at the limit does not come through: {ca:?}"
+        );
+        assert_ne!(ca, cb, "two commands stopped at the limit compare equal");
+    }
+    assert_ne!(normal(&a.stderr), normal(&b.stderr));
+    // The two made here are not commands of this run.
+    STOPPED.store(before, Ordering::Relaxed);
+}
+
 /// Run with a time limit; the outcome, or the limit said as one.
+///
+/// `run` is back as soon as the command has ended, and sleeps on no
+/// clock while it runs: a command's streams end when it does, each
+/// reader says so, and `run` waits for the two of them or the limit.
+/// Then the command has ended, or is about to, and its status is
+/// collected. A command that closed its streams and kept running is
+/// waited for in steps that grow from 50 microseconds to 5 ms, and one
+/// still running at the limit is killed, as before. When something the
+/// command started holds a stream open after it, the command's own
+/// status stands and its output is read to the end, as before.
 fn run(c: &mut Command) -> Outcome {
     let started = Instant::now();
     let mut child = c
@@ -1143,6 +1428,8 @@ fn run(c: &mut Command) -> Outcome {
         .expect("start the command");
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
+    let (err_ended, ended) = std::sync::mpsc::channel::<()>();
+    let out_ended = err_ended.clone();
     let read = |p: Option<std::process::ChildStdout>| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -1150,6 +1437,7 @@ fn run(c: &mut Command) -> Outcome {
                 use std::io::Read;
                 let _ = p.read_to_end(&mut b);
             }
+            let _ = out_ended.send(());
             b
         })
     };
@@ -1160,23 +1448,42 @@ fn run(c: &mut Command) -> Outcome {
             use std::io::Read;
             let _ = p.read_to_end(&mut b);
         }
+        let _ = err_ended.send(());
         b
     });
+    // Both streams ended, or the limit came first.
+    for _ in 0..2 {
+        if ended
+            .recv_timeout(LIMIT.saturating_sub(started.elapsed()))
+            .is_err()
+        {
+            break;
+        }
+    }
+    // The status is asked for before the limit is looked at: a command
+    // that ended in time has its own, whatever still holds its streams.
+    let mut step = Duration::from_micros(50);
     let code = loop {
         if let Some(s) = child.try_wait().expect("wait") {
-            break s.code();
+            break Some(s.code());
         }
-        if started.elapsed() > Duration::from_secs(180) {
+        if started.elapsed() >= LIMIT {
             let _ = child.kill();
             let _ = child.wait();
-            break Some(-9);
+            break None;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(step);
+        step = (step * 2).min(Duration::from_millis(5));
     };
-    Outcome {
-        code,
-        stdout: String::from_utf8_lossy(&out_t.join().unwrap()).to_string(),
-        stderr: String::from_utf8_lossy(&err_t.join().unwrap()).to_string(),
+    let stdout = String::from_utf8_lossy(&out_t.join().unwrap()).to_string();
+    let stderr = String::from_utf8_lossy(&err_t.join().unwrap()).to_string();
+    match code {
+        Some(code) => Outcome {
+            code,
+            stdout,
+            stderr,
+        },
+        None => stopped_at_the_limit(stdout, stderr),
     }
 }
 
