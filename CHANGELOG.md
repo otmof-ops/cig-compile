@@ -5,6 +5,39 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The differential suite compares its cases side by side, and a pull
+  request no longer waits an hour for it.** `DIFF_JOBS=<n>` is how many
+  cases are compared at once: unset, one for each core; `1`, one after
+  another, as before.
+  - **The log is the same at any number.** A case's rows stay together
+    and cases print in the order the suite lists them, so two runs
+    differ only in the seconds of the last line. The suite checks that
+    ordering on itself before it compares anything, and CI runs
+    CigScript's examples at one case and at four and holds the two logs
+    to each other. `examples/shell-out.cig`, which gives a program of
+    the machine's own five seconds, runs with nothing beside it.
+  - **No tick between commands.** The suite waited for each command on
+    a 5 ms poll and lost 2.8 ms on each of the 46,833 it starts for
+    1,887 rows. It now returns when the command's output ends.
+  - **Measured,** the whole suite with 25 random and 25 typed programs
+    on a development machine: 672 s one case at a time before; 514 s
+    with the wait fixed; 248 s at four cases; about 150 s at sixteen.
+    The rows are the same 1,887 every time.
+  - **A command stopped at its 180 second limit is a difference.** Two
+    commands stopped the same way compared equal before; a stopped
+    command now matches nothing, and the run fails.
+  - **CI.** A pull request's verdict took 58 to 93 minutes, most of it
+    five jobs that each ran the suite one case at a time for 29 to 40.
+    The `test` job's work is now jobs side by side: the lints, the
+    tests and the suite on the scripts in one leg, the suite on the 200
+    generated programs in another, and one clean release build a system
+    for the hashes (#9) and the budgets (#14). The two legs' rows are
+    the one suite's, 1,457 and 1,692 of 3,149, the same row for row.
+    Every job has a time limit.
+  - **The night's thousand programs a system are four jobs of 250,**
+    from the same seeds (#119): one job compared them for 3 to 5.7
+    hours, within 18 minutes of the six a job may run on Windows.
+
 - **The nightly generated programs file what they find.** The job that
   opens an issue for a difference (`differential-random`) could not open
   one in two cases. A listing over 150 lines ended its step before the

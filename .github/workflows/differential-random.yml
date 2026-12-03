@@ -6,6 +6,12 @@ name: differential-random
 # compiles to native code. A program that differs is shrunk to its
 # smallest form and printed with its seed: DIFF_RANDOM=<seed>:1 (or
 # DIFF_TYPED_RANDOM=<seed>:1) with DIFF_FILTER=random/ replays it.
+#
+# A system's programs are compared in four jobs, a quarter of the seeds
+# each: one job compared them one after another for 3 to 5.7 hours, within
+# 18 minutes of the limit of six on Windows (#119). The suite also compares
+# its cases side by side (DIFF_JOBS; unset, one a core). No job is to pass
+# 90 minutes: the step that compares fails at 80, and the job stops at 90.
 on:
   schedule:
     - cron: "41 4 * * *"
@@ -18,14 +24,24 @@ on:
 permissions:
   contents: read
 
+# cargo gives a download three tries, and a runner's resolver can be gone for longer than those
+# take (a macOS runner, 2026-12-03: "Could not resolve host: static.crates.io").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   random:
-    name: random programs, on ${{ matrix.os }} (#7)
+    name: random programs, on ${{ matrix.os }}, part ${{ matrix.part }} of ${{ matrix.parts }} (#7)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # `parts` is one value, how many jobs a system's programs are split
+        # over, and `part` counts up to it.
+        parts: [4]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -40,21 +56,47 @@ jobs:
           path: cigscript-src
       - name: tonight's programs
         shell: bash
+        # Under the job's limit, so that a part that runs out of time fails
+        # here, in this step: its log so far is kept and `file` runs.
+        timeout-minutes: 80
         env:
           DIFF_FILTER: random/
           # Each stage c program again with a body for every function,
           # and again with every proven type checked (decision 0008).
           DIFF_BODIES: every-checked,every
-          DIFF_RANDOM: ${{ github.run_id }}:${{ inputs.count || '1000' }}
-          DIFF_TYPED_RANDOM: ${{ github.run_id }}:${{ inputs.count || '1000' }}
+          SEED: ${{ github.run_id }}
+          COUNT: ${{ inputs.count || '1000' }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
         run: |
           set -o pipefail
-          CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee "differential-${{ matrix.os }}.log"
+          case "$COUNT" in
+            '' | *[!0-9]*) echo "::error::programs to run is not a whole number: '$COUNT'"; exit 1 ;;
+          esac
+          COUNT=$(( 10#$COUNT ))
+          if [ "$PART" -lt 1 ] || [ "$PART" -gt "$PARTS" ]; then
+            echo "::error::there is no part $PART of $PARTS"
+            exit 1
+          fi
+          # This job's programs: `n` of each kind, from the seed `first`. The
+          # parts' seeds are the night's, SEED to SEED + COUNT - 1, each once.
+          skip=$(( COUNT * (PART - 1) / PARTS ))
+          n=$(( COUNT * PART / PARTS - skip ))
+          first=$(( SEED + skip ))
+          if [ "$n" -eq 0 ]; then
+            echo "none of the night's $COUNT programs falls to part $PART of $PARTS"
+            exit 0
+          fi
+          echo "part $PART of $PARTS: $n random and $n typed programs, seeds $first to $(( first + n - 1 )), of the night's $COUNT from seed $SEED"
+          export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n"
+          CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee "differential-${{ matrix.os }}-part-${{ matrix.part }}.log"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: differential-${{ matrix.os }}
-          path: differential-${{ matrix.os }}.log
+          name: differential-${{ matrix.os }}-part-${{ matrix.part }}
+          path: differential-${{ matrix.os }}-part-${{ matrix.part }}.log
+          # A part that failed before the suite began has no log.
+          if-no-files-found: ignore
   # A difference is filed with its smallest program: one issue, and each
   # later night that still finds one comments on it instead of opening more.
   file:
@@ -62,6 +104,7 @@ jobs:
     needs: random
     if: failure()
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -89,8 +132,9 @@ jobs:
               grep -Eq 'the smallest (typed )?program that differs' "$log" || continue
               found=1
               os=${log#logs/differential-}
+              os=${os%.log}
               echo
-              echo "### ${os%.log}"
+              echo "### ${os/-part-/, part }"
               echo
               echo '```'
               # awk ends each listing itself. Under pipefail a `head`
@@ -105,6 +149,13 @@ jobs:
               echo '```'
             done
           } > body.md
+          # An issue's body may hold 65,536 characters, and twelve logs can pass that: cut the
+          # listing rather than lose the issue.
+          if [ "$(wc -c < body.md)" -gt 60000 ]; then
+            head -c 60000 body.md > body.cut
+            printf '\n```\n\n(cut at 60,000 bytes: the rest is in the logs of the run)\n' >> body.cut
+            mv body.cut body.md
+          fi
           if [ "$found" != 1 ]; then
             # Nothing to file: programs the machine could not build (the
             # suite lists them and ends with a status of its own), or a

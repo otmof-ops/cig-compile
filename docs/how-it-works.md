@@ -197,7 +197,8 @@ Beyond the pinned scripts, the suite reads a generator: `DIFF_RANDOM=
 loops, `try`/`ashtray`/`finally`, pipelines, and burns under `out/`
 that cough and roll back), runs each one, and shrinks a differ to the
 fewest statements that still differ. Every pull request runs 100 from
-a fixed seed; nightly runs a thousand on Linux, macOS and Windows.
+a fixed seed; nightly runs a thousand on Linux, macOS and Windows, a
+quarter of them in each of four jobs a system.
 
 A **typed corpus** (`tests/corpus/typed/`, 38 programs) corners
 arithmetic. Each program keeps its arithmetic inside functions that
@@ -239,6 +240,20 @@ instruction that relies on it. Each is one more program held to the
 same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
+
+**Side by side** (`DIFF_JOBS=<n>`). The suite compares that many cases
+at once: unset, one for each core; `DIFF_JOBS=1`, one after another.
+Each case works in a folder of its own, with its own home, so cases
+share nothing. The log does not depend on the number: a case's rows
+stay together and cases print in the order the suite lists them, so
+two runs differ only in the seconds of the last line. The suite checks
+that ordering on itself before it compares anything, and CI runs
+CigScript's examples at one case and at four and holds the two logs to
+each other. One case runs with nothing beside it,
+`examples/shell-out.cig`: it gives a program of the machine's own five
+seconds, and a busy machine must not decide a row. A command the suite
+has to stop at its 180 second limit is a difference, whatever the
+other side did.
 
 ## Fuzzing
 

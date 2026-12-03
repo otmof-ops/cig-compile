@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# cargo gives a download three tries, and a runner's resolver can be gone for longer than those
+# take (a macOS runner, 2026-12-03: "Could not resolve host: static.crates.io").
+env:
+  CARGO_NET_RETRY: "10"
+
 # A new push to a pull request cancels its earlier run. A push to main (or a tag) finishes.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -15,16 +20,19 @@ concurrency:
 
 jobs:
   # A docs-only change (docs/** and *.md where the job does not build or test docs) skips the heavy
-  # jobs: the macOS and Windows test matrices, the repro and probe matrices, the burns, the Docker
-  # images that prove `portable`, the cross-build fan-out, and so on. The Linux `test` job still
-  # runs (it tests cargo doctests and the README examples). One `ci-ok` verdict always reports.
+  # jobs: the macOS and Windows legs of `test` and `build`, the hashes `reproducible` compares, the
+  # probe, the burns, the Docker images that prove `portable`, the cross-build fan-out, and so on.
+  # ubuntu-latest's legs of `test` and `build` still run (cargo's doctests and the README examples,
+  # the differential suite, the budgets). One `ci-ok` verdict always reports.
   # Plain `git`, no third-party action.
   changes:
     name: what changed
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
       test_oses: ${{ steps.filter.outputs.test_oses }}
+      test_legs: ${{ steps.filter.outputs.test_legs }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,28 +75,54 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
-          echo "test_oses=$test_oses" >> "$GITHUB_OUTPUT"
-          echo "code_changed=$code_changed"
-          echo "test_oses=$test_oses"
+          # The legs of `test`: two a system (`scripts`, `generated`), and one (`all`) on
+          # macos-latest, so that a run starts five macOS jobs and no more, and on
+          # ubuntu-24.04-arm, which is never the last system to finish.
+          test_legs=$(jq -cn --argjson oses "$test_oses" \
+            '[$oses[] | if . == "macos-latest" or . == "ubuntu-24.04-arm" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
+          {
+            echo "code_changed=$code_changed"
+            echo "test_oses=$test_oses"
+            echo "test_legs=$test_legs"
+          } | tee -a "$GITHUB_OUTPUT"
 
+  # A system's checks, in jobs that run side by side: `test` is the lints, the tests and the
+  # differential suite, `build` (below) the release build and what needs only that. The suite
+  # compares its cases side by side on its own (DIFF_JOBS; unset, one a core). Its 200 generated
+  # programs are four fifths of its comparing, so they have a leg of their own:
+  #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
+  #              CigScript carries and on this repository's corpora: no generated program;
+  #   generated  the suite on the 100 random and the 100 typed programs alone, the way
+  #              differential-random.yml runs a night's;
+  #   all        the whole suite in one leg, on macos-latest and ubuntu-24.04-arm. The account
+  #              runs five macOS jobs at once and a run starts five: three on macos-15-intel
+  #              (the slowest system, so it has the three), two on macos-latest, whose fmt,
+  #              clippy and `cargo test --workspace` are in its `build` job. ubuntu-24.04-arm
+  #              keeps fmt, clippy and the tests in this leg: it is never the last to finish.
+  # Between them the two legs run every case: `scripts` sets no seed and no filter, so it runs
+  # all that is not generated; `generated` sets both seeds and filters on `random/`, which
+  # every generated program's name holds. The legs are `changes`' `test_legs`.
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.test_oses) }}
+        include: ${{ fromJSON(needs.changes.outputs.test_legs) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo fmt --all --check
+      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+        run: cargo fmt --all --check
       # The workspace: the compiler and the code generator it builds
       # native code with (crates/cig-codegen).
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+        run: cargo test --workspace
       # The scripts the differential suite compares come from the CigScript
       # the compiler pins: one source, Cargo.toml.
       - name: the pinned CigScript
@@ -99,10 +133,6 @@ jobs:
           repository: otmof-ops/cig-script
           ref: ${{ env.CIGSCRIPT_REF }}
           path: cigscript-src
-      - uses: actions/checkout@v4
-        with:
-          repository: otmof-ops/cig-orchestrator
-          path: cigo-src
       # 100 generated programs ride along, and 100 typed ones (their
       # arithmetic in functions that stage c compiles to native code), from
       # a fixed seed so a pull request's run repeats;
@@ -112,34 +142,98 @@ jobs:
       # type pass, on every script.
       - name: the differential suite (#7)
         shell: bash
-        run: DIFF_BODIES=every-checked,every DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential
-      - name: the budgets stage A can meet (#14)
-        shell: bash
-        # On Linux the runtime built here links glibc, so cig's static
-        # release is fetched and measured (#27).
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: cargo run --release --bin cigcompile -- bench --runs 3 --budgets --orchestrate cigo-src/orchestrate.cig
-  # #9: the same inputs give the same bytes on every machine. Each runner
-  # builds one script for all six machines, by a path of its own, with
-  # cig's releases as the runtimes: the compiler is run alone, so no
-  # runtime built here is found. `reproducible` compares the five, and runs
-  # even when one of them failed, so a missing machine fails it.
-  repro:
-    name: one script for every machine, on ${{ matrix.os }} (#9)
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            scripts) ;;
+            generated) export DIFF_FILTER=random/ DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 ;;
+            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 ;;
+            *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
+          esac
+          DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
+          # Under a filter the suite has no floor on its rows, and a filter that matched nothing
+          # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
+          # count the programs that have one.
+          if [ "$PART" = generated ]; then
+            for kind in random typed-random; do
+              n=$(awk -v kind="$kind" '($1 == "same" || $1 == "DIFFERS") && index($2, kind "/") == 1 && !seen[$2]++ { n++ } END { print n + 0 }' suite.log)
+              if [ "$n" -ne 100 ]; then
+                echo "::error::$n of the 100 $kind programs were compared"
+                exit 1
+              fi
+            done
+          fi
+      # Side by side, the suite prints the log it prints one case after another
+      # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
+      # once at four, and the two logs but for the seconds in their last line.
+      - name: the suite's log is the same side by side
+        if: matrix.os == 'ubuntu-latest' && matrix.part == 'scripts'
+        shell: bash
+        run: |
+          for jobs in 1 4; do
+            DIFF_JOBS=$jobs DIFF_FILTER=examples/ DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" \
+              cargo test --release --test differential 2>/dev/null | sed -E 's/, in [0-9]+ s / /' > "log-$jobs.txt"
+          done
+          grep -c '^same ' log-1.txt
+          diff log-1.txt log-4.txt
+
+  # One clean release build a system, and the checks that need nothing but it. No cache here,
+  # ever: #9 holds what a clean build makes.
+  #   #9   the same inputs give the same bytes on every machine. Each runner builds one script
+  #        for all six machines, by a path of its own, with cig's releases as the runtimes: the
+  #        compiler is run alone, so no runtime built here is found. `reproducible` compares
+  #        the five, and runs even when one of them failed, so a missing machine fails it.
+  #   #14  the budgets: a timing check, and a job's steps run one after another, so nothing
+  #        else runs on the runner while it measures.
+  # On macos-latest the job also runs that system's fmt, clippy and `cargo test --workspace`
+  # (see `test`) and its legs of `probe` (#7) and `burns` (#6): they need this same build, and
+  # as jobs of their own they would be a sixth and a seventh macOS job, waiting behind the
+  # account's five. A docs-only change runs ubuntu-latest's leg, for the budgets and not the
+  # hashes.
+  build:
+    name: release build, its bytes and budgets (${{ matrix.os }}) (#9, #14)
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.test_oses) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo build --release --bin cigcompile
+      - if: matrix.os == 'macos-latest'
+        run: cargo fmt --all --check
+      - if: matrix.os == 'macos-latest'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: matrix.os == 'macos-latest'
+        run: cargo test --workspace
+      # Nothing below reads the debug build. Removing it keeps it off the disk while the
+      # release build and cig-script's own debug build (the burn tests) are made.
+      - if: matrix.os == 'macos-latest'
+        shell: bash
+        run: rm -rf target/debug
+      - uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/cig-orchestrator
+          path: cigo-src
+      - name: the pinned CigScript
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: echo "CIGSCRIPT_REF=$(sed -nE 's/^cigscript = \{ git = "[^"]+", (tag|branch|rev) = "([^"]+)".*/\2/p' Cargo.toml)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        if: matrix.os == 'macos-latest'
+        with:
+          repository: otmof-ops/cig-script
+          ref: ${{ env.CIGSCRIPT_REF }}
+          path: cigscript-src
+      # Both programs: the compiler, and the runtime the budgets find beside it (on Linux that
+      # one links glibc, so cig's static release is fetched and measured, #27).
+      - run: cargo build --release
       - name: build and hash
+        if: needs.changes.outputs.code_changed == 'true'
         shell: bash
         env:
           # cig's fetcher asks GitHub for the release, and anonymous
@@ -158,15 +252,62 @@ jobs:
           py=$(command -v python3 || command -v python)
           "$py" -c 'import hashlib, os, sys; d = sys.argv[1]; print("\n".join(hashlib.sha256(open(os.path.join(d, f), "rb").read()).hexdigest() + "  " + f for f in sorted(os.listdir(d))))' "$w/out" | tr -d '\r' | tee "sha256-${{ matrix.os }}.txt"
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.code_changed == 'true'
         with:
           name: sha256-${{ matrix.os }}
           path: sha256-${{ matrix.os }}.txt
+      # The build above is this command's own, so it starts the bench at once.
+      - name: the budgets stage A can meet (#14)
+        shell: bash
+        # On Linux the runtime built here links glibc, so cig's static
+        # release is fetched and measured (#27).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run --release --bin cigcompile -- bench --runs 3 --budgets --orchestrate cigo-src/orchestrate.cig
+      # macos-latest's legs of `probe` and `burns`, with the build above. The two scripts are
+      # those jobs' own but for where the build and the programs are: a change to one is a
+      # change to both.
+      - name: the portability probe, compiled (#7)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          BIN="$PWD/target/release"
+          rt="$BIN/cig-runtime"
+          cc="$BIN/cigcompile"
+          probe=cigscript-src/tests/portability/probe.sh
+          CIG="$rt" bash "$probe" > interpreted.txt 2>&1 || true
+          CIG="$PWD/ci/cig-compiled.sh" CIG_REAL="$rt" CIGCOMPILE="$cc" CIG_PROGRAMS="$RUNNER_TEMP/progs" \
+            bash "$probe" > compiled.txt 2>&1 || true
+          cat compiled.txt
+          # Each scenario's verdict and name; the detail after them is the
+          # last output, which may name a program where cig names a script.
+          grep -E '^(PASS|FAIL|SKIP) ' interpreted.txt | cut -c1-51 > a.txt
+          grep -E '^(PASS|FAIL|SKIP) ' compiled.txt | cut -c1-51 > b.txt
+          n=$(wc -l < a.txt)
+          [ "$n" -ge 30 ] || { echo "the probe ran $n scenarios"; cat interpreted.txt; exit 1; }
+          diff -u a.txt b.txt
+          echo "all $n scenarios say the same compiled as interpreted"
+      - name: CigScript's burn tests, compiled (#6)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        working-directory: cigscript-src
+        run: |
+          BIN="$GITHUB_WORKSPACE/target/release"
+          export CIG_TEST_BIN="$GITHUB_WORKSPACE/ci/cig-compiled.sh"
+          export CIG_REAL="$BIN/cig-runtime" CIGCOMPILE="$BIN/cigcompile"
+          # A folder of its own: the probe's programs are in the other.
+          export CIG_PROGRAMS="$RUNNER_TEMP/burns-progs"
+          cargo test --test pack --test hops --test wall
+          cargo test --test cli -- tin seal ledger box unburn journal \
+            --skip a_pinned_script --skip crash_report --skip repro --skip report_bundles \
+            --skip a_report_never --skip corpus_diagnoses --skip usage_layer --skip identical_plans
 
   reproducible:
     name: the same bytes on five machines (#9)
-    needs: [changes, repro]
+    needs: [changes, build]
     if: needs.changes.outputs.code_changed == 'true' && !cancelled()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -189,15 +330,20 @@ jobs:
   # #7: CigScript's portability probe (the kernel's promises, one scenario
   # each), run twice: through cig, then with every script built into a
   # program (ci/cig-compiled.sh). Every scenario must say the same.
+  # macos-latest's leg is a step of its `build` job, with the same script.
   probe:
     name: the portability probe, compiled (${{ matrix.os }}) (#7)
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
+    # The build takes about 6 minutes. The limit is above what apt's retries below can take
+    # (four tries of an update and an install, each given 5 minutes: 42 minutes with the
+    # pauses), so a slow mirror is waited out, not cut off.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -283,15 +429,17 @@ jobs:
   # box and unburn tests, but those whose subject is the interpreter's own
   # command line (a pinned script handed to another cig, a crash report's
   # argv, golden text that names `cig run`).
+  # macos-latest's leg is a step of its `build` job, with the same script.
   burns:
     name: CigScript's burn tests, compiled (${{ matrix.os }}) (#6)
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -329,6 +477,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -370,6 +519,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    # The build takes about 5 minutes. The limit is above what apt's retries below can take,
+    # as in `probe`.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -427,6 +579,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -459,6 +612,7 @@ jobs:
     needs: [changes, cross]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -499,8 +653,9 @@ jobs:
   ci-ok:
     name: ci
     if: always()
-    needs: [changes, test, repro, reproducible, probe, burns, portable, nothing-installed, cross, cross-run]
+    needs: [changes, test, build, reproducible, probe, burns, portable, nothing-installed, cross, cross-run]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: every needed job passed or was skipped
         env:
