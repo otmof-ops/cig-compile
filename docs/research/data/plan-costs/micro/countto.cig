@@ -1,0 +1,9 @@
+# A small loop of inline forms that has to keep its machine code: the plain counting loop to a bound whose
+# type is not proven (read from a list).
+roll ns = [3000000]
+roll n = ns[0]
+roll t = 0
+for i in 0..n {
+  t += i
+}
+exhale t

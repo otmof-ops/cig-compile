@@ -19,6 +19,7 @@ What other compilers do, read from their source at a pinned commit, and what eac
 | [not-settled.md](not-settled.md) | What each study could not establish from the source. |
 | [data/census/](data/census/) | A census of what cig 1.25.0's VM executes: the types, shapes and callees each site saw, in 21 compute programs and in cigo's own script. Counts, not times. |
 | [data/size/](data/size/) | What the released 1.25.0 runtime's code is made of, by crate and by module. |
+| [data/plan-costs/](data/plan-costs/) | What each figure of the code generator's plan stands for, measured: a base loop and one statement more, counted as machine code and with native code off, and the 21 compute programs before and after the plan stopped counting what the interpreter does not run. |
 
 ## The studies
 
