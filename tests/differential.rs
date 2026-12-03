@@ -118,6 +118,9 @@ struct Tally {
     /// build held native code.
     typed: usize,
     typed_native: usize,
+    /// Cases that were not compared, because the compiler could not write
+    /// a program into the suite's own folder (see [`unwritten`]).
+    unwritten: Vec<String>,
 }
 
 fn main() {
@@ -144,6 +147,7 @@ fn main() {
         "CIGSCRIPT_SRC is CigScript {theirs}; cigcompile pins {}",
         cigscript::VERSION
     );
+    knows_an_unwritten_build(&tools);
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
     let cases: Vec<Case> = all_cases(&src)
         .into_iter()
@@ -272,8 +276,22 @@ fn main() {
     for f in &tally.failed {
         println!("  DIFFERS {f}");
     }
+    for u in &tally.unwritten {
+        println!("  not compared {u}");
+    }
+    if !tally.unwritten.is_empty() {
+        println!(
+            "differential: {} not compared: the compiler could not write its program into the suite's own folder. That is the machine or the suite, not a difference between a program and cig run.",
+            tally.unwritten.len()
+        );
+    }
     if !tally.failed.is_empty() {
         std::process::exit(1);
+    }
+    // A run that could not compare everything has not passed, and it has
+    // not found a difference either: a status of its own.
+    if !tally.unwritten.is_empty() {
+        std::process::exit(2);
     }
     // The budget sweep alone (DIFF_BUDGETS=only) is one row a script, and
     // only for scripts with a one-step real run.
@@ -537,6 +555,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let built = run(c
         .args(["build", &build_name, "--stage", "a", "-o"])
         .arg(&prog));
+    if unwritten(tally, case, &built) {
+        return;
+    }
     if built.code != Some(0) {
         let mut r = Command::new(&tools.cig);
         env(&mut r);
@@ -558,6 +579,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let built_b = run(c
         .args(["build", &build_name, "--stage", "b", "-o"])
         .arg(&prog_b));
+    if unwritten(tally, case, &built_b) {
+        return;
+    }
     match built_b.code {
         Some(0) => programs.push(("b", prog_b.clone())),
         _ if built_b.stderr.contains("E1010") => tally.skipped.push(format!(
@@ -587,6 +611,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         let built_c = run(c
             .args(["build", &build_name, "--stage", "c", "-o"])
             .arg(&prog_c));
+        if unwritten(tally, case, &built_c) {
+            return;
+        }
         let typed = case.script.contains("typed");
         tally.typed += usize::from(typed);
         match built_c.code {
@@ -615,6 +642,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 .env("CIGCOMPILE_BODIES", mode)
                 .args(["build", &build_name, "--stage", "c", "-o"])
                 .arg(&prog_m));
+            if unwritten(tally, case, &built) {
+                return;
+            }
             match built.code {
                 Some(0) if built.stderr.contains("is a stage b program") => {}
                 Some(0) => programs.push((stage, prog_m)),
@@ -1038,6 +1068,69 @@ fn report(tally: &mut Tally, name: &str, same: bool, why: impl FnOnce() -> Strin
         println!("DIFFERS  {name}\n{}", why());
         tally.failed.push(name.to_string());
     }
+}
+
+/// Whether one of this suite's builds failed because the compiler could
+/// not write its program (E1004), noted in the tally when so. The suite
+/// chooses where a build writes, a folder it made a moment before, so no
+/// script can cause that: the machine failed (a failing or full disk, a
+/// file something else holds) or the suite did. One night a hosted
+/// runner's disk gave input/output errors for 223 programs in a row; each
+/// was reported as a difference and shrunk, most of them to nothing. Such
+/// a case is not compared, and the run ends with a status of its own.
+fn unwritten(tally: &mut Tally, case: &Case, built: &Outcome) -> bool {
+    if built.code == Some(0) {
+        return false;
+    }
+    let Some(line) = built
+        .stderr
+        .lines()
+        .find(|l| l.contains("E1004") && l.contains("cannot write"))
+    else {
+        return false;
+    };
+    tally
+        .unwritten
+        .push(format!("{} ({})", case.script, line.trim()));
+    true
+}
+
+/// The suite's own check, before it compares anything, that [`unwritten`]
+/// still knows the compiler's words for a build that cannot write: a build
+/// into a folder that is a file, which fails the same way on every system.
+/// Without it, a change to that message would quietly turn a failing disk
+/// back into a night of differences that are not there.
+fn knows_an_unwritten_build(tools: &Tools) {
+    let sb = tempfile::tempdir().expect("tempdir");
+    let script = sb.path().join("x.cig");
+    std::fs::write(&script, "exhale 1\n").expect("the script");
+    let in_the_way = sb.path().join("a-file");
+    std::fs::write(&in_the_way, "").expect("the file in the way");
+    let mut c = Command::new(&tools.cc);
+    c.arg("build")
+        .arg(&script)
+        .arg("-o")
+        .arg(in_the_way.join("x"))
+        .env("HOME", sb.path().join("h"))
+        .env("CIGSCRIPT_HOME", sb.path().join("home"))
+        .env("NO_COLOR", "1")
+        .env("CIG_DOCTOR", "0")
+        .env("CIG_SEAL_KEY", "file")
+        .env("CIG_REPORTS", "never")
+        .env("CIG_INTERNAL_TRACKER_DIR", sb.path().join("tracker"))
+        .env("CIGCOMPILE_RUNTIME", &tools.cig)
+        .env("CIGCOMPILE_OFFLINE", "1")
+        .env_remove("CI")
+        .stdin(Stdio::null());
+    let built = run(&mut c);
+    let case = Case {
+        script: "the suite's own check".to_string(),
+        ..Case::default()
+    };
+    assert!(
+        unwritten(&mut Tally::default(), &case, &built),
+        "the suite does not know this as a build that could not write: {built:?}"
+    );
 }
 
 /// Run with a time limit; the outcome, or the limit said as one.

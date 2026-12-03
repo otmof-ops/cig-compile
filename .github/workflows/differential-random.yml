@@ -84,21 +84,38 @@ jobs:
             echo "Tonight's generated programs (#7) found a difference: $RUN"
             echo
             # shellcheck disable=SC2016 # the backticks are Markdown
-            echo 'Replay one with `DIFF_RANDOM=<seed>:1 DIFF_FILTER=random/ CIGSCRIPT_SRC=<checkout> cargo test --release --test differential`.'
+            echo 'Replay one with `DIFF_RANDOM=<seed>:1 DIFF_FILTER=random/ CIGSCRIPT_SRC=<checkout> cargo test --release --test differential`, and a typed one with `DIFF_TYPED_RANDOM=<seed>:1` in place of `DIFF_RANDOM=<seed>:1`.'
             for log in logs/*.log; do
-              grep -q 'the smallest program that differs' "$log" || continue
+              grep -Eq 'the smallest (typed )?program that differs' "$log" || continue
               found=1
               os=${log#logs/differential-}
               echo
               echo "### ${os%.log}"
               echo
               echo '```'
-              sed -n '/the smallest program that differs/,/^$/p' "$log" | head -150
-              sed -n '/^differential:/,$p' "$log" | grep -v '^  skipped' | head -60
+              # awk ends each listing itself. Under pipefail a `head`
+              # that closes the pipe early fails the step, and so does a
+              # `grep -v` that prints nothing: the issue is then never
+              # written.
+              awk '/the smallest (typed )?program that differs/ { on = 1 }
+                   on { print; if (++n == 150) { print "(cut at 150 lines: the rest is in the log of the run)"; exit } }
+                   /^\r?$/ { on = 0 }' "$log"
+              awk '/^differential:/ { on = 1 }
+                   on && !/^  skipped/ { print; if (++n == 60) exit }' "$log"
               echo '```'
             done
           } > body.md
-          if [ "$found" != 1 ]; then echo "the run failed without a difference: $RUN"; exit 1; fi
+          if [ "$found" != 1 ]; then
+            # Nothing to file: programs the machine could not build (the
+            # suite lists them and ends with a status of its own), or a
+            # runner that never came back.
+            for log in logs/*.log; do
+              awk '/^differential:/ { on = 1 }
+                   on && !/^  skipped/ { print; if (++n == 60) exit }' "$log"
+            done
+            echo "the run failed without a difference: $RUN"
+            exit 1
+          fi
           open=$(gh issue list --state open --search 'in:title "A generated program differs"' --json number -q '.[0].number')
           if [ -n "$open" ]; then gh issue comment "$open" --body-file body.md
           else gh issue create --title "A generated program differs from cig run" --body-file body.md

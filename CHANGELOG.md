@@ -5,6 +5,25 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The nightly generated programs file what they find.** The job that
+  opens an issue for a difference (`differential-random`) could not open
+  one in two cases. A listing over 150 lines ended its step before the
+  issue was written. And a difference among the typed programs, the ones
+  whose arithmetic runs as native code at stage `c`, was never looked
+  for: the step searched for other words than the suite prints. It files
+  both now, and names `DIFF_TYPED_RANDOM` for replaying a typed one.
+  - **A machine that cannot write is not a difference.** One night a
+    hosted runner's disk gave input/output errors for 223 programs in a
+    row; each build that could not write its program was reported as
+    differing from `cig run` and shrunk, most of them to nothing. The
+    suite now lists such a program as not compared, compares the rest,
+    and ends with a status of its own (2; a difference is 1). Before it
+    compares anything it checks, on every system, that it still knows
+    the compiler's words for a build that cannot write.
+  - **What the runs have found.** In 24 nights since 2026-11-08, no
+    difference between a program and `cig run`: the two red nights were
+    that disk and a runner that never came back.
+
 - **Measured again on 2026-11-26**, both built from `main` (this
   compiler at `6882f02`, cig at otmof-ops/cig-script `ca5236b`), whole
   processes, every side in the same rounds, fifteen hours after the run
