@@ -131,8 +131,31 @@ run's output held to the program's expected output:
   it read a byte at a time, which is musl's `memcmp`
   (otmof-ops/cig-script#309).
 
-Wall time and the compiled programs' column are still to be taken on a
-quiet machine, on one runtime.
+**The compiled programs beside them, on one runtime** (cig-script
+`4e42ddc`), and wall time:
+
+- **A warmed script runs what its compiled program runs.** A stage `c`
+  program over its stage `b` program is the warmed run over the cold run
+  to three figures for all 13: `mandel` 0.1078 and 0.1084, `nbody` 0.5655
+  and 0.5658, `richards` 1.0243 and 1.0243. So the three that are slower warmed are
+  slower compiled by the same ratio: it is the planned native code, and
+  not the cache or its load. A stage `c` program executes 0.99 of the
+  warmed run's instructions at the geometric mean, and that 1% is the
+  compiled program's shorter start, about 410,000 instructions.
+- **`fib` is where a typed entry is the difference.** Its stage `c`
+  program executes 0.069 of its warmed run's instructions (2.0 ms
+  against 9.5), and `warm` has nothing for it.
+- **Wall time,** whole processes, medians of 30: `mandel` 26.5 ms cold
+  and 4.4 warmed, `fannkuch` 32.2 and 9.7, `loop` 5.0 and 2.3, `nbody`
+  63.2 and 35.5. Over the ten warmed programs whose timing held, a
+  warmed run takes 0.65 of its cold run's time. No program reads slower
+  warmed by more than the pass resolves, about 4%. It was taken on one
+  core of a laptop that was not otherwise idle, with a copy of the same
+  binary timed in the same rounds as the control: the copy agreed within
+  1.5% for 17 of the 25 programs, and times are given only for those.
+- **Loading, once the loader compares by words**
+  (otmof-ops/cig-script#310): 63,035 instructions for the smallest
+  entry and 818,255 for the largest.
 
 ## Done when
 
@@ -141,7 +164,5 @@ quiet machine, on one runtime.
 - [x] A module that does not verify is refused before the generator.
 - [x] The differential suite passes through `warm` and `cig run`, with a
       floor of runs that loaded and ran native code.
-- [ ] The benchmark programs are measured cold, warmed and compiled, and
-      every program slower warmed is named. Cold and warmed are counted
-      and the slower ones named (above); the compiled column and wall
-      time are owed.
+- [x] The benchmark programs are measured cold, warmed and compiled, and
+      every program slower warmed is named.
