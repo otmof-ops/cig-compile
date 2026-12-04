@@ -17,15 +17,20 @@
 # run that loaded no native code runs its bytecode and says what the
 # tree-walker says, so the rows cannot tell it from one that did. These are
 # the fewest scripts whose first warmed run may say, in its stats line, that
-# it loaded native code (`loaded`), and the fewest whose first warmed run may
-# say it counted steps there (`ran`). They are counted over the suite's own
-# scripts (every case but the generated programs), so the numbers are the
-# same in every run without a filter. The suite prints both counts in its
-# last lines; each floor is four fifths of the count when it was set, and is
-# raised by hand as the plan gives more loops native code.
+# it loaded native code (`loaded`); the fewest whose first warmed run may say
+# it counted steps in a loop's body (`ran`); and the fewest that may have a
+# warmed run saying a call ran a typed entry, `unit=yes` (`typed`). A function
+# with a typed entry and a loop is called through the entry, which runs the
+# loop too and counts no step in a body: such a script counts under `typed`
+# and not under `ran`. They are counted over the suite's own scripts (every
+# case but the generated programs), so the numbers are the same in every run
+# without a filter. The suite prints the three counts in its last lines; each
+# floor is four fifths of the count when it was set (46, 6 and 38), and is
+# raised by hand as the compiler gives more scripts native code.
 [warmed]
-loaded = 12
-ran = 11
+loaded = 36
+ran = 4
+typed = 30
 
 [[case]]
 script = "examples/hello.cig"

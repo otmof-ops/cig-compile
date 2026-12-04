@@ -26,26 +26,33 @@
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
 //! `DIFF_WARMED` is one more way to run each script, beside the programs:
-//! warmed. `cig cherry warm` keeps the script's planned loops as native
-//! code in the tin of a home laid out for it (it starts this build's
-//! `cig-cherry`, whose folder is first on its `PATH`). Every run of the
-//! case is then `cig run` on its default engine in that home, put back as
-//! `warm` left it before each run, and held to the same `cig run` on the
-//! tree-walker as a stage c program is: modes, files, journals and step
-//! budgets alike. A warmed run that loaded nothing runs its bytecode and
-//! says what the tree-walker says too, so each run names a file in
+//! warmed. `cig cherry warm` keeps the script's typed entries (functions
+//! compiled whole for a row of argument types) and its planned loops as
+//! native code in the tin of a home laid out for it (it starts this
+//! build's `cig-cherry`, whose folder is first on its `PATH`). Every run
+//! of the case is then `cig run` on its default engine in that home, put
+//! back as `warm` left it before each run, and held to the same `cig run`
+//! on the tree-walker as a stage c program is: modes, files, journals and
+//! step budgets alike. A warmed run that loaded nothing runs its bytecode
+//! and says what the tree-walker says too, so each run names a file in
 //! `CIG_INTERNAL_NATIVE_STATS`, where a run that found native code says
-//! whether it loaded and how many steps it counted there: every run of a
-//! script `warm` warmed must have loaded it, no run of a script with
-//! nothing to warm may have found any, and the scripts whose first run
-//! loaded native code, and those whose first run counted steps in it, are
-//! held to two floors in tests/differential.toml. Unset or `1`, the way
-//! runs where native code loads (Linux on x86-64 and aarch64; unset under
-//! `DIFF_AS`, it is left out: it runs the `.cig`, as a run without
-//! `DIFF_AS` does). `0` leaves it out. `only` runs it alone: the programs
-//! are built and none is run. `off-native` gives the warmed runs
-//! `CIG_NATIVE=0`: every row still passes and both floors must fail, which
-//! is how the floors are seen to fail.
+//! what it did with it ([`NativeLine`]). Every run of a script `warm`
+//! warmed must have left one line there with nothing refused in it, and
+//! with its loops' code loaded where the script has any; a run that made
+//! no call a typed entry could take, of a script that has typed entries
+//! and no planned loop, has rightly loaded nothing. No run of a script
+//! with nothing to warm may have found any native code. No `warm` may
+//! have kept a script's loops alone, its typed entries left out
+//! (`no_warmed_script_fell_back_to_its_loops_alone`). And the scripts
+//! whose first run loaded native code, those whose first run counted
+//! steps in a loop's code, and those with a run in which a call ran a
+//! typed entry are held to three floors in tests/differential.toml.
+//! Unset or `1`, the way runs where native code loads (Linux on x86-64
+//! and aarch64; unset under `DIFF_AS`, it is left out: it runs the
+//! `.cig`, as a run without `DIFF_AS` does). `0` leaves it out. `only`
+//! runs it alone: the programs are built and none is run. `off-native`
+//! gives the warmed runs `CIG_NATIVE=0`: every row still passes and all
+//! three floors must fail, which is how the floors are seen to fail.
 
 #[path = "differential/gen.rs"]
 mod gen;
@@ -73,12 +80,15 @@ struct Manifest {
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
-/// scripts whose first warmed run may say it loaded native code, and the
-/// fewest whose first warmed run may say it counted steps there.
+/// scripts whose first warmed run may say it loaded native code, the
+/// fewest whose first warmed run may say it counted steps in a loop's
+/// code, and the fewest that may have a warmed run in which a call ran a
+/// typed entry.
 #[derive(Deserialize, Clone, Copy)]
 struct Floors {
     loaded: usize,
     ran: usize,
+    typed: usize,
 }
 
 fn manifest() -> Manifest {
@@ -171,6 +181,8 @@ struct Cherry {
     loaded: usize,
     /// And the ones whose first run said it counted steps in native code.
     ran: usize,
+    /// And the ones with a run that said a call ran a typed entry.
+    typed: usize,
 }
 
 impl Cherry {
@@ -178,6 +190,7 @@ impl Cherry {
         self.warmed += later.warmed;
         self.loaded += later.loaded;
         self.ran += later.ran;
+        self.typed += later.typed;
     }
 }
 
@@ -195,7 +208,7 @@ struct Tally {
     typed: usize,
     typed_native: usize,
     /// The warmed way's scripts: all of them, and the suite's own (every
-    /// case but the generated programs), which the two floors are held to
+    /// case but the generated programs), which the three floors are held to
     /// because every leg of CI that has floors runs exactly those.
     cherry: Cherry,
     cherry_own: Cherry,
@@ -384,8 +397,9 @@ fn main() {
     }
     // The warmed way's rows hold a warmed run to the tree-walker, and a
     // warmed run that loaded nothing passes them on its bytecode. So the
-    // scripts whose first run loaded native code, and those whose first
-    // run counted steps in it, each have a floor. The floors are counted
+    // scripts whose first run loaded native code, those whose first run
+    // counted steps in a loop's code, and those with a run in which a
+    // call ran a typed entry each have a floor. The floors are counted
     // over the suite's own scripts, which every run without a filter
     // compares, whatever it generates. Under a filter the counts are of
     // what the filter left, and the budget sweep alone (DIFF_BUDGETS=only)
@@ -395,16 +409,25 @@ fn main() {
     let floored = warmed != WarmedWay::Out && filter.is_empty() && !only_budgets;
     if floored {
         for (count, floor, did) in [
-            (tally.cherry_own.loaded, floors.loaded, "loaded native code"),
+            (
+                tally.cherry_own.loaded,
+                floors.loaded,
+                "loaded native code on their first warmed run",
+            ),
             (
                 tally.cherry_own.ran,
                 floors.ran,
-                "counted steps in native code",
+                "counted steps in native code on their first warmed run",
+            ),
+            (
+                tally.cherry_own.typed,
+                floors.typed,
+                "ran a typed entry in a warmed run",
             ),
         ] {
             if count < floor {
                 tally.failed.push(format!(
-                    "warmed_runs_really_ran_native_code: {count} of the suite's own scripts {did} on their first warmed run, and the floor is {floor} (tests/differential.toml)"
+                    "warmed_runs_really_ran_native_code: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
                 ));
             }
         }
@@ -413,8 +436,8 @@ fn main() {
         String::new()
     } else {
         format!(
-            "; {} scripts warmed, {} loaded, {} ran native steps",
-            tally.cherry.warmed, tally.cherry.loaded, tally.cherry.ran
+            "; {} scripts warmed, {} loaded, {} ran native steps, {} ran a typed entry",
+            tally.cherry.warmed, tally.cherry.loaded, tally.cherry.ran, tally.cherry.typed
         )
     };
     println!(
@@ -427,12 +450,14 @@ fn main() {
     );
     if floored {
         println!(
-            "  warmed, the suite's own scripts: {} warmed, {} loaded (the floor is {}), {} ran native steps (the floor is {})",
+            "  warmed, the suite's own scripts: {} warmed, {} loaded (the floor is {}), {} ran native steps (the floor is {}), {} ran a typed entry (the floor is {})",
             tally.cherry_own.warmed,
             tally.cherry_own.loaded,
             floors.loaded,
             tally.cherry_own.ran,
-            floors.ran
+            floors.ran,
+            tally.cherry_own.typed,
+            floors.typed
         );
     }
     for s in &tally.skipped {
@@ -859,7 +884,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         }
     };
     // The warmed way (DIFF_WARMED). `warm` is `cig cherry warm` of the
-    // script, in the home a `lay_out` has just emptied. `start_warmed`
+    // script, in the home a `lay_out` has just emptied, with `--verbose`:
+    // standard error then says so when the script's typed entries were
+    // not kept ([`kept_its_loops_alone`]). `start_warmed`
     // starts one run of the way and keeps what it wrote to the stats
     // file. `lay_out_warmed` lays the work tree out afresh and puts the
     // home back as `warm` left it, so every run of the way starts where
@@ -874,7 +901,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         env(&mut c);
         as_a_user_runs_it(&mut c, case);
         c.env("PATH", tools.path_with_cherry());
-        run(c.args(["cherry", "warm", &script_name]))
+        run(c.args(["cherry", "warm", "--verbose", &script_name]))
     };
     let start_warmed = |c: &mut Command| -> Outcome {
         let _ = std::fs::remove_file(&stats);
@@ -1077,6 +1104,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         match what_warm_said(&script_name, &out) {
             Ok(said) => {
                 let _ = std::fs::rename(sb.path().join("home"), &kept_home);
+                no_warmed_script_fell_back_to_its_loops_alone(tally, case, &said, &out);
                 Some(said)
             }
             Err(why) => {
@@ -2286,19 +2314,46 @@ fn counted(text: &str, one: &str) -> Option<u64> {
 
 /// The line a run that found native code for its script appends to the
 /// file `CIG_INTERNAL_NATIVE_STATS` names when it ends:
-/// `attached=<bodies> loaded=<yes|no> entered=<functions> steps=<n>`.
+/// `attached=<bodies> loaded=<yes|no> entered=<functions> steps=<n>
+/// refused=<functions> entries=<rows> unit=<yes|no|refused>`. The entry
+/// `warm` kept holds `attached` bodies (a planned loop's code, entered
+/// where its function is on top) and `entries` typed entries (a function
+/// compiled whole for a row of argument types), whose code is one unit.
+/// A run builds nothing of an entry before it needs it: a body the first
+/// time its function is on top, the unit the first time a call finds a
+/// typed entry for the types of its arguments.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct NativeLine {
-    /// The native code was loaded.
+    /// The bodies in the entry.
+    attached: u64,
+    /// The run took the entry's native code.
     loaded: bool,
-    /// The steps the native code counted.
+    /// The steps the bodies counted. A function called through a typed
+    /// entry runs whole there, its loops included, and counts none here.
     steps: u64,
+    /// The functions whose body was asked for and not used.
+    refused: u64,
+    /// What came of the typed entries' unit.
+    unit: Unit,
+}
+
+/// `unit` in a stats line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unit {
+    /// `yes`: a call found a typed entry for the types of its arguments
+    /// and the unit was loaded for it.
+    Ran,
+    /// `no`: no call got that far.
+    NotAsked,
+    /// `refused`: such a call came and the unit did not load.
+    Refused,
 }
 
 /// A stats line, read by its names. `None` for a line that lacks one of
-/// the four or gives one a value that is not its kind.
+/// the seven or gives one a value that is not its kind.
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
+    let (mut refused, mut entries, mut unit) = (None, None, None);
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -2312,14 +2367,27 @@ fn native_line(line: &str) -> Option<NativeLine> {
             }
             "entered" => entered = Some(value.parse::<u64>().ok()?),
             "steps" => steps = Some(value.parse::<u64>().ok()?),
+            "refused" => refused = Some(value.parse::<u64>().ok()?),
+            "entries" => entries = Some(value.parse::<u64>().ok()?),
+            "unit" => {
+                unit = Some(match value {
+                    "yes" => Unit::Ran,
+                    "no" => Unit::NotAsked,
+                    "refused" => Unit::Refused,
+                    _ => return None,
+                })
+            }
             _ => {}
         }
     }
-    attached?;
     entered?;
+    entries?;
     Some(NativeLine {
+        attached: attached?,
         loaded: loaded?,
         steps: steps?,
+        refused: refused?,
+        unit: unit?,
     })
 }
 
@@ -2343,6 +2411,91 @@ impl WarmedRun {
     }
 }
 
+/// What is wrong with what a run of a script `warm` warmed wrote to its
+/// stats file, or `None`. Four things are: no one line the suite reads; a
+/// body that was asked for and not used; a typed entry a call found whose
+/// unit did not load; and an entry with bodies of which the run loaded
+/// nothing.
+///
+/// A line that says nothing was loaded of an entry with no body is not
+/// one of them: the entry holds typed entries alone, and the run made no
+/// call one could take (it ended first, on a step budget or an error, or
+/// it calls with other types).
+fn wrong_with_a_warmed_run(lines: &[String]) -> Option<String> {
+    let line = match lines {
+        [] => return Some("it wrote no stats line".to_string()),
+        [one] => match native_line(one) {
+            Some(line) => line,
+            None => return Some("it wrote a line the suite does not read".to_string()),
+        },
+        many => return Some(format!("it wrote {} stats lines", many.len())),
+    };
+    if line.refused > 0 {
+        return Some(format!(
+            "{} of its functions asked for a body that was not used (refused)",
+            line.refused
+        ));
+    }
+    if line.unit == Unit::Refused {
+        return Some(
+            "a call found a typed entry and the entries' code did not load (unit=refused)"
+                .to_string(),
+        );
+    }
+    if line.attached > 0 && !line.loaded {
+        return Some(format!(
+            "the entry has bodies (attached={}) and the run loaded nothing (loaded=no)",
+            line.attached
+        ));
+    }
+    None
+}
+
+/// The lines of what `cig cherry warm --verbose` wrote on standard error
+/// that say the script's typed entries were not kept: `this cig-cherry
+/// has no typed entries: kept its loops alone`, and `cig-cherry lowered
+/// <script> to another module: kept its loops alone`.
+fn kept_its_loops_alone(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|line| line.trim_end().ends_with(": kept its loops alone"))
+        .collect()
+}
+
+/// `no_warmed_script_fell_back_to_its_loops_alone`, the row of a script
+/// `warm` warmed: `warm` did not say, under `--verbose`, that it kept the
+/// script's loops alone. It says so when the compiler has no typed
+/// entries to give, and when the compiler lowered the script to another
+/// module than the one cig keeps for it; either way the entry holds no
+/// typed entry, every warmed run is right on its bytecode and its loops,
+/// and no other row of the script can tell. A script with nothing to
+/// warm gets the row only when `warm` said it.
+fn no_warmed_script_fell_back_to_its_loops_alone(
+    tally: &mut Tally,
+    case: &Case,
+    said: &Said,
+    warm: &Outcome,
+) {
+    let alone = kept_its_loops_alone(&warm.stderr);
+    if alone.is_empty() && matches!(said, Said::Nothing(_)) {
+        return;
+    }
+    report(
+        tally,
+        &format!(
+            "{} no_warmed_script_fell_back_to_its_loops_alone",
+            case.script
+        ),
+        alone.is_empty(),
+        || {
+            format!(
+                "cig cherry warm --verbose said it kept none of the script's typed entries:\n  {}\ncig cherry warm: {warm:?}",
+                alone.join("\n  ")
+            )
+        },
+    );
+}
+
 /// Whether a case is a generated program (`DIFF_RANDOM`,
 /// `DIFF_TYPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
@@ -2354,17 +2507,18 @@ fn generated(case: &Case) -> bool {
 /// tree-walker (`warmed_runs_say_what_the_tree_walker_says`: every row
 /// named `warmed`).
 ///
-/// `warmed_runs_really_ran_native_code`, for a script `warm` warmed: every
-/// run wrote one stats line, and it says the native code was loaded. A run
-/// that fell back to its bytecode passes every other row.
+/// `warmed_runs_really_ran_native_code`, for a script `warm` warmed: no
+/// run wrote anything [`wrong_with_a_warmed_run`] names. A run that fell
+/// back to its bytecode passes every other row.
 ///
 /// `a_script_with_nothing_to_warm_runs_as_before`, for a script `warm`
 /// found nothing to warm in: no run wrote a line, so none found an entry.
 ///
-/// The script is counted here too, by its first run without a budget:
-/// warmed, loaded, and with steps counted in native code. Under
-/// `DIFF_WARMED=off-native` the runs were told to load nothing, so the
-/// first row is not made: the counts are what that run is for.
+/// The script is counted here too: warmed; by its first run without a
+/// budget, loaded, and with steps counted in native code; and, by any of
+/// its runs, with a typed entry run. Under `DIFF_WARMED=off-native` the
+/// runs were told to load nothing, so the first row is not made: the
+/// counts are what that run is for.
 fn the_warmed_runs_ran_native_code(
     tally: &mut Tally,
     case: &Case,
@@ -2409,10 +2563,14 @@ fn the_warmed_runs_ran_native_code(
         }
         Said::Warmed { functions, bytes } => {
             let first = runs.iter().find(|r| r.plain).and_then(WarmedRun::line);
+            let ran_a_typed_entry = runs
+                .iter()
+                .any(|r| r.line().is_some_and(|l| l.unit == Unit::Ran));
             let counts = Cherry {
                 warmed: 1,
                 loaded: usize::from(first.is_some_and(|l| l.loaded)),
                 ran: usize::from(first.is_some_and(|l| l.steps > 0)),
+                typed: usize::from(ran_a_typed_entry),
             };
             tally.cherry.add(counts);
             if !generated(case) {
@@ -2421,9 +2579,9 @@ fn the_warmed_runs_ran_native_code(
             if runs.is_empty() || way == WarmedWay::OffNative {
                 return;
             }
-            let fell_back: Vec<&WarmedRun> = runs
+            let wrong: Vec<(&WarmedRun, String)> = runs
                 .iter()
-                .filter(|r| !r.line().is_some_and(|l| l.loaded))
+                .filter_map(|r| Some((r, wrong_with_a_warmed_run(&r.lines)?)))
                 .collect();
             report(
                 tally,
@@ -2433,13 +2591,21 @@ fn the_warmed_runs_ran_native_code(
                     if *functions == 1 { "" } else { "s" },
                     runs.len()
                 ),
-                fell_back.is_empty(),
+                wrong.is_empty(),
                 || {
+                    let mut lines: Vec<String> = wrong
+                        .iter()
+                        .take(5)
+                        .map(|(r, why)| format!("  cig {}: {why}: {:?}", r.what, r.lines))
+                        .collect();
+                    if wrong.len() > 5 {
+                        lines.push(format!("  and {} more runs", wrong.len() - 5));
+                    }
                     format!(
-                        "cig cherry warm warmed the script, and {} of the {} runs after it did not say, in one line, that they loaded its native code:\n{}",
-                        fell_back.len(),
+                        "cig cherry warm warmed the script, and {} of the {} runs after it did not run as a warmed run does:\n{}",
+                        wrong.len(),
                         runs.len(),
-                        listed(&fell_back)
+                        lines.join("\n")
                     )
                 },
             );
@@ -2472,8 +2638,9 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The suite's own check, before it compares anything, that it reads what
 /// `cig cherry warm` prints and what a run writes to its stats file as
 /// cig writes them: the two lines of `warm`, in the singular and the
-/// plural, and a stats line by its names. A line it does not know is not
-/// read as either.
+/// plural, the two lines `--verbose` adds for typed entries that were not
+/// kept, and a stats line by its names, with what is wrong in one and
+/// what is not. A line it does not know is not read as any of them.
 fn knows_what_warm_says() {
     let said = |code: i32, stdout: &str| {
         what_warm_said(
@@ -2528,25 +2695,69 @@ fn knows_what_warm_says() {
         );
     }
     assert_eq!(
-        native_line("attached=2 loaded=yes entered=1 steps=3004"),
+        kept_its_loops_alone(
+            "this cig-cherry has no typed entries: kept its loops alone\nfn0 body 1988\nfn1 body 5936\ntotal bodies 2 functions 2 bytes 7924\n"
+        ),
+        ["this cig-cherry has no typed entries: kept its loops alone"]
+    );
+    assert_eq!(
+        kept_its_loops_alone(
+            "cig-cherry lowered a.cig to another module: kept its loops alone\nfn0 body 1988\ntotal bodies 1 functions 2 bytes 1988\n"
+        ),
+        ["cig-cherry lowered a.cig to another module: kept its loops alone"]
+    );
+    for kept in [
+        "",
+        "fn0 body 1988\nfn1 entry (int) -> int\nfn1 body 5936\ntotal entries 1 bodies 2 functions 2 bytes 8430\n",
+        "fn0 none: it has no loop\nfn1 entry (int, int) -> int\ntotal entries 1 bodies 0 functions 2 bytes 162\n",
+        "fn0 none: it has no loop\ntotal bodies 0 functions 1 bytes 0\n",
+    ] {
+        assert!(
+            kept_its_loops_alone(kept).is_empty(),
+            "the suite reads this as cig cherry warm keeping a script's loops alone: {kept:?}"
+        );
+    }
+    assert_eq!(
+        native_line("attached=2 loaded=yes entered=1 steps=3004 refused=0 entries=0 unit=no"),
         Some(NativeLine {
+            attached: 2,
             loaded: true,
-            steps: 3004
+            steps: 3004,
+            refused: 0,
+            unit: Unit::NotAsked
         })
     );
     assert_eq!(
-        native_line("attached=0 loaded=no entered=0 steps=0"),
+        native_line("attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"),
         Some(NativeLine {
+            attached: 1,
+            loaded: true,
+            steps: 0,
+            refused: 0,
+            unit: Unit::Ran
+        })
+    );
+    assert_eq!(
+        native_line("attached=0 loaded=no entered=0 steps=0 refused=3 entries=2 unit=refused"),
+        Some(NativeLine {
+            attached: 0,
             loaded: false,
-            steps: 0
+            steps: 0,
+            refused: 3,
+            unit: Unit::Refused
         })
     );
     for line in [
         "",
-        "attached=2 loaded=yes entered=1",
-        "attached=2 loaded=maybe entered=1 steps=3",
-        "attached=2 loaded=yes entered=1 steps=many",
-        "loaded=yes steps=3",
+        "attached=2 loaded=yes entered=1 steps=3004",
+        "attached=2 loaded=yes entered=1 refused=0 entries=0 unit=no",
+        "attached=2 loaded=maybe entered=1 steps=3 refused=0 entries=0 unit=no",
+        "attached=2 loaded=yes entered=1 steps=many refused=0 entries=0 unit=no",
+        "attached=2 loaded=yes entered=1 steps=3 refused=none entries=0 unit=no",
+        "attached=2 loaded=yes entered=1 steps=3 refused=0 entries=0 unit=maybe",
+        "attached=2 loaded=yes entered=1 steps=3 refused=0 unit=no",
+        "attached=2 loaded=yes entered=1 steps=3 refused=0 entries=0",
+        "loaded=yes steps=3 unit=yes",
     ] {
         assert_eq!(
             native_line(line),
@@ -2554,23 +2765,79 @@ fn knows_what_warm_says() {
             "the suite reads this as a stats line: {line:?}"
         );
     }
+    // What a warmed run may have written, and what it may not.
+    let wrong = |lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        wrong_with_a_warmed_run(&lines)
+    };
+    for right in [
+        // A loop's body, entered.
+        "attached=1 loaded=yes entered=1 steps=40000 refused=0 entries=0 unit=no",
+        // A function with a loop, called through its typed entry.
+        "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes",
+        // Typed entries alone, and a run that ended before a call one takes.
+        "attached=0 loaded=no entered=0 steps=0 refused=0 entries=2 unit=no",
+        // Typed entries alone, and a call that ran one.
+        "attached=0 loaded=yes entered=0 steps=0 refused=0 entries=2 unit=yes",
+    ] {
+        assert_eq!(
+            wrong(&[right]),
+            None,
+            "the suite takes this line of a warmed run for a failure: {right:?}"
+        );
+    }
+    for (lines, why) in [
+        (&[][..], "no stats line"),
+        (&["attached=1 loaded=yes"][..], "does not read"),
+        (
+            &[
+                "attached=1 loaded=yes entered=1 steps=9 refused=0 entries=0 unit=no",
+                "attached=1 loaded=yes entered=1 steps=9 refused=0 entries=0 unit=no",
+            ][..],
+            "2 stats lines",
+        ),
+        (
+            &["attached=2 loaded=yes entered=1 steps=9 refused=1 entries=0 unit=no"][..],
+            "(refused)",
+        ),
+        (
+            &["attached=1 loaded=yes entered=1 steps=9 refused=0 entries=2 unit=refused"][..],
+            "(unit=refused)",
+        ),
+        (
+            &["attached=1 loaded=no entered=0 steps=0 refused=0 entries=2 unit=no"][..],
+            "(loaded=no)",
+        ),
+        (
+            &["attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no"][..],
+            "(loaded=no)",
+        ),
+    ] {
+        assert!(
+            wrong(lines).is_some_and(|said| said.contains(why)),
+            "the suite does not take this of a warmed run for a failure ({why}): {lines:?}: {:?}",
+            wrong(lines)
+        );
+    }
 }
 
-/// A loop at the top level and a loop in a function, each of which the
-/// plan gives native code: the script of the suite's own check of the
-/// warmed way.
+/// A loop at the top level, which the plan gives native code, and a
+/// function called with an int, which has a typed entry: the script of
+/// the suite's own check of the warmed way.
 const OWN_LOOPS: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t\n}\nroll total = 0\nfor i in 0..1000 {\n  total += i\n}\nexhale total + sum(1000)\n";
 
 /// The suite's own check, before it compares anything, that the warmed
-/// way is what it takes it for, on a script of its own with two planned
-/// loops: `cig cherry warm` finds this build's `cig-cherry` and warms the
-/// script; a run after it says in its stats line that it loaded native
-/// code and counted steps there; the same run under `CIG_NATIVE=0` writes
-/// no line (what `DIFF_WARMED=off-native` leans on); and all three say
-/// what the tree-walker says. Without it, a cig with no `cig cherry`, a
-/// compiler that is not found or a stats line in other words would be a
-/// failure in every case, or, under a filter, where there are no floors,
-/// no failure at all.
+/// way is what it takes it for, on a script of its own with a planned
+/// loop and a typed function: `cig cherry warm` finds this build's
+/// `cig-cherry`, warms the script and keeps its typed entries; a run
+/// after it says in its stats line that it loaded native code, counted
+/// steps in the loop's and ran a typed entry, with nothing refused; the
+/// same run under `CIG_NATIVE=0` writes no line (what
+/// `DIFF_WARMED=off-native` leans on); and all three say what the
+/// tree-walker says. Without it, a cig with no `cig cherry`, a compiler
+/// that is not found or has no typed entries, or a stats line in other
+/// words would be a failure in every case, or, under a filter, where
+/// there are no floors, no failure at all.
 fn knows_a_warmed_run(tools: &Tools) {
     let sb = tempfile::tempdir().expect("tempdir");
     let work = sb.path().join("work");
@@ -2608,7 +2875,12 @@ fn knows_a_warmed_run(tools: &Tools) {
             .unwrap_or_default();
         (out, lines)
     };
-    let (warm, _) = cig(&["cherry", "warm", "loops.cig"], None);
+    let (warm, _) = cig(&["cherry", "warm", "--verbose", "loops.cig"], None);
+    let alone = kept_its_loops_alone(&warm.stderr);
+    assert!(
+        alone.is_empty(),
+        "the warmed way cannot be checked: cig cherry warm kept none of the typed entries of the suite's own script ({alone:?}): {warm:?}\nDIFF_WARMED=0 leaves the way out"
+    );
     match what_warm_said("loops.cig", &warm) {
         Ok(Said::Warmed { .. }) => {}
         Ok(Said::Nothing(why)) => panic!(
@@ -2624,8 +2896,9 @@ fn knows_a_warmed_run(tools: &Tools) {
         _ => None,
     };
     assert!(
-        line.is_some_and(|l| l.loaded && l.steps > 0),
-        "a run of the suite's own script after cig cherry warm did not say, in one stats line, that it loaded native code and counted steps there: {lines:?}\n{ran:?}"
+        line.is_some_and(|l| l.loaded && l.steps > 0 && l.unit == Unit::Ran)
+            && wrong_with_a_warmed_run(&lines).is_none(),
+        "a run of the suite's own script after cig cherry warm did not say, in one stats line, that it loaded native code, counted steps in a loop's and ran a typed entry, with nothing refused: {lines:?}\n{ran:?}"
     );
     let (off, off_lines) = cig(&["run", "loops.cig"], Some("0"));
     assert!(

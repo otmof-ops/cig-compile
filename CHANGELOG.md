@@ -5,6 +5,32 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The pinned cig moves to cig-script `86baabd`: a warmed script gets
+  its typed entries** (otmof-ops/cig-script#279). `cig cherry warm` now
+  asks `cig-cherry entries` first and keeps the typed entries it gives,
+  and `cig run` calls them. `fib` warmed executes 0.071 of its cold run's
+  instructions, where it executed what it did cold.
+  - **The differential suite learns the warmed run's new line,** which
+    now also says how many typed entries the kept code holds and whether
+    a call loaded their code (`entries=`, `unit=`). A run that made no
+    call a typed entry could take, as a run stopped by a step budget of
+    one or two has not, passes with `loaded=no`; a run that refused
+    anything, or loaded nothing where there were loops, fails.
+  - **A third floor:** the suite's own scripts that ran a typed entry
+    (38 of the 46 warmed). The two others are set again by
+    the same rule: more scripts are warmed now, and fewer count steps in
+    a loop's body, because a function with a typed entry and a loop is
+    called through the entry, which runs its loop natively too.
+  - **No warmed script falls back to its loops alone:** `warm` runs with
+    `--verbose`, and a script whose typed entries were not kept fails the
+    suite with the line that says why. That would mean this compiler
+    lowers a script to another module than cig keeps for it.
+  - On the new pin: 4,381 rows the same and none different; 192
+    scripts warmed, 190 loaded, 75 ran steps in a loop's body,
+    143 ran a typed entry. With the warmed runs told to load nothing,
+    every row passes and all three floors fail.
+  - Decision 0009's last box is ticked.
+
 - **`cig-cherry entries`: a script's typed entries and bodies from its
   text** (otmof-ops/cig-script#279). The compiler `cig cherry warm`
   starts has a second command. `entries` reads a script's text on

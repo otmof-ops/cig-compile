@@ -236,13 +236,15 @@ lowers the text as `cig run` does and names the module that made in the
 section's footer, so a cig takes the answer only when that is the module it
 keeps. Its command line is in [Commands](docs/commands.md#cig-cherry). The differential suite runs every
 script that way too, warmed and then under `cig run`, holds each run to the
-tree-walker, and counts the runs that loaded native code
+tree-walker, and counts the runs that loaded native code and the runs that
+called a typed entry
 ([how it works](docs/how-it-works.md#the-differential-suite)).
 Measured on the 25 compute programs, a warmed script runs what its stage
 `c` program runs: a stage `c` program executes 0.99 of the warmed run's
 instructions over the 13 programs that have loops to compile, the 1%
-being its shorter start. `fib` is the exception (0.069), since its gain
-is a typed entry, which `entries` is there to give a warmed script
+being its shorter start. `fib`, whose gain is a typed entry, was the
+exception until `warm` asked `entries` for it: warmed now it executes 0.071
+of its cold run's instructions, and 1.007 of its stage `c` program's
 ([decision 0009](docs/decisions/0009-how-cig-cherry-runs.md#the-first-measurements-2026-12-04)).
 
 ## Licensing
