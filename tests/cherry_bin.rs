@@ -737,13 +737,50 @@ fn it_opens_no_file_of_its_own() {
     assert_eq!(paths, starting, "compiling opens what starting opens");
 }
 
+/// A script whose bodies, one for every function, are longer than a
+/// pipe holds: eight functions, each a loop of twenty-four statements.
+#[cfg(unix)]
+fn long_script() -> String {
+    let mut source = String::new();
+    for f in 0..8 {
+        source.push_str(&format!(
+            "pull sum{f}(n) {{\n  roll t = 0\n  for i in 0..n {{\n"
+        ));
+        for s in 0..24 {
+            source.push_str(&format!("    t += i * i % {}\n", 7 + s));
+        }
+        source.push_str("  }\n  snuff t\n}\n");
+    }
+    source.push_str("exhale sum0(3)\n");
+    source
+}
+
 /// A reader that has gone is a quiet exit: no line, and not the status
 /// of an answer that was given.
+///
+/// The answer is longer than a pipe holds, and the test checks that
+/// first, with a reader. A short answer can be written whole into the
+/// pipe's buffer whenever some other process still holds the pipe's
+/// reading end, and where a pipe is not made close-on-exec in one step
+/// (macOS) a child another test starts at that moment does hold it: the
+/// write then succeeds and the status is 0, which this test saw there
+/// once. A long answer cannot be written while nobody reads, whoever
+/// holds what: the writer waits, and is told the reader is gone when
+/// the last holder is.
 #[cfg(unix)]
 #[test]
 fn a_closed_standard_output_is_a_quiet_exit() {
-    let module = module_of(LOOPS);
-    let mut child = command(&["bodies", "--arch", name(host())])
+    /// Twice what a pipe holds on Linux and on macOS.
+    const LONGER_THAN_A_PIPE: usize = 128 * 1024;
+    let module = module_of(&long_script());
+    let every = ["bodies", "--arch", name(host()), "--rule", "every"];
+    let read = cherry(&every, &module);
+    assert!(
+        answer(&read).len() > LONGER_THAN_A_PIPE,
+        "the answer is {} bytes: a pipe could hold it, and the test would rest on nobody else holding the pipe",
+        read.out.len()
+    );
+    let mut child = command(&every)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
