@@ -5,6 +5,40 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-cherry`, a second executable: a bytecode module's bodies,
+  compiled.** `cig cherry warm` starts it. cig links no code
+  generator, so the generator stage `c` uses is given a command line
+  of its own: a module on standard input, a stage `c` section of its
+  bodies on standard output. How it runs, and why it is an
+  executable of its own, is
+  [decision 0009](docs/decisions/0009-how-cig-cherry-runs.md).
+  - **`cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>]
+    [--report]`** writes the body of every function the rule gives
+    one, with the module's hash and the rule in the section's footer,
+    and nothing at all when no function gets one. A body is byte for
+    byte the one `cigcompile build --stage c` makes of the same
+    module. `--report` adds a line a function to standard error.
+  - **`cig-cherry --versions`** prints nine lines, a name and a value
+    each: the package, the cig it was built against, the lowering and
+    its level, the bytecode format, the section's version and
+    interface, the generator (this package's version, `cig-codegen`'s
+    and Cranelift's, in one word) and the machines it compiles for.
+  - **What it reads.** Standard input and its arguments, and nothing
+    else: no file, no environment variable (`CIGCOMPILE_BODIES` is
+    `cigcompile build`'s), no clock. The module is parsed and verified
+    before the generator sees it.
+  - **Exit status.** `0` done, `2` usage, `3` the module was not
+    accepted, `4` the generator failed on it, `1` standard input or
+    standard output failed. Nothing is on standard output unless the
+    status is `0`.
+  - **Bodies are this version's scope.** An entry, a function compiled
+    whole for its argument types, needs the script and is made by
+    `cigcompile build --stage c` alone.
+  - **In the library:** `cig_codegen::body_section` (a verified
+    module, its hash, a rule and a machine in; the section's bytes and
+    the report out), `cig_codegen::generator` and
+    `cig_codegen::VERSION`. `cigcompile build` is unchanged.
+
 - **The pinned cig moves to cig-script `5db25fa`**, the commit of
   cig-script's main that cig-cherry's first build is made against.
   - **Nothing here had to change for it.** The bytecode (format 2), the

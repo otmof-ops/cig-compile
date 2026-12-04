@@ -91,6 +91,7 @@ use cig_native::{value, Arch, Body, Rule, Stop};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::Verified;
 
 use crate::flow::{self, Flow};
 use crate::isa::target as target_isa;
@@ -328,6 +329,62 @@ pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Resul
         code,
         bodies: rows,
         rule,
+        report,
+    })
+}
+
+/// What [`body_section`] gives back.
+#[derive(Debug, Clone)]
+pub struct BodySection {
+    /// The section as [`cig_native::Section::to_bytes`] writes it; empty
+    /// when no function got a body.
+    pub bytes: Vec<u8>,
+    /// One outcome per function of the module, in pre-order.
+    pub report: Vec<BodyOutcome>,
+}
+
+/// A verified module's bodies as a section that holds nothing else:
+/// what compiles from a module someone kept, with no source and no IR
+/// in hand.
+///
+/// The bodies are [`bodies`]' (registers of proven type in machine
+/// registers), joined into a section for `arch` with no entry and no
+/// site, `hash` (the module's own, [`cig_bytecode::module_hash`] of its
+/// bytes) and `rule` in its footer. When no function gets a body there
+/// is no section: the bytes are empty and the report says why, function
+/// by function.
+///
+/// The module comes as [`Verified`], which only the verifier makes: the
+/// reading of a function's control flow ([`flow`]) relies on what the
+/// verifier checked.
+///
+/// [`cig_bytecode::module_hash`]: cigscript::cig_bytecode::module_hash
+pub fn body_section(
+    module: &Verified<'_>,
+    hash: [u8; 32],
+    rule: Rule,
+    arch: Arch,
+) -> Result<BodySection, Error> {
+    let mut made = bodies(module.module(), rule, arch)?;
+    let report = std::mem::take(&mut made.report);
+    if made.bodies.is_empty() {
+        return Ok(BodySection {
+            bytes: Vec::new(),
+            report,
+        });
+    }
+    let mut section = cig_native::Section {
+        arch,
+        module: hash,
+        code: Vec::new(),
+        entries: Vec::new(),
+        sites: Vec::new(),
+        bodies: Vec::new(),
+        rule: Rule::None,
+    };
+    made.join(&mut section)?;
+    Ok(BodySection {
+        bytes: section.to_bytes()?,
         report,
     })
 }

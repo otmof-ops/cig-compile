@@ -390,6 +390,84 @@ Flags:
 
 `--brew` needs macOS or Linux assets; `--scoop` needs Windows ones.
 
+## `cig-cherry`
+
+A second executable of this package, beside `cigcompile`. `cig cherry
+warm` starts it; it is not a command to run by hand. cig links no code
+generator, so this is how it gets a script's hot loops compiled: the
+generator stage `c` uses (`crates/cig-codegen`), with a bytecode module
+going in and a section of machine code coming out.
+
+```
+cig-cherry --versions
+cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
+```
+
+**`--versions`** prints what the executable was built from, a name and
+a value a line with one space between them, and exits `0`:
+
+```
+cig-cherry 0.5.1
+cigscript 1.25.0
+lowering 1
+level 1
+bytecode 2
+section 2
+interface 2
+generator cigcompile-0.5.1+cig-codegen-0.1.0+cranelift-0.137.3
+arch x86-64 aarch64
+```
+
+`cig-cherry` is this package's version and `cigscript` the cig it was
+built against. `lowering`, `level` and `bytecode` are the lowering's
+version, its default level and the bytecode format a module must be
+of. `section` and `interface` are the `native` section's version and
+the version of what machine code and cig's VM share. `generator` is
+one word for what makes the code (this package's version, the code
+generator's and Cranelift's), and `arch` lists the machines `--arch`
+takes.
+
+**`bodies`** reads one bytecode module, whole, from standard input: the
+bytes cig keeps for a script, as a program's `bytecode` section holds
+them. It writes one stage `c` section to standard output, as a
+program's `native` section is laid out: the body of every function the
+rule gives one, in the module's order of functions, no entry and no
+site, and the module's hash and the rule in its footer. When no
+function gets a body it writes nothing at all.
+
+- `--arch` names the machine the code is for. Either is compiled on
+  any machine.
+- `--rule loops`, the default, is what a stage `c` build uses: a
+  function gets a body when one of its loops is faster as machine
+  code. `--rule every` gives every function a body, for tests and
+  measurements.
+- `--report` adds to standard error a line a function, `fn<i> body
+  <bytes>` or `fn<i> none: <why>` (`fn0` is the top level), and then
+  `total bodies <n> functions <m> bytes <b>`. Without it a run that
+  succeeds writes nothing there.
+
+A body here is, byte for byte, the body `cigcompile build --stage c`
+makes of the same module. Bodies are all this version makes: an entry
+(a function compiled whole for its argument types) is compiled from
+the script, which a module does not carry.
+
+The answer depends on standard input and the arguments alone. The
+executable opens no file and reads no environment variable
+(`CIGCOMPILE_BODIES` is `cigcompile build`'s, and changes nothing
+here) and no clock, so the same module gives the same bytes on any
+machine. The module is parsed and verified before the generator sees
+it. Nothing is written to standard output until the whole answer
+exists, so a run that fails leaves nothing there, and says what failed
+in one line on standard error.
+
+| code | meaning |
+|---|---|
+| `0` | done: a section, or nothing where no function gets a body |
+| `1` | standard input could not be read, or standard output could not be written (a reader that has gone gets no line) |
+| `2` | a usage error |
+| `3` | the module was not accepted: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify |
+| `4` | the code generator failed on the module: a defect in it |
+
 ## Exit codes
 
 cigcompile shares cig's exit codes for the same things:

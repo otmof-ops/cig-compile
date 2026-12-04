@@ -131,6 +131,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Native code in a program](docs/decisions/0006-native-code-in-a-program.md) | see where native code lives in a program, how it is loaded and called, and how it leaves |
 | [Where the pieces live](docs/decisions/0007-where-the-pieces-live.md) | see which crate holds the inference, the code generator and the loader |
 | [Native code on the VM's frame](docs/decisions/0008-native-code-on-the-vms-frame.md) | see how every function gets native code: it runs on the VM's frame, and the bytecode goes on wherever it stops |
+| [How cig-cherry runs](docs/decisions/0009-how-cig-cherry-runs.md) | see why the compiler `cig cherry warm` starts is an executable of its own, and what it compiles |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in
@@ -223,6 +224,15 @@ library of the version it pins, and the programs it makes are cig of that
 version with the script inside. The lexicon, the rules the kernel keeps and
 the payload format a program carries ([PROGRAMS.md](https://github.com/otmof-ops/cig-script/blob/main/docs/PROGRAMS.md))
 are there. Later, CigarScript will compile here too.
+
+The package builds a second executable for cig's own use, **`cig-cherry`**:
+`cig cherry warm` starts it to compile a script's hot loops with the code
+generator stage `c` uses. It takes a bytecode module on standard input and
+writes the module's bodies as a stage `c` section on standard output. Bodies
+are the scope of this first version: a function compiled whole for its
+argument types (an entry) is made by `cigcompile build --stage c` alone,
+which has the script to infer the types from. Its command line is in
+[Commands](docs/commands.md#cig-cherry).
 
 ## Licensing
 
