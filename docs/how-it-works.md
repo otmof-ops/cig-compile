@@ -323,6 +323,14 @@ the way cargo links it on this machine; a build that wants to ship
 cig-runtime beside cigcompile as a static Linux runtime builds it
 for the musl target, as the README says.
 
+`cig-cherry` is a third `[[bin]]`, and it is not part of building a
+program: it is the code generator behind a command line, for cig to
+start. Its source (`src/bin/cig-cherry.rs`) reads the command line and
+a module, has cig's own parser and verifier accept the module, and
+calls `cig_codegen::body_section`, which is where a verified module
+becomes a section's bytes. It shares nothing with `cigcompile build`
+but that crate ([its command line](commands.md#cig-cherry)).
+
 ## The tests
 
 `tests/` holds the end-to-end suite as ordinary Rust tests, plus the

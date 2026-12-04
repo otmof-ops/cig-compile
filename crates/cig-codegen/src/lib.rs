@@ -52,10 +52,23 @@ mod plan;
 mod qualify;
 pub mod types;
 
-pub use body::{bodies, bodies_as, Bodies, BodyOutcome, Mode};
+pub use body::{bodies, bodies_as, body_section, Bodies, BodyOutcome, BodySection, Mode};
 pub use cig_native::Rule;
 pub use isa::{target as target_isa, triple_of, IsaError};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
+
+/// This crate's version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What makes the code, as one word with no space in it: this crate's
+/// version and Cranelift's. Code kept from one build of the generator
+/// is named by it, so that another build's is told apart.
+pub fn generator() -> String {
+    format!(
+        "cig-codegen-{VERSION}+cranelift-{}",
+        cranelift_codegen::VERSION
+    )
+}
 
 /// What [`compile`] gives back.
 pub struct Output {

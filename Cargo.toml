@@ -46,6 +46,13 @@ path = "src/main.rs"
 name = "cig-runtime"
 path = "src/bin/cig-runtime.rs"
 
+# What `cig cherry warm` starts to compile a script's hot code: a bytecode
+# module on standard input, a stage c section of its bodies on standard
+# output. cig links no code generator; this executable is the one it uses.
+[[bin]]
+name = "cig-cherry"
+path = "src/bin/cig-cherry.rs"
+
 [features]
 # A bench-only build of the runtime that counts allocations (#30):
 # `cargo build --release --bin cig-runtime --features alloc-count`.
