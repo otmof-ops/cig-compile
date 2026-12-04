@@ -5,6 +5,27 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The pinned cig moves to cig-script `5db25fa`**, the commit of
+  cig-script's main that cig-cherry's first build is made against.
+  - **Nothing here had to change for it.** The bytecode (format 2), the
+    lowering (version 1), the `native` section (version 2, interface
+    2), the layout of a value in a frame and the appended program's
+    format are what they were at `da5cd6f`, and cig is still 1.25.0.
+    The code generator and the compiler build against the new commit
+    as they stand.
+  - **What a program gets from it.** A program runs on the runtime it
+    was built with, so this reaches programs built from here on: the
+    VM's general path charges a step with a compare and a subtraction,
+    as its fast loops do (otmof-ops/cig-script#301). It is what runs a
+    function whose registers carry cells, in a stage `b` program and
+    in everything of a stage `c` program that has no machine code.
+  - **What is in the runtime and not used by a program.** `cig-native`
+    names all eleven tags of a value and has a set of tags in sixteen
+    bits, `tagset::TagSet` (otmof-ops/cig-script#291); the VM can
+    record what a function's sites saw, and `cig __feedback` prints it
+    (otmof-ops/cig-script#296, otmof-ops/cig-script#298). A compiled
+    program records nothing, whatever its environment asks for.
+
 - **The plan no longer weighs what the interpreter does not run** (#117).
   After an instruction that reads or writes a list's element the
   bytecode carries one or two `nop`s. The VM goes past them without
