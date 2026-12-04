@@ -226,13 +226,15 @@ the payload format a program carries ([PROGRAMS.md](https://github.com/otmof-ops
 are there. Later, CigarScript will compile here too.
 
 The package builds a second executable for cig's own use, **`cig-cherry`**:
-`cig cherry warm` starts it to compile a script's hot loops with the code
-generator stage `c` uses. It takes a bytecode module on standard input and
-writes the module's bodies as a stage `c` section on standard output. Bodies
-are the scope of this first version: a function compiled whole for its
-argument types (an entry) is made by `cigcompile build --stage c` alone,
-which has the script to infer the types from. Its command line is in
-[Commands](docs/commands.md#cig-cherry). The differential suite runs every
+`cig cherry warm` starts it to compile a script's hot code with the code
+generator stage `c` uses. It has two commands. `bodies` takes a bytecode
+module on standard input and writes the module's bodies as a stage `c`
+section on standard output. `entries` takes a script's text and writes the
+section a stage `c` program would carry for it: typed entries (functions
+compiled whole for their argument types), their sites, and the bodies. It
+lowers the text as `cig run` does and names the module that made in the
+section's footer, so a cig takes the answer only when that is the module it
+keeps. Its command line is in [Commands](docs/commands.md#cig-cherry). The differential suite runs every
 script that way too, warmed and then under `cig run`, holds each run to the
 tree-walker, and counts the runs that loaded native code
 ([how it works](docs/how-it-works.md#the-differential-suite)).
@@ -240,7 +242,7 @@ Measured on the 25 compute programs, a warmed script runs what its stage
 `c` program runs: a stage `c` program executes 0.99 of the warmed run's
 instructions over the 13 programs that have loops to compile, the 1%
 being its shorter start. `fib` is the exception (0.069), since its gain
-is a typed entry
+is a typed entry, which `entries` is there to give a warmed script
 ([decision 0009](docs/decisions/0009-how-cig-cherry-runs.md#the-first-measurements-2026-12-04)).
 
 ## Licensing

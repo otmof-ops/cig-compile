@@ -394,13 +394,14 @@ Flags:
 
 A second executable of this package, beside `cigcompile`. `cig cherry
 warm` starts it; it is not a command to run by hand. cig links no code
-generator, so this is how it gets a script's hot loops compiled: the
+generator, so this is how it gets a script's hot code compiled: the
 generator stage `c` uses (`crates/cig-codegen`), with a bytecode module
-going in and a section of machine code coming out.
+or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
 cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -447,26 +448,50 @@ function gets a body it writes nothing at all.
   succeeds writes nothing there.
 
 A body here is, byte for byte, the body `cigcompile build --stage c`
-makes of the same module. Bodies are all this version makes: an entry
-(a function compiled whole for its argument types) is compiled from
-the script, which a module does not carry.
+makes of the same module. Bodies are all `bodies` makes: an entry (a
+function compiled whole for its argument types) is compiled from the
+script, which a module does not carry. The module is parsed and
+verified before the generator sees it.
 
-The answer depends on standard input and the arguments alone. The
-executable opens no file and reads no environment variable
+**`entries`** reads one script's text, whole, from standard input, and
+writes the section a stage `c` program carries for that text: its
+typed entries with their sites, and its bodies after them. When the
+script gets neither an entry nor a body it writes nothing at all.
+
+- The text is lowered as `cig run` lowers it: parsed, checked with no
+  extra name, and lowered under the file name `""` at the default
+  level. So the footer names the hash of the module cig keeps for the
+  script, and a cig can hold the answer to that: it takes the section
+  only when the footer's module is its own.
+- `--arch` and `--rule` are `bodies`' own. A typed entry does not
+  depend on the rule.
+- `--report` adds to standard error a line for each typed entry,
+  `fn<i> entry <argument types> -> <result type>`, a line a body,
+  `fn<i> body <bytes>`, a line for each function that gets neither,
+  `fn<i> none: <why>`, and then
+  `total entries <n> bodies <n> functions <m> bytes <b>`.
+
+The code, the entries, the sites and the bodies are, byte for byte,
+those of the program `cigcompile build --stage c` makes of the same
+text: one function of the generator makes both. Only the footer's
+module hash differs, because a program is lowered under its file's
+name and a script under `""`.
+
+Either command's answer depends on standard input and the arguments
+alone. The executable opens no file and reads no environment variable
 (`CIGCOMPILE_BODIES` is `cigcompile build`'s, and changes nothing
-here) and no clock, so the same module gives the same bytes on any
-machine. The module is parsed and verified before the generator sees
-it. Nothing is written to standard output until the whole answer
+here) and no clock, so the same input gives the same bytes on any
+machine. Nothing is written to standard output until the whole answer
 exists, so a run that fails leaves nothing there, and says what failed
 in one line on standard error.
 
 | code | meaning |
 |---|---|
-| `0` | done: a section, or nothing where no function gets a body |
+| `0` | done: a section, or nothing where there is nothing to compile |
 | `1` | standard input could not be read, or standard output could not be written (a reader that has gone gets no line) |
-| `2` | a usage error |
-| `3` | the module was not accepted: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify |
-| `4` | the code generator failed on the module: a defect in it |
+| `2` | a usage error. A `cig-cherry` from before `entries` answers that command with this, which is how cig tells an older compiler |
+| `3` | the input was not accepted. A module: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify. A script: it is not UTF-8, does not parse, does not check, or holds something the lowering does not take |
+| `4` | the code generator failed on the input, or the lowering did: a defect |
 
 What it compiles is held to the tree-walker by the differential suite,
 which runs every script warmed (`cig cherry warm`, then `cig run`) where

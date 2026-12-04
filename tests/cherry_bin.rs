@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! `cig-cherry` as it is built: a bytecode module on standard input, a
-//! stage c section of bodies on standard output, and the versions answer
-//! `cig cherry warm` reads before it sends a module.
+//! `cig-cherry` as it is built: a bytecode module on standard input and a
+//! stage c section of its bodies on standard output (`bodies`); a script's
+//! text on standard input and the section a stage c program carries for it
+//! on standard output (`entries`); and the versions answer `cig cherry
+//! warm` reads before it sends either.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -735,13 +737,50 @@ fn it_opens_no_file_of_its_own() {
     assert_eq!(paths, starting, "compiling opens what starting opens");
 }
 
+/// A script whose bodies, one for every function, are longer than a
+/// pipe holds: eight functions, each a loop of twenty-four statements.
+#[cfg(unix)]
+fn long_script() -> String {
+    let mut source = String::new();
+    for f in 0..8 {
+        source.push_str(&format!(
+            "pull sum{f}(n) {{\n  roll t = 0\n  for i in 0..n {{\n"
+        ));
+        for s in 0..24 {
+            source.push_str(&format!("    t += i * i % {}\n", 7 + s));
+        }
+        source.push_str("  }\n  snuff t\n}\n");
+    }
+    source.push_str("exhale sum0(3)\n");
+    source
+}
+
 /// A reader that has gone is a quiet exit: no line, and not the status
 /// of an answer that was given.
+///
+/// The answer is longer than a pipe holds, and the test checks that
+/// first, with a reader. A short answer can be written whole into the
+/// pipe's buffer whenever some other process still holds the pipe's
+/// reading end, and where a pipe is not made close-on-exec in one step
+/// (macOS) a child another test starts at that moment does hold it: the
+/// write then succeeds and the status is 0, which this test saw there
+/// once. A long answer cannot be written while nobody reads, whoever
+/// holds what: the writer waits, and is told the reader is gone when
+/// the last holder is.
 #[cfg(unix)]
 #[test]
 fn a_closed_standard_output_is_a_quiet_exit() {
-    let module = module_of(LOOPS);
-    let mut child = command(&["bodies", "--arch", name(host())])
+    /// Twice what a pipe holds on Linux and on macOS.
+    const LONGER_THAN_A_PIPE: usize = 128 * 1024;
+    let module = module_of(&long_script());
+    let every = ["bodies", "--arch", name(host()), "--rule", "every"];
+    let read = cherry(&every, &module);
+    assert!(
+        answer(&read).len() > LONGER_THAN_A_PIPE,
+        "the answer is {} bytes: a pipe could hold it, and the test would rest on nobody else holding the pipe",
+        read.out.len()
+    );
+    let mut child = command(&every)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -766,4 +805,494 @@ fn a_closed_standard_output_is_a_quiet_exit() {
         .read_to_string(&mut err)
         .unwrap();
     assert_eq!((status.code(), err.as_str()), (Some(1), ""));
+}
+
+/// Recursive calls on ints and no loop: typed entries and no body.
+const FIB: &str = include_str!("../bench/fib.cig");
+
+/// The scripts `entries` is held to a compiled program on: typed
+/// entries alone, typed entries and bodies, several rows of argument
+/// types a function, typed functions that call one another, and bodies
+/// alone, of a script whose code is another at another level.
+const SCRIPTS: [(&str, &str); 5] = [
+    ("fib", FIB),
+    (
+        "ranges",
+        include_str!("corpus/typed/loop-for-three-ranges.cig"),
+    ),
+    ("mixed", include_str!("corpus/typed/mixed-ops.cig")),
+    ("mutual", include_str!("corpus/typed/recursion-mutual.cig")),
+    ("mandel", include_str!("../bench/mandel.cig")),
+];
+
+fn entries(source: &[u8], arch: Arch, more: &[&str]) -> Ran {
+    let mut args = vec!["entries", "--arch", name(arch)];
+    args.extend_from_slice(more);
+    cherry(&args, source)
+}
+
+/// A script as `cig run` lowers it, made in this process: parsed,
+/// checked with no extra name, and lowered under the file name `""` at
+/// the default level, with the IR native code is compiled from.
+fn lowered(source: &str) -> cigscript::lower::Lowered {
+    let program = cigscript::syntax::parse(source).expect("the script parses");
+    assert!(
+        cigscript::check::check(&program, &[]).errors.is_empty(),
+        "the script checks"
+    );
+    let kept = cigscript::lower::module_bytes(&program, "").expect("the script lowers");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", cigscript::lower::DEFAULT_LEVEL)
+        .expect("the script lowers with its IR");
+    assert_eq!(lowered.bytes, kept, "one module either way");
+    lowered
+}
+
+/// The module `cig` keeps for a script.
+fn kept(source: &str) -> Vec<u8> {
+    lowered(source).bytes
+}
+
+/// What the library gives for a script: `None` when it compiles no
+/// entry and no body.
+fn section_of(source: &str, rule: Rule, arch: Arch) -> Option<Vec<u8>> {
+    let made =
+        cig_codegen::script_section(&lowered(source), arch, rule, cig_codegen::Mode::Promoted)
+            .expect("the generator");
+    match made.section.entries.is_empty() && made.section.bodies.is_empty() {
+        true => None,
+        false => Some(made.section.to_bytes().expect("a section")),
+    }
+}
+
+/// A type as the report names it.
+fn ty(t: cig_native::Ty) -> &'static str {
+    match t {
+        cig_native::Ty::Null => "null",
+        cig_native::Ty::Bool => "bool",
+        cig_native::Ty::Int => "int",
+        cig_native::Ty::Float => "float",
+    }
+}
+
+/// What `entries` writes for a script is what a compiled program
+/// carries for it: for five scripts, the code, the entries, the sites
+/// and the bodies of the answer are those of the section in the program
+/// `cigcompile build --stage c` makes of the same text, and the two
+/// differ in nothing but the module their footers name (a program's
+/// module holds its script's name; the answer's holds `""`).
+#[test]
+fn entries_of_a_script_are_the_stage_c_section() {
+    if !NATIVE {
+        println!("skipped: `cigcompile build --stage c` makes native code on Linux x86-64 and aarch64 only");
+        return;
+    }
+    let (mut with_entries, mut with_bodies, mut with_both) = (0, 0, 0);
+    for (script, source) in SCRIPTS {
+        let (module, native) = built(script, source);
+        let theirs = Section::parse(&native).expect("the program's section");
+        assert_eq!(Some(theirs.module), bc::module_hash(&module), "{script}");
+        let r = entries(source.as_bytes(), host(), &[]);
+        let ours = Section::parse(answer(&r)).expect("a section");
+        assert_eq!(ours.code, theirs.code, "{script}: the code");
+        assert_eq!(ours.entries, theirs.entries, "{script}: the entries");
+        assert_eq!(ours.sites, theirs.sites, "{script}: the sites");
+        assert_eq!(ours.bodies, theirs.bodies, "{script}: the bodies");
+        assert_eq!(
+            (ours.arch, ours.rule),
+            (theirs.arch, theirs.rule),
+            "{script}"
+        );
+        assert_eq!(ours.rule, Rule::Loops, "{script}");
+        assert_ne!(
+            ours.module, theirs.module,
+            "{script}: a program is lowered under its script's name"
+        );
+        // Nothing else differs: with the program's module in its footer
+        // the answer is the program's section, byte for byte.
+        let renamed = Section {
+            module: theirs.module,
+            ..ours.clone()
+        };
+        assert_eq!(renamed.to_bytes().unwrap(), native, "{script}");
+        with_entries += usize::from(!ours.entries.is_empty());
+        with_bodies += usize::from(!ours.bodies.is_empty());
+        with_both += usize::from(!ours.entries.is_empty() && !ours.bodies.is_empty());
+        if script == "fib" {
+            assert!(
+                !ours.entries.is_empty() && ours.bodies.is_empty(),
+                "fib is typed entries alone: {} entries, {} bodies",
+                ours.entries.len(),
+                ours.bodies.len()
+            );
+        }
+    }
+    assert!(
+        with_entries >= 3 && with_bodies >= 2 && with_both >= 1,
+        "{with_entries} scripts with an entry, {with_bodies} with a body, {with_both} with both"
+    );
+}
+
+/// The footer names the module `cig` keeps for the script: the text
+/// lowered under the file name `""` at the default level, made here in
+/// the test's own process.
+#[test]
+fn the_footer_names_the_module_cig_keeps() {
+    for (script, source) in SCRIPTS
+        .into_iter()
+        .chain([("loops", LOOPS), ("plain", PLAIN)])
+    {
+        let module = kept(source);
+        let hash = bc::module_hash(&module).expect("a module");
+        let r = entries(source.as_bytes(), host(), &[]);
+        let bytes = answer(&r);
+        let s = Section::parse(bytes).expect("a section");
+        let t = Tables::parse(bytes).expect("its tables, as a runtime reads them");
+        assert_eq!(s.module, hash, "{script}");
+        assert_eq!(t.module, hash, "{script}");
+        assert_eq!(s.arch, host(), "{script}");
+        // Not the module of the same text under a name.
+        let named = module_of(source);
+        assert_ne!(bc::module_hash(&named), Some(s.module), "{script}");
+        // Every entry and every body is for a function of that module.
+        let count = functions(&bc::parse_module(&module).unwrap().main);
+        for e in &s.entries {
+            assert!((e.func as usize) < count, "{script}: entry of {}", e.func);
+            assert_ne!(e.func, 0, "{script}: the top level has no entry");
+        }
+        for b in &s.bodies {
+            assert!((b.func as usize) < count, "{script}: body of {}", b.func);
+        }
+    }
+}
+
+/// The answer is a function of the text and the arguments: the same
+/// every time, wherever it is run from and whatever its environment
+/// holds, and it is the library's.
+#[test]
+fn the_same_text_gives_the_same_bytes() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    for (script, source) in SCRIPTS {
+        let first = entries(source.as_bytes(), host(), &[]);
+        let first = answer(&first);
+        assert!(!first.is_empty(), "{script}");
+        let second = entries(source.as_bytes(), host(), &[]);
+        assert_eq!(first, answer(&second), "{script}: again");
+        // From another folder, with nothing in its environment.
+        let mut c = command(&["entries", "--arch", name(host())]);
+        c.env_clear().current_dir(elsewhere.path());
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            c.env("SystemRoot", root);
+        }
+        assert_eq!(
+            first,
+            answer(&run(c, source.as_bytes())),
+            "{script}: elsewhere"
+        );
+        assert_eq!(
+            Some(first),
+            section_of(source, Rule::Loops, host()).as_deref(),
+            "{script}: the library's function"
+        );
+    }
+}
+
+/// Nothing to compile answers with nothing: not an empty section.
+#[test]
+fn a_script_with_nothing_to_compile_gives_nothing() {
+    for (case, source) in [("hello", HELLO), ("no text at all", "")] {
+        let r = entries(source.as_bytes(), host(), &[]);
+        assert_eq!(answer(&r), b"", "{case}");
+        assert_eq!(section_of(source, Rule::Loops, host()), None, "{case}");
+        let there = entries(source.as_bytes(), other(host()), &[]);
+        assert_eq!(answer(&there), b"", "{case}");
+    }
+}
+
+/// What `cig run` would not run as a module is refused with status 3,
+/// in one line, before the generator: text that is not UTF-8, that does
+/// not parse, that does not check, and a script the lowering declines.
+#[test]
+fn a_script_that_does_not_parse_or_check_is_status_three() {
+    // Not UTF-8.
+    let mut bytes = LOOPS.as_bytes().to_vec();
+    bytes.extend_from_slice(b"exhale \"\xff\"\n");
+    assert!(std::str::from_utf8(&bytes).is_err());
+    // It does not parse.
+    let syntax = "pull sum(n {\n  snuff n\n}\n";
+    let parse = cigscript::syntax::parse(syntax).expect_err("it does not parse");
+    // It parses and does not check.
+    let unchecked = "exhale nobody_made_this + 1\n";
+    let program = cigscript::syntax::parse(unchecked).expect("it parses");
+    let check = cigscript::check::check(&program, &[]).errors;
+    assert!(!check.is_empty(), "it does not check");
+    // It parses and checks, and the lowering declines it: a function
+    // called before a name it reads is declared.
+    let declined = "main()\nstick LIMIT = 10\npull main() { exhale LIMIT }\n";
+    let program = cigscript::syntax::parse(declined).expect("it parses");
+    assert!(
+        cigscript::check::check(&program, &[]).errors.is_empty(),
+        "it checks"
+    );
+    let stop =
+        match cigscript::lower::lowered_with_cir(&program, "", cigscript::lower::DEFAULT_LEVEL) {
+            Ok(_) => panic!("the lowering takes it"),
+            Err(stop) => stop,
+        };
+    assert!(!stop.bug, "declined, not a defect: {}", stop.what);
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("bytes that are not UTF-8", &bytes, "UTF-8"),
+        ("bad syntax", syntax.as_bytes(), &parse.message),
+        (
+            "a name nothing made",
+            unchecked.as_bytes(),
+            &check[0].message,
+        ),
+        (
+            "a script the lowering declines",
+            declined.as_bytes(),
+            &stop.what,
+        ),
+    ];
+    for (case, input, says) in cases {
+        for rule in ["loops", "every"] {
+            refused(&entries(input, host(), &["--rule", rule]), 3, says, case);
+            let reported = entries(input, host(), &["--rule", rule, "--report"]);
+            refused(&reported, 3, says, case);
+        }
+    }
+}
+
+/// `--report` adds its lines to standard error and changes no byte of
+/// standard output; without it standard error is empty. A line for each
+/// typed entry, a line for each body, a line for a function with
+/// neither that says why, in function order, and then the totals.
+#[test]
+fn entries_reports_when_asked_and_only_then() {
+    let (mut entry_lines, mut body_lines, mut none_lines) = (0, 0, 0);
+    for (source, rule) in [
+        (FIB, "loops"),
+        (LOOPS, "loops"),
+        (PLAIN, "loops"),
+        (PLAIN, "every"),
+        (HELLO, "loops"),
+    ] {
+        let quiet = entries(source.as_bytes(), host(), &["--rule", rule]);
+        let said = entries(source.as_bytes(), host(), &["--rule", rule, "--report"]);
+        assert_eq!(answer(&quiet), said.out.as_slice());
+        assert_eq!(said.code, Some(0));
+        let section = match said.out.is_empty() {
+            true => None,
+            false => Some(Section::parse(&said.out).unwrap()),
+        };
+        let typed: Vec<String> = section
+            .iter()
+            .flat_map(|s| &s.entries)
+            .map(|e| {
+                let args: Vec<&str> = e.args.iter().map(|t| ty(*t)).collect();
+                format!("fn{} entry ({}) -> {}", e.func, args.join(", "), ty(e.ret))
+            })
+            .collect();
+        let with_entry: Vec<u32> = section
+            .iter()
+            .flat_map(|s| &s.entries)
+            .map(|e| e.func)
+            .collect();
+        let with_body: Vec<u32> = section
+            .iter()
+            .flat_map(|s| &s.bodies)
+            .map(|b| b.func)
+            .collect();
+        let count = functions(&bc::parse_module(&kept(source)).unwrap().main);
+        let neither: Vec<u32> = (0..count as u32)
+            .filter(|f| !with_entry.contains(f) && !with_body.contains(f))
+            .collect();
+        let lines: Vec<&str> = said.err.lines().collect();
+        let (total, per) = lines.split_last().expect("a line of totals");
+        let (mut entry, mut body, mut none) = (Vec::new(), Vec::new(), Vec::new());
+        let mut last = 0u32;
+        for line in per {
+            let (func, rest) = line
+                .strip_prefix("fn")
+                .and_then(|l| l.split_once(' '))
+                .unwrap_or_else(|| panic!("{line:?}"));
+            let func: u32 = func.parse().unwrap_or_else(|_| panic!("{line:?}"));
+            assert!(func >= last, "in function order:\n{}", said.err);
+            last = func;
+            if rest.starts_with("entry ") {
+                entry.push(line.to_string());
+            } else if let Some(bytes) = rest.strip_prefix("body ") {
+                assert!(bytes.parse::<u32>().unwrap() > 0, "{line:?}");
+                body.push(func);
+            } else {
+                let why = rest
+                    .strip_prefix("none: ")
+                    .unwrap_or_else(|| panic!("{line:?}"));
+                assert!(!why.is_empty(), "{line:?}");
+                none.push(func);
+            }
+        }
+        assert_eq!(entry, typed, "the entries it names are the section's");
+        assert_eq!(body, with_body, "the bodies it names are the section's");
+        assert_eq!(none, neither, "a function with neither says why");
+        assert_eq!(
+            *total,
+            format!(
+                "total entries {} bodies {} functions {count} bytes {}",
+                typed.len(),
+                with_body.len(),
+                section.as_ref().map_or(0, |s| s.code.len())
+            )
+        );
+        entry_lines += entry.len();
+        body_lines += body.len();
+        none_lines += none.len();
+    }
+    assert!(
+        entry_lines > 0 && body_lines > 0 && none_lines > 0,
+        "each kind of line: {entry_lines} entry, {body_lines} body, {none_lines} none"
+    );
+}
+
+/// `CIGCOMPILE_BODIES` is `cigcompile build`'s switch: here it changes
+/// nothing, under either rule.
+#[test]
+fn cigcompile_bodies_changes_nothing_for_entries() {
+    for source in [PLAIN, FIB] {
+        for rule in ["loops", "every"] {
+            let args = [
+                "entries",
+                "--arch",
+                name(host()),
+                "--rule",
+                rule,
+                "--report",
+            ];
+            let plain = cherry(&args, source.as_bytes());
+            assert_eq!(plain.code, Some(0), "{}", plain.err);
+            assert!(!plain.out.is_empty());
+            for value in ["none", "loops", "every", "every-frame", "every-checked", ""] {
+                let mut c = command(&args);
+                c.env("CIGCOMPILE_BODIES", value);
+                let r = run(c, source.as_bytes());
+                assert_eq!(r.code, Some(0), "CIGCOMPILE_BODIES={value}: {}", r.err);
+                assert_eq!(r.out, plain.out, "CIGCOMPILE_BODIES={value} --rule {rule}");
+                assert_eq!(r.err, plain.err, "CIGCOMPILE_BODIES={value} --rule {rule}");
+            }
+        }
+    }
+}
+
+/// `--rule` changes the bodies and leaves the typed entries as they
+/// are, and the footer says which rule it was; the other architecture
+/// gets the same entries, in its own code.
+#[test]
+fn entries_under_each_rule_and_for_each_architecture() {
+    let default = entries(PLAIN.as_bytes(), host(), &[]);
+    let loops = entries(PLAIN.as_bytes(), host(), &["--rule", "loops"]);
+    assert_eq!(answer(&default), answer(&loops), "loops is the default");
+    let every = entries(PLAIN.as_bytes(), host(), &["--rule", "every"]);
+    assert_eq!(
+        Some(answer(&every)),
+        section_of(PLAIN, Rule::Every, host()).as_deref()
+    );
+    let (loops, every) = (
+        Section::parse(answer(&loops)).unwrap(),
+        Section::parse(answer(&every)).unwrap(),
+    );
+    assert_eq!((loops.rule, every.rule), (Rule::Loops, Rule::Every));
+    assert!(
+        every.bodies.len() > loops.bodies.len(),
+        "{} under every, {} under loops",
+        every.bodies.len(),
+        loops.bodies.len()
+    );
+    assert_eq!(every.entries, loops.entries);
+    assert_eq!(every.sites, loops.sites);
+
+    let there = other(host());
+    for source in [FIB, LOOPS] {
+        let here = entries(source.as_bytes(), host(), &[]);
+        let r = entries(source.as_bytes(), there, &[]);
+        assert_eq!(
+            Some(answer(&r)),
+            section_of(source, Rule::Loops, there).as_deref()
+        );
+        let (here, away) = (
+            Section::parse(answer(&here)).unwrap(),
+            Section::parse(answer(&r)).unwrap(),
+        );
+        assert_eq!((here.arch, away.arch), (host(), there));
+        assert_eq!(here.module, away.module);
+        assert!(!away.entries.is_empty());
+        let rows = |s: &Section| -> Vec<(u32, Vec<cig_native::Ty>, cig_native::Ty)> {
+            s.entries
+                .iter()
+                .map(|e| (e.func, e.args.clone(), e.ret))
+                .collect()
+        };
+        assert_eq!(rows(&here), rows(&away));
+        assert_ne!(here.code, away.code);
+    }
+}
+
+/// `entries` takes the options `bodies` takes and nothing else: no file
+/// name, since the text comes on standard input.
+#[test]
+fn entries_usage_is_status_two() {
+    let host = name(host());
+    let cases: [(&[&str], &str); 8] = [
+        (&["entries"], "--arch"),
+        (&["entries", "--arch"], "--arch"),
+        (&["entries", "--arch", "mips"], "mips"),
+        (
+            &["entries", "--arch", host, "--rule", "sometimes"],
+            "sometimes",
+        ),
+        (&["entries", "--arch", host, "--arch", host], "--arch"),
+        (&["entries", "--arch", host, "--quiet"], "--quiet"),
+        (&["entries", "--arch", host, "script.cig"], "script.cig"),
+        (&["entries", "bodies", "--arch", host], "bodies"),
+    ];
+    for (args, says) in cases {
+        refused(&cherry(args, FIB.as_bytes()), 2, says, &format!("{args:?}"));
+    }
+    let r = cherry(&["--help"], b"");
+    let said = String::from_utf8(answer(&r).to_vec()).unwrap();
+    assert!(
+        said.contains("cig-cherry entries --arch <x86-64|aarch64>"),
+        "{said}"
+    );
+}
+
+/// `entries` opens no file of its own either: what a run that only
+/// prints the versions opens, in the same order.
+#[cfg(target_os = "linux")]
+#[test]
+fn entries_opens_no_file_of_its_own() {
+    let has_strace = Command::new("strace")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_strace {
+        println!("skipped: strace is not installed");
+        return;
+    }
+    let args = ["entries", "--arch", name(host()), "--report"];
+    let plain = cherry(&args, LOOPS.as_bytes());
+    assert_eq!(plain.code, Some(0), "{}", plain.err);
+    assert!(!plain.out.is_empty());
+    let Some((traced, paths)) = opened(&args, LOOPS.as_bytes()) else {
+        return;
+    };
+    assert_eq!(
+        (traced.code, &traced.out, &traced.err),
+        (Some(0), &plain.out, &plain.err)
+    );
+    let Some((versions, starting)) = opened(&["--versions"], b"") else {
+        return;
+    };
+    assert_eq!(versions.code, Some(0), "{}", versions.err);
+    assert_eq!(paths, starting, "compiling opens what starting opens");
 }
