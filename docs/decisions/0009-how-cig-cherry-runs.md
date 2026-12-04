@@ -135,13 +135,18 @@ run's output held to the program's expected output:
 `4e42ddc`), and wall time:
 
 - **A warmed script runs what its compiled program runs.** A stage `c`
-  program over its stage `b` program is the warmed run over the cold run
-  to three figures for all 13: `mandel` 0.1078 and 0.1084, `nbody` 0.5655
-  and 0.5658, `richards` 1.0243 and 1.0243. So the three that are slower warmed are
-  slower compiled by the same ratio: it is the planned native code, and
-  not the cache or its load. A stage `c` program executes 0.99 of the
-  warmed run's instructions at the geometric mean, and that 1% is the
-  compiled program's shorter start, about 410,000 instructions.
+  program over its stage `b` program is within 0.001 of the warmed run
+  over the cold run for 11 of the 13 (`mandel` 0.1078 and 0.1084,
+  `nbody` 0.5655 and 0.5658), and equal to four figures for the three
+  that are slower (`richards` 1.0243 and 1.0243, `maps` 1.0146 and
+  1.0145, `spectral` 1.0051 and 1.0051). So those three are slower
+  compiled by the ratio they are slower warmed: it is the planned native
+  code, and not the cache or its load. The other two, `deltablue`
+  (0.410 and 0.434) and `loop` (0.236 and 0.239), are short runs, where
+  a compiled program's lighter start is a larger share. A stage `c`
+  program executes 0.99 of the warmed run's instructions at the
+  geometric mean, and that 1% is that lighter start, about 410,000
+  instructions.
 - **`fib` is where a typed entry is the difference.** Its stage `c`
   program executes 0.069 of its warmed run's instructions (2.0 ms
   against 9.5), and `warm` has nothing for it.
