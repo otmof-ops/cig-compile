@@ -243,8 +243,9 @@ every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
 
 **Warmed** (`DIFF_WARMED`). `cig cherry warm` compiles a script's
-planned loops once, with [`cig-cherry`](commands.md#cig-cherry), and
-keeps them in cig's tin, where every later `cig run` of the script
+typed entries (a function compiled whole for a row of argument types)
+and its planned loops once, with [`cig-cherry`](commands.md#cig-cherry),
+and keeps them in cig's tin, where every later `cig run` of the script
 loads them. Where native code loads (Linux on x86-64 and aarch64) the
 suite runs every script that way as well: `cig cherry warm` in a home
 laid out for the case, with this build's `cig-cherry` first on its
@@ -258,20 +259,59 @@ A warmed run that loaded nothing runs its bytecode and says what the
 tree-walker says, so those rows cannot tell whether native code ran.
 Each warmed run therefore names a file to cig
 (`CIG_INTERNAL_NATIVE_STATS`), where a run that found native code for
-its script says whether it loaded and how many steps it counted there,
-and one more row a script reads it: every run of a script `warm`
-warmed loaded its native code, and no run of a script with nothing to
-warm found any. The scripts whose first run loaded native code, and
-those whose first run counted steps in it, are held to two floors in
-`tests/differential.toml`. The floors are counted over the scripts the
+its script leaves one line when it ends:
+
+```text
+attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes
+```
+
+| field | what it says |
+|---|---|
+| `attached` | the bodies (planned loops' code) in what `warm` kept |
+| `loaded` | `yes` when the run took the native code `warm` kept, `no` when it took none of it |
+| `entered` | the functions whose body the run loaded |
+| `steps` | the steps the bodies counted |
+| `refused` | the functions whose body was asked for and not used |
+| `entries` | the typed entries in what `warm` kept, one for each row of argument types |
+| `unit` | the typed entries' code, which is one unit: `yes`, a call found a typed entry for the types of its arguments and the unit was loaded for it; `no`, no call got that far; `refused`, one did and the unit did not load |
+
+A run builds nothing before it needs it: a body the first time its
+function is on top, the unit at the first call a typed entry takes. A
+function that has a typed entry and a loop is called through the
+entry, which runs the whole function natively, its loop included, and
+counts no step in a body; the line above is such a run.
+
+One more row a script reads the lines
+(`warmed_runs_really_ran_native_code`). For a script `warm` warmed,
+every run left exactly one line, with `refused=0`, a `unit` that is
+not `refused`, and `loaded=yes` wherever `attached` is above 0. A line
+with `attached=0`, `loaded=no` and `unit=no` passes: the script has
+typed entries and no planned loop, and the run made no call one could
+take, as a run stopped by a step budget of one or two has not. No run
+of a script with nothing to warm left a line. A second row a warmed
+script (`no_warmed_script_fell_back_to_its_loops_alone`) reads what
+`cig cherry warm --verbose` wrote on standard error: `warm` keeps a
+script's loops alone, without its typed entries, when the compiler has
+none to give or lowered the script to another module than the one cig
+keeps for it, and says so there in one line. The suite fails on any
+script `warm` says that of: every other row of the script passes on
+its bytecode and its loops.
+
+Three counts are held to floors in `tests/differential.toml`:
+`loaded`, the scripts whose first run took native code; `ran`, those
+whose first run counted steps in a body; and `typed`, those with a
+run that says `unit=yes`. The floors are counted over the scripts the
 suite carries, so they are the same with and without the generated
-programs, and the suite's last lines print the counts. `DIFF_WARMED=0`
-leaves the way out and `only` runs it alone. `off-native` gives the
-warmed runs `CIG_NATIVE=0`: every row passes and both floors must
-fail, which is how the floors are seen to fail. Before it compares
-anything the suite warms a script of its own and reads its stats line,
-so a cig without the command, or a compiler that is not found, stops
-the run at once.
+programs, and the suite's last lines print the counts beside them.
+`ran` and `typed` are two halves of one account: a loop in a function
+that is called through a typed entry counts under `typed` and not
+under `ran`. `DIFF_WARMED=0` leaves the way out and `only` runs it
+alone. `off-native` gives the warmed runs `CIG_NATIVE=0`: every row
+passes and all three floors must fail, which is how the floors are
+seen to fail. Before it compares anything the suite warms a script of
+its own, with a loop and a typed function, and reads its stats line,
+so a cig without the command, a compiler that is not found, or one
+with no typed entries stops the run at once.
 
 **Side by side** (`DIFF_JOBS=<n>`). The suite compares that many cases
 at once: unset, one for each core; `DIFF_JOBS=1`, one after another.
