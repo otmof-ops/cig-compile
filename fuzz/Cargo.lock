@@ -448,7 +448,7 @@ dependencies = [
 [[package]]
 name = "cig-bytecode"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 dependencies = [
  "blake3",
 ]
@@ -467,12 +467,12 @@ dependencies = [
 [[package]]
 name = "cig-copy"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 
 [[package]]
 name = "cig-native"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 dependencies = [
  "libc",
 ]
@@ -497,7 +497,7 @@ dependencies = [
 [[package]]
 name = "cig-pass"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 dependencies = [
  "base64",
  "blake3",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "cig-vault"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -597,7 +597,7 @@ dependencies = [
 [[package]]
 name = "cigscript"
 version = "1.25.0"
-source = "git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015#5db25faf7e14344017dab46c2024bdfbb69b0015"
+source = "git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2#4e42ddc359d0fb4b7e06c8fa0969833d739df6a2"
 dependencies = [
  "argon2",
  "blake3",
@@ -606,7 +606,7 @@ dependencies = [
  "cig-bytecode",
  "cig-copy",
  "cig-native",
- "cig-pass 0.1.0 (git+https://github.com/otmof-ops/cig-script?rev=5db25faf7e14344017dab46c2024bdfbb69b0015)",
+ "cig-pass 0.1.0 (git+https://github.com/otmof-ops/cig-script?rev=4e42ddc359d0fb4b7e06c8fa0969833d739df6a2)",
  "cig-vault",
  "clap",
  "fastcdc",
@@ -619,8 +619,8 @@ dependencies = [
  "indexmap",
  "keyring",
  "libc",
+ "libmimalloc-sys",
  "memchr",
- "mimalloc",
  "regex",
  "serde",
  "serde_json",
@@ -1462,15 +1462,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "mimalloc"
-version = "0.1.52"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
-dependencies = [
- "libmimalloc-sys",
 ]
 
 [[package]]

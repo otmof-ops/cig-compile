@@ -468,6 +468,10 @@ in one line on standard error.
 | `3` | the module was not accepted: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify |
 | `4` | the code generator failed on the module: a defect in it |
 
+What it compiles is held to the tree-walker by the differential suite,
+which runs every script warmed (`cig cherry warm`, then `cig run`) where
+native code loads: [how it works](how-it-works.md#the-differential-suite).
+
 ## Exit codes
 
 cigcompile shares cig's exit codes for the same things:
