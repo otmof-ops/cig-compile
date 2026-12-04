@@ -5,6 +5,32 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-cherry entries`: a script's typed entries and bodies from its
+  text** (otmof-ops/cig-script#279). The compiler `cig cherry warm`
+  starts has a second command. `entries` reads a script's text on
+  standard input, lowers it as `cig run` does (the same check, the file
+  name `""`, the default level), and writes the section a stage `c`
+  program carries for it: the typed entries, their sites, and the
+  bodies. The footer names the module the lowering made, so a cig takes
+  the answer only when that is the module it keeps for the script.
+  - **What it is for.** `fib` warmed executes what it executes cold,
+    and its stage `c` program 0.069 of that, because its gain is a
+    typed entry: a function compiled whole for its argument types, from
+    the lowering's intermediate form, which a kept module does not
+    carry. A cig that asks `entries` can keep that entry.
+  - **One function makes a program's section and this answer:**
+    `cig_codegen::script_section`, which `cigcompile build --stage c`
+    now calls. Thirty programs (five scripts, each with
+    `CIGCOMPILE_BODIES` unset and at its five values) build to the
+    bytes they built to before.
+  - **A cig that does not ask is unchanged.** `bodies` and `--versions`
+    answer byte for byte as before, and a `cig-cherry` from before this
+    answers `entries` with status 2, which is how a cig tells an older
+    compiler and asks for bodies.
+  - Statuses are `bodies`' own: 3 for a script that is not UTF-8, does
+    not parse, does not check, or holds something the lowering does not
+    take; 4 for a defect. Decision 0009's point 7 is rewritten for it.
+
 - **cig-cherry's first version, measured beside the compiled programs**
   (otmof-ops/cig-script#279). On one runtime, over the 13 compute
   programs that have loops to compile, a stage `c` program executes

@@ -36,7 +36,7 @@
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::{Arch, Section};
 use cigscript::lower::cir::infer::{Inference, Row};
@@ -153,6 +153,10 @@ pub enum Error {
         /// How many.
         count: usize,
     },
+    /// The module a lowering gave with its IR does not read as a module:
+    /// it has no header, or the reader refused it. A defect in what
+    /// made it.
+    Module(String),
 }
 
 impl core::fmt::Display for Error {
@@ -187,6 +191,7 @@ impl core::fmt::Display for Error {
             Error::BodyTooMany { what, count } => {
                 write!(f, "{count} {what}, more than a section holds")
             }
+            Error::Module(what) => f.write_str(what),
         }
     }
 }
@@ -334,6 +339,74 @@ pub fn compile(
         }
     }
     Ok(Output { section, report })
+}
+
+/// A script's native section as stage c makes it: an entry for every
+/// specialization that qualifies, compiled from the IR, and a body for
+/// every function the rule gives one, compiled from the module's
+/// bytecode, joined after the entries' code.
+pub struct ScriptSection {
+    /// The section, with no entry and no body when nothing was
+    /// compiled. Its footer names the module by its hash, and the rule.
+    pub section: Section,
+    /// [`compile`]'s report: each specialization the inference found,
+    /// compiled or not, and why not.
+    pub entries: Vec<Outcome>,
+    /// [`bodies_as`]'s report: one outcome per function of the module,
+    /// in pre-order.
+    pub bodies: Vec<BodyOutcome>,
+    /// The module's index of each IR function that is one function of
+    /// it: what an [`Outcome`]'s function is in the section's tables
+    /// and in a [`BodyOutcome`]. An IR function the module does not
+    /// hold, or holds twice, is not listed and has no entry.
+    pub index: BTreeMap<FuncId, u32>,
+}
+
+/// The native section of a script as it was lowered: what a stage c
+/// program carries for the module, and what `cig-cherry entries` writes
+/// for it.
+///
+/// The types of the IR's functions are inferred across calls
+/// (`cigscript::lower::cir::infer`), every specialization that
+/// qualifies is compiled for `arch` as an entry ([`compile`]), and every
+/// function `rule` gives a body gets one, with its registers kept as
+/// `mode` says ([`bodies_as`]). The entries are compiled from the IR the
+/// bytecode was lowered from and the bodies from the bytecode itself,
+/// read back from `lowered.bytes`.
+///
+/// A panic under the generator (Cranelift's) is not caught here: the
+/// caller that must outlive one catches it.
+pub fn script_section(
+    lowered: &cigscript::lower::Lowered,
+    arch: Arch,
+    rule: Rule,
+    mode: Mode,
+) -> Result<ScriptSection, Error> {
+    let types = cigscript::lower::cir::infer::infer(&lowered.cir);
+    // The module's index of each IR function that is one function of it.
+    let mut index = BTreeMap::new();
+    let mut twice = BTreeSet::new();
+    for (func, at) in lowered.funcs.iter().zip(0u32..) {
+        if index.insert(*func, at).is_some() {
+            twice.insert(*func);
+        }
+    }
+    index.retain(|func, _| !twice.contains(func));
+    let module = cigscript::cig_bytecode::module_hash(&lowered.bytes)
+        .ok_or_else(|| Error::Module("the module has no header".to_string()))?;
+    let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
+        .map_err(|e| Error::Module(format!("the module it made does not read ({e})")))?;
+    let made = compile(&lowered.cir, &types, &index, module, arch)?;
+    let mut bodied = bodies_as(&parsed, rule, arch, mode)?;
+    let bodies = std::mem::take(&mut bodied.report);
+    let mut section = made.section;
+    bodied.join(&mut section)?;
+    Ok(ScriptSection {
+        section,
+        entries: made.report,
+        bodies,
+        index,
+    })
 }
 
 /// Shrink `set` by removing any member whose calls name a spec not in

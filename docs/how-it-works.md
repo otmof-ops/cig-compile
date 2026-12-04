@@ -358,10 +358,14 @@ for the musl target, as the README says.
 `cig-cherry` is a third `[[bin]]`, and it is not part of building a
 program: it is the code generator behind a command line, for cig to
 start. Its source (`src/bin/cig-cherry.rs`) reads the command line and
-a module, has cig's own parser and verifier accept the module, and
-calls `cig_codegen::body_section`, which is where a verified module
-becomes a section's bytes. It shares nothing with `cigcompile build`
-but that crate ([its command line](commands.md#cig-cherry)).
+its input. For `bodies` it has cig's own parser and verifier accept a
+module and calls `cig_codegen::body_section`, which is where a verified
+module becomes a section's bytes. For `entries` it parses, checks and
+lowers a script's text with cig's own front end and calls
+`cig_codegen::script_section`, the function `cigcompile build --stage c`
+calls for the same work, so a compiled program's section and `entries`'
+answer cannot drift apart. It shares nothing else with `cigcompile
+build` ([its command line](commands.md#cig-cherry)).
 
 ## The tests
 

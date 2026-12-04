@@ -36,6 +36,9 @@ and typed entries are linked to one another.
    only, on standard output, or nothing when no function gets a body. It
    opens no file, reads no environment variable and no clock, holds no
    key, and its output is a function of its input and its arguments.
+   It has a second command, `entries`, which reads a script's text and
+   writes the section a compiled program would carry: typed entries,
+   their sites, and the bodies.
 2. **It verifies the module before the generator sees it.** The
    generator's control-flow pass assumes a verified module.
 3. **It answers `--versions` with what it was built against.**
@@ -59,7 +62,19 @@ and typed entries are linked to one another.
    burns and teach `warm` nothing it uses. The record that brings the
    profile looks at this again, and from then `warm` compiles what the
    profile ranks.
-7. **No typed entry in this version.**
+7. **Typed entries are compiled from the script's text, and `cig` holds
+   the result to its own module.** A typed entry is compiled from the
+   lowering's intermediate form, which a kept module does not carry. So
+   `cig cherry warm` hands the compiler the text, and the compiler
+   lowers it as `cig run` does: the same check, the file name `""`, the
+   default level. The section's footer names the module that lowering
+   made. `cig` takes the section only when that is the module it keeps
+   for the script; otherwise it asks for the bodies of its own module,
+   as before, and the script keeps its loops. Nothing asserts that two
+   processes lower one text to one module on every machine; this does
+   not need it to be so, and the differential suite reports any script
+   for which it is not. The first version had no typed entry, and a cig
+   that asks only for bodies is answered as before.
 8. **What comes back is the section both repositories already share.**
    `cig` cuts it into bodies, signs them and writes its own cache entry;
    this repository never sees that entry's format or a key.
@@ -67,13 +82,17 @@ and typed entries are linked to one another.
 ## What stays exact
 
 The bodies are byte for byte the bodies `cigcompile build --stage c`
-makes for the same module, and a test holds them to it. So
+makes for the same module, and a test holds them to it. The typed
+entries and their sites are the ones it makes for the same text, from
+the one function both call, and a test holds them to it too. So
 [decision 0008](0008-native-code-on-the-vms-frame.md)'s exactness is
 this one's. The compiler is not in `cig`.
 
 ## What it costs
 
-- `warm` costs its compile time and the start of one process.
+- `warm` costs its compile time and the start of one process. Where
+  it asks for typed entries, the script is lowered a second time, in
+  the compiler.
 - A script whose speed as a compiled program comes from typed entries
   gains less warmed.
 - A `cig` and a `cig-cherry` built against different versions of cig do
@@ -83,8 +102,10 @@ this one's. The compiler is not in `cig`.
 
 - **A hidden command of `cigcompile`.** It would share nothing with the
   build tool but the generator, and `cig` would start the whole tool.
-- **The compiler lowering the script itself.** It would have to produce
-  `cig`'s module byte for byte, which nothing asserts across machines.
+- **Trusting the compiler's lowering.** It would have to be `cig`'s
+  module byte for byte, with nothing to hold it to that. Taken instead
+  with the footer's check (point 7), which makes a difference a
+  fallback and not a wrong load.
 - **The compiler writing cig's cache entry.** It would need the key, and
   the entry's format would become something two repositories must change
   together.
@@ -171,3 +192,8 @@ run's output held to the program's expected output:
       floor of runs that loaded and ran native code.
 - [x] The benchmark programs are measured cold, warmed and compiled, and
       every program slower warmed is named.
+- [x] `cig-cherry entries` gives a compiled program's section for the
+      same text: its code, entries, sites and bodies byte for byte, with
+      the kept module's hash in the footer.
+- [ ] The suite's warmed runs call typed entries, with no script
+      falling back to its loops.

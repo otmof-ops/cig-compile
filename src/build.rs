@@ -12,7 +12,7 @@ use cigscript::diagnostics::{usage, Diagnostic};
 use cigscript::program::{self, Section, Stage};
 use cigscript::syntax::span::Span;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::Path;
 
@@ -282,36 +282,18 @@ pub fn native_of(
         span: s.span,
         bug: s.bug,
     })?;
-    let types = cigscript::lower::cir::infer::infer(&lowered.cir);
-    // The module's index of each IR function that is one function of it.
-    let mut index = BTreeMap::new();
-    let mut twice = BTreeSet::new();
-    for (func, at) in lowered.funcs.iter().zip(0u32..) {
-        if index.insert(*func, at).is_some() {
-            twice.insert(*func);
-        }
-    }
-    index.retain(|func, _| !twice.contains(func));
-    let module = cigscript::cig_bytecode::module_hash(&lowered.bytes)
-        .ok_or_else(|| bug("the module has no header".to_string()))?;
     // The generator's own defects are errors it returns; a panic under it
     // (Cranelift's) is one too, and is said as one.
-    let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
-        .map_err(|e| bug(format!("the module it made does not read ({e})")))?;
-    let (mut made, bodied) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let made = cig_codegen::compile(&lowered.cir, &types, &index, module, arch)?;
-        let bodied = cig_codegen::bodies_as(&parsed, bodies.rule, arch, bodies.mode)?;
-        Ok::<_, cig_codegen::Error>((made, bodied))
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cig_codegen::script_section(&lowered, arch, bodies.rule, bodies.mode)
     }))
     .map_err(|_| bug("the code generator panicked".to_string()))?
     .map_err(|e| bug(e.to_string()))?;
+    let index = &made.index;
     // The functions with a body, by their index in the module.
-    let with_body: BTreeSet<u32> = bodied.bodies.iter().map(|b| b.func).collect();
-    let weighed = bodied.report.iter().filter(|o| o.weighed).count();
-    let top_weighed = bodied.report.first().is_some_and(|o| o.weighed);
-    bodied
-        .join(&mut made.section)
-        .map_err(|e| bug(e.to_string()))?;
+    let with_body: BTreeSet<u32> = made.section.bodies.iter().map(|b| b.func).collect();
+    let weighed = made.bodies.iter().filter(|o| o.weighed).count();
+    let top_weighed = made.bodies.first().is_some_and(|o| o.weighed);
     let name = |f: cigscript::lower::cir::ir::FuncId| {
         lowered
             .cir
@@ -328,7 +310,7 @@ pub fn native_of(
     let top = cigscript::lower::cir::ir::FuncId(0);
     let functions: BTreeSet<_> = lowered.funcs.iter().filter(|f| **f != top).collect();
     let typed: BTreeSet<_> = made
-        .report
+        .entries
         .iter()
         .filter(|o| o.compiled)
         .map(|o| o.func)
@@ -341,7 +323,7 @@ pub fn native_of(
         compiled: compiled.len(),
         left: functions.len().saturating_sub(compiled.len()),
         why: made
-            .report
+            .entries
             .iter()
             .filter(|o| !o.compiled && o.func != top)
             .map(|o| format!("`{}`: {}", name(o.func), o.why))
