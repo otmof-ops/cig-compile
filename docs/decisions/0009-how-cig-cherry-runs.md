@@ -100,12 +100,48 @@ this one's. The compiler is not in `cig`.
 - Compiling during a run, which is a later record with the level decided
   there.
 
+## The first measurements (2026-12-04)
+
+Counted in instructions on x86-64, with musl builds of cig made by the
+compiler its tree pins, 15 runs a side beside a control, and every
+run's output held to the program's expected output:
+
+- **13 of the 25 compute programs are warmed,** and a warmed run
+  executes 0.56 of its cold run's instructions at their geometric mean:
+  `mandel` 0.11, `loop` 0.24, `fannkuch` 0.30, `sieve` 0.36, `deltablue`
+  0.43, `nbody` 0.57, `strings` 0.89, `lists` 0.94, `regex-ish` 0.95,
+  `words` 0.97. Over all 25, with the 12 that have nothing to warm at
+  1.00, it is 0.74.
+- **Three execute more warmed than cold:** `richards` 1.024, `maps`
+  1.015, `spectral` 1.005.
+  - `richards` and `maps` are #117's kind: a loop whose work is a map's
+    fields or strings, which native code asks the runtime for one call
+    at a time. Those calls are 48% of `richards`' warmed run.
+  - `spectral` has a body for its top level alone, which counts 500
+    steps. Its three hot functions have none, and pay for running on
+    the machine that has bodies.
+  - `CIG_NATIVE=0` puts each right: a warmed run told not to use its
+    entry executes about 4,650 instructions more than a cold one.
+- **The 12 with nothing to warm** run as before, within the control, and
+  `warm` leaves their homes as it found them. `fib` is one: its gain as
+  a compiled program is a typed entry (point 7).
+- **Loading an entry** costs a run 82,862 instructions for the smallest
+  of the 13 (3.5 KiB on disk) and 1,787,084 for the largest (155 KiB).
+  Of the largest's, 61% is the loader holding the mapped code to what
+  it read a byte at a time, which is musl's `memcmp`
+  (otmof-ops/cig-script#309).
+
+Wall time and the compiled programs' column are still to be taken on a
+quiet machine, on one runtime.
+
 ## Done when
 
 - [x] `cig-cherry bodies` gives the compiled program's bodies byte for
       byte, and nothing for a module with no planned loop.
 - [x] A module that does not verify is refused before the generator.
-- [ ] The differential suite passes through `warm` and `cig run`, with a
+- [x] The differential suite passes through `warm` and `cig run`, with a
       floor of runs that loaded and ran native code.
 - [ ] The benchmark programs are measured cold, warmed and compiled, and
-      every program slower warmed is named.
+      every program slower warmed is named. Cold and warmed are counted
+      and the slower ones named (above); the compiled column and wall
+      time are owed.

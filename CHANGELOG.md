@@ -5,6 +5,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The pinned cig moves to cig-script `4e42ddc`**, the commit that has
+  `cig cherry warm` and the native cache it fills
+  (otmof-ops/cig-script#308).
+  - **Nothing here had to change for it.** The bytecode (format 2), the
+    lowering (version 1), the `native` section (version 2, interface
+    2) and the appended program's format are what they were, and cig
+    is still 1.25.0. A `cig-cherry` built here and a `cig` built there
+    agree on every field `cig cherry warm` compares.
+  - **What a program gets from it.** cig's own allocator wrapper
+    (otmof-ops/cig-script#307): the runtime asks mimalloc the ordinary
+    way for ordinary alignments, which took 3.39% of the instructions
+    off 27 programs under `cig run` (`trees` 9.3%) with none heavier.
+    A program built from here on runs on that runtime.
+  - **What the suite gets from it.** A reference `cig` that can warm a
+    script, which the differential suite's warmed way needs.
+  - The `mimalloc` crate leaves both lock files and the notices with
+    it; `libmimalloc-sys`, which it wrapped, stays.
+
 - **`cig-cherry`, a second executable: a bytecode module's bodies,
   compiled.** `cig cherry warm` starts it. cig links no code
   generator, so the generator stage `c` uses is given a command line
@@ -38,6 +56,37 @@ project follows semantic versioning.
     module, its hash, a rule and a machine in; the section's bytes and
     the report out), `cig_codegen::generator` and
     `cig_codegen::VERSION`. `cigcompile build` is unchanged.
+
+- **The differential suite runs every script warmed** (`DIFF_WARMED`),
+  where native code loads (Linux on x86-64 and aarch64): `cig cherry
+  warm`, then `cig run`. It is how the code `cig-cherry` makes is held
+  to the tree-walker under `cig run`, as a stage `c` program's is.
+  - **What is compared.** `cig cherry warm` runs once for a case, in a
+    home laid out for it and with this build's `cig-cherry` first on
+    its `PATH`. Every run of the case is then `cig run` on its default
+    engine in that home, put back as `warm` left it before each run,
+    and compared with the same run on the tree-walker: output, errors
+    and exit status in every mode, the files, the journals, the engine
+    each record names, and the step-budget sweep. The rows are named
+    `warmed`. The warnings of a script's check are compared too: a
+    warmed run says them on every start, as `cig run` does.
+  - **That native code ran.** A warmed run that loaded nothing runs
+    its bytecode and passes every one of those rows. Each warmed run
+    names a file to cig (`CIG_INTERNAL_NATIVE_STATS`), and one more
+    row a script reads it: `warmed_runs_really_ran_native_code` (every
+    run of a script `warm` warmed loaded its native code) or
+    `a_script_with_nothing_to_warm_runs_as_before` (no run found any).
+    The scripts whose first run loaded native code, and those whose
+    first run counted steps in it, are held to two floors in
+    `tests/differential.toml`, counted over the scripts the suite
+    carries; the suite's last lines print the counts.
+  - **The switch.** Unset, the way runs where native code loads;
+    `DIFF_WARMED=0` leaves it out; `only` runs it alone; `off-native`
+    gives the warmed runs `CIG_NATIVE=0`, which passes every row and
+    must fail both floors.
+  - **Before anything is compared** the suite warms a script of its
+    own and reads its stats line, so a cig without `cig cherry` or a
+    `cig-cherry` that is not found stops the run with one message.
 
 - **The pinned cig moves to cig-script `5db25fa`**, the commit of
   cig-script's main that cig-cherry's first build is made against.

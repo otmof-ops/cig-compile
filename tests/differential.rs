@@ -25,6 +25,27 @@
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
+//! `DIFF_WARMED` is one more way to run each script, beside the programs:
+//! warmed. `cig cherry warm` keeps the script's planned loops as native
+//! code in the tin of a home laid out for it (it starts this build's
+//! `cig-cherry`, whose folder is first on its `PATH`). Every run of the
+//! case is then `cig run` on its default engine in that home, put back as
+//! `warm` left it before each run, and held to the same `cig run` on the
+//! tree-walker as a stage c program is: modes, files, journals and step
+//! budgets alike. A warmed run that loaded nothing runs its bytecode and
+//! says what the tree-walker says too, so each run names a file in
+//! `CIG_INTERNAL_NATIVE_STATS`, where a run that found native code says
+//! whether it loaded and how many steps it counted there: every run of a
+//! script `warm` warmed must have loaded it, no run of a script with
+//! nothing to warm may have found any, and the scripts whose first run
+//! loaded native code, and those whose first run counted steps in it, are
+//! held to two floors in tests/differential.toml. Unset or `1`, the way
+//! runs where native code loads (Linux on x86-64 and aarch64; unset under
+//! `DIFF_AS`, it is left out: it runs the `.cig`, as a run without
+//! `DIFF_AS` does). `0` leaves it out. `only` runs it alone: the programs
+//! are built and none is run. `off-native` gives the warmed runs
+//! `CIG_NATIVE=0`: every row still passes and both floors must fail, which
+//! is how the floors are seen to fail.
 
 #[path = "differential/gen.rs"]
 mod gen;
@@ -36,7 +57,9 @@ mod real_world;
 mod typed;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -46,6 +69,20 @@ use std::time::{Duration, Instant};
 #[derive(Deserialize)]
 struct Manifest {
     case: Vec<Case>,
+    warmed: Floors,
+}
+
+/// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
+/// scripts whose first warmed run may say it loaded native code, and the
+/// fewest whose first warmed run may say it counted steps there.
+#[derive(Deserialize, Clone, Copy)]
+struct Floors {
+    loaded: usize,
+    ran: usize,
+}
+
+fn manifest() -> Manifest {
+    toml::from_str(include_str!("differential.toml")).expect("tests/differential.toml")
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -110,6 +147,38 @@ struct Outcome {
 struct Tools {
     cig: PathBuf,
     cc: PathBuf,
+    /// This build's `cig-cherry`: the compiler `cig cherry warm` starts.
+    cherry: PathBuf,
+}
+
+impl Tools {
+    /// A `PATH` with this build's `cig-cherry` found first, as `cig cherry
+    /// warm` looks for it.
+    fn path_with_cherry(&self) -> OsString {
+        let dir = self.cherry.parent().expect("cig-cherry is in a folder");
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)))
+            .expect("a PATH with the folder of cig-cherry first")
+    }
+}
+
+/// The warmed way's scripts (`DIFF_WARMED`), each counted once.
+#[derive(Default, Clone, Copy)]
+struct Cherry {
+    /// The scripts `cig cherry warm` said it warmed.
+    warmed: usize,
+    /// Of those, the ones whose first run said it loaded native code.
+    loaded: usize,
+    /// And the ones whose first run said it counted steps in native code.
+    ran: usize,
+}
+
+impl Cherry {
+    fn add(&mut self, later: Cherry) {
+        self.warmed += later.warmed;
+        self.loaded += later.loaded;
+        self.ran += later.ran;
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +194,11 @@ struct Tally {
     /// build held native code.
     typed: usize,
     typed_native: usize,
+    /// The warmed way's scripts: all of them, and the suite's own (every
+    /// case but the generated programs), which the two floors are held to
+    /// because every leg of CI that has floors runs exactly those.
+    cherry: Cherry,
+    cherry_own: Cherry,
     /// Cases that were not compared, because the compiler could not write
     /// a program into the suite's own folder (see [`unwritten`]).
     unwritten: Vec<String>,
@@ -162,9 +236,13 @@ impl Tally {
             native,
             typed,
             typed_native,
+            cherry,
+            cherry_own,
             unwritten,
             lines: _,
         } = later;
+        self.cherry.add(cherry);
+        self.cherry_own.add(cherry_own);
         self.passed += passed;
         self.skipped.extend(skipped);
         self.failed.extend(failed);
@@ -183,6 +261,7 @@ fn main() {
     let tools = Tools {
         cig: PathBuf::from(env!("CARGO_BIN_EXE_cig-runtime")),
         cc: PathBuf::from(env!("CARGO_BIN_EXE_cigcompile")),
+        cherry: PathBuf::from(env!("CARGO_BIN_EXE_cig-cherry")),
     };
     let toml_text =
         std::fs::read_to_string(src.join("Cargo.toml")).expect("the checkout's Cargo.toml");
@@ -203,6 +282,11 @@ fn main() {
     knows_an_unwritten_build(&tools);
     log::keeps_the_order();
     knows_a_stopped_command();
+    knows_what_warm_says();
+    let warmed = warmed_way();
+    if warmed != WarmedWay::Out {
+        knows_a_warmed_run(&tools);
+    }
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
     // Every job, in the order the log shows them: a job's number in this
     // list is its place in the log, however many are compared at once.
@@ -289,25 +373,68 @@ fn main() {
     // A build that stopped making any would leave them comparing stage b
     // twice, and this suite passing: where native code can be had, most
     // of them must have had some.
-    let native_here = cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ));
-    if native_here && std::env::var_os("DIFF_AS").is_none() && tally.typed_native * 2 < tally.typed
+    if native_loads_here()
+        && std::env::var_os("DIFF_AS").is_none()
+        && tally.typed_native * 2 < tally.typed
     {
         tally.failed.push(format!(
             "stage c: {} of the {} typed programs had native code, and most of them should",
             tally.typed_native, tally.typed
         ));
     }
+    // The warmed way's rows hold a warmed run to the tree-walker, and a
+    // warmed run that loaded nothing passes them on its bytecode. So the
+    // scripts whose first run loaded native code, and those whose first
+    // run counted steps in it, each have a floor. The floors are counted
+    // over the suite's own scripts, which every run without a filter
+    // compares, whatever it generates. Under a filter the counts are of
+    // what the filter left, and the budget sweep alone (DIFF_BUDGETS=only)
+    // makes no run without a budget: neither has a floor.
+    let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
+    let floors = manifest().warmed;
+    let floored = warmed != WarmedWay::Out && filter.is_empty() && !only_budgets;
+    if floored {
+        for (count, floor, did) in [
+            (tally.cherry_own.loaded, floors.loaded, "loaded native code"),
+            (
+                tally.cherry_own.ran,
+                floors.ran,
+                "counted steps in native code",
+            ),
+        ] {
+            if count < floor {
+                tally.failed.push(format!(
+                    "warmed_runs_really_ran_native_code: {count} of the suite's own scripts {did} on their first warmed run, and the floor is {floor} (tests/differential.toml)"
+                ));
+            }
+        }
+    }
+    let cherry = if warmed == WarmedWay::Out {
+        String::new()
+    } else {
+        format!(
+            "; {} scripts warmed, {} loaded, {} ran native steps",
+            tally.cherry.warmed, tally.cherry.loaded, tally.cherry.ran
+        )
+    };
     println!(
-        "\ndifferential: {} same, {} skipped, {} differ, in {:.0} s ({} programs with native code at stage c)",
+        "\ndifferential: {} same, {} skipped, {} differ, in {:.0} s ({} programs with native code at stage c{cherry})",
         tally.passed,
         tally.skipped.len(),
         tally.failed.len(),
         started.elapsed().as_secs_f64(),
         tally.native
     );
+    if floored {
+        println!(
+            "  warmed, the suite's own scripts: {} warmed, {} loaded (the floor is {}), {} ran native steps (the floor is {})",
+            tally.cherry_own.warmed,
+            tally.cherry_own.loaded,
+            floors.loaded,
+            tally.cherry_own.ran,
+            floors.ran
+        );
+    }
     for s in &tally.skipped {
         println!("  skipped {s}");
     }
@@ -333,11 +460,7 @@ fn main() {
     }
     // The budget sweep alone (DIFF_BUDGETS=only) is one row a script, and
     // only for scripts with a one-step real run.
-    let floor = if std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only") {
-        20
-    } else {
-        40
-    };
+    let floor = if only_budgets { 20 } else { 40 };
     if filter.is_empty() {
         assert!(
             tally.passed >= floor,
@@ -522,9 +645,7 @@ fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize
 /// The manifest's cases, then the corpus, tests/scripts and the docs fences
 /// found in the checkout. A script in examples/ without a case is a failure.
 fn all_cases(src: &Path) -> Vec<Case> {
-    let manifest: Manifest =
-        toml::from_str(include_str!("differential.toml")).expect("tests/differential.toml");
-    let mut cases = manifest.case;
+    let mut cases = manifest().case;
     let named: Vec<String> = cases.iter().map(|c| c.script.clone()).collect();
     for e in cig_files(&src.join("examples")) {
         let rel = format!("examples/{}", e.file_name().unwrap().to_string_lossy());
@@ -737,6 +858,57 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             c.env(k, v);
         }
     };
+    // The warmed way (DIFF_WARMED). `warm` is `cig cherry warm` of the
+    // script, in the home a `lay_out` has just emptied. `start_warmed`
+    // starts one run of the way and keeps what it wrote to the stats
+    // file. `lay_out_warmed` lays the work tree out afresh and puts the
+    // home back as `warm` left it, so every run of the way starts where
+    // the first run after a `warm` starts, as every run of a program
+    // starts in a home of its own.
+    let way = warmed_way();
+    let stats = sb.path().join("native-stats");
+    let kept_home = sb.path().join("warmed-home");
+    let seen: RefCell<Vec<WarmedRun>> = RefCell::new(Vec::new());
+    let warm = || -> Outcome {
+        let mut c = Command::new(&tools.cig);
+        env(&mut c);
+        as_a_user_runs_it(&mut c, case);
+        c.env("PATH", tools.path_with_cherry());
+        run(c.args(["cherry", "warm", &script_name]))
+    };
+    let start_warmed = |c: &mut Command| -> Outcome {
+        let _ = std::fs::remove_file(&stats);
+        as_a_user_runs_it(c, case);
+        c.env("CIG_INTERNAL_NATIVE_STATS", &stats);
+        if way == WarmedWay::OffNative {
+            c.env("CIG_NATIVE", "0");
+        } else {
+            c.env_remove("CIG_NATIVE");
+        }
+        let args: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let out = run(c);
+        let lines = std::fs::read_to_string(&stats)
+            .map(|t| t.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        seen.borrow_mut().push(WarmedRun {
+            plain: !args
+                .iter()
+                .take_while(|a| *a != "--")
+                .any(|a| a == "--max-steps"),
+            what: args.join(" "),
+            lines,
+        });
+        out
+    };
+    let lay_out_warmed = || {
+        lay_out();
+        if kept_home.is_dir() {
+            copy_tree(&kept_home, &sb.path().join("home")).expect("put the warmed home back");
+        }
+    };
     // A fence that is a fragment is shown, not a program: the reference's
     // check decides.
     if case.inline.is_some() {
@@ -780,6 +952,31 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             same,
             || format!("cig run: {reference:?}\ncigcompile build: {built:?}"),
         );
+        // Warmed, a script that is refused: `cig cherry warm` warms nothing
+        // of it, and `cig run` in the home it left refuses the script as
+        // the reference does, having found no native code.
+        if way != WarmedWay::Out {
+            lay_out();
+            let warm = warm();
+            let mut r = Command::new(&tools.cig);
+            env(&mut r);
+            let after = start_warmed(r.args(["run", &script_name]));
+            let found: Vec<String> = seen.borrow().iter().flat_map(|r| r.lines.clone()).collect();
+            let same = !warm.stdout.starts_with("warmed ")
+                && found.is_empty()
+                && canon(std::slice::from_ref(&reference), false, false)
+                    == canon(std::slice::from_ref(&after), false, false);
+            report(
+                tally,
+                &format!("{} (refused by both) warmed", case.script),
+                same,
+                || {
+                    format!(
+                        "cig cherry warm: {warm:?}\ncig run: {reference:?}\ncig run after it: {after:?}\nwhat the run found of native code: {found:?}"
+                    )
+                },
+            );
+        }
         return;
     }
     let mut programs = vec![("a", prog.clone())];
@@ -867,6 +1064,51 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             }
         }
     }
+    // Warmed: `cig cherry warm` once, in a home laid out afresh, and that
+    // home kept as it left it. The lowering takes the script exactly when
+    // stage b built (cig's own lowering, on both roads), so that is when
+    // `warm` kept a module and the warmed runs are on the VM.
+    let lowered = programs.len() >= 2;
+    let said = if way == WarmedWay::Out {
+        None
+    } else {
+        lay_out();
+        let out = warm();
+        match what_warm_said(&script_name, &out) {
+            Ok(said) => {
+                let _ = std::fs::rename(sb.path().join("home"), &kept_home);
+                Some(said)
+            }
+            Err(why) => {
+                report(
+                    tally,
+                    &format!("{} (warmed by cig cherry warm)", case.script),
+                    false,
+                    || format!("cig cherry warm {why}: {out:?}"),
+                );
+                None
+            }
+        }
+    };
+    // What is held to the reference: each program, then the warmed way.
+    // DIFF_WARMED=only runs no program.
+    let mut ways: Vec<(&str, Way)> = Vec::new();
+    if way != WarmedWay::Only {
+        ways.extend(
+            programs
+                .iter()
+                .map(|(stage, at)| (*stage, Way::Program(at.as_path()))),
+        );
+    }
+    if said.is_some() {
+        ways.push((
+            "warmed",
+            Way::Warmed {
+                fresh: &lay_out_warmed,
+                start: &start_warmed,
+            },
+        ));
+    }
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -874,12 +1116,19 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         for mode in &r.modes {
             let name = format!("{} run {} {mode}", case.script, i + 1);
             let json = mode.split_whitespace().any(|w| w == "json");
-            let side = |program: Option<&Path>| -> (Vec<Outcome>, String, String, Vec<String>) {
-                lay_out();
+            let side = |other: Option<&Way>| -> (Vec<Outcome>, String, String, Vec<String>) {
+                match other {
+                    Some(Way::Warmed { fresh, .. }) => fresh(),
+                    _ => lay_out(),
+                }
                 let home = sb.path().join("home");
                 let mut outs = Vec::new();
                 let mut order: Vec<String> = Vec::new();
                 for step in &r.steps {
+                    let program = match other {
+                        Some(Way::Program(p)) => Some(*p),
+                        _ => None,
+                    };
                     let mut c = match program {
                         Some(p) => Command::new(p),
                         None => Command::new(&tools.cig),
@@ -899,7 +1148,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                     c.arg("--").args(&step.args);
-                    outs.push(run(&mut c));
+                    outs.push(match other {
+                        Some(Way::Warmed { start, .. }) => start(&mut c),
+                        _ => run(&mut c),
+                    });
                     // The runs this step made, after the earlier steps':
                     // two runs in one millisecond still line up the same
                     // on both sides.
@@ -932,22 +1184,37 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     continue;
                 }
             }
-            for (stage, at) in &programs {
-                let name = if *stage == "a" {
-                    name.clone()
-                } else {
-                    format!("{name} stage {stage}")
+            for (stage, other) in &ways {
+                let warmed = matches!(other, Way::Warmed { .. });
+                let name = match *stage {
+                    "a" => name.clone(),
+                    "warmed" => format!("{name} warmed"),
+                    _ => format!("{name} stage {stage}"),
                 };
-                let (b, tb, jb, eb) = side(Some(at));
-                let (ca, cb) = (canon(&a, true, json), canon(&b, false, json));
+                let (b, tb, jb, eb) = side(Some(other));
+                // A program shows its check's warnings when it is compiled,
+                // so the interpreter's are left out for it. A warmed run is
+                // `cig run`: it says them on every start, as the
+                // interpreter does, and they are compared.
+                let (ca, cb) = (canon(&a, !warmed, json), canon(&b, false, json));
                 let mut same = ca == cb && ta == tb && ja == jb;
                 // Each record names the engine that ran it, and each side
                 // has one right answer: `cig run` here and a stage a
                 // program run on the tree-walker, a stage b or c program
-                // on the VM. (The value is left out of the records
-                // compared above: it is the one field that differs by
-                // design.)
-                let want = if *stage == "a" { "tree" } else { "vm" };
+                // on the VM, and a warmed run on the VM wherever the
+                // lowering takes the script (`warm` kept its module). (The
+                // value is left out of the records compared above: it is
+                // the one field that differs by design.)
+                let want = match *stage {
+                    "a" => "tree",
+                    "warmed" if !lowered => "tree",
+                    _ => "vm",
+                };
+                let who = if warmed {
+                    "warmed:     "
+                } else {
+                    "program:    "
+                };
                 let engines_right = ea.iter().all(|e| e == "tree") && eb.iter().all(|e| e == want);
                 same &= engines_right;
                 // The .out files are written with Unix paths (CigScript's own
@@ -963,18 +1230,21 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     let mut s = String::new();
                     for (x, y) in ca.iter().zip(cb.iter()) {
                         if x != y {
-                            s += &format!("interpreter: {x:#?}\nprogram:     {y:#?}\n");
+                            s += &format!("interpreter: {x:#?}\n{who} {y:#?}\n");
                         }
                     }
                     if ta != tb {
-                        s += &format!("files differ:\ninterpreter: {ta}\nprogram:     {tb}\n");
+                        s += &format!("files differ:\ninterpreter: {ta}\n{who} {tb}\n");
                     }
                     if ja != jb {
-                        s += &format!("journals differ:\ninterpreter:\n{ja}\nprogram:\n{jb}\n");
+                        s += &format!(
+                            "journals differ:\ninterpreter:\n{ja}\n{}\n{jb}\n",
+                            who.trim_end()
+                        );
                     }
                     if !engines_right {
                         s += &format!(
-                            "the records name the wrong engine: the interpreter's say {ea:?} (tree is right), the program's {eb:?} ({want} is right)\n"
+                            "the records name the wrong engine: the interpreter's say {ea:?} (tree is right), the other side's {eb:?} ({want} is right)\n"
                         );
                     }
                     if s.is_empty() {
@@ -986,10 +1256,34 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         }
     }
     if std::env::var("DIFF_BUDGETS").map_or(true, |v| v != "0") {
-        for (stage, at) in programs.iter().filter(|(stage, _)| *stage != "a") {
-            the_step_budget_stops_on_the_same_line(tools, case, stage, at, &lay_out, &env, tally);
+        // A stage a program is the tree-walker, and so is a warmed run of a
+        // script the lowering does not take: neither has a sweep.
+        for (stage, other) in ways
+            .iter()
+            .filter(|(stage, _)| *stage != "a" && (*stage != "warmed" || lowered))
+        {
+            the_step_budget_stops_on_the_same_line(
+                tools, case, stage, other, &lay_out, &env, tally,
+            );
         }
     }
+    if let Some(said) = &said {
+        the_warmed_runs_ran_native_code(tally, case, said, &seen.borrow(), way);
+    }
+}
+
+/// The other side of a row: what is held to the reference's `cig run`.
+enum Way<'a> {
+    /// A program the compiler made of the script.
+    Program(&'a Path),
+    /// `cig run` on its default engine in the home `cig cherry warm` left
+    /// (`DIFF_WARMED`): `fresh` lays the work tree out and puts that home
+    /// back, `start` runs a command there and keeps what it wrote to the
+    /// stats file.
+    Warmed {
+        fresh: &'a dyn Fn(),
+        start: &'a dyn Fn(&mut Command) -> Outcome,
+    },
 }
 
 /// The compiler's test builds `DIFF_BODIES` names: what
@@ -1028,7 +1322,7 @@ fn the_step_budget_stops_on_the_same_line(
     tools: &Tools,
     case: &Case,
     stage: &str,
-    prog: &Path,
+    other: &Way,
     lay_out: &dyn Fn(),
     env: &dyn Fn(&mut Command),
     tally: &mut Tally,
@@ -1047,24 +1341,42 @@ fn the_step_budget_stops_on_the_same_line(
         "{}.cig",
         script.replace(['#', '.'], "-").trim_end_matches("-cig")
     );
-    let side = |program: bool, max: u64| -> Outcome {
-        lay_out();
-        let mut c = if program {
-            Command::new(prog)
-        } else {
-            Command::new(&tools.cig)
+    // The reference's side, or the other's: a program takes the budget as
+    // its own flag, a warmed run is `cig run` with it, as the reference is.
+    let side = |others: bool, max: u64| -> Outcome {
+        let program = match other {
+            Way::Program(prog) if others => Some(*prog),
+            _ => None,
+        };
+        let warmed = match other {
+            Way::Warmed { fresh, start } if others => Some((fresh, start)),
+            _ => None,
+        };
+        match warmed {
+            Some((fresh, _)) => fresh(),
+            None => lay_out(),
+        }
+        let mut c = match program {
+            Some(prog) => Command::new(prog),
+            None => Command::new(&tools.cig),
         };
         env(&mut c);
-        if !program {
+        if program.is_none() {
             c.arg("run");
         }
         c.args(["--max-steps", &max.to_string()]);
-        if !program {
+        if program.is_none() {
             c.arg(&script_name);
         }
         c.arg("--").args(&step.args);
-        run(&mut c)
+        match warmed {
+            Some((_, start)) => start(&mut c),
+            None => run(&mut c),
+        }
     };
+    // As in the modes: a program has shown its check's warnings when it
+    // was compiled, a warmed run says them as the reference does.
+    let warned_at_build = matches!(other, Way::Program(_));
     let stopped = |o: &Outcome| o.stderr.contains("E515");
     // The run's total: the least budget the reference does not stop at.
     let mut hi = 64u64;
@@ -1096,7 +1408,7 @@ fn the_step_budget_stops_on_the_same_line(
     for &max in &budgets {
         let a = side(false, max);
         let b = side(true, max);
-        if canon(std::slice::from_ref(&a), true, false)
+        if canon(std::slice::from_ref(&a), warned_at_build, false)
             != canon(std::slice::from_ref(&b), false, false)
         {
             differ = Some((max, a, b));
@@ -1108,10 +1420,10 @@ fn the_step_budget_stops_on_the_same_line(
         &format!(
             "{} the_step_budget_stops_on_the_same_line{} ({} budgets of {total} steps)",
             case.script,
-            if stage == "b" {
-                String::new()
-            } else {
-                format!(" stage {stage}")
+            match stage {
+                "b" => String::new(),
+                "warmed" => " warmed".to_string(),
+                _ => format!(" stage {stage}"),
             },
             budgets.len()
         ),
@@ -1121,7 +1433,12 @@ fn the_step_budget_stops_on_the_same_line(
             format!(
                 "--max-steps {max}:
 interpreter: {a:#?}
-program:     {b:#?}"
+{}     {b:#?}",
+                if warned_at_build {
+                    "program:"
+                } else {
+                    "warmed: "
+                }
             )
         },
     );
@@ -1857,4 +2174,478 @@ fn which(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&path)
         .map(|d| d.join(format!("{program}{}", std::env::consts::EXE_SUFFIX)))
         .find(|p| p.is_file())
+}
+
+/// Whether native code loads on this machine: Linux, on x86-64 and aarch64.
+fn native_loads_here() -> bool {
+    cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))
+}
+
+/// `DIFF_WARMED`: whether each script is also run warmed, and how.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WarmedWay {
+    /// Left out: `0`, a machine native code does not load on, or unset
+    /// under `DIFF_AS`.
+    Out,
+    /// Beside the programs: unset or `1`.
+    Beside,
+    /// Alone: the programs are built and none is run.
+    Only,
+    /// Beside the programs, its runs told to load nothing (`CIG_NATIVE=0`).
+    OffNative,
+}
+
+/// What `DIFF_WARMED` asks for on this machine. A word it does not know
+/// stops the suite, and so does a word that needs native code where none
+/// loads: neither may pass for a run of the way.
+fn warmed_way() -> WarmedWay {
+    static WAY: std::sync::OnceLock<WarmedWay> = std::sync::OnceLock::new();
+    *WAY.get_or_init(|| {
+        let here = native_loads_here();
+        let asked = std::env::var("DIFF_WARMED").ok();
+        let needs_native = |way: WarmedWay, word: &str| {
+            assert!(
+                here,
+                "DIFF_WARMED is `{word}`, and native code does not load on this machine: the warmed way runs on Linux, on x86-64 and aarch64"
+            );
+            way
+        };
+        match asked.as_deref().map(str::trim) {
+            None if here && !as_cigar() => WarmedWay::Beside,
+            None | Some("0") => WarmedWay::Out,
+            Some("1") if here => WarmedWay::Beside,
+            Some("1") => WarmedWay::Out,
+            Some("only") => needs_native(WarmedWay::Only, "only"),
+            Some("off-native") => needs_native(WarmedWay::OffNative, "off-native"),
+            Some(other) => panic!("DIFF_WARMED is `{other}`: 0, 1, only or off-native"),
+        }
+    })
+}
+
+/// A command of the warmed way: `cig` as a user starts it. The suite's
+/// `CIG_ENGINE=tree` is the reference's, so it goes, and the engine is
+/// cig's default. `auto_lower` is off, so that no run leaves a lowering
+/// to a child the suite would not wait for: a module is kept by `cig
+/// cherry warm` or not at all.
+fn as_a_user_runs_it(c: &mut Command, case: &Case) {
+    if !case.env.contains_key("CIG_ENGINE") {
+        c.env_remove("CIG_ENGINE");
+    }
+    c.env("CIG_AUTO_LOWER", "off");
+}
+
+/// What `cig cherry warm` said of a script.
+#[derive(Clone, Debug, PartialEq)]
+enum Said {
+    /// `warmed <script>: <n> functions, <bytes> bytes of native code`.
+    Warmed { functions: u64, bytes: u64 },
+    /// `nothing to warm in <script>: <why>`.
+    Nothing(String),
+}
+
+/// What a `cig cherry warm` that exited 0 said on standard output, in its
+/// one line. `Err` says what it did instead, for a sentence that starts
+/// `cig cherry warm`.
+fn what_warm_said(script: &str, out: &Outcome) -> Result<Said, String> {
+    if out.code != Some(0) {
+        return Err("did not exit 0".to_string());
+    }
+    let line = out.stdout.replace("\r\n", "\n");
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    if let Some(why) = line.strip_prefix(&format!("nothing to warm in {script}: ")) {
+        if !why.contains('\n') {
+            return Ok(Said::Nothing(why.to_string()));
+        }
+    }
+    let counts = line
+        .strip_prefix(&format!("warmed {script}: "))
+        .and_then(|rest| rest.strip_suffix(" of native code"))
+        .and_then(|rest| rest.split_once(", "))
+        .and_then(|(functions, bytes)| {
+            Some((counted(functions, "function")?, counted(bytes, "byte")?))
+        });
+    match counts {
+        Some((functions, bytes)) => Ok(Said::Warmed { functions, bytes }),
+        None => Err(
+            "exited 0 and said neither `warmed <script>: <n> functions, <bytes> bytes of native code` nor `nothing to warm in <script>: <why>`"
+                .to_string(),
+        ),
+    }
+}
+
+/// The number in `<n> <one>s`, or in `<n> <one>`.
+fn counted(text: &str, one: &str) -> Option<u64> {
+    let (n, word) = text.split_once(' ')?;
+    (word == one || word.strip_suffix('s') == Some(one))
+        .then(|| n.parse().ok())
+        .flatten()
+}
+
+/// The line a run that found native code for its script appends to the
+/// file `CIG_INTERNAL_NATIVE_STATS` names when it ends:
+/// `attached=<bodies> loaded=<yes|no> entered=<functions> steps=<n>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NativeLine {
+    /// The native code was loaded.
+    loaded: bool,
+    /// The steps the native code counted.
+    steps: u64,
+}
+
+/// A stats line, read by its names. `None` for a line that lacks one of
+/// the four or gives one a value that is not its kind.
+fn native_line(line: &str) -> Option<NativeLine> {
+    let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
+    for word in line.split_whitespace() {
+        let (name, value) = word.split_once('=')?;
+        match name {
+            "attached" => attached = Some(value.parse::<u64>().ok()?),
+            "loaded" => {
+                loaded = Some(match value {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                })
+            }
+            "entered" => entered = Some(value.parse::<u64>().ok()?),
+            "steps" => steps = Some(value.parse::<u64>().ok()?),
+            _ => {}
+        }
+    }
+    attached?;
+    entered?;
+    Some(NativeLine {
+        loaded: loaded?,
+        steps: steps?,
+    })
+}
+
+/// One run the warmed way made of a script.
+struct WarmedRun {
+    /// The run's arguments, for a row's detail.
+    what: String,
+    /// It ran without a step budget of the suite's (`--max-steps`).
+    plain: bool,
+    /// What it wrote to the file `CIG_INTERNAL_NATIVE_STATS` named.
+    lines: Vec<String>,
+}
+
+impl WarmedRun {
+    /// Its stats line, when it wrote exactly one and the suite reads it.
+    fn line(&self) -> Option<NativeLine> {
+        match self.lines.as_slice() {
+            [one] => native_line(one),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a case is a generated program (`DIFF_RANDOM`,
+/// `DIFF_TYPED_RANDOM`) and not one of the suite's own scripts.
+fn generated(case: &Case) -> bool {
+    case.script.starts_with("random/") || case.script.starts_with("typed-random/")
+}
+
+/// The row that says a script's warmed runs were what `cig cherry warm`
+/// said they would be, after the rows that hold each of those runs to the
+/// tree-walker (`warmed_runs_say_what_the_tree_walker_says`: every row
+/// named `warmed`).
+///
+/// `warmed_runs_really_ran_native_code`, for a script `warm` warmed: every
+/// run wrote one stats line, and it says the native code was loaded. A run
+/// that fell back to its bytecode passes every other row.
+///
+/// `a_script_with_nothing_to_warm_runs_as_before`, for a script `warm`
+/// found nothing to warm in: no run wrote a line, so none found an entry.
+///
+/// The script is counted here too, by its first run without a budget:
+/// warmed, loaded, and with steps counted in native code. Under
+/// `DIFF_WARMED=off-native` the runs were told to load nothing, so the
+/// first row is not made: the counts are what that run is for.
+fn the_warmed_runs_ran_native_code(
+    tally: &mut Tally,
+    case: &Case,
+    said: &Said,
+    runs: &[WarmedRun],
+    way: WarmedWay,
+) {
+    let listed = |runs: &[&WarmedRun]| -> String {
+        let mut lines: Vec<String> = runs
+            .iter()
+            .take(5)
+            .map(|r| format!("  cig {}: {:?}", r.what, r.lines))
+            .collect();
+        if runs.len() > 5 {
+            lines.push(format!("  and {} more runs", runs.len() - 5));
+        }
+        lines.join("\n")
+    };
+    match said {
+        Said::Nothing(why) => {
+            if runs.is_empty() {
+                return;
+            }
+            let found: Vec<&WarmedRun> = runs.iter().filter(|r| !r.lines.is_empty()).collect();
+            report(
+                tally,
+                &format!(
+                    "{} a_script_with_nothing_to_warm_runs_as_before ({} runs)",
+                    case.script,
+                    runs.len()
+                ),
+                found.is_empty(),
+                || {
+                    format!(
+                        "cig cherry warm found nothing to warm ({why}), and {} of the {} runs after it found native code:\n{}",
+                        found.len(),
+                        runs.len(),
+                        listed(&found)
+                    )
+                },
+            );
+        }
+        Said::Warmed { functions, bytes } => {
+            let first = runs.iter().find(|r| r.plain).and_then(WarmedRun::line);
+            let counts = Cherry {
+                warmed: 1,
+                loaded: usize::from(first.is_some_and(|l| l.loaded)),
+                ran: usize::from(first.is_some_and(|l| l.steps > 0)),
+            };
+            tally.cherry.add(counts);
+            if !generated(case) {
+                tally.cherry_own.add(counts);
+            }
+            if runs.is_empty() || way == WarmedWay::OffNative {
+                return;
+            }
+            let fell_back: Vec<&WarmedRun> = runs
+                .iter()
+                .filter(|r| !r.line().is_some_and(|l| l.loaded))
+                .collect();
+            report(
+                tally,
+                &format!(
+                    "{} warmed_runs_really_ran_native_code ({functions} function{}, {bytes} bytes of native code, {} runs)",
+                    case.script,
+                    if *functions == 1 { "" } else { "s" },
+                    runs.len()
+                ),
+                fell_back.is_empty(),
+                || {
+                    format!(
+                        "cig cherry warm warmed the script, and {} of the {} runs after it did not say, in one line, that they loaded its native code:\n{}",
+                        fell_back.len(),
+                        runs.len(),
+                        listed(&fell_back)
+                    )
+                },
+            );
+        }
+    }
+}
+
+/// A folder copied whole: every file with its bytes and its mode, every
+/// folder with its mode, a link as a link.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, copy) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&source, &copy)?;
+            continue;
+        }
+        #[cfg(unix)]
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &copy)?;
+            continue;
+        }
+        std::fs::copy(&source, &copy)?;
+    }
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+}
+
+/// The suite's own check, before it compares anything, that it reads what
+/// `cig cherry warm` prints and what a run writes to its stats file as
+/// cig writes them: the two lines of `warm`, in the singular and the
+/// plural, and a stats line by its names. A line it does not know is not
+/// read as either.
+fn knows_what_warm_says() {
+    let said = |code: i32, stdout: &str| {
+        what_warm_said(
+            "a.cig",
+            &Outcome {
+                code: Some(code),
+                stdout: stdout.to_string(),
+                stderr: String::new(),
+            },
+        )
+    };
+    assert_eq!(
+        said(0, "warmed a.cig: 3 functions, 412 bytes of native code\n"),
+        Ok(Said::Warmed {
+            functions: 3,
+            bytes: 412
+        })
+    );
+    assert_eq!(
+        said(0, "warmed a.cig: 1 function, 96 bytes of native code\n"),
+        Ok(Said::Warmed {
+            functions: 1,
+            bytes: 96
+        })
+    );
+    assert_eq!(
+        said(
+            0,
+            "nothing to warm in a.cig: the plan gives none of its loops native code\n"
+        ),
+        Ok(Said::Nothing(
+            "the plan gives none of its loops native code".to_string()
+        ))
+    );
+    for (code, stdout) in [
+        (1, "warmed a.cig: 3 functions, 412 bytes of native code\n"),
+        (0, "warmed b.cig: 3 functions, 412 bytes of native code\n"),
+        (
+            0,
+            "warmed a.cig: three functions, 412 bytes of native code\n",
+        ),
+        (
+            0,
+            "warmed a.cig: 3 functions, 412 bytes of native code\nand more\n",
+        ),
+        (0, "nothing to warm in a.cig: one line\nand another\n"),
+        (0, ""),
+    ] {
+        assert!(
+            said(code, stdout).is_err(),
+            "the suite reads this as something cig cherry warm says: exit {code}, {stdout:?}"
+        );
+    }
+    assert_eq!(
+        native_line("attached=2 loaded=yes entered=1 steps=3004"),
+        Some(NativeLine {
+            loaded: true,
+            steps: 3004
+        })
+    );
+    assert_eq!(
+        native_line("attached=0 loaded=no entered=0 steps=0"),
+        Some(NativeLine {
+            loaded: false,
+            steps: 0
+        })
+    );
+    for line in [
+        "",
+        "attached=2 loaded=yes entered=1",
+        "attached=2 loaded=maybe entered=1 steps=3",
+        "attached=2 loaded=yes entered=1 steps=many",
+        "loaded=yes steps=3",
+    ] {
+        assert_eq!(
+            native_line(line),
+            None,
+            "the suite reads this as a stats line: {line:?}"
+        );
+    }
+}
+
+/// A loop at the top level and a loop in a function, each of which the
+/// plan gives native code: the script of the suite's own check of the
+/// warmed way.
+const OWN_LOOPS: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t\n}\nroll total = 0\nfor i in 0..1000 {\n  total += i\n}\nexhale total + sum(1000)\n";
+
+/// The suite's own check, before it compares anything, that the warmed
+/// way is what it takes it for, on a script of its own with two planned
+/// loops: `cig cherry warm` finds this build's `cig-cherry` and warms the
+/// script; a run after it says in its stats line that it loaded native
+/// code and counted steps there; the same run under `CIG_NATIVE=0` writes
+/// no line (what `DIFF_WARMED=off-native` leans on); and all three say
+/// what the tree-walker says. Without it, a cig with no `cig cherry`, a
+/// compiler that is not found or a stats line in other words would be a
+/// failure in every case, or, under a filter, where there are no floors,
+/// no failure at all.
+fn knows_a_warmed_run(tools: &Tools) {
+    let sb = tempfile::tempdir().expect("tempdir");
+    let work = sb.path().join("work");
+    std::fs::create_dir_all(&work).expect("the work tree");
+    std::fs::write(work.join("loops.cig"), OWN_LOOPS).expect("the script");
+    let stats = sb.path().join("native-stats");
+    let cig = |args: &[&str], native: Option<&str>| -> (Outcome, Vec<String>) {
+        let _ = std::fs::remove_file(&stats);
+        let mut c = Command::new(&tools.cig);
+        c.args(args)
+            .current_dir(&work)
+            .env("HOME", sb.path().join("h"))
+            .env("CIGSCRIPT_HOME", sb.path().join("home"))
+            .env("NO_COLOR", "1")
+            .env("CIG_DOCTOR", "0")
+            .env("CIG_SEAL_KEY", "file")
+            .env("CIG_REPORTS", "never")
+            .env("CIG_INTERNAL_TRACKER_DIR", sb.path().join("tracker"))
+            .env("CIG_UPDATE_MANIFEST", sb.path().join("no-releases.json"))
+            .env("CIG_AUTO_LOWER", "off")
+            .env("CIG_INTERNAL_NATIVE_STATS", &stats)
+            .env("PATH", tools.path_with_cherry())
+            .env("TZ", "UTC")
+            .env_remove("CI")
+            .env_remove("CIG_ENGINE")
+            .env_remove("CIG_MAX_STEPS")
+            .env_remove("CIG_NATIVE")
+            .stdin(Stdio::null());
+        if let Some(value) = native {
+            c.env("CIG_NATIVE", value);
+        }
+        let out = run(&mut c);
+        let lines = std::fs::read_to_string(&stats)
+            .map(|t| t.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        (out, lines)
+    };
+    let (warm, _) = cig(&["cherry", "warm", "loops.cig"], None);
+    match what_warm_said("loops.cig", &warm) {
+        Ok(Said::Warmed { .. }) => {}
+        Ok(Said::Nothing(why)) => panic!(
+            "the warmed way cannot be checked: cig cherry warm found nothing to warm in the suite's own two loops ({why}). DIFF_WARMED=0 leaves the way out"
+        ),
+        Err(why) => panic!(
+            "the warmed way cannot start: cig cherry warm {why}, on the suite's own script: {warm:?}\nDIFF_WARMED=0 leaves the way out"
+        ),
+    }
+    let (ran, lines) = cig(&["run", "loops.cig"], None);
+    let line = match lines.as_slice() {
+        [one] => native_line(one),
+        _ => None,
+    };
+    assert!(
+        line.is_some_and(|l| l.loaded && l.steps > 0),
+        "a run of the suite's own script after cig cherry warm did not say, in one stats line, that it loaded native code and counted steps there: {lines:?}\n{ran:?}"
+    );
+    let (off, off_lines) = cig(&["run", "loops.cig"], Some("0"));
+    assert!(
+        off_lines.is_empty(),
+        "under CIG_NATIVE=0 a run of a warmed script wrote a stats line, and DIFF_WARMED=off-native leans on it writing none: {off_lines:?}"
+    );
+    let (tree, tree_lines) = cig(&["run", "--engine", "tree", "loops.cig"], None);
+    assert!(
+        tree_lines.is_empty(),
+        "a run on the tree-walker wrote a stats line: {tree_lines:?}"
+    );
+    assert!(
+        tree.code == Some(0) && !tree.stdout.is_empty(),
+        "the suite's own script does not run on the tree-walker: {tree:?}"
+    );
+    for (name, other) in [("warmed", &ran), ("warmed and told to load nothing", &off)] {
+        assert_eq!(
+            canon(std::slice::from_ref(&tree), false, false),
+            canon(std::slice::from_ref(other), false, false),
+            "the suite's own script, {name}, does not say what it says on the tree-walker"
+        );
+    }
 }

@@ -12,6 +12,21 @@
 # flags both sides get (default `run`, `dry-run`, `json` and `plain`; `run` is
 # a real run, `dry-run json` is `--dry-run --json`).
 
+# The warmed way's floors (DIFF_WARMED, `warmed_runs_really_ran_native_code`).
+# Each script is also run warmed: `cig cherry warm`, then `cig run`. A warmed
+# run that loaded no native code runs its bytecode and says what the
+# tree-walker says, so the rows cannot tell it from one that did. These are
+# the fewest scripts whose first warmed run may say, in its stats line, that
+# it loaded native code (`loaded`), and the fewest whose first warmed run may
+# say it counted steps there (`ran`). They are counted over the suite's own
+# scripts (every case but the generated programs), so the numbers are the
+# same in every run without a filter. The suite prints both counts in its
+# last lines; each floor is four fifths of the count when it was set, and is
+# raised by hand as the plan gives more loops native code.
+[warmed]
+loaded = 12
+ran = 11
+
 [[case]]
 script = "examples/hello.cig"
 runs = [

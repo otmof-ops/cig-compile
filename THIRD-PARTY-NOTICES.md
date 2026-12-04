@@ -223,7 +223,6 @@ cigcompile and cig-runtime link the Rust crates below, pulled as packages (nothi
 | libm | 0.2.16 | Alex Crichton <alex@alexcrichton.com>, Amanieu d'Antras <amanieu@gmail.com>, Jorge Aparicio <japaricious@gmail.com>, Trevor Gross <tg@trevorgross.com> | https://github.com/rust-lang/compiler-builtins |
 | libmimalloc-sys | 0.1.49 | Octavian Oncescu <octavonce@gmail.com> | https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys |
 | memoffset | 0.9.1 | Gilad Naaman <gilad.naaman@gmail.com> | https://github.com/Gilnaa/memoffset |
-| mimalloc | 0.1.52 | Octavian Oncescu <octavonce@gmail.com>, Vincent Rouillé <vincent@speedy37.fr>, Thom Chiovoloni <chiovolonit@gmail.com> | https://github.com/purpleprotocol/mimalloc_rust |
 | nix | 0.29.0 | The nix-rust Project Developers | https://github.com/nix-rust/nix |
 | simd-adler32 | 0.3.10 | Marvin Countryman <me@maar.vin> | https://github.com/mcountryman/simd-adler32 |
 | slab | 0.4.12 | Carl Lerche <me@carllerche.com> | https://github.com/tokio-rs/slab |

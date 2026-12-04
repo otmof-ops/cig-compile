@@ -232,7 +232,10 @@ writes the module's bodies as a stage `c` section on standard output. Bodies
 are the scope of this first version: a function compiled whole for its
 argument types (an entry) is made by `cigcompile build --stage c` alone,
 which has the script to infer the types from. Its command line is in
-[Commands](docs/commands.md#cig-cherry).
+[Commands](docs/commands.md#cig-cherry). The differential suite runs every
+script that way too, warmed and then under `cig run`, holds each run to the
+tree-walker, and counts the runs that loaded native code
+([how it works](docs/how-it-works.md#the-differential-suite)).
 
 ## Licensing
 

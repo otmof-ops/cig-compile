@@ -180,7 +180,8 @@ the "missing" column: `no box (E777, E763)`.
 CigScript script in the pinned CigScript checkout is run under `cig
 run`, then as a compiled program, and the plan, the output, the exit
 code and the files left behind must agree. It fails on any
-difference.
+difference. It holds the code `cig-cherry` makes for `cig cherry warm`
+to the same runs (**Warmed**, below).
 
 ```sh
 CIGSCRIPT_SRC=../cig-script cargo test --release --test differential
@@ -240,6 +241,37 @@ instruction that relies on it. Each is one more program held to the
 same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
+
+**Warmed** (`DIFF_WARMED`). `cig cherry warm` compiles a script's
+planned loops once, with [`cig-cherry`](commands.md#cig-cherry), and
+keeps them in cig's tin, where every later `cig run` of the script
+loads them. Where native code loads (Linux on x86-64 and aarch64) the
+suite runs every script that way as well: `cig cherry warm` in a home
+laid out for the case, with this build's `cig-cherry` first on its
+`PATH`, then every run of the case as `cig run` on its default engine
+in that home, put back as `warm` left it before each run. A warmed run
+is held to the tree-walker as a stage `c` program is, in every mode
+and through the step-budget sweep; it is `cig run`, so the warnings of
+its check are compared too.
+
+A warmed run that loaded nothing runs its bytecode and says what the
+tree-walker says, so those rows cannot tell whether native code ran.
+Each warmed run therefore names a file to cig
+(`CIG_INTERNAL_NATIVE_STATS`), where a run that found native code for
+its script says whether it loaded and how many steps it counted there,
+and one more row a script reads it: every run of a script `warm`
+warmed loaded its native code, and no run of a script with nothing to
+warm found any. The scripts whose first run loaded native code, and
+those whose first run counted steps in it, are held to two floors in
+`tests/differential.toml`. The floors are counted over the scripts the
+suite carries, so they are the same with and without the generated
+programs, and the suite's last lines print the counts. `DIFF_WARMED=0`
+leaves the way out and `only` runs it alone. `off-native` gives the
+warmed runs `CIG_NATIVE=0`: every row passes and both floors must
+fail, which is how the floors are seen to fail. Before it compares
+anything the suite warms a script of its own and reads its stats line,
+so a cig without the command, or a compiler that is not found, stops
+the run at once.
 
 **Side by side** (`DIFF_JOBS=<n>`). The suite compares that many cases
 at once: unset, one for each core; `DIFF_JOBS=1`, one after another.
