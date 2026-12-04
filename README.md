@@ -236,6 +236,12 @@ which has the script to infer the types from. Its command line is in
 script that way too, warmed and then under `cig run`, holds each run to the
 tree-walker, and counts the runs that loaded native code
 ([how it works](docs/how-it-works.md#the-differential-suite)).
+Measured on the 25 compute programs, a warmed script runs what its stage
+`c` program runs: a stage `c` program executes 0.99 of the warmed run's
+instructions over the 13 programs that have loops to compile, the 1%
+being its shorter start. `fib` is the exception (0.069), since its gain
+is a typed entry
+([decision 0009](docs/decisions/0009-how-cig-cherry-runs.md#the-first-measurements-2026-12-04)).
 
 ## Licensing
 

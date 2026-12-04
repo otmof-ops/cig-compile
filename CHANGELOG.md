@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig-cherry's first version, measured beside the compiled programs**
+  (otmof-ops/cig-script#279). On one runtime, over the 13 compute
+  programs that have loops to compile, a stage `c` program executes
+  0.99 of a warmed `cig run`'s instructions: the bodies are the same,
+  and the 1% is the compiled program's shorter start. `fib` is the
+  exception at 0.069, its gain being a typed entry, which `cig cherry
+  warm` does not make yet. `richards`, `maps` and `spectral` are slower
+  with native code than without, warmed and compiled alike (1.024,
+  1.015, 1.005 of their instructions), which is #117. Decision 0009 has
+  the table's summary, the wall times and how they were taken, and its
+  last box is ticked.
+
 - **The pinned cig moves to cig-script `4e42ddc`**, the commit that has
   `cig cherry warm` and the native cache it fills
   (otmof-ops/cig-script#308).
