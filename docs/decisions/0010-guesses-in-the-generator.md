@@ -1,0 +1,185 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0010: Guesses in the generator: which are compiled, where a held one leaves, and how a profile comes in
+
+- Status: accepted, 2026-12-20
+- Issues: otmof-ops/cig-script#279 (decision (d)), otmof-ops/cig-script#256 (cig-cherry); #33 (the optimizer), #34 (stage D)
+- Related: [0008](0008-native-code-on-the-vms-frame.md) (bodies, held registers, the one way out), [0009](0009-how-cig-cherry-runs.md) (amended here: what `cig-cherry` reads and compiles); `otmof-ops/cig-script`'s decisions 0003 (what a site records), 0005 (the sets), 0007 (the cache entry) and 0008 (the runtime's half of this decision)
+
+## Context
+
+[Decision 0008](0008-native-code-on-the-vms-frame.md) left speculation undecided: "types from a profile or from what the VM saw, with exits that give up a guess", and said the exit it built is the one they need. [Decision 0009](0009-how-cig-cherry-runs.md) made `cig-cherry` compile what the plan picks from the module alone: "It makes no guess and reads no profile." This record is where the guesses come in.
+
+It is one decision in two records. **This one is the generator's half:** which guesses are compiled from which observed sets, where a held guess may leave, what the body does when it leaves, and how `cig-cherry` is handed a profile. **The runtime's half is `otmof-ops/cig-script`'s decision 0008:** what a leave is to the VM, how leaves are counted and given up on, and what a run keeps of a guess that failed. Each cites the other for every fact on the other's side.
+
+Measured:
+
+- **How stable types and shapes are on real scripts** (2026-11-25, cigo's thirteen commands; the figures are in `otmof-ops/cig-script`'s decision 0003). One observation at every arithmetic, index and method-call site (at an arithmetic site, one pair of operand types), at 98.6% of comparison sites and at 99.7% of call sites. Two shapes at 16% of field sites, and three at none: guessing the commoner shape is wrong at 2.7% of field executions, and guessing both is never wrong. One benchmark call site saw between three and eight callees.
+- **What an unknown type costs a hot loop** ([decision 0008](0008-native-code-on-the-vms-frame.md), "A map's field, and the runtime for one instruction"). A value read from a field is of unknown type, so every `+` on it tests its operands and every result goes back to the frame: about fifteen machine instructions where a proven float takes one. `nbody` warmed executes 0.57 of its cold instructions (`otmof-ops/cig-script`'s decision 0007).
+- **What a crossing costs** ([decision 0008](0008-native-code-on-the-vms-frame.md)). Leaving a body and entering it again is about 30 ns, and an instruction saves about 2 ns by being native.
+
+And from the code:
+
+- **A register is held in a machine register only when its type is proven** (`Mode::Promoted`, `held` and `is_held` in `crates/cig-codegen/src/body.rs`): an int, a float or a bool. It is written to the frame before anything else reads the frame (`sync`), and read back with its tag compared where its value comes from the frame (`read_back`). A mismatch there returns `Stop::Defect`, with nothing written.
+- **An inline form on a register of unknown type tests its operands when it runs** (`Class::Guess` in `crates/cig-codegen/src/plan.rs`). Its fall back (`fall_back_here` in `body.rs`) asks the runtime's `quick` where the function has no captured cell, the instruction is one `quick` runs and the form is not proven, and then `again`.
+- **`leave` returns `Stop::At(pc)`** after `sync` and `flush_steps`. `sync` stores every register the type pass holds before that pc.
+- **A register the runtime wrote is stale in its machine register** until it is read back from the frame (`after_run`).
+- **A resume point is a native instruction the interpreter can arrive at** (`resumes` in `plan.rs`): pc 0, a native instruction after one that is not native, a handler's entry. A loop that is native whole has none.
+- **A function with a handler has every register as "anything"** at every pc (`crates/cig-codegen/src/types.rs`), so nothing in it is held. A register that carries a captured cell is "anything" at every pc too.
+- **`cig-cherry bodies` reads standard input to its end as one module** (`src/bin/cig-cherry.rs`).
+
+## The decision
+
+### 1. Two kinds of guess
+
+- **An operand guess** is compiled at an instruction whose operand stays in the frame: the inline form for the one type its site saw, behind a test of the tag. **Its miss asks `again`, and not `quick` first.** `quick` is not counted and reports nothing (`otmof-ops/cig-script`'s decision 0008, sections 1 and 7), so a stale guess it answered would pay a call at every execution, never widen its site's set, and be built the same again. An operand test compiled with no profile keeps `quick` first, unchanged. The guess does not leave on the miss itself: after `again` the body goes on. It returns only where the instruction raised or the runtime took the frame back, and that stop carries no mark.
+- **A held guess** keeps a register in a machine register on its observed type, across instructions, as [decision 0008](0008-native-code-on-the-vms-frame.md) (section 5) keeps a proven one. It is the only guess that leaves the body.
+
+Decision 0008's "proven, never guessed" stands for a body compiled with no profile. In a body compiled from one, the two are kept apart by what a failed check is: a proven register of another type is a defect in the type pass and returns `Stop::Defect`; a guessed one is a leave.
+
+**A fact that rests on a guess is a guess too:** a type the pass derived through a guessed register, a scratch register judged plain under a guess. Where the body is entered and such a fact does not hold, the body leaves with the mark. `Stop::Defect` is for what is proven from the module alone. Today both checks return `Stop::Defect` where the body is entered (`read_back` and `must_be_plain` in `body.rs`), which after a leave would be an internal error where the tree-walker has none. The simplest build treats every landing mismatch as a leave in a body that holds any guess.
+
+What the runtime does with a miss and with a leave is `otmof-ops/cig-script`'s decision 0008, sections 1 to 4.
+
+### 2. The caps: which guess from which observed set
+
+A site's record is what `otmof-ops/cig-script`'s decision 0003 (section 5) names. For an arithmetic, comparison or index instruction it is one observed set an operand.
+
+- **An operand guess only where the observed set has exactly one tag.**
+- **Otherwise no guess at the site.** The body's code there is what it is today. A site with no record gets none either (decision 0003, section 6).
+- **A held guess is under the same cap, on the join of the sets of every site that reads the register:** one tag, and a tag a machine register holds today (int, float or bool).
+- **A register that carries a captured cell is never held on a guess,** as it is never held today.
+- **No guess is made from a field's record or from a call's.** "What is not decided here" says why.
+
+The cap is the measurement's: sites are stable, with one pair of operand types at every arithmetic site. **Across runs a site's sets join by OR** (`otmof-ops/cig-script`'s decision 0005, section 1), so while the profile is kept each build's view of a site is at least as wide as the last one's, and a site past its cap stays past it.
+
+### 3. Where a held guess may leave
+
+In two places, and both are instruction boundaries:
+
+- **At a landing, before anything at it ran:** `Stop::At` with the resume point's own pc. A landing is where the body is entered: it reads the frame, the steps left and every register held at that pc (`body.rs`). A guessed register whose tag is not the guessed one leaves there, and so does any fact that rests on a guess and does not hold (section 1). Nothing has been written, so the frame is as the VM left it.
+- **Just after the instruction whose result failed its guard,** with that instruction complete: `Stop::At` with the next pc. The result is in the frame, as whatever it is.
+
+And two places it never leaves:
+
+- **Never inside an instruction.** An inline form tests every operand before it stores anything ([decision 0008](0008-native-code-on-the-vms-frame.md), "What owns memory is asked for, and a loop over a list"; `put` in `body.rs`), and a guard is on a result or at a landing, so no instruction is ever half done.
+- **Never in a function that holds a `try` or a burn.** No held guess is compiled there. A function with a `try` holds no register at all today: the type pass does not follow the ways into a `catch` or a `finally` ([decision 0008](0008-native-code-on-the-vms-frame.md), section 5). A function with a burn has no scratch registers for the like reason, that a compensation goes to code the pass does not follow (`plain_loops` in `body.rs`).
+
+**And a way back in.** After a leave the VM runs the bytecode to the next resume point it reaches (`otmof-ops/cig-script`'s decision 0008, section 2), and a loop that is native whole has none today. A leave past a guarded instruction in such a loop would hand every remaining turn to the interpreter, for one miss that nothing would count twice. So **in a body that holds a guess, the first pc of every loop is a resume point where that pc is native.** Where it is not native, the first native instruction after it already is one. A leave inside a loop then hands the interpreter at most the rest of the turn of the loop it left in, and the next turn enters the body again. A leave outside any loop (an entry landing, a function's code before its first loop) hands it the code up to the next loop's first pc, or the rest of the call where no loop follows. The rule costs the body a landing for each loop, which a turn that stays native does not pass through.
+
+### 4. What the body does when it leaves
+
+A guess's leave is not `leave` as it stands. `leave` runs `sync`, which stores every register the type pass holds before the pc, and for a guess that is wrong twice over. After a guarded instruction the result's register counts as held at the next pc, but its place in the frame holds the real result: a store over it would destroy the value that failed (a string where a float was guessed) and never free it. And after the runtime ran an instruction, every register it touched is current in the frame and stale in its machine register until it is read back. So:
+
+- **The body writes back every register whose current value is in a machine register, and only those:** the registers held on the edge into the leave, less the instruction's writes. None at a landing: nothing has been read there. None after a call of the runtime: what was held was written before the call. Each one written is a plain store: a held register's place in the frame never holds a value that owns memory.
+- **The register that failed is not written.** Its place in the frame keeps what the instruction left there, which may own memory, and the frame owns it as it owns every value.
+- **`flush_steps` always:** the body's count of steps left goes to the context.
+- **The body sets the mark** that tells the runtime this leave is a guess's (`otmof-ops/cig-script`'s decision 0008, section 5), and returns `Stop::At(pc)`.
+
+**The rule that keeps `E515` exact.** A body counts a `steps` mark when it passes it, and leaves at a mark it cannot afford without counting it (`Op::STEPS` in `body.rs`). So a leave's pc is the guarded instruction or the one after it, and never a `steps` whose mark the body already counted. The interpreter, going on at that pc, then counts no mark twice and skips none.
+
+What the VM takes from the context and the frame at a leave is `otmof-ops/cig-script`'s decision 0008, section 3. There is no snapshot to write: the body kept nothing the frame does not have.
+
+### 5. What earlier runs' failures change in a build
+
+A run keeps, for a site, its widened set; for a pc, a count of the leaves a held guess took there; and for a function, the resume points the give-up rule closed (`otmof-ops/cig-script`'s decision 0008, section 7). A build reads them:
+
+- **No register is held on a guess across a pc whose count has reached a threshold.** The count is kept at the pc the stop carried, a landing's pc or the pc after a guarded instruction, and does not say which held register failed. So every held guess that can leave at that pc is dropped. The threshold is set by measurement when held guesses are built (the count is one byte and stops at its largest value).
+- **Counts join by maximum across runs.** The threshold is met by what one run took, and a guess that fails once a run is not removed by the sum of many runs.
+- **No guess in the code the body runs from a closed point to the next resume point:** the region whose misses closed it.
+- **A widened set is under section 2's cap like any other.**
+
+There is no schedule of retries, and no value of the build is mixed in. While the profile is kept, a build is never less careful than the last: sets join by OR and counts by maximum.
+
+### 6. How a profile reaches `cig-cherry`
+
+This amends [decision 0009](0009-how-cig-cherry-runs.md), points 1 and 5.
+
+- **`cig` hands it over on standard input, after the module,** in the canonical bytes of `cig_native::profile` (the module slice 3 of #279 adds beside the sets: `otmof-ops/cig-script`'s decision 0005, section 7).
+- **`cig-cherry` still opens no file,** reads no environment variable and no clock, and holds no key. Its output is still a function of its input and its arguments: the profile is input.
+- **The framing** (where the module ends and the profile begins, and what `entries`, which reads a script's text and no module, is handed) is to be written in the amendment to decision 0009, with the change that builds it.
+- **With no profile it compiles what it compiled before,** byte for byte. Decision 0009's "It makes no guess and reads no profile" then still describes it, and the test that holds its bodies to `cigcompile build --stage c` stands.
+- **A profile is a hint.** One that is stale, for another module, or wrong costs speed and nothing else: every guess is under a guard (`otmof-ops/cig-script`'s decision 0005, section 3).
+- **The generator's version moves with this change.** It is this package's version, the generator crate's and Cranelift's (`cig-cherry --versions`), and it moves with every release. [Decision 0008](0008-native-code-on-the-vms-frame.md) (section 9) makes a change of the rule that picks bodies a change of it. The cache entry records it.
+
+The cache entry records the hash of the profile it was built from. That is `otmof-ops/cig-script`'s decision 0008, section 8. This repository still never sees the entry's format (decision 0009, point 8).
+
+### 7. `warm` still does not run the script
+
+Decision 0009's point 6 stands. Until sampled profiles exist, the profile is a file the user names to `cig cherry warm`, exported from a run the user made (`otmof-ops/cig-script`'s decision 0008, section 9). Whether `warm` may train by running the script is not decided here.
+
+### 8. A guess never leaves through a typed entry's site
+
+A typed entry ([decision 0005](0005-what-goes-native-first.md)) runs a function whole, with no frame of the VM. It leaves at a site with an exit kind, and the VM raises there what the tree-walker raises (`otmof-ops/cig-script`'s decision 0007). That path only raises. No guess is compiled to use it: guesses are in bodies, which have a frame to go on in.
+
+### 9. The compiler stays out of the run
+
+Decision 0009's point 4 stands: `cig run` never starts `cig-cherry`. A guess that fails in a run is not compiled again in that run. What holds the loss to a rate there is the runtime's give-up rule (`otmof-ops/cig-script`'s decision 0008, sections 4 and 6). A wider build is made when someone runs `cig cherry warm` again.
+
+## What stays exact
+
+- **With no profile,** the bodies are byte for byte what they were, and [decision 0009](0009-how-cig-cherry-runs.md)'s exactness is unchanged.
+- **Rule 3** (the step budget is exact). A leave's pc is never a `steps` the body already counted (section 4), and a mark the budget cannot hold is left to the interpreter, as today.
+- **Rule 5** (every engine behaves identically). Every guess is under a guard, and a guard that fails hands the bytecode a whole frame at an instruction boundary. The differential suite holds it: with a body for every function, with every proven type checked, and with profiles that lie.
+- **Rule 6** (deterministic cleanup; reference counting, no tracing collector). A leave writes back only values held in machine registers, which own no memory, so it frees nothing. The register that failed is not written: its place in the frame keeps what the instruction left there, which may own memory, and the frame owns it as it owns every value.
+- **Rule 7** (only verified bytecode runs, and its bytes never change). `cig-cherry` verifies the module before the generator sees it (decision 0009, point 2) and writes no bytecode. A profile changes which form is compiled for an instruction, never the instruction.
+- **Rule 8** (no memory is both writable and executable). The generator maps nothing. Its output is a section on standard output.
+- **Rule 9** (`unsafe` only in the one audited crate for the job). `cig-codegen` denies `unsafe`, and reading a profile is plain data from `cig-native`.
+- **Rule 10** (`cig` never links a compiler). The compiler is not in `cig`, and the profile reaches it as bytes.
+
+## What it costs
+
+- **With no profile: nothing.** The bodies are the same bytes.
+- **A held guess** costs one compare a register at each landing that holds it, and one after each guarded instruction, as a proven register costs one compare where it comes from the frame.
+- **A leave** inside a loop costs at most the rest of the turn of the loop it left in on the interpreter, and a way in again. Outside any loop it costs the code up to the next loop's first pc, or the rest of the call where no loop follows (section 3). A failed operand guess costs a call. It is not one crossing of about 30 ns. So a held guess that fails often is worse than the test it replaced. In a run the runtime's give-up rule holds it to a rate, and does not always close it (`otmof-ops/cig-script`'s decision 0008, section 4). Between builds section 5 drops it, once the kept profile carries the count.
+- **Until the kept profile is built, a held guess's failures reach no build.** Between the box that compiles held guesses and the box of the kept profile, every run pays the same leaves under the same rule: the outcome `otmof-ops/cig-script`'s decision 0008 weighed and did not take, held for that stretch.
+- **A miss of an operand guess made from a profile is a counted call of `again`,** where `quick` would often have been a cheaper call that nothing counts (section 1).
+- **Every run of an entry pays for its wrong guesses again** until someone runs `cig cherry warm`. `warm` with no profile builds no guess, which is the way back from a profile that serves a script badly, while a profile is a file the user names. Once kept profiles exist, how one is cleared is decided with the kept profile (`otmof-ops/cig-script`'s decision 0004).
+- **A landing more in the body** for each loop, in a body that holds a guess.
+- **A site past a cap gets nothing from its profile.** It runs today's code.
+- **The suite grows:** each script is also built from a profile, and from profiles that lie. A build with a body for every function is entered whatever its guesses do, so it can never show a give-up. The give-up is tested on a build the plan made from a profile that lies, with a floor of closed points.
+- **The checks each change must pass:** bodies byte for byte with no profile, and zero differences from the tree-walker with one.
+- **Two records for one decision,** to be kept in step.
+
+## Weighed and not taken
+
+- **A leave at a failed operand guess.** A leave costs the rest of the turn, or more outside a loop, where `again` runs the one instruction with a call and the body goes on. The operand stays in the frame, so there is nothing a leave would put right.
+- **A leave inside an instruction.** The bytecode would have to go on from a half-done instruction, which needs the state before it: a snapshot. Operands are tested before any store, so the case is never made.
+- **Held guesses in a function with a `try` or a burn.** An error and a compensation go to code the type pass does not follow.
+- **A guess on a set of two tags.** The measurement found one pair of operand types at every arithmetic site, which is one tag an operand. A guard on two is more code for a case that was not seen.
+- **A schedule of retries, with jitter from a value of the build.** It changes what is compiled for no measured need, and `cig-cherry`'s output would stop being a function of its input. Sets only widen, and counts only rise.
+- **A path to the profile on the command line.** `cig-cherry` opens no file.
+- **A fourth kind of stop for a guess.** `otmof-ops/cig-script`'s decision 0008 has it: every section and entry would be refused.
+
+## What would change it
+
+- **A workload wider than cigo whose arithmetic sites see more than one pair of operand types.** The cap grows, by measurement.
+- **A measurement that shows the weakness of `otmof-ops/cig-script`'s decision 0008, section 4, costing a healthy loop or keeping a failing landing.** Then the runtime counts for each resume point, and section 5 reads a finer record.
+- **A type pass that follows handlers.** A function with a `try` could then hold registers, and whether a held guess may leave there is looked at again.
+- **A difference from the tree-walker,** with any profile, on any script. There is no acceptable number of those.
+
+## What is not decided here
+
+- **Whether `cig cherry warm` may train by running the script.** A training run burns what the script burns.
+- **The policy for each CIG.OS profile.** otmof-ops/cig-script#256 describes three: Standard, cherry on; Hardened, only signed cache entries, with the signing key in the vault; Fortress, cherry off. Nothing here changes or decides it.
+- **Tier 3** (otmof-ops/cig-script#256: a very hot function compiled with the optimizer, #33).
+- **A guess on a field's shapes.** A shape's number is a run's own, so the shapes in a profile name nothing in the next run, and the field form compares a map's shape with the one cell the runtime learned for that instruction (`site` in `body.rs`). A guess of a shape has no target yet. The two shapes at 16% of field sites are what one would be built for.
+- **A guess on a call's callee.** The record holds the callee and a mark (`Seen::Call` in `otmof-ops/cig-script`'s `src/vm/feedback.rs`), and nothing in this slice builds a form for it.
+- **How the plan weighs a guess made from a profile.** Its figures for a form that tests its operands are estimates today. They are set again by measurement when this is built.
+- **A guess from a method call's record** (the receiver's set and the method's slot). This record gives it no cap, so none is compiled.
+- **`cigcompile build` with a profile** (#33). The profile's bytes are the same; what the build tool does with them is that issue's.
+- **The blacklist and `E2383`** stay in otmof-ops/cig-script#256's phase 5.
+
+## Done when
+
+Slice 3 of otmof-ops/cig-script#279, in the order it is built. The boxes that are the runtime's are held in `otmof-ops/cig-script`'s decision 0008.
+
+- [ ] The profile has one byte form, which this repository reads through `cig-native` (`otmof-ops/cig-script`'s decision 0008, first box).
+- [ ] `cig __feedback` exports a whole run's record in that form (`otmof-ops/cig-script`'s decision 0008, second box).
+- [ ] `cig-cherry` takes a profile after the module and compiles operand guesses under section 2's cap, each with its miss going to `again`: with no profile its bodies are byte for byte what they were (the test that holds them to `cigcompile build --stage c` is unedited), the differential suite has zero differences with a body for every function and with a profile, decision 0009 is amended with the framing, and failed guesses a step are measured on cigo against the 1.4 of a guess made from nothing.
+- [ ] `cig cherry warm` hands over a profile the user names (`otmof-ops/cig-script`'s decision 0008, fourth box): the suite's warmed runs load and match, and the 25 compute programs are measured warmed over cold.
+- [ ] The runtime counts a guess's leave and records a miss (`otmof-ops/cig-script`'s decision 0008, fifth box).
+- [ ] Held guesses are compiled: a profile that lies at each site in turn gives zero differences, with a body for every function and with every proven type checked; after a leave inside a loop the next turn enters the body again; a build the plan made from a profile that lies closes at least its floor of resume points; and `nbody` is measured warmed over cold against today's 0.57.
+- [ ] Profiles come from ordinary runs (`otmof-ops/cig-script`'s decision 0008, seventh box).
+- [ ] The kept profile holds what a warmed run learned of its guesses, and a build reads it under section 5 (`otmof-ops/cig-script`'s decision 0008, eighth box).
