@@ -491,30 +491,33 @@ fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
 /// 17 ret R1
 /// ```
 fn has_loop() -> Module {
-    let mut f = function(
-        11,
-        1,
-        vec![
-            Instr::asbx(Op::LOADINT, 1, 0),
-            Instr::asbx(Op::LOADINT, 2, 0),
-            Instr::asbx(Op::LOADINT, 3, 4),
-            Instr::asbx(Op::LOADINT, 4, 1),
-            Instr::asbx(Op::FORPREP, 2, 12),
-            steps(1, 1),
-            steps(1, 1),
-            Instr::abc(Op::MULK, 6, 5, 0),
-            Instr::abx(Op::LOADK, 9, 1),
-            Instr::abc(Op::MOV, 10, 6, 0),
-            Instr::abc(Op::INTERP, 8, 9, 1),
-            Instr::abc(Op::MOV, 7, 0, 0),
-            Instr::abc(Op::CALLM, 7, 2, 1),
-            Instr::asbx(Op::TESTN, 7, 2),
-            steps(1, 1),
-            Instr::abc(Op::ADDK, 1, 1, 3),
-            Instr::asbx(Op::FORLOOP, 2, -12),
-            Instr::abc(Op::RET, 1, 0, 0),
-        ],
-    );
+    has_loop_then(Vec::new())
+}
+
+/// [`has_loop`] with `after` between its loop and its return.
+fn has_loop_then(after: Vec<Instr>) -> Module {
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 1, 0),
+        Instr::asbx(Op::LOADINT, 2, 0),
+        Instr::asbx(Op::LOADINT, 3, 4),
+        Instr::asbx(Op::LOADINT, 4, 1),
+        Instr::asbx(Op::FORPREP, 2, 12),
+        steps(1, 1),
+        steps(1, 1),
+        Instr::abc(Op::MULK, 6, 5, 0),
+        Instr::abx(Op::LOADK, 9, 1),
+        Instr::abc(Op::MOV, 10, 6, 0),
+        Instr::abc(Op::INTERP, 8, 9, 1),
+        Instr::abc(Op::MOV, 7, 0, 0),
+        Instr::abc(Op::CALLM, 7, 2, 1),
+        Instr::asbx(Op::TESTN, 7, 2),
+        steps(1, 1),
+        Instr::abc(Op::ADDK, 1, 1, 3),
+        Instr::asbx(Op::FORLOOP, 2, -12),
+    ];
+    instrs.extend(after);
+    instrs.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(11, 1, instrs);
     f.constants = vec![
         Constant::Int(2),
         Constant::Str("k".to_string()),
@@ -525,17 +528,37 @@ fn has_loop() -> Module {
 }
 
 #[test]
-fn the_has_loop_of_maps_keeps_its_body_at_120_against_135() {
-    // Twelve instructions a turn, nine of them the interpreter's work
-    // by the figures (135) against machine code with three calls of
-    // the runtime and a guess that fails (120): native, entered at the
-    // loop. It measures 1.5% slower than its bytecode in `maps`
-    // (cig-compile#117): the VM runs the two marks as one instruction,
-    // and the ring still weighs two (`plan.rs`, "What the interpreter
-    // does not run").
-    let out = bodies(&has_loop(), Rule::Loops, Arch::X86_64).expect("bodies");
-    assert_eq!(out.bodies[0].resumes, vec![5]);
-    assert_eq!(out.report[0].inline, (12, 18), "the loop whole");
+fn the_has_loop_of_maps_gets_no_body_alone_and_is_native_beside_a_body() {
+    // Twelve instructions a turn. Where the function has no body the
+    // VM counts the two marks in one, so eight of them are the
+    // interpreter's work by the figures (120), and machine code with
+    // three calls of the runtime and a guess that fails comes to more:
+    // left, and the function has no body. As machine code it measured
+    // 1.6% slower than its bytecode in `maps` (cig-compile#117).
+    assert_eq!(
+        weighed(&has_loop()),
+        (
+            false,
+            "none of its loops would run faster as machine code".to_string()
+        )
+    );
+    // Beside a loop that keeps its machine code (`for i in 0..4 { hits
+    // += 1 }`) the VM reads the function one instruction at a time,
+    // nine of the has loop's the interpreter's work (135): native too,
+    // each entered at its loop.
+    let small = vec![
+        Instr::asbx(Op::LOADINT, 2, 0),
+        Instr::asbx(Op::LOADINT, 3, 4),
+        Instr::asbx(Op::LOADINT, 4, 1),
+        Instr::asbx(Op::FORPREP, 2, 4),
+        steps(1, 1),
+        steps(1, 1),
+        Instr::abc(Op::ADDK, 1, 1, 3),
+        Instr::asbx(Op::FORLOOP, 2, -4),
+    ];
+    let out = bodies(&has_loop_then(small), Rule::Loops, Arch::X86_64).expect("bodies");
+    assert_eq!(out.bodies[0].resumes, vec![5, 21]);
+    assert_eq!(out.report[0].inline, (16, 26), "the two loops whole");
 }
 
 /// A loop of four turns whose one statement is `work`, after the
@@ -561,11 +584,12 @@ fn small_loop(first: Vec<Instr>, work: Vec<Instr>) -> (Module, u32) {
 fn a_small_loop_of_inline_forms_keeps_its_body() {
     // Each of these runs 1.9 to 3.4 times the instructions as bytecode
     // (`docs/research/data/plan-costs/micro`). A loop of one or two
-    // inline forms pays by little on the figures (a share of an entry
-    // and a leave is charged every turn): for the first three, whatever
-    // makes the bytecode look cheaper by one instruction a turn takes
-    // the machine code away. `countto` is the plainest loop of the
-    // kind and keeps its body by a wider margin.
+    // inline forms is three or four instructions of the interpreter's
+    // with its pair of marks counted in one, and a share of an entry
+    // and a leave is charged against its machine code every turn: at a
+    // tenth of them (`turns` = 10) the first three lost their bodies.
+    // `countto` is the plainest loop of the kind and keeps its body by
+    // a wider margin.
     let window = |limit: Instr| {
         vec![
             Instr::asbx(Op::LOADINT, 2, 0),

@@ -5,6 +5,46 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The plan's figures are fit again to the VM as it is, and `maps` is
+  level with its bytecode** (#117). The VM counts two `steps` in a row
+  (a loop's first statement makes such a pair every turn) in one
+  instruction, in a function without a body. The plan weighed two, and
+  its figures for a call of the runtime were those of a slower
+  interpreter. Four things moved together:
+  - **A function is weighed as the VM will run it.** First with each
+    pair one instruction: if nothing of it comes out native, it has no
+    body. If anything does, it keeps a body, the VM reads it one
+    instruction at a time, and it is weighed again that way.
+  - **`turns` 10 to 20, `quick` 5 to 12, `quick_call` 20 to 25.** The
+    kit measures `quick` at 18 and the two kinds of `quick_call` at 17
+    and 30, as it did on 2026-12-03 (nothing moved on the new pin).
+    `quick` sits under its measurement because one `quick_call` stands
+    for both kinds; `turns` stops at 25 because past it `spectral`'s
+    outer loops go native around a loop of calls and the program runs
+    1.262 of its bytecode's instructions.
+  - **Measured** in machine instructions, least of 7, a stage `c`
+    program over its stage `b` program: `maps` 1.016 before, 1.000 now
+    (175,583,400 to 172,922,687; its lookup loop is left to the VM and
+    the program has no native code). The other 20 compute programs are
+    byte for byte the programs they were: none is over 1.000 but
+    `richards` (1.021, and 1.015 of itself with `CIG_NATIVE=0`), which
+    no trial set moved, and `spectral` (1.005, 1.005).
+  - **Small loops of inline forms keep their machine code,** which the
+    pair weighed once had taken from them on the old figures: `addany`
+    0.399 of its bytecode, `float` 0.532, `sumidx` 0.350, `countto`
+    0.293, the programs they were.
+  - **Beyond the 21,** four of 168 corpus programs build differently:
+    `maps`, cigo's own script (15 native bodies to 14; `help` in 0.999
+    of the instructions it took), its test script (no native code now)
+    and one typed-corpus script (0.2% more instructions).
+  - `docs/research/data/plan-costs/` has the measurements of both
+    dates, the 254 trial sets and the seven loops that decide them.
+  - **Still open in #117:** a function that mixes such a loop with a
+    native one (`maps` with one small arithmetic loop added is 1.016),
+    which is the runtime's; a loop held in a stretch is weighed as if
+    the VM ran it, which is what bounds `turns`; and the fit is on
+    instructions, with no paper run since.
+
 - **Decision 0010: guesses in the generator** (otmof-ops/cig-script#279,
   decision (d); [the record](docs/decisions/0010-guesses-in-the-generator.md)),
   the generator's half of how `cig-cherry` will compile from what a script
