@@ -198,8 +198,10 @@ Beyond the pinned scripts, the suite reads a generator: `DIFF_RANDOM=
 loops, `try`/`ashtray`/`finally`, pipelines, and burns under `out/`
 that cough and roll back), runs each one, and shrinks a differ to the
 fewest statements that still differ. Every pull request runs 100 from
-a fixed seed; nightly runs a thousand on Linux, macOS and Windows, a
-quarter of them in each of four jobs a system.
+a fixed seed; nightly runs a thousand on Linux, macOS and Windows, in
+four jobs of 250 on Linux and macOS and eight of 125 on Windows. A job no
+runner took is run again, at most twice, by a workflow that starts when
+the night's has ended.
 
 A **typed corpus** (`tests/corpus/typed/`, 38 programs) corners
 arithmetic. Each program keeps its arithmetic inside functions that
