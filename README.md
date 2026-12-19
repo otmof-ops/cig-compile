@@ -132,6 +132,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Where the pieces live](docs/decisions/0007-where-the-pieces-live.md) | see which crate holds the inference, the code generator and the loader |
 | [Native code on the VM's frame](docs/decisions/0008-native-code-on-the-vms-frame.md) | see how every function gets native code: it runs on the VM's frame, and the bytecode goes on wherever it stops |
 | [How cig-cherry runs](docs/decisions/0009-how-cig-cherry-runs.md) | see why the compiler `cig cherry warm` starts is an executable of its own, and what it compiles |
+| [Guesses in the generator](docs/decisions/0010-guesses-in-the-generator.md) | see which guesses native code is compiled with from what a script was seen to do, where a held one leaves, and how a profile comes in |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in
