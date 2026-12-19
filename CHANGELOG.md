@@ -30,6 +30,19 @@ project follows semantic versioning.
     attempt before, when it reads every part's newest log so that no
     difference goes unfiled.
 
+- **Decision 0010: guesses in the generator** (otmof-ops/cig-script#279,
+  decision (d); [the record](docs/decisions/0010-guesses-in-the-generator.md)),
+  the generator's half of how `cig-cherry` will compile from what a script
+  was seen to do. An operand guess only where a site saw one tag, its
+  miss sent to the runtime's `again`; a value held in a machine register
+  on a guess only under the same cap, never in a function with a `try`
+  or a burn, leaving at a landing or just after the instruction that
+  failed its guard and writing back only what it holds; the first pc of
+  every loop a resume point in a body that holds a guess; the profile
+  handed to `cig-cherry` on standard input after the module, and with no
+  profile the bodies byte for byte what they were. The runtime's half is
+  otmof-ops/cig-script's decision 0008.
+
 - **The pinned cig moves to cig-script `86baabd`: a warmed script gets
   its typed entries** (otmof-ops/cig-script#279). `cig cherry warm` now
   asks `cig-cherry entries` first and keeps the typed entries it gives,
