@@ -5,6 +5,31 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A night of generated programs fails only for what it compared**
+  (#119). Over the fourteen nights to 2026-12-19 the nightly
+  (`differential-random`) failed on eight, and on none of them did cig
+  give a different answer.
+  - **Windows compares its thousand in eight jobs of 125,** where it
+    had four of 250: a part took 56 to 79 minutes and three ran into the
+    80-minute limit, so their programs were never compared. A part is
+    now expected at about 40. Linux and macOS keep four; the seeds, and a
+    replay by seed, are what they were.
+  - **A job no runner took is run again, at most twice.** GitHub cancels
+    such a job after 15 minutes with no steps (13 macOS jobs on 7
+    nights). A run cannot run its own jobs again, so a second workflow
+    (`differential-random-rerun`) does it when the night's has ended:
+    only a job cancelled with no steps, only in a run the schedule or a
+    person started and that failed, twice a job at most. A job that ran,
+    to a difference, a timeout or a build error, is never run again by
+    it. The run's summary names each kind.
+  - **A difference is filed on a night when a job was cancelled.** The
+    job that files (`file`) was skipped whenever any part was cancelled,
+    whatever the others came to (2026-12-16 and 2026-12-18). It reads
+    the logs of its own attempt, so a part run again does not file an
+    earlier attempt's difference twice, unless it did not pass on the
+    attempt before, when it reads every part's newest log so that no
+    difference goes unfiled.
+
 - **The pinned cig moves to cig-script `86baabd`: a warmed script gets
   its typed entries** (otmof-ops/cig-script#279). `cig cherry warm` now
   asks `cig-cherry entries` first and keeps the typed entries it gives,

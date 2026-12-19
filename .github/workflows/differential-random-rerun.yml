@@ -1,0 +1,66 @@
+name: differential-random-rerun
+
+# #119: a part of the night's generated programs (differential-random.yml)
+# that no runner took is run again, at most twice. GitHub cancels such a job after
+# about 15 minutes with no steps; over fourteen nights to 2026-12-19 that
+# happened to 13 macOS parts on 7 nights, and each of those nights read as
+# failed with nothing compared in those parts and no difference found.
+#
+# This is a workflow of its own because a run cannot run its own jobs again:
+# while one of its jobs is in progress the API answers 403, "This workflow
+# is already running". It starts when a run of differential-random has
+# ended, and again when the attempt it asked for has ended.
+#
+# What is run again, and what never is, is in the script. In short: a part
+# cancelled with no steps, in a run that ended in `failure`, twice a part at most. A
+# part that ran (a difference, a timeout, a build error) is left as it is,
+# and so is a run somebody cancelled.
+on:
+  workflow_run:
+    workflows: [differential-random]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: the run of differential-random to look at (the number in its address)
+        required: true
+      dry_run:
+        description: say what would be asked, and ask nothing
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One look at a run at a time: a second one would ask for an attempt that is
+# already running, and fail.
+concurrency:
+  group: differential-random-rerun-${{ inputs.run || github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: run again the parts no runner took (#119)
+    # A night that passed, or one somebody cancelled, takes no runner here; nor does a run that
+    # anything but the schedule or a person started (a pull request may edit the watched
+    # workflow's triggers, and its run would carry the same name and path).
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'failure' && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # To ask for the attempt, and to read the run's jobs. Nothing else is
+      # written: no contents, no issues.
+      actions: write
+      # The script.
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: the parts no runner took, run again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: bash .github/scripts/differential-rerun.sh rerun "$RUN"
