@@ -100,22 +100,44 @@ use crate::plan::{self, Class, How, Plan};
 use crate::types::{self as typed, Ty, Types};
 use crate::Error;
 
-const CTX_STEPS_LEFT: i32 = core::mem::offset_of!(cig_native::Context, steps_left) as i32;
-const CTX_FRAME: i32 = core::mem::offset_of!(cig_native::Context, frame) as i32;
-const CTX_HELPERS: i32 = core::mem::offset_of!(cig_native::Context, helpers) as i32;
-const CTX_NEST: i32 = core::mem::offset_of!(cig_native::Context, nest) as i32;
-const HLP_RUN: i32 = core::mem::offset_of!(cig_native::Helpers, run) as i32;
-const HLP_AGAIN: i32 = core::mem::offset_of!(cig_native::Helpers, again) as i32;
-const HLP_LIST: i32 = core::mem::offset_of!(cig_native::Helpers, list) as i32;
-const HLP_PUSH: i32 = core::mem::offset_of!(cig_native::Helpers, push) as i32;
-const HLP_COPY: i32 = core::mem::offset_of!(cig_native::Helpers, copy) as i32;
-const HLP_CLEAR: i32 = core::mem::offset_of!(cig_native::Helpers, clear) as i32;
-const HLP_FIELDS: i32 = core::mem::offset_of!(cig_native::Helpers, fields) as i32;
-const HLP_QUICK: i32 = core::mem::offset_of!(cig_native::Helpers, quick) as i32;
-const HLP_ELEM: i32 = core::mem::offset_of!(cig_native::Helpers, elem) as i32;
-const CTX_LEFT: i32 = core::mem::offset_of!(cig_native::Context, left) as i32;
-const CTX_RIGHT: i32 = core::mem::offset_of!(cig_native::Context, right) as i32;
-const CTX_SITES: i32 = core::mem::offset_of!(cig_native::Context, sites) as i32;
+const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
+const CTX_FRAME: i32 = cig_native::layout::CONTEXT_FRAME as i32;
+const CTX_HELPERS: i32 = cig_native::layout::CONTEXT_HELPERS as i32;
+const CTX_NEST: i32 = cig_native::layout::CONTEXT_NEST as i32;
+const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
+const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
+const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
+const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
+const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
+const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
+const HLP_FIELDS: i32 = cig_native::layout::HELPERS_FIELDS as i32;
+const HLP_QUICK: i32 = cig_native::layout::HELPERS_QUICK as i32;
+const HLP_ELEM: i32 = cig_native::layout::HELPERS_ELEM as i32;
+const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
+const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
+const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
+// The 64-bit layout, whatever the host: the code made here is x86-64 or
+// aarch64 code, and a constant taken from this build's own types would
+// be another layout on a 32-bit host (#132). CI checks this crate for
+// armv7, where such a constant fails here.
+const _: () = {
+    assert!(CTX_STEPS_LEFT == 0);
+    assert!(CTX_FRAME == 40);
+    assert!(CTX_HELPERS == 48);
+    assert!(CTX_NEST == 64);
+    assert!(HLP_RUN == 0);
+    assert!(HLP_AGAIN == 16);
+    assert!(HLP_LIST == 8);
+    assert!(HLP_PUSH == 24);
+    assert!(HLP_COPY == 32);
+    assert!(HLP_CLEAR == 40);
+    assert!(HLP_FIELDS == 48);
+    assert!(HLP_QUICK == 56);
+    assert!(HLP_ELEM == 64);
+    assert!(CTX_LEFT == 24);
+    assert!(CTX_RIGHT == 32);
+    assert!(CTX_SITES == 72);
+};
 
 /// The widest counted loop the interpreter runs (`range_fits`): a wider
 /// one is the interpreter's to refuse.

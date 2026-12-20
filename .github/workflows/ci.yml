@@ -223,6 +223,38 @@ jobs:
           done
           grep -c '^same ' log-1.txt
           diff log-1.txt log-4.txt
+      # The one release target that no job here builds (#132): armv7, the 32-bit one, which
+      # release.yml builds with `cross` when a tag is pushed. The code generator writes the native
+      # context's offsets into 64-bit code, and `crates/cig-codegen` asserts each one against the
+      # 64-bit layout's number in every build: a 32-bit build is where an offset taken from the
+      # build's own types would differ, so this check is where such a change fails before a
+      # release does. `cargo check` of the binary generates no code and links nothing; zstd builds
+      # C, so the target needs a C compiler: Ubuntu's cross compiler serves, with glibc's headers,
+      # because nothing is linked. apt can fail for minutes at a time on a runner: three tries,
+      # each time-bound. It is the last step of the `generated` leg, so an apt that does not
+      # answer hides none of the job's test results.
+      - name: compile-check armv7, the release target no job builds (#132)
+        if: matrix.os == 'ubuntu-latest' && matrix.part == 'generated'
+        timeout-minutes: 15
+        env:
+          CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
+        run: |
+          for i in 1 2 3; do
+            # A try stopped by its time limit can leave dpkg half done: finish it first.
+            [ "$i" -eq 1 ] || sudo dpkg --configure -a || true
+            if timeout 90 sudo apt-get -o Acquire::Retries=3 update \
+              && timeout 150 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+                gcc-arm-linux-gnueabihf libc6-dev-armhf-cross; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::apt could not install the cross compiler in three tries: rerun this job"
+              exit 1
+            fi
+            sleep $((i * 15))
+          done
+          rustup target add armv7-unknown-linux-musleabihf
+          cargo check --locked --bin cigcompile --target armv7-unknown-linux-musleabihf
 
   # One clean release build a system, and the checks that need nothing but it. No cache here,
   # ever: #9 holds what a clean build makes.

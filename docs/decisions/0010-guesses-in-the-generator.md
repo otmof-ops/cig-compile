@@ -175,8 +175,8 @@ Decision 0009's point 4 stands: `cig run` never starts `cig-cherry`. A guess tha
 
 Slice 3 of otmof-ops/cig-script#279, in the order it is built. The boxes that are the runtime's are held in `otmof-ops/cig-script`'s decision 0008.
 
-- [ ] The profile has one byte form, which this repository reads through `cig-native` (`otmof-ops/cig-script`'s decision 0008, first box).
-- [ ] `cig __feedback` exports a whole run's record in that form (`otmof-ops/cig-script`'s decision 0008, second box).
+- [x] The profile has one byte form, which this repository reads through `cig-native` (`otmof-ops/cig-script`'s decision 0008, first box).
+- [x] `cig __feedback` exports a whole run's record in that form (`otmof-ops/cig-script`'s decision 0008, second box).
 - [ ] `cig-cherry` takes a profile after the module and compiles operand guesses under section 2's cap, each with its miss going to `again`: with no profile its bodies are byte for byte what they were (the test that holds them to `cigcompile build --stage c` is unedited), the differential suite has zero differences with a body for every function and with a profile, decision 0009 is amended with the framing, and failed guesses a step are measured on cigo against the 1.4 of a guess made from nothing.
 - [ ] `cig cherry warm` hands over a profile the user names (`otmof-ops/cig-script`'s decision 0008, fourth box): the suite's warmed runs load and match, and the 25 compute programs are measured warmed over cold.
 - [ ] The runtime counts a guess's leave and records a miss (`otmof-ops/cig-script`'s decision 0008, fifth box).

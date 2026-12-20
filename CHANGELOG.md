@@ -83,6 +83,34 @@ project follows semantic versioning.
   profile the bodies byte for byte what they were. The runtime's half is
   otmof-ops/cig-script's decision 0008.
 
+- **The pinned cig moves to cig-script `d6c524f`, and the code generator
+  takes the native layout from `cig-native`'s constants** (#132).
+  - **The offsets written into native code are the 64-bit layout on
+    every host.** `cig-codegen` took the context's and the helper
+    table's offsets with `offset_of!` from its own build. On a 32-bit
+    host that is another layout, so a `cigcompile` built for armv7 would
+    have made code that reads its context at the wrong offsets, with no
+    error: the context is 64 bytes there and each helper slot four, and
+    11 of the 16 offsets in `body.rs` would have been wrong. They are
+    now `cig_native::layout`'s numbers, each asserted against the 64-bit
+    layout in every build; a test fails where the generator takes an
+    offset, a size or an alignment of a `cig-native` type from its own
+    build; and CI compile-checks `cigcompile` for armv7, the one release
+    target no job built, where an offset taken from the build fails.
+  - **What the new pin brings:** the profile's bytes
+    (`cig_native::profile`) and `cig __feedback --profile`, which the
+    guesses of slice 3 read (decision 0010's first two boxes are
+    ticked); the layout as constants; the VM's fourth machine
+    (otmof-ops/cig-script#315); a start that builds the standard
+    library's names once and reads the allocator's options at a cost
+    the environment's size does not move (otmof-ops/cig-script#306); the
+    padding check by words (otmof-ops/cig-script#316); and `cig-native`
+    compiling for 32-bit targets again (otmof-ops/cig-script#319).
+  - On the new pin: 4,376 rows the same and none different (1,941 on
+    the scripts, 2,435 on the 100 random and the 100 typed programs);
+    190 scripts warmed, 188 loaded, 76 ran native steps, 143 ran a
+    typed entry.
+
 - **The pinned cig moves to cig-script `86baabd`: a warmed script gets
   its typed entries** (otmof-ops/cig-script#279). `cig cherry warm` now
   asks `cig-cherry entries` first and keeps the typed entries it gives,
