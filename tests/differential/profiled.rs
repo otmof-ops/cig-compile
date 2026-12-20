@@ -1,0 +1,567 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+//! The builds from a profile (`DIFF_PROFILE`): what the suite needs to
+//! make a stage c program whose bodies `cig-cherry` compiled with
+//! operand guesses (decision 0010), beside what `tests/differential.rs`
+//! does with it.
+//!
+//! - [`sides`]: which of the two builds `DIFF_PROFILE` asks for.
+//! - [`bodies`]: one run of `cig-cherry bodies --rule every`, with a
+//!   profile after the module or with none.
+//! - [`lying`]: a profile that says, at every operand site, a tag the
+//!   site never saw.
+//! - [`program_with`]: a stage b program made into a stage c program
+//!   around another module and a native section.
+//!
+//! The suite records the profile itself (`cig __feedback --profile`, in
+//! `tests/differential.rs`, where the runs are laid out).
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use cig_native::format::Section;
+use cig_native::profile::{Profile, Seen};
+use cig_native::tagset::TagSet;
+use cig_native::value;
+use cigscript::cig_bytecode as bc;
+use cigscript::program;
+use wait_timeout::ChildExt;
+
+/// One build from a profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    /// From the profile the script's own runs recorded: its guesses are
+    /// of what the runs will see.
+    Seen,
+    /// From that profile with every operand site changed to tags it
+    /// never saw ([`lying`]): its guesses are of what no run sees.
+    Lies,
+}
+
+impl Side {
+    /// What the build is called in a row.
+    pub fn stage(self) -> &'static str {
+        match self {
+            Side::Seen => "c (from a profile)",
+            Side::Lies => "c (from a profile that lies)",
+        }
+    }
+
+    /// The folder its program is written in, after `prog-`.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Side::Seen => "c-profile",
+            Side::Lies => "c-profile-lies",
+        }
+    }
+}
+
+/// The builds `DIFF_PROFILE` names: `seen`, `lies`, or both with a
+/// comma between. Unset, none. A word it does not know stops the suite,
+/// and so does asking where the builds cannot be made: neither may pass
+/// for a run.
+pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
+    let Ok(asked) = std::env::var("DIFF_PROFILE") else {
+        return Vec::new();
+    };
+    let sides: Vec<Side> = asked
+        .split(',')
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .map(|word| match word {
+            "seen" => Side::Seen,
+            "lies" => Side::Lies,
+            other => panic!("DIFF_PROFILE names `{other}`: seen or lies"),
+        })
+        .collect();
+    if sides.is_empty() {
+        return sides;
+    }
+    assert!(
+        native_loads_here,
+        "DIFF_PROFILE is `{asked}`, and native code does not load on this machine: a build from a profile runs on Linux, on x86-64 and aarch64"
+    );
+    assert!(
+        !as_cigar,
+        "DIFF_PROFILE is `{asked}` under DIFF_AS: the profile is recorded from the `.cig`, which that run does not build"
+    );
+    sides
+}
+
+/// The bodies `cig-cherry` makes of `module` with a body for every
+/// function, for this machine: the section's bytes. With a profile, the
+/// profile goes after the module on standard input and its length to
+/// `--profile`. It is started as `cig cherry warm` starts it, with an
+/// empty environment, and stopped after two minutes.
+///
+/// `Err` says what it was asked and what it answered: a status other
+/// than 0 (3 with both hashes in its line, for a profile of another
+/// module), or no section.
+pub fn bodies(cherry: &Path, module: &[u8], profile: Option<&Profile>) -> Result<Vec<u8>, String> {
+    let arch = match cig_native::Arch::host() {
+        Some(cig_native::Arch::X86_64) => "x86-64",
+        Some(cig_native::Arch::Aarch64) => "aarch64",
+        None => return Err("cig-cherry compiles for no machine like this one".to_string()),
+    };
+    let mut input = module.to_vec();
+    let mut args = vec!["bodies", "--arch", arch, "--rule", "every"];
+    let count;
+    if let Some(profile) = profile {
+        let bytes = profile
+            .to_bytes()
+            .map_err(|refused| format!("the profile has no bytes: {refused}"))?;
+        count = bytes.len().to_string();
+        input.extend_from_slice(&bytes);
+        args.extend(["--profile", count.as_str()]);
+    }
+    let asked = format!("cig-cherry {}", args.join(" "));
+    let mut child = Command::new(cherry)
+        .args(&args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{asked} did not start: {e}"))?;
+    let mut stdin = child.stdin.take().expect("a pipe");
+    let mut stdout = child.stdout.take().expect("a pipe");
+    let mut stderr = child.stderr.take().expect("a pipe");
+    // A run that ends before it reads closes the pipe: not this side's
+    // failure.
+    let feed = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stderr.read_to_end(&mut b);
+        b
+    });
+    let status = match child.wait_timeout(Duration::from_secs(120)) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{asked} did not finish in 120 seconds"));
+        }
+        Err(e) => return Err(format!("{asked} could not be waited for: {e}")),
+    };
+    let _ = feed.join();
+    let section = out.join().unwrap_or_default();
+    let said = String::from_utf8_lossy(&err.join().unwrap_or_default()).to_string();
+    if status.code() != Some(0) {
+        return Err(format!(
+            "{asked} ended with {:?}: {}",
+            status.code(),
+            said.trim_end()
+        ));
+    }
+    if section.is_empty() {
+        return Err(format!(
+            "{asked} answered nothing, where every function gets a body"
+        ));
+    }
+    Ok(section)
+}
+
+/// A module's functions in the order the VM numbers them, which is the
+/// order a profile's records name them in: the top level, then each
+/// function's children after it.
+fn in_order(module: &bc::Module) -> Vec<&bc::Function> {
+    fn push<'a>(f: &'a bc::Function, out: &mut Vec<&'a bc::Function>) {
+        out.push(f);
+        for child in &f.children {
+            push(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    push(&module.main, &mut out);
+    out
+}
+
+/// Every tag, the ones an inline form reads first: the order a lie
+/// about an arithmetic or comparison operand is taken from.
+const NUMBERS_FIRST: [u8; 11] = [
+    value::INT,
+    value::FLOAT,
+    value::NULL,
+    value::BOOL,
+    value::STR,
+    value::LIST,
+    value::MAP,
+    value::FUNC,
+    value::BUILTIN,
+    value::MODULE,
+    value::CHAIN,
+];
+
+/// The same with a list first: the order a lie about the object of an
+/// index is taken from, so that a site that saw a map or a string says
+/// it saw a list, the one object an index is guessed for.
+const LIST_FIRST: [u8; 11] = [
+    value::LIST,
+    value::MAP,
+    value::STR,
+    value::INT,
+    value::FLOAT,
+    value::NULL,
+    value::BOOL,
+    value::FUNC,
+    value::BUILTIN,
+    value::MODULE,
+    value::CHAIN,
+];
+
+/// One tag `seen` does not hold: the first of `order` that is not in
+/// it. A set with no tag says nothing (a negation's right side), and
+/// stays so; a set of every tag has no tag it never saw, and stays so
+/// too.
+fn never_seen(seen: TagSet, order: &[u8]) -> TagSet {
+    if seen.is_empty() {
+        return seen;
+    }
+    order
+        .iter()
+        .find(|tag| !seen.has(**tag))
+        .and_then(|tag| TagSet::of(*tag))
+        .unwrap_or(seen)
+}
+
+/// `seen` with every operand site changed to say, of one of its two
+/// sides, what that side never saw: that side becomes one tag it did not
+/// hold, and the other keeps what was seen. The side is the left (an
+/// index's object) at an even pc and the right (an index's key) at an
+/// odd one, so that of the guesses compiled from it some fail at their
+/// first test and some pass it and fail at the second, or at the test of
+/// an index's object. A negation has no right side and lies on its left.
+/// The tag is the first unseen one an inline form reads, so that the lie
+/// gives a guess wherever one can be given: a float where ints were
+/// seen, an int where floats or strings were; and at an index, a list
+/// where a map or a string was read. The guesses compiled from it then
+/// fail every time they run.
+///
+/// A field's, a call's and a method's record are left as they are: no
+/// guess is compiled from one. `module` is the module the profile is
+/// of, read for which instruction each pc holds.
+pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
+    let functions = in_order(module);
+    let mut lies = seen.clone();
+    for f in &mut lies.functions {
+        let code = functions
+            .get(f.index as usize)
+            .and_then(|function| bc::instr::decode_table(&function.instrs).ok())
+            .map(|(_, code)| code);
+        for site in &mut f.sites {
+            let Seen::Operands { left, right } = &mut site.seen else {
+                continue;
+            };
+            let op = code
+                .as_ref()
+                .and_then(|code| code.get(site.pc as usize).copied().flatten())
+                .map(|d| d.op);
+            let object = match op {
+                Some(bc::Op::GETINDEX | bc::Op::SETINDEX) => &LIST_FIRST,
+                _ => &NUMBERS_FIRST,
+            };
+            if right.is_empty() || site.pc % 2 == 0 {
+                *left = never_seen(*left, object);
+            } else {
+                *right = never_seen(*right, &NUMBERS_FIRST);
+            }
+        }
+    }
+    lies
+}
+
+/// Whether `section`, compiled from a profile, differs from `plain`,
+/// compiled from none, and only in its code: the same bodies, of the same
+/// functions, with the same resume points. A profile changes which form
+/// an instruction is compiled to and nothing else. A body the generator
+/// left out (its error is a line of the report, not a failure) would run
+/// on bytecode and still count as a build that guessed, so that is an
+/// error of the row, and so is a section that does not read.
+pub fn changed_code_alone(plain: &[u8], section: &[u8]) -> Result<bool, String> {
+    if plain.is_empty() || section.is_empty() {
+        return match plain.is_empty() == section.is_empty() {
+            true => Ok(false),
+            false => Err(
+                "one of the builds from no profile and from the profile compiled nothing, and the other compiled bodies"
+                    .to_string(),
+            ),
+        };
+    }
+    let read = |bytes: &[u8], which: &str| {
+        Section::parse(bytes)
+            .map_err(|e| format!("the section built from {which} does not read: {e}"))
+    };
+    let (from_none, from_profile) = (read(plain, "no profile")?, read(section, "the profile")?);
+    let shape = |s: &Section| {
+        s.bodies
+            .iter()
+            .map(|b| (b.func, b.resumes.clone()))
+            .collect::<Vec<_>>()
+    };
+    if shape(&from_none) != shape(&from_profile) {
+        return Err("the build from the profile has other bodies or resume points than the build from no profile, where a profile changes only the code".to_string());
+    }
+    Ok(from_none.code != from_profile.code)
+}
+
+/// The stage b program at `from`, written at `to` as a stage c program
+/// around `module` and `native`: the same runtime, record and script,
+/// its `bytecode` section replaced by `module` and a `native` section
+/// added after it, as `cigcompile build --stage c` lays one out.
+///
+/// The module is not the one the program was built with: a program's
+/// module is lowered under its script's file name, and the module a
+/// profile names is the one `cig run` keeps, lowered under `""`. The
+/// two hold the same functions and the same code, and differ in that
+/// name and so in their hash; the VM reads the name for nothing.
+///
+/// What was written is read back and held to what was asked for.
+pub fn program_with(from: &Path, module: &[u8], native: &[u8], to: &Path) -> Result<(), String> {
+    let said = |what: &str, e: &dyn std::fmt::Display| format!("{what} {}: {e}", from.display());
+    let mut f = std::fs::File::open(from).map_err(|e| said("could not open", &e))?;
+    let loaded = program::read(&mut f)
+        .map_err(|e| said("could not read the program", &e))?
+        .ok_or_else(|| format!("{} is no program", from.display()))?;
+    let record = loaded
+        .record()
+        .ok_or_else(|| format!("{} is a format 1 program", from.display()))?;
+    if record.stage != program::Stage::B {
+        return Err(format!(
+            "{} is a stage {} program, and a stage b program was expected",
+            from.display(),
+            record.stage.as_str()
+        ));
+    }
+    let source = loaded
+        .source(&mut f)
+        .map_err(|e| said("could not read the script of", &e))?;
+    let mut build = program::Build::new(
+        &record.name,
+        &record.file,
+        &source,
+        &record.compiler,
+        &record.target,
+    );
+    build.cig = record.cig.clone();
+    build.stage = program::Stage::C;
+    build.opt = record.opt.clone();
+    build.own_flags = record.own_flags;
+    for entry in loaded.table() {
+        let id = entry.id();
+        if id == "source" {
+            continue;
+        }
+        let bytes = match id {
+            "bytecode" => module.to_vec(),
+            _ => loaded
+                .body(&mut f, id)
+                .map_err(|e| said("could not read a section of", &e))?,
+        };
+        let encoding = entry
+            .encoding()
+            .ok_or_else(|| format!("section `{id}` of {} has no encoding", from.display()))?;
+        build.sections.push(program::Section {
+            id: id.to_string(),
+            version: entry.version,
+            encoding,
+            required: entry.required(),
+            bytes,
+        });
+    }
+    build.sections.push(program::Section {
+        id: program::NATIVE_SECTION.to_string(),
+        version: cig_native::VERSION as u16,
+        encoding: program::Encoding::Stored,
+        required: false,
+        bytes: native.to_vec(),
+    });
+    let mut runtime = vec![0u8; loaded.start as usize];
+    {
+        use std::io::{Seek, SeekFrom};
+        f.seek(SeekFrom::Start(0))
+            .and_then(|_| f.read_exact(&mut runtime))
+            .map_err(|e| said("could not read the runtime of", &e))?;
+    }
+    let bytes = program::append2(&runtime, &build)
+        .map_err(|e| format!("the program is not one a reader takes: {e}"))?;
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(to, &bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    // Read back: a stage c program that holds this module and this
+    // native code, and the script it had.
+    let mut back = std::fs::File::open(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let written = program::read(&mut back)
+        .map_err(|e| format!("the program written does not read: {e}"))?
+        .ok_or("the program written is no program")?;
+    let held = written.stage() == program::Stage::C
+        && written.bytecode(&mut back).ok().as_deref() == Some(module)
+        && written
+            .body(&mut back, program::NATIVE_SECTION)
+            .ok()
+            .as_deref()
+            == Some(native)
+        && written.source(&mut back).ok().as_deref() == Some(source.as_str());
+    match held {
+        true => Ok(()),
+        false => Err(format!(
+            "{} does not hold the module, the native code and the script it was written with",
+            to.display()
+        )),
+    }
+}
+
+/// What [`lying`] is held to, before any script is built from one: at
+/// every operand site one side is one tag that side never saw, of the
+/// kind that gives a guess, and the other is what was seen (the left
+/// lies at an even pc, the right at an odd one, a negation on its left);
+/// and a field's, a call's and a method's record are as they were.
+pub fn knows_a_profile_that_lies() {
+    use cig_native::profile::{Bucket, Function, Site};
+    let function = |instrs: Vec<bc::Instr>| bc::Function {
+        name: String::new(),
+        kind: bc::FuncKind::Main,
+        reg_count: 4,
+        arity: 0,
+        requires_burn: false,
+        upvalues: Vec::new(),
+        constants: Vec::new(),
+        children: Vec::new(),
+        regions: Vec::new(),
+        handlers: Vec::new(),
+        instrs,
+        span_base: bc::SpanBase::default(),
+        lines: Vec::new(),
+        region_rows: Vec::new(),
+    };
+    let mut main = function(vec![
+        bc::Instr::abc(bc::Op::ADD, 2, 0, 1),
+        bc::Instr::abc(bc::Op::GETINDEX, 2, 0, 1),
+        bc::Instr::abc(bc::Op::NOP, 0, 0, 0),
+        bc::Instr::abc(bc::Op::NEG, 2, 0, 0),
+        bc::Instr::abc(bc::Op::GETFIELD, 2, 0, 0),
+        bc::Instr::abc(bc::Op::RET, 2, 0, 0),
+    ]);
+    main.children = vec![function(vec![
+        bc::Instr::abc(bc::Op::SETINDEX, 0, 1, 2),
+        bc::Instr::abc(bc::Op::LT, 2, 0, 1),
+        bc::Instr::abc(bc::Op::RET, 2, 0, 0),
+    ])];
+    let module = bc::Module {
+        source_name: String::new(),
+        main,
+    };
+    let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
+    let (list, map, none) = (TagSet::LIST, TagSet::MAP, TagSet::NONE);
+    let operands = |pc: u32, left: TagSet, right: TagSet| Site {
+        pc,
+        seen: Seen::Operands { left, right },
+    };
+    let field = Site {
+        pc: 4,
+        seen: Seen::Field {
+            shapes: vec![vec!["x".to_string()]],
+            more: false,
+        },
+    };
+    let record = |index: u32, sites: Vec<Site>| Function {
+        index,
+        bucket: Bucket::Reached,
+        started: index == 0,
+        sites,
+    };
+    let seen = Profile {
+        module: [3; 32],
+        quantum: 0,
+        window: 0,
+        warm: 0,
+        functions: vec![
+            record(
+                0,
+                vec![
+                    operands(0, int, int),
+                    operands(1, map, text),
+                    operands(3, float, none),
+                    field.clone(),
+                ],
+            ),
+            record(
+                1,
+                vec![operands(0, list, int), operands(1, int.join(float), text)],
+            ),
+        ],
+    };
+    let want = Profile {
+        functions: vec![
+            record(
+                0,
+                vec![
+                    // Ints were added; at an even pc the left lies: a
+                    // float beside the int that was seen.
+                    operands(0, float, int),
+                    // A map was read by a string; at an odd pc the key
+                    // lies: the map, read by an int.
+                    operands(1, map, int),
+                    // A float was negated: an int, and nothing beside it.
+                    operands(3, int, none),
+                    field,
+                ],
+            ),
+            record(
+                1,
+                vec![
+                    // A list was written by an int; at an even pc the
+                    // object lies: a map, written by the int.
+                    operands(0, map, int),
+                    // Both numbers on the left and a string on the
+                    // right; at an odd pc the right lies: an int.
+                    operands(1, int.join(float), int),
+                ],
+            ),
+        ],
+        ..seen.clone()
+    };
+    let lies = lying(&seen, &module);
+    assert_eq!(lies, want, "a profile that lies");
+    for (told, was) in lies.functions.iter().zip(&seen.functions) {
+        for (lie, truth) in told.sites.iter().zip(&was.sites) {
+            let (Seen::Operands { left, right }, Seen::Operands { left: l, right: r }) =
+                (&lie.seen, &truth.seen)
+            else {
+                continue;
+            };
+            let sides = [(*left, *l), (*right, *r)];
+            let lied = sides
+                .iter()
+                .filter(|(claimed, held)| claimed.len() == 1 && !claimed.within(*held))
+                .count();
+            let kept = sides
+                .iter()
+                .filter(|(claimed, held)| claimed == held)
+                .count();
+            assert!(
+                lied == 1 && kept == 1,
+                "pc {}: {left} and {right} are claimed where {l} and {r} were seen",
+                lie.pc
+            );
+        }
+    }
+    // A lie is still a profile its reader takes.
+    let bytes = lies.to_bytes().expect("a profile that lies has bytes");
+    assert_eq!(Profile::from_bytes(&bytes).as_ref(), Ok(&lies));
+}

@@ -7,13 +7,17 @@
 //! body does to a real frame: a loop that runs to its end in machine
 //! code, the step budget, an operand an inline form does not cover, a
 //! stretch the interpreter runs, a call carried in one, an int divided
-//! by an int, and a register that is not of its proven type.
+//! by an int, and a register that is not of its proven type; and what a
+//! profile changes: the code of a site it gives a guess, where that
+//! guess's miss goes, and nothing else (decision 0010).
 //!
 //! What a whole program does with its bodies is the differential
 //! suite's (`tests/differential.rs`, `DIFF_BODIES`): every script, held
 //! to the interpreter.
 
-use cig_codegen::{bodies, bodies_as, Mode, Rule};
+use cig_codegen::{bodies, bodies_as, bodies_from, Mode, Profile, Rule};
+use cig_native::profile::{self, Seen};
+use cig_native::tagset::TagSet;
 use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, Module, SpanBase};
@@ -769,6 +773,497 @@ fn the_same_input_gives_the_same_bytes_for_either_machine_on_every_host() {
     assert_eq!(held.bodies[0].resumes, checked.bodies[0].resumes);
 }
 
+/// A profile of one function's sites: `(pc, what it saw)`.
+fn profile_of(func: u32, sites: Vec<(u32, Seen)>) -> Profile {
+    Profile {
+        module: [0; 32],
+        quantum: 0,
+        window: 0,
+        warm: 0,
+        functions: vec![profile::Function {
+            index: func,
+            bucket: profile::Bucket::Reached,
+            started: true,
+            sites: sites
+                .into_iter()
+                .map(|(pc, seen)| profile::Site { pc, seen })
+                .collect(),
+        }],
+    }
+}
+
+/// An operands record: one set a side.
+fn operands(left: TagSet, right: TagSet) -> Seen {
+    Seen::Operands { left, right }
+}
+
+/// A function of two arguments that is one instruction `R2 = R0 op R1`
+/// and a return.
+fn two_args(op: Op) -> Module {
+    module(function(
+        3,
+        2,
+        vec![Instr::abc(op, 2, 0, 1), Instr::abc(Op::RET, 2, 0, 0)],
+    ))
+}
+
+/// `fn(a) { return a op k }`, with the one constant `k`.
+fn arg_and_constant(op: Op, k: Constant) -> Module {
+    let mut f = function(
+        2,
+        1,
+        vec![Instr::abc(op, 1, 0, 0), Instr::abc(Op::RET, 1, 0, 0)],
+    );
+    f.constants = vec![k];
+    module(f)
+}
+
+/// `fn(xs, i) { return xs[i] }`: an index of unknown type.
+///
+/// ```text
+/// 0 getindex R2, R0, R1
+/// 1 nop                the read's position
+/// 2 ret R2
+/// ```
+fn read_at() -> Module {
+    module(function(
+        3,
+        2,
+        vec![
+            Instr::abc(Op::GETINDEX, 2, 0, 1),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    ))
+}
+
+/// `fn(xs, i, v) { xs[i] = v }`.
+///
+/// ```text
+/// 0 setindex R0, R1, R2
+/// 1 nop                the write's positions
+/// 2 nop
+/// 3 ret R2
+/// ```
+fn write_at() -> Module {
+    module(function(
+        3,
+        3,
+        vec![
+            Instr::abc(Op::SETINDEX, 0, 1, 2),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    ))
+}
+
+/// `fn(a, b) { if a op b { return 1 } return 0 }`, as a comparison that
+/// jumps.
+///
+/// ```text
+/// 0 <op> R0, R1 -> 3
+/// 1 loadint R2, 0
+/// 2 ret R2
+/// 3 loadint R2, 1
+/// 4 ret R2
+/// ```
+fn jump_on(op: Op) -> Module {
+    module(function(
+        3,
+        2,
+        vec![
+            Instr::abc(op, 0, 1, 2),
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    ))
+}
+
+/// The bodies of `m` with every function given one, from `profile`.
+fn every(m: &Module, arch: Arch, profile: Option<&Profile>) -> cig_codegen::Bodies {
+    bodies_from(m, Rule::Every, arch, Mode::Promoted, profile).expect("bodies")
+}
+
+/// Decision 0010, section 2, site by site: a record of one tag a side
+/// for a pair the generator has a form for changes the site's code, and
+/// nothing else a profile can hold changes a byte.
+#[test]
+fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
+    let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
+    let (list, map) = (TagSet::LIST, TagSet::MAP);
+    let none = TagSet::NONE;
+    let int_k = || arg_and_constant(Op::ADDK, Constant::Int(1));
+    let negate = || {
+        module(function(
+            2,
+            1,
+            vec![Instr::abc(Op::NEG, 1, 0, 0), Instr::abc(Op::RET, 1, 0, 0)],
+        ))
+    };
+    // The module, the record of its pc 0, and whether that is a guess.
+    let cases: Vec<(&str, Module, Seen, bool)> = vec![
+        ("int + int", two_args(Op::ADD), operands(int, int), true),
+        (
+            "float + float",
+            two_args(Op::ADD),
+            operands(float, float),
+            true,
+        ),
+        ("int + float", two_args(Op::ADD), operands(int, float), true),
+        ("float - int", two_args(Op::SUB), operands(float, int), true),
+        ("int * int", two_args(Op::MUL), operands(int, int), true),
+        (
+            "float / float",
+            two_args(Op::DIV),
+            operands(float, float),
+            true,
+        ),
+        ("int % int", two_args(Op::MOD), operands(int, int), true),
+        ("int + 1", int_k(), operands(int, int), true),
+        ("float + 1", int_k(), operands(float, int), true),
+        ("-int", negate(), operands(int, none), true),
+        ("-float", negate(), operands(float, none), true),
+        ("int == int", two_args(Op::EQ), operands(int, int), true),
+        (
+            "null == bool",
+            two_args(Op::EQ),
+            operands(TagSet::NULL, TagSet::BOOL),
+            true,
+        ),
+        ("int < int", two_args(Op::LT), operands(int, int), true),
+        ("float <= int", two_args(Op::LE), operands(float, int), true),
+        (
+            "int == int, jumping",
+            jump_on(Op::EQJ),
+            operands(int, int),
+            true,
+        ),
+        (
+            "float != float, jumping",
+            jump_on(Op::NEJ),
+            operands(float, float),
+            true,
+        ),
+        (
+            "int < int, jumping",
+            jump_on(Op::LTJ),
+            operands(int, int),
+            true,
+        ),
+        (
+            "int <= float, jumping",
+            jump_on(Op::LEJ),
+            operands(int, float),
+            true,
+        ),
+        ("list[int]", read_at(), operands(list, int), true),
+        ("list[int] = v", write_at(), operands(list, int), true),
+        // Two tags in a set.
+        (
+            "{int, float} + int",
+            two_args(Op::ADD),
+            operands(int.join(float), int),
+            false,
+        ),
+        (
+            "int + {int, str}",
+            two_args(Op::ADD),
+            operands(int, int.join(text)),
+            false,
+        ),
+        (
+            "{int, float} < int",
+            two_args(Op::LT),
+            operands(int.join(float), int),
+            false,
+        ),
+        (
+            "{list, map}[int]",
+            read_at(),
+            operands(list.join(map), int),
+            false,
+        ),
+        (
+            "-{int, float}",
+            negate(),
+            operands(int.join(float), none),
+            false,
+        ),
+        // One tag a side, and no inline form for the pair.
+        ("str + str", two_args(Op::ADD), operands(text, text), false),
+        (
+            "float % float",
+            two_args(Op::MOD),
+            operands(float, float),
+            false,
+        ),
+        ("str < str", two_args(Op::LT), operands(text, text), false),
+        ("str == str", two_args(Op::EQ), operands(text, text), false),
+        ("map[str]", read_at(), operands(map, text), false),
+        ("str[int]", read_at(), operands(text, int), false),
+        ("map[str] = v", write_at(), operands(map, text), false),
+        ("-str", negate(), operands(text, none), false),
+        // A set with no tag where the instruction has an operand.
+        (
+            "int + nothing",
+            two_args(Op::ADD),
+            operands(int, none),
+            false,
+        ),
+        // An equality against a constant has no miss to move.
+        (
+            "int == 1",
+            arg_and_constant(Op::EQK, Constant::Int(1)),
+            operands(int, int),
+            false,
+        ),
+        // A field's, a call's and a method's record.
+        (
+            "a field's record",
+            two_args(Op::ADD),
+            Seen::Field {
+                shapes: vec![vec!["x".to_string()]],
+                more: false,
+            },
+            false,
+        ),
+        (
+            "a call's record",
+            two_args(Op::ADD),
+            Seen::Call {
+                callee: Some(0),
+                more: false,
+            },
+            false,
+        ),
+        (
+            "a method's record",
+            two_args(Op::ADD),
+            Seen::Method { receiver: int },
+            false,
+        ),
+    ];
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        for (what, m, seen, guessed) in &cases {
+            let plain = every(m, arch, None);
+            assert_eq!(
+                plain.code,
+                bodies_as(m, Rule::Every, arch, Mode::Promoted)
+                    .unwrap()
+                    .code,
+                "{arch:?} {what}: no profile is the body there was"
+            );
+            let from = every(m, arch, Some(&profile_of(0, vec![(0, seen.clone())])));
+            assert_eq!(
+                from.code != plain.code,
+                *guessed,
+                "{arch:?} {what}: a guess is {guessed}"
+            );
+            // Whatever the profile says, the body is entered where it was.
+            assert_eq!(
+                from.bodies[0].resumes, plain.bodies[0].resumes,
+                "{arch:?} {what}"
+            );
+            assert_eq!(from.bodies.len(), plain.bodies.len());
+        }
+        // No record of the site: none of the function, one of another
+        // function, one of another pc, and a profile of nothing.
+        let m = two_args(Op::ADD);
+        let plain = every(&m, arch, None);
+        let ints = || operands(int, int);
+        for (what, p) in [
+            ("no site", profile_of(0, Vec::new())),
+            ("another function's", profile_of(1, vec![(0, ints())])),
+            ("another pc's", profile_of(0, vec![(1, ints())])),
+            (
+                "no function",
+                Profile {
+                    functions: Vec::new(),
+                    ..profile_of(0, Vec::new())
+                },
+            ),
+        ] {
+            assert_eq!(
+                every(&m, arch, Some(&p)).code,
+                plain.code,
+                "{arch:?}: {what}"
+            );
+        }
+        // A guess is a function of the profile: the same one, the same
+        // bytes; another pair, other bytes.
+        let of = |seen: Seen| every(&m, arch, Some(&profile_of(0, vec![(0, seen)]))).code;
+        assert_eq!(of(ints()), of(ints()), "{arch:?}");
+        assert_ne!(of(ints()), of(operands(float, float)), "{arch:?}");
+        assert_ne!(
+            of(operands(int, float)),
+            of(operands(float, int)),
+            "{arch:?}"
+        );
+    }
+    // An operand the type pass proved is not guessed: `sum_loop`'s add
+    // has two proven ints, and a record of it changes nothing, whatever
+    // it says.
+    let m = sum_loop();
+    let plain = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+    for seen in [operands(int, int), operands(float, float)] {
+        let p = profile_of(0, vec![(6, seen)]);
+        let from = bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&p)).unwrap();
+        assert_eq!(from.code, plain.code);
+    }
+}
+
+/// A body's length in bytes and its [`fingerprint`].
+type Print = (usize, u64);
+
+/// FNV-1a over a body's bytes: what a fingerprint here is.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Bodies whose operands are of unknown type, compiled with no profile
+/// and a body for every function: each body's length and fingerprint
+/// for x86-64 and for aarch64, taken from the generator as it was
+/// before it read a profile (`cig-codegen` 0.1.0). With no profile
+/// every body is byte for byte what it was (decision 0010, section 6),
+/// and these are the sites a profile can change.
+const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
+    (
+        "add",
+        (634, 1_329_709_227_079_192_622),
+        (544, 17_927_778_093_317_445_856),
+    ),
+    (
+        "mod",
+        (448, 14_764_895_089_317_169_008),
+        (376, 6_900_889_998_067_703_964),
+    ),
+    (
+        "eq",
+        (676, 11_949_508_448_077_748_391),
+        (600, 30_839_540_325_792_731),
+    ),
+    (
+        "lt",
+        (663, 10_908_774_180_052_599_034),
+        (568, 17_525_997_240_049_565_610),
+    ),
+    (
+        "addk",
+        (528, 16_522_017_487_938_352_507),
+        (448, 732_764_025_198_081_917),
+    ),
+    (
+        "neg",
+        (496, 11_641_206_310_187_584_452),
+        (424, 313_652_273_721_647_297),
+    ),
+    (
+        "ltj",
+        (1025, 5_217_087_618_541_970_558),
+        (916, 6_472_419_326_750_324_978),
+    ),
+    (
+        "nej",
+        (1138, 4_156_266_206_194_717_039),
+        (976, 2_931_305_544_799_432_632),
+    ),
+    (
+        "read",
+        (464, 4_403_250_059_479_496_108),
+        (400, 3_543_557_180_212_629_070),
+    ),
+    (
+        "write",
+        (441, 10_839_457_483_848_177_840),
+        (384, 12_633_388_645_416_824_652),
+    ),
+];
+
+/// The modules [`WITH_NO_PROFILE`] names.
+fn unknown_operands(name: &str) -> Module {
+    match name {
+        "add" => two_args(Op::ADD),
+        "mod" => two_args(Op::MOD),
+        "eq" => two_args(Op::EQ),
+        "lt" => two_args(Op::LT),
+        "addk" => arg_and_constant(Op::ADDK, Constant::Int(1)),
+        "neg" => module(function(
+            2,
+            1,
+            vec![Instr::abc(Op::NEG, 1, 0, 0), Instr::abc(Op::RET, 1, 0, 0)],
+        )),
+        "ltj" => jump_on(Op::LTJ),
+        "nej" => jump_on(Op::NEJ),
+        "read" => read_at(),
+        "write" => write_at(),
+        other => panic!("no module is named {other}"),
+    }
+}
+
+#[test]
+fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
+    for (name, x86_64, aarch64) in WITH_NO_PROFILE {
+        let m = unknown_operands(name);
+        for (arch, want) in [(Arch::X86_64, x86_64), (Arch::Aarch64, aarch64)] {
+            let none = every(&m, arch, None).code;
+            assert_eq!(
+                (none.len(), fingerprint(&none)),
+                want,
+                "{name} for {arch:?}: with no profile the body changed"
+            );
+            let plain = bodies_as(&m, Rule::Every, arch, Mode::Promoted).expect("bodies");
+            assert_eq!(plain.code, none, "{name} for {arch:?}");
+        }
+    }
+}
+
+/// The generator's version when a profile's guesses compile to
+/// [`GUESSED_ADD`]: a section kept from one version of the generator is
+/// told from another's by it (decision 0010, section 6), so the two
+/// move together. A change to what a guess compiles to changes the
+/// fingerprints below, and is made with a new version here and in the
+/// crate's manifest.
+const GENERATOR: &str = "0.2.0";
+
+/// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
+/// body for every function: the length and fingerprint for x86-64 and
+/// for aarch64.
+const GUESSED_ADD: [(usize, u64); 2] = [
+    (319, 13_965_935_553_518_238_804),
+    (284, 1_186_146_377_271_402_036),
+];
+
+#[test]
+fn the_generators_version_moved_with_the_guesses_it_compiles() {
+    assert_eq!(
+        cig_codegen::VERSION,
+        GENERATOR,
+        "the generator's version is the one its guesses were compiled at"
+    );
+    assert!(
+        cig_codegen::generator().starts_with(&format!("cig-codegen-{GENERATOR}+cranelift-")),
+        "{}",
+        cig_codegen::generator()
+    );
+    // The version before the generator read a profile names other code.
+    assert_ne!(GENERATOR, "0.1.0");
+    let m = two_args(Op::ADD);
+    let p = profile_of(0, vec![(0, operands(TagSet::INT, TagSet::INT))]);
+    for (arch, want) in [Arch::X86_64, Arch::Aarch64].into_iter().zip(GUESSED_ADD) {
+        let code = every(&m, arch, Some(&p)).code;
+        assert_eq!(
+            (code.len(), fingerprint(&code)),
+            want,
+            "{arch:?}: what a guess compiles to changed, and the generator's version moves with it"
+        );
+    }
+}
+
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint.
 const X86_64_SUM_LOOP: (usize, u64) = (1479, 18_395_959_923_850_581_249);
 const AARCH64_SUM_LOOP: (usize, u64) = (1224, 17_820_732_550_131_740_509);
@@ -950,8 +1445,18 @@ mod runs {
     /// `m`'s bodies under `rule` and `mode`, mapped and armed, with
     /// their rows.
     fn load(m: &Module, rule: Rule, mode: Mode) -> (cig_native::Code, Vec<cig_native::Body>) {
+        load_from(m, rule, mode, None)
+    }
+
+    /// [`load`], with the bodies compiled from `profile`.
+    fn load_from(
+        m: &Module,
+        rule: Rule,
+        mode: Mode,
+        profile: Option<&Profile>,
+    ) -> (cig_native::Code, Vec<cig_native::Body>) {
         let arch = Arch::host().expect("a machine with a loader");
-        let out = bodies_as(m, rule, arch, mode).expect("bodies");
+        let out = bodies_from(m, rule, arch, mode, profile).expect("bodies");
         let rows = out.bodies.clone();
         let section = Section {
             arch,
@@ -2157,5 +2662,505 @@ mod runs {
             "{}",
             frame[0].repr()
         );
+    }
+
+    // ----- guesses from a profile (decision 0010) ---------------------------
+
+    /// One run of a function of one instruction, entered at pc 0 with
+    /// every function given a body: the stop, the frame after, and what
+    /// was asked of the runtime. A scripted `again` stands at `after`.
+    fn once(
+        m: &Module,
+        mode: Mode,
+        profile: Option<&Profile>,
+        mut frame: Vec<Value>,
+        after: u32,
+    ) -> (Stop, Vec<Value>, Recording) {
+        let (code, rows) = load_from(m, Rule::Every, mode, profile);
+        let mut host = Recording {
+            again_returns: vec![Stop::At(after)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        (stop, frame, host)
+    }
+
+    fn guess(left: TagSet, right: TagSet) -> Profile {
+        profile_of(0, vec![(0, operands(left, right))])
+    }
+
+    fn text(s: &str) -> Value {
+        Value::Str(s.into())
+    }
+
+    /// An arithmetic site that saw two ints: the int form runs behind
+    /// the two tests, the result is stored in the frame, and whatever
+    /// is not two ints is the interpreter's at once, with no `quick`
+    /// before it. With no profile, and with a record past the cap, the
+    /// same operands ask `quick` first, as they did.
+    #[test]
+    fn a_guessed_add_runs_its_one_form_and_its_miss_is_the_interpreters_at_once() {
+        let m = two_args(Op::ADD);
+        let ints = guess(TagSet::INT, TagSet::INT);
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            // The guess holds: nothing is asked of the runtime.
+            let frame = vec![Value::Int(2), Value::Int(3), Value::Null];
+            let (stop, frame, host) = once(&m, mode, Some(&ints), frame, 1);
+            assert_eq!(stop, Stop::At(1), "{mode:?}");
+            assert!(
+                matches!(frame[2], Value::Int(5)),
+                "{mode:?}: {}",
+                frame[2].repr()
+            );
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            // A miss on either side: a float where an int was guessed
+            // (which the form compiled with no profile adds inline), and
+            // a string.
+            for (a, b) in [
+                (Value::Int(2), Value::Float(0.5)),
+                (Value::Float(0.5), Value::Int(2)),
+                (text("a"), Value::Int(3)),
+                (Value::Int(3), text("a")),
+            ] {
+                let said = format!("{mode:?}: {} + {}", a.repr(), b.repr());
+                let (stop, frame, host) = once(&m, mode, Some(&ints), vec![a, b, Value::Null], 1);
+                assert_eq!(stop, Stop::At(1), "{said}");
+                assert_eq!(host.again_calls, vec![0], "{said}: the interpreter runs it");
+                assert!(
+                    host.quick_calls.is_empty(),
+                    "{said}: and `quick` is not asked"
+                );
+                assert!(
+                    matches!(frame[2], Value::Null),
+                    "{said}: nothing was written"
+                );
+            }
+            // What the int form does not cover is the interpreter's at
+            // once too: an overflow.
+            let frame = vec![Value::Int(i64::MAX), Value::Int(1), Value::Null];
+            let (_, frame, host) = once(&m, mode, Some(&ints), frame, 1);
+            assert_eq!(
+                (host.again_calls.as_slice(), host.quick_calls.len()),
+                ([0].as_slice(), 0)
+            );
+            assert!(matches!(frame[2], Value::Null), "{mode:?}: no wrapped sum");
+        }
+        // With no profile, and with a set of two tags, a string asks
+        // `quick` first and then the interpreter: today's code.
+        let wide = guess(TagSet::INT.join(TagSet::STR), TagSet::INT);
+        for profile in [None, Some(&wide)] {
+            let frame = vec![text("a"), Value::Int(3), Value::Null];
+            let (stop, _, host) = once(&m, Mode::Promoted, profile, frame, 1);
+            assert_eq!(stop, Stop::At(1));
+            assert_eq!(
+                (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+                ([0].as_slice(), [0].as_slice())
+            );
+            // And two numbers of either kind are added inline.
+            let frame = vec![Value::Int(2), Value::Float(0.5), Value::Null];
+            let (_, frame, host) = once(&m, Mode::Promoted, profile, frame, 1);
+            assert!(
+                matches!(frame[2], Value::Float(v) if v == 2.5),
+                "{}",
+                frame[2].repr()
+            );
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        }
+    }
+
+    /// Each pair of numbers has its own form: two floats are added as
+    /// they lie, an int and a float with the int converted, and the
+    /// pair the other way round is a miss.
+    #[test]
+    fn a_guess_of_floats_and_a_guess_of_an_int_and_a_float_run_their_own_forms() {
+        let m = two_args(Op::SUB);
+        let run = |p: &Profile, a: Value, b: Value| {
+            once(&m, Mode::Promoted, Some(p), vec![a, b, Value::Null], 1)
+        };
+        let floats = guess(TagSet::FLOAT, TagSet::FLOAT);
+        let (_, frame, host) = run(&floats, Value::Float(2.5), Value::Float(0.5));
+        assert!(
+            matches!(frame[2], Value::Float(v) if v == 2.0),
+            "{}",
+            frame[2].repr()
+        );
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        let (_, frame, host) = run(&floats, Value::Int(2), Value::Int(1));
+        assert_eq!(
+            (host.again_calls.as_slice(), host.quick_calls.len()),
+            ([0].as_slice(), 0)
+        );
+        assert!(matches!(frame[2], Value::Null));
+        let mixed = guess(TagSet::INT, TagSet::FLOAT);
+        let (_, frame, host) = run(&mixed, Value::Int(2), Value::Float(0.5));
+        assert!(
+            matches!(frame[2], Value::Float(v) if v == 1.5),
+            "{}",
+            frame[2].repr()
+        );
+        assert!(host.again_calls.is_empty());
+        let (_, _, host) = run(&mixed, Value::Float(0.5), Value::Int(2));
+        assert_eq!(
+            (host.again_calls.as_slice(), host.quick_calls.len()),
+            ([0].as_slice(), 0)
+        );
+        // A division of floats by zero is the interpreter's error.
+        let m = two_args(Op::DIV);
+        let (_, _, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&floats),
+            vec![Value::Float(1.0), Value::Float(0.0), Value::Null],
+            1,
+        );
+        assert_eq!(
+            (host.again_calls.as_slice(), host.quick_calls.len()),
+            ([0].as_slice(), 0)
+        );
+        // An int's remainder, and a zero divisor.
+        let m = two_args(Op::MOD);
+        let ints = guess(TagSet::INT, TagSet::INT);
+        let (_, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[7, 4]), 1);
+        assert!(matches!(frame[2], Value::Int(3)), "{}", frame[2].repr());
+        assert!(host.again_calls.is_empty());
+        let (_, _, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[7, 0]), 1);
+        assert_eq!(
+            (host.again_calls.as_slice(), host.quick_calls.len()),
+            ([0].as_slice(), 0)
+        );
+    }
+
+    /// Two ints and a place for a result.
+    fn ints_of(values: &[i64]) -> Vec<Value> {
+        let mut frame = ints(values);
+        frame.push(Value::Null);
+        frame
+    }
+
+    /// A constant is known and only the register is guessed; a negation
+    /// has one operand.
+    #[test]
+    fn a_guess_beside_a_constant_and_a_guessed_negation() {
+        let m = arg_and_constant(Op::ADDK, Constant::Int(1));
+        // The record's set for the constant is not read past the cap:
+        // the constant is an int whatever it says.
+        for right in [TagSet::INT, TagSet::STR] {
+            let p = guess(TagSet::FLOAT, right);
+            let (_, frame, host) = once(
+                &m,
+                Mode::Promoted,
+                Some(&p),
+                vec![Value::Float(0.5), Value::Null],
+                1,
+            );
+            assert!(
+                matches!(frame[1], Value::Float(v) if v == 1.5),
+                "{}",
+                frame[1].repr()
+            );
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            let (_, frame, host) = once(
+                &m,
+                Mode::Promoted,
+                Some(&p),
+                vec![Value::Int(2), Value::Null],
+                1,
+            );
+            assert_eq!(
+                (host.again_calls.as_slice(), host.quick_calls.len()),
+                ([0].as_slice(), 0)
+            );
+            assert!(matches!(frame[1], Value::Null));
+        }
+        let m = module(function(
+            2,
+            1,
+            vec![Instr::abc(Op::NEG, 1, 0, 0), Instr::abc(Op::RET, 1, 0, 0)],
+        ));
+        let p = guess(TagSet::INT, TagSet::NONE);
+        let (_, frame, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&p),
+            vec![Value::Int(7), Value::Null],
+            1,
+        );
+        assert!(matches!(frame[1], Value::Int(-7)), "{}", frame[1].repr());
+        assert!(host.again_calls.is_empty());
+        for miss in [Value::Float(1.5), Value::Int(i64::MIN), text("a")] {
+            let (_, frame, host) = once(&m, Mode::Promoted, Some(&p), vec![miss, Value::Null], 1);
+            assert_eq!(
+                (host.again_calls.as_slice(), host.quick_calls.len()),
+                ([0].as_slice(), 0)
+            );
+            assert!(matches!(frame[1], Value::Null));
+        }
+    }
+
+    /// A comparison that stores its answer, and one that jumps on it.
+    #[test]
+    fn a_guessed_comparison_answers_inline_and_its_miss_is_the_interpreters() {
+        let ints = guess(TagSet::INT, TagSet::INT);
+        for (op, a, b, want) in [
+            (Op::LT, 2, 3, true),
+            (Op::LT, 3, 3, false),
+            (Op::LE, 3, 3, true),
+            (Op::EQ, 3, 3, true),
+            (Op::EQ, 2, 3, false),
+        ] {
+            let m = two_args(op);
+            let (stop, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[a, b]), 1);
+            assert_eq!(stop, Stop::At(1), "{op:?}");
+            assert!(
+                matches!(frame[2], Value::Bool(v) if v == want),
+                "{op:?} {a} {b}: {}",
+                frame[2].repr()
+            );
+            assert!(
+                host.again_calls.is_empty() && host.quick_calls.is_empty(),
+                "{op:?}"
+            );
+            // Two floats miss, where the form compiled with no profile
+            // compares them inline; so do two strings, which that form
+            // hands to `quick`.
+            for (x, y) in [
+                (Value::Float(1.0), Value::Float(2.0)),
+                (text("a"), text("b")),
+            ] {
+                let said = format!("{op:?}: {} and {}", x.repr(), y.repr());
+                let (_, frame, host) =
+                    once(&m, Mode::Promoted, Some(&ints), vec![x, y, Value::Null], 1);
+                assert_eq!(host.again_calls, vec![0], "{said}");
+                assert!(host.quick_calls.is_empty(), "{said}");
+                assert!(matches!(frame[2], Value::Null), "{said}");
+            }
+            let (_, _, host) = once(
+                &m,
+                Mode::Promoted,
+                None,
+                vec![text("a"), text("b"), Value::Null],
+                1,
+            );
+            assert_eq!(
+                host.quick_calls,
+                vec![0],
+                "{op:?}: no profile asks `quick` first"
+            );
+        }
+        // A NaN is the interpreter's error under a guess of floats.
+        let floats = guess(TagSet::FLOAT, TagSet::FLOAT);
+        let m = two_args(Op::LT);
+        let (_, _, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&floats),
+            vec![Value::Float(f64::NAN), Value::Float(1.0), Value::Null],
+            1,
+        );
+        assert_eq!(
+            (host.again_calls.as_slice(), host.quick_calls.len()),
+            ([0].as_slice(), 0)
+        );
+        // Jumping: the body goes to the target or on, and a miss hands
+        // the instruction to the interpreter, which here says the
+        // bytecode stands at the target.
+        for (op, a, b, jumps) in [
+            (Op::LTJ, 2, 3, true),
+            (Op::LTJ, 3, 2, false),
+            (Op::LEJ, 3, 3, true),
+            (Op::EQJ, 3, 3, true),
+            (Op::EQJ, 2, 3, false),
+            (Op::NEJ, 2, 3, true),
+            (Op::NEJ, 3, 3, false),
+        ] {
+            let m = jump_on(op);
+            let (stop, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[a, b]), 3);
+            let (at, wrote) = if jumps { (4, 1) } else { (2, 0) };
+            assert_eq!(stop, Stop::At(at), "{op:?} {a} {b}");
+            assert!(
+                matches!(frame[2], Value::Int(v) if v == wrote),
+                "{op:?} {a} {b}"
+            );
+            assert!(host.again_calls.is_empty(), "{op:?}");
+            let (stop, frame, host) = once(
+                &m,
+                Mode::Promoted,
+                Some(&ints),
+                vec![Value::Float(1.0), Value::Float(2.0), Value::Null],
+                3,
+            );
+            assert_eq!(host.again_calls, vec![0], "{op:?}: floats miss");
+            assert_eq!(
+                stop,
+                Stop::At(4),
+                "{op:?}: on from where the interpreter stands"
+            );
+            assert!(matches!(frame[2], Value::Int(1)), "{op:?}");
+        }
+    }
+
+    /// An index site that saw a list and an int. The index's test and
+    /// the object's are the guess: either miss is the interpreter's at
+    /// once, and the object's tag is tested before the runtime is asked
+    /// for its elements. What else the form does not cover is no failed
+    /// guess, and keeps `quick` first: an element that owns memory, an
+    /// index past the end.
+    #[test]
+    fn a_guessed_index_misses_on_its_tags_alone() {
+        let m = read_at();
+        let p = guess(TagSet::LIST, TagSet::INT);
+        let numbers = || list_of(ints(&[10, 20, 30]));
+        let reading = |xs: Value, i: Value| vec![xs, i, Value::Null];
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            // The guess holds: the element is read where it lies.
+            let (stop, frame, host) =
+                once(&m, mode, Some(&p), reading(numbers(), Value::Int(1)), 2);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert!(
+                matches!(frame[2], Value::Int(20)),
+                "{mode:?}: {}",
+                frame[2].repr()
+            );
+            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            // An index that is no int: the interpreter's, and the
+            // runtime was asked for nothing first.
+            let (stop, _, host) = once(&m, mode, Some(&p), reading(numbers(), text("k")), 2);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert_eq!(host.again_calls, vec![0], "{mode:?}");
+            assert!(
+                host.quick_calls.is_empty() && host.list_calls.is_empty(),
+                "{mode:?}"
+            );
+            // An object that is no list: its tag says so before `list`
+            // is asked.
+            let (_, _, host) = once(&m, mode, Some(&p), reading(text("abc"), Value::Int(1)), 2);
+            assert_eq!(host.again_calls, vec![0], "{mode:?}");
+            assert!(
+                host.quick_calls.is_empty() && host.list_calls.is_empty(),
+                "{mode:?}"
+            );
+            // An element that owns memory, and an index past the end:
+            // `quick` is asked first, as with no profile.
+            let strings = list_of(vec![text("a"), text("b")]);
+            for (xs, i) in [(strings, 1), (numbers(), 9)] {
+                let (_, _, host) = once(&m, mode, Some(&p), reading(xs, Value::Int(i)), 2);
+                assert_eq!(host.list_calls, vec![0], "{mode:?}");
+                assert_eq!(
+                    (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+                    ([0].as_slice(), [0].as_slice()),
+                    "{mode:?}"
+                );
+            }
+        }
+        // With no profile every one of them asks `quick` first, and an
+        // object that is no list is found by asking for its elements.
+        for (xs, i) in [(numbers(), text("k")), (text("abc"), Value::Int(1))] {
+            let asked = matches!(i, Value::Int(_));
+            let (_, _, host) = once(&m, Mode::Promoted, None, reading(xs, i), 2);
+            assert_eq!(
+                (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+                ([0].as_slice(), [0].as_slice())
+            );
+            assert_eq!(host.list_calls.len(), usize::from(asked));
+        }
+        // A write: the same two tests, and a value that owns memory is
+        // no failed guess.
+        let m = write_at();
+        let writing = |xs: Value, i: Value, v: Value| vec![xs, i, v];
+        let xs = numbers();
+        let (stop, frame, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&p),
+            writing(xs, Value::Int(1), Value::Int(7)),
+            3,
+        );
+        assert_eq!(stop, Stop::At(3));
+        assert_eq!(elements(&frame[0]), ["10", "7", "30"]);
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        let (_, frame, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&p),
+            writing(numbers(), text("k"), Value::Int(7)),
+            3,
+        );
+        assert_eq!(
+            (
+                host.again_calls.as_slice(),
+                host.quick_calls.len(),
+                host.list_calls.len()
+            ),
+            ([0].as_slice(), 0, 0)
+        );
+        assert_eq!(elements(&frame[0]), ["10", "20", "30"]);
+        let (_, _, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&p),
+            writing(text("abc"), Value::Int(1), Value::Int(7)),
+            3,
+        );
+        assert_eq!(
+            (
+                host.again_calls.as_slice(),
+                host.quick_calls.len(),
+                host.list_calls.len()
+            ),
+            ([0].as_slice(), 0, 0)
+        );
+        let (_, _, host) = once(
+            &m,
+            Mode::Promoted,
+            Some(&p),
+            writing(numbers(), Value::Int(1), text("v")),
+            3,
+        );
+        assert_eq!(
+            (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+            ([0].as_slice(), [0].as_slice())
+        );
+    }
+
+    /// In a loop a guessed read keeps the list in view from turn to
+    /// turn: the object's tag is tested where the runtime is asked, and
+    /// nowhere else.
+    #[test]
+    fn a_guessed_read_in_a_loop_asks_for_its_list_once() {
+        let p = profile_of(
+            0,
+            vec![
+                (6, operands(TagSet::LIST, TagSet::INT)),
+                (8, operands(TagSet::INT, TagSet::INT)),
+            ],
+        );
+        let (code, rows) = load_from(&sum_list(), Rule::Loops, Mode::Promoted, Some(&p));
+        let mut frame = summing(list_of(ints(&[10, 20, 30, 40])), 0, 0);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(10));
+        assert!(matches!(frame[1], Value::Int(100)), "{}", frame[1].repr());
+        assert_eq!(ctx.steps_left, 996);
+        assert_eq!(host.list_calls, vec![0]);
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        // The add was guessed two ints: a float among the elements is
+        // its miss, and the interpreter's.
+        let floats = list_of(vec![
+            Value::Int(1),
+            Value::Float(0.5),
+            Value::Int(2),
+            Value::Int(3),
+        ]);
+        let mut frame = summing(floats, 0, 0);
+        let mut host = Recording {
+            again_returns: vec![Stop::At(9)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(10));
+        assert_eq!(host.again_calls, vec![8], "the add of the float");
+        assert!(host.quick_calls.is_empty());
+        assert!(matches!(frame[1], Value::Int(6)), "{}", frame[1].repr());
     }
 }

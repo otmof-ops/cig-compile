@@ -3,13 +3,18 @@
 //! `cig-cherry` as it is built: a bytecode module on standard input and a
 //! stage c section of its bodies on standard output (`bodies`); a script's
 //! text on standard input and the section a stage c program carries for it
-//! on standard output (`entries`); and the versions answer `cig cherry
-//! warm` reads before it sends either.
+//! on standard output (`entries`); the versions answer `cig cherry
+//! warm` reads before it sends either; and a profile after the module or
+//! the text (`--profile <N>`): how it is cut from standard input, what is
+//! refused of it, and that it changes the code of the sites it gives a
+//! guess and nothing else.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use cig_native::profile::{self, Profile, Seen};
+use cig_native::tagset::TagSet;
 use cig_native::{Arch, Rule, Section, Tables};
 use cigscript::cig_bytecode as bc;
 use wait_timeout::ChildExt;
@@ -1295,4 +1300,635 @@ fn entries_opens_no_file_of_its_own() {
     };
     assert_eq!(versions.code, Some(0), "{}", versions.err);
     assert_eq!(paths, starting, "compiling opens what starting opens");
+}
+
+// ----- a profile after the module or the text (`--profile <N>`) -------------
+
+/// Three functions that each work on arguments of unknown type, so
+/// each has a site a profile can give a guess, and a top level that
+/// calls them.
+const GUESSED: &str = "pull add(x, y) { snuff x + y }\npull scale(x, y) { snuff x * y }\npull at(xs, i) { snuff xs[i] }\nexhale add(1, 2) + scale(2, 3) + at([4, 5, 6], 1)\n";
+
+/// A module's functions in the order the VM numbers them: the top
+/// level, then each function's children after it.
+fn in_order(module: &bc::Module) -> Vec<&bc::Function> {
+    fn push<'a>(f: &'a bc::Function, out: &mut Vec<&'a bc::Function>) {
+        out.push(f);
+        for child in &f.children {
+            push(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    push(&module.main, &mut out);
+    out
+}
+
+/// A profile of `module` (its bytes) with a record for each function
+/// `which` picks: at every instruction `seen` gives a record for, that
+/// record.
+fn profile_of(
+    module: &[u8],
+    which: impl Fn(u32) -> bool,
+    seen: impl Fn(bc::Op) -> Option<Seen>,
+) -> Profile {
+    let parsed = bc::parse_module(module).expect("a module");
+    let mut functions = Vec::new();
+    for (index, f) in (0u32..).zip(in_order(&parsed)) {
+        if !which(index) {
+            continue;
+        }
+        let (_, code) = bc::instr::decode_table(&f.instrs).expect("the function decodes");
+        let sites = code
+            .iter()
+            .flatten()
+            .filter_map(|d| seen(d.op).map(|seen| profile::Site { pc: d.pc, seen }))
+            .collect();
+        functions.push(profile::Function {
+            index,
+            bucket: profile::Bucket::Reached,
+            started: index == 0,
+            sites,
+        });
+    }
+    Profile {
+        module: bc::module_hash(module).expect("the module's hash"),
+        quantum: 0,
+        window: 0,
+        warm: 0,
+        functions,
+    }
+}
+
+/// What a run that saw ints everywhere, and int indices into lists,
+/// records: an operands record of one tag a side at every arithmetic,
+/// comparison and index instruction.
+fn ints_everywhere(op: bc::Op) -> Option<Seen> {
+    use bc::Op;
+    let (int, none) = (TagSet::INT, TagSet::NONE);
+    let (left, right) = match op {
+        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => (int, int),
+        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK => (int, int),
+        Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => (int, int),
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => (int, int),
+        Op::NEG => (int, none),
+        Op::GETINDEX | Op::SETINDEX => (TagSet::LIST, int),
+        _ => return None,
+    };
+    Some(Seen::Operands { left, right })
+}
+
+/// `before` and then `profile`'s bytes, and the count `--profile`
+/// takes for them.
+fn with_profile(before: &[u8], profile: &Profile) -> (Vec<u8>, String) {
+    let bytes = profile.to_bytes().expect("the profile has bytes");
+    let mut input = before.to_vec();
+    input.extend_from_slice(&bytes);
+    (input, bytes.len().to_string())
+}
+
+/// A profile handed over after the module is read from the end of
+/// standard input, and the bodies are the library's for that module
+/// and that profile: other bytes than with no profile, the same bodies
+/// entered at the same places, and the same every time.
+#[test]
+fn a_profile_after_the_module_is_read_and_its_guesses_are_compiled() {
+    let module = module_of(GUESSED);
+    let profile = profile_of(&module, |_| true, ints_everywhere);
+    let (input, count) = with_profile(&module, &profile);
+    let parsed = bc::parse_module(&module).unwrap();
+    let verified = bc::verify_module(&parsed).expect("the module verifies");
+    let hash = bc::module_hash(&module).unwrap();
+    for (rule, word) in [(Rule::Every, "every"), (Rule::Loops, "loops")] {
+        let args = ["--rule", word, "--profile", count.as_str()];
+        let r = bodies(&input, host(), &args);
+        let from = answer(&r).to_vec();
+        let made = cig_codegen::body_section_from(&verified, hash, rule, host(), Some(&profile))
+            .expect("the generator");
+        assert_eq!(from, made.bytes, "{word}: the library's, from the profile");
+        assert_eq!(
+            answer(&bodies(&input, host(), &args)),
+            from,
+            "{word}: again"
+        );
+        let plain = bodies(&module, host(), &["--rule", word]);
+        let plain = answer(&plain).to_vec();
+        if rule == Rule::Loops {
+            // The plan gives this script no body, with a profile or
+            // without: a profile changes no answer of the plan.
+            assert_eq!((from.len(), plain.len()), (0, 0));
+            continue;
+        }
+        assert_ne!(from, plain, "{word}: the guesses are other code");
+        let (from, plain) = (
+            Section::parse(&from).expect("a section"),
+            Section::parse(&plain).expect("a section"),
+        );
+        assert_eq!(from.module, plain.module);
+        assert_eq!(from.rule, plain.rule);
+        let rows = |s: &Section| -> Vec<(u32, Vec<u32>)> {
+            s.bodies
+                .iter()
+                .map(|b| (b.func, b.resumes.clone()))
+                .collect()
+        };
+        assert_eq!(rows(&from), rows(&plain), "{word}: the same resume points");
+    }
+    // The arguments in another order, and the report asked for: the
+    // same bytes.
+    let r = cherry(
+        &[
+            "bodies",
+            "--profile",
+            &count,
+            "--report",
+            "--rule",
+            "every",
+            "--arch",
+            name(host()),
+        ],
+        &input,
+    );
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    assert_eq!(
+        r.out,
+        answer(&bodies(
+            &input,
+            host(),
+            &["--rule", "every", "--profile", &count]
+        ))
+    );
+    assert!(
+        r.err.contains("total bodies 4 functions 4 bytes "),
+        "{}",
+        r.err
+    );
+    // For the other machine too.
+    let there = bodies(
+        &input,
+        other(host()),
+        &["--rule", "every", "--profile", &count],
+    );
+    let made =
+        cig_codegen::body_section_from(&verified, hash, Rule::Every, other(host()), Some(&profile))
+            .expect("the generator");
+    assert_eq!(answer(&there), made.bytes);
+}
+
+/// `entries` takes a profile after the script's text, of the module
+/// the text lowers to. The bodies are compiled from it; a typed entry
+/// has no guess, so the entries and the sites are what they are with no
+/// profile.
+#[test]
+fn a_profile_after_the_text_is_of_the_module_the_text_lowers_to() {
+    let module = kept(GUESSED);
+    let profile = profile_of(&module, |_| true, ints_everywhere);
+    let (input, count) = with_profile(GUESSED.as_bytes(), &profile);
+    let args = ["--rule", "every", "--profile", count.as_str()];
+    let r = entries(&input, host(), &args);
+    let from = answer(&r).to_vec();
+    let made = cig_codegen::script_section_from(
+        &lowered(GUESSED),
+        host(),
+        Rule::Every,
+        cig_codegen::Mode::Promoted,
+        Some(&profile),
+    )
+    .expect("the generator");
+    assert_eq!(from, made.section.to_bytes().expect("a section"));
+    let plain = entries(GUESSED.as_bytes(), host(), &["--rule", "every"]);
+    let plain = answer(&plain).to_vec();
+    assert_ne!(from, plain, "the guesses are other code");
+    let (from, plain) = (
+        Section::parse(&from).unwrap(),
+        Section::parse(&plain).unwrap(),
+    );
+    assert_eq!(
+        Some(from.module),
+        bc::module_hash(&module),
+        "the kept module's hash"
+    );
+    assert_eq!(from.entries, plain.entries, "a typed entry has no guess");
+    assert_eq!(from.sites, plain.sites);
+    assert!(!from.entries.is_empty(), "the script has typed entries");
+    // The typed entries' code comes first, and is the same bytes.
+    let first_body = from.bodies.iter().map(|b| b.offset).min().expect("a body") as usize;
+    assert_eq!(
+        from.bodies.iter().map(|b| b.offset).min(),
+        plain.bodies.iter().map(|b| b.offset).min()
+    );
+    assert_eq!(from.code[..first_body], plain.code[..first_body]);
+    // A profile of the module under another name is of another module:
+    // `bodies` takes it with that module, and `entries` refuses it.
+    let named = module_of(GUESSED);
+    let other = profile_of(&named, |_| true, ints_everywhere);
+    let (input, count) = with_profile(GUESSED.as_bytes(), &other);
+    let r = entries(&input, host(), &["--profile", &count]);
+    refused(
+        &r,
+        3,
+        "the profile is of another module",
+        "the module under a name",
+    );
+    let hex = |hash: [u8; 32]| hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let (theirs, ours) = (hex(other.module), hex(bc::module_hash(&module).unwrap()));
+    assert_ne!(theirs, ours);
+    assert_eq!(
+        r.err,
+        format!("cig-cherry: the profile is of another module: it names {theirs}, and the module the script lowers to is {ours}\n")
+    );
+}
+
+/// Without `--profile`, standard input is read as it always was: to
+/// its end, as one module or one text. Bytes after the module are not a
+/// profile nobody asked to read, and a profile that gives no guess
+/// leaves every byte of the answer as it is with none.
+#[test]
+fn without_a_profile_standard_input_is_read_to_its_end_as_before() {
+    let module = module_of(GUESSED);
+    let profile = profile_of(&module, |_| true, ints_everywhere);
+    let (input, count) = with_profile(&module, &profile);
+    // The module and the profile with no `--profile`: not a module.
+    let r = bodies(&input, host(), &["--rule", "every"]);
+    refused(
+        &r,
+        3,
+        "standard input is not a module",
+        "a profile nobody asked for",
+    );
+    let kept_profile = profile_of(&kept(GUESSED), |_| true, ints_everywhere);
+    let (text, _) = with_profile(GUESSED.as_bytes(), &kept_profile);
+    let r = entries(&text, host(), &["--rule", "every"]);
+    refused(
+        &r,
+        3,
+        "standard input",
+        "a profile after the text, not asked for",
+    );
+    // The module alone is the library's bodies, as before.
+    let plain = bodies(&module, host(), &["--rule", "every"]);
+    assert_eq!(
+        Some(answer(&plain)),
+        joined(&module, Rule::Every, host()).as_deref()
+    );
+    // A profile with no site, and one with no function, give no guess:
+    // the answer is the answer with no profile, byte for byte.
+    let no_function = Profile {
+        functions: Vec::new(),
+        ..profile.clone()
+    };
+    let no_site = profile_of(&module, |_| true, |_| None);
+    for (what, p) in [("no function", &no_function), ("no site", &no_site)] {
+        let (input, n) = with_profile(&module, p);
+        let r = bodies(&input, host(), &["--rule", "every", "--profile", &n]);
+        assert_eq!(answer(&r), answer(&plain), "{what}");
+    }
+    // The count is of the profile's bytes and nothing else: the same
+    // input under the right count is accepted.
+    let r = bodies(&input, host(), &["--rule", "every", "--profile", &count]);
+    assert!(!answer(&r).is_empty());
+}
+
+/// What is refused of a profile, each with status 3, nothing on
+/// standard output and one line that says why: a count of no byte, a
+/// count larger than standard input, bytes that do not read as a
+/// profile, and a profile of another module, with both hashes.
+#[test]
+fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
+    let module = module_of(GUESSED);
+    let profile = profile_of(&module, |_| true, ints_everywhere);
+    let bytes = profile.to_bytes().unwrap();
+    let (input, count) = with_profile(&module, &profile);
+    let ask =
+        |input: &[u8], count: &str| bodies(input, host(), &["--rule", "every", "--profile", count]);
+    // `--profile 0`: no byte is no profile. Leaving `--profile` out is
+    // how no profile is said.
+    refused(
+        &ask(&module, "0"),
+        3,
+        "the last 0 bytes of standard input do not read as a profile: it ends inside its header, at byte 0",
+        "--profile 0",
+    );
+    // More bytes than standard input holds.
+    let more = (input.len() + 1).to_string();
+    refused(
+        &ask(&input, &more),
+        3,
+        &format!(
+            "`--profile {more}` counts more bytes than standard input holds, which is {}",
+            input.len()
+        ),
+        "a count past the input",
+    );
+    refused(
+        &ask(b"", "1"),
+        3,
+        "counts more bytes than standard input holds, which is 0",
+        "no input",
+    );
+    // The whole input is the profile: no module comes before it.
+    refused(
+        &ask(&bytes, &count),
+        3,
+        "standard input holds nothing before the profile",
+        "a profile alone",
+    );
+    // A count one short takes the profile's first byte for the
+    // module's last; one long takes the module's last for the profile's
+    // first. Neither is accepted.
+    for off in [bytes.len() - 1, bytes.len() + 1] {
+        let r = ask(&input, &off.to_string());
+        assert_eq!(r.code, Some(3), "a count of {off}: {}", r.err);
+        assert!(r.out.is_empty());
+    }
+    // Bytes that do not read: cut short, one more at the end, a
+    // reserved flag set, another format, and no profile at all.
+    let cut = &bytes[..bytes.len() - 1];
+    let mut longer = bytes.clone();
+    longer.push(0);
+    let mut flagged = bytes.clone();
+    flagged[10] = 1;
+    let mut format = bytes.clone();
+    format[8] = 2;
+    for (what, profile, says) in [
+        ("cut short", cut, "it ends inside a site record"),
+        ("a byte more", &longer[..], "bytes follow its last record"),
+        ("a flag", &flagged[..], "a reserved flag is set, at byte 10"),
+        (
+            "another format",
+            &format[..],
+            "its format is not the one this reads, at byte 8",
+        ),
+        (
+            "a module for a profile",
+            &module[..],
+            "it does not start as a profile does, at byte 0",
+        ),
+    ] {
+        let mut input = module.clone();
+        input.extend_from_slice(profile);
+        let r = ask(&input, &profile.len().to_string());
+        refused(&r, 3, says, what);
+        assert!(
+            r.err.contains(&format!(
+                "the last {} bytes of standard input do not read as a profile",
+                profile.len()
+            )),
+            "{what}: {:?}",
+            r.err
+        );
+    }
+    // Another module's profile, however well it reads: refused, with
+    // the hash it names and the hash of the module it came with.
+    let other = module_of(LOOPS);
+    let theirs = profile_of(&other, |_| true, ints_everywhere);
+    let (input, n) = with_profile(&module, &theirs);
+    let r = ask(&input, &n);
+    let hex = |m: &[u8]| -> String {
+        bc::module_hash(m)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert_eq!(
+        r.err,
+        format!(
+            "cig-cherry: the profile is of another module: it names {}, and the module on standard input is {}\n",
+            hex(&other),
+            hex(&module)
+        )
+    );
+    refused(
+        &r,
+        3,
+        "the profile is of another module",
+        "another module's profile",
+    );
+    // The module's own refusals come as they did, whatever follows it:
+    // a module that does not parse is said before its profile is read.
+    let mut broken = module.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 0xff;
+    let (input, n) = with_profile(&broken, &profile);
+    refused(
+        &ask(&input, &n),
+        3,
+        "standard input is not a module",
+        "a broken module",
+    );
+    // `entries`: the same refusals of the same bytes.
+    let text = GUESSED.as_bytes();
+    let r = entries(text, host(), &["--profile", "0"]);
+    refused(
+        &r,
+        3,
+        "the last 0 bytes of standard input do not read as a profile",
+        "entries --profile 0",
+    );
+    let r = entries(text, host(), &["--profile", &(text.len() + 1).to_string()]);
+    refused(
+        &r,
+        3,
+        "counts more bytes than standard input holds",
+        "entries, a count past the input",
+    );
+    let mut input = text.to_vec();
+    input.extend_from_slice(cut);
+    let r = entries(&input, host(), &["--profile", &cut.len().to_string()]);
+    refused(
+        &r,
+        3,
+        "do not read as a profile: it ends inside a site record",
+        "entries, cut short",
+    );
+    // A script that does not parse is refused as it was, before its
+    // profile is looked at.
+    let (input, n) = with_profile(b"roll = = 1\n", &profile);
+    refused(
+        &entries(&input, host(), &["--profile", &n]),
+        3,
+        "the script does not parse",
+        "entries, no script",
+    );
+    // The command line: a count is decimal digits, given once.
+    let host = name(host());
+    for (args, says) in [
+        (
+            &["bodies", "--arch", host, "--profile"][..],
+            "`--profile` needs a value",
+        ),
+        (
+            &["bodies", "--arch", host, "--profile", "p.cigprof"],
+            "`--profile p.cigprof` is not a count of bytes",
+        ),
+        (
+            &["bodies", "--arch", host, "--profile", "-1"],
+            "`--profile -1` is not a count of bytes",
+        ),
+        (
+            &["entries", "--arch", host, "--profile", "0x10"],
+            "`--profile 0x10` is not a count of bytes",
+        ),
+        (
+            &[
+                "entries",
+                "--arch",
+                host,
+                "--profile",
+                "1",
+                "--profile",
+                "1",
+            ],
+            "`--profile` is given twice",
+        ),
+        (&["--versions", "--profile", "1"], "--versions"),
+    ] {
+        refused(&cherry(args, &module), 2, says, &format!("{args:?}"));
+    }
+    let help = cherry(&["--help"], b"");
+    let said = String::from_utf8(answer(&help).to_vec()).unwrap();
+    assert!(said.contains("[--profile <N>]"), "{said}");
+    assert!(
+        said.contains("the last N bytes of standard input are a profile"),
+        "{said}"
+    );
+}
+
+/// A body from a profile differs from the body with no profile only
+/// where the profile gives a guess: a record of one function's sites
+/// changes that function's code and no other body's, every body is
+/// entered where it was, and a profile whose records are all past the
+/// cap, of pairs with no inline form, or a field's, a call's or a
+/// method's changes no byte.
+#[test]
+fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
+    let module = module_of(GUESSED);
+    let plain = bodies(&module, host(), &["--rule", "every"]);
+    let plain_bytes = answer(&plain).to_vec();
+    let plain = Section::parse(&plain_bytes).expect("a section");
+    let plain_codes = body_codes(&plain);
+    assert_eq!(plain_codes.len(), 4, "the top level and three functions");
+    let from = |profile: &Profile| -> Vec<u8> {
+        let (input, count) = with_profile(&module, profile);
+        let r = bodies(&input, host(), &["--rule", "every", "--profile", &count]);
+        answer(&r).to_vec()
+    };
+    // One function's record at a time: `add` (1), `scale` (2), `at` (3).
+    for only in 1u32..=3 {
+        let bytes = from(&profile_of(&module, |f| f == only, ints_everywhere));
+        let codes = body_codes(&Section::parse(&bytes).expect("a section"));
+        assert_eq!(codes.len(), plain_codes.len());
+        for (ours, theirs) in codes.iter().zip(&plain_codes) {
+            assert_eq!(
+                (ours.0, &ours.1),
+                (theirs.0, &theirs.1),
+                "fn{}: entered where it was",
+                ours.0
+            );
+            assert_eq!(
+                ours.2 != theirs.2,
+                ours.0 == only,
+                "fn{}'s code, with a record of fn{only} alone",
+                ours.0
+            );
+        }
+    }
+    // Records that give no guess, at the same instructions.
+    let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
+    let sets = |left: TagSet, right: TagSet| Some(Seen::Operands { left, right });
+    let guessable = |op: bc::Op| ints_everywhere(op).is_some();
+    type Says = Box<dyn Fn(bc::Op) -> Option<Seen>>;
+    let none: Vec<(&str, Says)> = vec![
+        (
+            "two tags in a set",
+            Box::new(move |op| {
+                guessable(op)
+                    .then(|| sets(int.join(float), int.join(float)))
+                    .flatten()
+            }),
+        ),
+        (
+            "a pair with no inline form",
+            Box::new(move |op| guessable(op).then(|| sets(text, text)).flatten()),
+        ),
+        (
+            "a field's record",
+            Box::new(move |op| {
+                guessable(op).then(|| Seen::Field {
+                    shapes: vec![vec!["x".to_string()]],
+                    more: false,
+                })
+            }),
+        ),
+        (
+            "a call's record",
+            Box::new(move |op| {
+                guessable(op).then_some(Seen::Call {
+                    callee: Some(1),
+                    more: false,
+                })
+            }),
+        ),
+        (
+            "a method's record",
+            Box::new(move |op| guessable(op).then_some(Seen::Method { receiver: int })),
+        ),
+        (
+            "records of the instructions that have no guess",
+            Box::new(move |op| {
+                (!guessable(op) && op != bc::Op::NOP)
+                    .then(|| sets(int, int))
+                    .flatten()
+            }),
+        ),
+    ];
+    for (what, says) in &none {
+        let profile = profile_of(&module, |_| true, says);
+        assert!(
+            profile.functions.iter().any(|f| !f.sites.is_empty()),
+            "{what}: the profile holds records"
+        );
+        assert_eq!(from(&profile), plain_bytes, "{what}");
+    }
+}
+
+/// With a profile on standard input the executable still opens no
+/// file of its own: what it opens is what a run that only prints the
+/// versions opens.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_opens_no_file_for_a_profile() {
+    let has_strace = Command::new("strace")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !has_strace {
+        println!("skipped: strace is not installed");
+        return;
+    }
+    let module = module_of(GUESSED);
+    let profile = profile_of(&module, |_| true, ints_everywhere);
+    let (input, count) = with_profile(&module, &profile);
+    let args = [
+        "bodies",
+        "--arch",
+        name(host()),
+        "--rule",
+        "every",
+        "--profile",
+        count.as_str(),
+    ];
+    let plain = cherry(&args, &input);
+    assert_eq!(plain.code, Some(0), "{}", plain.err);
+    let Some((traced, paths)) = opened(&args, &input) else {
+        return;
+    };
+    assert_eq!((traced.code, &traced.out), (Some(0), &plain.out));
+    let Some((versions, starting)) = opened(&["--versions"], b"") else {
+        return;
+    };
+    assert_eq!(versions.code, Some(0), "{}", versions.err);
+    assert_eq!(paths, starting, "a profile opens what starting opens");
 }

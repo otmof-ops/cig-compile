@@ -22,6 +22,25 @@
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
+//! `DIFF_PROFILE=<build>[,<build>]` builds each script's stage c program
+//! from a profile (cig-compile's decision 0010): `cig-cherry` is handed
+//! the script's module with a profile after it and makes a body for
+//! every function, with an operand guess wherever the profile's record
+//! of a site gives one. `seen` is the profile the script's own runs
+//! recorded: `cig __feedback --profile`, once for every run and mode of
+//! the case, with the case's files and arguments, the records joined.
+//! Its guesses are of what the runs then meet. `lies` is that profile
+//! with every operand site changed to tags it never saw: its guesses
+//! fail whenever they run, and the interpreter runs the instruction.
+//! Each is one more program held to the same `cig run`, modes and step
+//! budgets alike. The module is the one `__feedback` recorded, the
+//! module `cig run` keeps (lowered under the name `""`), and
+//! `cig-cherry` itself holds the profile to it: a profile of any other
+//! module is refused there, and the row fails. A script counts as
+//! `guessed`, or as `lied to`, when its profile changed the code
+//! `cig-cherry` made of it; the suite's own scripts are held to two
+//! floors in tests/differential.toml, so that a build from a profile
+//! that compiled no guess cannot pass for one that did.
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
@@ -58,6 +77,8 @@
 mod gen;
 #[path = "differential/log.rs"]
 mod log;
+#[path = "differential/profiled.rs"]
+mod profiled;
 #[path = "differential/real_world.rs"]
 mod real_world;
 #[path = "differential/typed.rs"]
@@ -77,6 +98,16 @@ use std::time::{Duration, Instant};
 struct Manifest {
     case: Vec<Case>,
     warmed: Floors,
+    profiled: ProfiledFloors,
+}
+
+/// The floors of the builds from a profile (`DIFF_PROFILE`): the fewest
+/// of the suite's own scripts whose recorded profile may change the code
+/// `cig-cherry` makes of them, and the fewest whose lying profile may.
+#[derive(Deserialize, Clone, Copy)]
+struct ProfiledFloors {
+    guessed: usize,
+    lied: usize,
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
@@ -194,6 +225,26 @@ impl Cherry {
     }
 }
 
+/// The scripts built from a profile (`DIFF_PROFILE`), each counted once.
+#[derive(Default, Clone, Copy)]
+struct Profiled {
+    /// The scripts whose runs recorded a profile.
+    recorded: usize,
+    /// Of those, the ones whose recorded profile changed the code
+    /// `cig-cherry` made: it compiled a guess.
+    guessed: usize,
+    /// And the ones whose lying profile did.
+    lied: usize,
+}
+
+impl Profiled {
+    fn add(&mut self, later: Profiled) {
+        self.recorded += later.recorded;
+        self.guessed += later.guessed;
+        self.lied += later.lied;
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     passed: usize,
@@ -212,6 +263,10 @@ struct Tally {
     /// because every leg of CI that has floors runs exactly those.
     cherry: Cherry,
     cherry_own: Cherry,
+    /// The scripts built from a profile: all of them, and the suite's own,
+    /// which the two floors are held to.
+    profiled: Profiled,
+    profiled_own: Profiled,
     /// Cases that were not compared, because the compiler could not write
     /// a program into the suite's own folder (see [`unwritten`]).
     unwritten: Vec<String>,
@@ -251,11 +306,15 @@ impl Tally {
             typed_native,
             cherry,
             cherry_own,
+            profiled,
+            profiled_own,
             unwritten,
             lines: _,
         } = later;
         self.cherry.add(cherry);
         self.cherry_own.add(cherry_own);
+        self.profiled.add(profiled);
+        self.profiled_own.add(profiled_own);
         self.passed += passed;
         self.skipped.extend(skipped);
         self.failed.extend(failed);
@@ -296,6 +355,8 @@ fn main() {
     log::keeps_the_order();
     knows_a_stopped_command();
     knows_what_warm_says();
+    profiled::knows_a_profile_that_lies();
+    let from_profiles = profiled_sides();
     let warmed = warmed_way();
     if warmed != WarmedWay::Out {
         knows_a_warmed_run(&tools);
@@ -432,6 +493,35 @@ fn main() {
             }
         }
     }
+    // A build from a profile that compiled no guess is the build with a
+    // body for every function, and passes every row that one passes. So
+    // the scripts whose profile changed the code `cig-cherry` made have a
+    // floor for each build that was asked for, counted as the warmed
+    // way's are.
+    let profile_floors = manifest().profiled;
+    let profiles_floored = !from_profiles.is_empty() && filter.is_empty() && !only_budgets;
+    if profiles_floored {
+        for (side, count, floor, did) in [
+            (
+                profiled::Side::Seen,
+                tally.profiled_own.guessed,
+                profile_floors.guessed,
+                "had a guess compiled from the profile their runs recorded",
+            ),
+            (
+                profiled::Side::Lies,
+                tally.profiled_own.lied,
+                profile_floors.lied,
+                "had a guess compiled from a profile that lies",
+            ),
+        ] {
+            if from_profiles.contains(&side) && count < floor {
+                tally.failed.push(format!(
+                    "builds_from_a_profile_really_compiled_guesses: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
+                ));
+            }
+        }
+    }
     let cherry = if warmed == WarmedWay::Out {
         String::new()
     } else {
@@ -448,6 +538,22 @@ fn main() {
         started.elapsed().as_secs_f64(),
         tally.native
     );
+    if !from_profiles.is_empty() {
+        println!(
+            "  from a profile: {} scripts recorded one, {} had a guess compiled from it, {} from one that lies",
+            tally.profiled.recorded, tally.profiled.guessed, tally.profiled.lied
+        );
+    }
+    if profiles_floored {
+        println!(
+            "  from a profile, the suite's own scripts: {} recorded one, {} had a guess compiled from it (the floor is {}), {} from one that lies (the floor is {})",
+            tally.profiled_own.recorded,
+            tally.profiled_own.guessed,
+            profile_floors.guessed,
+            tally.profiled_own.lied,
+            profile_floors.lied
+        );
+    }
     if floored {
         println!(
             "  warmed, the suite's own scripts: {} warmed, {} loaded (the floor is {}), {} ran native steps (the floor is {}), {} ran a typed entry (the floor is {})",
@@ -1091,6 +1197,45 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             }
         }
     }
+    // The builds from a profile (DIFF_PROFILE), each one more program
+    // held to the reference: the profile the script's own runs record,
+    // and that profile made to lie. They are made of the stage b program,
+    // so of a script the lowering takes.
+    let from_profiles = profiled_sides();
+    if programs.len() >= 2 && !from_profiles.is_empty() {
+        let made = the_builds_from_a_profile(
+            tools,
+            case,
+            (&script_name, &source),
+            (&prog_b, &prog_at),
+            &sb.path().join("recorded.cigprof"),
+            &Sandbox {
+                lay_out: &lay_out,
+                env: &env,
+            },
+            &from_profiles,
+        );
+        match made {
+            Ok(Some(FromProfiles {
+                counts,
+                programs: built,
+            })) => {
+                tally.profiled.add(counts);
+                if !generated(case) {
+                    tally.profiled_own.add(counts);
+                }
+                programs.extend(built.into_iter().map(|(side, at)| (side.stage(), at)));
+            }
+            // No run of the case can be recorded: it has no such build.
+            Ok(None) => {}
+            Err(why) => report(
+                tally,
+                &format!("{} (built from a profile)", case.script),
+                false,
+                || why,
+            ),
+        }
+    }
     // Warmed: `cig cherry warm` once, in a home laid out afresh, and that
     // home kept as it left it. The lowering takes the script exactly when
     // stage b built (cig's own lowering, on both roads), so that is when
@@ -1336,6 +1481,155 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             }
         })
         .collect()
+}
+
+/// `DIFF_PROFILE` on this machine ([`profiled::sides`]), read once.
+fn profiled_sides() -> Vec<profiled::Side> {
+    static SIDES: std::sync::OnceLock<Vec<profiled::Side>> = std::sync::OnceLock::new();
+    SIDES
+        .get_or_init(|| profiled::sides(native_loads_here(), as_cigar()))
+        .clone()
+}
+
+/// How a case's commands are run: `lay_out` makes its work tree and
+/// empties its home, and `env` gives a command the case's folder and
+/// environment.
+struct Sandbox<'a> {
+    lay_out: &'a dyn Fn(),
+    env: &'a dyn Fn(&mut Command),
+}
+
+/// A case's builds from a profile: what the profiles did to the code,
+/// and each side's program.
+struct FromProfiles {
+    counts: Profiled,
+    programs: Vec<(profiled::Side, PathBuf)>,
+}
+
+/// The profile a case's own runs record: `cig __feedback --profile`, once
+/// for every step of every run in every mode, in a work tree laid out
+/// afresh for each run and mode as the reference's is, with the mode's
+/// flags and the step's arguments. A step that lights a chain is run as
+/// the reference runs it, so that the steps after it find what it left,
+/// and records nothing: `cig light` has no recording. The records are
+/// joined, a site's sets by OR, as profiles of one module join
+/// (`Profile::merge`). `None` when no step of the case can be recorded.
+///
+/// `Err` when a run that was asked for a profile left none that reads,
+/// with what the run said.
+fn the_profile_of(
+    tools: &Tools,
+    case: &Case,
+    script_name: &str,
+    at: &Path,
+    sandbox: &Sandbox,
+) -> Result<Option<cig_native::profile::Profile>, String> {
+    use cig_native::profile::Profile;
+    let (lay_out, env) = (sandbox.lay_out, sandbox.env);
+    let mut whole: Option<Profile> = None;
+    for r in &case.runs {
+        for mode in &r.modes {
+            lay_out();
+            for step in &r.steps {
+                let mut c = Command::new(&tools.cig);
+                env(&mut c);
+                match &step.light {
+                    Some(chain) => {
+                        c.arg("light").args(mode_flags(mode));
+                        c.arg(script_name).arg(chain);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(at);
+                        c.arg("__feedback").arg("--profile").arg(at);
+                        c.args(mode_flags(mode)).arg(script_name);
+                    }
+                }
+                c.arg("--").args(&step.args);
+                let out = run(&mut c);
+                if step.light.is_some() {
+                    continue;
+                }
+                let asked = format!(
+                    "cig __feedback --profile {mode} {script_name} -- {:?}",
+                    step.args
+                );
+                let bytes = std::fs::read(at)
+                    .map_err(|e| format!("{asked} left no profile ({e}): {out:?}"))?;
+                let one = Profile::from_bytes(&bytes).map_err(|refused| {
+                    format!("{asked} left a profile that does not read: {refused}")
+                })?;
+                match &mut whole {
+                    None => whole = Some(one),
+                    Some(whole) => whole.merge(&one).map_err(|why| {
+                        format!(
+                            "{asked} left a profile that does not join the run before it: {why}"
+                        )
+                    })?,
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(at);
+    Ok(whole)
+}
+
+/// The programs `DIFF_PROFILE` asks for, of one case: for each side, the
+/// stage c program whose bodies `cig-cherry` compiled from that side's
+/// profile, with what the profiles did to the code. `None` when no run of
+/// the case can be recorded.
+///
+/// 1. The case's runs record a profile ([`the_profile_of`]).
+/// 2. The script is lowered here as `cig run` lowers it (under the name
+///    `""`, at the default level): the module the profile names.
+/// 3. `cig-cherry bodies --rule every` is handed that module, alone and
+///    then with each side's profile after it. It refuses a profile of
+///    another module with both hashes in its line, so a lowering here
+///    that is not `cig`'s own fails the row and says so.
+/// 4. Each answer is put into a stage c program beside that module
+///    ([`profiled::program_with`]).
+fn the_builds_from_a_profile(
+    tools: &Tools,
+    case: &Case,
+    (script_name, source): (&str, &str),
+    (prog_b, prog_at): (&Path, &dyn Fn(&str) -> PathBuf),
+    profile_at: &Path,
+    sandbox: &Sandbox,
+    sides: &[profiled::Side],
+) -> Result<Option<FromProfiles>, String> {
+    let Some(seen) = the_profile_of(tools, case, script_name, profile_at, sandbox)? else {
+        return Ok(None);
+    };
+    let program = cigscript::syntax::parse(source)
+        .map_err(|d| format!("the script does not parse here: {}", d.message))?;
+    let module = cigscript::lower::module_bytes(&program, "")
+        .map_err(|why| format!("the script is not lowered here: {why}"))?;
+    let parsed = cigscript::cig_bytecode::parse_module(&module)
+        .map_err(|e| format!("the module lowered here does not read: {e}"))?;
+    let plain = profiled::bodies(&tools.cherry, &module, None)?;
+    let mut counts = Profiled {
+        recorded: 1,
+        ..Profiled::default()
+    };
+    let mut built = Vec::new();
+    for side in sides {
+        let profile = match side {
+            profiled::Side::Seen => seen.clone(),
+            profiled::Side::Lies => profiled::lying(&seen, &parsed),
+        };
+        let section = profiled::bodies(&tools.cherry, &module, Some(&profile))?;
+        let changed = usize::from(profiled::changed_code_alone(&plain, &section)?);
+        match side {
+            profiled::Side::Seen => counts.guessed += changed,
+            profiled::Side::Lies => counts.lied += changed,
+        }
+        let to = prog_at(side.folder());
+        profiled::program_with(prog_b, &module, &section, &to)?;
+        built.push((*side, to));
+    }
+    Ok(Some(FromProfiles {
+        counts,
+        programs: built,
+    }))
 }
 
 /// cig-compile#31: `--max-steps` stops the stage b program, and the

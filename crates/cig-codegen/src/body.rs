@@ -68,12 +68,41 @@
 //! it goes on ([`Emit::make_ready`]). [`Mode::Checked`] tests every
 //! such write instead of trusting it.
 //!
+//! ## Guesses from a profile
+//!
+//! With no profile an inline form on a register of unknown type is
+//! compiled for every type the form has, and tests its operands when it
+//! runs. With a profile ([`bodies_from`]), an arithmetic, comparison or
+//! index instruction whose record holds one tag an operand gets an
+//! **operand guess** instead ([`crate::guess`] says which sites):
+//!
+//! - **Arithmetic and comparison.** Each operand in the frame is
+//!   tested for its guessed tag (the guard), and past the guards the
+//!   form is the one compiled for operands of those types. The guard's
+//!   miss calls `again` directly, and so does everything else the form
+//!   does not cover: past the guards it is a proven form's, which the
+//!   runtime's `quick` does not run either.
+//! - **An index.** The index's test for an int is the guard. The
+//!   object has no test where its elements are in view (the view is
+//!   the kept answer of one); where they are not, its tag is tested
+//!   before the runtime is asked for them. Either miss calls `again`.
+//!   What else the form does not cover is no failed guess of a tag (an
+//!   element that owns memory, an index past the end), and keeps the
+//!   path it has with no profile: `quick`, then `again`.
+//!
+//! `again` counts a miss and `quick` does not, so a guess that has
+//! gone stale is seen by the runtime (decision 0010, section 1). The
+//! type pass is not told of a guess: the result is stored in the frame
+//! and no register is held on it. The plan is not told either, so a
+//! body has the resume points it has with no profile, and with no
+//! profile every body is byte for byte what it was.
+//!
 //! ## Determinism
 //!
 //! Functions are compiled in their module pre-order index, nothing
 //! here holds an unordered map, and Cranelift is fed the same IR on
 //! every host. The emitted code is a function of the module, the rule,
-//! the mode and the target, and of nothing else.
+//! the mode, the target and the profile, and of nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +116,7 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
+use cig_native::profile::Profile;
 use cig_native::{value, Arch, Body, Rule, Stop};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module as BcModule};
@@ -94,6 +124,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::Verified;
 
 use crate::flow::{self, Flow};
+use crate::guess::{self, Records, Sites};
 use crate::isa::target as target_isa;
 use crate::live::{self, Live};
 use crate::plan::{self, Class, How, Plan};
@@ -248,8 +279,32 @@ pub fn bodies(module: &BcModule, rule: Rule, arch: Arch) -> Result<Bodies, Error
 /// be larger than [`cig_native::MAX_BODY_FRAME`]: then it has no row,
 /// and its outcome says so.
 pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Result<Bodies, Error> {
+    bodies_from(module, rule, arch, mode, None)
+}
+
+/// [`bodies_as`], with operand guesses compiled from `profile`: what
+/// earlier runs of this module saw at its arithmetic, comparison and
+/// index instructions ([`crate::guess`]).
+///
+/// With no profile the bodies are [`bodies_as`]' own, byte for byte. A
+/// profile changes the code of the sites it gives a guess and nothing
+/// else: which functions get a body, each body's resume points and the
+/// report's reasons are the same.
+///
+/// The profile is a hint and is not held to the module here: every
+/// guess is behind a test, so one of another module costs calls of the
+/// runtime and nothing else. The caller that must refuse such a
+/// profile compares [`Profile::module`] with the module's hash.
+pub fn bodies_from(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Result<Bodies, Error> {
     let isa = target_isa(arch)?;
     let align = arch.code_align() as usize;
+    let records = Records::of(profile);
 
     let fns = enumerate_functions(module);
     let mut code = Vec::<u8>::new();
@@ -283,7 +338,8 @@ pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Resul
             report.push(left("it has no loop".to_string()));
             continue;
         }
-        let made = match compile_one(f, &flow, &*isa, mode, rule, top) {
+        let sites = records.sites(func);
+        let made = match compile_one(f, &flow, &*isa, mode, rule, top, &sites) {
             Ok(Some(c)) => c,
             // The plan found nothing that machine code would run faster.
             Ok(None) => {
@@ -387,7 +443,20 @@ pub fn body_section(
     rule: Rule,
     arch: Arch,
 ) -> Result<BodySection, Error> {
-    let mut made = bodies(module.module(), rule, arch)?;
+    body_section_from(module, hash, rule, arch, None)
+}
+
+/// [`body_section`], with operand guesses compiled from `profile`
+/// ([`bodies_from`]). With no profile the section is [`body_section`]'s
+/// own, byte for byte.
+pub fn body_section_from(
+    module: &Verified<'_>,
+    hash: [u8; 32],
+    rule: Rule,
+    arch: Arch,
+    profile: Option<&Profile>,
+) -> Result<BodySection, Error> {
+    let mut made = bodies_from(module.module(), rule, arch, Mode::Promoted, profile)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -446,6 +515,7 @@ fn compile_one(
     mode: Mode,
     rule: Rule,
     top: bool,
+    sites: &Sites,
 ) -> Result<Option<OneBody>, String> {
     let call_conv = isa.default_call_conv();
     let ptr = isa.pointer_type();
@@ -604,6 +674,8 @@ fn compile_one(
         types: &types,
         code: &code,
         plan: &plan,
+        sites,
+        guess: None,
         mode,
         ptr,
         run_sig,
@@ -783,6 +855,20 @@ struct MapView {
     step: Variable,
 }
 
+/// An operand guess while its instruction is emitted.
+#[derive(Clone, Copy)]
+struct Guessed {
+    /// Where a guard that fails goes: the interpreter runs the
+    /// instruction (`again`), with no `quick` first.
+    miss: CbBlock,
+    /// What the form's own fall back is. `false`: `again` directly,
+    /// as the miss (arithmetic and comparison: past the guards the form
+    /// is a proven form's). `true`: the path the form has with no
+    /// profile, `quick` then `again` (an index form, whose other fall
+    /// backs are no failed guess of a tag).
+    quick: bool,
+}
+
 /// An edge block: the block, the registers it writes to the frame
 /// (each with the type it is held as), and the block it goes on to.
 type EdgeBlock = (CbBlock, Vec<(u32, Ty)>, CbBlock);
@@ -885,6 +971,12 @@ struct Emit<'a> {
     types: &'a Types,
     code: &'a [Option<DecodedInstr>],
     plan: &'a Plan,
+    /// What the profile says of this function's operand sites; nothing
+    /// with no profile.
+    sites: &'a Sites,
+    /// The guess of the instruction being emitted, from where its
+    /// guards are emitted to where its form's fall back is filled.
+    guess: Option<Guessed>,
     mode: Mode,
     ptr: CbType,
     run_sig: SigRef,
@@ -1107,11 +1199,18 @@ impl Emit<'_> {
     /// register that holds a list is never held in a machine register.
     /// It runs no instruction, so the other views and the frame's
     /// address stand.
+    ///
+    /// `not_list` is the miss of a site guessed to read a list
+    /// ([`Emit::guess_index`]): before the runtime is asked, the
+    /// register's tag is tested, and it goes there when it holds no
+    /// list. Where the elements are in view nothing is tested: the
+    /// view is the kept answer of that test.
     fn view(
         &mut self,
         b: &mut FunctionBuilder,
         r: u32,
         fb: CbBlock,
+        not_list: Option<CbBlock>,
     ) -> Result<(CbValue, CbValue), String> {
         let view = *self
             .views
@@ -1123,6 +1222,13 @@ impl Emit<'_> {
         b.ins().brif(known, have, &[], ask, &[]);
         b.switch_to_block(ask);
         b.set_cold_block(ask);
+        if let Some(miss) = not_list {
+            let is_list = self.tag_is(b, r, value::LIST);
+            let a_list = b.create_block();
+            b.set_cold_block(a_list);
+            b.ins().brif(is_list, a_list, &[], miss, &[]);
+            b.switch_to_block(a_list);
+        }
         let ctx = b.use_var(self.ctx);
         let helpers = b.ins().load(self.ptr, flags(), ctx, CTX_HELPERS);
         let list = b.ins().load(self.ptr, flags(), helpers, HLP_LIST);
@@ -1153,8 +1259,9 @@ impl Emit<'_> {
         list: u32,
         index: CbValue,
         fb: CbBlock,
+        not_list: Option<CbBlock>,
     ) -> Result<CbValue, String> {
-        let (first, count) = self.view(b, list, fb)?;
+        let (first, count) = self.view(b, list, fb, not_list)?;
         let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, count);
         let ok = b.create_block();
         b.ins().brif(inside, ok, &[], fb, &[]);
@@ -1192,8 +1299,9 @@ impl Emit<'_> {
         let fb = b.create_block();
         let join = b.create_block();
         let x = self.operand(b, pc, d.c);
+        let (x, not_list) = self.guess_index(b, d, x);
         let index = self.index_of(b, x, fb);
-        let at = self.element(b, d.b_u, index, fb)?;
+        let at = self.element(b, d.b_u, index, fb, not_list)?;
         let tag = b.ins().load(types::I8, flags(), at, value::TAG as i32);
         let owns = b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
@@ -1230,11 +1338,12 @@ impl Emit<'_> {
         let fb = b.create_block();
         let join = b.create_block();
         let x = self.operand(b, pc, d.b_u);
+        let (x, not_list) = self.guess_index(b, d, x);
         let index = self.index_of(b, x, fb);
         // The value, as a tag and a payload.
         let v = self.operand(b, pc, d.c);
         let (tag, payload) = self.plain_value(b, v, fb);
-        let at = self.element(b, d.a, index, fb)?;
+        let at = self.element(b, d.a, index, fb, not_list)?;
         let old = b.ins().load(types::I8, flags(), at, value::TAG as i32);
         let owns = b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
@@ -2163,6 +2272,10 @@ impl Emit<'_> {
     /// instruction's own jump target when it stands there, and returns
     /// the stop otherwise. A stop at the instruction's own pc is the
     /// runtime taking the frame back with nothing run, never a jump.
+    ///
+    /// At a site with a guess the miss of its guards is filled here
+    /// too, and neither asks `quick` first unless the guess says the
+    /// form's own fall back does ([`Guessed`]).
     fn fall_back(
         &mut self,
         b: &mut FunctionBuilder,
@@ -2172,7 +2285,23 @@ impl Emit<'_> {
     ) -> Result<(), String> {
         b.switch_to_block(fb);
         b.set_cold_block(fb);
-        self.fall_back_here(b, d, join)
+        let Some(guess) = self.guess.take() else {
+            return self.fall_back_here(b, d, join);
+        };
+        if guess.quick {
+            self.fall_back_here(b, d, join)?;
+            b.switch_to_block(guess.miss);
+            b.set_cold_block(guess.miss);
+            self.interpret(b, d, join)
+        } else {
+            self.interpret(b, d, join)?;
+            // One call of `again` serves both: the miss goes on in the
+            // form's fall back.
+            b.switch_to_block(guess.miss);
+            b.set_cold_block(guess.miss);
+            b.ins().jump(fb, &[]);
+            Ok(())
+        }
     }
 
     /// [`Emit::fall_back`] in the block being filled. Before the
@@ -2188,7 +2317,6 @@ impl Emit<'_> {
         d: &DecodedInstr,
         join: CbBlock,
     ) -> Result<(), String> {
-        let (pc, next) = (d.pc, d.pc + d.width);
         // Not for a form whose types are proven: what that does not
         // cover (an overflow, a zero divisor) the runtime's fast path
         // does not either.
@@ -2199,6 +2327,19 @@ impl Emit<'_> {
             b.switch_to_block(none);
             b.set_cold_block(none);
         }
+        self.interpret(b, d, join)
+    }
+
+    /// The interpreter runs the instruction `d` in the block being
+    /// filled (`again`), and the body goes on where it then stands
+    /// ([`Emit::fall_back`]).
+    fn interpret(
+        &mut self,
+        b: &mut FunctionBuilder,
+        d: &DecodedInstr,
+        join: CbBlock,
+    ) -> Result<(), String> {
+        let (pc, next) = (d.pc, d.pc + d.width);
         let stop = self.again(b, pc);
         let mut exits = Vec::new();
         // The interpreter goes on past the `nop`s after an index
@@ -2213,9 +2354,124 @@ impl Emit<'_> {
         self.hand_back(b, stop, pc, next, &exits)
     }
 
+    // ----- guesses from a profile --------------------------------------------
+
+    /// The guard of one operand of a guess: an operand in the frame is
+    /// tested for `tag`, to `miss` when it has another, and is known
+    /// to be of that type from here on. A known operand is as it was.
+    fn guard(&mut self, b: &mut FunctionBuilder, x: Opd, tag: u8, miss: CbBlock) -> Opd {
+        let Opd::Reg(r) = x else {
+            return x;
+        };
+        let is = self.tag_is(b, r, tag);
+        let hit = b.create_block();
+        b.ins().brif(is, hit, &[], miss, &[]);
+        b.switch_to_block(hit);
+        match tag {
+            value::NULL => Opd::Null,
+            value::BOOL => Opd::Bool(self.boolean(b, r)),
+            value::INT => Opd::Int(self.bits(b, r)),
+            value::FLOAT => Opd::Float(self.float(b, r)),
+            // No inline form reads any other value as known.
+            _ => x,
+        }
+    }
+
+    /// The operands of an arithmetic or comparison instruction as its
+    /// form takes them. Where the profile gives the site a guess
+    /// ([`guess::pair`]) each operand in the frame is guarded and comes
+    /// back known, and the guess waits for the form's fall back
+    /// ([`Emit::fall_back`]). Otherwise they come back as they are.
+    fn guess_two(
+        &mut self,
+        b: &mut FunctionBuilder,
+        d: &DecodedInstr,
+        x: Opd,
+        y: Opd,
+    ) -> (Opd, Opd) {
+        let Some(seen) = self.sites.at(d.pc) else {
+            return (x, y);
+        };
+        let same = matches!((x, y), (Opd::Reg(p), Opd::Reg(q)) if p == q);
+        let Some((left, right)) = guess::pair(d.op, (tag_known(x), tag_known(y)), same, seen)
+        else {
+            return (x, y);
+        };
+        let miss = b.create_block();
+        let x = self.guard(b, x, left, miss);
+        let y = if same {
+            x
+        } else {
+            self.guard(b, y, right, miss)
+        };
+        self.guess = Some(Guessed { miss, quick: false });
+        (x, y)
+    }
+
+    /// [`Emit::guess_two`] for a negation's one operand
+    /// ([`guess::negated`]).
+    fn guess_negated(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr, x: Opd) -> Opd {
+        let guessed = self
+            .sites
+            .at(d.pc)
+            .and_then(|seen| guess::negated(tag_known(x), seen));
+        let Some(tag) = guessed else {
+            return x;
+        };
+        let miss = b.create_block();
+        let x = self.guard(b, x, tag, miss);
+        self.guess = Some(Guessed { miss, quick: false });
+        x
+    }
+
+    /// The index operand of an index instruction as its form takes it,
+    /// and where the form goes when its object is no list. Where the
+    /// profile gives the site a guess ([`guess::indexed`]) the index is
+    /// guarded as an int and both go to the guess's miss; the form's
+    /// other fall backs keep the path they have with no profile.
+    /// Otherwise the operand comes back as it is, with no such place.
+    fn guess_index(
+        &mut self,
+        b: &mut FunctionBuilder,
+        d: &DecodedInstr,
+        x: Opd,
+    ) -> (Opd, Option<CbBlock>) {
+        // The object and the index in one register: one value, never a
+        // list and an int at once.
+        let same = match d.op {
+            Op::GETINDEX => d.b_u == d.c,
+            _ => d.a == d.b_u,
+        };
+        let guessed = self
+            .sites
+            .at(d.pc)
+            .is_some_and(|seen| guess::indexed(tag_known(x), same, seen));
+        if !guessed {
+            return (x, None);
+        }
+        let miss = b.create_block();
+        let x = self.guard(b, x, value::INT, miss);
+        self.guess = Some(Guessed { miss, quick: true });
+        (x, Some(miss))
+    }
+
     // ----- inline forms ------------------------------------------------------
 
+    /// The inline form of `d` ([`Emit::form`]). A guess its operands
+    /// were given is filled by the form's fall back; one that is left
+    /// would be a block with no end, so it is an error here.
     fn inline(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+        self.form(b, d)?;
+        match self.guess.take() {
+            None => Ok(()),
+            Some(_) => Err(format!(
+                "the guess at pc {} has a miss its form did not fill",
+                d.pc
+            )),
+        }
+    }
+
+    fn form(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let next = pc + d.width;
         match d.op {
@@ -2274,15 +2530,18 @@ impl Emit<'_> {
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
                 let x = self.operand(b, pc, d.b_u);
                 let y = self.operand(b, pc, d.c);
+                let (x, y) = self.guess_two(b, d, x, y);
                 self.arith(b, d, x, y)
             }
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK => {
                 let x = self.operand(b, pc, d.b_u);
                 let y = self.konst(b, d.c)?;
+                let (x, y) = self.guess_two(b, d, x, y);
                 self.arith(b, d, x, y)
             }
             Op::NEG => {
                 let x = self.operand(b, pc, d.b_u);
+                let x = self.guess_negated(b, d, x);
                 self.negate(b, d, x)
             }
             Op::NOT => {
@@ -2305,6 +2564,7 @@ impl Emit<'_> {
                     Op::EQ | Op::LT | Op::LE => self.operand(b, pc, d.c),
                     _ => self.konst(b, d.c)?,
                 };
+                let (x, y) = self.guess_two(b, d, x, y);
                 let fb = b.create_block();
                 let join = b.create_block();
                 let holds = match d.op {
@@ -2323,6 +2583,7 @@ impl Emit<'_> {
             Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
                 let x = self.operand(b, pc, d.a);
                 let y = self.operand(b, pc, d.b_u);
+                let (x, y) = self.guess_two(b, d, x, y);
                 let fb = b.create_block();
                 let join = b.create_block();
                 let holds = match d.op {
@@ -3069,7 +3330,7 @@ impl Emit<'_> {
         let t = flow::target_of(d).ok_or("a jump before the function")?;
         let x = self.operand(b, pc, d.a + 2);
         let at = self.index_of(b, x, fb);
-        let (first, count) = self.view(b, d.a + 1, fb)?;
+        let (first, count) = self.view(b, d.a + 1, fb, None)?;
         // A count below zero is no item either: it is compared as an
         // unsigned number.
         let more = b.ins().icmp(IntCC::UnsignedLessThan, at, count);
@@ -3481,6 +3742,18 @@ fn class_of(
             _ => Class::Interp,
         },
         _ => Class::Interp,
+    }
+}
+
+/// The tag of an operand the generator knows the type of; `None` for
+/// one in the frame, whose tag is read when the code runs.
+fn tag_known(x: Opd) -> Option<u8> {
+    match x {
+        Opd::Null => Some(value::NULL),
+        Opd::Bool(_) => Some(value::BOOL),
+        Opd::Int(_) => Some(value::INT),
+        Opd::Float(_) => Some(value::FLOAT),
+        Opd::Reg(_) => None,
     }
 }
 
