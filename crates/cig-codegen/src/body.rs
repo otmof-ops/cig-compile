@@ -119,18 +119,33 @@
 //!    `At(pc)` with the mark `LEFT_ON_A_GUESS` in the context's flags
 //!    ([`Emit::leave_on_a_guess`]): at a landing with nothing written,
 //!    after a guarded instruction with every register that is in a
-//!    machine register written back and the one that failed left as
-//!    the instruction wrote it. The pc is an instruction boundary with
+//!    machine register and is read again written back, and the one
+//!    that failed left as the instruction wrote it. The pc is an instruction boundary with
 //!    nothing run at it, so no `steps` the body counted is counted
 //!    again.
 //! 3. **A way back in.** The first pc of each native loop is a resume
 //!    point of such a body ([`Plan::with_loop_resumes`]): after a
 //!    leave the body is entered again there, and runs the first turn
-//!    that starts with every register it holds there of its type.
+//!    that starts with every register it holds there and reads again
+//!    of its type.
 //!
-//! The plan's answers are not changed by a profile: it is made from
-//! what is proven. No register is held on a guess in a function with a
-//! `try` or a burn, and none that carries a captured cell. With a
+//! And two more, which keep a held guess from costing more than the
+//! test it replaces:
+//!
+//! 4. **Only what is read again is stored and compared.** In a body
+//!    that holds a guess a register nobody reads before it is written
+//!    ([`Emit::unread`]) is not stored at a way out, and not compared
+//!    where the body takes the frame: a value that owns memory there
+//!    is freed, after every compare.
+//! 5. **The plan is made from the guessed types** ([`plan::Held`]): an
+//!    instruction on held registers is weighed as the proven form it
+//!    is compiled as, and each guarded result with its guard. So a
+//!    profile can change which loops are machine code, under
+//!    [`Rule::Loops`]; a nest of loops that holds a loop left to the
+//!    interpreter is planned as with no profile.
+//!
+//! No register is held on a guess in a function with a `try` or a
+//! burn, and none that carries a captured cell. With a
 //! profile that gives no register a guess the body is the one the
 //! operand guesses alone give.
 //!
@@ -243,6 +258,10 @@ pub struct BodyOutcome {
     /// How many of the function's instructions are machine code in the
     /// body, and how many it has in all.
     pub inline: (u32, u32),
+    /// The pcs of the instructions that are machine code in the body,
+    /// ascending: what the plan gave an inline form to. Empty when
+    /// nothing was compiled.
+    pub native: Vec<u32>,
     /// The plan weighed the function (its loops, and for any function
     /// but the top level its straight code) and left all of it to the
     /// bytecode: none would run faster as machine code.
@@ -361,6 +380,7 @@ pub fn bodies_from(
             why,
             code_bytes: 0,
             inline: (0, 0),
+            native: Vec::new(),
             weighed: false,
         };
         let flow = match flow::flow(f) {
@@ -438,6 +458,7 @@ pub fn bodies_from(
             why: String::new(),
             code_bytes: made.code.len() as u32,
             inline: made.inline,
+            native: made.native,
             weighed: false,
         });
     }
@@ -544,6 +565,8 @@ struct OneBody {
     traps: Vec<String>,
     stray_relocs: Vec<String>,
     inline: (u32, u32),
+    /// The pcs of the instructions that are machine code in it.
+    native: Vec<u32>,
     /// Where the VM enters it: the plan's.
     resumes: Vec<u32>,
 }
@@ -562,54 +585,78 @@ fn compile_one(
     let call_conv = isa.default_call_conv();
     let ptr = isa.pointer_type();
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
-    let types = typed::infer(f, flow);
+    let proven = typed::infer(f, flow);
     let end = f.instrs.len() as u32;
 
+    // Held guesses (decision 0010): the webs the profile's records give
+    // one type are that type where the pass has them as anything. With
+    // no guess taken, nothing here changes: the types are the proven
+    // ones, and the plan and the body are what they are with no
+    // profile.
+    let guessed = match mode {
+        Mode::Promoted if !sites.is_empty() => guess::held_webs(f, flow, &code, sites).1,
+        _ => None,
+    };
+    let guessing = guessed.is_some();
+    let types = guessed.unwrap_or(proven);
+    // The plan weighs a body as it will run: an instruction on held
+    // registers as the proven form it is compiled as, and each result
+    // held on a guess with its guard. A site whose record has more
+    // than one tag holds nothing, so it is weighed as with no profile.
+    let guards: BTreeMap<u32, u32> = match guessing {
+        true => code
+            .iter()
+            .flatten()
+            .map(|d| (d.pc, types.guarded_on(d.pc, d.pc + d.width).len() as u32))
+            .filter(|(_, n)| *n > 0)
+            .collect(),
+        false => BTreeMap::new(),
+    };
+
     // What machine code can do with each instruction, then who runs it.
-    let mut class = BTreeMap::new();
-    let mut after_interp = false;
-    for d in code.iter().flatten() {
-        let mut c = class_of(f, flow, &types, &code, d);
-        // A `nop` after an instruction the interpreter runs carries a
-        // position for it: the interpreter goes on past it, so it is
-        // the interpreter's too.
-        if d.op == Op::NOP && after_interp {
-            c = Class::Interp;
+    let classes = |types: &Types| {
+        let mut class = BTreeMap::new();
+        let mut after_interp = false;
+        for d in code.iter().flatten() {
+            let mut c = class_of(f, flow, types, &code, d);
+            // A `nop` after an instruction the interpreter runs carries
+            // a position for it: the interpreter goes on past it, so it
+            // is the interpreter's too.
+            if d.op == Op::NOP && after_interp {
+                c = Class::Interp;
+            }
+            after_interp = c == Class::Interp;
+            class.insert(d.pc, c);
         }
-        after_interp = c == Class::Interp;
-        class.insert(d.pc, c);
-    }
+        class
+    };
+    let class = classes(&types);
+    // And with no guess held, for the rings a profile does not move.
+    let unheld = match guessing {
+        true => classes(&typed::infer(f, flow)),
+        false => class.clone(),
+    };
     let asked = plan::Asked {
         straight: !top,
         // The checked build leaves every call to the VM's own loop:
         // the tests then run both ways of making one on every script.
         carry: mode != Mode::Checked,
     };
-    let plan = plan::plan(rule, flow, &code, &class, end, asked);
+    let held = plan::Held {
+        guards: &guards,
+        unheld: &unheld,
+    };
+    let plan = plan::plan(rule, flow, &code, &class, &held, end, asked);
     if plan.resumes.is_empty() {
         return Ok(None);
     }
+    // A body that holds a guess gets a resume point at each native
+    // loop's first pc.
+    let plan = match guessing {
+        true => plan.with_loop_resumes(flow),
+        false => plan,
+    };
     let live = live::live(f, flow);
-    // Held guesses (decision 0010): the webs the profile's records give
-    // one type are that type where the pass has them as anything. The
-    // plan above was made from what is proven and keeps its answers;
-    // a body that holds a guess gets a resume point at each native
-    // loop's first pc. With no guess taken, nothing here changes.
-    let guessed = match mode {
-        Mode::Promoted if !sites.is_empty() => {
-            let seeds = guess::seeds(&guess::webs(f, flow, &code, sites));
-            Some(seeds)
-                .filter(|seeds| !seeds.is_empty())
-                .map(|seeds| typed::infer_with(f, flow, &seeds))
-                .filter(Types::guessed)
-        }
-        _ => None,
-    };
-    let guessing = guessed.is_some();
-    let (types, plan) = match guessed {
-        Some(types) => (types, plan.with_loop_resumes(flow)),
-        None => (types, plan),
-    };
     // The registers each loop can write with a plain store: a loop
     // counts where its first pc starts a block, which is where its
     // registers are made ready.
@@ -786,18 +833,27 @@ fn compile_one(
     b.ins().return_(&[bits]);
 
     // A landing reads what a body finds when it is entered: the frame,
-    // the steps left, and every register held at that pc.
+    // the steps left, and the registers held at that pc.
     for (pc, blk) in plan.resumes.iter().zip(&landings) {
         b.switch_to_block(*blk);
         e.filled = false;
         e.reload_context(&mut b);
-        let held: Vec<u32> = (0..flow.reg_count)
+        // In a body that holds a guess, only the ones that are read
+        // again: a register nobody reads before it is written is not
+        // compared, so what the interpreter left in it (the value a
+        // guess failed on, in the turn it finished) is no leave here.
+        let (held, unread): (Vec<u32>, Vec<u32>) = (0..flow.reg_count)
             .filter(|r| e.held(*pc, *r).is_some())
-            .collect();
+            .partition(|r| !e.unread(*pc, *r));
         e.read_back(&mut b, *pc, &held);
         // Entered inside a loop: the loop may have been started by the
         // interpreter, which made nothing ready.
         e.make_ready(&mut b, *pc, |_| true);
+        // After every compare, so that a landing that leaves has
+        // written nothing.
+        for r in unread {
+            e.free_unread(&mut b, *pc, r);
+        }
         let to = e.block(*pc)?;
         b.ins().jump(to, &[]);
     }
@@ -824,12 +880,13 @@ fn compile_one(
 
     b.seal_all_blocks();
     b.finalize(isa.frontend_config());
-    let native = flow
+    let native: Vec<u32> = flow
         .pcs
         .iter()
-        .filter(|pc| plan.how(**pc) == How::Native)
-        .count();
-    let inline = (native as u32, flow.pcs.len() as u32);
+        .copied()
+        .filter(|pc| plan.how(*pc) == How::Native)
+        .collect();
+    let inline = (native.len() as u32, flow.pcs.len() as u32);
 
     let mut cx = Context::for_function(func);
     let mut cp = ControlPlane::default();
@@ -869,6 +926,7 @@ fn compile_one(
         traps,
         stray_relocs,
         inline,
+        native,
         resumes: plan.resumes.clone(),
     }))
 }
@@ -1666,9 +1724,41 @@ impl Emit<'_> {
         b.ins().store(flags(), s, ctx, CTX_STEPS_LEFT);
     }
 
-    /// Write every register held before `pc` to the frame.
+    /// Whether nobody reads `r` again from `pc` on before something
+    /// writes it, in a body that holds a guess: such a register is not
+    /// stored at a way out, not compared where the body takes the
+    /// frame, and not written where two ways meet. Its place in the
+    /// frame keeps an older value, which nothing reads.
+    ///
+    /// Always `false` in a body that holds no guess: that body is byte
+    /// for byte what it is with no profile.
+    fn unread(&self, pc: u32, r: u32) -> bool {
+        self.guessing && !self.live.before(pc, r)
+    }
+
+    /// `r` is held as a type at `pc` and nobody reads it again
+    /// ([`Emit::unread`]), where the frame is the interpreter's word:
+    /// it is not compared. What its place holds is freed when it owns
+    /// memory, since the body's next write to a register held as a
+    /// number is a plain store ([`Emit::over`]). Nothing to do where
+    /// the pass proves the type with no guess: the interpreter left a
+    /// value of it.
+    fn free_unread(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+        let proven = self.types.proven_before(pc).get(r as usize).copied();
+        if proven.is_some_and(|t| tag_of(t).is_some()) {
+            return;
+        }
+        self.free_dead(b, pc, r);
+    }
+
+    /// Write every register held before `pc` to the frame: in a body
+    /// that holds a guess, every one that is read again
+    /// ([`Emit::unread`]).
     fn sync(&mut self, b: &mut FunctionBuilder, pc: u32) {
         for r in 0..self.flow.reg_count {
+            if self.unread(pc, r) {
+                continue;
+            }
             if let Some(t) = self.held(pc, r) {
                 let var = self.var(b, r, t);
                 let v = b.use_var(var);
@@ -1739,8 +1829,9 @@ impl Emit<'_> {
     /// guess's; and the body returns `At(pc)`.
     ///
     /// `back` is every register whose current value is in a machine
-    /// register and not in the frame, and never the register that
-    /// failed its guard: that one's place keeps what the instruction
+    /// register and not in the frame and that is read again
+    /// ([`Emit::unread`]), and never the register that failed its
+    /// guard: that one's place keeps what the instruction
     /// left there. `pc` is an instruction boundary with nothing run at
     /// it, so it is never a `steps` whose mark the body counted.
     fn leave_on_a_guess(&mut self, b: &mut FunctionBuilder, pc: u32, back: &[(u32, Ty)]) {
@@ -1849,6 +1940,11 @@ impl Emit<'_> {
             if self.is_guarded(from, to, r) {
                 continue;
             }
+            // Nobody reads it at `to` or after: a temporary that is
+            // dead at a loop's first pc is not stored a turn.
+            if self.unread(to, r) {
+                continue;
+            }
             if let Some(t) = self.held_on(from, to, r) {
                 if self.held(to, r) != Some(t) {
                     spill.push((r, t));
@@ -1928,12 +2024,12 @@ impl Emit<'_> {
         joins: bool,
     ) -> Result<(), String> {
         let touched = self.touched(from, to)?;
-        let regs: Vec<u32> = (0..self.flow.reg_count)
+        let (regs, unread): (Vec<u32>, Vec<u32>) = (0..self.flow.reg_count)
             .filter(|r| {
                 self.held(at, *r).is_some()
                     && (touched.contains(r) || self.held(from, *r) != self.held(at, *r))
             })
-            .collect();
+            .partition(|r| !self.unread(at, *r));
         self.read_back(b, at, &regs);
         if joins {
             // What the instruction wrote on this way: `forloop` writes
@@ -1949,6 +2045,11 @@ impl Emit<'_> {
                 };
                 // Held at `at` too: read above where it had to be.
                 if self.held(at, r) == Some(t) {
+                    continue;
+                }
+                // Nobody reads it again: the way on does not store it
+                // ([`Emit::edge_into`]).
+                if self.unread(at, r) {
                     continue;
                 }
                 // Written by the instruction, or of this type only
@@ -1967,6 +2068,13 @@ impl Emit<'_> {
         // The interpreter went into a loop from outside it: nothing
         // made the loop's scratch registers ready on the way.
         self.make_ready(b, at, |l| from < l.start);
+        // One nobody reads again was not compared: what the
+        // interpreter left there is freed where it owns memory. After
+        // every compare, as at a landing, so that a leave here has
+        // freed nothing.
+        for r in unread {
+            self.free_unread(b, at, r);
+        }
         b.ins().jump(target, &[]);
         Ok(())
     }
@@ -2700,6 +2808,10 @@ impl Emit<'_> {
             let mut back = Vec::new();
             for r in 0..self.flow.reg_count {
                 if guarded.iter().any(|(g, _)| *g == r) {
+                    continue;
+                }
+                // Nobody reads it at the next pc or after.
+                if self.unread(next, r) {
                     continue;
                 }
                 if let Some(t) = self.held_on(d.pc, next, r) {
@@ -3795,9 +3907,12 @@ fn item_class(code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Class {
 
 /// What machine code can do with the instruction `d` ([`Class`]): which
 /// of them have an inline form in [`Emit::inline`], and whether the
-/// types the pass proved cover what that form tests when it runs. It
-/// reads the pass's types whatever mode the body is built in, so one
-/// function has one plan.
+/// types cover what that form tests when it runs. With no profile
+/// those are the types the pass proves, whatever mode the body is
+/// built in, so one function has one plan. A body that holds
+/// registers on a guess ([`Mode::Promoted`], from a profile) is
+/// classed from the guessed types, as it is compiled: its plan can be
+/// another than the plan of a build that holds no register.
 ///
 /// The estimates beside a guess are of scripts as they are written: a
 /// register written over usually held a number or nothing before; a

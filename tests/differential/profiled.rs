@@ -47,7 +47,33 @@ pub enum Side {
     /// other guess is of what the runs see, so the one that fails
     /// leaves a body that holds the rest.
     Each,
+    /// From the same lies as [`Side::Each`], one held guess at a time,
+    /// with the bodies the plan itself makes (`--rule loops`) where
+    /// that side has a body for every function ([`PLAN`]). A body made
+    /// for every function is entered whatever its guesses do; the
+    /// plan's is under the runtime's give-up rule, so these are the
+    /// builds in which a guess that keeps failing closes its resume
+    /// point and the bytecode has the loop back.
+    Plan,
 }
+
+/// The builds of [`Side::Plan`], one for each of [`EACH`]'s: what each
+/// is called in a row, and the folder its program is written in, after
+/// `prog-`.
+pub const PLAN: [(&str, &str); 3] = [
+    (
+        "c (the plan's bodies, from a profile that lies about one held guess, the first of the sample)",
+        "c-profile-plan-1",
+    ),
+    (
+        "c (the plan's bodies, from a profile that lies about one held guess, the second of the sample)",
+        "c-profile-plan-2",
+    ),
+    (
+        "c (the plan's bodies, from a profile that lies about one held guess, the third of the sample)",
+        "c-profile-plan-3",
+    ),
+];
 
 /// The builds of [`Side::Each`], at most this many a script: what each
 /// is called in a row, and the folder its program is written in, after
@@ -84,6 +110,7 @@ impl Side {
             Side::Seen => "c (from a profile)",
             Side::Lies => "c (from a profile that lies)",
             Side::Each => EACH[0].0,
+            Side::Plan => PLAN[0].0,
         }
     }
 
@@ -93,12 +120,13 @@ impl Side {
             Side::Seen => "c-profile",
             Side::Lies => "c-profile-lies",
             Side::Each => EACH[0].1,
+            Side::Plan => PLAN[0].1,
         }
     }
 }
 
-/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, or several
-/// with commas between. Unset, none. A word it does not know stops the suite,
+/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`, or
+/// several with commas between. Unset, none. A word it does not know stops the suite,
 /// and so does asking where the builds cannot be made: neither may pass
 /// for a run.
 pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
@@ -113,7 +141,8 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
             "seen" => Side::Seen,
             "lies" => Side::Lies,
             "each" => Side::Each,
-            other => panic!("DIFF_PROFILE names `{other}`: seen, lies or each"),
+            "plan" => Side::Plan,
+            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each or plan"),
         })
         .collect();
     if sides.is_empty() {
@@ -140,13 +169,32 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
 /// than 0 (3 with both hashes in its line, for a profile of another
 /// module), or no section.
 pub fn bodies(cherry: &Path, module: &[u8], profile: Option<&Profile>) -> Result<Vec<u8>, String> {
+    let section = bodies_by(cherry, module, profile, "every")?;
+    if section.is_empty() {
+        return Err(
+            "cig-cherry bodies --rule every answered nothing, where every function gets a body"
+                .to_string(),
+        );
+    }
+    Ok(section)
+}
+
+/// [`bodies`] under `rule`, the word `cig-cherry` takes: `every`, or
+/// `loops`, the plan's own rule, under which the answer is empty when
+/// the plan gives no function a body.
+pub fn bodies_by(
+    cherry: &Path,
+    module: &[u8],
+    profile: Option<&Profile>,
+    rule: &str,
+) -> Result<Vec<u8>, String> {
     let arch = match cig_native::Arch::host() {
         Some(cig_native::Arch::X86_64) => "x86-64",
         Some(cig_native::Arch::Aarch64) => "aarch64",
         None => return Err("cig-cherry compiles for no machine like this one".to_string()),
     };
     let mut input = module.to_vec();
-    let mut args = vec!["bodies", "--arch", arch, "--rule", "every"];
+    let mut args = vec!["bodies", "--arch", arch, "--rule", rule];
     let count;
     if let Some(profile) = profile {
         let bytes = profile
@@ -202,12 +250,48 @@ pub fn bodies(cherry: &Path, module: &[u8], profile: Option<&Profile>) -> Result
             said.trim_end()
         ));
     }
-    if section.is_empty() {
-        return Err(format!(
-            "{asked} answered nothing, where every function gets a body"
-        ));
-    }
     Ok(section)
+}
+
+/// Whether `section`, the build `cig-cherry` made under the plan's rule
+/// from `lie`, runs a site of the lied-about guess as machine code: an
+/// instruction that reads the register `guess` names, which the body
+/// holds as the lie says, has an inline form there. Then the guess is
+/// compared where that code runs, and fails.
+///
+/// The plan is not in a section, so the generator is asked for it here
+/// as `cig-cherry` asks it (the same module, rule and profile; its
+/// report names the pcs it gave machine code, `BodyOutcome::native`),
+/// and what it compiles is held to the section's code: a build this
+/// does not reproduce byte for byte counts for nothing.
+pub fn runs_a_site_native(
+    module: &bc::Module,
+    lie: &Profile,
+    guess: &cig_codegen::HeldGuess,
+    section: &[u8],
+) -> Result<bool, String> {
+    if section.is_empty() {
+        return Ok(false);
+    }
+    let read = Section::parse(section)
+        .map_err(|e| format!("the section built under the plan's rule does not read: {e}"))?;
+    let Some(arch) = cig_native::Arch::host() else {
+        return Ok(false);
+    };
+    let made = cig_codegen::bodies_from(
+        module,
+        cig_native::Rule::Loops,
+        arch,
+        cig_codegen::Mode::Promoted,
+        Some(lie),
+    )
+    .map_err(|e| format!("the generator made no bodies under the plan's rule: {e:?}"))?;
+    if made.code != read.code {
+        return Ok(false);
+    }
+    Ok(made.report.iter().any(|body| {
+        body.func == guess.func && guess.sites.iter().any(|(pc, _)| body.native.contains(pc))
+    }))
 }
 
 /// A module's functions in the order the VM numbers them, which is the

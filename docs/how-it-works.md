@@ -244,22 +244,39 @@ same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
 
-**From a profile** (`DIFF_PROFILE=seen,lies,each`). With a profile of a
+**From a profile** (`DIFF_PROFILE=seen,lies,each,plan`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or
 index instruction that saw one type an operand for that type alone,
 behind a test ([decision 0010](decisions/0010-guesses-in-the-generator.md)).
 And it **holds a register on a guess**: a value every reader saw as
 one type, an int, a float or a bool, is kept in a machine register as
-a proven one is. Its tag is compared once where it is written, and
+a proven one is, where a recorded read is sure to follow each place
+it is compared (a value a test sends past the site that recorded it
+is not held). Its tag is compared once where it is written, and
 where the body is entered; a value of another type there makes the
 body leave, with the frame whole, and the interpreter goes on at that
 instruction. A body that holds a guess can be entered at the first
 instruction of each of its loops, so after a leave the body is entered
 again there, and runs the first turn that starts with every register
-it holds there of its type. No register is held on a guess in a
-function with a `try` or a burn.
+it holds there of its type. Only what is read again is stored at a way
+out and compared at a way in: a register nobody reads before it is
+written is neither, so a guess held for one read costs a compare and a
+load. The plan weighs such a body as it runs (an instruction on held
+registers as the proven form, each guarded result with its guard), so
+a profile can change which loops get machine code. No register is held
+on a guess in a function with a `try` or a burn.
 The suite makes two more stage `c` programs of each script that way,
-and with `each` up to three more.
+with `each` up to three more, and with `plan` up to three more again:
+the lies of `each`, one held guess at a time, compiled with the bodies
+the plan itself makes (`cig-cherry bodies --rule loops`). A body made
+for every function is entered whatever its guesses do; the plan's is
+under the runtime's give-up rule, so these are the builds in which a
+guess that fails at every turn closes its resume point and the
+bytecode has the loop back. The runtime says nothing of the points it
+closed to the suite, so the floor those builds have
+(`planned` in `tests/differential.toml`) is of the scripts with a build
+that runs a site of the lied-about guess as machine code, and no
+count of closed points.
 For `seen` it records the profile itself: `cig __feedback --profile`
 for every run of the case in every mode, with the case's files and
 arguments, the records joined. So the guesses are of what the runs

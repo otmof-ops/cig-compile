@@ -646,6 +646,372 @@ fn a_small_loop_of_inline_forms_keeps_its_body() {
     }
 }
 
+/// A loop the plan leaves to the interpreter with no profile, by three
+/// units: three strings loaded (the runtime's, a call each as machine
+/// code) and three differences of the function's two arguments, whose
+/// types nothing proves.
+///
+/// ```text
+///  0..=2 loadint       the window in R2..R4
+///  3 forprep R2 -> 13
+///  4 steps 1, 1        <- the loop
+///  5 steps 1, 1
+///  6..=8 loadk R6, "k"
+///  9 sub R7, R0, R1
+/// 10 sub R8, R0, R1
+/// 11 sub R9, R0, R1
+/// 12 forloop R2 -> 4
+/// 13 ret R7
+/// ```
+fn three_differences() -> Module {
+    let mut f = function(
+        10,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 4),
+            Instr::asbx(Op::LOADINT, 4, 1),
+            Instr::asbx(Op::FORPREP, 2, 9),
+            steps(1, 1),
+            steps(1, 1),
+            Instr::abx(Op::LOADK, 6, 0),
+            Instr::abx(Op::LOADK, 6, 0),
+            Instr::abx(Op::LOADK, 6, 0),
+            Instr::abc(Op::SUB, 7, 0, 1),
+            Instr::abc(Op::SUB, 8, 0, 1),
+            Instr::abc(Op::SUB, 9, 0, 1),
+            Instr::asbx(Op::FORLOOP, 2, -9),
+            Instr::abc(Op::RET, 7, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Str("k".to_string())];
+    module(f)
+}
+
+/// The plan weighs a register held on a guess as the body runs it
+/// (decision 0010): an instruction on held registers is the proven
+/// form, at the proven form's figure, where with no profile it is a
+/// form that tests its operands, with its failures counted. So a loop
+/// the plan leaves to the interpreter with no profile can be worth
+/// machine code from one. A site whose record has more than one tag
+/// holds nothing, and neither does a build that keeps every register
+/// in the frame: both are weighed as with no profile.
+#[test]
+fn the_plan_weighs_a_register_held_on_a_guess_as_the_proven_form_it_runs() {
+    let m = three_differences();
+    let no = "none of its loops would run faster as machine code";
+    assert_eq!(weighed(&m), (false, no.to_string()));
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let from = |p: &Profile, mode: Mode| {
+        let out = bodies_from(&m, Rule::Loops, Arch::X86_64, mode, Some(p)).expect("bodies");
+        out.bodies
+            .iter()
+            .map(|b| b.resumes.clone())
+            .collect::<Vec<_>>()
+    };
+    // Both arguments held as ints: three proven differences.
+    let seen = profile_of(0, vec![(9, ints()), (10, ints()), (11, ints())]);
+    assert_eq!(
+        cig_codegen::held_guesses(&m, &seen)
+            .iter()
+            .map(|g| g.reg)
+            .collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert_eq!(
+        from(&seen, Mode::Promoted),
+        vec![vec![4]],
+        "the loop is machine code, entered at its first pc"
+    );
+    // One site saw a float too on its left: that argument is held at
+    // no site, every difference tests it, and the loop is left as it
+    // is with no profile.
+    let both = TagSet::INT.join(TagSet::FLOAT);
+    let wider = profile_of(
+        0,
+        vec![(9, ints()), (10, operands(both, TagSet::INT)), (11, ints())],
+    );
+    assert_eq!(
+        cig_codegen::held_guesses(&m, &wider)
+            .iter()
+            .map(|g| g.reg)
+            .collect::<Vec<_>>(),
+        vec![1],
+        "the right operand alone"
+    );
+    assert_eq!(from(&wider, Mode::Promoted), Vec::<Vec<u32>>::new());
+    // A build that holds no register holds no guess.
+    assert_eq!(from(&seen, Mode::Frame), Vec::<Vec<u32>>::new());
+    // With a body for every function nothing is weighed: the same
+    // bodies and resume points from a profile as from none.
+    let every_from = |p: Option<&Profile>| {
+        let out = bodies_from(&m, Rule::Every, Arch::X86_64, Mode::Promoted, p).expect("bodies");
+        out.bodies
+            .iter()
+            .map(|b| b.resumes.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(every_from(Some(&seen)), every_from(None));
+}
+
+/// An outer loop that holds two loops: `call_loop`'s, which makes a
+/// list and calls it and is left to the interpreter whole, and
+/// `three_differences`', which a profile that holds both arguments
+/// makes worth machine code where it stands alone.
+///
+/// ```text
+///  0..=2 loadint         the outer window in R2..R4
+///  3 forprep R2 -> 27
+///  4 steps 1, 1          <- the outer loop
+///  5..=7 loadint         a window in R6..R8
+///  8 forprep R6 -> 13
+///  9 steps 2, 1          <- the loop of calls
+/// 10 newlist R11
+/// 11 call R11
+/// 12 forloop R6 -> 9
+/// 13..=15 loadint       a window in R12..R14
+/// 16 forprep R12 -> 26
+/// 17 steps 2, 1          <- the loop of differences
+/// 18 steps 2, 1
+/// 19..=21 loadk R16, "k"
+/// 22 sub R17, R0, R1
+/// 23 sub R18, R0, R1
+/// 24 sub R19, R0, R1
+/// 25 forloop R12 -> 17
+/// 26 forloop R2 -> 4
+/// 27 ret R0
+/// ```
+fn calls_beside_differences() -> Module {
+    let mut f = function(
+        20,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 4),
+            Instr::asbx(Op::LOADINT, 4, 1),
+            Instr::asbx(Op::FORPREP, 2, 23),
+            steps(1, 1),
+            Instr::asbx(Op::LOADINT, 6, 0),
+            Instr::asbx(Op::LOADINT, 7, 10),
+            Instr::asbx(Op::LOADINT, 8, 1),
+            Instr::asbx(Op::FORPREP, 6, 4),
+            steps(2, 1),
+            Instr::abc(Op::NEWLIST, 11, 0, 0),
+            Instr::abc(Op::CALL, 11, 0, 0),
+            Instr::asbx(Op::FORLOOP, 6, -4),
+            Instr::asbx(Op::LOADINT, 12, 0),
+            Instr::asbx(Op::LOADINT, 13, 4),
+            Instr::asbx(Op::LOADINT, 14, 1),
+            Instr::asbx(Op::FORPREP, 12, 9),
+            steps(2, 1),
+            steps(2, 1),
+            Instr::abx(Op::LOADK, 16, 0),
+            Instr::abx(Op::LOADK, 16, 0),
+            Instr::abx(Op::LOADK, 16, 0),
+            Instr::abc(Op::SUB, 17, 0, 1),
+            Instr::abc(Op::SUB, 18, 0, 1),
+            Instr::abc(Op::SUB, 19, 0, 1),
+            Instr::asbx(Op::FORLOOP, 12, -9),
+            Instr::asbx(Op::FORLOOP, 2, -23),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Str("k".to_string())];
+    module(f)
+}
+
+/// The bodies' functions and resume points of `m` under the plan's own
+/// rule, compiled from `profile`.
+fn planned_from(m: &Module, profile: Option<&Profile>) -> Vec<(u32, Vec<u32>)> {
+    let out = bodies_from(m, Rule::Loops, Arch::X86_64, Mode::Promoted, profile).expect("bodies");
+    out.bodies
+        .iter()
+        .map(|b| (b.func, b.resumes.clone()))
+        .collect()
+}
+
+/// A nest of loops that holds a loop left to the interpreter is planned
+/// as with no profile, all of it: its other loops too. Held guesses
+/// make the loop of differences worth machine code where it stands
+/// alone; beside the loop of calls that would draw the outer loop in
+/// around both, with the calls in a stretch, which the ring weighs at
+/// no more than leaving them to the VM and which runs slower than the
+/// bytecode (`spectral`).
+#[test]
+fn a_profile_does_not_move_a_nest_that_holds_a_loop_the_interpreter_keeps() {
+    let m = calls_beside_differences();
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let seen = profile_of(0, vec![(22, ints()), (23, ints()), (24, ints())]);
+    assert_eq!(
+        cig_codegen::held_guesses(&m, &seen)
+            .iter()
+            .map(|g| g.reg)
+            .collect::<Vec<_>>(),
+        vec![0, 1],
+        "both arguments are held"
+    );
+    assert_eq!(
+        planned_from(&m, Some(&seen)),
+        planned_from(&m, None),
+        "the plan from the profile is the plan from none"
+    );
+    assert_eq!(planned_from(&m, None), Vec::new(), "which leaves the nest");
+    // The loop of differences alone is taken from the same records.
+    let alone = profile_of(0, vec![(9, ints()), (10, ints()), (11, ints())]);
+    assert_eq!(
+        planned_from(&three_differences(), Some(&alone)),
+        vec![(0, vec![4])]
+    );
+}
+
+/// [`three_differences`] with the minuend moved to a register of its
+/// own first, and `differences` of them: the moved value is held on a
+/// guess that is guarded after the `mov`, every turn.
+///
+/// ```text
+///  0..=2 loadint       the window in R2..R4
+///  3 forprep R2 -> ..
+///  4 steps 1, 1        <- the loop
+///  5 steps 1, 1
+///  6..=8 loadk R6, "k"
+///  9 mov R7, R0
+/// 10.. sub R8.., R7, R1
+///  .. forloop R2 -> 4
+///  .. ret R0
+/// ```
+fn moved_differences(differences: u32) -> Module {
+    let turn = 7 + differences as i16;
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 2, 0),
+        Instr::asbx(Op::LOADINT, 3, 4),
+        Instr::asbx(Op::LOADINT, 4, 1),
+        Instr::asbx(Op::FORPREP, 2, turn),
+        steps(1, 1),
+        steps(1, 1),
+        Instr::abx(Op::LOADK, 6, 0),
+        Instr::abx(Op::LOADK, 6, 0),
+        Instr::abx(Op::LOADK, 6, 0),
+        Instr::abc(Op::MOV, 7, 0, 0),
+    ];
+    for n in 0..differences as u8 {
+        instrs.push(Instr::abc(Op::SUB, 8 + n, 7, 1));
+    }
+    instrs.push(Instr::asbx(Op::FORLOOP, 2, -turn));
+    instrs.push(Instr::abc(Op::RET, 0, 0, 0));
+    let mut f = function(8 + differences, 2, instrs);
+    f.constants = vec![Constant::Str("k".to_string())];
+    module(f)
+}
+
+/// The guard of a result held on a guess is weighed where the body is
+/// compiled. With three differences the loop is one unit short of
+/// paying as machine code once the moved value's guard is counted (91
+/// against the bytecode's 90; 89 without the guard), and is left; with
+/// four it pays (95 against 105) and is entered at its first pc.
+#[test]
+fn the_guard_of_a_held_result_is_weighed_where_the_body_is_compiled() {
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let seen =
+        |differences: u32| profile_of(0, (0..differences).map(|n| (10 + n, ints())).collect());
+    for differences in [3, 4] {
+        let m = moved_differences(differences);
+        assert_eq!(
+            cig_codegen::held_guesses(&m, &seen(differences))
+                .iter()
+                .map(|g| g.reg)
+                .collect::<Vec<_>>(),
+            vec![1, 7],
+            "{differences}: the subtrahend from the call, the moved value from the `mov`"
+        );
+        assert_eq!(planned_from(&m, None), Vec::new(), "{differences}");
+    }
+    assert_eq!(
+        planned_from(&moved_differences(3), Some(&seen(3))),
+        Vec::new(),
+        "the guard takes the loop past what it saves"
+    );
+    assert_eq!(
+        planned_from(&moved_differences(4), Some(&seen(4))),
+        vec![(0, vec![4])]
+    );
+}
+
+/// A value whose definition does not reach a recorded read on every
+/// way is not held: `for x in items { if c { t = t + x } }`. The add
+/// saw floats, and says nothing of the items the test sends past it;
+/// the item's guard would sit where the item is taken, and fail on
+/// each of those.
+///
+/// ```text
+/// 0 loadk R2, 0.0      t
+/// 1 mov R3, R0         what the loop walks
+/// 2 iterprep R3        R4 = its items, R5 = 0
+/// 3 iternext R3 -> 8   <- the loop: R6 = the next item
+/// 4 steps 1, 1
+/// 5 testn R1 -> 7
+/// 6 add R2, R2, R6
+/// 7 loop -> 3
+/// 8 ret R2
+/// ```
+fn sum_if() -> Module {
+    let mut f = function(
+        8,
+        2,
+        vec![
+            Instr::abx(Op::LOADK, 2, 0),
+            Instr::abc(Op::MOV, 3, 0, 0),
+            Instr::abc(Op::ITERPREP, 3, 0, 0),
+            Instr::asbx(Op::ITERNEXT, 3, 4),
+            steps(1, 1),
+            Instr::asbx(Op::TESTN, 1, 1),
+            Instr::abc(Op::ADD, 2, 2, 6),
+            Instr::asbx(Op::LOOP, 0, -5),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Float(0.0)];
+    module(f)
+}
+
+#[test]
+fn a_value_that_does_not_reach_a_recorded_read_on_every_way_is_not_held() {
+    let m = sum_if();
+    let seen = profile_of(0, vec![(6, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+    assert_eq!(
+        cig_codegen::held_guesses(&m, &seen),
+        Vec::new(),
+        "neither the item nor the sum"
+    );
+    // The same walk with the add on every way holds the item.
+    let always = {
+        let mut f = function(
+            8,
+            2,
+            vec![
+                Instr::abx(Op::LOADK, 2, 0),
+                Instr::abc(Op::MOV, 3, 0, 0),
+                Instr::abc(Op::ITERPREP, 3, 0, 0),
+                Instr::asbx(Op::ITERNEXT, 3, 3),
+                steps(1, 1),
+                Instr::abc(Op::ADD, 2, 2, 6),
+                Instr::asbx(Op::LOOP, 0, -4),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Float(0.0)];
+        module(f)
+    };
+    let seen = profile_of(0, vec![(5, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+    assert_eq!(
+        cig_codegen::held_guesses(&always, &seen)
+            .iter()
+            .map(|g| g.reg)
+            .collect::<Vec<_>>(),
+        vec![6],
+        "the item, guarded where it is taken"
+    );
+}
+
 #[test]
 fn the_rule_none_gives_no_function_a_body() {
     let out = bodies(&sum_loop(), Rule::None, Arch::X86_64).expect("bodies");
@@ -1448,12 +1814,13 @@ const GENERATOR: &str = "0.2.0";
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint for x86-64 and
 /// for aarch64. Both arguments are held as ints from the landing on
-/// (decision 0010, section 1). No generator that reads a profile was
+/// (decision 0010, section 1), and a way out stores the ones that are
+/// read again. No generator that reads a profile was
 /// released before it held a register on one, so the version is the
 /// one the operand guesses came with.
 const GUESSED_ADD: [(usize, u64); 2] = [
-    (728, 8_207_153_055_029_021_848),
-    (612, 2_258_480_968_285_805_519),
+    (709, 4_556_349_721_763_293_686),
+    (596, 837_221_452_070_155_021),
 ];
 
 #[test]
@@ -3896,12 +4263,13 @@ mod runs {
         assert_eq!(ctx.steps_left, 998, "two marks were counted");
         assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
         // The frame the bytecode has at pc 7 of turn 1: the sum of
-        // turn 0, the window and the loop's variable at 1, the int the
-        // read left, and turn 0's product.
+        // turn 0, the window and the loop's variable at 1, and the int
+        // the read left. Turn 0's product is not in it: the turn's own
+        // product writes that register before anybody reads it.
         assert_eq!(
             reprs(&frame)[1..],
-            ["2.0", "2.0", "1", "3", "1", "1", "7", "2.0"],
-            "written back, and the element as it was read"
+            ["2.0", "2.0", "1", "3", "1", "1", "7", "null"],
+            "written back, and the element as it was read; turn 0's product, which nobody reads again, was stored at no turn"
         );
         // The interpreter runs the rest of the turn: the product, the
         // sum, the `forloop`.
@@ -4330,5 +4698,350 @@ mod runs {
         assert_eq!(frame[7].repr(), "10", "the first turn's read, and no other");
         assert_eq!(frame[5].repr(), "0");
         assert!(ctx.flags & Context::LEFT_ON_A_GUESS == 0);
+    }
+
+    /// [`scale`], with the product's register a float before the loop
+    /// too: `p = k * k` ahead of it. So the register is held as a float
+    /// at the loop's first pc, and nobody reads it there before the
+    /// loop's own product writes it.
+    ///
+    /// ```text
+    ///  0 loadk R2, 0.0      t
+    ///  1 mul R8, R1, R1     p
+    ///  2..=4 loadint        the window
+    ///  5 forprep R3 -> 12
+    ///  6 steps 1, 1         <- the loop
+    ///  7 getindex R7, R0, R6
+    ///  8 nop
+    ///  9 mul R8, R7, R1
+    /// 10 add R2, R2, R8
+    /// 11 forloop R3 -> 6
+    /// 12 ret R2
+    /// ```
+    fn scale_twice() -> Module {
+        let mut f = function(
+            9,
+            2,
+            vec![
+                Instr::abx(Op::LOADK, 2, 0),
+                Instr::abc(Op::MUL, 8, 1, 1),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 3),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 6),
+                steps(1, 1),
+                Instr::abc(Op::GETINDEX, 7, 0, 6),
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::MUL, 8, 7, 1),
+                Instr::abc(Op::ADD, 2, 2, 8),
+                Instr::asbx(Op::FORLOOP, 3, -6),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Float(0.0)];
+        module(f)
+    }
+
+    fn scale_twice_seen() -> Profile {
+        let floats = || operands(TagSet::FLOAT, TagSet::FLOAT);
+        profile_of(
+            0,
+            vec![
+                (1, floats()),
+                (7, operands(TagSet::LIST, TagSet::INT)),
+                (9, floats()),
+                (10, floats()),
+            ],
+        )
+    }
+
+    /// The frame of [`scale_twice`] where its second turn starts, with
+    /// `p` in the product's register.
+    fn second_turn(p: Value) -> Vec<Value> {
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        frame[2] = Value::Float(2.0);
+        for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
+            frame[r] = Value::Int(v);
+        }
+        frame[8] = p;
+        frame
+    }
+
+    /// A landing compares the registers that are read again, and no
+    /// other. The product's register is held as a float at the loop's
+    /// first pc and written there before anybody reads it: whatever
+    /// the interpreter left in it (the value a guess failed on, in the
+    /// turn the interpreter finished) is no leave. A value that owns
+    /// memory is freed, once, since the body's own write to it is a
+    /// plain store; a number is left where it is. The turn is machine
+    /// code.
+    #[test]
+    fn a_landing_does_not_compare_a_register_nobody_reads_again() {
+        let (code, rows) = load_from(
+            &scale_twice(),
+            Rule::Every,
+            Mode::Promoted,
+            Some(&scale_twice_seen()),
+        );
+        for (left, freed) in [
+            (text("left"), vec![8]),
+            (Value::Int(5), vec![]),
+            (Value::Null, vec![]),
+            (Value::Float(4.0), vec![]),
+        ] {
+            let was = left.repr();
+            let mut frame = second_turn(left);
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 6, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(12), "{was}: both turns ran");
+            assert!(!marked(&ctx), "{was}: no leave");
+            assert_eq!(host.clear_calls, freed, "{was}");
+            assert!(
+                matches!(frame[2], Value::Float(v) if v == 12.0),
+                "{was}: {}",
+                frame[2].repr()
+            );
+            assert_eq!(ctx.steps_left, 998, "{was}");
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        }
+        // A register that is read again is compared as it was: the sum
+        // as an int is the leave at the landing, with nothing written
+        // and nothing freed.
+        let mut frame = second_turn(text("left"));
+        frame[2] = Value::Int(2);
+        let before = reprs(&frame);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 6, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(6));
+        assert!(marked(&ctx));
+        assert_eq!(reprs(&frame), before, "nothing was written");
+        assert!(host.clear_calls.is_empty(), "nothing was freed");
+    }
+
+    /// A way out stores the registers that are read again, and no
+    /// other. At the return of [`scale`] that is the sum: the window,
+    /// the loop's variable and the product stay in machine registers,
+    /// and their places in the frame keep what they had (the element
+    /// is in the frame because its guard read it there). The product,
+    /// dead at the loop's first pc, was stored at no turn either.
+    #[test]
+    fn a_way_out_stores_the_registers_that_are_read_again_and_no_other() {
+        let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert!(!marked(&ctx));
+        assert_eq!(
+            reprs(&frame)[1..],
+            ["2.0", "12.0", "null", "null", "null", "null", "3.0", "null"],
+            "the sum, and nothing nobody reads"
+        );
+        // With no profile the same run stores what it stored: every
+        // register the body holds.
+        let (code, rows) = load(&scale(), Rule::Every, Mode::Promoted);
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert_eq!(
+            reprs(&frame)[2..=6],
+            ["12.0", "2", "3", "1", "2"],
+            "no profile: the window and the variable are written back"
+        );
+    }
+
+    /// The same where the interpreter is called in the middle of a
+    /// loop. [`scale_twice`] over a list of two reads past its end in
+    /// the third turn, and the read is the interpreter's: the frame it
+    /// is handed has the sum, the window and the index, which it or a
+    /// later instruction reads, and not the product of the turn
+    /// before, which the turn's own product writes over.
+    #[test]
+    fn a_call_of_the_interpreter_is_handed_the_registers_that_are_read_again() {
+        let (code, rows) = load_from(
+            &scale_twice(),
+            Rule::Every,
+            Mode::Promoted,
+            Some(&scale_twice_seen()),
+        );
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0])), Value::Float(2.0));
+        let mut host = Recording {
+            again_returns: vec![Stop::Raised(7)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Raised(7), "the read past the end");
+        assert!(!marked(&ctx));
+        assert_eq!(host.again_calls, vec![7]);
+        assert_eq!(
+            reprs(&frame)[1..],
+            ["2.0", "6.0", "2", "3", "1", "2", "2.0", "null"],
+            "the sum, the window and the index; the product was never stored"
+        );
+    }
+
+    /// [`sum_if`] over strings with the test false at every turn: the
+    /// add never runs, no item is compared with the float the add saw,
+    /// and the walk ends in machine code with no leave.
+    #[test]
+    fn items_a_test_sends_past_the_recorded_read_are_no_leave() {
+        let seen = profile_of(0, vec![(6, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+        let (code, rows) = load_from(&sum_if(), Rule::Every, Mode::Promoted, Some(&seen));
+        // The frame where the walk starts: what `iterprep` made of
+        // the list, none taken yet, the sum at 0.0.
+        let mut frame = vec![
+            Value::Null,
+            Value::Bool(false),
+            Value::Float(0.0),
+            Value::Null,
+            list_of(vec![text("a"), text("b"), text("c")]),
+            Value::Int(0),
+            Value::Null,
+            Value::Null,
+        ];
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 3, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(8), "the walk ran to its end");
+        assert!(!marked(&ctx), "no guess was held to fail");
+        assert_eq!(ctx.steps_left, 997);
+        assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+    }
+
+    /// A product nobody reads, in a register that is an int wherever
+    /// the loop stands: `k * k` is put there before the loop too.
+    ///
+    /// ```text
+    ///  0 loadint R2, 0      t
+    ///  1 mul R8, R1, R1
+    ///  2..=4 loadint        the window: 0, 2, 1
+    ///  5 forprep R3 -> 12
+    ///  6 steps 1, 1         <- the loop
+    ///  7 getindex R7, R0, R6
+    ///  8 nop
+    ///  9 mul R8, R7, R1     nobody reads R8
+    /// 10 add R2, R2, R7
+    /// 11 forloop R3 -> 6
+    /// 12 ret R2
+    /// ```
+    fn product_unread() -> Module {
+        module(function(
+            9,
+            2,
+            vec![
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::abc(Op::MUL, 8, 1, 1),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 2),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 6),
+                steps(1, 1),
+                Instr::abc(Op::GETINDEX, 7, 0, 6),
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::MUL, 8, 7, 1),
+                Instr::abc(Op::ADD, 2, 2, 7),
+                Instr::asbx(Op::FORLOOP, 3, -6),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        ))
+    }
+
+    /// After the runtime ran an instruction, a register it wrote that
+    /// is held as a type and that nobody reads again is not compared:
+    /// what it left there is freed where it owns memory, and the body
+    /// goes on. The product overflows in the first turn, the
+    /// interpreter is asked, and (as a test's host can) leaves a string. The
+    /// register is an int at the product of the next turn too, whose
+    /// write is therefore a plain store that tests nothing: the free
+    /// after the runtime's call is the only one there is.
+    #[test]
+    fn what_the_runtime_left_in_a_register_nobody_reads_is_freed_and_no_leave() {
+        let ints = || operands(TagSet::INT, TagSet::INT);
+        let seen = profile_of(
+            0,
+            vec![
+                (1, ints()),
+                (7, operands(TagSet::LIST, TagSet::INT)),
+                (9, ints()),
+                (10, ints()),
+            ],
+        );
+        let (code, rows) = load_from(&product_unread(), Rule::Every, Mode::Promoted, Some(&seen));
+        let big = 1i64 << 62;
+        let mut frame = scaling(list_of(ints_of(&[big, 3])), Value::Int(2));
+        // The register is an int before the product too, so the form
+        // is a proven one and its overflow is the interpreter's at
+        // once.
+        let mut host = Recording {
+            again_returns: vec![Stop::At(10)],
+            again_writes: vec![(8, text("left"))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(host.again_calls, vec![9], "the product that overflowed");
+        assert_eq!(host.clear_calls, vec![8], "the string is freed, once");
+        assert_eq!(stop, Stop::At(12), "and both turns ran");
+        assert!(!marked(&ctx));
+        assert!(
+            matches!(frame[2], Value::Int(v) if v == big + 3),
+            "{}",
+            frame[2].repr()
+        );
+        assert!(matches!(frame[8], Value::Null), "{}", frame[8].repr());
+        assert!(host.quick_calls.is_empty());
+    }
+
+    /// On the way into a place two ways meet, a register the runtime
+    /// wrote that is held on that way, not held past it and read by
+    /// nobody is neither read back nor stored: its place keeps what the
+    /// runtime wrote, whatever that is.
+    ///
+    /// ```text
+    /// 0 testn R2 -> 2
+    /// 1 sub R4, R0, R1     an int on this way; nobody reads R4
+    /// 2 add R3, R0, R1     <- two ways meet
+    /// 3 ret R3
+    /// ```
+    #[test]
+    fn a_register_nobody_reads_is_not_read_back_where_two_ways_meet() {
+        let m = module(function(
+            5,
+            3,
+            vec![
+                Instr::asbx(Op::TESTN, 2, 1),
+                Instr::abc(Op::SUB, 4, 0, 1),
+                Instr::abc(Op::ADD, 3, 0, 1),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        ));
+        let ints = || operands(TagSet::INT, TagSet::INT);
+        let seen = profile_of(0, vec![(1, ints()), (2, ints())]);
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        let mut frame = vec![
+            Value::Int(i64::MIN),
+            Value::Int(1),
+            Value::Bool(true),
+            Value::Null,
+            Value::Null,
+        ];
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((4, text("left"))))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(host.quick_calls, vec![1], "the difference that overflowed");
+        assert_eq!(stop, Stop::At(3), "no leave where the ways meet");
+        assert!(!marked(&ctx));
+        assert!(
+            matches!(frame[3], Value::Int(v) if v == i64::MIN + 1),
+            "{}",
+            frame[3].repr()
+        );
+        assert_eq!(
+            frame[4].repr(),
+            text("left").repr(),
+            "as the runtime left it"
+        );
+        assert!(host.clear_calls.is_empty());
     }
 }
