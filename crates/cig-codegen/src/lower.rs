@@ -53,14 +53,26 @@ use cigscript::syntax::span::Span;
 use crate::qualify::{counted_ranges, Scalar};
 use crate::SpecKey;
 
-// Where the context's fields lie: the layout `cig-native` gives, which
-// the runtime that makes a context uses too.
-const CTX_STEPS_LEFT: i32 = core::mem::offset_of!(cig_native::Context, steps_left) as i32;
-const CTX_DEPTH_LEFT: i32 = core::mem::offset_of!(cig_native::Context, depth_left) as i32;
-const CTX_SITE: i32 = core::mem::offset_of!(cig_native::Context, site) as i32;
-const CTX_FLAGS: i32 = core::mem::offset_of!(cig_native::Context, flags) as i32;
-const CTX_LEFT: i32 = core::mem::offset_of!(cig_native::Context, left) as i32;
-const CTX_RIGHT: i32 = core::mem::offset_of!(cig_native::Context, right) as i32;
+// Where the context's fields lie in the code made here: `cig-native`'s
+// constants for the 64-bit layout, the same on every host.
+const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
+const CTX_DEPTH_LEFT: i32 = cig_native::layout::CONTEXT_DEPTH_LEFT as i32;
+const CTX_SITE: i32 = cig_native::layout::CONTEXT_SITE as i32;
+const CTX_FLAGS: i32 = cig_native::layout::CONTEXT_FLAGS as i32;
+const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
+const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
+// The 64-bit layout, whatever the host: the code made here is x86-64 or
+// aarch64 code, and a constant taken from this build's own types would
+// be another layout on a 32-bit host (#132). CI checks this crate for
+// armv7, where such a constant fails here.
+const _: () = {
+    assert!(CTX_STEPS_LEFT == 0);
+    assert!(CTX_DEPTH_LEFT == 8);
+    assert!(CTX_SITE == 16);
+    assert!(CTX_FLAGS == 20);
+    assert!(CTX_LEFT == 24);
+    assert!(CTX_RIGHT == 32);
+};
 
 /// What [`body`] gives back.
 pub struct LowerOutput {

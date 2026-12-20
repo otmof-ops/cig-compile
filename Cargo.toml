@@ -11,13 +11,14 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # CigScript, pinned once for the workspace (`fuzz/Cargo.toml` names it
 # again: its own workspace). Between cig's releases the pin is a commit
 # of cig-script's main, as here: cig 1.25.0 with the VM's call into
-# native code and the inference stage c compiles from. A release of
-# cigcompile pins cig's release tag.
+# native code, the inference stage c compiles from, a profile's bytes,
+# and the layout native code is compiled against as constants. A
+# release of cigcompile pins cig's release tag.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "86baabd1becd0d207c939fdf9bed52460bb48926" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "d6c524f3782d24b071db498504496ae87d706a86" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "86baabd1becd0d207c939fdf9bed52460bb48926" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "d6c524f3782d24b071db498504496ae87d706a86" }
 
 [package]
 name = "cigcompile"
