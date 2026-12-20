@@ -1,0 +1,45 @@
+# A comparison or a `not` that the runtime runs, because its operands
+# are strings or a list and machine code has no form for those, written
+# straight into a local as the last statement of an `if` with no
+# `else`, where the local holds something else on the other way. The
+# two ways meet just after the instruction, and what it wrote is what
+# goes on from there (#140).
+pull same(c, s, t) {
+  roll x = "unset"
+  if c { x = s == t }
+  snuff x
+}
+pull before(c, s, t) {
+  roll x = "unset"
+  if c { x = s < t }
+  snuff x
+}
+pull is_a(c, s) {
+  roll x = "unset"
+  if c { x = s == "a" }
+  snuff x
+}
+# The local held `true` before the string, so an answer of `false` is
+# told from what was there.
+pull flip(c, s) {
+  roll x = true
+  x = "unset"
+  if c { x = not s }
+  snuff x
+}
+
+exhale same(true, "a", "a"), same(true, "a", "b"), same(false, "a", "a")
+exhale before(true, "a", "b"), before(true, "b", "a"), before(false, "a", "b")
+exhale is_a(true, "a"), is_a(true, "b"), is_a(false, "a")
+exhale flip(true, "a"), flip(true, [1]), flip(false, "a")
+
+# In a loop at the top level: the comparison is the turn's last
+# instruction before the `forloop`, where the turn that skipped it
+# comes in too.
+roll s = "a"
+roll t = "a"
+roll y = "unset"
+for i in 0..3 {
+  if i == 1 { y = s <= t }
+}
+exhale y

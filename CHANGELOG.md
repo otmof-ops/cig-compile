@@ -5,6 +5,56 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A result the runtime wrote just before two ways meet is no longer
+  overwritten (#140).** A wrong answer in stage `c` programs and warmed
+  runs, with no profile, since registers of proven type are held in
+  machine registers. Where an instruction's result has a proven type (a
+  comparison's or a `not`'s bool) but its inline form does not cover
+  its operands (two strings, a list), the runtime or the interpreter
+  runs it and writes the frame. When that instruction was the last
+  before a pc two ways meet at, and the register holds something else
+  on the other way, the body then stored the register to the frame from
+  its machine register, which on that path never held the result: the
+  answer became whatever the machine register held before, `false`
+  where nothing had been there.
+  - **What it looked like.** `if c { x = s == t }` with two strings,
+    `x` holding something else before: `x` came out `false` for equal
+    strings. The same for `<`, `<=` and `not`, and in a loop, where the
+    turn that skipped the statement meets the one that ran it at the
+    `forloop`: there the plan's own build was wrong, not only the
+    suite's build with a body for every function.
+  - **The fix.** Where the runtime or the interpreter ran the one
+    instruction and the body goes on inside that instruction's block,
+    every register the instruction wrote that is held on the way to the
+    next pc and not at it is read back from the frame, its tag held to
+    its proven type, as the registers the next pc holds already were
+    (`after_run` in `crates/cig-codegen/src/body.rs`). The inline path
+    is untouched.
+  - **What moves.** Only bodies that have the shape, and in them only
+    the path where the runtime ran the instruction: a compare and a
+    load more for each such register. `cig-cherry entries` answered
+    161 scripts (the bench programs, the corpus, cig's examples and
+    test scripts) under either rule and for either machine before and
+    after: of 644 answers 8 differ, in three scripts. Under the plan
+    only the new corpus script's; with a body for every function also
+    cigo's `orchestrate.cig` and `run.cig`, which have the shape in
+    code the plan leaves to the bytecode. The fingerprints the tests hold
+    (ten bodies with no profile, `sum_loop`, the guessed add) are
+    unedited, and `cig-codegen` stays 0.2.0: no guess compiles to other
+    code and the rule that picks bodies is the same.
+  - **A script warmed before this keeps the code it has.** An entry
+    kept by a `cig-cherry` from before this fix is loaded as it is
+    until `cig cherry warm` is run on the script again: the entry
+    records the generator that made it, and that is not compared when
+    it is loaded.
+  - **Tests.** On a real frame, `not` of a string before a join with
+    the runtime writing `true` and `false` through `quick` and through
+    `again`, with every register in the frame and with registers held
+    agreeing; it failed before the fix. The differential suite's own
+    corpus gains `join-after-runtime-write.cig`, the script forms the
+    lowering emits the shape for: before the fix 8 of its 15 rows
+    differed, stage `c` as built among them, and none after.
+
 - **Guesses from a profile, measured on cigo** (otmof-ops/cig-script#279).
   Decision 0010's third box is ticked. With a body for every function,
   cigo's thirteen commands fail 93.2 guesses in 1,000 of the steps the
