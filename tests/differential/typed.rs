@@ -148,6 +148,13 @@ const CORPUS: &[(&str, &str)] = &[
         "step-budget-outside-loop",
         include_str!("../corpus/typed/step-budget-outside-loop.cig"),
     ),
+    // Not arithmetic on numbers: the shape of #140, kept here because
+    // this is the corpus the suite carries itself. Its functions get a
+    // body under `DIFF_BODIES`, and its loop one under the plan.
+    (
+        "join-after-runtime-write",
+        include_str!("../corpus/typed/join-after-runtime-write.cig"),
+    ),
     (
         "int-overflow-uncaught",
         include_str!("../corpus/typed/int-overflow-uncaught.cig"),

@@ -1609,26 +1609,33 @@ impl Emit<'_> {
             let Some(t) = self.held(pc, *r) else {
                 continue;
             };
-            let Some(tag) = tag_of(t) else {
-                continue;
-            };
-            let ok = self.tag_is(b, *r, tag);
-            let bad = b.create_block();
-            let good = b.create_block();
-            b.set_cold_block(bad);
-            b.ins().brif(ok, good, &[], bad, &[]);
-            b.switch_to_block(bad);
-            let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-            b.ins().return_(&[bits]);
-            b.switch_to_block(good);
-            let v = match t {
-                Ty::Float => self.float(b, *r),
-                Ty::Bool => self.boolean(b, *r),
-                _ => self.bits(b, *r),
-            };
-            let var = self.var(b, *r, t);
-            b.def_var(var, v);
+            self.read_as(b, pc, *r, t);
         }
+    }
+
+    /// Read `r` from the frame into its machine register as a `t`, its
+    /// tag compared with that proven type first: where the body stands
+    /// at `pc` with nothing run there, and the frame holds everything.
+    fn read_as(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+        let Some(tag) = tag_of(t) else {
+            return;
+        };
+        let ok = self.tag_is(b, r, tag);
+        let bad = b.create_block();
+        let good = b.create_block();
+        b.set_cold_block(bad);
+        b.ins().brif(ok, good, &[], bad, &[]);
+        b.switch_to_block(bad);
+        let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
+        b.ins().return_(&[bits]);
+        b.switch_to_block(good);
+        let v = match t {
+            Ty::Float => self.float(b, r),
+            Ty::Bool => self.boolean(b, r),
+            _ => self.bits(b, r),
+        };
+        let var = self.var(b, r, t);
+        b.def_var(var, v);
     }
 
     /// Return `At(pc)`: the bytecode goes on there, with the frame
@@ -1771,6 +1778,18 @@ impl Emit<'_> {
 
     /// After the interpreter ran `from..to` and stood at `at`: read
     /// back what it touched that `at` holds, and jump there.
+    ///
+    /// `joins` says `target` is not the block of `at` but the join of
+    /// the one instruction at `from`, which the interpreter or the
+    /// runtime ran where its inline form did not cover its operands.
+    /// The code after that join is the inline path's too, and takes
+    /// every register held on the way from `from` to `at` to be in its
+    /// machine register: where two ways meet at `at` and it does not
+    /// hold one of them, the block's way on stores that register to the
+    /// frame from there ([`Emit::go`]). So what the instruction left
+    /// in such a register is read back here as well; without it the
+    /// store would write a stale machine register over what the
+    /// runtime wrote (#140).
     fn after_run(
         &mut self,
         b: &mut FunctionBuilder,
@@ -1778,6 +1797,7 @@ impl Emit<'_> {
         to: u32,
         at: u32,
         target: CbBlock,
+        joins: bool,
     ) -> Result<(), String> {
         let touched = self.touched(from, to)?;
         let regs: Vec<u32> = (0..self.flow.reg_count)
@@ -1787,6 +1807,31 @@ impl Emit<'_> {
             })
             .collect();
         self.read_back(b, at, &regs);
+        if joins {
+            // What the instruction wrote on this way: `forloop` writes
+            // where it jumps back, and this is its way on.
+            let d = self.instr(from)?;
+            let wrote: BTreeSet<u32> = match d.op {
+                Op::FORLOOP => BTreeSet::new(),
+                _ => typed::writes(&d).regs.iter().map(|(r, _)| *r).collect(),
+            };
+            for r in 0..self.flow.reg_count {
+                let Some(t) = self.held_on(from, at, r) else {
+                    continue;
+                };
+                // Held at `at` too: read above where it had to be.
+                if self.held(at, r) == Some(t) {
+                    continue;
+                }
+                // Written by the instruction, or of this type only
+                // from it on (a counted loop's window): the machine
+                // register does not have it. Any other was held
+                // before and written to the frame before the call.
+                if wrote.contains(&r) || self.held(from, r) != Some(t) {
+                    self.read_as(b, at, r, t);
+                }
+            }
+        }
         // The interpreter went into a loop from outside it: nothing
         // made the loop's scratch registers ready on the way.
         self.make_ready(b, at, |l| from < l.start);
@@ -1797,7 +1842,9 @@ impl Emit<'_> {
     /// The interpreter ran `from..to` and stopped with `stop`. When it
     /// stands at one of `exits` the body goes on in that exit's block;
     /// any other stop is returned as it is (a call, a return, an error,
-    /// or the frame the runtime takes back).
+    /// or the frame the runtime takes back). `join` is the exit that is
+    /// the join of the one instruction that was run, where there is
+    /// one ([`Emit::after_run`]).
     fn hand_back(
         &mut self,
         b: &mut FunctionBuilder,
@@ -1805,6 +1852,7 @@ impl Emit<'_> {
         from: u32,
         to: u32,
         exits: &[(u32, CbBlock)],
+        join: Option<CbBlock>,
     ) -> Result<(), String> {
         for (at, target) in exits {
             let hit = b.create_block();
@@ -1812,7 +1860,7 @@ impl Emit<'_> {
             let there = b.ins().icmp_imm_s(IntCC::Equal, stop, i64::from(*at));
             b.ins().brif(there, hit, &[], miss, &[]);
             b.switch_to_block(hit);
-            self.after_run(b, from, to, *at, *target)?;
+            self.after_run(b, from, to, *at, *target, Some(*target) == join)?;
             b.switch_to_block(miss);
             b.set_cold_block(miss);
         }
@@ -1852,7 +1900,7 @@ impl Emit<'_> {
             }
             pc += d.width;
         }
-        self.hand_back(b, stop, from, to, &exits)?;
+        self.hand_back(b, stop, from, to, &exits, None)?;
         self.filled = true;
         Ok(())
     }
@@ -2262,7 +2310,7 @@ impl Emit<'_> {
         let bits = b.ins().iconst(types::I64, Stop::Raised(pc).bits() as i64);
         b.ins().return_(&[bits]);
         b.switch_to_block(ran);
-        self.after_run(b, pc, next, next, join)
+        self.after_run(b, pc, next, next, join, true)
     }
 
     // ----- the fall back -----------------------------------------------------
@@ -2351,7 +2399,7 @@ impl Emit<'_> {
         if let Some(t) = flow::target_of(d).filter(|t| *t != next && *t != pc && *t < self.end) {
             exits.push((t, self.block(t)?));
         }
-        self.hand_back(b, stop, pc, next, &exits)
+        self.hand_back(b, stop, pc, next, &exits, Some(join))
     }
 
     // ----- guesses from a profile --------------------------------------------

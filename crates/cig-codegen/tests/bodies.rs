@@ -1289,6 +1289,9 @@ mod runs {
         /// What `again` returns, one a call, in order.
         again_returns: Vec<Stop>,
         again_calls: Vec<u32>,
+        /// The register `again` writes before it returns, and what it
+        /// writes there, one a call, in order; none when none is left.
+        again_writes: Vec<(u32, Value)>,
         /// The registers `list` was asked for, in order.
         list_calls: Vec<u32>,
         /// What `push`, `copy` and `clear` were asked for, in order.
@@ -1355,6 +1358,10 @@ mod runs {
         fn again(&mut self, _ctx: &mut Context, pc: u32) -> Stop {
             self.again_calls.push(pc);
             assert!(!self.again_returns.is_empty(), "again was not expected");
+            if !self.again_writes.is_empty() {
+                let (reg, value) = self.again_writes.remove(0);
+                self.regs()[reg as usize] = value;
+            }
             self.again_returns.remove(0)
         }
         fn push(&mut self, _ctx: &mut Context, list: u32, value: u32, dst: u32) -> bool {
@@ -3162,5 +3169,347 @@ mod runs {
         assert_eq!(host.again_calls, vec![8], "the add of the float");
         assert!(host.quick_calls.is_empty());
         assert!(matches!(frame[1], Value::Int(6)), "{}", frame[1].repr());
+    }
+
+    /// A result of proven type that the runtime wrote, just before a pc
+    /// two ways meet at where the register is no longer held (#140).
+    /// The inline form leaves the bool in a machine register and the
+    /// way on to the meeting stores it; where the runtime ran the
+    /// instruction instead, what it wrote is in the frame, and that is
+    /// what goes on to the meeting.
+    ///
+    /// ```text
+    /// 0 mov R1, R0         anything
+    /// 1 testn R2 -> 3
+    /// 2 not R1, R3         a bool on this way
+    /// 3 ret R1             <- two ways meet: R1 is anything
+    /// ```
+    #[test]
+    fn a_proven_result_the_runtime_wrote_goes_on_to_where_two_ways_meet() {
+        let m = module(function(
+            4,
+            4,
+            vec![
+                Instr::abc(Op::MOV, 1, 0, 0),
+                Instr::asbx(Op::TESTN, 2, 1),
+                Instr::abc(Op::NOT, 1, 3, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+        ));
+        for wrote in [true, false] {
+            let mut after = Vec::new();
+            for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+                let (code, rows) = load(&m, Rule::Every, mode);
+                // A string machine code has no `not` for: the runtime
+                // runs the instruction and writes its answer.
+                let mut frame = vec![text("s"), Value::Null, Value::Bool(true), text("t")];
+                let mut host = Recording {
+                    quick_returns: vec![(1, Some((1, Value::Bool(wrote))))],
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(stop, Stop::At(3), "{mode:?}");
+                assert_eq!(host.quick_calls, vec![2], "{mode:?}");
+                assert!(host.again_calls.is_empty(), "{mode:?}");
+                assert_eq!(
+                    frame[1].repr(),
+                    wrote.to_string(),
+                    "{mode:?}: what the runtime wrote"
+                );
+                after.push(frame[1].repr());
+            }
+            assert!(after.iter().all(|r| *r == after[0]), "{after:?}");
+            // The same where the runtime does not run the instruction
+            // where the frame stands and the interpreter does.
+            for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+                let (code, rows) = load(&m, Rule::Every, mode);
+                let mut frame = vec![text("s"), Value::Null, Value::Bool(true), text("t")];
+                let mut host = Recording {
+                    again_returns: vec![Stop::At(3)],
+                    again_writes: vec![(1, Value::Bool(wrote))],
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(stop, Stop::At(3), "{mode:?}");
+                assert_eq!(
+                    (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+                    ([2].as_slice(), [2].as_slice()),
+                    "{mode:?}"
+                );
+                assert_eq!(
+                    frame[1].repr(),
+                    wrote.to_string(),
+                    "{mode:?}: what the interpreter wrote"
+                );
+            }
+        }
+        // An inline answer still goes on in the machine register and is
+        // stored on the way: `not` of a bool.
+        for mode in [Mode::Frame, Mode::Promoted] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let mut frame = vec![
+                text("s"),
+                Value::Null,
+                Value::Bool(true),
+                Value::Bool(false),
+            ];
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(3), "{mode:?}");
+            assert!(host.quick_calls.is_empty(), "{mode:?}");
+            assert_eq!(frame[1].repr(), "true", "{mode:?}");
+        }
+    }
+
+    /// Every mode's answer when the runtime runs the one instruction
+    /// that writes `reg` in `m` (at `pc`, the last before a pc two ways
+    /// meet at), for the answer `true` and for `false`: once with
+    /// `quick` writing it, and once with `quick` declining and `again`
+    /// writing it. The body is entered at pc 0 on `frame()` and stops
+    /// at `stop`.
+    fn the_runtimes_answer_goes_on(
+        m: &Module,
+        frame: &dyn Fn() -> Vec<Value>,
+        (pc, reg, stop): (u32, u32, u32),
+        said: &str,
+    ) {
+        for wrote in [true, false] {
+            for by_again in [false, true] {
+                for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+                    let said = format!("{said}, {mode:?}, {wrote}, again: {by_again}");
+                    let (code, rows) = load(m, Rule::Every, mode);
+                    let mut frame = frame();
+                    let mut host = match by_again {
+                        false => Recording {
+                            quick_returns: vec![(1, Some((reg, Value::Bool(wrote))))],
+                            ..Recording::default()
+                        },
+                        true => Recording {
+                            again_returns: vec![Stop::At(pc + 1)],
+                            again_writes: vec![(reg, Value::Bool(wrote))],
+                            ..Recording::default()
+                        },
+                    };
+                    let (at, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                    assert_eq!(at, Stop::At(stop), "{said}");
+                    assert_eq!(host.quick_calls, vec![pc], "{said}");
+                    assert_eq!(host.again_calls.len(), usize::from(by_again), "{said}");
+                    assert_eq!(
+                        frame[reg as usize].repr(),
+                        wrote.to_string(),
+                        "{said}: what the runtime wrote"
+                    );
+                }
+            }
+        }
+    }
+
+    /// #140 for a comparison: `==`, `<` and `<=` of two strings give a
+    /// proven bool that the runtime writes, as the last instruction
+    /// before a pc two ways meet at where the register is anything.
+    ///
+    /// ```text
+    /// 0 mov R1, R0         anything
+    /// 1 testn R2 -> 3
+    /// 2 eq R1, R3, R4      a bool on this way (or lt, le)
+    /// 3 ret R1             <- two ways meet
+    /// ```
+    #[test]
+    fn a_comparison_the_runtime_ran_goes_on_to_where_two_ways_meet() {
+        for op in [Op::EQ, Op::LT, Op::LE] {
+            let m = module(function(
+                5,
+                5,
+                vec![
+                    Instr::abc(Op::MOV, 1, 0, 0),
+                    Instr::asbx(Op::TESTN, 2, 1),
+                    Instr::abc(op, 1, 3, 4),
+                    Instr::abc(Op::RET, 1, 0, 0),
+                ],
+            ));
+            let frame = || {
+                vec![
+                    text("s"),
+                    Value::Null,
+                    Value::Bool(true),
+                    text("a"),
+                    text("b"),
+                ]
+            };
+            the_runtimes_answer_goes_on(&m, &frame, (2, 1, 3), &format!("{op:?}"));
+            // Two ints are compared inline, and that answer is stored
+            // on the way as it was.
+            for mode in [Mode::Frame, Mode::Promoted] {
+                let (code, rows) = load(&m, Rule::Every, mode);
+                let mut frame = frame();
+                frame[3] = Value::Int(1);
+                frame[4] = Value::Int(2);
+                let mut host = Recording::default();
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(stop, Stop::At(3), "{op:?} {mode:?}");
+                assert!(host.quick_calls.is_empty(), "{op:?} {mode:?}");
+                assert_eq!(
+                    frame[1].repr(),
+                    (op != Op::EQ).to_string(),
+                    "{op:?} {mode:?}: 1 and 2"
+                );
+            }
+        }
+    }
+
+    /// #140 where the two ways meet at a `forloop`: the turn that ran
+    /// the comparison and the turn that skipped it, as the lowering
+    /// writes `if c { y = s <= t }` in a counted loop. The first turn's
+    /// answer is `false` and the second's `true`, so a register that
+    /// was never loaded shows.
+    ///
+    /// ```text
+    /// 0 mov R7, R0         y: anything
+    /// 1 loadint R3, 0      the window: start,
+    /// 2 loadint R4, 2        limit,
+    /// 3 loadint R5, 1        step
+    /// 4 forprep R3 -> 9
+    /// 5 steps 1, 1         <- the loop
+    /// 6 testn R1 -> 8
+    /// 7 le R7, R0, R2      a bool on this way
+    /// 8 forloop R3 -> 5    <- two ways meet
+    /// 9 ret R7
+    /// ```
+    #[test]
+    fn a_comparison_the_runtime_ran_goes_on_to_a_forloop_two_ways_meet_at() {
+        let m = module(function(
+            8,
+            3,
+            vec![
+                Instr::abc(Op::MOV, 7, 0, 0),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 2),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 4),
+                steps(1, 1),
+                Instr::asbx(Op::TESTN, 1, 1),
+                Instr::abc(Op::LE, 7, 0, 2),
+                Instr::asbx(Op::FORLOOP, 3, -4),
+                Instr::abc(Op::RET, 7, 0, 0),
+            ],
+        ));
+        for by_again in [false, true] {
+            for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+                let said = format!("{mode:?}, again: {by_again}");
+                let (code, rows) = load(&m, Rule::Every, mode);
+                let mut frame = vec![text("a"), Value::Bool(true), text("a")];
+                frame.resize(8, Value::Null);
+                let answers = [(7, Value::Bool(false)), (7, Value::Bool(true))];
+                let mut host = match by_again {
+                    false => Recording {
+                        quick_returns: answers.iter().cloned().map(|w| (1, Some(w))).collect(),
+                        ..Recording::default()
+                    },
+                    true => Recording {
+                        again_returns: vec![Stop::At(8), Stop::At(8)],
+                        again_writes: answers.to_vec(),
+                        ..Recording::default()
+                    },
+                };
+                let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(stop, Stop::At(9), "{said}");
+                assert_eq!(host.quick_calls, vec![7, 7], "{said}: once a turn");
+                assert_eq!(host.again_calls.len(), 2 * usize::from(by_again), "{said}");
+                assert_eq!(frame[7].repr(), "true", "{said}: the last turn's answer");
+                assert_eq!(ctx.steps_left, 98, "{said}");
+            }
+        }
+    }
+
+    /// #140 for a register the instruction does not write and that has
+    /// its type only from it on: a counted loop's window, which
+    /// `forprep` checks. Bytecode the lowering does not write: the pc
+    /// after the `forprep` is also reached without it, so the window
+    /// is anything there. A step of 2 is the interpreter's, which
+    /// leaves the window in the frame; those three registers go on to
+    /// the meeting as they are, with the loop's variable.
+    ///
+    /// ```text
+    /// 0 testn R0 -> 2
+    /// 1 forprep R1 -> 3    R1, R2, R3 are ints from here on; R4 = R1
+    /// 2 ret R4             <- two ways meet: all four are anything
+    /// 3 ret R4
+    /// ```
+    #[test]
+    fn a_window_the_interpreter_checked_goes_on_to_where_two_ways_meet() {
+        let m = module(function(
+            5,
+            4,
+            vec![
+                Instr::asbx(Op::TESTN, 0, 1),
+                Instr::asbx(Op::FORPREP, 1, 1),
+                Instr::abc(Op::RET, 4, 0, 0),
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+        ));
+        let window = |step: i64| {
+            vec![
+                Value::Bool(true),
+                Value::Int(5),
+                Value::Int(20),
+                Value::Int(step),
+                Value::Null,
+            ]
+        };
+        for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            // A step of 1 is machine code's.
+            let mut frame = window(1);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert!(host.again_calls.is_empty(), "{mode:?}");
+            let after: Vec<String> = frame.iter().map(Value::repr).collect();
+            assert_eq!(after[1..], ["5", "20", "1", "5"], "{mode:?}");
+            // A step of 2 is the interpreter's: it writes the loop's
+            // variable and stands at the next pc.
+            let mut frame = window(2);
+            let mut host = Recording {
+                again_returns: vec![Stop::At(2)],
+                again_writes: vec![(4, Value::Int(5))],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert_eq!(host.again_calls, vec![1], "{mode:?}");
+            assert!(host.quick_calls.is_empty(), "{mode:?}");
+            let after: Vec<String> = frame.iter().map(Value::repr).collect();
+            assert_eq!(
+                after[1..],
+                ["5", "20", "2", "5"],
+                "{mode:?}: the window and the variable as the interpreter left them"
+            );
+        }
+    }
+
+    /// #140 for a register that was held as the same type before the
+    /// instruction wrote it again: the machine register has the old
+    /// bool, and what the runtime wrote is what goes on.
+    ///
+    /// ```text
+    /// 0 testn R2 -> 3
+    /// 1 loadbool R1, 0     a bool, held
+    /// 2 not R1, R3         a bool again
+    /// 3 ret R1             <- two ways meet: R1 is anything
+    /// ```
+    #[test]
+    fn a_result_over_a_register_held_as_its_type_goes_on_to_where_two_ways_meet() {
+        let m = module(function(
+            4,
+            4,
+            vec![
+                Instr::asbx(Op::TESTN, 2, 2),
+                Instr::abx(Op::LOADBOOL, 1, 0),
+                Instr::abc(Op::NOT, 1, 3, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+        ));
+        let frame = || vec![Value::Null, Value::Int(7), Value::Bool(true), text("t")];
+        the_runtimes_answer_goes_on(&m, &frame, (2, 1, 3), "not over a held bool");
     }
 }
