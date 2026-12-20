@@ -5,6 +5,83 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Held guesses pay: `nbody` warmed from a profile runs 0.3929 of its
+  cold instructions** (otmof-ops/cig-script#279; decision 0010's sixth
+  box, the rest of it), where warmed with no profile it runs 0.5645
+  and where it ran 0.4625 with operand guesses alone. Changes to a body
+  compiled from a profile, and none to one compiled without:
+  - **A way out stores what is read again, and a way in compares it.**
+    In a body that holds a guess, a register nobody reads before it is
+    written is no longer stored before a leave, before a call of the
+    runtime, or on the way back to a loop's first pc, and no longer
+    compared at a landing or after the interpreter ran: a value that
+    owns memory there is freed instead, after every compare. So a
+    guess held for one read costs a compare and a load, and the value
+    a guess failed on does not make the next landing leave when nobody
+    reads it again. A loop `a = a + b` on two held values runs 25.00
+    machine instructions a turn; on two proven ints it runs 25.01
+    in a body that holds a guess elsewhere, and 33.00 with no
+    profile.
+  - **A value is held only where a recorded read is sure to follow.**
+    A record says what its site read, and nothing of a value a test
+    sent past the site: in `for x in items { if type(x) == "float"
+    { t = t + x } }` the add saw floats alone, truthfully, and `x`
+    held as a float failed where it is taken on every string. A value
+    is now held only where each of its definitions that is guarded
+    reaches a read with a record on every way; a loop is taken to turn
+    once it is reached. Such an `x` keeps the operand guess at the add.
+  - **The plan weighs a held guess.** It is made from the types the
+    body is compiled from: an instruction on held registers is the
+    proven form at its figure, and each result held on a guess costs
+    its guard (3 instructions, measured) and a leave (756, measured) as
+    often as a held guess is taken to fail. That rate, 1.4 in a
+    hundred, is not measured: it is the share of comparison sites that
+    saw more than one type in cig-script's decision 0003, borrowed. A
+    site whose record has more than one tag holds nothing and is
+    weighed as before. A profile can so change which loops get machine
+    code, under the plan's own rule alone.
+  - **Not in a nest that holds a loop the interpreter keeps.** Such a
+    nest of loops is planned as with no profile, all of it, and so is
+    a function whose own code holds such a loop. Weighed with held
+    guesses, `spectral`'s two outer loops went native around their
+    inner loop of calls and the program ran 1.26 of its cold
+    instructions: the answer the plan's figures were fit three units
+    clear of.
+  - **Measured** on the 25 compute programs, by instructions, cold,
+    warmed with no profile and warmed from a profile of the program's
+    own run (cig-script `cc6beb4`): geometric mean over the 25
+    0.6630, 0.6478 of cold (profile over warmed 0.9770); over the
+    13 that keep native code 0.4537 and 0.4339. From a profile
+    over warmed with none: `nbody` 0.6960, `deltablue` 0.8430,
+    `fannkuch` 0.9887 (it was 1.0229: #137), `words` 0.9866,
+    `regex-ish` 0.9912, `richards` 0.9933, `lists` 0.9956,
+    `sieve` 0.9956, `spectral` 1.0000. No program that keeps
+    native code is heavier from a profile than warmed with none (the
+    most is `fib`, +46 instructions); of the 12 that keep none, whose
+    three cases are one state counted three times, the widest
+    difference is `maps`, +13182.
+  - **The suite builds the plan's own bodies from a profile that lies**
+    (`DIFF_PROFILE=plan`): the lies of `each`, one held guess at a time,
+    compiled under `--rule loops`, where the runtime's give-up rule
+    decides whether a body is entered. With every side (`DIFF_PROFILE=seen,lies,each,plan`,
+    a body for every function, and every proven type checked): 3,021
+    rows the same on the scripts, none different. 8 builds are made
+    under the plan from such a lie; 6 scripts have one that runs a
+    site of the lied guess as machine code (the floor is 4).
+  - **The count of closed resume points is not in the suite.** The
+    runtime at the pin says nothing of the points it closed: a compiled
+    program writes no line of its native code, and the line a warmed
+    run writes has no such count. On a runtime changed to count them,
+    five one-statement loops whose held guess fails at every turn
+    close one point each in the six runs made of them, with the output
+    unchanged, and a run whose guess fails once in 64 turns closes
+    none. After the close those runs take 1.16 to 1.32 of their
+    cold instructions: the function keeps its body, and the VM reads
+    it an instruction at a time.
+  - **`cig_codegen::BodyOutcome` has `native`:** the pcs a body runs as
+    machine code, which the suite reads to count a build from a lie
+    only where a site of the lied guess is machine code.
+
 - **The pinned cig moves to cig-script `cc6beb4`**, which has what held
   guesses need of the runtime: a body that leaves on a guess sets
   `cig_native::Context::LEFT_ON_A_GUESS`, and the runtime counts the

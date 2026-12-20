@@ -190,7 +190,10 @@ rules keep that exact:
 arithmetic, comparison and index instruction. A value the pass proves
 nothing of, all of whose readers saw one type (an int, a float or a
 bool), is held on that type, and what the pass then computes from it
-rests on the guess. The unit is one value of a register: its writes,
+rests on the guess. Only where a recorded read is sure to follow: each
+definition of it that is guarded has to reach a read with a record on
+every way (a loop is taken to turn once it is reached), since a record
+says nothing of a value a test sent past its site. The unit is one value of a register: its writes,
 or what the call left in it, that reach a common read. The rules above
 hold for it with two differences:
 
@@ -205,7 +208,16 @@ hold for it with two differences:
   which the runtime counts as a miss of the body. The interpreter goes
   on from there, and the first pc of each native loop is a resume
   point of such a body: it is entered again there, and runs the first
-  turn that starts with every register it holds there of its type.
+  turn that starts with every register it holds there of its type;
+- **only what is read again is stored and compared.** In a body that
+  holds a guess, a register nobody reads before it is written is not
+  stored at a way out (a leave, a call of the runtime, the way back to
+  a loop's first pc), and not compared where the body takes the frame
+  (a landing, the interpreter's return): a value that owns memory
+  there is freed instead, since the body's own write to it is a plain
+  store. So a guess held for one read costs one compare and one load,
+  and the value a guess failed on does not make the next landing leave
+  when nobody reads it again.
 
 Nothing is held on a guess in a function with a `try` or a burn, of a
 register that carries a captured cell, or without a profile: then a
@@ -393,6 +405,21 @@ x86-64 laptop and rounded:
 | the same as the interpreter's method call | 80 |
 | one instruction run by the runtime where the frame stands, beyond the instruction itself: a kind it has a path of its own for | 12 |
 | the same for any other kind | 25 |
+| the guard of a result held on a guess from a profile (its compare and load) | 1 |
+| a guess's leave (the way out, the rest of the turn in the interpreter, the way in) | 280 |
+
+A held guess is taken to hold 9,860 times in 10,000, and a failed
+guess is counted at four tenths, so a guard weighs 2: its own unit,
+and one for its leaves. That rate is not measured here. It is
+borrowed: the share of comparison sites that saw one type in the
+measurement the caps were set from (98.6%), which counts sites, not
+guards that pass. An instruction on held registers is weighed as the
+proven form it is compiled as.
+
+A nest of loops that holds a loop left to the interpreter is planned
+as with no profile, all of it: a ring weighs such a loop held in a
+stretch at no more than leaving it to the VM, which it is not
+(`spectral`), and held guesses would tip it.
 
 A loop is taken to make twenty turns each time it is reached: what
 entering and leaving it are spread over.

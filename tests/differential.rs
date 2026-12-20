@@ -38,6 +38,19 @@
 //! and the last): the body leaves on that one guess while it holds the
 //! rest. The summary says how many held guesses the scripts had and how
 //! many got a build.
+//! `plan` is those same lies, one held guess at a time, built with the
+//! bodies the plan itself makes (`cig-cherry bodies --rule loops`). A
+//! body made for every function is entered whatever its guesses do, so
+//! it can never show the runtime giving one up; the plan's bodies are
+//! under the give-up rule, and a held guess that fails at every turn
+//! closes its resume point there, after which the bytecode runs the
+//! loop. A build in which the plan gives no function a body is not
+//! made. The runtime says nothing of the points it closed to anything
+//! outside it (a compiled program writes no line of its native code,
+//! and the line a warmed run writes has no such count), so what is
+//! counted is what the build shows: the scripts with a build whose body
+//! holds the lied-about register as the lie says and runs a site that
+//! reads it as machine code (`planned`, with a floor).
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -118,6 +131,7 @@ struct ProfiledFloors {
     guessed: usize,
     lied: usize,
     held: usize,
+    planned: usize,
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
@@ -254,6 +268,16 @@ struct Profiled {
     /// sample: `profiled::sample`).
     guesses: usize,
     turns: usize,
+    /// The builds made under the plan's own rule of a lie about one
+    /// held guess (`DIFF_PROFILE=plan`), and the scripts with one in
+    /// which the body holds the lied-about register as the lie says
+    /// and a site that reads it is machine code
+    /// (`profiled::runs_a_site_native`), its code not that of the
+    /// plan's build from the recorded profile: a body under the
+    /// runtime's give-up rule with a guess that is compared, and
+    /// fails, wherever that code runs.
+    plan_builds: usize,
+    planned: usize,
 }
 
 impl Profiled {
@@ -264,6 +288,8 @@ impl Profiled {
         self.held += later.held;
         self.guesses += later.guesses;
         self.turns += later.turns;
+        self.plan_builds += later.plan_builds;
+        self.planned += later.planned;
     }
 }
 
@@ -543,6 +569,12 @@ fn main() {
                 profile_floors.held,
                 "had a build from a profile that lies about one held guess",
             ),
+            (
+                profiled::Side::Plan,
+                tally.profiled_own.planned,
+                profile_floors.planned,
+                "had a build the plan made from a profile that lies about one held guess, with a site of that guess as machine code",
+            ),
         ] {
             if from_profiles.contains(&side) && count < floor {
                 tally.failed.push(format!(
@@ -598,6 +630,18 @@ fn main() {
                 tally.profiled_own.turns,
                 tally.profiled_own.held,
                 profile_floors.held
+            );
+        }
+    }
+    if from_profiles.contains(&profiled::Side::Plan) {
+        println!(
+            "  the plan's bodies, from a profile that lies about one held guess: {} builds, and {} scripts with one that runs a site of the lie as machine code",
+            tally.profiled.plan_builds, tally.profiled.planned
+        );
+        if profiles_floored {
+            println!(
+                "  and of the suite's own scripts: {} builds, {} scripts (the floor is {})",
+                tally.profiled_own.plan_builds, tally.profiled_own.planned, profile_floors.planned
             );
         }
     }
@@ -1697,6 +1741,31 @@ fn the_builds_from_a_profile(
                 built.push((stage, to));
             }
             counts.held += usize::from(differs);
+            continue;
+        }
+        if *side == profiled::Side::Plan {
+            // The same lies, with the bodies the plan makes: a build
+            // where the plan gives no function a body is the stage b
+            // program again, and is not made.
+            let guesses = cig_codegen::held_guesses(&parsed, &seen);
+            let recorded = profiled::bodies_by(&tools.cherry, &module, Some(&seen), "loops")?;
+            let mut holds = false;
+            for (nth, at) in profiled::sample(guesses.len()).into_iter().enumerate() {
+                let lie = profiled::lying_about(&seen, &guesses[at]);
+                let section = profiled::bodies_by(&tools.cherry, &module, Some(&lie), "loops")?;
+                if section.is_empty() {
+                    continue;
+                }
+                holds |= section != recorded
+                    && profiled::runs_a_site_native(&parsed, &lie, &guesses[at], &section)?
+                    && profiled::holds_the_lie(&parsed, &lie, &guesses[at]);
+                counts.plan_builds += 1;
+                let (stage, folder) = profiled::PLAN[nth];
+                let to = prog_at(folder);
+                profiled::program_with(prog_b, &module, &section, &to)?;
+                built.push((stage, to));
+            }
+            counts.planned += usize::from(holds);
             continue;
         }
         let section = match side {

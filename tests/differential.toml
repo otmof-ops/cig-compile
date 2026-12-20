@@ -49,10 +49,21 @@ typed = 30
 # generator holds that register as the lie says and whose code is not
 # the recorded profile's (`DIFF_PROFILE=each`): four fifths of the 43
 # counted when held guesses were first compiled.
+# `planned` is the fewest with a build under the plan's own rule
+# (`DIFF_PROFILE=plan`, `cig-cherry bodies --rule loops`) from such a
+# lie, in which the body holds the lied-about register as the lie says
+# and runs a site that reads it as machine code
+# (`profiled::runs_a_site_native`): a body under the runtime's give-up
+# rule with a guess that is compared, and fails, wherever that code
+# runs. Four fifths of the 6 counted when the count was put on a native
+# site (8 such builds in all: the plan gives few of the suite's scripts
+# machine code where a guess is held). It is no count of the resume
+# points the runtime closed: the runtime says none to the suite.
 [profiled]
 guessed = 42
 lied = 40
 held = 34
+planned = 4
 
 [[case]]
 script = "examples/hello.cig"

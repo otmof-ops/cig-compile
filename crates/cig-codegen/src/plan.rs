@@ -34,6 +34,20 @@
 //! a call. A guess next to instructions the interpreter runs anyway
 //! joins their stretch, where a failure costs nothing.
 //!
+//! In a body compiled from a profile a register can be **held on a
+//! guess** (decision 0010): its type is the one every site that reads
+//! it saw, compared once where its value comes from. The plan weighs
+//! such a body as it will run. An instruction on held registers is
+//! classed from the guessed types, so it is the proven form at the
+//! proven form's figure; each result held on a guess from the next pc
+//! on costs its guard, and a leave as often as a held guess is taken
+//! to fail ([`guarded_cost`]). A site whose record has more than one
+//! tag holds nothing and is weighed as with no profile. So a profile
+//! can change which loops are machine code, and with no profile, or
+//! with [`Rule::Every`], nothing here changes. One kind of nest a
+//! profile does not move: one that holds a loop left to the
+//! interpreter ([`loops`]).
+//!
 //! The estimates lean towards the guess holding, because the runtime
 //! bounds what it costs when it does not: a body whose guesses keep
 //! failing is no longer entered there, and the bytecode has the loop
@@ -236,6 +250,18 @@ pub(crate) struct Costs {
     /// How many turns a loop is taken to make each time it is reached:
     /// what entering and leaving it are spread over.
     pub turns: u32,
+    /// The guard of a result held on a guess from a profile (decision
+    /// 0010): its tag compared where the instruction left it in the
+    /// frame, and the value loaded into its machine register.
+    pub guard: u32,
+    /// A guess's leave: the body is left at the guard that failed, the
+    /// interpreter runs the rest of the loop's turn, and the body is
+    /// entered again at the loop's first pc.
+    pub leave: u32,
+    /// How often a register held on a guess from a profile is taken to
+    /// be of its type where it is guarded, in ten thousand. Not a
+    /// measurement of guards: [`COSTS`] says where the figure is from.
+    pub held: u32,
 }
 
 /// The figures of one x86-64 laptop, rounded.
@@ -258,6 +284,38 @@ pub(crate) struct Costs {
 ///   built string up in a map, a little slower as machine code than its
 ///   bytecode, and one that pushes a built string, a twentieth of its
 ///   program faster. Under the charge above, 8 to 14 answers both.
+///
+/// Three are of a register held on a guess from a profile (decision
+/// 0010), measured on 2026-12-20 on loops of one statement over values
+/// read from a list, warmed from a profile of their own run, in
+/// machine instructions a turn (a unit is 2.741 of them, as above):
+///
+/// - **A held register's reads and writes are weighed as the proven
+///   form's,** with no figure of their own: `a = a + b` on two values
+///   held on a guess runs 25.00 instructions a turn, and on two proven
+///   ints, in a body that holds a guess elsewhere, 25.01 (33.01 where
+///   the body holds none, and so stores every register a turn).
+/// - **`guard` is 1.** A read whose result is held and added, less the
+///   read alone, against a proven value added, less that value alone:
+///   11.01 against 8.02, so the compare and the load are 3
+///   instructions.
+/// - **`leave` is 280.** A loop that reads an element and compares
+///   it, with one element in 64 of another type: 11.81 instructions a
+///   turn more than with every element of the guessed type, so 756 a
+///   leave (the way out, the rest of the turn in the interpreter, the
+///   way in).
+/// - **`held` is 9,860 in 10,000, and is not measured here.** It is
+///   borrowed: the share of comparison sites that saw one type in the
+///   measurement the caps were set from (98.6%; every arithmetic and
+///   index site saw one: `otmof-ops/cig-script`'s decision 0003). That
+///   is a count of sites, not of guards that pass, and of cigo's
+///   commands, not of the program being built: how often a guard
+///   holds has no measurement yet (a warmed run's leaves reach no
+///   build until the kept profile does). A guard is so weighed at 2:
+///   its compare, and 280 at 1.4 in a hundred and the share `guess`
+///   counts, cut to a whole unit. The weight is that 2 for any
+///   `held` from 9,822 to 9,910, 1 above it, and a unit more for each
+///   0.9 in a hundred below it.
 pub(crate) const COSTS: Costs = Costs {
     native: 3,
     interp: 15,
@@ -277,7 +335,28 @@ pub(crate) const COSTS: Costs = Costs {
     carry: 40,
     guess: 40,
     turns: 20,
+    guard: 1,
+    leave: 280,
+    held: 9_860,
 };
+
+/// What the registers a body holds on a guess from a profile change in
+/// what the plan weighs (decision 0010). With no guess held: no guard,
+/// and `unheld` is the classes the plan is made from.
+pub(crate) struct Held<'a> {
+    /// For each instruction whose results are held on a guess from the
+    /// next pc on, how many of them: each is guarded where the
+    /// instruction is machine code ([`guarded_cost`]).
+    pub guards: &'a BTreeMap<u32, u32>,
+    /// What machine code can do with each instruction with no guess
+    /// held: its class from the types the pass proves. What a nest of
+    /// loops that holds a loop left to the interpreter is planned
+    /// from ([`loops`]).
+    pub unheld: &'a BTreeMap<u32, Class>,
+}
+
+/// No instruction has a guard.
+static NO_GUARDS: BTreeMap<u32, u32> = BTreeMap::new();
 
 /// What a plan is asked for beyond its rule.
 #[derive(Clone, Copy, Debug)]
@@ -318,9 +397,10 @@ impl Plan {
     /// none of its own. With it a leave inside a loop hands the
     /// interpreter the rest of the turn it left in, and the body is
     /// entered again at the loop's first pc: its landing compares
-    /// every register held there, so machine code has the first turn
-    /// that starts with each of them of its type (where the value that
-    /// failed is still in one, the landing leaves once more). Where a
+    /// every register held there that is read again, so machine code
+    /// has the first turn that starts with each of those of its type
+    /// (where the value that failed is still in one, the landing
+    /// leaves once more). Where a
     /// loop's first pc is not
     /// native, the first native instruction after it already is a
     /// resume point.
@@ -359,13 +439,14 @@ pub(crate) fn plan(
     flow: &Flow,
     code: &[Option<DecodedInstr>],
     class: &BTreeMap<u32, Class>,
+    held: &Held,
     end: u32,
     asked: Asked,
 ) -> Plan {
     let how = match rule {
         Rule::None => flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect(),
         Rule::Every => every(flow, class, asked.carry),
-        Rule::Loops => loops(flow, code, class, asked.straight),
+        Rule::Loops => loops(flow, code, class, held, asked.straight),
     };
     let mut how = how;
     let mut leaders: BTreeSet<u32> = flow.leaders.iter().copied().collect();
@@ -548,26 +629,85 @@ pub(crate) fn loop_spans(code: &[Option<DecodedInstr>]) -> Vec<(u32, u32)> {
 /// [`Rule::Loops`]: each loop's cheapest answers, innermost first; then,
 /// with `straight`, the function's own code around its loops. The rest
 /// is the interpreter's.
+///
+/// **Held guesses do not move a nest of loops that holds a loop left
+/// to the interpreter whole** ([`Inner::Quiet`]). Each outermost loop
+/// is settled as the body runs it; where a ring of it, at any depth,
+/// then holds a quiet loop, the nest is settled again from the classes
+/// of the proven types with no guard ([`Held::unheld`]), all of it:
+/// its plan is the plan with no profile. And where a function's line
+/// holds a quiet loop, the whole function is. It has to be the nest
+/// and not the one ring: a loop beside the quiet one that held guesses
+/// made native would draw the ring in around both.
+///
+/// A ring can put a quiet loop in a stretch of its machine code, and
+/// weighs that at no more than leaving the loop to the VM. It is more:
+/// `spectral`'s outer loops, native around their inner loop of calls,
+/// run a quarter more instructions than their bytecode. The figures
+/// were fit three units clear of that answer with no profile
+/// ([`COSTS`], `turns`), and one instruction on held registers is four
+/// units lighter than the form that tests its operands, so a profile
+/// alone tipped both loops (measured on 2026-12-20: 1.26 of the cold
+/// run, where warmed with no profile is 1.005). Until a held loop is
+/// weighed by what it carries, a profile changes nothing there.
 fn loops(
     flow: &Flow,
     code: &[Option<DecodedInstr>],
     class: &BTreeMap<u32, Class>,
+    held: &Held,
     straight: bool,
 ) -> BTreeMap<u32, How> {
     let outer = loops_of(code);
     let carried = carried_nops(code);
     let settled = |seconds: &BTreeSet<u32>| {
         let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
-        let seen = Seen {
+        // As the body runs it, and as with no guess held.
+        let as_run = Seen {
             flow,
             class,
+            guards: held.guards,
             carried: &carried,
             seconds,
         };
-        let kinds: Vec<Inner> = outer.iter().map(|l| settle(l, &seen, &mut how)).collect();
-        if straight {
-            settle_line(&outer, &kinds, &seen, &mut how);
+        let unheld = Seen {
+            flow,
+            class: held.unheld,
+            guards: &NO_GUARDS,
+            carried: &carried,
+            seconds,
+        };
+        // With nothing held the two are one, and nothing is done twice.
+        let holds = !held.guards.is_empty() || class != held.unheld;
+        let mut kinds = Vec::with_capacity(outer.len());
+        for nest in &outer {
+            let mut tried = how.clone();
+            let (kind, quiet) = settle(nest, &as_run, &mut tried);
+            if holds && quiet {
+                // It holds a loop left to the interpreter: planned
+                // from the proven types throughout, its other loops
+                // too.
+                kinds.push(settle(nest, &unheld, &mut how).0);
+            } else {
+                how = tried;
+                kinds.push(kind);
+            }
         }
+        if !straight {
+            return how;
+        }
+        if holds && kinds.contains(&Inner::Quiet) {
+            // The line holds such a loop: the whole function as with
+            // no guess held, so that no loop a guess made native draws
+            // the line in around it.
+            let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
+            let kinds: Vec<Inner> = outer
+                .iter()
+                .map(|nest| settle(nest, &unheld, &mut how).0)
+                .collect();
+            settle_line(&outer, &kinds, &unheld, &mut how);
+            return how;
+        }
+        settle_line(&outer, &kinds, &as_run, &mut how);
         how
     };
     // First as the function with no body, whose bytecode the VM reads
@@ -589,6 +729,10 @@ fn loops(
 struct Seen<'a> {
     flow: &'a Flow,
     class: &'a BTreeMap<u32, Class>,
+    /// For each instruction whose results are held on a guess from the
+    /// next pc on, how many of them: each is guarded where the
+    /// instruction is machine code ([`guarded_cost`]).
+    guards: &'a BTreeMap<u32, u32>,
     /// The `nop`s an index instruction carries: no items
     /// ("What the interpreter does not run").
     carried: &'a BTreeSet<u32>,
@@ -755,6 +899,34 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
     }
 }
 
+/// [`item_cost`], with the guards of the registers the item's
+/// instruction leaves held on a guess (decision 0010): where the
+/// instruction is machine code, each costs its compare and load
+/// ([`Costs::guard`]) and what its leaves are expected to cost, a
+/// leave ([`Costs::leave`]) as often as a held guess is taken to fail
+/// ([`Costs::held`]), counted at the share a failed guess is
+/// ([`Costs::guess`]: the runtime gives up a body whose guesses keep
+/// failing). Cut to a whole unit, as a guess's failures are.
+///
+/// Where the interpreter runs the instruction there is no guard of its
+/// own: what a stretch wrote is read back with its tag compared
+/// whatever it holds, which the stretch's figure has.
+fn guarded_cost(item: &Item, state: usize, c: &Costs, guards: &BTreeMap<u32, u32>) -> u32 {
+    let cost = item_cost(item, state, c);
+    let Item::Own(pc, _) = item else {
+        return cost;
+    };
+    match guards.get(pc) {
+        Some(n) if is_native(state) && cost < NEVER => {
+            let fails = 10_000u32.saturating_sub(c.held);
+            let leave =
+                (u64::from(c.leave) * u64::from(fails) * u64::from(c.guess) / 1_000_000) as u32;
+            cost.saturating_add(n.saturating_mul(c.guard.saturating_add(leave)))
+        }
+        _ => cost,
+    }
+}
+
 /// What going from an item in state `from` to the item `next` in state
 /// `to` costs. A list comes into view only at an inline index form,
 /// for one call of the runtime.
@@ -797,7 +969,14 @@ fn step_cost(from: usize, to: usize, next: &Item, c: &Costs, begins: bool) -> u3
 /// whole unit, 14.4 to 14), so "the same" is level within what they can
 /// tell, and level does not pay for machine code to carry, load and
 /// enter.
+#[cfg(test)]
 fn cheapest(items: &[Item], c: &Costs) -> (Vec<usize>, u32) {
+    cheapest_guarded(items, c, &BTreeMap::new())
+}
+
+/// [`cheapest`], with the guards of what the items leave held on a
+/// guess ([`guarded_cost`]).
+fn cheapest_guarded(items: &[Item], c: &Costs, guards: &BTreeMap<u32, u32>) -> (Vec<usize>, u32) {
     let mut best: Option<(Vec<usize>, u32)> = None;
     let Some(first) = items.first() else {
         return (Vec::new(), 0);
@@ -809,7 +988,7 @@ fn cheapest(items: &[Item], c: &Costs) -> (Vec<usize>, u32) {
         matches!(item, Item::Own(..) | Item::Second(_)) && is_native(state)
     };
     for start in LEFT_FIRST {
-        let here = item_cost(first, start, c);
+        let here = guarded_cost(first, start, c, guards);
         if here >= NEVER {
             continue;
         }
@@ -825,7 +1004,7 @@ fn cheapest(items: &[Item], c: &Costs) -> (Vec<usize>, u32) {
             let mut next = [[NEVER; 2]; 4];
             let mut from = [[(LEAVE, 0); 2]; 4];
             for to in STATES {
-                let here = item_cost(item, to, c);
+                let here = guarded_cost(item, to, c, guards);
                 if here >= NEVER {
                     continue;
                 }
@@ -885,9 +1064,13 @@ fn cheapest(items: &[Item], c: &Costs) -> (Vec<usize>, u32) {
 }
 
 /// Settle one loop: the loops inside it first, then its own ring. The
-/// loop's answers go to `how`. Returns what it is to a loop around it.
-fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Inner {
+/// loop's answers go to `how`. Returns what it is to a loop around it,
+/// and whether a ring of the nest (its own, or one inside it) holds a
+/// loop left to the interpreter whole.
+fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> (Inner, bool) {
     let mut items = Vec::new();
+    // Whether a ring of this nest holds a loop left to the interpreter.
+    let mut quiet = false;
     let mut inner = l.inside.iter().peekable();
     let mut skip_to = l.start;
     for pc in seen
@@ -901,7 +1084,8 @@ fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Inner {
             continue;
         }
         if let Some(i) = inner.peek().filter(|i| i.start == pc) {
-            let kind = settle(i, seen, how);
+            let (kind, deeper) = settle(i, seen, how);
+            quiet |= deeper || kind == Inner::Quiet;
             items.push(Item::Loop(i.start, i.end, kind));
             skip_to = i.end;
             inner.next();
@@ -909,15 +1093,16 @@ fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Inner {
         }
         items.extend(seen.item(pc));
     }
-    let (states, _) = cheapest(&items, &COSTS);
+    let (states, _) = cheapest_guarded(&items, &COSTS, seen.guards);
     let (any_native, whole) = answer(&items, &states, how);
-    if how.get(&l.start) == Some(&How::Native) {
+    let kind = if how.get(&l.start) == Some(&How::Native) {
         Inner::Native { whole }
     } else if any_native {
         Inner::Out
     } else {
         Inner::Quiet
-    }
+    };
+    (kind, quiet)
 }
 
 /// Write a ring's or a line's answers to `how`. Returns whether
@@ -993,7 +1178,7 @@ fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<
         }
         items.extend(seen.item(pc));
     }
-    let (states, _) = cheapest(&items, &LINE);
+    let (states, _) = cheapest_guarded(&items, &LINE, seen.guards);
     answer(&items, &states, how);
 }
 
@@ -1272,9 +1457,55 @@ mod tests {
             &flow,
             &code,
             &class,
+            &Held {
+                guards: &BTreeMap::new(),
+                unheld: &class,
+            },
             f.instrs.len() as u32,
             asked,
         )
+    }
+
+    #[test]
+    fn a_result_held_on_a_guess_is_weighed_with_its_guard_where_it_is_machine_code() {
+        let read = Item::Own(7, Class::Index(90));
+        let add = Item::Own(9, Class::Sure);
+        let one: BTreeMap<u32, u32> = BTreeMap::from([(7, 1)]);
+        let two: BTreeMap<u32, u32> = BTreeMap::from([(7, 2)]);
+        let none = BTreeMap::new();
+        // The compare and load, and a leave as often as a held guess
+        // is taken to fail, at the share a failed guess counts.
+        let leave = COSTS.leave * (10_000 - COSTS.held) * COSTS.guess / 1_000_000;
+        let guard = COSTS.guard + leave;
+        assert!(COSTS.guard >= 1 && leave >= 1, "both are weighed");
+        let plain = item_cost(&read, VIEWED, &COSTS);
+        assert_eq!(guarded_cost(&read, VIEWED, &COSTS, &none), plain);
+        assert_eq!(guarded_cost(&read, VIEWED, &COSTS, &one), plain + guard);
+        assert_eq!(guarded_cost(&read, VIEWED, &COSTS, &two), plain + 2 * guard);
+        // An instruction with no guarded result is what it was.
+        assert_eq!(guarded_cost(&add, NATIVE, &COSTS, &one), COSTS.native);
+        // Where the interpreter runs it there is no guard of its own,
+        // and a state it cannot be in stays one.
+        for state in [STRETCH, LEAVE] {
+            assert_eq!(
+                guarded_cost(&read, state, &COSTS, &one),
+                item_cost(&read, state, &COSTS)
+            );
+        }
+        assert_eq!(guarded_cost(&read, NATIVE, &COSTS, &one), NEVER);
+        // A guard is dearer than no guard and cheaper than the test an
+        // unheld operand's form makes with its failures counted: a
+        // read and an add on it weigh less held than guessed.
+        let held = guarded_cost(&read, VIEWED, &COSTS, &one) + item_cost(&add, NATIVE, &COSTS);
+        let guessed = plain + item_cost(&Item::Own(9, Class::Guess(90)), NATIVE, &COSTS);
+        assert!(held < guessed, "{held} against {guessed}");
+        // The ring's search reads the guards: the same ring costs a
+        // guard more a turn.
+        let ring = [Item::Own(4, Class::Sure), read, add];
+        let (states, with) = cheapest_guarded(&ring, &COSTS, &one);
+        let (_, without) = cheapest(&ring, &COSTS);
+        assert!(states.iter().all(|s| is_native(*s)), "{states:?}");
+        assert_eq!(with, without + guard);
     }
 
     /// `for i in 0..4 { BODY }` around `body`, whose classes are

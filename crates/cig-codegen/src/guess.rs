@@ -49,6 +49,11 @@
 //! never held. A read with no record (a `mov`, an argument, a `ret`, a
 //! site no run reached) takes any value and joins nothing.
 //!
+//! And a web is held only where **each of its definitions that is
+//! guarded reaches a recorded read on every way** ([`held_webs`]): a
+//! record is of what its site read, and says nothing of a value a test
+//! sent past the site.
+//!
 //! No web is held in a function with a `try` or a burn, and none of a
 //! register that carries a captured cell. A web the type pass proves a
 //! type of keeps the proof ([`crate::types::infer_with`] takes a guess
@@ -501,6 +506,213 @@ pub(crate) fn webs(
     out.into_values().collect()
 }
 
+/// For each pc, the registers a recorded read reaches on every way
+/// from there before anything writes them: an operand site with a
+/// record, or a method call's receiver.
+///
+/// A backward pass to the greatest fixed point over the bytecode's own
+/// flow. A register is reached before an instruction that has a record
+/// of reading it, and before one that does not write it where it is
+/// reached on every way out; a way that writes it, and the function's
+/// end, reach nothing. **Two ways are not counted: a loop is taken to
+/// turn once it is reached.** They are a counted loop's way past its
+/// turns (`forprep`'s jump), and a walk's end met where the walk is
+/// come to from before it (`iternext` reached by a forward way). The
+/// way out of a loop after its turns is counted like any other, and so
+/// is every way of a `while` loop, whose first look this cannot tell
+/// from its last.
+struct Reached {
+    pcs: Vec<u32>,
+    before: Vec<Vec<bool>>,
+}
+
+impl Reached {
+    fn of(flow: &Flow, code: &[Option<DecodedInstr>], sites: &Sites) -> Reached {
+        let regs = flow.reg_count as usize;
+        let n = flow.pcs.len();
+        let mut this = Reached {
+            pcs: flow.pcs.clone(),
+            before: vec![vec![true; regs]; n],
+        };
+        // What each instruction has a record of reading.
+        let mut reads = vec![vec![false; regs]; n];
+        for (i, pc) in flow.pcs.iter().enumerate() {
+            let Some(d) = code.get(*pc as usize).copied().flatten() else {
+                continue;
+            };
+            let mut read = |reg: Option<u32>, set: TagSet| {
+                if let Some(slot) = reg.and_then(|r| reads[i].get_mut(r as usize)) {
+                    *slot |= !set.is_empty();
+                }
+            };
+            if let Some((left, right)) = sites.at(*pc) {
+                let (l, r) = operand_registers(&d);
+                read(l, left);
+                read(r, right);
+            }
+            if let Some(Some(receiver)) = sites.objects.get(pc) {
+                read(object_register(&d), *receiver);
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (i, pc) in flow.pcs.iter().enumerate().rev() {
+                let row = match code.get(*pc as usize).copied().flatten() {
+                    Some(d) => {
+                        let mut after: Option<Vec<bool>> = None;
+                        for to in flow.succs.get(pc).into_iter().flatten().copied() {
+                            // A counted loop's way past its turns.
+                            if d.op == Op::FORPREP && flow::target_of(&d) == Some(to) {
+                                continue;
+                            }
+                            let mut way = this.coming_to(code, *pc, to);
+                            for r in typed::written_on(&d, to) {
+                                if let Some(slot) = way.get_mut(r as usize) {
+                                    *slot = false;
+                                }
+                            }
+                            if let Some(tail) = typed::writes(&d)
+                                .above
+                                .and_then(|a| way.get_mut(a as usize..))
+                            {
+                                tail.fill(false);
+                            }
+                            after = Some(match after {
+                                Some(met) => met.iter().zip(&way).map(|(a, b)| *a && *b).collect(),
+                                None => way,
+                            });
+                        }
+                        let after = after.unwrap_or_else(|| vec![false; regs]);
+                        reads[i].iter().zip(&after).map(|(r, a)| *r || *a).collect()
+                    }
+                    None => vec![false; regs],
+                };
+                if row != this.before[i] {
+                    this.before[i] = row;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return this;
+            }
+        }
+    }
+
+    /// What is reached where the bytecode comes to `to` from `from`:
+    /// what is reached before `to`, but for a walk come to from before
+    /// it, which is taken to find an item.
+    fn coming_to(&self, code: &[Option<DecodedInstr>], from: u32, to: u32) -> Vec<bool> {
+        let row = |pc: u32| {
+            self.pcs
+                .binary_search(&pc)
+                .ok()
+                .and_then(|i| self.before.get(i))
+        };
+        let Some(before) = row(to) else {
+            return Vec::new();
+        };
+        let walk = code
+            .get(to as usize)
+            .copied()
+            .flatten()
+            .filter(|d| d.op == Op::ITERNEXT && from < to);
+        let Some(d) = walk else {
+            return before.clone();
+        };
+        let found = to + d.width;
+        let Some(mut way) = row(found).cloned() else {
+            return before.clone();
+        };
+        for r in typed::written_on(&d, found) {
+            if let Some(slot) = way.get_mut(r as usize) {
+                *slot = false;
+            }
+        }
+        way
+    }
+
+    /// Whether a recorded read of `reg` is reached on every way from
+    /// the function's first instruction.
+    fn at_the_call(&self, reg: u32) -> bool {
+        self.before
+            .first()
+            .and_then(|row| row.get(reg as usize))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether one is reached on every way on from the instruction at
+    /// `pc`, which wrote `reg`, where the bytecode goes on at the next
+    /// pc.
+    fn after(&self, code: &[Option<DecodedInstr>], pc: u32, reg: u32) -> bool {
+        let Some(d) = code.get(pc as usize).copied().flatten() else {
+            return false;
+        };
+        self.coming_to(code, pc, pc + d.width)
+            .get(reg as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+/// The webs `f` holds on a guess, and the types the pass gives with
+/// them: [`webs`], less every web one of whose guards would compare a
+/// value no recorded read is sure to follow. `None` for the types when
+/// no guess is taken.
+///
+/// **A web is held only where each definition that is guarded reaches
+/// a recorded read on every way** ([`Reached`]). A record says what
+/// its site read, and nothing of a value that went another way: in
+/// `for x in items { if type(x) == "float" { t = t + x } }` the add saw
+/// floats alone, truthfully, while the walk takes strings too. The
+/// guard of a held value is where the value is written, so `x` held as
+/// a float would fail there on every string. Where every way from the
+/// definition comes to a recorded read, every value the definition
+/// made in the recorded runs was seen by one, and the join of the
+/// sets is of all of them.
+///
+/// It is asked of the definitions the pass takes a guess at (the call,
+/// for what it left; an instruction whose result the pass has as
+/// anything): those are the ones compared. A definition the pass types
+/// from held operands is compared nowhere, so a sum kept in a loop is
+/// held with what it is made of. Dropping a web can leave another's
+/// definition untyped, so the pass is run again until none goes.
+pub(crate) fn held_webs(
+    f: &BcFunction,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+    sites: &Sites,
+) -> (Vec<Web>, Option<typed::Types>) {
+    let mut held = webs(f, flow, code, sites);
+    if held.is_empty() {
+        return (held, None);
+    }
+    let reached = Reached::of(flow, code, sites);
+    loop {
+        let seeds = seeds(&held);
+        if seeds.is_empty() {
+            return (held, None);
+        }
+        let types = typed::infer_with(f, flow, &seeds);
+        let (entry, after) = types.taken();
+        let keep: Vec<bool> = held
+            .iter()
+            .map(|web| {
+                let call = !(web.entry && entry.contains(&web.reg)) || reached.at_the_call(web.reg);
+                let defs = web.defs.iter().all(|pc| {
+                    !after.contains(&(*pc, web.reg)) || reached.after(code, *pc, web.reg)
+                });
+                call && defs
+            })
+            .collect();
+        if keep.iter().all(|k| *k) {
+            return (held, Some(types).filter(typed::Types::guessed));
+        }
+        let mut keep = keep.into_iter();
+        held.retain(|_| keep.next().unwrap_or(false));
+    }
+}
+
 /// The type a held web's tag is.
 fn type_of(tag: u8) -> Ty {
     match tag {
@@ -574,11 +786,10 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
         let Ok((_, code)) = decode_table(&f.instrs) else {
             continue;
         };
-        let webs = webs(f, &flow, &code, &sites);
-        if webs.is_empty() {
+        let (webs, types) = held_webs(f, &flow, &code, &sites);
+        let Some(types) = types else {
             continue;
-        }
-        let types = typed::infer_with(f, &flow, &seeds(&webs));
+        };
         let (entry, after) = types.taken();
         for web in webs {
             let taken = (web.entry && entry.contains(&web.reg))
@@ -871,7 +1082,8 @@ mod tests {
         let p = profile(vec![function(0, sites)]);
         let flow = flow::flow(f).expect("a flow");
         let (_, code) = decode_table(&f.instrs).expect("code");
-        webs(f, &flow, &code, &Records::of(Some(&p)).sites(0))
+        held_webs(f, &flow, &code, &Records::of(Some(&p)).sites(0))
+            .0
             .into_iter()
             .map(|w| (w.reg, w.tag, w.entry, w.defs))
             .collect()

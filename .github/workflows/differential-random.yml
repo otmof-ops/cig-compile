@@ -99,8 +99,8 @@ jobs:
           set -o pipefail
           # And each stage c program built from a profile (decision 0010): the one a run of it
           # recorded, one that lies at every operand site, and one a held guess at a time is lied
-          # about, where native code loads.
-          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each; fi
+          # about, with a body for every function and as the plan builds it, where native code loads.
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan; fi
           case "$COUNT" in
             '' | *[!0-9]*) echo "::error::programs to run is not a whole number: '$COUNT'"; exit 1 ;;
           esac
