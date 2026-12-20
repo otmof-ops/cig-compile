@@ -364,10 +364,10 @@ x86-64 laptop and rounded:
 | asking the runtime where a list's elements or a map's values lie | 100 |
 | a list's `push` through the runtime's own function | 40 |
 | the same as the interpreter's method call | 80 |
-| one instruction run by the runtime where the frame stands, beyond the instruction itself: a kind it has a path of its own for | 5 |
-| the same for any other kind | 20 |
+| one instruction run by the runtime where the frame stands, beyond the instruction itself: a kind it has a path of its own for | 12 |
+| the same for any other kind | 25 |
 
-A loop is taken to make ten turns each time it is reached: what
+A loop is taken to make twenty turns each time it is reached: what
 entering and leaving it are spread over.
 
 **The figures are of one runtime.** An instruction in the interpreter
@@ -382,9 +382,18 @@ took 0.77). They were fit again by sweeps over the 21 programs.
 that reads or writes a list's element the bytecode carries one or two
 `nop`s; the VM goes past them and machine code emits nothing for them,
 so they are no items of a loop. Counted as work, they made a loop of
-dictionary lookups look worth a body it lost on. What each figure
-stands for is measured, a statement at a time, in
-[`docs/research/data/plan-costs/`](../../docs/research/data/plan-costs/).
+dictionary lookups look worth a body it lost on. And the VM counts
+two `steps` in a row (a loop's first statement makes such a pair
+every turn) in one instruction, but only in a function without a
+body. So a function is weighed as the VM will run it: first with
+each pair one instruction, and if nothing of it comes out native it
+has no body; if anything does, it keeps one, and it is weighed again
+with every `steps` an instruction, which is what the loops left
+beside the body then cost. What each figure stands for is measured, a
+statement at a time, in
+[`docs/research/data/plan-costs/`](../../docs/research/data/plan-costs/),
+which also says what holds `quick`, `quick_call` and `turns` where
+they are.
 
 Entering at a function's first instruction is the cheap way in: the
 frame is new, no register is held in a machine register yet, and
