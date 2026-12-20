@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Guesses from a profile, measured on cigo** (otmof-ops/cig-script#279).
+  Decision 0010's third box is ticked. With a body for every function,
+  cigo's thirteen commands fail 93.2 guesses in 1,000 of the steps the
+  bodies count, from nothing and from a profile alike: every failure is
+  at a site the cap gives no guess (a comparison and jump on strings,
+  49.6%; a field, 35.1%; a map read by a string, 8.7%; a `+` of lists
+  or strings, 5.0%), and the 61 sites a profile can guess never failed
+  from nothing. The guessed code runs: a profile made to lie at its
+  number sites adds 39,086 misses at 40 sites, and the plan's bodies
+  give 16 resume points up, with the output unchanged. The figure first
+  published for a guess made from nothing, 1.4 a step, counted only the
+  steps a body counted at its return; the counts of bodies, entries and
+  failures are the same today to the digit.
+
 - **`cig-cherry` takes a profile, and compiles what a run saw**
   (otmof-ops/cig-script#279; decision 0010's third box, but for its
   measurement). `bodies` and `entries` take `--profile <N>`: the last N
