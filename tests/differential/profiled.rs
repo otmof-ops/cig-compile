@@ -5,11 +5,14 @@
 //! operand guesses (decision 0010), beside what `tests/differential.rs`
 //! does with it.
 //!
-//! - [`sides`]: which of the two builds `DIFF_PROFILE` asks for.
+//! - [`sides`]: which of the builds `DIFF_PROFILE` asks for.
 //! - [`bodies`]: one run of `cig-cherry bodies --rule every`, with a
 //!   profile after the module or with none.
 //! - [`lying`]: a profile that says, at every operand site, a tag the
 //!   site never saw.
+//! - [`lying_about`]: a profile that says what was seen everywhere but
+//!   of one register a body holds on a guess, and [`sample`]: which of
+//!   a script's held guesses get such a build.
 //! - [`program_with`]: a stage b program made into a stage c program
 //!   around another module and a native section.
 //!
@@ -38,6 +41,40 @@ pub enum Side {
     /// From that profile with every operand site changed to tags it
     /// never saw ([`lying`]): its guesses are of what no run sees.
     Lies,
+    /// From that profile made to lie about one held guess at a time
+    /// ([`lying_about`]): one build for each of a sample of the
+    /// registers the script's bodies hold on a guess ([`EACH`]). Every
+    /// other guess is of what the runs see, so the one that fails
+    /// leaves a body that holds the rest.
+    Each,
+}
+
+/// The builds of [`Side::Each`], at most this many a script: what each
+/// is called in a row, and the folder its program is written in, after
+/// `prog-`.
+pub const EACH: [(&str, &str); 3] = [
+    (
+        "c (from a profile that lies about one held guess, the first of the sample)",
+        "c-profile-each-1",
+    ),
+    (
+        "c (from a profile that lies about one held guess, the second of the sample)",
+        "c-profile-each-2",
+    ),
+    (
+        "c (from a profile that lies about one held guess, the third of the sample)",
+        "c-profile-each-3",
+    ),
+];
+
+/// Which of a script's `count` held guesses get a build of their own:
+/// all of them up to [`EACH`]'s length, and past that the first, the
+/// middle one and the last. The same for the same count.
+pub fn sample(count: usize) -> Vec<usize> {
+    if count <= EACH.len() {
+        return (0..count).collect();
+    }
+    vec![0, count / 2, count - 1]
 }
 
 impl Side {
@@ -46,6 +83,7 @@ impl Side {
         match self {
             Side::Seen => "c (from a profile)",
             Side::Lies => "c (from a profile that lies)",
+            Side::Each => EACH[0].0,
         }
     }
 
@@ -54,12 +92,13 @@ impl Side {
         match self {
             Side::Seen => "c-profile",
             Side::Lies => "c-profile-lies",
+            Side::Each => EACH[0].1,
         }
     }
 }
 
-/// The builds `DIFF_PROFILE` names: `seen`, `lies`, or both with a
-/// comma between. Unset, none. A word it does not know stops the suite,
+/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, or several
+/// with commas between. Unset, none. A word it does not know stops the suite,
 /// and so does asking where the builds cannot be made: neither may pass
 /// for a run.
 pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
@@ -73,7 +112,8 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
         .map(|word| match word {
             "seen" => Side::Seen,
             "lies" => Side::Lies,
-            other => panic!("DIFF_PROFILE names `{other}`: seen or lies"),
+            "each" => Side::Each,
+            other => panic!("DIFF_PROFILE names `{other}`: seen, lies or each"),
         })
         .collect();
     if sides.is_empty() {
@@ -277,6 +317,58 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
         }
     }
     lies
+}
+
+/// The tag a lie about a register held as `tag` names: a float where an
+/// int was seen, and an int where a float or a bool was. Each is a tag
+/// a machine register holds, so the lie is held too.
+fn other_held_tag(tag: u8) -> u8 {
+    match tag {
+        value::INT => value::FLOAT,
+        _ => value::INT,
+    }
+}
+
+/// `seen` made to lie about one held guess: at every operand site that
+/// reads the register `guess` names, the side that reads it says the one
+/// tag [`other_held_tag`] gives, and everything else says what was
+/// seen. The generator then holds that register as a type no run gives
+/// it, and every other register as before: where the register comes
+/// from the frame, or is written, the body leaves on that one guess
+/// with the rest held (cig-compile's decision 0010, sections 3 and 4).
+pub fn lying_about(seen: &Profile, guess: &cig_codegen::HeldGuess) -> Profile {
+    let lie = TagSet::of(other_held_tag(guess.tag)).expect("a tag there is");
+    let mut lies = seen.clone();
+    for f in lies.functions.iter_mut().filter(|f| f.index == guess.func) {
+        for site in &mut f.sites {
+            let Seen::Operands { left, right } = &mut site.seen else {
+                continue;
+            };
+            if guess.sites.contains(&(site.pc, false)) {
+                *left = lie;
+            }
+            if guess.sites.contains(&(site.pc, true)) {
+                *right = lie;
+            }
+        }
+    }
+    lies
+}
+
+/// Whether the generator, handed `lie` (what [`lying_about`] made of a
+/// profile and `guess`), still holds the register `guess` names, as the
+/// type the lie says: the same function, register and reading sites,
+/// with the other tag. A lie that only made the generator drop the
+/// guess changes the code as well, and is no build of a held guess
+/// that fails.
+pub fn holds_the_lie(module: &bc::Module, lie: &Profile, guess: &cig_codegen::HeldGuess) -> bool {
+    let told = other_held_tag(guess.tag);
+    cig_codegen::held_guesses(module, lie).iter().any(|held| {
+        held.func == guess.func
+            && held.reg == guess.reg
+            && held.sites == guess.sites
+            && held.tag == told
+    })
 }
 
 /// Whether `section`, compiled from a profile, differs from `plain`,
@@ -564,4 +656,103 @@ pub fn knows_a_profile_that_lies() {
     // A lie is still a profile its reader takes.
     let bytes = lies.to_bytes().expect("a profile that lies has bytes");
     assert_eq!(Profile::from_bytes(&bytes).as_ref(), Ok(&lies));
+}
+
+/// What [`lying_about`] is held to, before any script is built from
+/// one: of a function whose bodies hold two registers on a guess, the
+/// lie about one changes the sides that read it and nothing else, the
+/// generator still holds that register, as the lie's type, and holds
+/// the other as it was. [`sample`] takes every guess of a few, and the
+/// first, the middle and the last of many.
+pub fn knows_a_profile_that_lies_about_one_held_guess() {
+    use cig_native::profile::{Bucket, Function, Site};
+    // R2 = R0 * R1; R3 = R2 + R0; return R3.
+    let module = bc::Module {
+        source_name: String::new(),
+        main: bc::Function {
+            name: String::new(),
+            kind: bc::FuncKind::Main,
+            reg_count: 4,
+            arity: 2,
+            requires_burn: false,
+            upvalues: Vec::new(),
+            constants: Vec::new(),
+            children: Vec::new(),
+            regions: Vec::new(),
+            handlers: Vec::new(),
+            instrs: vec![
+                bc::Instr::abc(bc::Op::MUL, 2, 0, 1),
+                bc::Instr::abc(bc::Op::ADD, 3, 2, 0),
+                bc::Instr::abc(bc::Op::RET, 3, 0, 0),
+            ],
+            span_base: bc::SpanBase::default(),
+            lines: Vec::new(),
+            region_rows: Vec::new(),
+        },
+    };
+    let (int, float) = (TagSet::INT, TagSet::FLOAT);
+    let operands = |pc: u32, left: TagSet, right: TagSet| Site {
+        pc,
+        seen: Seen::Operands { left, right },
+    };
+    let of = |sites: Vec<Site>| Profile {
+        module: [3; 32],
+        quantum: 0,
+        window: 0,
+        warm: 0,
+        functions: vec![Function {
+            index: 0,
+            bucket: Bucket::Reached,
+            started: true,
+            sites,
+        }],
+    };
+    let seen = of(vec![operands(0, float, int), operands(1, float, float)]);
+    let held = |p: &Profile| -> Vec<(u32, u8)> {
+        cig_codegen::held_guesses(&module, p)
+            .into_iter()
+            .map(|g| (g.reg, g.tag))
+            .collect()
+    };
+    // R0 is read as a float by both sites and R1 as an int by one; R2
+    // and R3 are what the type pass derives from them.
+    let guesses = cig_codegen::held_guesses(&module, &seen);
+    assert_eq!(
+        held(&seen),
+        [(0, value::FLOAT), (1, value::INT)],
+        "the held guesses of a profile"
+    );
+    let about_r0 = lying_about(&seen, &guesses[0]);
+    assert_eq!(
+        about_r0,
+        of(vec![operands(0, int, int), operands(1, float, int)]),
+        "a lie about R0: both sides that read it"
+    );
+    assert_eq!(held(&about_r0), [(0, value::INT), (1, value::INT)]);
+    assert!(holds_the_lie(&module, &about_r0, &guesses[0]));
+    // A profile that does not lie about it holds no lie, and neither
+    // does one in which the register's readers disagree: the guess is
+    // dropped there, which changes the code and holds nothing.
+    assert!(!holds_the_lie(&module, &seen, &guesses[0]));
+    let dropped = of(vec![operands(0, int, int), operands(1, float, float)]);
+    // R0 is held no longer; the product, no float the pass derives any
+    // more, is held on what the sum saw of it.
+    assert_eq!(held(&dropped), [(1, value::INT), (2, value::FLOAT)]);
+    assert!(!holds_the_lie(&module, &dropped, &guesses[0]));
+    let about_r1 = lying_about(&seen, &guesses[1]);
+    assert_eq!(
+        about_r1,
+        of(vec![operands(0, float, float), operands(1, float, float)]),
+        "a lie about R1: the one side that reads it"
+    );
+    assert_eq!(held(&about_r1), [(0, value::FLOAT), (1, value::FLOAT)]);
+    assert!(holds_the_lie(&module, &about_r1, &guesses[1]));
+    assert!(!holds_the_lie(&module, &about_r1, &guesses[0]));
+    let bytes = about_r0.to_bytes().expect("a lie has bytes");
+    assert_eq!(Profile::from_bytes(&bytes).as_ref(), Ok(&about_r0));
+    assert_eq!(sample(0), Vec::<usize>::new());
+    assert_eq!(sample(2), [0, 1]);
+    assert_eq!(sample(3), [0, 1, 2]);
+    assert_eq!(sample(4), [0, 2, 3]);
+    assert_eq!(sample(41), [0, 20, 40]);
 }

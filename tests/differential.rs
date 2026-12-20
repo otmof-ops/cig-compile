@@ -32,13 +32,21 @@
 //! Its guesses are of what the runs then meet. `lies` is that profile
 //! with every operand site changed to tags it never saw: its guesses
 //! fail whenever they run, and the interpreter runs the instruction.
+//! `each` is that profile made to lie about one register a body holds on
+//! a guess, one build for each of a sample of them (at most three a
+//! script: all of up to three, and of more the first, the middle one
+//! and the last): the body leaves on that one guess while it holds the
+//! rest. The summary says how many held guesses the scripts had and how
+//! many got a build.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
 //! `cig-cherry` itself holds the profile to it: a profile of any other
 //! module is refused there, and the row fails. A script counts as
 //! `guessed`, or as `lied to`, when its profile changed the code
-//! `cig-cherry` made of it; the suite's own scripts are held to two
+//! `cig-cherry` made of it, and as `held` when a lie about one of its
+//! held guesses did and the generator held the register as the lie
+//! said; the suite's own scripts are held to three
 //! floors in tests/differential.toml, so that a build from a profile
 //! that compiled no guess cannot pass for one that did.
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
@@ -103,11 +111,13 @@ struct Manifest {
 
 /// The floors of the builds from a profile (`DIFF_PROFILE`): the fewest
 /// of the suite's own scripts whose recorded profile may change the code
-/// `cig-cherry` makes of them, and the fewest whose lying profile may.
+/// `cig-cherry` makes of them, the fewest whose lying profile may, and
+/// the fewest that may have a build from a lie about one held guess.
 #[derive(Deserialize, Clone, Copy)]
 struct ProfiledFloors {
     guessed: usize,
     lied: usize,
+    held: usize,
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
@@ -235,6 +245,15 @@ struct Profiled {
     guessed: usize,
     /// And the ones whose lying profile did.
     lied: usize,
+    /// The ones with a build from a lie about one held guess whose code
+    /// is not the recorded profile's, and in which the generator holds
+    /// that register as the lie says (`profiled::holds_the_lie`).
+    held: usize,
+    /// The held guesses those scripts' bodies have from their recorded
+    /// profiles, and the builds made of a lie about one of them (a
+    /// sample: `profiled::sample`).
+    guesses: usize,
+    turns: usize,
 }
 
 impl Profiled {
@@ -242,6 +261,9 @@ impl Profiled {
         self.recorded += later.recorded;
         self.guessed += later.guessed;
         self.lied += later.lied;
+        self.held += later.held;
+        self.guesses += later.guesses;
+        self.turns += later.turns;
     }
 }
 
@@ -356,6 +378,7 @@ fn main() {
     knows_a_stopped_command();
     knows_what_warm_says();
     profiled::knows_a_profile_that_lies();
+    profiled::knows_a_profile_that_lies_about_one_held_guess();
     let from_profiles = profiled_sides();
     let warmed = warmed_way();
     if warmed != WarmedWay::Out {
@@ -514,6 +537,12 @@ fn main() {
                 profile_floors.lied,
                 "had a guess compiled from a profile that lies",
             ),
+            (
+                profiled::Side::Each,
+                tally.profiled_own.held,
+                profile_floors.held,
+                "had a build from a profile that lies about one held guess",
+            ),
         ] {
             if from_profiles.contains(&side) && count < floor {
                 tally.failed.push(format!(
@@ -553,6 +582,24 @@ fn main() {
             tally.profiled_own.lied,
             profile_floors.lied
         );
+    }
+    if from_profiles.contains(&profiled::Side::Each) {
+        println!(
+            "  from a profile that lies about one held guess: {} held guesses in all, {} of them built with a lie (at most {} a script), in {} scripts",
+            tally.profiled.guesses,
+            tally.profiled.turns,
+            profiled::EACH.len(),
+            tally.profiled.held
+        );
+        if profiles_floored {
+            println!(
+                "  and of the suite's own scripts: {} held guesses, {} built with a lie, in {} scripts (the floor is {})",
+                tally.profiled_own.guesses,
+                tally.profiled_own.turns,
+                tally.profiled_own.held,
+                profile_floors.held
+            );
+        }
     }
     if floored {
         println!(
@@ -1224,7 +1271,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 if !generated(case) {
                     tally.profiled_own.add(counts);
                 }
-                programs.extend(built.into_iter().map(|(side, at)| (side.stage(), at)));
+                programs.extend(built);
             }
             // No run of the case can be recorded: it has no such build.
             Ok(None) => {}
@@ -1503,7 +1550,8 @@ struct Sandbox<'a> {
 /// and each side's program.
 struct FromProfiles {
     counts: Profiled,
-    programs: Vec<(profiled::Side, PathBuf)>,
+    /// What each is called in a row, and where it is.
+    programs: Vec<(&'static str, PathBuf)>,
 }
 
 /// The profile a case's own runs record: `cig __feedback --profile`, once
@@ -1587,6 +1635,12 @@ fn the_profile_of(
 ///    that is not `cig`'s own fails the row and says so.
 /// 4. Each answer is put into a stage c program beside that module
 ///    ([`profiled::program_with`]).
+///
+/// The side `each` makes several: the generator says which registers the
+/// bodies hold on a guess from the recorded profile
+/// (`cig_codegen::held_guesses`), and each of a sample of them
+/// ([`profiled::sample`]) gets a build from the profile made to lie
+/// about that one ([`profiled::lying_about`]).
 fn the_builds_from_a_profile(
     tools: &Tools,
     case: &Case,
@@ -1611,20 +1665,55 @@ fn the_builds_from_a_profile(
         ..Profiled::default()
     };
     let mut built = Vec::new();
+    // The section from the recorded profile, made once: the side `seen`
+    // is it, and the side `each` holds its builds to it.
+    let mut from_seen: Option<Vec<u8>> = None;
+    let truthful = |from_seen: &mut Option<Vec<u8>>| -> Result<Vec<u8>, String> {
+        if from_seen.is_none() {
+            *from_seen = Some(profiled::bodies(&tools.cherry, &module, Some(&seen))?);
+        }
+        Ok(from_seen.clone().unwrap_or_default())
+    };
     for side in sides {
-        let profile = match side {
-            profiled::Side::Seen => seen.clone(),
-            profiled::Side::Lies => profiled::lying(&seen, &parsed),
+        if *side == profiled::Side::Each {
+            let guesses = cig_codegen::held_guesses(&parsed, &seen);
+            let recorded = truthful(&mut from_seen)?;
+            counts.guesses += guesses.len();
+            let mut differs = false;
+            for (nth, at) in profiled::sample(guesses.len()).into_iter().enumerate() {
+                let lie = profiled::lying_about(&seen, &guesses[at]);
+                let section = profiled::bodies(&tools.cherry, &module, Some(&lie))?;
+                // The same bodies and resume points as from no profile.
+                profiled::changed_code_alone(&plain, &section)?;
+                // Counted only where the generator holds the register
+                // as the lie says: a lie that made it drop the guess
+                // changes the code too, and holds nothing that fails.
+                differs |=
+                    section != recorded && profiled::holds_the_lie(&parsed, &lie, &guesses[at]);
+                counts.turns += 1;
+                let (stage, folder) = profiled::EACH[nth];
+                let to = prog_at(folder);
+                profiled::program_with(prog_b, &module, &section, &to)?;
+                built.push((stage, to));
+            }
+            counts.held += usize::from(differs);
+            continue;
+        }
+        let section = match side {
+            profiled::Side::Seen => truthful(&mut from_seen)?,
+            _ => {
+                let profile = profiled::lying(&seen, &parsed);
+                profiled::bodies(&tools.cherry, &module, Some(&profile))?
+            }
         };
-        let section = profiled::bodies(&tools.cherry, &module, Some(&profile))?;
         let changed = usize::from(profiled::changed_code_alone(&plain, &section)?);
         match side {
             profiled::Side::Seen => counts.guessed += changed,
-            profiled::Side::Lies => counts.lied += changed,
+            _ => counts.lied += changed,
         }
         let to = prog_at(side.folder());
         profiled::program_with(prog_b, &module, &section, &to)?;
-        built.push((*side, to));
+        built.push((side.stage(), to));
     }
     Ok(Some(FromProfiles {
         counts,

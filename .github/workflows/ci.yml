@@ -198,9 +198,10 @@ jobs:
             esac
           fi
           # And each stage c program built from a profile (decision 0010): the one a run of the
-          # script recorded, and one that lies at every operand site. Native code has to load for
+          # script recorded, one that lies at every operand site, and, for a held guess at a time
+          # (at most three a script), one that lies about it alone. Native code has to load for
           # those builds: Linux, on x86-64 and aarch64.
-          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies; fi
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each; fi
           DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:

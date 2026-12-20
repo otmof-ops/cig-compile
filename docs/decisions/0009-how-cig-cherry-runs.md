@@ -145,6 +145,13 @@ module, and left the framing to this record.
   operand, in a body. It changes no typed entry and no site, not which
   functions get a body and not where a body is entered: the plan of
   point 5 is not told of it.
+- **With held guesses compiled (2026-12-20)** a profile also changes
+  which registers a body holds in machine registers (decision 0010,
+  sections 1 to 4), and a body that holds one on a guess is entered at
+  one more place for each of its native loops: the loop's first pc
+  (decision 0010, section 3). Under the rule `every` that pc is a
+  resume point already. Which functions get a body is still the
+  plan's alone.
 - **The generator's version moved with it:** `cig-codegen` 0.1.0 to
   0.2.0, which is in the `generator` line of `--versions` (point 3).
 - **`cig cherry warm` hands over no profile yet.** That is
