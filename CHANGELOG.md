@@ -5,6 +5,79 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-cherry` takes a profile, and compiles what a run saw**
+  (otmof-ops/cig-script#279; decision 0010's third box, but for its
+  measurement). `bodies` and `entries` take `--profile <N>`: the last N
+  bytes of standard input are a profile of the module, in the bytes
+  `cig __feedback --profile` writes, and the module or the script's
+  text is what comes before them. With one, an arithmetic, comparison
+  or index instruction that saw one type an operand is compiled for
+  that type alone, behind a test of it.
+  - **With no profile, nothing moved.** Standard input is read as it
+    was, and every body is byte for byte the body it was. A test holds
+    ten bodies whose operands are of unknown type, the sites a profile
+    can change, to fingerprints taken from the generator as it was, for
+    both machines; and once, on the way, `entries` answered the 152
+    scripts of the bench programs, the corpus and cig's examples and
+    test scripts with the bytes the compiler before this change
+    answers, under either rule and for either machine (608 answers). The test that
+    holds `bodies` to `cigcompile build --stage c` is unedited.
+  - **Which sites get a guess.** One whose record holds exactly one
+    type for each operand, for a pair the generator has code for: two
+    numbers at `+ - * /` and an ordering, two ints at `%`, an int or a
+    float at a negation, any two of null, a bool, an int and a float at
+    an equality between two values of unknown type, and a list read or
+    written by an int. A site with no record, with two types in a set,
+    or with a pair that has no code (two strings at a `+`, a map read
+    by a string) is compiled as before, and so is every field, call and
+    method call. What the compiler already proved of an operand stands,
+    whatever the profile says of it.
+  - **A guess that fails asks the interpreter at once.** Code compiled
+    with no profile asks the runtime's `quick` first, which neither
+    counts nor reports, so a guess gone stale would cost a call at
+    every execution and be built the same again. At an index the test
+    is of the index and, where the list's elements are not in view, of
+    the list. An element that is a string, or an index past the end, is
+    no failed guess, and keeps `quick` first.
+  - **Nothing else of a body changes.** The result is stored in the
+    frame as before (no register is held on a guess), the plan picks
+    the same functions, and a body is entered at the same places. A
+    typed entry has no guess.
+  - **What is refused,** with status 3 and one line: a count larger
+    than standard input, bytes that do not read as a profile
+    (`--profile 0` among them: no profile is said by leaving the option
+    out), and a profile of another module, with both hashes. For
+    `entries` the module is the one the text lowers to, which the
+    footer names.
+  - **The generator's version moved:** `cig-codegen` 0.1.0 to 0.2.0, so
+    `cig-cherry --versions` says
+    `generator cigcompile-0.5.1+cig-codegen-0.2.0+cranelift-0.137.3`.
+  - **The differential suite builds every script from a profile**
+    (`DIFF_PROFILE=seen,lies`, on in CI and in the nightly where native
+    code loads): once from the profile its own runs record, and once
+    from that profile made to say, of one side of each operand site,
+    what that side never saw (the left at an even pc, the right at an
+    odd one), so that every guess it gives fails, some at their first
+    test and some at their second. Each is a stage `c` program with a
+    body for every function, held to the tree-walker in every mode and
+    through the step-budget sweep, and held to have the bodies and
+    resume points of the build from no profile: a profile changes only
+    the code. Over the suite's scripts each adds 332 rows and about 6
+    seconds: 2,605 rows, none different. 84 scripts record a profile; a
+    guess is compiled for 53 of them from it and for 51 from the one
+    that lies, and two floors in `tests/differential.toml` hold those
+    counts (42 and 40). Over 100 generated and 100 typed generated
+    programs, both builds: 3,235 rows, none different; 185 of the 200
+    get a guess from their profile, and 185 from the one that lies. The
+    profile `__feedback` writes names the module `cig run` keeps
+    (lowered under `""`), where a program's is lowered under its file's
+    name, so the suite hands `cig-cherry` the kept module and builds
+    the program around it.
+  - Decision 0009 is amended with the framing. `cig cherry warm
+    --profile` hands a profile over (otmof-ops/cig-script#331, after
+    this repository's pin); failed guesses a step on cigo and the
+    compute programs warmed with a profile are measured next.
+
 - **A night of generated programs fails only for what it compared**
   (#119). Over the fourteen nights to 2026-12-19 the nightly
   (`differential-random`) failed on eight, and on none of them did cig

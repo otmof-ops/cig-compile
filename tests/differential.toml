@@ -32,6 +32,23 @@ loaded = 36
 ran = 4
 typed = 30
 
+# The floors of the builds from a profile (DIFF_PROFILE,
+# `builds_from_a_profile_really_compiled_guesses`). Each script is also
+# built by `cig-cherry` from the profile its own runs record (`seen`), and
+# from that profile made to say, of one side of each operand site, what
+# that side never saw (`lies`). A profile that
+# gives no site a guess leaves the code as it is with no profile, and that
+# build passes every row the build with a body for every function passes.
+# These are the fewest of the suite's own scripts whose recorded profile
+# may change the code `cig-cherry` makes of them (`guessed`), and the
+# fewest whose lying profile may (`lied`). They are counted as the warmed
+# way's are, over every case but the generated programs, and each is four
+# fifths of the count when it was set (53 and 51), raised by hand as more
+# sites get a guess.
+[profiled]
+guessed = 42
+lied = 40
+
 [[case]]
 script = "examples/hello.cig"
 runs = [

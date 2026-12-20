@@ -18,25 +18,47 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
 //! ```
+//!
+//! **A profile** (`--profile <N>`, decision 0010): what earlier runs of
+//! the module saw at its instructions, in `cig_native::profile`'s
+//! canonical bytes. It comes on standard input, after what the command
+//! reads: **the last N bytes of standard input are the profile, and
+//! the bytes before them are the module (`bodies`) or the script's
+//! text (`entries`).** With it the bodies are compiled with operand
+//! guesses: an arithmetic, comparison or index instruction that saw
+//! one type an operand gets the form for that type behind a test, and
+//! a test that fails has the interpreter run the instruction. A typed
+//! entry has no guess. Without `--profile`, standard input is read as
+//! it always was, to its end, and the answer is byte for byte what it
+//! was.
+//!
+//! The profile is read by `cig-native`'s reader and must be of the
+//! module: for `bodies` the module on standard input, for `entries`
+//! the module the text lowers to, the one whose hash the section's
+//! footer names. A count larger than standard input, bytes that do not
+//! read as a profile (no byte among them: `--profile 0`), and a
+//! profile of another module are refused, the last with both hashes.
 //!
 //! The answer is a function of standard input and the arguments alone:
 //! no file is opened, and no environment variable and no clock is read.
-//! Nothing is written to standard output before the whole answer
-//! exists.
+//! The profile is input like the rest. Nothing is written to standard
+//! output before the whole answer exists.
 //!
 //! Exit status: 0 done; 2 usage; 3 the input was not accepted (a module
 //! that does not parse, whose hash does not match, of another format
 //! version, or that does not verify; a script that is not UTF-8, does
-//! not parse, does not check, or that the lowering declines); 4 the
-//! generator failed on it, or the lowering did; 1 standard input or
-//! standard output failed.
+//! not parse, does not check, or that the lowering declines; a profile
+//! that is longer than standard input, does not read, or is of another
+//! module); 4 the generator failed on it, or the lowering did; 1
+//! standard input or standard output failed.
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
+use cig_native::profile::Profile;
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
 
@@ -62,8 +84,14 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+
+`--profile <N>`: the last N bytes of standard input are a profile of the module
+(what earlier runs saw, in cig-native's profile bytes), and the module or the
+text is what comes before them. The bodies are then compiled with guesses of the
+types it holds. A profile that does not read, or that is of another module, is
+refused with status 3.
 ";
 
 /// What a command line asks for.
@@ -71,16 +99,19 @@ usage: cig-cherry --versions
 enum Ask {
     Help,
     Versions,
-    Bodies {
-        arch: Arch,
-        rule: Rule,
-        report: bool,
-    },
-    Entries {
-        arch: Arch,
-        rule: Rule,
-        report: bool,
-    },
+    Bodies(Compile),
+    Entries(Compile),
+}
+
+/// What `bodies` and `entries` both take.
+#[derive(Debug, PartialEq, Eq)]
+struct Compile {
+    arch: Arch,
+    rule: Rule,
+    report: bool,
+    /// `--profile <N>`: how many of standard input's last bytes are a
+    /// profile.
+    profile: Option<usize>,
 }
 
 fn main() -> ExitCode {
@@ -105,8 +136,8 @@ fn main() -> ExitCode {
     match ask {
         Ok(Ask::Help) => answer(HELP.as_bytes()),
         Ok(Ask::Versions) => answer(versions().as_bytes()),
-        Ok(Ask::Bodies { arch, rule, report }) => bodies(arch, rule, report),
-        Ok(Ask::Entries { arch, rule, report }) => entries(arch, rule, report),
+        Ok(Ask::Bodies(ask)) => bodies(&ask),
+        Ok(Ask::Entries(ask)) => entries(&ask),
         Err(what) => fail(USAGE, &format!("{what} (see `cig-cherry --help`)")),
     }
 }
@@ -132,21 +163,43 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             ))
         }
     };
-    let (mut arch, mut rule, mut report) = (None, None, false);
+    let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
     while let Some(arg) = rest.next() {
         match arg {
             "--arch" => set(&mut arch, "--arch", rest.next(), &ARCHES)?,
             "--rule" => set(&mut rule, "--rule", rest.next(), &RULES)?,
+            "--profile" => {
+                let count = counted(rest.next())?;
+                if profile.replace(count).is_some() {
+                    return Err("`--profile` is given twice".to_string());
+                }
+            }
             "--report" => report = true,
             other => return Err(format!("`{command}` takes no `{other}`")),
         }
     }
     let arch = arch.ok_or_else(|| format!("`{command}` needs `--arch <x86-64|aarch64>`"))?;
-    let rule = rule.unwrap_or(Rule::Loops);
+    let ask = Compile {
+        arch,
+        rule: rule.unwrap_or(Rule::Loops),
+        report,
+        profile,
+    };
     Ok(match command {
-        "entries" => Ask::Entries { arch, rule, report },
-        _ => Ask::Bodies { arch, rule, report },
+        "entries" => Ask::Entries(ask),
+        _ => Ask::Bodies(ask),
     })
+}
+
+/// The value of `--profile`: a count of bytes, in decimal digits and
+/// nothing else.
+fn counted(value: Option<&str>) -> Result<usize, String> {
+    let value = value.ok_or("`--profile` needs a value: a count of bytes")?;
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    digits
+        .then(|| value.parse::<usize>().ok())
+        .flatten()
+        .ok_or_else(|| format!("`--profile {value}` is not a count of bytes"))
 }
 
 /// One option's value, by its name in `known`; given once.
@@ -194,34 +247,97 @@ fn versions() -> String {
     lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect()
 }
 
+/// Standard input as `--profile` cuts it: what the command reads (the
+/// module, or the script's text), and the profile's bytes after it
+/// when the command line counted any. Without `--profile` it is all
+/// the command's.
+fn cut(bytes: &[u8], profile: Option<usize>) -> Result<(&[u8], Option<&[u8]>), String> {
+    let Some(count) = profile else {
+        return Ok((bytes, None));
+    };
+    match bytes.len().checked_sub(count) {
+        Some(at) => {
+            let (before, last) = bytes.split_at(at);
+            Ok((before, Some(last)))
+        }
+        None => Err(format!(
+            "`--profile {count}` counts more bytes than standard input holds, which is {}",
+            bytes.len()
+        )),
+    }
+}
+
+/// The profile in `bytes`, read with `cig-native`'s reader and held to
+/// the module it is handed with: `module` is that module's hash, and
+/// `whose` says which module that is.
+fn profile_of(bytes: &[u8], module: [u8; 32], whose: &str) -> Result<Profile, String> {
+    let profile = Profile::from_bytes(bytes).map_err(|refused| {
+        format!(
+            "the last {} bytes of standard input do not read as a profile: {refused}",
+            bytes.len()
+        )
+    })?;
+    if profile.module != module {
+        return Err(format!(
+            "the profile is of another module: it names {}, and {whose} is {}",
+            hex(&profile.module),
+            hex(&module)
+        ));
+    }
+    Ok(profile)
+}
+
+/// A hash as its 64 hexadecimal digits.
+fn hex(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// `bodies`: the module on standard input, parsed and verified, then
-/// its bodies as a section.
-fn bodies(arch: Arch, rule: Rule, report: bool) -> ExitCode {
-    let mut bytes = Vec::new();
-    if let Err(e) = std::io::stdin().lock().read_to_end(&mut bytes) {
+/// its bodies as a section; with `--profile`, the profile after the
+/// module, read and held to it, and the bodies compiled from both.
+fn bodies(ask: &Compile) -> ExitCode {
+    let (arch, rule, report) = (ask.arch, ask.rule, ask.report);
+    let mut input = Vec::new();
+    if let Err(e) = std::io::stdin().lock().read_to_end(&mut input) {
         return fail(IO, &format!("standard input could not be read: {e}"));
     }
+    let (bytes, profile) = match cut(&input, ask.profile) {
+        Ok(cut) => cut,
+        Err(what) => return fail(REFUSED, &what),
+    };
     if bytes.is_empty() {
         return fail(
             REFUSED,
-            "standard input is empty: a bytecode module goes there",
+            match profile {
+                None => "standard input is empty: a bytecode module goes there",
+                Some(_) => {
+                    "standard input holds nothing before the profile: a bytecode module goes there"
+                }
+            },
         );
     }
     // The parser checks the header, the version and the hash over every
     // byte after it; the verifier, everything the generator's reading of
     // a function's control flow relies on.
-    let module = match bc::parse_module(&bytes) {
+    let module = match bc::parse_module(bytes) {
         Ok(m) => m,
         Err(e) => return fail(REFUSED, &format!("standard input is not a module: {e}")),
     };
-    let Some(hash) = bc::module_hash(&bytes) else {
+    let Some(hash) = bc::module_hash(bytes) else {
         return fail(REFUSED, "standard input is not a module: it has no header");
     };
     let verified = match bc::verify_module(&module) {
         Ok(v) => v,
         Err(e) => return fail(REFUSED, &format!("the module does not verify: {e}")),
     };
-    let made = match guarded(|| cig_codegen::body_section(&verified, hash, rule, arch)) {
+    let profile = match profile.map(|p| profile_of(p, hash, "the module on standard input")) {
+        None => None,
+        Some(Ok(profile)) => Some(profile),
+        Some(Err(what)) => return fail(REFUSED, &what),
+    };
+    let made = match guarded(|| {
+        cig_codegen::body_section_from(&verified, hash, rule, arch, profile.as_ref())
+    }) {
         Ok(made) => made,
         Err(Failed::Said(e)) => return fail(DEFECT, &format!("the code generator failed: {e}")),
         // The hook has said where.
@@ -234,15 +350,28 @@ fn bodies(arch: Arch, rule: Rule, report: bool) -> ExitCode {
 }
 
 /// `entries`: the script's text on standard input, lowered as `cig run`
-/// lowers it, then the section a stage c program carries for it.
-fn entries(arch: Arch, rule: Rule, report: bool) -> ExitCode {
-    let mut bytes = Vec::new();
-    if let Err(e) = std::io::stdin().lock().read_to_end(&mut bytes) {
+/// lowers it, then the section a stage c program carries for it; with
+/// `--profile`, the profile after the text, read and held to the
+/// module the text lowers to, and the bodies compiled from both.
+fn entries(ask: &Compile) -> ExitCode {
+    let (arch, rule, report) = (ask.arch, ask.rule, ask.report);
+    let mut input = Vec::new();
+    if let Err(e) = std::io::stdin().lock().read_to_end(&mut input) {
         return fail(IO, &format!("standard input could not be read: {e}"));
     }
-    let text = match std::str::from_utf8(&bytes) {
+    let (bytes, profile) = match cut(&input, ask.profile) {
+        Ok(cut) => cut,
+        Err(what) => return fail(REFUSED, &what),
+    };
+    let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
-        Err(e) => return fail(REFUSED, &format!("standard input is not UTF-8: {e}")),
+        Err(e) => {
+            let whose = match profile {
+                None => "standard input",
+                Some(_) => "the script before the profile",
+            };
+            return fail(REFUSED, &format!("{whose} is not UTF-8: {e}"));
+        }
     };
     // What `cig run` does before it keeps a module: the parse, the check
     // with no extra name, and the lowering under the file name `""` at
@@ -272,8 +401,20 @@ fn entries(arch: Arch, rule: Rule, report: bool) -> ExitCode {
             return fail(REFUSED, &format!("the script is not lowered: {what}"));
         }
     };
+    // The profile is of the module this lowering made, the one the
+    // section's footer names: the generator reads that hash where this
+    // does, and a module without one is its error to say.
+    let profile = match (profile, bc::module_hash(&lowered.bytes)) {
+        (Some(p), Some(hash)) => match profile_of(p, hash, "the module the script lowers to") {
+            Ok(profile) => Some(profile),
+            Err(what) => return fail(REFUSED, &what),
+        },
+        _ => None,
+    };
     let mode = cig_codegen::Mode::Promoted;
-    let made = match guarded(|| cig_codegen::script_section(&lowered, arch, rule, mode)) {
+    let made = match guarded(|| {
+        cig_codegen::script_section_from(&lowered, arch, rule, mode, profile.as_ref())
+    }) {
         Ok(made) => made,
         Err(Failed::Said(e)) => return fail(DEFECT, &format!("the code generator failed: {e}")),
         // The hook has said where.
@@ -445,19 +586,21 @@ mod tests {
         assert_eq!(asked(&["--help"]), Ok(Ask::Help));
         assert_eq!(
             asked(&["bodies", "--arch", "aarch64"]),
-            Ok(Ask::Bodies {
+            Ok(Ask::Bodies(Compile {
                 arch: Arch::Aarch64,
                 rule: Rule::Loops,
-                report: false
-            })
+                report: false,
+                profile: None
+            }))
         );
         assert_eq!(
             asked(&["bodies", "--report", "--rule", "every", "--arch", "x86-64"]),
-            Ok(Ask::Bodies {
+            Ok(Ask::Bodies(Compile {
                 arch: Arch::X86_64,
                 rule: Rule::Every,
-                report: true
-            })
+                report: true,
+                profile: None
+            }))
         );
         for refused in [
             &[][..],
@@ -475,19 +618,21 @@ mod tests {
     fn entries_takes_what_bodies_takes() {
         assert_eq!(
             asked(&["entries", "--arch", "x86-64"]),
-            Ok(Ask::Entries {
+            Ok(Ask::Entries(Compile {
                 arch: Arch::X86_64,
                 rule: Rule::Loops,
-                report: false
-            })
+                report: false,
+                profile: None
+            }))
         );
         assert_eq!(
             asked(&["entries", "--rule", "every", "--report", "--arch", "aarch64"]),
-            Ok(Ask::Entries {
+            Ok(Ask::Entries(Compile {
                 arch: Arch::Aarch64,
                 rule: Rule::Every,
-                report: true
-            })
+                report: true,
+                profile: None
+            }))
         );
         for refused in [
             &["entries"][..],
@@ -506,6 +651,131 @@ mod tests {
         assert_eq!(
             asked(&["bodies"]).unwrap_err(),
             "`bodies` needs `--arch <x86-64|aarch64>`"
+        );
+    }
+
+    /// `--profile` takes a count of bytes in decimal digits, once, on
+    /// either command.
+    #[test]
+    fn a_profile_is_asked_for_by_its_count_of_bytes() {
+        let with = |profile| Compile {
+            arch: Arch::X86_64,
+            rule: Rule::Loops,
+            report: false,
+            profile,
+        };
+        assert_eq!(
+            asked(&["bodies", "--arch", "x86-64", "--profile", "96"]),
+            Ok(Ask::Bodies(with(Some(96))))
+        );
+        assert_eq!(
+            asked(&["entries", "--profile", "0", "--arch", "x86-64"]),
+            Ok(Ask::Entries(with(Some(0))))
+        );
+        for (refused, says) in [
+            (
+                &["bodies", "--arch", "x86-64", "--profile"][..],
+                "`--profile` needs a value: a count of bytes",
+            ),
+            (
+                &["bodies", "--arch", "x86-64", "--profile", "+7"],
+                "`--profile +7` is not a count of bytes",
+            ),
+            (
+                &["bodies", "--arch", "x86-64", "--profile", "-1"],
+                "`--profile -1` is not a count of bytes",
+            ),
+            (
+                &["bodies", "--arch", "x86-64", "--profile", "7 "],
+                "`--profile 7 ` is not a count of bytes",
+            ),
+            (
+                &["bodies", "--arch", "x86-64", "--profile", ""],
+                "`--profile ` is not a count of bytes",
+            ),
+            (
+                &["entries", "--arch", "x86-64", "--profile", "p.cigprof"],
+                "`--profile p.cigprof` is not a count of bytes",
+            ),
+            (
+                // More than a count holds.
+                &[
+                    "bodies",
+                    "--arch",
+                    "x86-64",
+                    "--profile",
+                    "340282366920938463463374607431768211456",
+                ],
+                "`--profile 340282366920938463463374607431768211456` is not a count of bytes",
+            ),
+            (
+                &[
+                    "bodies",
+                    "--profile",
+                    "1",
+                    "--arch",
+                    "x86-64",
+                    "--profile",
+                    "1",
+                ],
+                "`--profile` is given twice",
+            ),
+        ] {
+            assert_eq!(asked(refused).unwrap_err(), says, "{refused:?}");
+        }
+    }
+
+    /// Standard input is cut at the profile's first byte, counted from
+    /// its end; without `--profile` nothing is cut.
+    #[test]
+    fn standard_input_is_cut_where_the_count_says() {
+        let input = b"module-profile";
+        assert_eq!(cut(input, None), Ok((&input[..], None)));
+        assert_eq!(
+            cut(input, Some(7)),
+            Ok((&b"module-"[..], Some(&b"profile"[..])))
+        );
+        assert_eq!(cut(input, Some(0)), Ok((&input[..], Some(&b""[..]))));
+        assert_eq!(cut(input, Some(14)), Ok((&b""[..], Some(&input[..]))));
+        assert_eq!(
+            cut(input, Some(15)).unwrap_err(),
+            "`--profile 15` counts more bytes than standard input holds, which is 14"
+        );
+        assert!(cut(b"", Some(usize::MAX)).is_err());
+    }
+
+    /// A profile is read by `cig-native`'s reader and held to the
+    /// module's hash; a refusal names what was refused, and for another
+    /// module both hashes.
+    #[test]
+    fn a_profile_is_read_and_held_to_its_module() {
+        let of = |module: [u8; 32]| Profile {
+            module,
+            quantum: 0,
+            window: 0,
+            warm: 0,
+            functions: Vec::new(),
+        };
+        let bytes = of([7; 32]).to_bytes().expect("a profile");
+        assert_eq!(profile_of(&bytes, [7; 32], "the module"), Ok(of([7; 32])));
+        let other = profile_of(&bytes, [8; 32], "the module").unwrap_err();
+        assert_eq!(
+            other,
+            format!(
+                "the profile is of another module: it names {}, and the module is {}",
+                "07".repeat(32),
+                "08".repeat(32)
+            )
+        );
+        assert_eq!(
+            profile_of(&[], [7; 32], "the module").unwrap_err(),
+            "the last 0 bytes of standard input do not read as a profile: it ends inside its header, at byte 0"
+        );
+        let mut more = bytes.clone();
+        more.push(0);
+        assert_eq!(
+            profile_of(&more, [7; 32], "the module").unwrap_err(),
+            "the last 65 bytes of standard input do not read as a profile: bytes follow its last record, at byte 64"
         );
     }
 

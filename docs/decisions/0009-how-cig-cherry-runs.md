@@ -3,9 +3,9 @@
 
 # 0009: How cig-cherry runs: an executable of its own, started by `cig cherry warm`
 
-- Status: accepted for `cig cherry warm`, 2026-12-04
+- Status: accepted for `cig cherry warm`, 2026-12-04; amended 2026-12-20 ([a profile after the input](#a-profile-after-the-input), points 1 and 5)
 - Issues: otmof-ops/cig-script#279 (decision (run)), otmof-ops/cig-script#256 (cig-cherry)
-- Related: [0007](0007-where-the-pieces-live.md) (the generator is a crate, so that cig-cherry can be an executable on it), [0008](0008-native-code-on-the-vms-frame.md) (bodies, and the plan that picks them)
+- Related: [0007](0007-where-the-pieces-live.md) (the generator is a crate, so that cig-cherry can be an executable on it), [0008](0008-native-code-on-the-vms-frame.md) (bodies, and the plan that picks them), [0010](0010-guesses-in-the-generator.md) (the guesses a profile gives, which amends this record)
 
 ## Context
 
@@ -38,7 +38,10 @@ and typed entries are linked to one another.
    key, and its output is a function of its input and its arguments.
    It has a second command, `entries`, which reads a script's text and
    writes the section a compiled program would carry: typed entries,
-   their sites, and the bodies.
+   their sites, and the bodies. Either command may be handed a profile
+   after what it reads
+   ([a profile after the input](#a-profile-after-the-input)). The
+   profile is input, and the rest of this point stands with it.
 2. **It verifies the module before the generator sees it.** The
    generator's control-flow pass assumes a verified module.
 3. **It answers `--versions` with what it was built against.**
@@ -53,7 +56,10 @@ and typed entries are linked to one another.
    CPU, at Cranelift's `speed`, with one level. `warm` is out of the
    run's path, and what it compiles was chosen as worth compiling, so
    the optimizer's fifth of compile time is spent where it buys up to a
-   tenth on arithmetic loops. It makes no guess and reads no profile.
+   tenth on arithmetic loops. It makes no guess and reads no profile,
+   unless it is handed one: with a profile it compiles the same
+   functions, entered at the same places, with the guesses of
+   [decision 0010](0010-guesses-in-the-generator.md) in them.
 6. **`warm` does not run the script.** otmof-ops/cig-script#256 says
    `cig cherry warm` "runs a script once to train its profile". There is
    no profile to train yet: cig-script's sample and kept profile
@@ -79,14 +85,88 @@ and typed entries are linked to one another.
    `cig` cuts it into bodies, signs them and writes its own cache entry;
    this repository never sees that entry's format or a key.
 
+## A profile after the input
+
+Amended 2026-12-20, with the change that built it.
+[Decision 0010](0010-guesses-in-the-generator.md) (section 6) decided
+that a profile reaches the compiler on standard input, after the
+module, and left the framing to this record.
+
+- **Both commands take `--profile <N>`: the last N bytes of standard
+  input are the profile,** in the canonical bytes of
+  `cig_native::profile`, and the bytes before them are what the
+  command reads without it. For `bodies` that is the module. For
+  `entries` it is the script's text. N is a count of bytes, in decimal
+  digits.
+- **A count, because neither input says where it ends.** A module's
+  header does not hold its length and a script's text has no end mark.
+  The profile's reader refuses any byte after its last record, so a
+  profile says where it ends and not where it begins. `cig` has the
+  profile's bytes in hand when it starts the compiler, and so their
+  count.
+- **Without `--profile`, standard input is read as it was:** to its
+  end, as one module or one text, and the answer is byte for byte what
+  it was. A `cig` that hands over no profile is answered by this
+  compiler as by the one before it. A `cig-cherry` from before the
+  option answers it with status 2, as one from before `entries` answers
+  that command.
+- **The profile is read with `cig-native`'s reader,** which takes one
+  encoding of a profile and says what it refuses and at which byte.
+- **The profile must be of the module.** For `bodies` that is the
+  module on standard input. For `entries` it is the module the text
+  lowers to, the one whose hash the section's footer names (point 7):
+  `cig` hands over the profile of the module it keeps, and a compiler
+  whose lowering makes another module refuses the profile, where
+  without one it would have written a section `cig` does not take.
+- **Three things are refused, each with status 3 and one line:**
+  - a count larger than standard input;
+  - bytes that do not read as a profile, with the reader's reason.
+    `--profile 0` is always that: no profile is said by leaving the
+    option out, and in no second way;
+  - a profile of another module, with the hash it names and the
+    module's hash both in the line.
+
+  The count is checked first, since it says where the module or the
+  script ends; then the module's refusals and the script's, which are
+  what they were; then the profile's. A profile is a hint, and one of another module would cost speed
+  and nothing else ([decision 0010](0010-guesses-in-the-generator.md),
+  section 6). It is refused all the same: handing one over is a defect
+  in whatever started the compiler, and the section compiled from it
+  would be kept with nothing to say why it is slow.
+- **The profile is input.** The compiler still opens no file, reads no
+  environment variable and no clock, and holds no key. Its answer is a
+  function of standard input and the arguments, as point 1 has it: the
+  same module, the same profile and the same arguments give the same
+  bytes on any machine.
+- **What a profile changes is
+  [decision 0010](0010-guesses-in-the-generator.md)'s** (sections 1 and
+  2). In the version that built this: the code of an arithmetic,
+  comparison or index instruction whose record holds one type an
+  operand, in a body. It changes no typed entry and no site, not which
+  functions get a body and not where a body is entered: the plan of
+  point 5 is not told of it.
+- **The generator's version moved with it:** `cig-codegen` 0.1.0 to
+  0.2.0, which is in the `generator` line of `--versions` (point 3).
+- **`cig cherry warm` hands over no profile yet.** That is
+  `otmof-ops/cig-script`'s decision 0008. Until it does, the tests and
+  the differential suite are what start the compiler with one.
+
 ## What stays exact
 
-The bodies are byte for byte the bodies `cigcompile build --stage c`
-makes for the same module, and a test holds them to it. The typed
-entries and their sites are the ones it makes for the same text, from
-the one function both call, and a test holds them to it too. So
+**With no profile,** the bodies are byte for byte the bodies
+`cigcompile build --stage c` makes for the same module, and a test
+holds them to it. The typed entries and their sites are the ones it
+makes for the same text, from the one function both call, and a test
+holds them to it too. So
 [decision 0008](0008-native-code-on-the-vms-frame.md)'s exactness is
 this one's. The compiler is not in `cig`.
+
+**With a profile,** the typed entries and their sites are the same
+bytes, and the bodies are held to the tree-walker by the differential
+suite: every script built from the profile its own runs recorded, and
+from that profile made to say what no run saw
+([decision 0010](0010-guesses-in-the-generator.md), "What stays
+exact").
 
 ## What it costs
 
@@ -112,6 +192,14 @@ this one's. The compiler is not in `cig`.
 - **A level without the optimizer.** A case only where compiling is in a
   run's path.
 - **Running the script in `warm`.** Point 6.
+- **A length before the module, or one container around both.** Either
+  changes what the compiler reads when there is no profile, and a `cig`
+  that hands over none would need the new compiler to say so.
+- **The profile first.** Its reader finds where it ends, so no count
+  would be needed. But then the first bytes of standard input say
+  whether a profile is there, and a module that begins as a profile
+  does, or a text that does, is read as one: the command line would no
+  longer say what standard input holds.
 
 ## What would change it
 
@@ -198,3 +286,6 @@ run's output held to the program's expected output:
 - [x] The suite's warmed runs call typed entries, with no script
       falling back to its loops (4,381 rows, none different; 143
       scripts ran a typed entry, 38 of the suite's own 46).
+- [x] `bodies` and `entries` take a profile after their input
+      (`--profile <N>`), refuse one that does not read or is of another
+      module, and with none answer byte for byte as before.

@@ -244,6 +244,44 @@ same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
 
+**From a profile** (`DIFF_PROFILE=seen,lies`). With a profile of a
+script's module, `cig-cherry` compiles an arithmetic, comparison or
+index instruction that saw one type an operand for that type alone,
+behind a test ([decision 0010](decisions/0010-guesses-in-the-generator.md)).
+The suite makes two more stage `c` programs of each script that way.
+For `seen` it records the profile itself: `cig __feedback --profile`
+for every run of the case in every mode, with the case's files and
+arguments, the records joined. So the guesses are of what the runs
+then meet, and the code behind each test runs. For `lies` it changes
+one side of every operand site of that profile to a type that side
+never saw, and keeps what the other side saw: the left at an even pc
+and the right at an odd one, so that some guesses fail at their first
+test and some pass it and fail at the second (a float beside the int
+that was added; a list read by an int where a string was). Those
+tests fail whenever they run, and the interpreter runs the
+instruction. A build from a profile is held to have the same bodies
+and resume points as the build from none: a profile changes only the
+code. Each program has a body for every
+function and is held to the same `cig run`, in every mode and through
+the step-budget sweep.
+
+The module `cig-cherry` is handed is the one `cig run` keeps for the
+script, lowered under the name `""`, because that is the module
+`__feedback` records and a profile names its module by its hash. A
+compiled program's own module is lowered under its file's name: the
+same functions and the same code, another hash. So the suite lowers
+the script as `cig run` does and puts that module and `cig-cherry`'s
+answer into the stage `b` program it built. `cig-cherry` refuses a
+profile of another module, so a lowering in the suite that is not
+cig's own fails the script's row with both hashes.
+
+A profile that gives no site a guess leaves the code as it is with
+none, and such a build passes whatever the build with a body for
+every function passes. So two counts are held to floors in
+`tests/differential.toml`: `guessed`, the scripts whose recorded
+profile changed the code `cig-cherry` made, and `lied`, those whose
+lying profile did. The suite's last lines print both.
+
 **Warmed** (`DIFF_WARMED`). `cig cherry warm` compiles a script's
 typed entries (a function compiled whole for a row of argument types)
 and its planned loops once, with [`cig-cherry`](commands.md#cig-cherry),
@@ -406,7 +444,11 @@ module becomes a section's bytes. For `entries` it parses, checks and
 lowers a script's text with cig's own front end and calls
 `cig_codegen::script_section`, the function `cigcompile build --stage c`
 calls for the same work, so a compiled program's section and `entries`'
-answer cannot drift apart. It shares nothing else with `cigcompile
+answer cannot drift apart. With `--profile` it cuts the profile from
+the end of standard input, reads it with `cig-native`'s reader, holds
+it to the module's hash, and calls the same two functions with it
+(`body_section_from`, `script_section_from`; with no profile they are
+the two above). It shares nothing else with `cigcompile
 build` ([its command line](commands.md#cig-cherry)).
 
 ## The tests

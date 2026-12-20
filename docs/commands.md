@@ -400,8 +400,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -415,7 +415,7 @@ level 1
 bytecode 2
 section 2
 interface 2
-generator cigcompile-0.5.1+cig-codegen-0.1.0+cranelift-0.137.3
+generator cigcompile-0.5.1+cig-codegen-0.2.0+cranelift-0.137.3
 arch x86-64 aarch64
 ```
 
@@ -447,11 +447,11 @@ function gets a body it writes nothing at all.
   `total bodies <n> functions <m> bytes <b>`. Without it a run that
   succeeds writes nothing there.
 
-A body here is, byte for byte, the body `cigcompile build --stage c`
-makes of the same module. Bodies are all `bodies` makes: an entry (a
-function compiled whole for its argument types) is compiled from the
-script, which a module does not carry. The module is parsed and
-verified before the generator sees it.
+With no profile, a body here is, byte for byte, the body `cigcompile
+build --stage c` makes of the same module. Bodies are all `bodies`
+makes: an entry (a function compiled whole for its argument types) is
+compiled from the script, which a module does not carry. The module
+is parsed and verified before the generator sees it.
 
 **`entries`** reads one script's text, whole, from standard input, and
 writes the section a stage `c` program carries for that text: its
@@ -471,11 +471,32 @@ script gets neither an entry nor a body it writes nothing at all.
   `fn<i> none: <why>`, and then
   `total entries <n> bodies <n> functions <m> bytes <b>`.
 
-The code, the entries, the sites and the bodies are, byte for byte,
-those of the program `cigcompile build --stage c` makes of the same
-text: one function of the generator makes both. Only the footer's
-module hash differs, because a program is lowered under its file's
-name and a script under `""`.
+With no profile, the code, the entries, the sites and the bodies are,
+byte for byte, those of the program `cigcompile build --stage c` makes
+of the same text: one function of the generator makes both. Only the
+footer's module hash differs, because a program is lowered under its
+file's name and a script under `""`.
+
+**`--profile <N>`**, on either command, says that the last N bytes of
+standard input are a profile: what earlier runs of the module saw at
+its instructions, in the bytes of `cig_native::profile` (what
+`cig __feedback --profile` writes). The bytes before them are what the
+command reads without the option: the module for `bodies`, the
+script's text for `entries`. N is a count of bytes in decimal digits.
+
+- With a profile, the bodies are compiled with guesses. An arithmetic,
+  comparison or index instruction that saw one type an operand gets
+  the code for that type behind a test of it, and where the test
+  fails the interpreter runs that instruction. An instruction that
+  saw more than one type, or that the profile holds no record of, is
+  compiled as it is without a profile.
+- The profile changes no typed entry and no site, and not which
+  functions get a body or where a body is entered.
+- The profile must be of the module: for `bodies` the module on
+  standard input, for `entries` the module the text lowers to, whose
+  hash the footer names.
+- Without `--profile`, standard input is read to its end as the module
+  or the text, and the answer is byte for byte what it is above.
 
 Either command's answer depends on standard input and the arguments
 alone. The executable opens no file and reads no environment variable
@@ -490,7 +511,7 @@ in one line on standard error.
 | `0` | done: a section, or nothing where there is nothing to compile |
 | `1` | standard input could not be read, or standard output could not be written (a reader that has gone gets no line) |
 | `2` | a usage error. A `cig-cherry` from before `entries` answers that command with this, which is how cig tells an older compiler |
-| `3` | the input was not accepted. A module: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify. A script: it is not UTF-8, does not parse, does not check, or holds something the lowering does not take |
+| `3` | the input was not accepted. A module: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify. A script: it is not UTF-8, does not parse, does not check, or holds something the lowering does not take. A profile: `--profile` counts more bytes than standard input holds, the bytes do not read as a profile (`--profile 0` never does), or the profile is of another module, which the line says with both hashes |
 | `4` | the code generator failed on the input, or the lowering did: a defect |
 
 What it compiles is held to the tree-walker by the differential suite,

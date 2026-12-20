@@ -235,7 +235,11 @@ section a stage `c` program would carry for it: typed entries (functions
 compiled whole for their argument types), their sites, and the bodies. It
 lowers the text as `cig run` does and names the module that made in the
 section's footer, so a cig takes the answer only when that is the module it
-keeps. Its command line is in [Commands](docs/commands.md#cig-cherry). The differential suite runs every
+keeps. Either command takes a profile of the module after its input
+(`--profile <N>`: what earlier runs saw at each instruction), and then
+compiles the bodies with guesses of the types it holds; with none, its
+answer is what it was. Its command line is in
+[Commands](docs/commands.md#cig-cherry). The differential suite runs every
 script that way too, warmed and then under `cig run`, holds each run to the
 tree-walker, and counts the runs that loaded native code and the runs that
 called a typed entry

@@ -32,6 +32,15 @@
 //! no unordered map, reads no clock and detects no host CPU.
 //! Specializations are sorted by `(module_index, row)` before
 //! compilation; bodies come first, then entries.
+//!
+//! ## A profile
+//!
+//! A body may be compiled with a profile of the module beside it
+//! ([`bodies_from`], [`body_section_from`], [`script_section_from`]):
+//! what earlier runs saw at its instructions, in
+//! [`cig_native::profile`]'s form. It is one more input, and the same
+//! inputs still give the same bytes. With none, the bytes are what they
+//! are without the question.
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -44,6 +53,7 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 
 mod body;
 pub mod flow;
+mod guess;
 mod isa;
 mod link;
 pub mod live;
@@ -52,7 +62,11 @@ mod plan;
 mod qualify;
 pub mod types;
 
-pub use body::{bodies, bodies_as, body_section, Bodies, BodyOutcome, BodySection, Mode};
+pub use body::{
+    bodies, bodies_as, bodies_from, body_section, body_section_from, Bodies, BodyOutcome,
+    BodySection, Mode,
+};
+pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
 pub use isa::{target as target_isa, triple_of, IsaError};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
@@ -382,6 +396,22 @@ pub fn script_section(
     rule: Rule,
     mode: Mode,
 ) -> Result<ScriptSection, Error> {
+    script_section_from(lowered, arch, rule, mode, None)
+}
+
+/// [`script_section`], with operand guesses compiled into the bodies
+/// from `profile`: what earlier runs of the module `lowered` holds saw
+/// ([`bodies_from`]). A typed entry is compiled from the IR for a row
+/// of argument types and has no guess: the profile changes no entry
+/// and no site. With no profile the section is [`script_section`]'s
+/// own, byte for byte.
+pub fn script_section_from(
+    lowered: &cigscript::lower::Lowered,
+    arch: Arch,
+    rule: Rule,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Result<ScriptSection, Error> {
     let types = cigscript::lower::cir::infer::infer(&lowered.cir);
     // The module's index of each IR function that is one function of it.
     let mut index = BTreeMap::new();
@@ -397,7 +427,7 @@ pub fn script_section(
     let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
         .map_err(|e| Error::Module(format!("the module it made does not read ({e})")))?;
     let made = compile(&lowered.cir, &types, &index, module, arch)?;
-    let mut bodied = bodies_as(&parsed, rule, arch, mode)?;
+    let mut bodied = bodies_from(&parsed, rule, arch, mode, profile)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;

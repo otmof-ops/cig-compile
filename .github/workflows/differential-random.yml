@@ -97,6 +97,9 @@ jobs:
           PARTS: ${{ matrix.parts }}
         run: |
           set -o pipefail
+          # And each stage c program built from a profile (decision 0010): the one a run of it
+          # recorded, and one that lies at every operand site, where native code loads.
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies; fi
           case "$COUNT" in
             '' | *[!0-9]*) echo "::error::programs to run is not a whole number: '$COUNT'"; exit 1 ;;
           esac
