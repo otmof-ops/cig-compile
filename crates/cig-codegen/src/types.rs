@@ -35,7 +35,8 @@
 //! - A cell register (`A` of any `cellnew`): every pc. The interpreter
 //!   reads and writes the cell, and the closures that captured it share
 //!   whatever is in it.
-//! - At pc 0: every register.
+//! - At pc 0: every register. ([`infer_with`] alone has one that is
+//!   not: a register with a guess of what the call left in it.)
 //! - At every handler entry (`handler_pc` and `finally_pc`): every
 //!   register. These pcs are reached from an unknown pc of the handler's
 //!   range.
@@ -50,7 +51,7 @@
 //! uses this to tell which registers it may keep in machine registers
 //! across the call, and which it must write back first.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function};
@@ -101,6 +102,28 @@ impl Ty {
     }
 }
 
+/// The types a profile's records give where the pass has none (decision
+/// 0010, sections 1 and 2): the guesses a body holds registers on.
+/// [`crate::guess`] says which a function gets; [`infer_with`] takes one
+/// only where the pass itself has the register as [`Ty::Any`], so a
+/// proof always stands over a guess.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seeds {
+    /// By register: the type of what the call left in it, at pc 0.
+    pub entry: BTreeMap<u32, Ty>,
+    /// By the pc of an instruction and a register it writes: the type
+    /// of what it leaves there when the bytecode goes on at the next
+    /// pc.
+    pub after: BTreeMap<(u32, u32), Ty>,
+}
+
+impl Seeds {
+    /// No guess at all.
+    pub fn is_empty(&self) -> bool {
+        self.entry.is_empty() && self.after.is_empty()
+    }
+}
+
 /// Every register's type at every instruction.
 #[derive(Clone, Debug)]
 pub struct Types {
@@ -122,6 +145,16 @@ pub struct Types {
     cells: BTreeSet<u32>,
     /// The function has a handler: every register is `Any` on every edge.
     handlers: bool,
+    /// The guesses the pass was given ([`infer_with`]); none from
+    /// [`infer`].
+    seeds: Seeds,
+    /// The guesses it took: the registers guessed at pc 0, and each
+    /// `(pc, register)` guessed after an instruction.
+    taken_entry: BTreeSet<u32>,
+    taken_after: BTreeSet<(u32, u32)>,
+    /// The rows of the pass with no guess, kept when a guess was taken:
+    /// what holds whoever runs the code ([`Types::proven_before`]).
+    proven: Option<Vec<Vec<Ty>>>,
 }
 
 impl Types {
@@ -138,6 +171,24 @@ impl Types {
     pub fn before(&self, pc: u32) -> &[Ty] {
         match self.pcs.binary_search(&pc) {
             Ok(i) => &self.before[i],
+            Err(_) => &[],
+        }
+    }
+
+    /// Each register's type just before the instruction at `pc` as the
+    /// pass proves it from the module alone, with no guess taken: what
+    /// holds on every run, by the interpreter too, whatever a profile
+    /// says. [`Types::before`] is the same row when no guess was taken.
+    ///
+    /// A fact that must hold for whoever runs an instruction is read
+    /// from here: a guessed type holds only where machine code has
+    /// compared the tag, and the interpreter compares none.
+    pub fn proven_before(&self, pc: u32) -> &[Ty] {
+        let Some(rows) = &self.proven else {
+            return self.before(pc);
+        };
+        match self.pcs.binary_search(&pc) {
+            Ok(i) => &rows[i],
             Err(_) => &[],
         }
     }
@@ -161,8 +212,99 @@ impl Types {
             return vec![Ty::Any; self.reg_count as usize];
         }
         let d = self.code[i];
-        transfer_edge(&d, &self.before[i], to, &self.kty, &self.cells)
+        seeded_edge(&d, &self.before[i], to, &self.kty, &self.cells, &self.seeds).0
     }
+
+    /// The registers whose type on the edge from `from` to `to` is a
+    /// guess taken there, each with its guessed type: the instruction
+    /// at `from` wrote them, the pass has what it wrote as anything,
+    /// and a profile's records give it one type. The code that goes
+    /// that way compares each one's tag before it relies on the type.
+    /// Empty on every edge but an instruction's fall-through, and
+    /// everywhere when the pass was given no guess.
+    pub fn guarded_on(&self, from: u32, to: u32) -> Vec<(u32, Ty)> {
+        if self.seeds.after.is_empty() || self.handlers {
+            return Vec::new();
+        }
+        let Ok(i) = self.pcs.binary_search(&from) else {
+            return Vec::new();
+        };
+        let d = self.code[i];
+        seeded_edge(&d, &self.before[i], to, &self.kty, &self.cells, &self.seeds).1
+    }
+
+    /// Whether any type here is a guess, or rests on one: the pass took
+    /// at least one of the guesses it was given. When it took none the
+    /// types are the ones [`infer`] gives.
+    pub fn guessed(&self) -> bool {
+        !self.taken_entry.is_empty() || !self.taken_after.is_empty()
+    }
+
+    /// The guesses the pass took: the registers guessed at pc 0, and
+    /// each `(pc, register)` guessed after the instruction at that pc.
+    pub fn taken(&self) -> (&BTreeSet<u32>, &BTreeSet<(u32, u32)>) {
+        (&self.taken_entry, &self.taken_after)
+    }
+}
+
+/// The registers the instruction `d` writes when the bytecode goes on at
+/// `to` after it: [`writes`]' registers, less the ones an instruction
+/// with two ways on writes only on the other way (`testset`, `forprep`
+/// and `iternext` write where they fall through, `forloop` where it
+/// jumps back). Where both ways reach `to`, only what both write.
+pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
+    let fell = to == d.pc + d.width;
+    let jumped = crate::flow::target_of(d) == Some(to);
+    let (on_fall, on_jump) = match d.op {
+        Op::TESTSET | Op::FORPREP | Op::ITERNEXT => (true, false),
+        Op::FORLOOP => (false, true),
+        _ => (true, true),
+    };
+    let written = match (fell, jumped) {
+        (true, true) => on_fall && on_jump,
+        (true, false) => on_fall,
+        _ => on_jump,
+    };
+    match written {
+        true => writes(d).regs.into_iter().map(|(r, _)| r).collect(),
+        // `forprep` writes nothing where it jumps; `forloop`'s and
+        // `iternext`'s registers are all written on the one way.
+        false => Vec::new(),
+    }
+}
+
+/// [`transfer_edge`], then the guesses of `seeds` this edge takes: the
+/// row, and the registers guessed with their types. A guess is taken
+/// for a register the instruction writes on its fall-through, where the
+/// pass has what it wrote as [`Ty::Any`] and the register carries no
+/// cell.
+fn seeded_edge(
+    d: &DecodedInstr,
+    in_row: &[Ty],
+    to: u32,
+    kty: &[Ty],
+    cells: &BTreeSet<u32>,
+    seeds: &Seeds,
+) -> (Vec<Ty>, Vec<(u32, Ty)>) {
+    let mut out = transfer_edge(d, in_row, to, kty, cells);
+    let mut taken = Vec::new();
+    let falls = to == d.pc + d.width && crate::flow::target_of(d) != Some(to);
+    if seeds.after.is_empty() || !falls {
+        return (out, taken);
+    }
+    for r in written_on(d, to) {
+        let Some(t) = seeds.after.get(&(d.pc, r)).copied() else {
+            continue;
+        };
+        if cells.contains(&r) {
+            continue;
+        }
+        if let Some(slot) = out.get_mut(r as usize).filter(|slot| **slot == Ty::Any) {
+            *slot = t;
+            taken.push((r, t));
+        }
+    }
+    (out, taken)
 }
 
 /// The registers an instruction reads. The order is the order the operands
@@ -394,6 +536,24 @@ pub fn writes(d: &DecodedInstr) -> Writes {
 
 /// The forward data-flow pass.
 pub fn infer(f: &Function, flow: &Flow) -> Types {
+    infer_with(f, flow, &Seeds::default())
+}
+
+/// [`infer`], with the guesses of `seeds` taken where the pass has no
+/// type of its own (decision 0010, section 1).
+///
+/// - **At pc 0** a register with an entry guess has the guessed type
+///   where the pass has it as [`Ty::Any`].
+/// - **After an instruction**, on its fall-through, a register it
+///   writes that the pass has as [`Ty::Any`] has its guessed type
+///   ([`Types::guarded_on`] lists them: the code compares each tag).
+/// - Everything else is the pass's own rule, so a type computed from a
+///   guessed register is a fact that rests on a guess.
+///
+/// A cell register takes no guess, and a function with a handler takes
+/// none. With `seeds` empty, or none of them taken
+/// ([`Types::guessed`]), the result is [`infer`]'s.
+pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
     let reg_count = f.reg_count;
     let pcs = flow.pcs.clone();
 
@@ -410,6 +570,10 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
                 kty: Vec::new(),
                 cells: flow.cells.clone(),
                 handlers: flow.handlers,
+                seeds: Seeds::default(),
+                taken_entry: BTreeSet::new(),
+                taken_after: BTreeSet::new(),
+                proven: None,
             };
         }
     };
@@ -441,6 +605,10 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
             kty,
             cells: flow.cells.clone(),
             handlers: true,
+            seeds: Seeds::default(),
+            taken_entry: BTreeSet::new(),
+            taken_after: BTreeSet::new(),
+            proven: None,
         };
     }
 
@@ -450,6 +618,15 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
     // pc 0: every register is Any (a call can put anything there).
     if n_pcs > 0 {
         before[0] = vec![Ty::Any; reg_count as usize];
+        // A guess of what the call left: the landings compare its tag.
+        for (r, t) in &seeds.entry {
+            if flow.cells.contains(r) {
+                continue;
+            }
+            if let Some(slot) = before[0].get_mut(*r as usize) {
+                *slot = *t;
+            }
+        }
     }
     // Every handler entry pc: every register is Any. (Dead code with
     // handlers off, kept for parallel structure if handlers is later made
@@ -475,7 +652,7 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
         edges.sort();
         edges.dedup();
         for to in edges {
-            let out_row = transfer_edge(&d, &in_row, to, &kty, &flow.cells);
+            let (out_row, _) = seeded_edge(&d, &in_row, to, &kty, &flow.cells, seeds);
             if let Ok(j) = pcs.binary_search(&to) {
                 let merged = join_rows(&before[j], &out_row);
                 if merged != before[j] {
@@ -496,6 +673,31 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
         }
     }
 
+    // The guesses taken, read from the rows as they ended: at pc 0 a
+    // register that still has its guessed type (a jump back to pc 0
+    // with another type joins it away), and on each edge what
+    // `seeded_edge` took.
+    let mut taken_entry = BTreeSet::new();
+    let mut taken_after = BTreeSet::new();
+    if !seeds.is_empty() {
+        for (r, t) in &seeds.entry {
+            let held = before.first().and_then(|row| row.get(*r as usize));
+            if held == Some(t) && !flow.cells.contains(r) {
+                taken_entry.insert(*r);
+            }
+        }
+        for (i, d) in code.iter().enumerate() {
+            let to = d.pc + d.width;
+            let (_, taken) = seeded_edge(d, &before[i], to, &kty, &flow.cells, seeds);
+            taken_after.extend(taken.into_iter().map(|(r, _)| (d.pc, r)));
+        }
+    }
+
+    // With a guess taken, the pass once more with none: the rows that
+    // hold for whoever runs the code.
+    let proven =
+        (!taken_entry.is_empty() || !taken_after.is_empty()).then(|| infer(f, flow).before);
+
     Types {
         reg_count,
         pcs,
@@ -504,6 +706,10 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
         kty,
         cells: flow.cells.clone(),
         handlers: false,
+        seeds: seeds.clone(),
+        taken_entry,
+        taken_after,
+        proven,
     }
 }
 

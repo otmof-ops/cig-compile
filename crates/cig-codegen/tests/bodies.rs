@@ -887,9 +887,20 @@ fn every(m: &Module, arch: Arch, profile: Option<&Profile>) -> cig_codegen::Bodi
     bodies_from(m, Rule::Every, arch, Mode::Promoted, profile).expect("bodies")
 }
 
+/// [`every`], with every register kept in the frame: no register is
+/// held, on a proof or on a guess.
+fn framed(m: &Module, arch: Arch, profile: Option<&Profile>) -> cig_codegen::Bodies {
+    bodies_from(m, Rule::Every, arch, Mode::Frame, profile).expect("bodies")
+}
+
 /// Decision 0010, section 2, site by site: a record of one tag a side
 /// for a pair the generator has a form for changes the site's code, and
 /// nothing else a profile can hold changes a byte.
+///
+/// The cases are built with every register in the frame
+/// ([`Mode::Frame`]), where a profile gives operand guesses and nothing
+/// else. With registers held, a register one of whose readers saw one
+/// tag is held on it as well, whatever the pair: `held` below.
 #[test]
 fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
     let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
@@ -1048,15 +1059,20 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
     ];
     for arch in [Arch::X86_64, Arch::Aarch64] {
         for (what, m, seen, guessed) in &cases {
-            let plain = every(m, arch, None);
             assert_eq!(
-                plain.code,
+                every(m, arch, None).code,
                 bodies_as(m, Rule::Every, arch, Mode::Promoted)
                     .unwrap()
                     .code,
                 "{arch:?} {what}: no profile is the body there was"
             );
-            let from = every(m, arch, Some(&profile_of(0, vec![(0, seen.clone())])));
+            let plain = framed(m, arch, None);
+            assert_eq!(
+                plain.code,
+                bodies_as(m, Rule::Every, arch, Mode::Frame).unwrap().code,
+                "{arch:?} {what}: no profile is the body there was"
+            );
+            let from = framed(m, arch, Some(&profile_of(0, vec![(0, seen.clone())])));
             assert_eq!(
                 from.code != plain.code,
                 *guessed,
@@ -1072,7 +1088,6 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
         // No record of the site: none of the function, one of another
         // function, one of another pc, and a profile of nothing.
         let m = two_args(Op::ADD);
-        let plain = every(&m, arch, None);
         let ints = || operands(int, int);
         for (what, p) in [
             ("no site", profile_of(0, Vec::new())),
@@ -1086,15 +1101,19 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
                 },
             ),
         ] {
-            assert_eq!(
-                every(&m, arch, Some(&p)).code,
-                plain.code,
-                "{arch:?}: {what}"
-            );
+            for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+                assert_eq!(
+                    bodies_from(&m, Rule::Every, arch, mode, Some(&p))
+                        .unwrap()
+                        .code,
+                    bodies_as(&m, Rule::Every, arch, mode).unwrap().code,
+                    "{arch:?} {mode:?}: {what}"
+                );
+            }
         }
         // A guess is a function of the profile: the same one, the same
         // bytes; another pair, other bytes.
-        let of = |seen: Seen| every(&m, arch, Some(&profile_of(0, vec![(0, seen)]))).code;
+        let of = |seen: Seen| framed(&m, arch, Some(&profile_of(0, vec![(0, seen)]))).code;
         assert_eq!(of(ints()), of(ints()), "{arch:?}");
         assert_ne!(of(ints()), of(operands(float, float)), "{arch:?}");
         assert_ne!(
@@ -1112,6 +1131,202 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
         let p = profile_of(0, vec![(6, seen)]);
         let from = bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&p)).unwrap();
         assert_eq!(from.code, plain.code);
+    }
+}
+
+// ----- held guesses (decision 0010, sections 1 to 4) -------------------------
+
+/// `fn(xs, k) { t = 0.0; for i in 0..3 { t = t + xs[i] * k }; return t }`.
+///
+/// ```text
+/// 0 loadk R2, 0.0      t
+/// 1 loadint R3, 0      the window: start,
+/// 2 loadint R4, 3        limit,
+/// 3 loadint R5, 1        step
+/// 4 forprep R3 -> 11
+/// 5 steps 1, 1         <- the loop
+/// 6 getindex R7, R0, R6
+/// 7 nop                the read's position
+/// 8 mul R8, R7, R1
+/// 9 add R2, R2, R8
+/// 10 forloop R3 -> 5
+/// 11 ret R2
+/// ```
+fn scale() -> Module {
+    let mut f = function(
+        9,
+        2,
+        vec![
+            Instr::abx(Op::LOADK, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 0),
+            Instr::asbx(Op::LOADINT, 4, 3),
+            Instr::asbx(Op::LOADINT, 5, 1),
+            Instr::asbx(Op::FORPREP, 3, 6),
+            steps(1, 1),
+            Instr::abc(Op::GETINDEX, 7, 0, 6),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::MUL, 8, 7, 1),
+            Instr::abc(Op::ADD, 2, 2, 8),
+            Instr::asbx(Op::FORLOOP, 3, -6),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Float(0.0)];
+    module(f)
+}
+
+/// What runs of [`scale`] on a list of floats and a float record: the
+/// read saw a list and an int, the product and the sum two floats.
+fn scale_seen() -> Profile {
+    let floats = || operands(TagSet::FLOAT, TagSet::FLOAT);
+    profile_of(
+        0,
+        vec![
+            (6, operands(TagSet::LIST, TagSet::INT)),
+            (8, floats()),
+            (9, floats()),
+        ],
+    )
+}
+
+/// A function with forty adds and then a loop that squares its second
+/// argument: enough straight work that its body is entered at its first
+/// instruction and runs into the loop in machine code.
+///
+/// ```text
+/// 0 loadint R2, 1
+/// 1..=40 add R2, R2, R2
+/// 41 loadint R3, 0     the window: start,
+/// 42 loadint R4, 3       limit,
+/// 43 loadint R5, 1       step
+/// 44 forprep R3 -> 49
+/// 45 steps 1, 1        <- the loop
+/// 46 mul R7, R1, R1
+/// 47 add R2, R2, R6
+/// 48 forloop R3 -> 45
+/// 49 ret R2
+/// ```
+fn work_then_a_loop() -> Module {
+    let mut code = vec![Instr::asbx(Op::LOADINT, 2, 1)];
+    code.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 2, 2, 2), 40));
+    code.extend([
+        Instr::asbx(Op::LOADINT, 3, 0),
+        Instr::asbx(Op::LOADINT, 4, 3),
+        Instr::asbx(Op::LOADINT, 5, 1),
+        Instr::asbx(Op::FORPREP, 3, 4),
+        steps(1, 1),
+        Instr::abc(Op::MUL, 7, 1, 1),
+        Instr::abc(Op::ADD, 2, 2, 6),
+        Instr::asbx(Op::FORLOOP, 3, -4),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ]);
+    with_child(function(8, 2, code))
+}
+
+/// Decision 0010, section 2, on real functions: which registers a
+/// profile's records hold, as [`cig_codegen::held_guesses`] reports
+/// them.
+#[test]
+fn a_profile_holds_the_registers_whose_readers_saw_one_holdable_tag() {
+    use cig_native::value;
+    let held = |m: &Module, p: &Profile| -> Vec<(u32, u32, u8)> {
+        cig_codegen::held_guesses(m, p)
+            .into_iter()
+            .map(|g| (g.func, g.reg, g.tag))
+            .collect()
+    };
+    // `k` (R1) is what the call left and the product reads it as a
+    // float; the element (R7) is written by the read and the product
+    // reads it as a float. The product (R8) and the sum (R2) are floats
+    // the pass derives from those, and the loop's variable (R6) is a
+    // proven int: none of the three is a guess. The list (R0) is no
+    // value a machine register holds.
+    let seen = scale_seen();
+    assert_eq!(
+        held(&scale(), &seen),
+        vec![(0, 1, value::FLOAT), (0, 7, value::FLOAT)]
+    );
+    let guesses = cig_codegen::held_guesses(&scale(), &seen);
+    assert_eq!(guesses[0].sites, vec![(8, true)], "the product's right");
+    assert_eq!(guesses[1].sites, vec![(8, false)], "the product's left");
+    // A function with a burn holds nothing, whatever its records say.
+    let mut burning = scale();
+    burning.main.requires_burn = true;
+    assert_eq!(held(&burning, &seen), Vec::new());
+    // A profile of another function holds nothing here.
+    let mut elsewhere = scale_seen();
+    elsewhere.functions[0].index = 3;
+    assert_eq!(held(&scale(), &elsewhere), Vec::new());
+    // Two sites that read one register as two types: the join is two
+    // tags, and nothing is held.
+    let m = module(function(
+        4,
+        2,
+        vec![
+            Instr::abc(Op::ADD, 2, 0, 1),
+            Instr::abc(Op::MUL, 3, 0, 1),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ],
+    ));
+    let two = profile_of(
+        0,
+        vec![
+            (0, operands(TagSet::INT, TagSet::INT)),
+            (1, operands(TagSet::FLOAT, TagSet::FLOAT)),
+        ],
+    );
+    assert_eq!(held(&m, &two), Vec::new());
+    // The same two sites agreeing hold both arguments.
+    let one = profile_of(
+        0,
+        vec![
+            (0, operands(TagSet::INT, TagSet::INT)),
+            (1, operands(TagSet::INT, TagSet::INT)),
+        ],
+    );
+    assert_eq!(held(&m, &one), vec![(0, 0, value::INT), (0, 1, value::INT)]);
+}
+
+/// Decision 0010, section 3: in a body that holds a guess, the first pc
+/// of a loop is a resume point where that pc is native. With no
+/// profile, and with one that holds nothing, the body is entered where
+/// it was.
+#[test]
+fn in_a_body_that_holds_a_guess_a_native_loops_first_pc_is_a_resume_point() {
+    let m = work_then_a_loop();
+    let plain = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+    assert_eq!(plain.bodies.len(), 1);
+    assert_eq!(plain.bodies[0].func, 1);
+    assert_eq!(
+        plain.bodies[0].resumes,
+        vec![0],
+        "native from its first instruction into the loop: no way back in"
+    );
+    let floats = profile_of(1, vec![(46, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+    let held =
+        bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&floats)).expect("bodies");
+    assert_eq!(held.bodies[0].resumes, vec![0, 45], "the loop's first pc");
+    assert_eq!(
+        held.report[1].inline, plain.report[1].inline,
+        "the same plan"
+    );
+    // A record that holds nothing (two strings were multiplied: no
+    // machine register holds one) leaves the resume points alone, and
+    // so do the modes that hold no register.
+    let strings = profile_of(1, vec![(46, operands(TagSet::STR, TagSet::STR))]);
+    let from = bodies_from(
+        &m,
+        Rule::Loops,
+        Arch::X86_64,
+        Mode::Promoted,
+        Some(&strings),
+    )
+    .expect("bodies");
+    assert_eq!(from.bodies[0].resumes, vec![0]);
+    assert_eq!(from.code, plain.code);
+    for mode in [Mode::Frame, Mode::Checked] {
+        let from = bodies_from(&m, Rule::Loops, Arch::X86_64, mode, Some(&floats)).expect("bodies");
+        assert_eq!(from.bodies[0].resumes, vec![0], "{mode:?}");
     }
 }
 
@@ -1232,10 +1447,13 @@ const GENERATOR: &str = "0.2.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint for x86-64 and
-/// for aarch64.
+/// for aarch64. Both arguments are held as ints from the landing on
+/// (decision 0010, section 1). No generator that reads a profile was
+/// released before it held a register on one, so the version is the
+/// one the operand guesses came with.
 const GUESSED_ADD: [(usize, u64); 2] = [
-    (319, 13_965_935_553_518_238_804),
-    (284, 1_186_146_377_271_402_036),
+    (728, 8_207_153_055_029_021_848),
+    (612, 2_258_480_968_285_805_519),
 ];
 
 #[test]
@@ -1286,6 +1504,10 @@ mod runs {
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
         run_calls: Vec<(u32, u32)>,
+        /// The registers `run` writes before it returns, and what it
+        /// writes there, one list a call, in order; none when none is
+        /// left.
+        run_writes: Vec<Vec<(u32, Value)>>,
         /// What `again` returns, one a call, in order.
         again_returns: Vec<Stop>,
         again_calls: Vec<u32>,
@@ -1335,6 +1557,11 @@ mod runs {
         fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
             self.run_calls.push((from, to));
             assert!(!self.run_returns.is_empty(), "run was not expected");
+            if !self.run_writes.is_empty() {
+                for (reg, value) in self.run_writes.remove(0) {
+                    self.regs()[reg as usize] = value;
+                }
+            }
             self.run_returns.remove(0)
         }
         fn list(&mut self, ctx: &mut Context, reg: u32) -> bool {
@@ -2731,6 +2958,17 @@ mod runs {
             ] {
                 let said = format!("{mode:?}: {} + {}", a.repr(), b.repr());
                 let (stop, frame, host) = once(&m, mode, Some(&ints), vec![a, b, Value::Null], 1);
+                if mode == Mode::Promoted {
+                    // Both arguments are held as ints from the landing
+                    // on: the body leaves there, with nothing run.
+                    assert_eq!(stop, Stop::At(0), "{said}");
+                    assert!(
+                        host.again_calls.is_empty() && host.quick_calls.is_empty(),
+                        "{said}: nothing is asked of the runtime"
+                    );
+                    assert!(matches!(frame[2], Value::Null), "{said}");
+                    continue;
+                }
                 assert_eq!(stop, Stop::At(1), "{said}");
                 assert_eq!(host.again_calls, vec![0], "{said}: the interpreter runs it");
                 assert!(
@@ -2746,15 +2984,22 @@ mod runs {
             // once too: an overflow.
             let frame = vec![Value::Int(i64::MAX), Value::Int(1), Value::Null];
             let (_, frame, host) = once(&m, mode, Some(&ints), frame, 1);
+            // With registers held the two ints are known as proven
+            // ones are, and the form asks `quick` first as a proven
+            // form with an unknown destination does: no guess failed.
             assert_eq!(
                 (host.again_calls.as_slice(), host.quick_calls.len()),
-                ([0].as_slice(), 0)
+                ([0].as_slice(), usize::from(mode == Mode::Promoted)),
+                "{mode:?}"
             );
             assert!(matches!(frame[2], Value::Null), "{mode:?}: no wrapped sum");
         }
         // With no profile, and with a set of two tags, a string asks
         // `quick` first and then the interpreter: today's code.
-        let wide = guess(TagSet::INT.join(TagSet::STR), TagSet::INT);
+        let wide = guess(
+            TagSet::INT.join(TagSet::STR),
+            TagSet::INT.join(TagSet::FLOAT),
+        );
         for profile in [None, Some(&wide)] {
             let frame = vec![text("a"), Value::Int(3), Value::Null];
             let (stop, _, host) = once(&m, Mode::Promoted, profile, frame, 1);
@@ -2778,11 +3023,17 @@ mod runs {
     /// Each pair of numbers has its own form: two floats are added as
     /// they lie, an int and a float with the int converted, and the
     /// pair the other way round is a miss.
+    ///
+    /// This test and the three after it run with every register in the
+    /// frame: an operand guess is the same code in every mode, and with
+    /// registers held an argument one site reads is held on its guess
+    /// from the landing on, so a value of another type never reaches
+    /// the site (`held`, below).
     #[test]
     fn a_guess_of_floats_and_a_guess_of_an_int_and_a_float_run_their_own_forms() {
         let m = two_args(Op::SUB);
         let run = |p: &Profile, a: Value, b: Value| {
-            once(&m, Mode::Promoted, Some(p), vec![a, b, Value::Null], 1)
+            once(&m, Mode::Frame, Some(p), vec![a, b, Value::Null], 1)
         };
         let floats = guess(TagSet::FLOAT, TagSet::FLOAT);
         let (_, frame, host) = run(&floats, Value::Float(2.5), Value::Float(0.5));
@@ -2815,7 +3066,7 @@ mod runs {
         let m = two_args(Op::DIV);
         let (_, _, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&floats),
             vec![Value::Float(1.0), Value::Float(0.0), Value::Null],
             1,
@@ -2827,10 +3078,10 @@ mod runs {
         // An int's remainder, and a zero divisor.
         let m = two_args(Op::MOD);
         let ints = guess(TagSet::INT, TagSet::INT);
-        let (_, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[7, 4]), 1);
+        let (_, frame, host) = once(&m, Mode::Frame, Some(&ints), ints_of(&[7, 4]), 1);
         assert!(matches!(frame[2], Value::Int(3)), "{}", frame[2].repr());
         assert!(host.again_calls.is_empty());
-        let (_, _, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[7, 0]), 1);
+        let (_, _, host) = once(&m, Mode::Frame, Some(&ints), ints_of(&[7, 0]), 1);
         assert_eq!(
             (host.again_calls.as_slice(), host.quick_calls.len()),
             ([0].as_slice(), 0)
@@ -2855,7 +3106,7 @@ mod runs {
             let p = guess(TagSet::FLOAT, right);
             let (_, frame, host) = once(
                 &m,
-                Mode::Promoted,
+                Mode::Frame,
                 Some(&p),
                 vec![Value::Float(0.5), Value::Null],
                 1,
@@ -2868,7 +3119,7 @@ mod runs {
             assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
             let (_, frame, host) = once(
                 &m,
-                Mode::Promoted,
+                Mode::Frame,
                 Some(&p),
                 vec![Value::Int(2), Value::Null],
                 1,
@@ -2887,7 +3138,7 @@ mod runs {
         let p = guess(TagSet::INT, TagSet::NONE);
         let (_, frame, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&p),
             vec![Value::Int(7), Value::Null],
             1,
@@ -2895,7 +3146,7 @@ mod runs {
         assert!(matches!(frame[1], Value::Int(-7)), "{}", frame[1].repr());
         assert!(host.again_calls.is_empty());
         for miss in [Value::Float(1.5), Value::Int(i64::MIN), text("a")] {
-            let (_, frame, host) = once(&m, Mode::Promoted, Some(&p), vec![miss, Value::Null], 1);
+            let (_, frame, host) = once(&m, Mode::Frame, Some(&p), vec![miss, Value::Null], 1);
             assert_eq!(
                 (host.again_calls.as_slice(), host.quick_calls.len()),
                 ([0].as_slice(), 0)
@@ -2916,7 +3167,7 @@ mod runs {
             (Op::EQ, 2, 3, false),
         ] {
             let m = two_args(op);
-            let (stop, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[a, b]), 1);
+            let (stop, frame, host) = once(&m, Mode::Frame, Some(&ints), ints_of(&[a, b]), 1);
             assert_eq!(stop, Stop::At(1), "{op:?}");
             assert!(
                 matches!(frame[2], Value::Bool(v) if v == want),
@@ -2936,7 +3187,7 @@ mod runs {
             ] {
                 let said = format!("{op:?}: {} and {}", x.repr(), y.repr());
                 let (_, frame, host) =
-                    once(&m, Mode::Promoted, Some(&ints), vec![x, y, Value::Null], 1);
+                    once(&m, Mode::Frame, Some(&ints), vec![x, y, Value::Null], 1);
                 assert_eq!(host.again_calls, vec![0], "{said}");
                 assert!(host.quick_calls.is_empty(), "{said}");
                 assert!(matches!(frame[2], Value::Null), "{said}");
@@ -2959,7 +3210,7 @@ mod runs {
         let m = two_args(Op::LT);
         let (_, _, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&floats),
             vec![Value::Float(f64::NAN), Value::Float(1.0), Value::Null],
             1,
@@ -2981,7 +3232,7 @@ mod runs {
             (Op::NEJ, 3, 3, false),
         ] {
             let m = jump_on(op);
-            let (stop, frame, host) = once(&m, Mode::Promoted, Some(&ints), ints_of(&[a, b]), 3);
+            let (stop, frame, host) = once(&m, Mode::Frame, Some(&ints), ints_of(&[a, b]), 3);
             let (at, wrote) = if jumps { (4, 1) } else { (2, 0) };
             assert_eq!(stop, Stop::At(at), "{op:?} {a} {b}");
             assert!(
@@ -2991,7 +3242,7 @@ mod runs {
             assert!(host.again_calls.is_empty(), "{op:?}");
             let (stop, frame, host) = once(
                 &m,
-                Mode::Promoted,
+                Mode::Frame,
                 Some(&ints),
                 vec![Value::Float(1.0), Value::Float(2.0), Value::Null],
                 3,
@@ -3031,10 +3282,13 @@ mod runs {
             assert_eq!(host.list_calls, vec![0], "{mode:?}");
             assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
             // An index that is no int: the interpreter's, and the
-            // runtime was asked for nothing first.
+            // runtime was asked for nothing first. With registers held
+            // the index is held as an int from the landing on, and the
+            // body leaves there.
             let (stop, _, host) = once(&m, mode, Some(&p), reading(numbers(), text("k")), 2);
-            assert_eq!(stop, Stop::At(2), "{mode:?}");
-            assert_eq!(host.again_calls, vec![0], "{mode:?}");
+            let held = mode == Mode::Promoted;
+            assert_eq!(stop, Stop::At(if held { 0 } else { 2 }), "{mode:?}");
+            assert_eq!(host.again_calls.len(), usize::from(!held), "{mode:?}");
             assert!(
                 host.quick_calls.is_empty() && host.list_calls.is_empty(),
                 "{mode:?}"
@@ -3078,7 +3332,7 @@ mod runs {
         let xs = numbers();
         let (stop, frame, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&p),
             writing(xs, Value::Int(1), Value::Int(7)),
             3,
@@ -3088,7 +3342,7 @@ mod runs {
         assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
         let (_, frame, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&p),
             writing(numbers(), text("k"), Value::Int(7)),
             3,
@@ -3104,7 +3358,7 @@ mod runs {
         assert_eq!(elements(&frame[0]), ["10", "20", "30"]);
         let (_, _, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&p),
             writing(text("abc"), Value::Int(1), Value::Int(7)),
             3,
@@ -3119,7 +3373,7 @@ mod runs {
         );
         let (_, _, host) = once(
             &m,
-            Mode::Promoted,
+            Mode::Frame,
             Some(&p),
             writing(numbers(), Value::Int(1), text("v")),
             3,
@@ -3151,15 +3405,31 @@ mod runs {
         assert_eq!(ctx.steps_left, 996);
         assert_eq!(host.list_calls, vec![0]);
         assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
-        // The add was guessed two ints: a float among the elements is
-        // its miss, and the interpreter's.
-        let floats = list_of(vec![
-            Value::Int(1),
-            Value::Float(0.5),
-            Value::Int(2),
-            Value::Int(3),
-        ]);
-        let mut frame = summing(floats, 0, 0);
+        // The add saw two ints, so the element is held as an int from
+        // the read on. A float among the elements is then no miss of
+        // the add: the body leaves after the read that gave it, and
+        // nothing is asked of the interpreter.
+        let floats = || {
+            list_of(vec![
+                Value::Int(1),
+                Value::Float(0.5),
+                Value::Int(2),
+                Value::Int(3),
+            ])
+        };
+        let mut frame = summing(floats(), 0, 0);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(7), "the pc after the read");
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS != 0);
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        assert!(matches!(frame[1], Value::Int(1)), "{}", frame[1].repr());
+        assert_eq!(frame[6].repr(), "0.5");
+        // With every register in the frame nothing is held: the float
+        // is the miss of the add's operand guess, and the
+        // interpreter's.
+        let (code, rows) = load_from(&sum_list(), Rule::Loops, Mode::Frame, Some(&p));
+        let mut frame = summing(floats(), 0, 0);
         let mut host = Recording {
             again_returns: vec![Stop::At(9)],
             ..Recording::default()
@@ -3511,5 +3781,554 @@ mod runs {
         ));
         let frame = || vec![Value::Null, Value::Int(7), Value::Bool(true), text("t")];
         the_runtimes_answer_goes_on(&m, &frame, (2, 1, 3), "not over a held bool");
+    }
+
+    // ----- held guesses (decision 0010, sections 1 to 4) --------------------
+
+    /// Whether the body set the mark of a guess's leave before it
+    /// returned.
+    fn marked(ctx: &Context) -> bool {
+        ctx.flags & Context::LEFT_ON_A_GUESS != 0
+    }
+
+    fn floats_of(values: &[f64]) -> Vec<Value> {
+        values.iter().map(|v| Value::Float(*v)).collect()
+    }
+
+    /// The frame of `scale` as the call makes it.
+    fn scaling(xs: Value, k: Value) -> Vec<Value> {
+        let mut frame = vec![xs, k];
+        frame.resize(9, Value::Null);
+        frame
+    }
+
+    fn reprs(frame: &[Value]) -> Vec<String> {
+        frame.iter().map(Value::repr).collect()
+    }
+
+    /// A held guess that holds: the argument is read once at the
+    /// landing, each element is compared once where the read wrote it,
+    /// and the loop runs to its end with nothing asked of the runtime
+    /// but the list's elements, once. No mark is set.
+    #[test]
+    fn a_held_guess_that_holds_runs_in_machine_code_to_the_end() {
+        let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11), "the return is the VM's");
+        assert!(
+            matches!(frame[2], Value::Float(v) if v == 12.0),
+            "{}",
+            frame[2].repr()
+        );
+        assert_eq!(ctx.steps_left, 997, "a step a turn");
+        assert_eq!(host.list_calls, vec![0], "asked once");
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        assert!(host.run_calls.is_empty());
+        assert!(!marked(&ctx), "no guess failed");
+    }
+
+    /// A landing that finds another tag in a register held on a guess
+    /// leaves at its own pc: nothing was run and nothing is written,
+    /// the steps are the ones it was given, and the mark is set. At the
+    /// function's entry and at the loop's first pc alike.
+    #[test]
+    fn a_landing_that_finds_another_tag_leaves_there_with_nothing_written() {
+        let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
+        for k in [Value::Int(2), text("two"), Value::Null] {
+            let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), k);
+            let before = reprs(&frame);
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(0), "{}", before[1]);
+            assert!(marked(&ctx), "{}: the leave is a guess's", before[1]);
+            assert_eq!(reprs(&frame), before, "nothing was written");
+            assert_eq!(ctx.steps_left, 1_000);
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            assert!(host.list_calls.is_empty() && host.clear_calls.is_empty());
+        }
+        // The loop's landing reads the argument, the sum and the
+        // window: turn 1, with a string where the float was.
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), text("two"));
+        frame[2] = Value::Float(2.0);
+        for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
+            frame[r] = Value::Int(v);
+        }
+        let before = reprs(&frame);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(5));
+        assert!(marked(&ctx));
+        assert_eq!(reprs(&frame), before);
+        assert_eq!(ctx.steps_left, 1_000, "the mark at pc 5 was not counted");
+        // A sum that is no float there is a fact that rests on the
+        // guesses (the pass derived it from them): a leave too, and no
+        // defect.
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        frame[2] = Value::Int(2);
+        for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
+            frame[r] = Value::Int(v);
+        }
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(5));
+        assert!(marked(&ctx));
+    }
+
+    /// An instruction whose result is held on a guess and comes out
+    /// another type: the body leaves at the next pc with the
+    /// instruction complete. The result is in the frame as the
+    /// instruction left it, every other register held there is written
+    /// back, the steps counted so far are in the context, and the mark
+    /// is set. The interpreter finishes the turn, and the body is
+    /// entered again at the loop's first pc, where every register it
+    /// holds is of its type again: that turn is machine code.
+    #[test]
+    fn a_result_of_another_type_leaves_at_the_next_pc_and_the_next_turn_comes_back() {
+        let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
+        let xs = list_of(vec![Value::Float(1.0), Value::Int(7), Value::Float(3.0)]);
+        let mut frame = scaling(xs, Value::Float(2.0));
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(7), "the pc after the read");
+        assert!(marked(&ctx));
+        assert_eq!(ctx.steps_left, 998, "two marks were counted");
+        assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+        // The frame the bytecode has at pc 7 of turn 1: the sum of
+        // turn 0, the window and the loop's variable at 1, the int the
+        // read left, and turn 0's product.
+        assert_eq!(
+            reprs(&frame)[1..],
+            ["2.0", "2.0", "1", "3", "1", "1", "7", "2.0"],
+            "written back, and the element as it was read"
+        );
+        // The interpreter runs the rest of the turn: the product, the
+        // sum, the `forloop`.
+        frame[8] = Value::Float(14.0);
+        frame[2] = Value::Float(16.0);
+        frame[3] = Value::Int(2);
+        frame[6] = Value::Int(2);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 998, &mut host);
+        assert_eq!(stop, Stop::At(11), "the last turn ran in machine code");
+        assert!(!marked(&ctx));
+        assert!(
+            matches!(frame[2], Value::Float(v) if v == 22.0),
+            "{}",
+            frame[2].repr()
+        );
+        assert_eq!(ctx.steps_left, 997);
+    }
+
+    /// `fn(xs) { t = 0; for x in xs { t = t + x }; return t }`.
+    ///
+    /// ```text
+    /// 0 loadint R1, 0      t
+    /// 1 mov R2, R0         what the loop walks
+    /// 2 iterprep R2        R3 = its items, R4 = 0
+    /// 3 iternext R2 -> 7   <- the loop: R5 = the next item, R4 = R4 + 1
+    /// 4 steps 1, 1
+    /// 5 add R1, R1, R5
+    /// 6 loop -> 3
+    /// 7 ret R1
+    /// ```
+    fn sum_items() -> Module {
+        module(function(
+            6,
+            1,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::abc(Op::MOV, 2, 0, 0),
+                Instr::abc(Op::ITERPREP, 2, 0, 0),
+                Instr::asbx(Op::ITERNEXT, 2, 3),
+                steps(1, 1),
+                Instr::abc(Op::ADD, 1, 1, 5),
+                Instr::asbx(Op::LOOP, 0, -4),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+        ))
+    }
+
+    /// The frame of `sum_items` at the loop's start: `items` is what
+    /// `iterprep` made, `at` the count of those taken, `t` the sum.
+    fn walking(items: Value, at: i64, t: i64) -> Vec<Value> {
+        vec![
+            Value::Null,
+            Value::Int(t),
+            Value::Null,
+            items,
+            Value::Int(at),
+            Value::Null,
+        ]
+    }
+
+    /// `iternext` writes two registers: the item, held on a guess, and
+    /// its count, a proven int it leaves in a machine register. When
+    /// the item is of another type the count is written back with the
+    /// sum, or the interpreter would take the same item again; the item
+    /// keeps what the instruction left, a value that owns memory
+    /// included. The mark of the turn is not counted: the leave is
+    /// before it.
+    #[test]
+    fn a_leave_writes_back_what_the_guarded_instruction_left_in_machine_registers() {
+        let p = profile_of(0, vec![(5, operands(TagSet::INT, TagSet::INT))]);
+        let (code, rows) = load_from(&sum_items(), Rule::Every, Mode::Promoted, Some(&p));
+        // All ints: to the end.
+        let mut frame = walking(list_of(ints(&[1, 2, 3])), 0, 0);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 3, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(7));
+        assert!(matches!(frame[1], Value::Int(6)), "{}", frame[1].repr());
+        assert!(!marked(&ctx));
+        // A float, which machine code copies, and a string, which the
+        // runtime puts in the item's register.
+        for odd in [Value::Float(0.5), text("s")] {
+            let said = odd.repr();
+            let items = list_of(vec![Value::Int(1), odd, Value::Int(2)]);
+            let mut frame = walking(items, 0, 0);
+            let mut host = Recording::default();
+            let (stop, ctx) = enter(&code, &rows, 3, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(4), "{said}: the pc after the `iternext`");
+            assert!(marked(&ctx), "{said}");
+            assert_eq!(frame[5].repr(), said, "the item as it was taken");
+            assert!(
+                matches!(frame[4], Value::Int(2)),
+                "{said}: the count of items taken is {}",
+                frame[4].repr()
+            );
+            assert!(
+                matches!(frame[1], Value::Int(1)),
+                "{said}: the sum is {}",
+                frame[1].repr()
+            );
+            assert_eq!(ctx.steps_left, 999, "{said}: one turn's mark");
+            assert!(host.again_calls.is_empty(), "{said}");
+        }
+    }
+
+    /// A function with a burn holds no register on a guess: a value of
+    /// another type meets the site's operand guess, whose miss is the
+    /// interpreter's, and the body does not leave.
+    #[test]
+    fn a_function_with_a_burn_holds_no_guess() {
+        let mut m = scale();
+        m.main.requires_burn = true;
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&scale_seen()));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Int(2));
+        // The interpreter is scripted to raise at the product, which
+        // ends the body with that stop.
+        let mut host = Recording {
+            again_returns: vec![Stop::Raised(8)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(host.again_calls, vec![8], "the product's operand guess");
+        assert_eq!(stop, Stop::Raised(8));
+        assert!(!marked(&ctx), "no guess is held, so none leaves");
+    }
+
+    /// The modes that keep every register in the frame hold no guess:
+    /// from the profile that holds two registers of `scale` when
+    /// registers are held, a value of another type meets the site's
+    /// operand guess there, and nothing leaves. The checked build
+    /// compares only what the pass proved.
+    #[test]
+    fn the_modes_that_hold_no_register_hold_no_guess() {
+        let seen = scale_seen();
+        assert_eq!(cig_codegen::held_guesses(&scale(), &seen).len(), 2);
+        for mode in [Mode::Frame, Mode::Checked] {
+            let (code, rows) = load_from(&scale(), Rule::Every, mode, Some(&seen));
+            let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Int(2));
+            let mut host = Recording {
+                again_returns: vec![Stop::Raised(8)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(host.again_calls, vec![8], "{mode:?}: the product's guess");
+            assert_eq!(stop, Stop::Raised(8), "{mode:?}");
+            assert!(!marked(&ctx), "{mode:?}");
+        }
+    }
+
+    /// A register two sites saw two types of is not held, and each site
+    /// keeps its operand guess: the body does not leave.
+    #[test]
+    fn a_register_two_sites_saw_two_types_of_keeps_its_operand_guesses() {
+        let m = module(function(
+            4,
+            2,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::MUL, 3, 0, 1),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        ));
+        let p = profile_of(
+            0,
+            vec![
+                (0, operands(TagSet::INT, TagSet::INT)),
+                (1, operands(TagSet::FLOAT, TagSet::FLOAT)),
+            ],
+        );
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&p));
+        let mut frame = vec![Value::Int(2), Value::Int(3), Value::Null, Value::Null];
+        let mut host = Recording {
+            again_returns: vec![Stop::At(2)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(2));
+        assert!(matches!(frame[2], Value::Int(5)), "the sum, inline");
+        assert_eq!(host.again_calls, vec![1], "the product's guess of floats");
+        assert!(host.quick_calls.is_empty());
+        assert!(!marked(&ctx));
+    }
+
+    /// Under the rule a build uses: the loop's first pc is a resume
+    /// point of a body that holds a guess, and a body entered there
+    /// runs the loop's turns in machine code.
+    #[test]
+    fn a_body_that_holds_a_guess_is_entered_at_its_loops_first_pc() {
+        let p = profile_of(1, vec![(46, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+        let (code, rows) = load_from(&work_then_a_loop(), Rule::Loops, Mode::Promoted, Some(&p));
+        assert_eq!(rows[0].resumes, vec![0, 45]);
+        // Turn 1, as the interpreter leaves the frame at pc 45.
+        let mut frame = vec![
+            Value::Null,
+            Value::Float(1.5),
+            Value::Int(10),
+            Value::Int(1),
+            Value::Int(3),
+            Value::Int(1),
+            Value::Int(1),
+            Value::Null,
+        ];
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 45, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(49));
+        assert!(matches!(frame[2], Value::Int(13)), "{}", frame[2].repr());
+        assert!(!marked(&ctx));
+        // And with another type in the argument it leaves there.
+        frame[1] = text("k");
+        frame[3] = Value::Int(1);
+        frame[6] = Value::Int(1);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 45, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(45));
+        assert!(marked(&ctx));
+    }
+
+    /// A guarded result just before a pc two ways meet at, where the
+    /// register is no longer held: the guard is run on both paths, the
+    /// inline one and the one where the runtime ran the instruction,
+    /// and what goes on to the meeting is what the instruction wrote.
+    ///
+    /// ```text
+    /// 0 loadint R1, 5
+    /// 1 testn R2 -> 3
+    /// 2 neg R1, R3         a float by the guess; an int on the other way
+    /// 3 add R4, R1, R1
+    /// 4 ret R4
+    /// ```
+    #[test]
+    fn a_guarded_result_is_compared_on_both_paths_before_two_ways_meet() {
+        let m = module(function(
+            5,
+            4,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 5),
+                Instr::asbx(Op::TESTN, 2, 1),
+                Instr::abc(Op::NEG, 1, 3, 0),
+                Instr::abc(Op::ADD, 4, 1, 1),
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+        ));
+        let p = profile_of(0, vec![(3, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+        assert_eq!(
+            cig_codegen::held_guesses(&m, &p)
+                .iter()
+                .map(|g| g.reg)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&p));
+        let framed = |r3: Value| vec![Value::Null, Value::Null, Value::Bool(true), r3, Value::Null];
+        // Inline, and a float: on to the sum.
+        let mut frame = framed(Value::Float(1.5));
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(stop, Stop::At(4));
+        assert_eq!(reprs(&frame)[1], "-1.5");
+        assert_eq!(reprs(&frame)[4], "-3.0");
+        assert!(!marked(&ctx));
+        // Inline, and an int: the leave, with the int in the frame.
+        let mut frame = framed(Value::Int(4));
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(stop, Stop::At(3));
+        assert!(marked(&ctx));
+        assert_eq!(reprs(&frame)[1], "-4");
+        // The runtime ran the negation (of what machine code has no
+        // form for) and wrote a float: that float goes on to the sum.
+        let mut frame = framed(text("x"));
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((1, Value::Float(2.5))))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(host.quick_calls, vec![2]);
+        assert_eq!(stop, Stop::At(4));
+        assert_eq!(reprs(&frame)[1], "2.5", "what the runtime wrote");
+        assert_eq!(reprs(&frame)[4], "5.0");
+        assert!(!marked(&ctx));
+        // And when it wrote a value of another type: the leave, with
+        // that value in the frame.
+        let mut frame = framed(text("x"));
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((1, text("s"))))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(stop, Stop::At(3));
+        assert!(marked(&ctx));
+        assert_eq!(reprs(&frame)[1], "\"s\"");
+    }
+
+    /// A loop whose turn does twenty proven adds, then either calls,
+    /// adds the result to an unknown and prints, or skips that; then
+    /// twelve more adds, and a read of the sum by the loop's variable.
+    /// The plan leaves the call, the sum and the print to the
+    /// interpreter as one stretch, and the rest of the turn is machine
+    /// code.
+    ///
+    /// ```text
+    /// 0 loadint R1, 0
+    /// 1..=3 the window: 0, 2, 1
+    /// 4 forprep R8 -> 48
+    /// 5 steps 1, 1         <- the loop
+    /// 6..=25 add R1, R1, R11
+    /// 26 loadint R5, 0
+    /// 27 testn R2 -> 32
+    /// 28 mov R12, R0       the callee
+    /// 29 call R12          a float, by the profile
+    /// 30 add R5, R12, R6
+    /// 31 exhale R3
+    /// 32..=43 add R1, R1, R11
+    /// 44 getindex R7, R5, R11
+    /// 45 nop
+    /// 46 loadbool R2, 0    the next turn skips the call
+    /// 47 forloop R8 -> 5
+    /// 48 ret R7
+    /// ```
+    fn call_then_sum() -> Module {
+        let mut code = vec![
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 8, 0),
+            Instr::asbx(Op::LOADINT, 9, 2),
+            Instr::asbx(Op::LOADINT, 10, 1),
+            Instr::asbx(Op::FORPREP, 8, 43),
+            steps(1, 1),
+        ];
+        code.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 11), 20));
+        code.extend([
+            Instr::asbx(Op::LOADINT, 5, 0),
+            Instr::asbx(Op::TESTN, 2, 4),
+            Instr::abc(Op::MOV, 12, 0, 0),
+            Instr::abc(Op::CALL, 12, 0, 0),
+            Instr::abc(Op::ADD, 5, 12, 6),
+            Instr::abc(Op::EXHALE, 3, 1, 0),
+        ]);
+        code.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 11), 12));
+        code.extend([
+            Instr::abc(Op::GETINDEX, 7, 5, 11),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abx(Op::LOADBOOL, 2, 0),
+            Instr::asbx(Op::FORLOOP, 8, -43),
+            Instr::abc(Op::RET, 7, 0, 0),
+        ]);
+        module(function(13, 7, code))
+    }
+
+    /// A guess does not make a register a loop's scratch register. The
+    /// profile saw the call give a float, so `R5 = R12 + R6` would be a
+    /// number; this run's call gives a list, and the interpreter, which
+    /// runs the call and the sum in one stretch and compares no tag,
+    /// leaves a list in `R5` (the stretch's end holds neither register
+    /// in a machine register, so nothing is compared there either).
+    /// The next turn's `R5 = 0` is then the runtime's to make room for
+    /// (the list is freed, not stored over),
+    /// and the read of `R5` after it asks for its elements again and is
+    /// the interpreter's, which raises: no element of the list that was
+    /// there is read.
+    #[test]
+    fn a_register_the_interpreter_wrote_from_a_guessed_one_is_not_stored_over() {
+        let p = profile_of(0, vec![(30, operands(TagSet::FLOAT, TagSet::LIST))]);
+        let m = call_then_sum();
+        assert_eq!(
+            cig_codegen::held_guesses(&m, &p)
+                .iter()
+                .map(|g| g.reg)
+                .collect::<Vec<_>>(),
+            vec![12],
+            "the call's result is held on the guess"
+        );
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&p));
+        assert_eq!(
+            rows[0].resumes,
+            vec![5, 32],
+            "the loop, and after the stretch"
+        );
+        let sum = list_of(ints(&[10, 20]));
+        let Value::List(kept) = &sum else {
+            unreachable!()
+        };
+        let kept = kept.clone();
+        let mut frame = vec![Value::Null; 13];
+        frame[1] = Value::Int(0);
+        frame[2] = Value::Bool(true);
+        frame[6] = list_of(ints(&[20]));
+        for (r, v) in [(8, 0), (9, 2), (10, 1), (11, 0)] {
+            frame[r] = Value::Int(v);
+        }
+        let mut host = Recording {
+            // The call gave a list, and the sum of two lists is one.
+            run_returns: vec![Stop::At(32)],
+            run_writes: vec![vec![(12, list_of(ints(&[10]))), (5, sum)]],
+            // The read of an int by an int is the interpreter's error.
+            again_returns: vec![Stop::Raised(44)],
+            ..Recording::default()
+        };
+        assert_eq!(
+            std::rc::Rc::strong_count(&kept),
+            2,
+            "the test's and the host's"
+        );
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(
+            host.run_calls,
+            vec![(28, 32)],
+            "the call and the sum, one stretch"
+        );
+        assert_eq!(
+            host.clear_calls,
+            vec![5],
+            "the runtime frees the list before the second turn's `R5 = 0`"
+        );
+        assert_eq!(
+            std::rc::Rc::strong_count(&kept),
+            1,
+            "nothing holds the list the interpreter left: it is not leaked"
+        );
+        assert_eq!(host.list_calls, vec![5, 5], "asked again: no view is kept");
+        assert_eq!(
+            host.again_calls,
+            vec![44],
+            "the second read is the interpreter's"
+        );
+        assert_eq!(stop, Stop::Raised(44), "which raises, as the bytecode does");
+        assert_eq!(frame[7].repr(), "10", "the first turn's read, and no other");
+        assert_eq!(frame[5].repr(), "0");
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS == 0);
     }
 }

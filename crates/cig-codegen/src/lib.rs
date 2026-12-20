@@ -68,6 +68,7 @@ pub use body::{
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
+pub use guess::{held_guesses, HeldGuess};
 pub use isa::{target as target_isa, triple_of, IsaError};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
 
@@ -399,7 +400,7 @@ pub fn script_section(
     script_section_from(lowered, arch, rule, mode, None)
 }
 
-/// [`script_section`], with operand guesses compiled into the bodies
+/// [`script_section`], with guesses compiled into the bodies
 /// from `profile`: what earlier runs of the module `lowered` holds saw
 /// ([`bodies_from`]). A typed entry is compiled from the IR for a row
 /// of argument types and has no guess: the profile changes no entry

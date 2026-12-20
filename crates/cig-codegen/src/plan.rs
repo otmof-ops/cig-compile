@@ -311,6 +311,36 @@ impl Plan {
         self.how.get(&pc).copied().unwrap_or(How::Leave)
     }
 
+    /// In a body that holds a guess, the first pc of every loop is a
+    /// resume point where that pc is native (decision 0010, section 3):
+    /// after a guess's leave the VM runs the bytecode to the next
+    /// resume point it reaches, and a loop that is native whole has
+    /// none of its own. With it a leave inside a loop hands the
+    /// interpreter the rest of the turn it left in, and the body is
+    /// entered again at the loop's first pc: its landing compares
+    /// every register held there, so machine code has the first turn
+    /// that starts with each of them of its type (where the value that
+    /// failed is still in one, the landing leaves once more). Where a
+    /// loop's first pc is not
+    /// native, the first native instruction after it already is a
+    /// resume point.
+    ///
+    /// The plan's answers are not weighed again: a turn that stays
+    /// native does not pass through the landing.
+    pub(crate) fn with_loop_resumes(mut self, flow: &Flow) -> Plan {
+        let mut resumes: BTreeSet<u32> = self.resumes.iter().copied().collect();
+        let mut leaders: BTreeSet<u32> = self.leaders.iter().copied().collect();
+        for head in &flow.loop_heads {
+            if self.how(*head) == How::Native {
+                resumes.insert(*head);
+                leaders.insert(*head);
+            }
+        }
+        self.resumes = resumes.into_iter().collect();
+        self.leaders = leaders.into_iter().collect();
+        self
+    }
+
     /// The end of the stretch `pc` is in: the first pc after it whose
     /// answer is not a stretch, or the function's end.
     pub(crate) fn stretch_end(&self, pc: u32) -> u32 {

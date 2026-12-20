@@ -5,6 +5,102 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The pinned cig moves to cig-script `cc6beb4`**, which has what held
+  guesses need of the runtime: a body that leaves on a guess sets
+  `cig_native::Context::LEFT_ON_A_GUESS`, and the runtime counts the
+  leave as a miss of its body (otmof-ops/cig-script#333). It also brings
+  `cig cherry warm --profile` and the cache entry's format 2
+  (otmof-ops/cig-script#331), a compiled program's start reading its
+  file in buffers made once (otmof-ops/cig-script#330), and `add_steps`
+  counting down as the VM's arms do (otmof-ops/cig-script#337). Both
+  workspaces move.
+  - On the new pin, with a body for every function and every build from
+    a profile (`DIFF_PROFILE=seen,lies,each`): 3,004 rows the same on the
+    scripts and 3,733 on the 100 random and the 100 typed programs, none
+    different; of the held guesses, 93 of 151 on the scripts and 249 of
+    268 on the generated programs were built with a lie about them.
+
+- **A body holds a register on what a profile saw of it**
+  (otmof-ops/cig-script#279; decision 0010's sixth box, the mechanism:
+  the plan's weighing of a held guess and `nbody` warmed over cold are
+  measured next). Compiled from a profile, a body now keeps in a
+  machine register a value the type pass proves nothing of, when every
+  site that read it saw one type: an int, a float or a bool. What is
+  computed from it is typed by the pass as from a proven register, so a
+  float read from a field and multiplied is one compare where it is
+  read and plain arithmetic after.
+  - **Which registers.** The unit is one value of a register: the
+    writes of it, or what the call left in it, that reach a common
+    read. The lowering uses one register for a string in one statement
+    and a number in the next, and those are two values here. The value
+    is held when the sets of every operand site that reads it join to
+    exactly one type a machine register holds. A method's record joins
+    its receiver's set; a map a field is read from and a callee are
+    never held; a read with no record takes any value. What the pass
+    proves stands, whatever the records say. Nothing is held on a guess
+    in a function with a `try` or a burn, of a register that carries a
+    captured cell, or in the builds that keep every register in the
+    frame.
+  - **Where the type is compared.** Once just after the instruction
+    that writes the value (its result is stored in the frame as before,
+    then loaded), and where a body is entered, for each register it
+    holds there. Where the interpreter or the runtime ran the
+    instruction, the read back that follows is the comparison.
+  - **A value of another type makes the body leave,** and that is a
+    leave, not an internal error: `Stop::At` at an instruction
+    boundary, with every register that was in a machine register
+    written to the frame, the one that failed left as the instruction
+    wrote it, the steps left written to the context, and the mark
+    `LEFT_ON_A_GUESS` set, which the runtime counts as a miss of the
+    body (otmof-ops/cig-script#333). At a landing nothing has been written. In a
+    body that holds any guess every such mismatch leaves, since a type
+    the pass derived may rest on the guess; a body that holds none
+    still stops with `Stop::Defect`. No `steps` the body counted is at
+    the leave's pc, so the step budget stays exact.
+  - **A way back in.** In a body that holds a guess, the first
+    instruction of each loop that is machine code is a resume point, so
+    a leave inside a loop hands the interpreter the rest of that turn
+    and the body is entered again at the loop's first instruction.
+    The landing there compares every register the body holds at it, so
+    where the value that failed is still in one of them the landing
+    leaves once more and that turn is the interpreter's too. The
+    plan's answers are not changed by a profile: which functions get a
+    body is as it was.
+  - **With no profile, nothing moved,** and a profile that gives no
+    register a guess compiles what it compiled before. The fingerprints
+    of bodies compiled with no profile and the test that holds `bodies`
+    to `cigcompile build --stage c` are unedited.
+  - **What moved for a build from a profile.** An operand that is now
+    held is no longer tested at its site, so a value of another type
+    there is a leave where the register is written or the body entered,
+    and no call of `again` at the site. A site whose operand is not
+    held (two sites saw two types of it; a list at an index) keeps its
+    operand guess. `cig-codegen` stays 0.2.0: no generator that reads a
+    profile was released before this.
+  - **The differential suite lies about one held guess at a time**
+    (`DIFF_PROFILE=each`, beside `seen` and `lies`). The generator says
+    which registers a script's bodies hold on a guess from the profile
+    its runs recorded (`cig_codegen::held_guesses`), and the suite
+    builds the script again from that profile made to lie about one of
+    them and nothing else: an int where floats were seen, a float
+    where ints were. That body holds every other register truthfully
+    and leaves on the one, which is where a leave has registers to
+    write back. At most three builds a script: every held guess of up
+    to three, and of more the first, the middle one and the last. The
+    suite's 85 scripts hold 151 guesses in 43 scripts; 93 get a build,
+    which adds 366 rows: 3,004 rows with a body for every function,
+    with every proven type checked and with all three profile builds,
+    none different, in 119 seconds here. A third floor in
+    `tests/differential.toml` holds the 43 scripts (34), each counted
+    only where the generator holds the register as the lie says. With
+    held guesses a guess is compiled for 54 of the 85 scripts from the
+    recorded profile and for 55 from the one that lies at every site,
+    where the operand guesses alone gave 53 and 51.
+  - Decision 0010 is amended in sections 2 and 4 with what the build
+    settled (a held guess is of one value of a register; a leave writes
+    back every held register but the guarded ones, `iternext`'s count
+    among them), and decision 0009 with what a profile now changes.
+
 - **A result the runtime wrote just before two ways meet is no longer
   overwritten (#140).** A wrong answer in stage `c` programs and warmed
   runs, with no profile, since registers of proven type are held in

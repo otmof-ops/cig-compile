@@ -44,10 +44,15 @@ typed = 30
 # fewest whose lying profile may (`lied`). They are counted as the warmed
 # way's are, over every case but the generated programs, and each is four
 # fifths of the count when it was set (53 and 51), raised by hand as more
-# sites get a guess.
+# sites get a guess. `held` is the fewest with a build from a profile
+# that lies about one register a body holds on a guess, in which the
+# generator holds that register as the lie says and whose code is not
+# the recorded profile's (`DIFF_PROFILE=each`): four fifths of the 43
+# counted when held guesses were first compiled.
 [profiled]
 guessed = 42
 lied = 40
+held = 34
 
 [[case]]
 script = "examples/hello.cig"

@@ -39,7 +39,9 @@
 //!    from there:** at a resume point, and after the interpreter ran
 //!    an instruction that wrote it. Its tag is compared with the type
 //!    the pass proved; a mismatch is a defect in the pass, and the
-//!    body returns `Defect(pc)`.
+//!    body returns `Defect(pc)`. (In a body that holds a register on a
+//!    guess the type may be a guess, and a mismatch is its leave:
+//!    "Registers held on a guess", below.)
 //! 3. **A held register's place in the frame never holds a value that
 //!    owns memory.** A register starts being held at an inline write,
 //!    and an inline write is taken only when the register's old value
@@ -92,10 +94,45 @@
 //!
 //! `again` counts a miss and `quick` does not, so a guess that has
 //! gone stale is seen by the runtime (decision 0010, section 1). The
-//! type pass is not told of a guess: the result is stored in the frame
-//! and no register is held on it. The plan is not told either, so a
-//! body has the resume points it has with no profile, and with no
-//! profile every body is byte for byte what it was.
+//! type pass is not told of an operand guess: the result goes where it
+//! goes with no profile. With no profile every body is byte for byte
+//! what it was.
+//!
+//! ## Registers held on a guess
+//!
+//! In [`Mode::Promoted`] a profile also says which registers to hold
+//! that the type pass proves nothing of ([`guess::webs`]): a value all
+//! of whose readers saw one type, an int, a float or a bool. The pass
+//! takes that type where it has "anything" ([`typed::infer_with`]), and
+//! whatever it then derives from it rests on the guess. Such a register
+//! is held as a proven one is, with three differences
+//! (decision 0010, sections 1, 3 and 4):
+//!
+//! 1. **A guard where the value is written.** The instruction's form
+//!    stores its result in the frame, the tag is compared, and a match
+//!    loads the machine register ([`Emit::inline`]). Where the
+//!    interpreter or the runtime ran the instruction, the read back
+//!    that follows is the guard.
+//! 2. **A mismatch is a leave, never a defect.** In a body that holds
+//!    any guess, a register that is not of its type where it comes
+//!    from the frame (a landing, after the interpreter ran) returns
+//!    `At(pc)` with the mark `LEFT_ON_A_GUESS` in the context's flags
+//!    ([`Emit::leave_on_a_guess`]): at a landing with nothing written,
+//!    after a guarded instruction with every register that is in a
+//!    machine register written back and the one that failed left as
+//!    the instruction wrote it. The pc is an instruction boundary with
+//!    nothing run at it, so no `steps` the body counted is counted
+//!    again.
+//! 3. **A way back in.** The first pc of each native loop is a resume
+//!    point of such a body ([`Plan::with_loop_resumes`]): after a
+//!    leave the body is entered again there, and runs the first turn
+//!    that starts with every register it holds there of its type.
+//!
+//! The plan's answers are not changed by a profile: it is made from
+//! what is proven. No register is held on a guess in a function with a
+//! `try` or a burn, and none that carries a captured cell. With a
+//! profile that gives no register a guess the body is the one the
+//! operand guesses alone give.
 //!
 //! ## Determinism
 //!
@@ -132,6 +169,7 @@ use crate::types::{self as typed, Ty, Types};
 use crate::Error;
 
 const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
+const CTX_FLAGS: i32 = cig_native::layout::CONTEXT_FLAGS as i32;
 const CTX_FRAME: i32 = cig_native::layout::CONTEXT_FRAME as i32;
 const CTX_HELPERS: i32 = cig_native::layout::CONTEXT_HELPERS as i32;
 const CTX_NEST: i32 = cig_native::layout::CONTEXT_NEST as i32;
@@ -153,6 +191,7 @@ const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
 // armv7, where such a constant fails here.
 const _: () = {
     assert!(CTX_STEPS_LEFT == 0);
+    assert!(CTX_FLAGS == 20);
     assert!(CTX_FRAME == 40);
     assert!(CTX_HELPERS == 48);
     assert!(CTX_NEST == 64);
@@ -282,14 +321,17 @@ pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Resul
     bodies_from(module, rule, arch, mode, None)
 }
 
-/// [`bodies_as`], with operand guesses compiled from `profile`: what
-/// earlier runs of this module saw at its arithmetic, comparison and
-/// index instructions ([`crate::guess`]).
+/// [`bodies_as`], with guesses compiled from `profile`: what earlier
+/// runs of this module saw at its arithmetic, comparison and index
+/// instructions ([`crate::guess`]). In every mode a site whose record
+/// gives one gets an operand guess; in [`Mode::Promoted`] a register
+/// whose readers saw one type is also held on it (the module's doc,
+/// "Registers held on a guess").
 ///
 /// With no profile the bodies are [`bodies_as`]' own, byte for byte. A
-/// profile changes the code of the sites it gives a guess and nothing
-/// else: which functions get a body, each body's resume points and the
-/// report's reasons are the same.
+/// profile changes code, and adds a resume point at the first pc of
+/// each native loop of a body that holds a register on a guess. Which
+/// functions get a body and the report's reasons are the same.
 ///
 /// The profile is a hint and is not held to the module here: every
 /// guess is behind a test, so one of another module costs calls of the
@@ -446,7 +488,7 @@ pub fn body_section(
     body_section_from(module, hash, rule, arch, None)
 }
 
-/// [`body_section`], with operand guesses compiled from `profile`
+/// [`body_section`], with guesses compiled from `profile`
 /// ([`bodies_from`]). With no profile the section is [`body_section`]'s
 /// own, byte for byte.
 pub fn body_section_from(
@@ -547,10 +589,30 @@ fn compile_one(
     if plan.resumes.is_empty() {
         return Ok(None);
     }
+    let live = live::live(f, flow);
+    // Held guesses (decision 0010): the webs the profile's records give
+    // one type are that type where the pass has them as anything. The
+    // plan above was made from what is proven and keeps its answers;
+    // a body that holds a guess gets a resume point at each native
+    // loop's first pc. With no guess taken, nothing here changes.
+    let guessed = match mode {
+        Mode::Promoted if !sites.is_empty() => {
+            let seeds = guess::seeds(&guess::webs(f, flow, &code, sites));
+            Some(seeds)
+                .filter(|seeds| !seeds.is_empty())
+                .map(|seeds| typed::infer_with(f, flow, &seeds))
+                .filter(Types::guessed)
+        }
+        _ => None,
+    };
+    let guessing = guessed.is_some();
+    let (types, plan) = match guessed {
+        Some(types) => (types, plan.with_loop_resumes(flow)),
+        None => (types, plan),
+    };
     // The registers each loop can write with a plain store: a loop
     // counts where its first pc starts a block, which is where its
     // registers are made ready.
-    let live = live::live(f, flow);
     let plain: Vec<PlainLoop> = plain_loops(f, flow, &types, &code, &live)
         .into_iter()
         .filter(|l| plan.leaders.contains(&l.start))
@@ -676,6 +738,9 @@ fn compile_one(
         plan: &plan,
         sites,
         guess: None,
+        guessing,
+        guarded: Vec::new(),
+        after: None,
         mode,
         ptr,
         run_sig,
@@ -893,7 +958,12 @@ struct PlainLoop {
 ///   holds there can be freed;
 /// - every instruction of the loop that writes it can only leave a
 ///   value that owns no memory ([`live::plain_writer`]), and no call in
-///   the loop leaves it undefined;
+///   the loop leaves it undefined. That is judged from the types the
+///   pass proves with no guess ([`Types::proven_before`]), whatever
+///   types the body is compiled from: a guessed type holds where
+///   machine code compared the tag, and the interpreter, which may run
+///   the guessed definition and such a write in one stretch, compares
+///   none;
 /// - it carries no cell.
 ///
 /// A loop counts only when its first pc is the one way into it: no
@@ -907,19 +977,7 @@ fn plain_loops(
     code: &[Option<DecodedInstr>],
     live: &Live,
 ) -> Vec<PlainLoop> {
-    let burns = code.iter().flatten().any(|d| {
-        matches!(
-            d.op,
-            Op::BURN_ENTER
-                | Op::BURN_OP
-                | Op::BURN_LEAVE
-                | Op::COMP_ENTER
-                | Op::COMP_LEAVE
-                | Op::TRY_ENTER
-                | Op::TRY_LEAVE
-        )
-    });
-    if flow.handlers || burns || !f.regions.is_empty() || f.requires_burn {
+    if guess::tries_or_burns(f, flow, code) {
         return Vec::new();
     }
     let konst = |i: u32| types.konst(i);
@@ -940,7 +998,9 @@ fn plain_loops(
         for d in code.iter().flatten().filter(|d| inside(d.pc)) {
             let w = typed::writes(d);
             for (r, _) in &w.regs {
-                let plain = live::plain_writer(d, *r, types.before(d.pc), &konst);
+                // From what the pass proves alone: the interpreter may
+                // run this write, and it compares no guessed tag.
+                let plain = live::plain_writer(d, *r, types.proven_before(d.pc), &konst);
                 *written.entry(*r).or_insert(true) &= plain;
             }
             if let Some(above) = w.above {
@@ -977,6 +1037,21 @@ struct Emit<'a> {
     /// The guess of the instruction being emitted, from where its
     /// guards are emitted to where its form's fall back is filled.
     guess: Option<Guessed>,
+    /// The body holds a register on a guess, or on a type that rests on
+    /// one (decision 0010, section 1): a register that is not of its
+    /// type where it comes from the frame is a guess's leave, and no
+    /// defect of the type pass.
+    guessing: bool,
+    /// The registers the instruction being emitted writes that are
+    /// held on a guess from the next pc on, with their guessed types:
+    /// its form stores each in the frame, and its tag is compared
+    /// before the machine register is loaded ([`Emit::inline`]).
+    guarded: Vec<(u32, Ty)>,
+    /// Where the instruction being emitted goes on when the interpreter
+    /// or the runtime ran it, while it has guarded registers: past the
+    /// guards of the inline path, since what they wrote was read back
+    /// and compared already ([`Emit::after_run`]).
+    after: Option<CbBlock>,
     mode: Mode,
     ptr: CbType,
     run_sig: SigRef,
@@ -1603,7 +1678,9 @@ impl Emit<'_> {
     }
 
     /// Read each of `regs` that is held before `pc` back from the
-    /// frame, its tag compared with its proven type.
+    /// frame, its tag compared with the type it is held as: the
+    /// proven one, or in a body that holds a guess the guessed one or
+    /// one that rests on it ([`Emit::read_as`]).
     fn read_back(&mut self, b: &mut FunctionBuilder, pc: u32, regs: &[u32]) {
         for r in regs {
             let Some(t) = self.held(pc, *r) else {
@@ -1614,8 +1691,9 @@ impl Emit<'_> {
     }
 
     /// Read `r` from the frame into its machine register as a `t`, its
-    /// tag compared with that proven type first: where the body stands
-    /// at `pc` with nothing run there, and the frame holds everything.
+    /// tag compared with that type first: where the body stands at
+    /// `pc` with nothing run there, and the frame holds everything. A
+    /// register of another type is [`Emit::not_as_typed`]'s.
     fn read_as(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
         let Some(tag) = tag_of(t) else {
             return;
@@ -1626,8 +1704,7 @@ impl Emit<'_> {
         b.set_cold_block(bad);
         b.ins().brif(ok, good, &[], bad, &[]);
         b.switch_to_block(bad);
-        let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        self.not_as_typed(b, pc);
         b.switch_to_block(good);
         let v = match t {
             Ty::Float => self.float(b, r),
@@ -1636,6 +1713,52 @@ impl Emit<'_> {
         };
         let var = self.var(b, r, t);
         b.def_var(var, v);
+    }
+
+    /// A register's place in the frame does not hold what the body
+    /// took it to hold, where the body reads it from the frame at `pc`
+    /// with nothing run there. In a body that holds no guess that is a
+    /// defect of the type pass: `Defect(pc)`. In one that holds a guess
+    /// the type may rest on it, so it is the guess's leave (decision
+    /// 0010, section 1). Nothing is written back: at a landing nothing
+    /// was read, and after a call of the runtime everything held was
+    /// written before the call.
+    fn not_as_typed(&mut self, b: &mut FunctionBuilder, pc: u32) {
+        if self.guessing {
+            self.leave_on_a_guess(b, pc, &[]);
+        } else {
+            let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
+            b.ins().return_(&[bits]);
+        }
+    }
+
+    /// A guess's leave (decision 0010, section 4): `back` is written to
+    /// the frame, each register from its machine register as the type
+    /// it is held as; the steps left go to the context; the context's
+    /// flags get the mark that tells the runtime this stop is a
+    /// guess's; and the body returns `At(pc)`.
+    ///
+    /// `back` is every register whose current value is in a machine
+    /// register and not in the frame, and never the register that
+    /// failed its guard: that one's place keeps what the instruction
+    /// left there. `pc` is an instruction boundary with nothing run at
+    /// it, so it is never a `steps` whose mark the body counted.
+    fn leave_on_a_guess(&mut self, b: &mut FunctionBuilder, pc: u32, back: &[(u32, Ty)]) {
+        for (r, t) in back {
+            let var = self.var(b, *r, *t);
+            let v = b.use_var(var);
+            self.store(b, *r, known(*t, v));
+        }
+        self.flush_steps(b);
+        let ctx = b.use_var(self.ctx);
+        let was = b.ins().load(types::I32, flags(), ctx, CTX_FLAGS);
+        let mark = b
+            .ins()
+            .iconst(types::I32, i64::from(cig_native::Context::LEFT_ON_A_GUESS));
+        let marked = b.ins().bor(was, mark);
+        b.ins().store(flags(), marked, ctx, CTX_FLAGS);
+        let bits = b.ins().iconst(types::I64, Stop::At(pc).bits() as i64);
+        b.ins().return_(&[bits]);
     }
 
     /// Return `At(pc)`: the bytecode goes on there, with the frame
@@ -1721,6 +1844,11 @@ impl Emit<'_> {
     ) -> CbBlock {
         let mut spill = Vec::new();
         for r in 0..self.flow.reg_count {
+            // A guarded register is in the frame until its guard has
+            // run: the block's own way on writes it where it must.
+            if self.is_guarded(from, to, r) {
+                continue;
+            }
             if let Some(t) = self.held_on(from, to, r) {
                 if self.held(to, r) != Some(t) {
                     spill.push((r, t));
@@ -1827,6 +1955,10 @@ impl Emit<'_> {
                 // from it on (a counted loop's window): the machine
                 // register does not have it. Any other was held
                 // before and written to the frame before the call.
+                // A register the instruction wrote that is held on a
+                // guess is one of these: its tag is compared here as
+                // the guard of the inline path compares it, and a
+                // value of another type is the guess's leave.
                 if wrote.contains(&r) || self.held(from, r) != Some(t) {
                     self.read_as(b, at, r, t);
                 }
@@ -2050,8 +2182,10 @@ impl Emit<'_> {
             .any(|l| (l.start..l.end).contains(&pc) && l.regs.contains(&r))
     }
 
-    /// Return `Defect(pc)` when `r`'s place in the frame holds a value
-    /// that owns memory: this emitter took it to hold none.
+    /// Stop when `r`'s place in the frame holds a value that owns
+    /// memory, where this emitter took it to hold none: `Defect(pc)`,
+    /// or the guess's leave in a body that holds one
+    /// ([`Emit::not_as_typed`]).
     fn must_be_plain(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
         let t = self.tag(b, r);
         let owns = b
@@ -2062,8 +2196,7 @@ impl Emit<'_> {
         b.set_cold_block(bad);
         b.ins().brif(owns, bad, &[], good, &[]);
         b.switch_to_block(bad);
-        let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        self.not_as_typed(b, pc);
         b.switch_to_block(good);
     }
 
@@ -2120,7 +2253,9 @@ impl Emit<'_> {
     /// ready here. One nobody reads again is freed of what it holds.
     /// One that is read again was written in this turn of the loop, by
     /// an instruction that only writes numbers: it is tested, and the
-    /// body returns `Defect(pc)` if it owns memory after all.
+    /// body stops if it owns memory after all ([`Emit::must_be_plain`]:
+    /// `Defect(pc)`, or a leave in a body that holds a guess, where
+    /// every one is tested before any is freed).
     fn make_ready(
         &mut self,
         b: &mut FunctionBuilder,
@@ -2133,12 +2268,24 @@ impl Emit<'_> {
                 regs.extend(l.regs.iter().copied());
             }
         }
+        // In a body that holds a guess a register that owns memory
+        // after all is the guess's leave, with nothing run: every one
+        // is tested before any is freed, so the frame is left as it
+        // was found.
+        if self.guessing {
+            for r in &regs {
+                if self.held(pc, *r).is_none() && self.live.before(pc, *r) {
+                    self.must_be_plain(b, pc, *r);
+                }
+            }
+        }
         for r in regs {
             if self.held(pc, r).is_some() {
                 continue;
             }
             match self.live.before(pc, r) {
                 false => self.free_dead(b, pc, r),
+                true if self.guessing => {}
                 true => self.must_be_plain(b, pc, r),
             }
         }
@@ -2243,7 +2390,9 @@ impl Emit<'_> {
             Opd::Float(_) => Ty::Float,
             Opd::Reg(_) => return,
         };
-        if self.held_on(pc, to, r) == Some(t) {
+        // A guarded register's result goes to the frame, whatever its
+        // type here: the guard reads it from there.
+        if self.held_on(pc, to, r) == Some(t) && !self.is_guarded(pc, to, r) {
             let var = self.var(b, r, t);
             let x = match v {
                 Opd::Bool(x) | Opd::Int(x) | Opd::Float(x) => x,
@@ -2310,7 +2459,8 @@ impl Emit<'_> {
         let bits = b.ins().iconst(types::I64, Stop::Raised(pc).bits() as i64);
         b.ins().return_(&[bits]);
         b.switch_to_block(ran);
-        self.after_run(b, pc, next, next, join, true)
+        let on = self.after.unwrap_or(join);
+        self.after_run(b, pc, next, next, on, true)
     }
 
     // ----- the fall back -----------------------------------------------------
@@ -2395,11 +2545,14 @@ impl Emit<'_> {
         if let Some(past) = plan::past_nops(self.code, d).filter(|p| *p != next && *p < self.end) {
             exits.push((past, self.block(past)?));
         }
-        exits.push((next, join));
+        // The join, or the block past the guards of an instruction
+        // that has guarded registers: the same way on for this rule.
+        let on = self.after.unwrap_or(join);
+        exits.push((next, on));
         if let Some(t) = flow::target_of(d).filter(|t| *t != next && *t != pc && *t < self.end) {
             exits.push((t, self.block(t)?));
         }
-        self.hand_back(b, stop, pc, next, &exits, Some(join))
+        self.hand_back(b, stop, pc, next, &exits, Some(on))
     }
 
     // ----- guesses from a profile --------------------------------------------
@@ -2508,15 +2661,84 @@ impl Emit<'_> {
     /// The inline form of `d` ([`Emit::form`]). A guess its operands
     /// were given is filled by the form's fall back; one that is left
     /// would be a block with no end, so it is an error here.
+    ///
+    /// Where the instruction writes a register that is held on a guess
+    /// from the next pc on ([`Types::guarded_on`]), the guard follows
+    /// the form: the result is in the frame, its tag is compared, and
+    /// a match loads the machine register. A mismatch is the guess's
+    /// leave at the next pc, with the instruction complete: every
+    /// other register held on the way there is written back, and the
+    /// one that failed keeps what the instruction left.
+    ///
+    /// The form's fall back does not come through the guard. The
+    /// interpreter or the runtime ran the instruction, and what it
+    /// wrote was read back and compared where it came back
+    /// ([`Emit::after_run`]), so that path goes on past it.
     fn inline(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+        let next = d.pc + d.width;
+        if self.guessing {
+            self.guarded = self.types.guarded_on(d.pc, next);
+        }
+        if !self.guarded.is_empty() {
+            self.after = Some(b.create_block());
+        }
         self.form(b, d)?;
-        match self.guess.take() {
-            None => Ok(()),
-            Some(_) => Err(format!(
+        if self.guess.take().is_some() {
+            return Err(format!(
                 "the guess at pc {} has a miss its form did not fill",
                 d.pc
-            )),
+            ));
         }
+        let Some(after) = self.after.take() else {
+            return Ok(());
+        };
+        let guarded = std::mem::take(&mut self.guarded);
+        if !self.filled {
+            // What is in a machine register on the way to the next pc:
+            // every register held there but the guarded ones, which
+            // the form left in the frame.
+            let mut back = Vec::new();
+            for r in 0..self.flow.reg_count {
+                if guarded.iter().any(|(g, _)| *g == r) {
+                    continue;
+                }
+                if let Some(t) = self.held_on(d.pc, next, r) {
+                    back.push((r, t));
+                }
+            }
+            for (r, t) in &guarded {
+                let Some(tag) = tag_of(*t) else {
+                    continue;
+                };
+                let ok = self.tag_is(b, *r, tag);
+                let bad = b.create_block();
+                let good = b.create_block();
+                b.set_cold_block(bad);
+                b.ins().brif(ok, good, &[], bad, &[]);
+                b.switch_to_block(bad);
+                self.leave_on_a_guess(b, next, &back);
+                b.switch_to_block(good);
+                let v = match t {
+                    Ty::Float => self.float(b, *r),
+                    Ty::Bool => self.boolean(b, *r),
+                    _ => self.bits(b, *r),
+                };
+                let var = self.var(b, *r, *t);
+                b.def_var(var, v);
+            }
+            b.ins().jump(after, &[]);
+        }
+        b.switch_to_block(after);
+        self.filled = false;
+        Ok(())
+    }
+
+    /// Whether `r` is a guarded register of the instruction being
+    /// emitted, on its way from `from` to `to`.
+    fn is_guarded(&self, from: u32, to: u32, r: u32) -> bool {
+        self.after.is_some()
+            && self.guarded.iter().any(|(g, _)| *g == r)
+            && self.instr(from).is_ok_and(|d| to == from + d.width)
     }
 
     fn form(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
@@ -3858,6 +4080,54 @@ mod scratch {
             .into_iter()
             .map(|l| (l.start, l.end, l.regs.into_iter().collect()))
             .collect()
+    }
+
+    /// [`found`], from the types the pass has with the guesses of
+    /// `seeds` taken.
+    fn found_from(f: &BcFunction, seeds: &typed::Seeds) -> Vec<(u32, u32, Vec<u32>)> {
+        let flow = flow::flow(f).expect("flows");
+        let types = typed::infer_with(f, &flow, seeds);
+        assert!(types.guessed(), "the guess is taken");
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let live = live::live(f, &flow);
+        plain_loops(f, &flow, &types, &code, &live)
+            .into_iter()
+            .map(|l| (l.start, l.end, l.regs.into_iter().collect()))
+            .collect()
+    }
+
+    /// A register's scratch standing is read from what the pass proves,
+    /// never from a guess: the interpreter may run the guessed
+    /// definition and the write after it in one stretch, and it
+    /// compares no tag. A sum of a call's result, guessed a float, and
+    /// an unknown is a list when the call gave one.
+    #[test]
+    fn a_register_written_from_a_guessed_one_is_not_scratch() {
+        // 5 loadint R5, 0; 6 mov R8, R0; 7 call R8; 8 add R5, R8, R6;
+        // 9 sub R7, R8, R6.
+        let f = counted(
+            9,
+            vec![
+                Instr::asbx(Op::LOADINT, 5, 0),
+                Instr::abc(Op::MOV, 8, 0, 0),
+                Instr::abc(Op::CALL, 8, 0, 0),
+                Instr::abc(Op::ADD, 5, 8, 6),
+                Instr::abc(Op::SUB, 7, 8, 6),
+            ],
+        );
+        // With no guess: R5 is not scratch (two unknowns may be two
+        // lists); the loop's variable R4 and R7 are (a difference is a
+        // number or an error).
+        assert_eq!(found(&f), vec![(5, 11, vec![4, 7])]);
+        // The call's result guessed a float: the same.
+        let mut seeds = typed::Seeds::default();
+        seeds.after.insert((7, 8), Ty::Float);
+        assert_eq!(found_from(&f, &seeds), vec![(5, 11, vec![4, 7])]);
+        // The guess is still what the body holds the register on.
+        let flow = flow::flow(&f).expect("flows");
+        let types = typed::infer_with(&f, &flow, &seeds);
+        assert_eq!(types.before(8)[8], Ty::Float);
+        assert_eq!(types.proven_before(8)[8], Ty::Any);
     }
 
     /// A counted loop of `turn`, the instructions of one turn, between

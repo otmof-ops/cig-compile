@@ -184,6 +184,33 @@ rules keep that exact:
 3. a held register's place in the frame never holds a value that owns
    memory, so writing it back frees nothing.
 
+**With a profile, a register is also held on a guess**
+([decision 0010](../../docs/decisions/0010-guesses-in-the-generator.md);
+`src/guess.rs`). A profile says what earlier runs saw at each
+arithmetic, comparison and index instruction. A value the pass proves
+nothing of, all of whose readers saw one type (an int, a float or a
+bool), is held on that type, and what the pass then computes from it
+rests on the guess. The unit is one value of a register: its writes,
+or what the call left in it, that reach a common read. The rules above
+hold for it with two differences:
+
+- **its tag is compared where it is written,** just after the
+  instruction (the result goes to the frame first), as well as where
+  it comes from the frame;
+- **a mismatch is a leave, not `Defect(pc)`.** In a body that holds
+  any guess, a register that is not of its type returns `At(pc)` at an
+  instruction boundary, with every register that was in a machine
+  register written back, the one that failed left as the instruction
+  wrote it, and the mark `LEFT_ON_A_GUESS` set in the context's flags,
+  which the runtime counts as a miss of the body. The interpreter goes
+  on from there, and the first pc of each native loop is a resume
+  point of such a body: it is entered again there, and runs the first
+  turn that starts with every register it holds there of its type.
+
+Nothing is held on a guess in a function with a `try` or a burn, of a
+register that carries a captured cell, or without a profile: then a
+held register is a proven one, as above.
+
 ### What owns memory is the runtime's
 
 A string, a list, a map or a function is shared by a count and freed

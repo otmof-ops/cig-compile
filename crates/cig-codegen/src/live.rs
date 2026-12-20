@@ -37,7 +37,7 @@ use cigscript::cig_bytecode::module::{Function, UpvalKind};
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::Flow;
-use crate::types::{reads, writes, Ty};
+use crate::types::{reads, writes, written_on, Ty};
 
 /// For each instruction, the registers that are read again before they
 /// are written, on some path from it.
@@ -86,6 +86,23 @@ fn set(row: &mut [u64], r: u32) {
 /// error can go to it from anywhere, and it may read anything), every
 /// register is live everywhere.
 pub fn live(f: &Function, flow: &Flow) -> Live {
+    live_as(f, flow, false)
+}
+
+/// [`live`], with what an instruction writes on one of its two ways out
+/// counted on that way: the item `iternext` writes when it finds one is
+/// not read again before the `iternext`, nor a counted loop's variable
+/// before its `forloop`.
+///
+/// [`live`] keeps such a register alive there, which is the safe side
+/// for freeing what it holds. This is the exact side, for telling two
+/// values that use one register apart ([`crate::guess`]): nothing is
+/// freed or stored on its word.
+pub fn live_by_way(f: &Function, flow: &Flow) -> Live {
+    live_as(f, flow, true)
+}
+
+fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     let words = (f.reg_count as usize).div_ceil(64).max(1);
     let every = |n: usize| Live {
         pcs: flow.pcs.clone(),
@@ -109,6 +126,9 @@ pub fn live(f: &Function, flow: &Flow) -> Live {
     // goes on.
     let mut uses = vec![vec![0u64; words]; n];
     let mut kills = vec![vec![0u64; words]; n];
+    // With `by_way`: what a two-way instruction writes on its way to
+    // one pc, by the instruction and that pc.
+    let mut on_way: BTreeMap<(usize, u32), Vec<u64>> = BTreeMap::new();
     for (i, pc) in flow.pcs.iter().enumerate() {
         let Some(Some(d)) = table.get(*pc as usize) else {
             return every(n);
@@ -136,6 +156,14 @@ pub fn live(f: &Function, flow: &Flow) -> Live {
             for (r, _) in &w.regs {
                 set(&mut kills[i], *r);
             }
+        } else if by_way {
+            for to in flow.succs.get(pc).map(Vec::as_slice).unwrap_or(&[]) {
+                let mut row = vec![0u64; words];
+                for r in written_on(d, *to) {
+                    set(&mut row, r);
+                }
+                on_way.insert((i, *to), row);
+            }
         }
         // A call leaves the registers above its row undefined: what
         // they held is gone.
@@ -152,11 +180,18 @@ pub fn live(f: &Function, flow: &Flow) -> Live {
             let mut row = vec![0u64; words];
             for s in flow.succs.get(pc).map(Vec::as_slice).unwrap_or(&[]) {
                 match index.get(s) {
-                    Some(j) => {
-                        for (w, x) in row.iter_mut().zip(&before[*j]) {
-                            *w |= x;
+                    Some(j) => match on_way.get(&(i, *s)) {
+                        Some(written) => {
+                            for ((w, x), k) in row.iter_mut().zip(&before[*j]).zip(written) {
+                                *w |= x & !k;
+                            }
                         }
-                    }
+                        None => {
+                            for (w, x) in row.iter_mut().zip(&before[*j]) {
+                                *w |= x;
+                            }
+                        }
+                    },
                     // Somewhere this pass cannot see: everything lives.
                     None => row.fill(u64::MAX),
                 }

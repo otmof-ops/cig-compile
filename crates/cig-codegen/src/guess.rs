@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! Operand guesses: which a profile's record gives a site (decision
-//! 0010, sections 1 and 2).
+//! Guesses from a profile: which operand guess a record gives a site,
+//! and which registers a function holds on a guess (decision 0010,
+//! sections 1 and 2).
 //!
 //! A profile ([`cig_native::profile`]) says what earlier runs of the
 //! module saw at a pc. For an arithmetic, comparison or index
@@ -29,6 +30,30 @@
 //! changes nothing about it, and a site none of whose operands is in
 //! the frame has nothing to guess.
 //!
+//! ## Held guesses
+//!
+//! A register the type pass has as "anything" can be held in a machine
+//! register on the type the profile saw it read as ([`webs`]). The unit
+//! is a **web**: the definitions of one register (an instruction that
+//! writes it, or the call, for what the frame holds at pc 0) that reach
+//! a common read. The lowering uses one register for values of other
+//! types in other statements, and a web keeps those apart. Two
+//! definitions are of one web where they meet at a pc the register is
+//! still read from; where it is dead they are not joined.
+//!
+//! The cap is the operand guess's, on **the join of the sets of every
+//! site that reads the web**: exactly one tag, and one a machine
+//! register holds (an int, a float, a bool). A method's record joins its
+//! receiver's set. A field's record and a call's hold no set, and what
+//! they read (a map, a callee) is never one of the three: their web is
+//! never held. A read with no record (a `mov`, an argument, a `ret`, a
+//! site no run reached) takes any value and joins nothing.
+//!
+//! No web is held in a function with a `try` or a burn, and none of a
+//! register that carries a captured cell. A web the type pass proves a
+//! type of keeps the proof ([`crate::types::infer_with`] takes a guess
+//! only where it has "anything").
+//!
 //! ## A profile is a hint
 //!
 //! Nothing here is trusted for what the code does: every guess the
@@ -42,7 +67,13 @@ use std::collections::BTreeMap;
 use cig_native::profile::{Function, Profile, Seen};
 use cig_native::tagset::TagSet;
 use cig_native::value;
+use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
+use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
+
+use crate::flow::{self, Flow};
+use crate::live::{self, Live};
+use crate::types::{self as typed, Seeds, Ty};
 
 /// A profile's function records, by the function's index in the
 /// module.
@@ -60,30 +91,53 @@ impl<'a> Records<'a> {
         Records(by_index)
     }
 
-    /// The operand sites of function `func`.
+    /// The operand sites of function `func`, and what its other
+    /// records say of the value each reads.
     pub(crate) fn sites(&self, func: u32) -> Sites {
-        let mut by_pc = BTreeMap::new();
+        let mut sites = Sites::default();
         for site in self.0.get(&func).into_iter().flat_map(|f| &f.sites) {
-            // A field's, a call's and a method's record are no operand
-            // record: the pc gets no guess (decision 0010, section 2).
-            if let Seen::Operands { left, right } = site.seen {
-                by_pc.entry(site.pc).or_insert((left, right));
+            match &site.seen {
+                Seen::Operands { left, right } => {
+                    sites.operands.entry(site.pc).or_insert((*left, *right));
+                }
+                // A field's, a call's and a method's record are no
+                // operand record: the pc gets no operand guess
+                // (decision 0010, section 2). They still say what was
+                // read there.
+                Seen::Method { receiver } => {
+                    sites.objects.entry(site.pc).or_insert(Some(*receiver));
+                }
+                Seen::Field { .. } | Seen::Call { .. } => {
+                    sites.objects.entry(site.pc).or_insert(None);
+                }
             }
         }
-        Sites(by_pc)
+        sites
     }
 }
 
-/// What a profile says of one function's operand sites: the two sets,
-/// by pc. Empty for a function with no record, and with no profile.
+/// What a profile says of one function's sites. Empty for a function
+/// with no record, and with no profile.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Sites(BTreeMap<u32, (TagSet, TagSet)>);
+pub(crate) struct Sites {
+    /// An operand site's two sets, by pc.
+    operands: BTreeMap<u32, (TagSet, TagSet)>,
+    /// By the pc of a method call, a field instruction and a call: the
+    /// set of the receiver, or `None` for a map and a callee, of which
+    /// no set is recorded and neither is ever held.
+    objects: BTreeMap<u32, Option<TagSet>>,
+}
 
 impl Sites {
     /// The record of the instruction at `pc`: its left set and its
     /// right set.
     pub(crate) fn at(&self, pc: u32) -> Option<(TagSet, TagSet)> {
-        self.0.get(&pc).copied()
+        self.operands.get(&pc).copied()
+    }
+
+    /// No record of any kind.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.operands.is_empty() && self.objects.is_empty()
     }
 }
 
@@ -175,6 +229,371 @@ pub(crate) fn indexed(index: Option<u8>, same: bool, seen: (TagSet, TagSet)) -> 
         && one(seen.0) == Some(value::LIST)
         && one(seen.1) == Some(value::INT)
         && index.is_none_or(|tag| tag == value::INT)
+}
+
+// ----- held guesses ----------------------------------------------------------
+
+/// The definition "what the call left in the register": a web's
+/// definition at pc 0.
+const ENTRY: u32 = u32::MAX;
+/// No definition reaches, or the register is not read again.
+const UNSET: u32 = u32::MAX - 1;
+
+/// Whether a function holds a `try` or a burn: an error and a
+/// compensation go to code the type pass does not follow, so nothing in
+/// it is held on a guess (decision 0010, section 3) and none of its
+/// loops has scratch registers.
+pub(crate) fn tries_or_burns(f: &BcFunction, flow: &Flow, code: &[Option<DecodedInstr>]) -> bool {
+    let burns = code.iter().flatten().any(|d| {
+        matches!(
+            d.op,
+            Op::BURN_ENTER
+                | Op::BURN_OP
+                | Op::BURN_LEAVE
+                | Op::COMP_ENTER
+                | Op::COMP_LEAVE
+                | Op::TRY_ENTER
+                | Op::TRY_LEAVE
+        )
+    });
+    flow.handlers || burns || !f.regions.is_empty() || f.requires_burn
+}
+
+/// The registers an operands record's two sets are of, at the
+/// instruction `d`: the left set's and the right set's. `None` for a
+/// side that is a constant or that the instruction does not have, and
+/// both for an instruction that leaves no operands record.
+fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) {
+    match d.op {
+        Op::ADD
+        | Op::SUB
+        | Op::MUL
+        | Op::DIV
+        | Op::MOD
+        | Op::POW
+        | Op::EQ
+        | Op::LT
+        | Op::LE
+        | Op::GETINDEX => (Some(d.b_u), Some(d.c)),
+        Op::ADDK
+        | Op::SUBK
+        | Op::MULK
+        | Op::DIVK
+        | Op::MODK
+        | Op::POWK
+        | Op::EQK
+        | Op::LTK
+        | Op::LEK
+        | Op::NEG => (Some(d.b_u), None),
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::SETINDEX => (Some(d.a), Some(d.b_u)),
+        _ => (None, None),
+    }
+}
+
+/// The register a method's, a field's and a call's record is of: the
+/// receiver, the map, the callee.
+fn object_register(d: &DecodedInstr) -> Option<u32> {
+    match d.op {
+        Op::GETFIELD => Some(d.b_u),
+        Op::SETFIELD | Op::CALLM | Op::CALL | Op::TAILCALL => Some(d.a),
+        _ => None,
+    }
+}
+
+/// One web a function holds on a guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Web {
+    /// The register.
+    pub(crate) reg: u32,
+    /// The one tag its readers saw: an int's, a float's or a bool's.
+    pub(crate) tag: u8,
+    /// The call left the value there: a definition at pc 0.
+    pub(crate) entry: bool,
+    /// The pcs of the instructions that write it, ascending.
+    pub(crate) defs: Vec<u32>,
+    /// The operand sites that read it: each one's pc, and whether the
+    /// web is the site's right operand. Ascending.
+    pub(crate) sites: Vec<(u32, bool)>,
+}
+
+/// Which definition of each register reaches each pc, with the
+/// definitions that meet where the register is still read made one.
+struct Reaching {
+    /// The pcs the rows are of, ascending.
+    pcs: Vec<u32>,
+    /// One row a pc, a slot a register: a definition's pc, [`ENTRY`] or
+    /// [`UNSET`].
+    rows: Vec<Vec<u32>>,
+    /// For a definition `(register, pc)` joined with another: the one
+    /// it was joined to. A definition that is not here stands for
+    /// itself.
+    parent: BTreeMap<(u32, u32), u32>,
+}
+
+impl Reaching {
+    /// The definition that stands for the web of `def` of `reg`.
+    fn web(&self, reg: u32, mut def: u32) -> u32 {
+        while let Some(up) = self.parent.get(&(reg, def)) {
+            def = *up;
+        }
+        def
+    }
+
+    /// The web of `reg` as the instruction at `pc` reads it: `None`
+    /// where no definition reaches.
+    fn read(&self, pc: u32, reg: u32) -> Option<u32> {
+        let i = self.pcs.binary_search(&pc).ok()?;
+        let def = self.rows.get(i)?.get(reg as usize).copied()?;
+        (def != UNSET).then(|| self.web(reg, def))
+    }
+
+    fn of(flow: &Flow, code: &[Option<DecodedInstr>], live: &Live) -> Reaching {
+        let regs = flow.reg_count as usize;
+        let mut this = Reaching {
+            pcs: flow.pcs.clone(),
+            rows: vec![vec![UNSET; regs]; flow.pcs.len()],
+            parent: BTreeMap::new(),
+        };
+        if let Some(first) = this.rows.first_mut() {
+            first.fill(ENTRY);
+        }
+        // Each slot is set once, so the list empties.
+        let mut work: std::collections::BTreeSet<u32> = flow.pcs.iter().copied().collect();
+        while let Some(pc) = work.pop_first() {
+            let Ok(i) = this.pcs.binary_search(&pc) else {
+                continue;
+            };
+            let Some(d) = code.get(pc as usize).copied().flatten() else {
+                continue;
+            };
+            let above = typed::writes(&d).above;
+            for to in flow.succs.get(&pc).into_iter().flatten().copied() {
+                let Ok(j) = this.pcs.binary_search(&to) else {
+                    continue;
+                };
+                let mut out = this.rows[i].clone();
+                for r in typed::written_on(&d, to) {
+                    if let Some(slot) = out.get_mut(r as usize) {
+                        *slot = pc;
+                    }
+                }
+                // What a call leaves undefined is a definition too: it
+                // ends the value that was there.
+                if let Some(tail) = above.and_then(|a| out.get_mut(a as usize..)) {
+                    tail.fill(pc);
+                }
+                let mut changed = false;
+                for (r, def) in out.into_iter().enumerate() {
+                    let reg = r as u32;
+                    if def == UNSET || !live.before(to, reg) {
+                        continue;
+                    }
+                    let held = this.rows[j][r];
+                    if held == UNSET {
+                        this.rows[j][r] = def;
+                        changed = true;
+                        continue;
+                    }
+                    let (a, b) = (this.web(reg, held), this.web(reg, def));
+                    if a != b {
+                        // The smaller stands for both: the same webs
+                        // whatever order the edges are met in.
+                        this.parent.insert((reg, a.max(b)), a.min(b));
+                    }
+                }
+                if changed {
+                    work.insert(to);
+                }
+            }
+        }
+        this
+    }
+}
+
+/// The webs of `f` a profile's records give a guess (the module's doc
+/// says the rule), by register and then by their first definition.
+/// None in a function with a `try` or a burn, and none with no record.
+pub(crate) fn webs(
+    f: &BcFunction,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+    sites: &Sites,
+) -> Vec<Web> {
+    if sites.operands.is_empty() || tries_or_burns(f, flow, code) {
+        return Vec::new();
+    }
+    // Read again, way by way: the item a loop takes at each turn is
+    // not one value with what its register held before the loop.
+    let live = live::live_by_way(f, flow);
+    let reaching = Reaching::of(flow, code, &live);
+    // What each web's readers saw: the join of their sets, whether a
+    // field or a call read it, and the operand sites.
+    struct Read {
+        set: TagSet,
+        never: bool,
+        sites: Vec<(u32, bool)>,
+    }
+    let mut read: BTreeMap<(u32, u32), Read> = BTreeMap::new();
+    let mut note = |pc: u32, reg: u32, set: Option<TagSet>, site: Option<bool>| {
+        let Some(web) = reaching.read(pc, reg) else {
+            return;
+        };
+        let entry = read.entry((reg, web)).or_insert(Read {
+            set: TagSet::NONE,
+            never: false,
+            sites: Vec::new(),
+        });
+        match set {
+            Some(set) => entry.set = entry.set.join(set),
+            None => entry.never = true,
+        }
+        if let Some(right) = site {
+            entry.sites.push((pc, right));
+        }
+    };
+    for d in code.iter().flatten() {
+        if let Some((left, right)) = sites.at(d.pc) {
+            let (l, r) = operand_registers(d);
+            if let Some(reg) = l {
+                note(d.pc, reg, Some(left), Some(false));
+            }
+            if let Some(reg) = r {
+                note(d.pc, reg, Some(right), Some(true));
+            }
+        }
+        if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d)) {
+            note(d.pc, reg, *seen, None);
+        }
+    }
+    let mut out: BTreeMap<(u32, u32), Web> = BTreeMap::new();
+    for ((reg, web), r) in read {
+        let held = one(r.set).filter(|tag| {
+            matches!(*tag, value::INT | value::FLOAT | value::BOOL)
+                && !r.never
+                && !flow.cells.contains(&reg)
+        });
+        if let Some(tag) = held {
+            out.insert(
+                (reg, web),
+                Web {
+                    reg,
+                    tag,
+                    entry: false,
+                    defs: Vec::new(),
+                    sites: r.sites,
+                },
+            );
+        }
+    }
+    // Each held web's definitions.
+    for reg in 0..flow.reg_count {
+        if let Some(web) = out.get_mut(&(reg, reaching.web(reg, ENTRY))) {
+            web.entry = true;
+        }
+    }
+    for d in code.iter().flatten() {
+        for (reg, _) in typed::writes(d).regs {
+            if let Some(web) = out.get_mut(&(reg, reaching.web(reg, d.pc))) {
+                web.defs.push(d.pc);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// The type a held web's tag is.
+fn type_of(tag: u8) -> Ty {
+    match tag {
+        value::INT => Ty::Int,
+        value::FLOAT => Ty::Float,
+        _ => Ty::Bool,
+    }
+}
+
+/// `webs` as the type pass takes them ([`typed::infer_with`]).
+pub(crate) fn seeds(webs: &[Web]) -> Seeds {
+    let mut seeds = Seeds::default();
+    for web in webs {
+        let t = type_of(web.tag);
+        if web.entry {
+            seeds.entry.insert(web.reg, t);
+        }
+        for pc in &web.defs {
+            seeds.after.insert((*pc, web.reg), t);
+        }
+    }
+    seeds
+}
+
+/// One register a body of a function holds in a machine register on a
+/// guess, where the function has a body: a web a profile's records
+/// give one tag, at least one of whose definitions the type pass has
+/// no type for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldGuess {
+    /// The function's index in the module (0 is the top level).
+    pub func: u32,
+    /// The register.
+    pub reg: u32,
+    /// The tag it is held as: [`value::INT`], [`value::FLOAT`] or
+    /// [`value::BOOL`].
+    pub tag: u8,
+    /// The operand sites whose records gave the tag: each one's pc, and
+    /// whether the register is the site's right operand (its left
+    /// otherwise).
+    pub sites: Vec<(u32, bool)>,
+}
+
+/// The guesses a body of each function of `module` holds registers on
+/// when it is compiled from `profile` ([`crate::bodies_from`] with
+/// [`crate::Mode::Promoted`]), by function, register and first
+/// definition.
+///
+/// It reads no plan and compiles nothing, so it answers for every
+/// function, with a body or without: with a body for every function
+/// ([`crate::Rule::Every`]) these are the guesses the bodies hold, and
+/// under the plan those of the functions it gives a body. What a test
+/// needs to make a profile that lies about one of them.
+pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
+    fn walk<'a>(f: &'a BcFunction, out: &mut Vec<&'a BcFunction>) {
+        out.push(f);
+        for child in &f.children {
+            walk(child, out);
+        }
+    }
+    let mut functions = Vec::new();
+    walk(&module.main, &mut functions);
+    let records = Records::of(Some(profile));
+    let mut out = Vec::new();
+    for (index, f) in functions.iter().enumerate() {
+        let func = index as u32;
+        let sites = records.sites(func);
+        let Ok(flow) = flow::flow(f) else {
+            continue;
+        };
+        let Ok((_, code)) = decode_table(&f.instrs) else {
+            continue;
+        };
+        let webs = webs(f, &flow, &code, &sites);
+        if webs.is_empty() {
+            continue;
+        }
+        let types = typed::infer_with(f, &flow, &seeds(&webs));
+        let (entry, after) = types.taken();
+        for web in webs {
+            let taken = (web.entry && entry.contains(&web.reg))
+                || web.defs.iter().any(|pc| after.contains(&(*pc, web.reg)));
+            if taken {
+                out.push(HeldGuess {
+                    func,
+                    reg: web.reg,
+                    tag: web.tag,
+                    sites: web.sites,
+                });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -412,5 +831,363 @@ mod tests {
         // A function with no record, and no profile at all.
         assert_eq!(records.sites(0), Sites::default());
         assert_eq!(Records::of(None).sites(1), Sites::default());
+    }
+
+    // ----- held guesses ------------------------------------------------------
+
+    use cigscript::cig_bytecode::instr::Instr;
+    use cigscript::cig_bytecode::module::{FuncKind, HandlerEntry, SpanBase};
+
+    fn code_of(reg_count: u32, instrs: Vec<Instr>) -> BcFunction {
+        BcFunction {
+            name: String::new(),
+            kind: FuncKind::Pull,
+            reg_count,
+            arity: 0,
+            requires_burn: false,
+            upvalues: Vec::new(),
+            constants: Vec::new(),
+            children: Vec::new(),
+            regions: Vec::new(),
+            handlers: Vec::new(),
+            instrs,
+            span_base: SpanBase::default(),
+            lines: Vec::new(),
+            region_rows: Vec::new(),
+        }
+    }
+
+    fn seen(pc: u32, left: TagSet, right: TagSet) -> Site {
+        Site {
+            pc,
+            seen: Seen::Operands { left, right },
+        }
+    }
+
+    /// The webs `f` holds from a profile of `sites`: each one's
+    /// register, tag, whether the call defines it, and its defining
+    /// pcs.
+    fn held(f: &BcFunction, sites: Vec<Site>) -> Vec<(u32, u8, bool, Vec<u32>)> {
+        let p = profile(vec![function(0, sites)]);
+        let flow = flow::flow(f).expect("a flow");
+        let (_, code) = decode_table(&f.instrs).expect("code");
+        webs(f, &flow, &code, &Records::of(Some(&p)).sites(0))
+            .into_iter()
+            .map(|w| (w.reg, w.tag, w.entry, w.defs))
+            .collect()
+    }
+
+    /// `R2 = R0 + R1; return R2`.
+    fn add_args() -> BcFunction {
+        code_of(
+            3,
+            vec![Instr::abc(Op::ADD, 2, 0, 1), Instr::abc(Op::RET, 2, 0, 0)],
+        )
+    }
+
+    /// The cap: one tag, and one a machine register holds. The value
+    /// the call left in a register is a web of its own.
+    #[test]
+    fn a_web_whose_readers_saw_one_holdable_tag_is_held() {
+        let f = add_args();
+        for (set, tag) in [
+            (INT, value::INT),
+            (FLOAT, value::FLOAT),
+            (TagSet::BOOL, value::BOOL),
+        ] {
+            assert_eq!(
+                held(&f, vec![seen(0, set, set)]),
+                vec![(0, tag, true, vec![]), (1, tag, true, vec![])],
+                "{set}"
+            );
+        }
+        // Each side by its own set.
+        assert_eq!(
+            held(&f, vec![seen(0, INT, FLOAT)]),
+            vec![
+                (0, value::INT, true, vec![]),
+                (1, value::FLOAT, true, vec![])
+            ]
+        );
+        // Past the cap: two tags, no tag, and a tag no machine register
+        // holds.
+        assert_eq!(
+            held(&f, vec![seen(0, both(), INT)]),
+            vec![(1, value::INT, true, vec![])]
+        );
+        assert_eq!(held(&f, vec![seen(0, NONE, NONE)]), vec![]);
+        for set in [STR, TagSet::LIST, TagSet::MAP, TagSet::NULL] {
+            assert_eq!(held(&f, vec![seen(0, set, set)]), vec![], "{set}");
+        }
+        // No record: nothing.
+        assert_eq!(held(&f, vec![]), vec![]);
+        assert_eq!(held(&f, vec![seen(1, INT, INT)]), vec![], "a `ret`'s pc");
+    }
+
+    /// The join is over every site that reads the web: two sites that
+    /// agree hold it, and one that saw another tag ends the guess.
+    #[test]
+    fn the_join_is_over_every_site_that_reads_the_web() {
+        // R2 = R0 + R1; R3 = R0 * R1; R4 = R0 < R2.
+        let f = code_of(
+            5,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::MUL, 3, 0, 1),
+                Instr::abc(Op::LT, 4, 0, 2),
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+        );
+        let agree = held(
+            &f,
+            vec![seen(0, INT, INT), seen(1, INT, INT), seen(2, INT, INT)],
+        );
+        assert_eq!(
+            agree,
+            vec![
+                (0, value::INT, true, vec![]),
+                (1, value::INT, true, vec![]),
+                (2, value::INT, false, vec![0]),
+            ]
+        );
+        // The third reader of R0 saw a float: R0 is past the cap, and
+        // R1 and R2 are as they were.
+        let third = held(
+            &f,
+            vec![seen(0, INT, INT), seen(1, INT, INT), seen(2, FLOAT, INT)],
+        );
+        assert_eq!(
+            third,
+            vec![
+                (1, value::INT, true, vec![]),
+                (2, value::INT, false, vec![0]),
+            ]
+        );
+        // The second reader of R1 saw a float.
+        let second = held(&f, vec![seen(0, INT, INT), seen(1, INT, FLOAT)]);
+        assert_eq!(second, vec![(0, value::INT, true, vec![])]);
+        // The sites of a held web are its readers, each with its side.
+        let p = profile(vec![function(
+            0,
+            vec![seen(0, INT, INT), seen(1, INT, INT)],
+        )]);
+        let flow = flow::flow(&f).expect("a flow");
+        let (_, code) = decode_table(&f.instrs).expect("code");
+        let found = webs(&f, &flow, &code, &Records::of(Some(&p)).sites(0));
+        assert_eq!(found[0].sites, vec![(0, false), (1, false)]);
+        assert_eq!(found[1].sites, vec![(0, true), (1, true)]);
+    }
+
+    /// One register used for two values is two webs: a string a `ret`
+    /// reads and a number an `add` reads do not share a guess, and two
+    /// definitions that reach one read are one web.
+    #[test]
+    fn a_register_is_cut_into_the_values_it_holds() {
+        // R1 = R0 (read by the exhale, no record); R1 = -R0 (read by
+        // the add, an int).
+        let f = code_of(
+            3,
+            vec![
+                Instr::abc(Op::MOV, 1, 0, 0),
+                Instr::abc(Op::EXHALE, 1, 1, 0),
+                Instr::abc(Op::NEG, 1, 0, 0),
+                Instr::abc(Op::ADD, 2, 1, 1),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        assert_eq!(
+            held(&f, vec![seen(3, INT, INT)]),
+            vec![(1, value::INT, false, vec![2])],
+            "the negation's value alone: not the copy before it"
+        );
+        // if R0 { R1 = -R0 } else { R1 = R0 }; R2 = R1 + R1: both
+        // definitions reach the add.
+        let f = code_of(
+            3,
+            vec![
+                Instr::asbx(Op::TESTN, 0, 2),
+                Instr::abc(Op::NEG, 1, 0, 0),
+                Instr::asbx(Op::JMP, 0, 1),
+                Instr::abc(Op::MOV, 1, 0, 0),
+                Instr::abc(Op::ADD, 2, 1, 1),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        assert_eq!(
+            held(&f, vec![seen(4, FLOAT, FLOAT)]),
+            vec![(1, value::FLOAT, false, vec![1, 3])]
+        );
+        // The item a walk takes is not one value with what its register
+        // held before the loop: the call's value is not in the web.
+        let f = code_of(
+            6,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::abc(Op::MOV, 2, 0, 0),
+                Instr::abc(Op::ITERPREP, 2, 0, 0),
+                Instr::asbx(Op::ITERNEXT, 2, 3),
+                Instr::abx(Op::STEPS, 1, 1),
+                Instr::abc(Op::ADD, 1, 1, 5),
+                Instr::asbx(Op::LOOP, 0, -4),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+        );
+        let found = held(&f, vec![seen(5, INT, INT)]);
+        assert!(
+            found.contains(&(5, value::INT, false, vec![3])),
+            "{found:?}"
+        );
+    }
+
+    /// A register that carries a captured cell is never held.
+    #[test]
+    fn a_register_that_carries_a_cell_is_never_held() {
+        let mut f = add_args();
+        assert_eq!(held(&f, vec![seen(0, INT, INT)]).len(), 2);
+        // `cellnew R0` makes R0 a cell for the whole function.
+        f.instrs.insert(0, Instr::abc(Op::CELLNEW, 0, 0, 0));
+        let found = held(&f, vec![seen(1, INT, INT)]);
+        assert_eq!(found, vec![(1, value::INT, true, vec![])], "R1 alone");
+    }
+
+    /// No web is held in a function with a `try` or a burn.
+    #[test]
+    fn a_function_with_a_try_or_a_burn_holds_nothing() {
+        let sites = || vec![seen(0, INT, INT)];
+        assert_eq!(held(&add_args(), sites()).len(), 2);
+        let mut burns = add_args();
+        burns.requires_burn = true;
+        assert_eq!(held(&burns, sites()), vec![]);
+        // A handler over the add.
+        let mut tries = add_args();
+        tries.handlers = vec![HandlerEntry {
+            pc_start: 0,
+            pc_end: 1,
+            handler_pc: 1,
+            finally_pc: u32::MAX,
+            catch_reg: u32::MAX,
+        }];
+        assert_eq!(held(&tries, sites()), vec![]);
+        // An instruction of a burn or of a `try`, after the add.
+        for op in [
+            Op::BURN_ENTER,
+            Op::BURN_LEAVE,
+            Op::COMP_LEAVE,
+            Op::TRY_ENTER,
+            Op::TRY_LEAVE,
+        ] {
+            let mut f = add_args();
+            f.instrs.insert(1, Instr::abc(op, 0, 0, 0));
+            let flow = flow::flow(&f).expect("a flow");
+            let (_, code) = decode_table(&f.instrs).expect("code");
+            assert!(tries_or_burns(&f, &flow, &code), "{op:?}");
+            assert_eq!(held(&f, sites()), vec![], "{op:?}");
+        }
+    }
+
+    /// What a field's, a call's and a method's record say of what they
+    /// read: a map and a callee are never held, and a receiver's set
+    /// joins like an operand's.
+    #[test]
+    fn a_map_and_a_callee_are_never_held_and_a_receivers_set_joins() {
+        // R2 = R0 + R1; R3 = R0.k.
+        let f = code_of(
+            4,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::GETFIELD, 3, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        );
+        let field = Site {
+            pc: 1,
+            seen: Seen::Field {
+                shapes: vec![vec!["k".to_string()]],
+                more: false,
+            },
+        };
+        assert_eq!(
+            held(&f, vec![seen(0, INT, INT), field]),
+            vec![(1, value::INT, true, vec![])],
+            "R0 was read as a map"
+        );
+        // R2 = R0 + R1; R0.m().
+        let f = code_of(
+            4,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::CALLM, 0, 0, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        let method = |receiver: TagSet| Site {
+            pc: 1,
+            seen: Seen::Method { receiver },
+        };
+        assert_eq!(held(&f, vec![seen(0, INT, INT), method(INT)]).len(), 2);
+        assert_eq!(
+            held(&f, vec![seen(0, INT, INT), method(STR)]),
+            vec![(1, value::INT, true, vec![])]
+        );
+    }
+
+    /// What the type pass takes of a web: a guess where it has
+    /// "anything", and its own proof where it has one.
+    #[test]
+    fn the_pass_takes_a_guess_only_where_it_proves_nothing() {
+        // R1 = 7 (a proven int); R2 = R0 + R1; R3 = R2 + R2.
+        let f = code_of(
+            4,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 7),
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::ADD, 3, 2, 2),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        );
+        let p = profile(vec![function(
+            0,
+            vec![seen(1, FLOAT, FLOAT), seen(2, FLOAT, FLOAT)],
+        )]);
+        let flow = flow::flow(&f).expect("a flow");
+        let (_, code) = decode_table(&f.instrs).expect("code");
+        let found = webs(&f, &flow, &code, &Records::of(Some(&p)).sites(0));
+        let types = typed::infer_with(&f, &flow, &seeds(&found));
+        assert!(types.guessed());
+        // R0 is a float by the guess of what the call left.
+        assert_eq!(types.before(1)[0], Ty::Float);
+        // R1 is the int the pass proved, whatever its reader's record.
+        assert_eq!(types.before(1)[1], Ty::Int);
+        // R2 is a float the pass derives: no guard after the add.
+        assert_eq!(types.before(2)[2], Ty::Float);
+        assert_eq!(types.guarded_on(1, 2), vec![]);
+        let (entry, after) = types.taken();
+        assert_eq!(entry.iter().copied().collect::<Vec<_>>(), vec![0]);
+        assert!(after.is_empty());
+        // With no guess, the pass's own types.
+        let plain = typed::infer(&f, &flow);
+        assert!(!plain.guessed());
+        assert_eq!(plain.before(1)[0], Ty::Any);
+        assert_eq!(plain.before(2)[2], Ty::Any);
+        // A result the pass has as anything is guarded where it is
+        // written: R1 = R0.k; R2 = R1 + R1.
+        let f = code_of(
+            3,
+            vec![
+                Instr::abc(Op::GETFIELD, 1, 0, 0),
+                Instr::abc(Op::ADD, 2, 1, 1),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        let p = profile(vec![function(0, vec![seen(1, FLOAT, FLOAT)])]);
+        let flow = flow::flow(&f).expect("a flow");
+        let (_, code) = decode_table(&f.instrs).expect("code");
+        let found = webs(&f, &flow, &code, &Records::of(Some(&p)).sites(0));
+        let types = typed::infer_with(&f, &flow, &seeds(&found));
+        assert_eq!(types.guarded_on(0, 1), vec![(1, Ty::Float)]);
+        assert_eq!(types.before(1)[1], Ty::Float);
+        assert_eq!(types.before(2)[2], Ty::Float, "derived from the guess");
+        assert_eq!(types.guarded_on(1, 2), vec![]);
+        assert_eq!(typed::infer(&f, &flow).guarded_on(0, 1), vec![]);
     }
 }
