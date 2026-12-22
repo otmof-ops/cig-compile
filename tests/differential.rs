@@ -45,12 +45,14 @@
 //! under the give-up rule, and a held guess that fails at every turn
 //! closes its resume point there, after which the bytecode runs the
 //! loop. A build in which the plan gives no function a body is not
-//! made. The runtime says nothing of the points it closed to anything
-//! outside it (a compiled program writes no line of its native code,
-//! and the line a warmed run writes has no such count), so what is
-//! counted is what the build shows: the scripts with a build whose body
-//! holds the lied-about register as the lie says and runs a site that
-//! reads it as machine code (`planned`, with a floor).
+//! made. Two things are counted: what the build shows, the scripts with
+//! a build whose body holds the lied-about register as the lie says and
+//! runs a site that reads it as machine code (`planned`, with a floor);
+//! and what its runs say, the scripts with a build that closed a resume
+//! point in a run (`closing`, with a floor). A compiled program that
+//! loaded native code says how many points it closed in the line it
+//! appends to the file `CIG_INTERNAL_NATIVE_STATS` names (`closed=`),
+//! and the suite names that file for these builds' runs alone.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -124,14 +126,18 @@ struct Manifest {
 
 /// The floors of the builds from a profile (`DIFF_PROFILE`): the fewest
 /// of the suite's own scripts whose recorded profile may change the code
-/// `cig-cherry` makes of them, the fewest whose lying profile may, and
-/// the fewest that may have a build from a lie about one held guess.
+/// `cig-cherry` makes of them, the fewest whose lying profile may, the
+/// fewest that may have a build from a lie about one held guess, the
+/// fewest with such a build the plan made that runs a site of the lie as
+/// machine code, and the fewest with one that closed a resume point in a
+/// run.
 #[derive(Deserialize, Clone, Copy)]
 struct ProfiledFloors {
     guessed: usize,
     lied: usize,
     held: usize,
     planned: usize,
+    closing: usize,
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
@@ -278,6 +284,12 @@ struct Profiled {
     /// fails, wherever that code runs.
     plan_builds: usize,
     planned: usize,
+    /// The builds of `plan_builds` with a run that closed a resume
+    /// point (its stats line says `closed=` above 0), and the scripts
+    /// with one: a guess that kept failing outran its body's own work
+    /// there, and the bytecode took the point back.
+    closed_builds: usize,
+    closing: usize,
 }
 
 impl Profiled {
@@ -290,6 +302,8 @@ impl Profiled {
         self.turns += later.turns;
         self.plan_builds += later.plan_builds;
         self.planned += later.planned;
+        self.closed_builds += later.closed_builds;
+        self.closing += later.closing;
     }
 }
 
@@ -575,6 +589,12 @@ fn main() {
                 profile_floors.planned,
                 "had a build the plan made from a profile that lies about one held guess, with a site of that guess as machine code",
             ),
+            (
+                profiled::Side::Plan,
+                tally.profiled_own.closing,
+                profile_floors.closing,
+                "had a build the plan made from a profile that lies about one held guess close a resume point in a run",
+            ),
         ] {
             if from_profiles.contains(&side) && count < floor {
                 tally.failed.push(format!(
@@ -635,13 +655,21 @@ fn main() {
     }
     if from_profiles.contains(&profiled::Side::Plan) {
         println!(
-            "  the plan's bodies, from a profile that lies about one held guess: {} builds, and {} scripts with one that runs a site of the lie as machine code",
-            tally.profiled.plan_builds, tally.profiled.planned
+            "  the plan's bodies, from a profile that lies about one held guess: {} builds, and {} scripts with one that runs a site of the lie as machine code; {} builds closed a resume point in a run, in {} scripts",
+            tally.profiled.plan_builds,
+            tally.profiled.planned,
+            tally.profiled.closed_builds,
+            tally.profiled.closing
         );
         if profiles_floored {
             println!(
-                "  and of the suite's own scripts: {} builds, {} scripts (the floor is {})",
-                tally.profiled_own.plan_builds, tally.profiled_own.planned, profile_floors.planned
+                "  and of the suite's own scripts: {} builds, {} scripts (the floor is {}); {} builds closed a point, in {} scripts (the floor is {})",
+                tally.profiled_own.plan_builds,
+                tally.profiled_own.planned,
+                profile_floors.planned,
+                tally.profiled_own.closed_builds,
+                tally.profiled_own.closing,
+                profile_floors.closing
             );
         }
     }
@@ -1354,6 +1382,28 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             }
         }
     };
+    // The builds the plan made from a profile that lies about one held
+    // guess (`DIFF_PROFILE=plan`). Their runs name a stats file, and a
+    // build whose run says it closed a resume point is kept in
+    // `closing`; no other program's run names one.
+    let planned: Vec<PathBuf> = programs
+        .iter()
+        .filter(|(stage, _)| profiled::PLAN.iter().any(|(name, _)| name == stage))
+        .map(|(_, at)| at.clone())
+        .collect();
+    let plan_stats = sb.path().join("plan-stats");
+    let closing: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
+    let run_planned = |c: &mut Command, at: &Path| -> Outcome {
+        let _ = std::fs::remove_file(&plan_stats);
+        c.env("CIG_INTERNAL_NATIVE_STATS", &plan_stats);
+        let out = run(c);
+        let lines = std::fs::read_to_string(&plan_stats).unwrap_or_default();
+        let closed = lines.lines().filter_map(closed_in).any(|n| n > 0);
+        if closed && !closing.borrow().iter().any(|q| q == at) {
+            closing.borrow_mut().push(at.to_path_buf());
+        }
+        out
+    };
     // What is held to the reference: each program, then the warmed way.
     // DIFF_WARMED=only runs no program.
     let mut ways: Vec<(&str, Way)> = Vec::new();
@@ -1414,6 +1464,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     c.arg("--").args(&step.args);
                     outs.push(match other {
                         Some(Way::Warmed { start, .. }) => start(&mut c),
+                        Some(Way::Program(at)) if planned.iter().any(|p| p == at) => {
+                            run_planned(&mut c, at)
+                        }
                         _ => run(&mut c),
                     });
                     // The runs this step made, after the earlier steps':
@@ -1517,6 +1570,18 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     s
                 });
             }
+        }
+    }
+    if !planned.is_empty() {
+        let closed_builds = closing.borrow().len();
+        let closes = Profiled {
+            closed_builds,
+            closing: usize::from(closed_builds > 0),
+            ..Profiled::default()
+        };
+        tally.profiled.add(closes);
+        if !generated(case) {
+            tally.profiled_own.add(closes);
         }
     }
     if std::env::var("DIFF_BUDGETS").map_or(true, |v| v != "0") {
@@ -2764,10 +2829,22 @@ fn counted(text: &str, one: &str) -> Option<u64> {
         .flatten()
 }
 
+/// How many resume points a run closed, from a line it appended to the
+/// file `CIG_INTERNAL_NATIVE_STATS` names (`closed=<n>`, its last field;
+/// cig-script #342): `None` for a line that has none.
+fn closed_in(line: &str) -> Option<u64> {
+    line.split_whitespace()
+        .find_map(|field| field.strip_prefix("closed="))
+        .and_then(|n| n.parse().ok())
+}
+
 /// The line a run that found native code for its script appends to the
 /// file `CIG_INTERNAL_NATIVE_STATS` names when it ends:
 /// `attached=<bodies> loaded=<yes|no> entered=<functions> steps=<n>
-/// refused=<functions> entries=<rows> unit=<yes|no|refused>`. The entry
+/// refused=<functions> entries=<rows> unit=<yes|no|refused>
+/// closed=<points>`, the last the resume points the give-up rule closed
+/// ([`closed_in`] reads it; a compiled program that loaded native code
+/// writes the same line). The entry
 /// `warm` kept holds `attached` bodies (a planned loop's code, entered
 /// where its function is on top) and `entries` typed entries (a function
 /// compiled whole for a row of argument types), whose code is one unit.

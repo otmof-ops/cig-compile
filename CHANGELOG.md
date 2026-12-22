@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The suite sees the runtime give a wrong guess up**
+  (otmof-ops/cig-script#279; decision 0010's fourth to sixth boxes are
+  ticked). A guess that keeps failing closes its resume point, after
+  which the bytecode runs the loop, and until now no test of a real build
+  could tell that this had happened. cig's stats line now says it
+  (`closed=`, otmof-ops/cig-script#342; the pinned cig moves to
+  `97ad202`), and a compiled program writes the line too, so the
+  differential suite reads it for the builds the plan makes from a
+  profile that lies about one held guess, and holds them to a floor
+  (`closing` in `tests/differential.toml`). Measured: 8 such builds, 2 of
+  which closed a point, in 2 scripts; 3,021 rows the same, none
+  different. The floor was seen to fail with the count held at none.
 - **Held guesses pay: `nbody` warmed from a profile runs 0.3929 of its
   cold instructions** (otmof-ops/cig-script#279; decision 0010's sixth
   box, the rest of it), where warmed with no profile it runs 0.5645

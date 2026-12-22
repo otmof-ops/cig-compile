@@ -57,13 +57,19 @@ typed = 30
 # rule with a guess that is compared, and fails, wherever that code
 # runs. Four fifths of the 6 counted when the count was put on a native
 # site (8 such builds in all: the plan gives few of the suite's scripts
-# machine code where a guess is held). It is no count of the resume
-# points the runtime closed: the runtime says none to the suite.
+# machine code where a guess is held). `closing` is the fewest with
+# such a build that closed a resume point in a run: its body's failed
+# guesses outran its own work there, and the bytecode took the point
+# back. The program says so itself, in the line it writes where
+# `CIG_INTERNAL_NATIVE_STATS` names a file (`closed=`). Two scripts did
+# when it was set (2 of the 8 builds): most of the suite's loops turn
+# too few times for the rule to look, which is at every 64th failure.
 [profiled]
 guessed = 42
 lied = 40
 held = 34
 planned = 4
+closing = 1
 
 [[case]]
 script = "examples/hello.cig"
