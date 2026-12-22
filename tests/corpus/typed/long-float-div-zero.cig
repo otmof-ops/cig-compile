@@ -1,0 +1,22 @@
+# Float division by 0.0 and by -0.0 is E502; in one function with other
+# float work around the division, caught around the call.
+pull ratio(a, b) {
+  roll s = a + b
+  roll d = a - b
+  roll q = s / d
+  roll p = q * 2.0
+  roll m = p - s
+  snuff m + q
+}
+
+for case in ["ok", "zero", "neg-zero", "tiny", "big"] {
+  try {
+    if case == "ok"       { exhale ratio(3.0, 1.0) }
+    if case == "zero"     { exhale ratio(2.5, 2.5) }
+    if case == "neg-zero" { exhale ratio(-0.0, 0.0) }
+    if case == "tiny"     { exhale ratio(1e-300, -1e-300) }
+    if case == "big"      { exhale ratio(1e308, -1e308) }
+  } ashtray e {
+    exhale case, e.kind, e.message
+  }
+}

@@ -1311,12 +1311,13 @@ fn stage_c_compiles_what_it_can_and_the_program_runs_the_same() {
         ),
         "{j}"
     );
-    // One entry (`fib`), and no body: the script has no loop, and
-    // neither function's own code would run faster as machine code
-    // (both were weighed).
+    // One entry (`fib`), and no body: the script has no loop. `label`'s
+    // own code would not run faster as machine code (it was weighed);
+    // `fib` is not weighed for a body at all, since every call of it
+    // goes to its typed entry.
     assert_eq!(
         (&n["top"], &n["bodies"], &n["typed"], &n["weighed"]),
-        (&false.into(), &0.into(), &1.into(), &2.into()),
+        (&false.into(), &0.into(), &1.into(), &1.into()),
         "{j}"
     );
     assert!(n["bytes"].as_u64().is_some_and(|b| b > 0), "{j}");
@@ -1838,8 +1839,17 @@ fn a_stage_c_program_runs_its_native_code_and_verify_answers_for_it() {
         return;
     }
     let s = Sandbox::new();
-    s.write("one.cig", "pull f(n) { snuff n + 1 }\nexhale f(1)\n");
-    s.write("two.cig", "pull f(n) { snuff n + 2 }\nexhale f(1)\n");
+    // A function long enough that its typed entry pays for the call
+    // into it: a shorter one gets none under the plan's rule, and the
+    // program would have no native code to tell apart.
+    let shape = |first: u8| {
+        format!(
+            "pull f(n) {{\n  roll a = n + {first}\n  roll b = a + a\n  roll c = b - a\n  \
+             roll d = c + c\n  roll e = d - c\n  snuff e + a - c\n}}\nexhale f(1)\n"
+        )
+    };
+    s.write("one.cig", &shape(1));
+    s.write("two.cig", &shape(2));
     for script in ["one", "two"] {
         let out = ok(&s.cc(&["build", &format!("{script}.cig"), "--stage", "c"]));
         assert!(out.contains("native 1 function compiled\n"), "{out}");

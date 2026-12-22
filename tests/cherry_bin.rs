@@ -308,7 +308,7 @@ fn versions_are_this_builds_constants() {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
-        ("profile", cig_native::profile::FORMAT.to_string()),
+        ("profile", profile::FORMAT.to_string()),
         ("generator", generator),
         ("arch", "x86-64 aarch64".to_string()),
         ("image", sha256_of(env!("CARGO_BIN_EXE_cig-cherry"))),
@@ -882,16 +882,22 @@ fn a_closed_standard_output_is_a_quiet_exit() {
 const FIB: &str = include_str!("../bench/fib.cig");
 
 /// The scripts `entries` is held to a compiled program on: typed
-/// entries alone, typed entries and bodies, several rows of argument
-/// types a function, typed functions that call one another, and bodies
-/// alone, of a script whose code is another at another level.
-const SCRIPTS: [(&str, &str); 5] = [
+/// entries alone, a typed function of three loops, a typed entry beside
+/// a body (the top level's loop: a function whose every call goes to
+/// its entry has no body of its own), several rows of argument types a
+/// function, typed functions that call one another, and bodies alone,
+/// of a script whose code is another at another level. Each typed
+/// function is one whose entry pays under the plan's rule: it has a
+/// loop, runs nine instructions or more a call, or is called by
+/// compiled code.
+const SCRIPTS: [(&str, &str); 6] = [
     ("fib", FIB),
     (
         "ranges",
         include_str!("corpus/typed/loop-for-three-ranges.cig"),
     ),
-    ("mixed", include_str!("corpus/typed/mixed-ops.cig")),
+    ("loops", LOOPS),
+    ("mixed", include_str!("corpus/typed/long-mixed-rows.cig")),
     ("mutual", include_str!("corpus/typed/recursion-mutual.cig")),
     ("mandel", include_str!("../bench/mandel.cig")),
 ];
@@ -1008,10 +1014,7 @@ fn entries_of_a_script_are_the_stage_c_section() {
 /// the test's own process.
 #[test]
 fn the_footer_names_the_module_cig_keeps() {
-    for (script, source) in SCRIPTS
-        .into_iter()
-        .chain([("loops", LOOPS), ("plain", PLAIN)])
-    {
+    for (script, source) in SCRIPTS.into_iter().chain([("plain", PLAIN)]) {
         let module = kept(source);
         let hash = bc::module_hash(&module).expect("a module");
         let r = entries(source.as_bytes(), host(), &[]);
@@ -1409,18 +1412,13 @@ fn profile_of(
             .filter_map(|d| seen(d.op).map(|seen| profile::Site { pc: d.pc, seen }))
             .collect();
         functions.push(profile::Function {
-            index,
-            bucket: profile::Bucket::Reached,
-            started: index == 0,
             sites,
+            ..profile::Function::new(index, profile::Bucket::Reached)
         });
     }
     Profile {
-        module: bc::module_hash(module).expect("the module's hash"),
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions,
+        ..Profile::new(bc::module_hash(module).expect("the module's hash"), 0, 0, 0)
     }
 }
 
@@ -1712,17 +1710,10 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
     longer.push(0);
     let mut flagged = bytes.clone();
     flagged[10] = 1;
-    let mut format = bytes.clone();
-    format[8] = 2;
     for (what, profile, says) in [
-        ("cut short", cut, "it ends inside a site record"),
+        ("cut short", cut, "it ends inside a record"),
         ("a byte more", &longer[..], "bytes follow its last record"),
         ("a flag", &flagged[..], "a reserved flag is set, at byte 10"),
-        (
-            "another format",
-            &format[..],
-            "its format is not the one this reads, at byte 8",
-        ),
         (
             "a module for a profile",
             &module[..],
@@ -1740,6 +1731,24 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
             )),
             "{what}: {:?}",
             r.err
+        );
+    }
+    // A profile of another format, the one before this and the one
+    // after: refused with both numbers, whatever follows the number.
+    for other in [profile::FORMAT - 1, profile::FORMAT + 1] {
+        let mut told = bytes.clone();
+        told[8..10].copy_from_slice(&other.to_le_bytes());
+        let mut input = module.clone();
+        input.extend_from_slice(&told);
+        refused(
+            &ask(&input, &told.len().to_string()),
+            3,
+            &format!(
+                "the last {} bytes of standard input are a profile of format {other}, and this compiler reads format {}",
+                told.len(),
+                profile::FORMAT
+            ),
+            "another format",
         );
     }
     // Another module's profile, however well it reads: refused, with
@@ -1803,7 +1812,7 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
     refused(
         &r,
         3,
-        "do not read as a profile: it ends inside a site record",
+        "do not read as a profile: it ends inside a record",
         "entries, cut short",
     );
     // A script that does not parse is refused as it was, before its
@@ -1994,4 +2003,205 @@ fn it_opens_no_file_for_a_profile() {
         return;
     };
     assert_eq!(paths, starting, "a profile opens what starting opens");
+}
+
+// ----- what earlier builds lost (decision 0010, section 5) -------------------
+
+/// [`GUESSED`]'s module under `name`, a profile of ints everywhere, and
+/// that profile with marks: a `left` where `add` (fn1) holds a register
+/// across, the resume point of `scale` (fn2) closed, and three lost
+/// builds of `at` (fn3).
+fn guessed_and_marked(name: &str) -> (Vec<u8>, Profile, Profile) {
+    let program = cigscript::syntax::parse(GUESSED).expect("the script parses");
+    let module = cigscript::lower::module_bytes(&program, name).expect("the script lowers");
+    let parsed = bc::parse_module(&module).expect("a module");
+    let seen = profile_of(&module, |_| true, ints_everywhere);
+    let built = cig_codegen::built_from(
+        &parsed,
+        Rule::Every,
+        cig_codegen::Mode::Promoted,
+        Some(&seen),
+    );
+    let across = built[1]
+        .held
+        .first()
+        .expect("`add` holds a register")
+        .across[0];
+    let mut marked = seen.clone();
+    for f in &mut marked.functions {
+        match f.index {
+            1 => f.left.push(profile::Left {
+                pc: across,
+                count: 1,
+            }),
+            2 => f.closed.push(0),
+            3 => f.lost = 3,
+            _ => {}
+        }
+    }
+    (module, seen, marked)
+}
+
+/// `--report` says of a function a mark narrowed, or left with no
+/// body, which mark and where: after the body's size, or after the
+/// reason, each clause behind a semicolon. They are the library's
+/// words (`BodyOutcome::narrowed`), and a function no mark touched
+/// says what it said.
+#[test]
+fn the_report_says_what_a_mark_took_and_where() {
+    let (module, seen, marked) = guessed_and_marked("script.cig");
+    let parsed = bc::parse_module(&module).expect("a module");
+    let report = |p: &Profile| {
+        let (input, n) = with_profile(&module, p);
+        let r = bodies(
+            &input,
+            host(),
+            &["--rule", "every", "--report", "--profile", &n],
+        );
+        assert_eq!(r.code, Some(0), "{}", r.err);
+        r.err.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    // The control: with no mark a line is a body and its size.
+    let plain = report(&seen);
+    for (i, line) in plain.iter().take(4).enumerate() {
+        let size = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
+        assert!(size.bytes().all(|b| b.is_ascii_digit()), "{line}");
+    }
+    let made = cig_codegen::bodies_from(
+        &parsed,
+        Rule::Every,
+        host(),
+        cig_codegen::Mode::Promoted,
+        Some(&marked),
+    )
+    .expect("the generator");
+    let said = report(&marked);
+    assert_eq!(said[0], plain[0], "the top level has no mark");
+    let o = &made.report[1];
+    assert_eq!(o.narrowed.len(), 1, "{o:?}");
+    assert!(
+        o.narrowed[0].contains("held on no guess: a guess left at pc "),
+        "{o:?}"
+    );
+    assert_eq!(
+        said[1],
+        format!("fn1 body {}; {}", o.code_bytes, o.narrowed[0])
+    );
+    let o = &made.report[2];
+    assert_eq!(
+        said[2],
+        format!(
+            "fn2 body {}; {}",
+            o.code_bytes,
+            o.narrowed.first().expect("a clause")
+        )
+    );
+    assert!(
+        said[2].ends_with("compiled with no guess: the resume point at pc 0 was closed"),
+        "{}",
+        said[2]
+    );
+    assert_eq!(said[3], "fn3 none: 3 builds of it lost, so it gets no body");
+    // `entries` says a body's line the same way. The profile is of the
+    // module the text lowers to.
+    let (_, _, marked) = guessed_and_marked("");
+    let (input, n) = with_profile(GUESSED.as_bytes(), &marked);
+    let r = entries(
+        &input,
+        host(),
+        &["--rule", "every", "--report", "--profile", &n],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let body = r
+        .err
+        .lines()
+        .find(|line| line.starts_with("fn1 body "))
+        .expect("`add` has a body");
+    assert!(
+        body.contains("; ") && body.contains("held on no guess: a guess left at pc "),
+        "{body}"
+    );
+}
+
+/// The bytes a compiler is handed are the bytes an entry's recorded
+/// hash is of: a profile with no judging and no maker's name, its marks
+/// with it. Those are taken, marks and all, and the answer is a function
+/// of them. A profile that says what was judged of it or names a maker is
+/// not what `cig` hands over, and is refused with status 3, whatever else
+/// it holds.
+#[test]
+fn a_profile_is_taken_as_a_compiler_is_handed_it_and_no_other_way() {
+    let (module, seen, marked) = guessed_and_marked("script.cig");
+    let ask = |p: &Profile| {
+        let (input, n) = with_profile(&module, p);
+        bodies(&input, host(), &["--rule", "every", "--profile", &n])
+    };
+    // Handed with its marks under no name: taken, the same every time,
+    // and not the answer of the profile without them.
+    assert_eq!(marked, marked.for_compiler());
+    let from_marked = answer(&ask(&marked)).to_vec();
+    assert_eq!(answer(&ask(&marked)), from_marked);
+    assert_ne!(answer(&ask(&seen)), from_marked);
+    // What a kept file holds beyond that is refused.
+    let judged = "it says what was last judged of it";
+    for (what, profile, says) in [
+        (
+            "a judging and a maker",
+            Profile {
+                judged: [2; 32],
+                maker: [7; 32],
+                ..marked.clone()
+            },
+            judged,
+        ),
+        (
+            "a judging alone",
+            Profile {
+                judged: [1; 32],
+                ..marked.clone()
+            },
+            judged,
+        ),
+        (
+            "a maker",
+            Profile {
+                maker: [7; 32],
+                ..marked.clone()
+            },
+            "it names the compiler its marks are of",
+        ),
+    ] {
+        assert!(
+            profile.to_bytes().is_ok(),
+            "{what}: a profile its reader takes"
+        );
+        refused(
+            &ask(&profile),
+            3,
+            &format!("the profile is not as a compiler is handed one: {says}"),
+            what,
+        );
+        // As `cig` hands it, it is the profile above, byte for byte.
+        assert_eq!(
+            profile.for_compiler().to_bytes().unwrap(),
+            marked.to_bytes().unwrap(),
+            "{what}"
+        );
+    }
+    // `entries` reads a profile the same way.
+    let (_, _, marked) = guessed_and_marked("");
+    let kept = Profile {
+        judged: [1; 32],
+        ..marked.clone()
+    };
+    let (input, n) = with_profile(GUESSED.as_bytes(), &kept);
+    refused(
+        &entries(&input, host(), &["--profile", &n]),
+        3,
+        "the profile is not as a compiler is handed one: it says what was last judged of it",
+        "entries",
+    );
+    let (input, n) = with_profile(GUESSED.as_bytes(), &marked);
+    let r = entries(&input, host(), &["--profile", &n]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
 }

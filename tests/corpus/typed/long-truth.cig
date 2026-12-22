@@ -1,0 +1,42 @@
+# An int, a float, a bool and null in the truth positions of a
+# function: `if`, `not`, `and`, `or`. Each function counts what holds,
+# so its value is an int under every row; the second is the first again
+# for the rows with a null.
+pull truths(x, y) {
+  roll n = 0
+  if x {
+    n = n + 1
+  }
+  if not y {
+    n = n + 2
+  }
+  if x and y {
+    n = n + 4
+  }
+  if x or y {
+    n = n + 8
+  }
+  snuff n
+}
+
+pull nulls(x, y) {
+  roll n = 0
+  if x {
+    n = n + 1
+  }
+  if not y {
+    n = n + 2
+  }
+  if x and y {
+    n = n + 4
+  }
+  if x or y {
+    n = n + 8
+  }
+  snuff n
+}
+
+exhale truths(0, 0), truths(1, 0), truths(0, 2), truths(-1, 3)
+exhale truths(0.0, -0.0), truths(0.5, 0.0), truths(-0.0, 1.5)
+exhale truths(true, false), truths(false, true), truths(true, true)
+exhale nulls(null, null), nulls(null, 1), nulls(null, 0), nulls(1, null), nulls(0, null)

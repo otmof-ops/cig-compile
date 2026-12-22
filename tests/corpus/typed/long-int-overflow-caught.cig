@@ -1,0 +1,26 @@
+# An overflow at each of three places in one function (the add, the
+# subtraction, the product), each caught by a `try` around the call.
+pull walk(a, b, c) {
+  roll x = a + b
+  roll y = x - c
+  roll z = y * 2
+  roll w = z - x
+  roll v = w + y
+  snuff v
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+
+for case in ["ok", "add", "sub", "mul", "late", "small"] {
+  try {
+    if case == "ok"    { exhale walk(1, 2, 3) }
+    if case == "add"   { exhale walk(big, 1, 0) }
+    if case == "sub"   { exhale walk(small, 0, 1) }
+    if case == "mul"   { exhale walk(big, 0, 0) }
+    if case == "late"  { exhale walk(4611686018427387903, 0, 0) }
+    if case == "small" { exhale walk(-5, -6, -7) }
+  } ashtray e {
+    exhale case, e.kind, e.message
+  }
+}

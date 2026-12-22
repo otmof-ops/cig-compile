@@ -35,12 +35,23 @@
 //! it always was, to its end, and the answer is byte for byte what it
 //! was.
 //!
+//! A profile also says what the native code of earlier builds lost
+//! (its marks: decision 0010, section 5), and the bodies are made
+//! without it: no register held on a guess across a pc where one kept
+//! leaving, a closed resume point's region with no guess or left to
+//! the interpreter, and no guess, or no body, for a function whose
+//! builds keep losing. `--report` says what each mark took.
+//!
 //! The profile is read by `cig-native`'s reader and must be of the
 //! module: for `bodies` the module on standard input, for `entries`
 //! the module the text lowers to, the one whose hash the section's
 //! footer names. A count larger than standard input, bytes that do not
 //! read as a profile (no byte among them: `--profile 0`), and a
 //! profile of another module are refused, the last with both hashes.
+//! So is a profile of another format than the one `--versions` names,
+//! with both numbers, and one that is not as `cig` hands a profile
+//! over: with no judging and no maker's name, which are the bytes the
+//! hash in a kept entry is of.
 //!
 //! The answer is a function of standard input and the arguments alone:
 //! no file is opened, and no environment variable and no clock is read.
@@ -59,7 +70,7 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use cig_native::profile::Profile;
+use cig_native::profile::{self, Profile};
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
 use sha2::{Digest, Sha256};
@@ -248,7 +259,10 @@ fn versions() -> String {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
-        ("profile", cig_native::profile::FORMAT.to_string()),
+        // The format of the profile `--profile` reads: a profile of
+        // another format is refused, so whoever starts this can know
+        // before it hands one over.
+        ("profile", profile::FORMAT.to_string()),
         // This package's version comes first: it moves with every
         // release, and so with every change to what the plan picks.
         (
@@ -288,16 +302,54 @@ fn cut(bytes: &[u8], profile: Option<usize>) -> Result<(&[u8], Option<&[u8]>), S
     }
 }
 
+/// The format a profile's bytes name, where they start as a profile
+/// does and name another than the one this reads ([`profile::FORMAT`]).
+/// A reader refuses such bytes at the format's two bytes, whatever
+/// follows them: this is so that the refusal can name both numbers.
+fn other_format(bytes: &[u8]) -> Option<u16> {
+    let (magic, rest) = bytes.split_first_chunk::<8>()?;
+    let (format, _) = rest.split_first_chunk::<2>()?;
+    let format = u16::from_le_bytes(*format);
+    (*magic == profile::MAGIC && format != profile::FORMAT).then_some(format)
+}
+
+/// What `profile` holds that a compiler is not handed, or `None`: the
+/// hash of what was last judged of it, or the name of the compiler its
+/// marks are of. `cig` hands a profile over without the two
+/// (`Profile::for_compiler`) and records the hash of the bytes it
+/// handed in the entry it keeps, so a profile with one of them is not
+/// what any entry's hash is of.
+fn not_handed(profile: &Profile) -> Option<&'static str> {
+    if profile.judged != profile::NOT_JUDGED {
+        return Some("it says what was last judged of it");
+    }
+    (profile.maker != profile::NO_MAKER).then_some("it names the compiler its marks are of")
+}
+
 /// The profile in `bytes`, read with `cig-native`'s reader and held to
 /// the module it is handed with: `module` is that module's hash, and
-/// `whose` says which module that is.
+/// `whose` says which module that is. It is held to what a compiler is
+/// handed too ([`not_handed`]): the bytes read here are the bytes an
+/// entry's recorded hash is of, and every one of them is of the module.
 fn profile_of(bytes: &[u8], module: [u8; 32], whose: &str) -> Result<Profile, String> {
+    if let Some(format) = other_format(bytes) {
+        return Err(format!(
+            "the last {} bytes of standard input are a profile of format {format}, and this compiler reads format {}",
+            bytes.len(),
+            profile::FORMAT
+        ));
+    }
     let profile = Profile::from_bytes(bytes).map_err(|refused| {
         format!(
             "the last {} bytes of standard input do not read as a profile: {refused}",
             bytes.len()
         )
     })?;
+    if let Some(what) = not_handed(&profile) {
+        return Err(format!(
+            "the profile is not as a compiler is handed one: {what}"
+        ));
+    }
     if profile.module != module {
         return Err(format!(
             "the profile is of another module: it names {}, and {whose} is {}",
@@ -494,9 +546,19 @@ fn told(made: &cig_codegen::BodySection) -> String {
             true => {
                 with_body += 1;
                 code += u64::from(o.code_bytes);
-                text.push_str(&format!("fn{} body {}\n", o.func, o.code_bytes));
+                text.push_str(&format!(
+                    "fn{} body {}{}\n",
+                    o.func,
+                    o.code_bytes,
+                    marked(o)
+                ));
             }
-            false => text.push_str(&format!("fn{} none: {}\n", o.func, line(&o.why))),
+            false => text.push_str(&format!(
+                "fn{} none: {}{}\n",
+                o.func,
+                line(&o.why),
+                marked(o)
+            )),
         }
     }
     text.push_str(&format!(
@@ -504,6 +566,17 @@ fn told(made: &cig_codegen::BodySection) -> String {
         made.report.len()
     ));
     text
+}
+
+/// What the profile's marks took from a function's build, as the end
+/// of its line: each clause after a semicolon, and nothing where no
+/// mark took anything. A function left with no body says them after
+/// its reason, and one that kept a body after its size.
+fn marked(o: &cig_codegen::BodyOutcome) -> String {
+    o.narrowed
+        .iter()
+        .map(|clause| format!("; {}", line(clause)))
+        .collect()
 }
 
 /// The report of `entries`, in the module's function order: a line for
@@ -529,14 +602,19 @@ fn told_script(made: &cig_codegen::ScriptSection) -> String {
         }
         if o.compiled {
             any = true;
-            text.push_str(&format!("fn{} body {}\n", o.func, o.code_bytes));
+            text.push_str(&format!(
+                "fn{} body {}{}\n",
+                o.func,
+                o.code_bytes,
+                marked(o)
+            ));
         }
         if any {
             continue;
         }
         // Why it has no body, and why each row of argument types it is
         // called with has no entry. The top level is called with none.
-        let mut why = line(&o.why);
+        let mut why = format!("{}{}", line(&o.why), marked(o));
         let rows = made
             .entries
             .iter()
@@ -770,13 +848,7 @@ mod tests {
     /// module both hashes.
     #[test]
     fn a_profile_is_read_and_held_to_its_module() {
-        let of = |module: [u8; 32]| Profile {
-            module,
-            quantum: 0,
-            window: 0,
-            warm: 0,
-            functions: Vec::new(),
-        };
+        let of = |module: [u8; 32]| Profile::new(module, 0, 0, 0);
         let bytes = of([7; 32]).to_bytes().expect("a profile");
         assert_eq!(profile_of(&bytes, [7; 32], "the module"), Ok(of([7; 32])));
         let other = profile_of(&bytes, [8; 32], "the module").unwrap_err();
@@ -796,7 +868,77 @@ mod tests {
         more.push(0);
         assert_eq!(
             profile_of(&more, [7; 32], "the module").unwrap_err(),
-            "the last 65 bytes of standard input do not read as a profile: bytes follow its last record, at byte 64"
+            "the last 105 bytes of standard input do not read as a profile: bytes follow its last record, at byte 104"
+        );
+    }
+
+    /// A profile of another format is refused with both numbers, by its
+    /// first ten bytes alone; bytes that do not start as a profile does
+    /// are the reader's to refuse.
+    #[test]
+    fn a_profile_of_another_format_is_refused_with_both_numbers() {
+        let bytes = Profile::new([7; 32], 0, 0, 0)
+            .to_bytes()
+            .expect("a profile");
+        assert_eq!(other_format(&bytes), None);
+        for format in [0u16, 1, 3, u16::MAX] {
+            let mut other = bytes.clone();
+            other[8..10].copy_from_slice(&format.to_le_bytes());
+            assert_eq!(other_format(&other), Some(format));
+            // Format 1's header was 64 bytes: the number is read
+            // before anything of the length is.
+            assert_eq!(other_format(&other[..10]), Some(format));
+            assert_eq!(
+                profile_of(&other[..64], [7; 32], "the module").unwrap_err(),
+                format!(
+                    "the last 64 bytes of standard input are a profile of format {format}, and this compiler reads format {}",
+                    profile::FORMAT
+                )
+            );
+        }
+        assert_eq!(other_format(&bytes[..9]), None);
+        assert_eq!(other_format(b"not a profile"), None);
+    }
+
+    /// A profile is taken as `cig` hands one over: with no judging and
+    /// no maker's name. The bytes read are then the bytes an entry's
+    /// recorded hash is of, marks and all.
+    #[test]
+    fn a_profile_is_held_to_what_a_compiler_is_handed() {
+        use cig_native::profile::{Bucket, Function, Left};
+        let marked = Profile {
+            judged: [3; 32],
+            maker: [9; 32],
+            functions: vec![Function {
+                lost: 1,
+                left: vec![Left { pc: 2, count: 1 }],
+                closed: vec![5],
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([7; 32], 0, 0, 0)
+        };
+        let handed = marked.for_compiler();
+        assert_eq!(not_handed(&handed), None);
+        let bytes = handed.to_bytes().expect("a profile");
+        // The marks stay in what is handed, under no name.
+        assert_eq!(
+            profile_of(&bytes, [7; 32], "the module"),
+            Ok(handed.clone())
+        );
+        let refused = |profile: Profile| {
+            let bytes = profile.to_bytes().expect("a profile");
+            profile_of(&bytes, [7; 32], "the module").unwrap_err()
+        };
+        assert_eq!(
+            refused(marked.clone()),
+            "the profile is not as a compiler is handed one: it says what was last judged of it"
+        );
+        assert_eq!(
+            refused(Profile {
+                judged: profile::NOT_JUDGED,
+                ..marked
+            }),
+            "the profile is not as a compiler is handed one: it names the compiler its marks are of"
         );
     }
 

@@ -1,0 +1,23 @@
+# Recursion through a function of several statements: the greatest
+# common divisor by remainders, and a count of the steps it took.
+pull gcd(a, b) {
+  if b == 0 {
+    snuff a
+  }
+  roll r = a % b
+  roll next = gcd(b, r)
+  snuff next
+}
+
+pull steps(a, b, n) {
+  if b == 0 {
+    snuff n
+  }
+  roll r = a % b
+  roll more = n + 1
+  roll out = steps(b, r, more)
+  snuff out
+}
+
+exhale gcd(48, 18), gcd(17, 5), gcd(0, 9), gcd(9, 0), gcd(-48, 18)
+exhale steps(48, 18, 0), steps(17, 5, 0), steps(1134903170, 701408733, 0)

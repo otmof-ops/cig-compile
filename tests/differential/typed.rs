@@ -148,6 +148,90 @@ const CORPUS: &[(&str, &str)] = &[
         "step-budget-outside-loop",
         include_str!("../corpus/typed/step-budget-outside-loop.cig"),
     ),
+    // Functions whose typed entry pays under the plan's rule (decision
+    // 0008, "Typed entries the plan leaves out"): the edges of the
+    // small programs above in functions of 10 to 25 instructions
+    // (`long-*`), and small functions a compiled one calls
+    // (`called-*`). The small programs get no entry as a build makes
+    // them, and every entry under `DIFF_BODIES=every`; these have
+    // native code both ways.
+    (
+        "long-neg-zero",
+        include_str!("../corpus/typed/long-neg-zero.cig"),
+    ),
+    (
+        "long-int-limits",
+        include_str!("../corpus/typed/long-int-limits.cig"),
+    ),
+    (
+        "long-int-overflow-caught",
+        include_str!("../corpus/typed/long-int-overflow-caught.cig"),
+    ),
+    (
+        "long-mod-edges",
+        include_str!("../corpus/typed/long-mod-edges.cig"),
+    ),
+    (
+        "long-float-div-zero",
+        include_str!("../corpus/typed/long-float-div-zero.cig"),
+    ),
+    (
+        "long-neg-min",
+        include_str!("../corpus/typed/long-neg-min.cig"),
+    ),
+    (
+        "long-nan-order",
+        include_str!("../corpus/typed/long-nan-order.cig"),
+    ),
+    (
+        "long-nan-eq",
+        include_str!("../corpus/typed/long-nan-eq.cig"),
+    ),
+    (
+        "long-mixed-rows",
+        include_str!("../corpus/typed/long-mixed-rows.cig"),
+    ),
+    (
+        "long-mixed-eq",
+        include_str!("../corpus/typed/long-mixed-eq.cig"),
+    ),
+    (
+        "long-early-return",
+        include_str!("../corpus/typed/long-early-return.cig"),
+    ),
+    (
+        "long-returns-bool",
+        include_str!("../corpus/typed/long-returns-bool.cig"),
+    ),
+    (
+        "long-returns-null",
+        include_str!("../corpus/typed/long-returns-null.cig"),
+    ),
+    ("long-truth", include_str!("../corpus/typed/long-truth.cig")),
+    (
+        "long-recursion",
+        include_str!("../corpus/typed/long-recursion.cig"),
+    ),
+    (
+        "long-eight-params",
+        include_str!("../corpus/typed/long-eight-params.cig"),
+    ),
+    (
+        "long-comparisons-extremes",
+        include_str!("../corpus/typed/long-comparisons-extremes.cig"),
+    ),
+    (
+        "called-small-ints",
+        include_str!("../corpus/typed/called-small-ints.cig"),
+    ),
+    (
+        "called-small-floats",
+        include_str!("../corpus/typed/called-small-floats.cig"),
+    ),
+    (
+        "called-small-chain",
+        include_str!("../corpus/typed/called-small-chain.cig"),
+    ),
     // Not arithmetic on numbers: the shape of #140, kept here because
     // this is the corpus the suite carries itself. Its functions get a
     // body under `DIFF_BODIES`, and its loop one under the plan.
@@ -170,6 +254,10 @@ const CORPUS: &[(&str, &str)] = &[
     (
         "range-too-wide-uncaught",
         include_str!("../corpus/typed/range-too-wide-uncaught.cig"),
+    ),
+    (
+        "long-int-overflow-uncaught",
+        include_str!("../corpus/typed/long-int-overflow-uncaught.cig"),
     ),
 ];
 

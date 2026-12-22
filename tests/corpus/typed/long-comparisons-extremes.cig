@@ -1,0 +1,31 @@
+# Every ordering and both equalities at i64's two ends, in one function
+# that counts what holds.
+pull compare(a, b) {
+  roll n = 0
+  if a < b {
+    n = n + 1
+  }
+  if a <= b {
+    n = n + 2
+  }
+  if a > b {
+    n = n + 4
+  }
+  if a >= b {
+    n = n + 8
+  }
+  if a == b {
+    n = n + 16
+  }
+  if a != b {
+    n = n + 32
+  }
+  snuff n
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+
+exhale compare(small, big), compare(big, small), compare(big, big)
+exhale compare(small, small), compare(0, small), compare(big, 0)
+exhale compare(big - 1, big), compare(small + 1, small)

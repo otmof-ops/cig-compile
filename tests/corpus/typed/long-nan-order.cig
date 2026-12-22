@@ -1,0 +1,28 @@
+# A NaN made inside the function (an infinity less itself) reaches an
+# ordering there: "cannot order a NaN", caught around the call. With
+# finite values the same function orders them.
+pull order(a, b) {
+  roll big = a * 10.0
+  roll gap = big - big
+  roll low = gap + b
+  roll n = 0
+  if low < a {
+    n = n + 1
+  }
+  if a <= big {
+    n = n + 2
+  }
+  snuff n
+}
+
+for case in ["finite", "less", "nan", "nan-neg", "equal"] {
+  try {
+    if case == "finite"  { exhale order(2.0, 1.0) }
+    if case == "less"    { exhale order(-2.0, 5.0) }
+    if case == "nan"     { exhale order(1e308, 1.0) }
+    if case == "nan-neg" { exhale order(-1e308, 1.0) }
+    if case == "equal"   { exhale order(0.0, 0.0) }
+  } ashtray e {
+    exhale case, e.message
+  }
+}

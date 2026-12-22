@@ -1,0 +1,31 @@
+# Three functions of one line each, called by a function that is
+# compiled: the small ones keep their typed entries, since that call is
+# a machine call. The edges are theirs: an overflow, a remainder by
+# zero, a negation of i64::MIN, each caught around the outer call.
+pull add(a, b) { snuff a + b }
+pull rem(a, b) { snuff a % b }
+pull neg(x) { snuff -x }
+
+pull combine(a, b) {
+  roll s = add(a, b)
+  roll r = rem(s, b)
+  roll n = neg(r)
+  roll t = add(n, s)
+  snuff add(t, r)
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+
+for case in ["ok", "overflow", "zero", "neg-one", "min", "negative"] {
+  try {
+    if case == "ok"       { exhale combine(10, 3) }
+    if case == "overflow" { exhale combine(big, 1) }
+    if case == "zero"     { exhale combine(5, 0) }
+    if case == "neg-one"  { exhale combine(small + 1, -1) }
+    if case == "min"      { exhale combine(small, 1) }
+    if case == "negative" { exhale combine(-7, -3) }
+  } ashtray e {
+    exhale case, e.kind, e.message
+  }
+}

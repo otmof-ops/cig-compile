@@ -1,0 +1,23 @@
+# A NaN made inside the function is compared for equality: never equal,
+# to itself or to anything, and no error. The function counts what
+# holds.
+pull same(a, b) {
+  roll big = a * 10.0
+  roll nan = big - big
+  roll n = 0
+  if nan == nan {
+    n = n + 1
+  }
+  if nan != nan {
+    n = n + 2
+  }
+  if nan == b {
+    n = n + 4
+  }
+  if big == big {
+    n = n + 8
+  }
+  snuff n
+}
+
+exhale same(1e308, 1.0), same(-1e308, 0.0), same(2.0, 0.0), same(0.0, 0.0)

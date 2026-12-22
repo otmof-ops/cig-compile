@@ -46,10 +46,16 @@
 //! ## `reads` and `writes`
 //!
 //! The same table drives [`reads`] and [`writes`], one row an opcode. A
-//! call ([`Op::CALL`]) sets `writes.above`: every register from that
-//! index up is undefined after the call and becomes `Any`. The generator
-//! uses this to tell which registers it may keep in machine registers
-//! across the call, and which it must write back first.
+//! call ([`Op::CALL`], [`Op::CALLF`]) sets `writes.above`: every register
+//! from that index up is undefined after the call and becomes `Any`. The
+//! generator uses this to tell which registers it may keep in machine
+//! registers across the call, and which it must write back first.
+//!
+//! The two calls differ in `R(A)`. `call A, B, C` reads it (the callee)
+//! and leaves a row of `C` nulls after the result. `callf A, B, K` names
+//! its callee by `K`, an index into the function's `callees`: it reads
+//! `R(A+1..=A+B)` and never `R(A)`, writes `R(A)`, and leaves `R(A+1)`
+//! and up undefined. Its `C` is no count of registers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -378,6 +384,13 @@ pub fn reads(d: &DecodedInstr) -> Vec<u32> {
                 out.push(d.a.saturating_add(1).saturating_add(k));
             }
         }
+        // The callee is in the instruction (`C` is its place in the
+        // function's table): `R(A)` is written and never read.
+        Op::CALLF => {
+            for k in 0..d.b_u {
+                out.push(d.a.saturating_add(1).saturating_add(k));
+            }
+        }
         Op::CALLB => {
             for k in 0..d.c {
                 out.push(d.a.saturating_add(1).saturating_add(k));
@@ -447,9 +460,10 @@ pub struct Writes {
     /// goes on, each with the type it then holds.
     pub regs: Vec<(u32, Ty)>,
     /// When `Some(r)`, every register from `r` up (within the frame) is
-    /// left undefined by the instruction (currently: `call` and `tailcall`;
-    /// a frame goes away with `tailcall`, so the field is set only on
-    /// `call`). The data-flow pass sets each such register to `Any`.
+    /// left undefined by the instruction (currently: `call`, `callf` and
+    /// `tailcall`; a frame goes away with `tailcall`, so the field is set
+    /// only on `call` and `callf`). The data-flow pass sets each such
+    /// register to `Any`.
     pub above: Option<u32>,
 }
 
@@ -517,6 +531,12 @@ pub fn writes(d: &DecodedInstr) -> Writes {
                 w.regs.push((d.a.saturating_add(k), Ty::Null));
             }
             w.above = Some(d.a.saturating_add(d.c).saturating_add(1));
+        }
+        Op::CALLF => {
+            // R(A) is Any; there is no row (`C` is the callee's place in
+            // the table); R(A+1) and up is undefined -> Any (`above`).
+            w.regs.push((d.a, Ty::Any));
+            w.above = Some(d.a.saturating_add(1));
         }
         Op::CALLB | Op::CALLM => w.regs.push((d.a, Ty::Any)),
         Op::RET | Op::TAILCALL | Op::THROW => {}
@@ -1053,6 +1073,7 @@ fn has_rule(op: Op) -> bool {
             | Op::INSERTMAP
             | Op::INTERP
             | Op::CALL
+            | Op::CALLF
             | Op::CALLB
             | Op::CALLM
             | Op::RET
@@ -1080,9 +1101,9 @@ fn has_rule(op: Op) -> bool {
 
 /// How many of the format's instruction opcodes the pass has a transfer
 /// rule for, and how many fall to the `Any`-everything fallback. The count
-/// is of the 72 instruction opcodes the `Op` enum carries (73 variants
+/// is of the 73 instruction opcodes the `Op` enum carries (74 variants
 /// minus `WIDE`, which is a prefix, not an instruction).
-pub const RULE_COUNTS: (u32, u32) = (72, 0);
+pub const RULE_COUNTS: (u32, u32) = (73, 0);
 
 #[cfg(test)]
 mod tests {
@@ -1106,6 +1127,7 @@ mod tests {
             upvalues: Vec::new(),
             constants,
             children: Vec::new(),
+            callees: Vec::new(),
             regions: Vec::new(),
             handlers,
             instrs,
@@ -1387,6 +1409,44 @@ mod tests {
         let fl = flow(&f).unwrap();
         let t = infer(&f, &fl);
         assert_eq!(t.before(3)[2], Ty::Bool);
+    }
+
+    #[test]
+    fn a_callf_writes_its_result_and_leaves_what_is_above_it_any() {
+        // 0 loadint r0, 1 ; 1 loadint r5, 99 ; 2 loadint r2, 0 ;
+        // 3 loadint r1, 4 ; 4 callf r1, n=1, K=3 ; 5 ret r1
+        // K = 3 is the callee's place in the function's table. A `call`
+        // with C = 3 leaves r2, r3 and r4 null; a `callf` has no row.
+        let instrs = vec![
+            Instr::asbx(Op::LOADINT, 0, 1),
+            Instr::asbx(Op::LOADINT, 5, 99),
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 1, 4),
+            Instr::abc(Op::CALLF, 1, 1, 3),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ];
+        let f = mk(instrs, vec![], vec![], 8);
+        let fl = flow(&f).unwrap();
+        let t = infer(&f, &fl);
+        // Before it r1 is the int that was there: the instruction does
+        // not read it, and nothing had to put a function in it.
+        assert_eq!(t.before(4)[1], Ty::Int);
+        let after = t.before(5);
+        assert_eq!(after[0], Ty::Int, "below the result: as it was");
+        assert_eq!(after[1], Ty::Any, "the result");
+        for (r, ty) in after.iter().enumerate().skip(2) {
+            assert_eq!(*ty, Ty::Any, "r{r}: undefined after it");
+        }
+
+        let d = decode_single(Instr::abc(Op::CALLF, 2, 1, 3));
+        // One argument, R(3); R(2) is written and never read.
+        assert_eq!(reads(&d), vec![3]);
+        let w = writes(&d);
+        assert_eq!(w.regs, vec![(2, Ty::Any)]);
+        assert_eq!(w.above, Some(3));
+        assert!(has_rule(Op::CALLF));
+        // With no argument it reads nothing at all.
+        assert!(reads(&decode_single(Instr::abc(Op::CALLF, 2, 0, 3))).is_empty());
     }
 
     #[test]

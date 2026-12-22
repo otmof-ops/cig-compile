@@ -1,0 +1,203 @@
+set	figures	programs_built_differently	slower_than_today_by_over_0.3_percent	faster_by_over_0.3_percent
+today	(today's)	-	-	-
+e250t20-v100-i0-b124	begin=124	-	-	-
+e250t20-v100-i1-b70	gi_any=30,si_any_any=25,si_any=30	-	-	-
+e250t20-v100-i1-b124	gi_any=30,si_any_any=25,si_any=30,begin=124	-	-	-
+e250t20-v50-i1-b70	view=50,gi_any=30,si_any_any=25,si_any=30	-	-	-
+e250t20-v50-i1-b124	view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	-	-	-
+e250t20-v25-i1-b70	view=25,gi_any=30,si_any_any=25,si_any=30	-	-	-
+e250t20-v25-i1-b124	view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	-	-	-
+e137t9-v100-i0-b70	enter=137,turns=9	line-stretch	-	line-stretch -4.09%
+e137t9-v100-i0-b124	enter=137,turns=9,begin=124	line-stretch	-	line-stretch -4.09%
+e137t9-v50-i0-b70	enter=137,turns=9,view=50	line-stretch	-	line-stretch -4.09%
+e137t9-v50-i0-b124	enter=137,turns=9,view=50,begin=124	line-stretch	-	line-stretch -4.09%
+e137t10-v100-i0-b70	enter=137,turns=10	line-stretch	-	line-stretch -4.09%
+e137t10-v100-i0-b124	enter=137,turns=10,begin=124	line-stretch	-	line-stretch -4.09%
+e137t10-v50-i0-b70	enter=137,turns=10,view=50	line-stretch	-	line-stretch -4.09%
+e137t10-v50-i0-b124	enter=137,turns=10,view=50,begin=124	line-stretch	-	line-stretch -4.09%
+e137t12-v100-i0-b70	enter=137,turns=12	line-stretch	-	line-stretch -4.09%
+e137t12-v100-i0-b124	enter=137,turns=12,begin=124	line-stretch	-	line-stretch -4.09%
+e137t12-v100-i1-b70	enter=137,turns=12,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t12-v100-i1-b124	enter=137,turns=12,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t12-v50-i1-b70	enter=137,turns=12,view=50,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t12-v50-i1-b124	enter=137,turns=12,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t12-v25-i1-b70	enter=137,turns=12,view=25,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t12-v25-i1-b124	enter=137,turns=12,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t13-v100-i0-b70	enter=137,turns=13	line-stretch	-	line-stretch -4.09%
+e137t13-v100-i0-b124	enter=137,turns=13,begin=124	line-stretch	-	line-stretch -4.09%
+e137t13-v100-i1-b70	enter=137,turns=13,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t13-v100-i1-b124	enter=137,turns=13,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t13-v50-i1-b70	enter=137,turns=13,view=50,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t13-v50-i1-b124	enter=137,turns=13,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t13-v25-i1-b70	enter=137,turns=13,view=25,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t13-v25-i1-b124	enter=137,turns=13,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t15-v100-i0-b70	enter=137,turns=15	line-stretch	-	line-stretch -4.09%
+e137t15-v100-i0-b124	enter=137,turns=15,begin=124	line-stretch	-	line-stretch -4.09%
+e137t15-v100-i1-b70	enter=137,turns=15,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t15-v100-i1-b124	enter=137,turns=15,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t15-v50-i1-b70	enter=137,turns=15,view=50,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t15-v50-i1-b124	enter=137,turns=15,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e137t15-v25-i1-b70	enter=137,turns=15,view=25,gi_any=30,si_any_any=25,si_any=30	line-stretch	-	line-stretch -4.09%
+e137t15-v25-i1-b124	enter=137,turns=15,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch	-	line-stretch -4.09%
+e250t20-v50-i0-b70	view=50	words	words +4.93%	-
+e250t20-v50-i0-b124	view=50,begin=124	words	words +4.93%	-
+e250t20-v25-i0-b70	view=25	words	words +4.93%	-
+e250t20-v25-i0-b124	view=25,begin=124	words	words +4.93%	-
+e250t20-v11-i0-b124	view=11,begin=124	words	words +4.93%	-
+e250t20-v11-i1-b124	view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	words	words +4.93%	-
+e137t9-v25-i0-b70	enter=137,turns=9,view=25	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t9-v25-i0-b124	enter=137,turns=9,view=25,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t9-v11-i0-b124	enter=137,turns=9,view=11,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t10-v25-i0-b70	enter=137,turns=10,view=25	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t10-v25-i0-b124	enter=137,turns=10,view=25,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t10-v11-i0-b124	enter=137,turns=10,view=11,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v50-i0-b70	enter=137,turns=12,view=50	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v50-i0-b124	enter=137,turns=12,view=50,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v25-i0-b70	enter=137,turns=12,view=25	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v25-i0-b124	enter=137,turns=12,view=25,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v11-i0-b124	enter=137,turns=12,view=11,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t12-v11-i1-b124	enter=137,turns=12,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v50-i0-b70	enter=137,turns=13,view=50	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v50-i0-b124	enter=137,turns=13,view=50,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v25-i0-b70	enter=137,turns=13,view=25	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v25-i0-b124	enter=137,turns=13,view=25,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v11-i0-b124	enter=137,turns=13,view=11,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t13-v11-i1-b124	enter=137,turns=13,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v50-i0-b70	enter=137,turns=15,view=50	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v50-i0-b124	enter=137,turns=15,view=50,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v25-i0-b70	enter=137,turns=15,view=25	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v25-i0-b124	enter=137,turns=15,view=25,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v11-i0-b124	enter=137,turns=15,view=11,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t15-v11-i1-b124	enter=137,turns=15,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	line-stretch,words	words +4.93%	line-stretch -4.09%
+e137t7-v100-i0-b70	enter=137,turns=7	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t7-v100-i0-b124	enter=137,turns=7,begin=124	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i0-b70	enter=137,turns=7,view=50	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i0-b124	enter=137,turns=7,view=50,begin=124	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i0-b70	enter=137,turns=8	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i0-b124	enter=137,turns=8,begin=124	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t8-v50-i0-b70	enter=137,turns=8,view=50	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e137t8-v50-i0-b124	enter=137,turns=8,view=50,begin=124	line-stretch,regex-ish	regex-ish +5.10%	line-stretch -4.09%
+e250t20-v25-i2-b70	view=25,gi_any=0,si_any_any=0,si_any=0	sumidx	sumidx +189.25%	-
+e250t20-v11-i2-b124	view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx	sumidx +189.25%	-
+e137t9-v100-i2-b70	enter=137,turns=9,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v11-i1-b124	enter=137,turns=9,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v100-i1-b70	enter=137,turns=10,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v100-i1-b124	enter=137,turns=10,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v100-i2-b124	enter=137,turns=10,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v100-i2-b70	enter=137,turns=12,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v50-i2-b70	enter=137,turns=12,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v25-i2-b70	enter=137,turns=12,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v25-i2-b70	enter=137,turns=15,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v25-i2-b124	enter=137,turns=15,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v11-i2-b124	enter=137,turns=15,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e250t20-v100-i2-b70	gi_any=0,si_any_any=0,si_any=0	sumidx	sumidx +189.25%	-
+e250t20-v100-i2-b124	gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx	sumidx +189.25%	-
+e250t20-v50-i2-b70	view=50,gi_any=0,si_any_any=0,si_any=0	sumidx	sumidx +189.25%	-
+e250t20-v50-i2-b124	view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx	sumidx +189.25%	-
+e250t20-v25-i2-b124	view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx	sumidx +189.25%	-
+e137t9-v100-i1-b70	enter=137,turns=9,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v100-i1-b124	enter=137,turns=9,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v100-i2-b124	enter=137,turns=9,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v50-i1-b70	enter=137,turns=9,view=50,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v50-i1-b124	enter=137,turns=9,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v50-i2-b70	enter=137,turns=9,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v50-i2-b124	enter=137,turns=9,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v25-i1-b70	enter=137,turns=9,view=25,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v25-i1-b124	enter=137,turns=9,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v25-i2-b70	enter=137,turns=9,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v25-i2-b124	enter=137,turns=9,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t9-v11-i2-b124	enter=137,turns=9,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v100-i2-b70	enter=137,turns=10,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v50-i1-b70	enter=137,turns=10,view=50,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v50-i1-b124	enter=137,turns=10,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v50-i2-b70	enter=137,turns=10,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v50-i2-b124	enter=137,turns=10,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v25-i1-b70	enter=137,turns=10,view=25,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v25-i1-b124	enter=137,turns=10,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v25-i2-b70	enter=137,turns=10,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v25-i2-b124	enter=137,turns=10,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v11-i1-b124	enter=137,turns=10,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t10-v11-i2-b124	enter=137,turns=10,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v100-i2-b124	enter=137,turns=12,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v50-i2-b124	enter=137,turns=12,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v25-i2-b124	enter=137,turns=12,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t12-v11-i2-b124	enter=137,turns=12,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v100-i2-b70	enter=137,turns=13,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v100-i2-b124	enter=137,turns=13,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v50-i2-b70	enter=137,turns=13,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v50-i2-b124	enter=137,turns=13,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v25-i2-b70	enter=137,turns=13,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v25-i2-b124	enter=137,turns=13,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t13-v11-i2-b124	enter=137,turns=13,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v100-i2-b70	enter=137,turns=15,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v100-i2-b124	enter=137,turns=15,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v50-i2-b70	enter=137,turns=15,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t15-v50-i2-b124	enter=137,turns=15,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch	sumidx +189.25%	line-stretch -4.09%
+e137t7-v25-i0-b70	enter=137,turns=7,view=25	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e137t7-v25-i0-b124	enter=137,turns=7,view=25,begin=124	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e137t7-v11-i0-b124	enter=137,turns=7,view=11,begin=124	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e137t8-v25-i0-b70	enter=137,turns=8,view=25	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e137t8-v25-i0-b124	enter=137,turns=8,view=25,begin=124	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e137t8-v11-i0-b124	enter=137,turns=8,view=11,begin=124	line-stretch,regex-ish,words	regex-ish +5.10%; words +4.93%	line-stretch -4.09%
+e250t20-v11-i0-b70	view=11	trees,words	trees +17.79%; words +4.93%	-
+e250t20-v11-i1-b70	view=11,gi_any=30,si_any_any=25,si_any=30	trees,words	trees +17.79%; words +4.93%	-
+e137t9-v11-i0-b70	enter=137,turns=9,view=11	line-stretch,words,trees	words +4.93%; trees +17.79%	line-stretch -4.09%
+e137t10-v11-i0-b70	enter=137,turns=10,view=11	line-stretch,trees,words	trees +17.79%; words +4.93%	line-stretch -4.09%
+e137t12-v11-i0-b70	enter=137,turns=12,view=11	line-stretch,words,trees	words +4.93%; trees +17.79%	line-stretch -4.09%
+e137t12-v11-i1-b70	enter=137,turns=12,view=11,gi_any=30,si_any_any=25,si_any=30	line-stretch,trees,words	trees +17.79%; words +4.93%	line-stretch -4.09%
+e137t13-v11-i0-b70	enter=137,turns=13,view=11	line-stretch,trees,words	trees +17.79%; words +4.93%	line-stretch -4.09%
+e137t13-v11-i1-b70	enter=137,turns=13,view=11,gi_any=30,si_any_any=25,si_any=30	line-stretch,words,trees	words +4.93%; trees +17.79%	line-stretch -4.09%
+e137t15-v11-i0-b70	enter=137,turns=15,view=11	line-stretch,words,trees	words +4.93%; trees +17.79%	line-stretch -4.09%
+e137t15-v11-i1-b70	enter=137,turns=15,view=11,gi_any=30,si_any_any=25,si_any=30	line-stretch,words,trees	words +4.93%; trees +17.79%	line-stretch -4.09%
+e137t8-v50-i2-b124	enter=137,turns=8,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i1-b124	enter=137,turns=7,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i2-b124	enter=137,turns=7,view=50,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v25-i1-b70	enter=137,turns=7,view=25,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v25-i1-b124	enter=137,turns=7,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i1-b70	enter=137,turns=8,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i1-b124	enter=137,turns=8,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i2-b70	enter=137,turns=8,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v100-i2-b124	enter=137,turns=8,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v50-i2-b70	enter=137,turns=8,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v25-i2-b70	enter=137,turns=8,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v25-i2-b124	enter=137,turns=8,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v11-i2-b124	enter=137,turns=8,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v100-i1-b70	enter=137,turns=7,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v100-i1-b124	enter=137,turns=7,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v100-i2-b70	enter=137,turns=7,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v100-i2-b124	enter=137,turns=7,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i1-b70	enter=137,turns=7,view=50,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v50-i2-b70	enter=137,turns=7,view=50,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v25-i2-b70	enter=137,turns=7,view=25,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v25-i2-b124	enter=137,turns=7,view=25,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v11-i1-b124	enter=137,turns=7,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t7-v11-i2-b124	enter=137,turns=7,view=11,gi_any=0,si_any_any=0,si_any=0,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v50-i1-b70	enter=137,turns=8,view=50,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v50-i1-b124	enter=137,turns=8,view=50,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v25-i1-b70	enter=137,turns=8,view=25,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v25-i1-b124	enter=137,turns=8,view=25,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e137t8-v11-i1-b124	enter=137,turns=8,view=11,gi_any=30,si_any_any=25,si_any=30,begin=124	sumidx,line-stretch,regex-ish	sumidx +189.25%; regex-ish +5.10%	line-stretch -4.09%
+e250t20-v11-i2-b70	view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,trees	sumidx +189.25%; trees +17.79%	-
+e137t12-v11-i2-b70	enter=137,turns=12,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t9-v11-i1-b70	enter=137,turns=9,view=11,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t9-v11-i2-b70	enter=137,turns=9,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t10-v11-i1-b70	enter=137,turns=10,view=11,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t10-v11-i2-b70	enter=137,turns=10,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t13-v11-i2-b70	enter=137,turns=13,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t15-v11-i2-b70	enter=137,turns=15,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,trees	sumidx +189.25%; trees +17.79%	line-stretch -4.09%
+e137t7-v11-i0-b70	enter=137,turns=7,view=11	line-stretch,regex-ish,trees,words	regex-ish +5.10%; trees +17.79%; words +4.93%	line-stretch -4.09%
+e137t8-v11-i0-b70	enter=137,turns=8,view=11	line-stretch,regex-ish,trees,words	regex-ish +5.10%; trees +17.79%; words +4.93%	line-stretch -4.09%
+e137t7-v11-i2-b70	enter=137,turns=7,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish,trees	sumidx +189.25%; regex-ish +5.10%; trees +17.79%	line-stretch -4.09%
+e137t8-v11-i1-b70	enter=137,turns=8,view=11,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish,trees	sumidx +189.25%; regex-ish +5.10%; trees +17.79%	line-stretch -4.09%
+e137t7-v11-i1-b70	enter=137,turns=7,view=11,gi_any=30,si_any_any=25,si_any=30	sumidx,line-stretch,regex-ish,trees	sumidx +189.25%; regex-ish +5.10%; trees +17.79%	line-stretch -4.09%
+e137t8-v11-i2-b70	enter=137,turns=8,view=11,gi_any=0,si_any_any=0,si_any=0	sumidx,line-stretch,regex-ish,trees	sumidx +189.25%; regex-ish +5.10%; trees +17.79%	line-stretch -4.09%
+e250t15-v100-i0-b70	turns=15	-	-	-
+e250t15-v100-i0-b124	turns=15,begin=124	-	-	-
+e250t17-v100-i0-b70	turns=17	-	-	-
+e250t17-v100-i0-b124	turns=17,begin=124	-	-	-
+e250t20-v100-i0-b150	begin=150	line-stretch	-	line-stretch -4.09%
+e250t20-v100-i0-b180	begin=180	line-stretch	-	line-stretch -4.09%
+e137t11-v100-i0-b124	enter=137,turns=11,begin=124	line-stretch	-	line-stretch -4.09%
+e137t17-v100-i0-b124	enter=137,turns=17,begin=124	line-stretch,spectral	spectral +26.49%	line-stretch -4.09%
+e137t20-v100-i0-b124	enter=137,turns=20,begin=124	line-stretch,maps,spectral	maps +3.63%; spectral +26.49%	line-stretch -4.09%
+e137t9-v100-i0-b150	enter=137,turns=9,begin=150	begin,line-stretch,begin-long,nbody	begin +11.12%; begin-long +8.18%; nbody +0.48%	line-stretch -4.09%

@@ -587,7 +587,7 @@ level 1
 bytecode 2
 section 2
 interface 2
-profile 1
+profile 2
 generator cigcompile-0.6.0+cig-codegen-0.2.0+cranelift-0.137.3
 arch x86-64 aarch64
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
@@ -598,7 +598,7 @@ built against. `lowering`, `level` and `bytecode` are the lowering's
 version, its default level and the bytecode format a module must be
 of. `section` and `interface` are the `native` section's version and
 the version of what machine code and cig's VM share. `profile` is the
-format of the profiles `--profile` takes. `generator` is one word for
+format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's and
 Cranelift's), `arch` lists the machines `--arch` takes, and `image` is
 the sha256 of the executable that answers, by which cig tells two
@@ -655,8 +655,10 @@ file's name and a script under `""`.
 
 **`--profile <N>`**, on either command, says that the last N bytes of
 standard input are a profile: what earlier runs of the module saw at
-its instructions, in the bytes of `cig_native::profile` (what
-`cig __feedback --profile` writes). The bytes before them are what the
+its instructions, and what the native code of earlier builds lost, in
+the bytes of `cig_native::profile` (what `cig __feedback --profile`
+writes, and what `cig cherry warm` hands over of the profile cig keeps
+for a script). The bytes before them are what the
 command reads without the option: the module for `bodies`, the
 script's text for `entries`. N is a count of bytes in decimal digits.
 
@@ -666,8 +668,40 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   fails the interpreter runs that instruction. An instruction that
   saw more than one type, or that the profile holds no record of, is
   compiled as it is without a profile.
-- The profile changes no typed entry and no site, and not which
-  functions get a body or where a body is entered.
+- **A profile also says what earlier builds lost,** and a build is
+  made without it (decision 0010, section 5):
+  - a pc at which a held guess kept leaving (`left`): no register is
+    held on a guess across that pc;
+  - a resume point the runtime closed (`closed`): its region is
+    compiled with no guess, and where the profile gives no guess
+    there to drop, the region is left to the interpreter, with no
+    machine code and no way in. The region is the innermost loop that
+    holds the pc, or from a pc outside every loop to the end of the
+    first loop after it;
+  - how many builds of a function lost (`lost`): at two it is compiled
+    with no guess and every closed region of it is the interpreter's,
+    and at three it gets no body.
+
+  Where that leaves nothing that would run faster as machine code, the
+  function gets no body. A mark at a pc that starts no instruction of
+  the function is nothing. A profile that says more never gives back a
+  guess, a held register or a region that one that says less took.
+- `--report` says what a mark took after the function's line, each
+  clause behind a semicolon: `fn2 body 412; R3 is held on no guess: a
+  guess left at pc 12`, `fn4 none: it would not run faster as machine
+  code; pcs 5 to 19 are the interpreter's: the resume point at pc 5
+  was closed with no guess to drop`, `fn5 none: 3 builds of it lost,
+  so it gets no body`.
+- The profile changes no typed entry and no site. With no mark in it,
+  it does not change which functions get a body, and adds a way in
+  only at the first instruction of a loop in a body that holds a
+  register on a guess.
+- The profile is format 2, and is as `cig` hands one over: it does not
+  say what was last judged of it, and names no compiler for its marks.
+  Those two are `cig`'s own and say nothing of the module, and the
+  bytes without them are what the hash in a kept entry is of. A profile
+  with one of them is refused, and so is one of another format, with
+  both formats in the line.
 - The profile must be of the module: for `bodies` the module on
   standard input, for `entries` the module the text lowers to, whose
   hash the footer names.

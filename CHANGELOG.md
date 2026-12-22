@@ -5,6 +5,128 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The plan weighs a loop by what a profile says its operands are, and
+  leaves out the typed entries that cost more than they save**
+  (decisions 0008 and 0010; otmof-ops/cig-script#339,
+  otmof-ops/cig-compile#139).
+  - **A site a profile tells.** Where a profile's record says a site's
+    operands are ones its inline form never covers (two strings at
+    `==`, `<` or `+`, two lists at `+`, a map read or written by a
+    string, a method of a map), the plan weighs the site at its own
+    measured figures, and a loop that would run slower than its
+    bytecode gets no machine code in the first build made with the
+    profile. With no profile the plan is what it was, and the code of
+    a site does not change.
+  - **No typed entry for a function too short to pay for the call
+    into it:** one call runs 8 bytecode instructions or fewer, nothing
+    compiled calls it and it calls nothing compiled. `--report` says
+    `one call of it runs 2 instructions and nothing compiled calls it:
+    the call into a typed entry costs more than the entry saves under
+    9`.
+  - **No body for a function whose every call goes to its typed
+    entry.** `--report` says `every call of it in the module goes to
+    its typed entry, so it gets no body`.
+  - **The figures for entering a body are the measured ones:** `enter`
+    137 (250), `begin` 124 (70), with `turns` 12 (20) so that the
+    charge a turn stays 15. A function's straight code gets a body
+    from 15 proven instructions on, not 11.
+  - Both rules of the typed entries are the plan's: `--rule every`
+    compiles every specialization that qualifies and gives every
+    function a body, as before.
+
+- **A build learns from what the last one lost** (decision 0010,
+  section 5; otmof-ops/cig-script#339). `cig cherry warm` compiles from
+  the profile cig keeps of a script, and that profile says what the
+  native code of earlier builds lost. `cig-cherry` reads it:
+  - **Profile format 2.** `--profile` reads `cig_native::profile`'s
+    format 2, and `cig-cherry --versions` says so in a new line,
+    `profile 2`, after `interface`. A profile of another format is
+    refused with both numbers (`the last N bytes of standard input are
+    a profile of format 1, and this compiler reads format 2`).
+  - **A profile is taken as cig hands one over:** with no judging and
+    no maker's name, which are the bytes the hash in a kept entry is of.
+    One that has either is refused with status 3.
+  - **A `left` at a pc:** no register is held on a guess across that
+    pc. **A `closed` resume point:** its region (the innermost loop
+    that holds it, or from a pc outside every loop through the first
+    loop after it) is compiled with no guess, and where the profile
+    gives no guess there to drop, the region is the interpreter's,
+    with no machine code and no way in. **`lost` 2:** no guess anywhere
+    in the function, and every closed region is the interpreter's.
+    **`lost` 3:** no body. Where the plan is left with nothing that
+    pays, its own rule gives the function no body.
+  - **No build is less careful than the last.** A profile that says
+    more, in marks or in a site's sets, never brings back a guess, a
+    held register or a region the interpreter has. `tests/marks.rs`
+    holds it over 2,000 pairs and more of random profiles that grow.
+    Which pcs are machine code is the plan's answer to what is left,
+    and is not held: decision 0010 says what that costs.
+  - **`--report` says what a mark took,** after the function's line:
+    `fn2 body 412; R3 is held on no guess: a guess left at pc 12`, or
+    `fn5 none: 3 builds of it lost, so it gets no body`. The library
+    has the clauses in `BodyOutcome::narrowed`, and what a build is
+    laid out as, before any code is made, in `cig_codegen::built_from`.
+  - With no profile, and with a profile that holds no mark, every body
+    is byte for byte what it was.
+  - The differential suite builds each script from its recorded
+    profile with marks (`DIFF_PROFILE=marks`: every third resume point
+    closed, a `left` at every guess's pc; with a body for every
+    function, with the plan's bodies, and with two lost builds of
+    every function).
+
+- **The generator compiles `callf`, and declines what it does not
+  know** (otmof-ops/cig-script#339). cig's bytecode gains `callf A, B,
+  K`: a call of a `pull` that captures nothing, by the index its
+  function's table of callees holds at `K`, with no function value
+  read. `cig-codegen` reads the same bytecode, so it learns the
+  instruction:
+  - A `callf` is a call. The pc after it is a resume point and starts a
+    block; it reads its arguments `R(A+1..=A+B)` and never `R(A)`; it
+    writes `R(A)`; every register above `R(A)` is undefined after it;
+    its third operand names the callee and is no row of registers. A
+    body leaves it to the VM's own loop or carries it in a stretch, as
+    it does a `call`.
+  - **The plan weighs a carried `callf` at a figure of its own,**
+    `carry_index`, which is 0 where a `call`'s `carry` is 40. Counted
+    with the kit of `docs/research/data/plan-costs` (two programs more,
+    `micro/callf.cig` and `micro/call-value.cig`): a `callf` carried in
+    a stretch costs 290 machine instructions a turn beyond the
+    interpreter's, where a stretch of one instruction that is no call
+    costs 299; the same call through a function value costs 465. So a
+    loop of twelve plain instructions and a `callf` is machine code
+    around the carried call, where a `call` there needs fifteen. No
+    program of the compute set changes its plan; four functions of
+    cigo's `orchestrate.cig` gain a body.
+  - `R(A)` is no longer read at the call, so a value left there is
+    dead before it. A body that holds a register on a guess does not
+    store such a value before the call, and a profile's record at a
+    `callf` (its callee) keeps no register from being held: the result
+    is held on the type its readers saw, behind the compare where it
+    comes back from the frame.
+  - A `pull` that names itself, and two that name each other, have no
+    upvalue any more. Which functions get a typed entry does not
+    change (an entry was always made from the call by name); the
+    functions' bytecode loses the instruction that loaded the callee.
+  - **Every opcode has its answer in one list with no fallback**
+    (`ops::answer` in `cig-codegen`): a form, the interpreter, a call,
+    the frame's end, or declined. An opcode the bytecode gains is a
+    compile error there until it is listed, where before it would have
+    been compiled as an instruction that does nothing special: no
+    resume point after a call, no register forgotten. A function that
+    holds a declined instruction gets no body, and its reason says
+    which: ``it holds an instruction the generator does not know
+    (`callf` at pc 27)``. No opcode is declined today;
+    `cig_codegen::bodies_declining` is how the tests hold the decline
+    to `callf`.
+  - Tests: a `callf` in a native loop carried under the body turn by
+    turn, with what machine code held in the frame when the callee
+    runs, and the body left at it where the runtime cannot make the
+    frame; a result held on a guess from a profile that saw the callee,
+    and its leave when the callee answers another type; a value in
+    `R(A)` that nobody reads; every call of a script of typed functions
+    a `callf` whose callee has its typed entry; the decline. Each was
+    seen failing against a planted fault.
+
 ## 0.6.0 — 2026-12-23
 
 `cigcompile build` makes native code. With no `--stage` a build is the best

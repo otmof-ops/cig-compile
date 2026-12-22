@@ -19,7 +19,20 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/compute-2026-12-20-before.tsv`, `compute-2026-12-20-after.tsv` | the 21 compute programs before and after the figures were fit again |
 | `results/small-2026-12-20.tsv` | the four small loops, both compilers (`base`, `new`) |
 | `results/trial-sets-2026-12-20.tsv` | 254 trial sets of `turns`, `quick` and `quick_call` with the pair weighed once: which of the 25 programs each builds differently |
+| `micro/callf.cig`, `micro/call-value.cig`, `micro/arith-callf.cig` | a call by index (`callf`), the same call through a function value (`call`), and a loop of nine plain instructions more around a `callf`, as a build makes it |
+| `results/micro-callf-2026-12-22.tsv` | the rows behind "Measured on 2026-12-22: a call carried in a stretch" |
+| `results/micro-as-built-2026-12-22-before.tsv`, `micro-as-built-2026-12-22.tsv` | `callf`, `arith-callf` and `call-value` as a build makes them, stage `b` and stage `c`, on both sides of `callf` |
+| `results/compute-2026-12-22-before.tsv`, `compute-2026-12-22-after.tsv` | the 25 compute programs, stage `b` and stage `c`, before `callf` (this compiler's base on cig-script `65b7e42`) and with it |
 | `results/trial-programs-2026-12-20.tsv` | the counts of the programs those sets build that no build makes now (`spectral` with three bodies, `maps` with both loops native, `regex-ish` and `strings` with none) |
+| `micro/view.cig` | `stretch` and `list-get` in one loop: the list read after a stretch, so its elements are asked for again every turn |
+| `micro/begin.cig`, `micro/begin-long.cig`, `micro/line-stretch.cig` | a pull that takes a list (so it has no typed entry) with 40 operations, the same with 80, and the first with one instruction of the interpreter's after its first: a body begun at a call and left at the return, as a build makes them |
+| `micro/enter.cig` | a call of a one-line pull that has no typed entry: counted with the call carried in a stretch and with the call left to the VM's own loop, where the body returns at the call and is entered again after it |
+| `results/micro-every-view-2026-12-22.tsv`, `micro-as-built-terms-2026-12-22.tsv`, `micro-calls-carried-2026-12-22.tsv`, `micro-calls-left-2026-12-22.tsv` | the rows behind "Measured on 2026-12-22: the ways in and out" |
+| `results/trial-measured-terms-2026-12-22.tsv` | 36 programs (the 25 compute programs, ten of `micro/`, cigo's script) built with the measured sums in place of the figures, five sets: which build differently, and their counts |
+| `micro/str-eq.cig`, `micro/str-lt.cig`, `micro/str-add.cig`, `micro/list-add.cig` | two strings compared for equality, ordered and joined, and two lists joined: forms whose inline test fails at every turn |
+| `results/micro-every-2026-12-23.tsv` | the micro programs counted on the runtime of cig-script's tree of 2026-12-23, the four above among them |
+| `results/trial-sets-2026-12-23.tsv` | 202 trial sets of `enter`, `turns`, `view`, `begin` and the index forms' estimates: which of 36 programs each builds differently, and which of those run slower or faster |
+| `results/trial-cigo-2026-12-23.tsv` | cigo's 13 cases under the 50 sets that were followed: its bodies, their bytes, and each case's count beside stage `b` and today's build |
 
 ## Run it
 
@@ -236,3 +249,132 @@ Beyond the 21: of 168 programs built both ways (cig-script's examples, corpus, s
 - **`quick_call` is two kinds.** A figure for each (17 and 30) would tell `maps`' loop from `regex-ish`'s without leaning on `quick`.
 - `richards` is 1.021 of its stage `b` program and 1.015 of itself with native code off: under the 3% line, and none of these figures moves it.
 - **This fit is on instructions.** The section of 2026-12-03 asked for one on time, on a quiet machine, and this machine was not quiet. In cycles a `quick` call costs more than it does in instructions (23 units against 18) where `quick` is now 12, so by time the loops that call the runtime gain less than their counts say: in the cycles of these runs `regex-ish`, `strings` and `words` were 0.96 to 1.00 of their stage `b` programs, and `maps` went from 1.03 to 1.00. A paper run has not been made since.
+
+## Measured on 2026-12-22: a call carried in a stretch
+
+The same laptop and kit, core 5, 7 runs, instructions only (the machine's load average was near 30: the cycles of these rows are not a reading). This compiler with `callf` on a `cig` built from cig-script's tree with `callf` (`x86_64-unknown-linux-musl`, as a release is), rustc 1.99.1. `count.py --programs micro --only base,empty,arith,stretch,move,callf,call-value --sides c,off --build-env CIGCOMPILE_BODIES=every --runs 7 --sudo`, then `costs.py`.
+
+One plain instruction: 41.1 in the interpreter, 7.9 as machine code, as before.
+
+| program | plain added | interpreter | machine code | beyond the interpreter, plain taken out | in units | what it adds |
+|---|---:|---:|---:|---:|---:|---|
+| stretch | 1 | 102.2 | 368.1 | +299.1 | 109 | mod of a float: a stretch of one instruction |
+| callf | 2 | 535.3 | 759.2 | +290.3 | 106 | a `callf`: a stretch of one instruction, the call carried under the body |
+| call-value | 2 | 600.4 | 1023.5 | +489.4 | 179 | a function moved into the window (fails, then quick), then `call`: a stretch, the call carried |
+| move | 1 | 99.1 | 90.1 | +24.2 | 9 | mov of a string: a guess that fails every turn, then quick |
+
+- **`carry` had never been measured** ("Not measured here", 2026-12-03). For a `call` it is 179 less the move (9) less the stretch (109): 61 units, where the figure is 40 and `stretch` is 120 against a measured 109, so the two together stand at 160 against 170.
+- **For a `callf` it is 106 less 109: nothing.** `carry_index` is 0. The plan then weighs a carried `callf` at 120, 14 over what it measures.
+- A carried `call` costs 175 machine instructions more than a carried `callf` beyond what the interpreter's own two differ by (65). That is the runtime's, and was not followed here.
+
+`compute-2026-12-22-before.tsv` and `-after.tsv` are the 25 programs at stage `b` and stage `c` on both sides of `callf` (5 runs). No program's plan changed: each has the bodies it had and the same bytes of machine code, `trees` 27 fewer. The geometric mean of stage `c` over stage `b` went from 0.6711 to 0.6771, and none of that is the plan: `fib`'s stage `b` got faster under an unchanged stage `c` (0.0756 to 0.0908), and five programs that hold no `callf` in their machine code run 0.2 to 1.2% more instructions at stage `c` on the new runtime with byte-identical bodies (`richards`, `strings`, `regex-ish`, `nbody`, `words`).
+
+**As a build makes them** (`--sides b,c`, no build environment, 5 runs; the callee `one(n) { snuff n }` has a typed entry of 114 bytes on both sides of `callf`):
+
+| program | before: b | before: c | c/b | with `callf` and `carry_index`: b | c | c/b |
+|---|---:|---:|---:|---:|---:|---:|
+| `arith-callf` | 112,341,554 | 145,050,799 | 1.291 (no body) | 105,842,024 | 88,667,780 | 0.838 (the loop native around the carried call) |
+| `callf` | 75,313,614 | 108,027,994 | 1.434 (no body) | 68,823,835 | 94,125,957 | 1.368 (no body) |
+| `call-value` | 75,335,051 | 75,322,184 | 1.000 (nothing compiled) | 75,331,981 | 75,320,010 | 1.000 |
+
+- `arith-callf`'s loop was left to the VM and is machine code around the carried `callf` now.
+- **A call the VM makes into a typed entry costs more than the same call interpreted, for a callee of one line,** before `callf` and with it: `callf.cig` has no body on either side, only the entry, and runs 1.43 and 1.37 of its stage `b` program (about 330 and 250 machine instructions a call more). `call-value.cig` calls the same function through a value, where no entry is entered, and is level. Nothing in the plan weighs a typed entry against its bytecode. Not followed here.
+
+## Measured on 2026-12-22: the ways in and out (`view`, `begin`, `out`, `enter`)
+
+The same laptop and kit, 5 runs, instructions only (load average 17 to 41); this compiler with `callf` on a `cig` built from cig-script's tree with `callf`, rustc 1.99.1. These are the figures the section of 2026-12-03 lists as not measured, `carry` apart (it is in the section before this one).
+
+```sh
+# the view: every instruction machine code, as the figures of 2026-12-03
+python3 count.py --cc CIGCOMPILE --runtime CIG --programs micro --only base,empty,arith,stretch,list-get,list-mod,view \
+    --sides c,off --build-env CIGCOMPILE_BODIES=every --runs 5 --out every.tsv
+# a body begun at a call: as a build makes it
+python3 count.py --cc CIGCOMPILE --runtime CIG --programs micro --only begin,begin-long,line-stretch --sides b,c,off --runs 5 --out built.tsv
+python3 costs.py --terms every.tsv built.tsv carried.tsv left.tsv
+```
+
+`carried.tsv` and `left.tsv` are `base`, `arith`, `move`, `enter` and `begin` counted with `CIGCOMPILE_BODIES=every` by two trial builds of this compiler, changes made for the measurement and not kept: in both the callee is given no body, so the interpreter runs it on either side; in the second a call is also left to the VM's own loop where a build carries it (`carry` false in `body.rs`, in a body that holds its registers as a build's does: the checked build leaves calls too, and checks every register).
+
+| what | machine instructions | in units | in `COSTS` | how it was read |
+|---|---:|---:|---:|---|
+| `view` | 31.0 | 11 | 100 | `view` less `stretch` less `list-get`, every instruction machine code |
+| `begin` + `out` | 477.6 | 174 | 70 + 50 | `begin` as built, its 40 operations taken out by `begin-long` |
+| a stretch in a function's own code | 249.1 | 91 | 120 | `line-stretch` less `begin`, as built |
+| a `callf` carried | 254.2 | 93 | 120 + 0 | `enter` and `begin`, the call in a stretch, the callee interpreted: the two agree to a tenth |
+| `out` + `enter` | 510.2, 512.2 | 186, 187 | 50 + 250 | `enter` and `begin`, the call left to the VM's loop, the callee interpreted |
+
+- **`out` is not read alone, and no count of whole programs can read it.** A body is left once for every time it is entered, so every program gives a sum: a way in and a way out. The plan uses nothing else: a ring is charged (`enter` + `out`) / `turns`, a line `begin` + `out`.
+- **`enter` + `out` is 187 units where the figures hold 300.** The charge a turn is then 9 at `turns` = 20, under the 12 at which `spectral`'s outer loops go native around their inner loop (the section of 2026-12-20). With the measured sum, `turns` from 7 to 15 gives the charge the fit needs (12 to 28), where 11 to 25 does today.
+- **Put in as they measure, the figures build worse programs** (`results/trial-measured-terms-2026-12-22.tsv`: `enter` 137, `out` 50, `begin` 124, `view` 11, a trial build of this compiler that reads them from the environment, not kept). At `turns` = 20: `spectral` 1.274 of its stage `b` program (645,296,972 against 506,595,512; three bodies), `maps` 1.037, `words` 1.017 (it is 0.968). At `turns` = 15 or 10 `spectral` and `maps` are the programs they are now, and `words` is still 1.017: its counting loop goes native on `view` alone. With `view` = 11 and nothing else moved, `words` does the same and `trees` gets a second body and runs 1.195 of its stage `b` program (1,645,400,884 against 1,376,749,696). cigo's script goes from 29 bodies to 59 to 66 (not counted). So `view` at 100 has been standing for something else. For `words` the table of 2026-12-03 names a candidate, the index forms by a string that miss every turn (50 to 53 units measured, -1 to 4 in the figures); for `trees` it was not followed. `view` and the index forms' rates are one refit, as the pair, `turns`, `quick` and `quick_call` were. `begin` = 124 alone changes one program of the 36 (cigo's script, 26 bodies for 29).
+- **`begin` + `out` is 174 units where the figures hold 120.** It is read from a pull of 40 operations on a parameter with the saving of its seven `steps` and its move taken at a plain instruction's (33.2 machine instructions each): a tenth either way of that assumption moves it 10 units. A pull's body then pays from 15 plain instructions on, where the figures say 11.
+- **`view` is 11 units where the figures hold 100.** The interpreter's side adds up (`view` 270.1 a turn, `stretch` and `list-get` 270.2), so what is left on the machine code's side is the view alone.
+- **A stretch measures 91 to 93 units in a function's own code and around a carried `callf`,** where the stretch of one instruction in a top-level loop measures 108 (297.2 here, 299.1 in the section before).
+- The plan does not choose a way out and in where a stretch can hold the same instructions (120 against 300), so no build of a script without a profile leaves a body at a call: that is why `enter` needs a trial build to be seen.
+
+## Measured on 2026-12-23: the VM as it is now, the ways in fit with `turns`, and a site a profile tells
+
+The same laptop and kit, a performance core, 5 runs, instructions only (other builds were running); this compiler on a `cig` built from cig-script's tree of that night (`x86_64-unknown-linux-musl`, as a release is), both with rustc 1.99.1. `count.py --programs micro --sides c,off --build-env CIGCOMPILE_BODIES=every --runs 5 --sudo`, then `costs.py` (`results/micro-every-2026-12-23.tsv`).
+
+**The interpreter got faster at maps and strings, and no figure the plan uses with no profile moved.** A turn of the base loop is 127.0 machine instructions in the interpreter and 29.0 as machine code, one plain instruction 41.1 and 7.9: a unit is still 2.74.
+
+| program | interpreter, 2026-12-20 | 2026-12-23 | beyond the interpreter, plain taken out, 2026-12-20 | 2026-12-23 | in units |
+|---|---:|---:|---:|---:|---:|
+| constant | 103.0 | 103.0 | +50.2 | +50.2 | 18 |
+| move | 99.0 | 99.1 | +24.2 | +24.2 | 9 |
+| build | 766.2 | 766.2 | +121.5 | +123.5 | 45 |
+| has | 1004.0 | **611.2** | +156.9 | +157.9 | 58 |
+| map-set | 452.0 | **274.1** | +145.2 | +144.2 | 53 |
+| map-get | 384.0 | **191.1** | +138.2 | **+151.2** | 55 |
+| list-get | 168.1 | 169.1 | -57.5 | -58.5 | |
+| field-get | 124.0 | 124.1 | -53.8 | -53.9 | |
+| push | 431.5 | 431.5 | -108.4 | -108.5 | |
+| stretch | 102.1 | 102.1 | +300.2 | +296.2 | 108 |
+| str-eq | | 115.1 | | +343.2 | 125 |
+| str-lt | | 105.1 | | +336.2 | 123 |
+| str-add | | 368.9 | | +158.3 | 58 |
+| list-add | | 1390.9 | | +409.3 | 149 |
+
+A method of a map, and a map read or written by a string, cost the interpreter 39% to 50% less than on 2026-12-20. The plan weighs an instruction the interpreter runs either way at nothing on both sides, so none of that is in a figure it uses with no profile; what machine code pays beyond the interpreter is where it was, but for a map read by a string (55 units for 50).
+
+### A site a profile tells (`COSTS.told`)
+
+An inline form that tests its operands is weighed by an estimate of how often it covers them. Where a profile's record says the operands are ones the form never covers, the site has these figures instead (decision 0010, "a site the plan is told of"). `left` is the statement less its one plain instruction; `native` is `left` and what machine code pays beyond it.
+
+| form | program | as machine code | left to the VM: machine instructions, units | beyond the interpreter: machine instructions, units | `left`, `native` |
+|---|---|---|---:|---:|---|
+| `==`, `!=` on two strings | `str-eq` | the test fails, then `again` | 74.0, 27 | 343.2, 125 | 27, 152 |
+| `<`, `<=` on two strings | `str-lt` | the test fails, then `again` | 64.0, 23 | 336.2, 123 | 23, 146 |
+| `+` on two strings | `str-add` | the test fails, then `quick` | 327.8, 120 | 158.3, 58 | 120, 178 |
+| `+` on two lists | `list-add` | the test fails, `quick` declines, then `again` | 1,349.8, 493 | 409.3, 149 | 493, 642 |
+| a map read by a string | `map-get` | the index form meets no list, then `quick` | 150.0, 55 | 151.2, 55 | 55, 110 |
+| a map written by a string | `map-set` | the same | 233.0, 85 | 144.2, 53 | 85, 138 |
+| a method of a map | `has` less `constant`, `move` and four plain instructions | `quick`, its second tier | 326.9, 119 | 83.5, 30 | 119, 149 |
+
+A form that goes through `again` costs more than a stretch of one instruction (108): among enough other work the plan holds it in a stretch, and a form `quick` answers stays in the machine code.
+
+Every row of this section is of a loop at a top level with no body around it (`off` is the stage `c` program with `CIG_NATIVE=0`), on the runtime named above. A later runtime counts two `steps` in a row as one in a function that keeps a body too, so a loop left to the VM beside a body costs about 28 machine instructions a turn less there than these rows say of the unpaired loop; the rows were not measured on it.
+
+### `enter`, `turns` and `begin`, together; `view` and the index forms, not
+
+The section before this one measured the ways in and showed that they build worse programs put in one at a time. They were tried together: 192 sets (`enter` + `out` 300 at `turns` 20, or 187 at `turns` 7 to 15; `view` 100, 50, 25, 11; the index forms' estimates as they are, halved, or 0; `begin` 70 or 124) on the 25 compute programs, the four small loops and seven of `micro/` as a build makes them, and 50 of them on cigo's script and its 13 cases (`results/trial-sets-2026-12-23.tsv`, `trial-cigo-2026-12-23.tsv`; a trial build of this compiler that reads the figures from the environment, not kept).
+
+Five of the 36 programs are built differently by any set:
+
+| program | which sets | counted |
+|---|---|---|
+| `sumidx` | the index estimates at 0; halved, wherever the charge a turn is over 15 | loses its body: 213,987,592 to 618,952,046 |
+| `regex-ish` | `turns` 7 and 8 with 187 (a charge of 26, 23) | loses its body: 145,029,405 to 152,430,297 |
+| `trees` | `view` 11 with `begin` 70 | a second body: 1,392,026,763 to 1,639,715,754 |
+| `words` | `view` 50 or under, unless the index estimates are 0 | 141,176,054 to 148,133,947 |
+| `line-stretch` | `enter` 137 | 242,329,730 to 232,428,430, 4.09% fewer |
+
+and with 187 at `turns` 17 `spectral` flips (+26.5%), at 20 `maps` too (+3.6%).
+
+- **`enter` is 137 (it was 250), `turns` 12 (20), `begin` 124 (70).** `enter` + `out` and `begin` + `out` are then the measured 187 and 174, and the charge a turn is the 15 it was (187 / 12), three units from `spectral`'s flip at 11 and five from `regex-ish`'s at 21. Of the 36 programs one is built differently (`line-stretch`, 4.09% fewer instructions). cigo's script gets 28 bodies for 29 and 264,740 bytes of machine code for 280,744; each of its 13 cases is level or up to 0.08% faster, and their sum over stage `b` goes from 9.45% to 8.77%. `turns` 13 and 15 build the same programs.
+- **`view` stays 100, and the index forms' estimates stay.** No set that moves `view` survives: at 50 or under `words` is 4.9% slower, at 11 `trees` is 17.8% slower, and cigo gets 33 to 52 bodies with every case slower. The estimates that would stop that (an index of unknown type taken to miss most of the time) take `sumidx`'s machine code, or leave it one unit from that. `view` at 100 has been standing for an index by a string, which the plan cannot tell from an index into a list without a profile. With one it is told (the table above), and `view` can be measured again against programs built from profiles.
+- **Two sets do more for cigo and were not taken.** `begin` 150 (25 bodies, 8.22%) is not a measurement. `begin` 124 with the index estimates halved (22 bodies, 7.92%) leaves `sumidx`, which runs 0.35 of its bytecode, one unit from losing its body.
+
+### A typed entry (`entry`, `entry_instr`)
+
+Measured on 2026-12-22 with `micro/callf.cig` and callees of 2 to 49 bytecode instructions: a call from the VM's loop into a typed entry costs 309.5 machine instructions more than the same call interpreted, less 36.8 for each instruction of the callee, level at 8.4 instructions. In units: 113 and 13. The plan gives no typed entry to a function one call of which runs 8 instructions or fewer, that nothing compiled calls and that calls nothing compiled, and no body to a function whose every call goes to its entry (decision 0008, "Typed entries the plan leaves out"). `callf.cig`, 1.368 of its stage `b` program with the entry, has none now.
+

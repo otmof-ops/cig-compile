@@ -13,6 +13,9 @@
 //! - [`lying_about`]: a profile that says what was seen everywhere but
 //!   of one register a body holds on a guess, and [`sample`]: which of
 //!   a script's held guesses get such a build.
+//! - [`marking`]: a profile with marks, as a run on native code that
+//!   lost would leave them: closed resume points and pcs a guess left
+//!   at (decision 0010, section 5).
 //! - [`program_with`]: a stage b program made into a stage c program
 //!   around another module and a native section.
 //!
@@ -55,7 +58,38 @@ pub enum Side {
     /// builds in which a guess that keeps failing closes its resume
     /// point and the bytecode has the loop back.
     Plan,
+    /// From the recorded profile with marks ([`marking`]): every third
+    /// resume point closed and a `left` at every guess's pc, so that
+    /// the builds are made without the guesses, held registers and
+    /// regions the marks take (decision 0010, section 5). Three builds
+    /// a script ([`MARKS`]).
+    Marks,
 }
+
+/// The builds of [`Side::Marks`]: what each is called in a row, the
+/// folder its program is written in, after `prog-`, the rule
+/// `cig-cherry` is asked for, and how many builds of every function
+/// the profile says lost.
+pub const MARKS: [(&str, &str, &str, u8); 3] = [
+    (
+        "c (from a profile with marks)",
+        "c-profile-marks",
+        "every",
+        0,
+    ),
+    (
+        "c (the plan's bodies, from a profile with marks)",
+        "c-profile-marks-plan",
+        "loops",
+        0,
+    ),
+    (
+        "c (from a profile with marks and two lost builds of every function)",
+        "c-profile-marks-lost",
+        "every",
+        2,
+    ),
+];
 
 /// The builds of [`Side::Plan`], one for each of [`EACH`]'s: what each
 /// is called in a row, and the folder its program is written in, after
@@ -111,6 +145,7 @@ impl Side {
             Side::Lies => "c (from a profile that lies)",
             Side::Each => EACH[0].0,
             Side::Plan => PLAN[0].0,
+            Side::Marks => MARKS[0].0,
         }
     }
 
@@ -121,12 +156,13 @@ impl Side {
             Side::Lies => "c-profile-lies",
             Side::Each => EACH[0].1,
             Side::Plan => PLAN[0].1,
+            Side::Marks => MARKS[0].1,
         }
     }
 }
 
-/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`, or
-/// several with commas between. Unset, none. A word it does not know stops the suite,
+/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`,
+/// `marks`, or several with commas between. Unset, none. A word it does not know stops the suite,
 /// and so does asking where the builds cannot be made: neither may pass
 /// for a run.
 pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
@@ -142,7 +178,8 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
             "lies" => Side::Lies,
             "each" => Side::Each,
             "plan" => Side::Plan,
-            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each or plan"),
+            "marks" => Side::Marks,
+            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan or marks"),
         })
         .collect();
     if sides.is_empty() {
@@ -439,6 +476,67 @@ pub fn lying_about(seen: &Profile, guess: &cig_codegen::HeldGuess) -> Profile {
     lies
 }
 
+/// `seen` with marks, as runs on native code that lost would leave
+/// them, and how many it holds: **every third resume point is closed**
+/// (of the ways in a body has under either rule, counted through the
+/// module's functions in order, the first of them among the closed),
+/// and **every guess's pc has a `left`** (each site that reads a
+/// register the bodies hold on a guess, and each site with an operand
+/// guess). `lost` is what every function's record says of its lost
+/// builds. A function the profile has no record of gets one, as a run
+/// that reached it would have left.
+///
+/// The marks are under no maker's name, as a compiler is handed them.
+pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize) {
+    use cig_codegen::{built_from, Mode};
+    use cig_native::profile::{Bucket, Function, Left};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut closed: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut left: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut nth = 0usize;
+    let every = built_from(module, cig_native::Rule::Every, Mode::Promoted, Some(seen));
+    let plan = built_from(module, cig_native::Rule::Loops, Mode::Promoted, Some(seen));
+    for (every, plan) in every.iter().zip(&plan) {
+        let ways: BTreeSet<u32> = every.resumes.iter().chain(&plan.resumes).copied().collect();
+        for pc in ways {
+            if nth.is_multiple_of(3) {
+                closed.entry(every.func).or_default().insert(pc);
+            }
+            nth += 1;
+        }
+        left.entry(every.func)
+            .or_default()
+            .extend(every.guessed.iter().copied());
+    }
+    for guess in cig_codegen::held_guesses(module, seen) {
+        left.entry(guess.func)
+            .or_default()
+            .extend(guess.sites.iter().map(|(pc, _)| *pc));
+    }
+    let mut marked = seen.clone();
+    let mut count = 0;
+    for func in 0..every.len() as u32 {
+        let closed = closed.remove(&func).unwrap_or_default();
+        let left = left.remove(&func).unwrap_or_default();
+        if closed.is_empty() && left.is_empty() && lost == 0 {
+            continue;
+        }
+        let at = match marked.functions.iter().position(|f| f.index == func) {
+            Some(at) => at,
+            None => {
+                marked.functions.push(Function::new(func, Bucket::Reached));
+                marked.functions.len() - 1
+            }
+        };
+        let record = &mut marked.functions[at];
+        count += closed.len() + left.len();
+        record.closed = closed.into_iter().collect();
+        record.left = left.into_iter().map(|pc| Left { pc, count: 1 }).collect();
+        record.lost = lost;
+    }
+    (marked, count)
+}
+
 /// Whether the generator, handed `lie` (what [`lying_about`] made of a
 /// profile and `guess`), still holds the register `guess` names, as the
 /// type the lie says: the same function, register and reading sites,
@@ -618,6 +716,7 @@ pub fn knows_a_profile_that_lies() {
         upvalues: Vec::new(),
         constants: Vec::new(),
         children: Vec::new(),
+        callees: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),
         instrs,
@@ -656,16 +755,10 @@ pub fn knows_a_profile_that_lies() {
         },
     };
     let record = |index: u32, sites: Vec<Site>| Function {
-        index,
-        bucket: Bucket::Reached,
-        started: index == 0,
         sites,
+        ..Function::new(index, Bucket::Reached)
     };
     let seen = Profile {
-        module: [3; 32],
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions: vec![
             record(
                 0,
@@ -681,6 +774,7 @@ pub fn knows_a_profile_that_lies() {
                 vec![operands(0, list, int), operands(1, int.join(float), text)],
             ),
         ],
+        ..Profile::new([3; 32], 0, 0, 0)
     };
     let want = Profile {
         functions: vec![
@@ -762,6 +856,7 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs: vec![
@@ -780,16 +875,11 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
         seen: Seen::Operands { left, right },
     };
     let of = |sites: Vec<Site>| Profile {
-        module: [3; 32],
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions: vec![Function {
-            index: 0,
-            bucket: Bucket::Reached,
-            started: true,
             sites,
+            ..Function::new(0, Bucket::Reached)
         }],
+        ..Profile::new([3; 32], 0, 0, 0)
     };
     let seen = of(vec![operands(0, float, int), operands(1, float, float)]);
     let held = |p: &Profile| -> Vec<(u32, u8)> {

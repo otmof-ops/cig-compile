@@ -1,0 +1,29 @@
+# The reference of `begin`, `enter` and `out`: the same pull with 80 operations, so that what 40 operations
+# save as machine code is read from the two and taken out.
+pull w(q, n) {
+  roll c = n
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  c = c + n - 3 + n - 3 + n - 3 + n - 3
+  snuff c
+}
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  w(xs, i)
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

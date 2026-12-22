@@ -1,0 +1,17 @@
+# Eight parameters, ints and floats, in a function of several
+# statements: the widest row native code carries.
+pull mix8(a, b, c, d, e, f, g, h) {
+  roll left = a + b
+  roll right = c - d
+  roll scaled = e * f
+  roll tail = g - h
+  roll sum = left + right
+  roll all = sum + scaled
+  snuff all + tail
+}
+
+exhale mix8(1, 2, 3, 4, 5, 6, 7, 8)
+exhale mix8(-1, -2, -3, -4, -5, -6, -7, -8)
+exhale mix8(1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5)
+exhale mix8(1, 2, 3, 4, 0.5, 2.0, 7, 8)
+exhale mix8(0, 0, 0, 0, 0.0, 0.0, 0, 0)

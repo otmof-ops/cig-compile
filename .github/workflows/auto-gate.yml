@@ -173,7 +173,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
         run: |
-          set -uo pipefail
+          # The runner's bash stops at the first failure (`-e`); here the
+          # table is printed whatever the answer was.
+          set +e -uo pipefail
           args=(bench --auto --runs "$RUNS" --markdown --json)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ -s before/auto-main.json ]; then args+=(--against before/auto-main.json); fi
@@ -198,7 +200,9 @@ jobs:
           ALONE: ${{ runner.temp }}/alone
           ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
         run: |
-          set -uo pipefail
+          # The runner's bash stops at the first failure (`-e`); here the
+          # table is printed whatever the answer was.
+          set +e -uo pipefail
           # The compiler with no runtime beside it, as a user who has
           # cigcompile alone: a plain build fetches cig's release.
           mkdir -p "$ALONE"

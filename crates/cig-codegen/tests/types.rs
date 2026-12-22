@@ -248,30 +248,41 @@ exhale f(3)
 
 #[test]
 fn a_register_after_a_call_is_any() {
-    let src = "\
-pull one() { snuff 1 }
-pull uses(n) {
-  roll x = n
-  roll y = one()
-  snuff x + y
-}
-exhale uses(2)
-";
-    let m = lower(src);
-    let f = func(&m, "uses");
-    let fl = flow(f).expect("flow");
-    let t = infer(f, &fl);
-    let (_, code) = decode_table(&f.instrs).unwrap();
-    for pc in &fl.pcs {
-        let d = code[*pc as usize].unwrap();
-        if d.op == Op::CALL {
-            let after = *pc + d.width;
-            let row = t.before(after);
-            assert_eq!(row[d.a as usize], Ty::Any, "call result is Any");
-            return;
+    // `one` captures nothing, so `one()` is a call by its index; read
+    // as a value first, it is called through that value.
+    for (body, op) in [
+        ("roll y = one()", Op::CALLF),
+        ("stick g = one\n  roll y = g()", Op::CALL),
+    ] {
+        let src = format!(
+            "pull one() {{ snuff 1 }}\npull uses(n) {{\n  roll x = n\n  {body}\n  snuff x + y\n}}\nexhale uses(2)\n"
+        );
+        let m = lower(&src);
+        let f = func(&m, "uses");
+        let fl = flow(f).expect("flow");
+        let t = infer(f, &fl);
+        let (_, code) = decode_table(&f.instrs).unwrap();
+        let calls: Vec<_> = fl
+            .pcs
+            .iter()
+            .filter_map(|pc| code[*pc as usize])
+            .filter(|d| matches!(d.op, Op::CALL | Op::CALLF))
+            .collect();
+        assert_eq!(calls.len(), 1, "{body}");
+        let d = calls[0];
+        assert_eq!(d.op, op, "{body}");
+        let after = d.pc + d.width;
+        let row = t.before(after);
+        assert_eq!(row[d.a as usize], Ty::Any, "{body}: the result is anything");
+        // What lies above a `callf`'s result is undefined after it.
+        if op == Op::CALLF {
+            for (r, ty) in row.iter().enumerate().skip(d.a as usize + 1) {
+                assert_eq!(*ty, Ty::Any, "{body}: r{r}");
+            }
         }
+        // The pc after either is where the frame is gone back to.
+        assert!(fl.resumes.contains(&after), "{body}: {:?}", fl.resumes);
     }
-    panic!("`uses` has no CALL instruction");
 }
 
 #[test]
@@ -298,5 +309,14 @@ fn reads_and_writes_match_the_opcode_table() {
     let w = writes(&d);
     assert_eq!(w.regs[0], (2, Ty::Any)); // result
                                          // C = 0: no extra row registers.
+    assert_eq!(w.above, Some(3));
+
+    let d = decode_one(Instr::abc(Op::CALLF, 2, 1, 5));
+    // The callee is entry 5 of the function's table; one arg = R(3).
+    // R(2) is written and never read.
+    assert_eq!(reads(&d), vec![3]);
+    let w = writes(&d);
+    assert_eq!(w.regs, vec![(2, Ty::Any)]);
+    // No row: everything above the result is undefined.
     assert_eq!(w.above, Some(3));
 }

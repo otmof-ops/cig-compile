@@ -40,11 +40,12 @@
 # request's subset. The machine was busy throughout (load
 # average 5 to 33 on 16 cores), so its times are rough and many real
 # gaps were excused as noise in one run or the other: a row here is the
-# union of what either run found. Nothing was measured on aarch64 or on
-# a hosted runner. That is why `.github/workflows/auto-gate.yml` is a
-# report and not yet a gate: measure these rows again from each runner's
-# own artifact, by the rule above, before it may fail a pull request
-# (aarch64 rows take `arch = "aarch64"`).
+# union of what either run found. A row that says so was measured on
+# GitHub's own runner, by the pull request that brought it. The nightly
+# measures the whole set there, on both machines;
+# `.github/workflows/auto-gate.yml` is a report and not yet a gate until
+# its rows come from those runs, by the rule above (a row of aarch64
+# alone has `arch = "aarch64"`).
 #
 # WHAT IS NOT HERE, AND WHY. `build` has no row: since a
 # build with no flag makes the best stage it can (decision 0012), its
@@ -117,6 +118,13 @@ side = "run"
 program = "sieve"
 most = 2.0  # measured 1.56
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
+
+[[gap]]
+side = "run"
+program = "strings"
+arch = "aarch64"
+most = 1.4  # measured 1.11, on the hosted runner
+cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "first"

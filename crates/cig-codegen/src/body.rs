@@ -21,8 +21,10 @@
 //!   inline form is one call `run(ctx, from, to)`. When the stop is
 //!   `to` the body goes on; when it is the last instruction's own jump
 //!   target the body goes there; anything else is returned as it is.
-//! - **A leave:** `call`, `tailcall` and `ret` return `At(pc)` at once:
-//!   the VM's own instruction makes and ends frames.
+//! - **A leave:** `call`, `callf`, `tailcall` and `ret` return `At(pc)`
+//!   at once: the VM's own instruction makes and ends frames. (A `call`
+//!   and a `callf` the plan carries are part of a stretch instead:
+//!   [`crate::plan`], "Calls".)
 //!
 //! ## Where a register's value is
 //!
@@ -179,6 +181,8 @@ use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
 use crate::isa::target as target_isa;
 use crate::live::{self, Live};
+use crate::marks::{self, Marks};
+use crate::ops::{self, Answer};
 use crate::plan::{self, Class, How, Plan};
 use crate::types::{self as typed, Ty, Types};
 use crate::Error;
@@ -266,6 +270,12 @@ pub struct BodyOutcome {
     /// but the top level its straight code) and left all of it to the
     /// bytecode: none would run faster as machine code.
     pub weighed: bool,
+    /// What the profile's marks took from this build of the function
+    /// ([`crate::marks`]), a clause each: a register held on no guess
+    /// where one left, a closed point's region compiled with no guess
+    /// or left to the interpreter, every guess after two lost builds.
+    /// Empty with no profile, and where no mark took anything.
+    pub narrowed: Vec<String>,
 }
 
 /// What [`bodies`] gives back: the bodies' machine code, each body's
@@ -334,8 +344,9 @@ pub fn bodies(module: &BcModule, rule: Rule, arch: Arch) -> Result<Bodies, Error
 ///
 /// The functions are taken in pre-order from the top level (index 0).
 /// A function the rule covers gets a body unless its body's frame would
-/// be larger than [`cig_native::MAX_BODY_FRAME`]: then it has no row,
-/// and its outcome says so.
+/// be larger than [`cig_native::MAX_BODY_FRAME`], or it holds an
+/// instruction the generator has no answer for (`ops::answer`): then it
+/// has no row, and its outcome says so.
 pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Result<Bodies, Error> {
     bodies_from(module, rule, arch, mode, None)
 }
@@ -363,6 +374,71 @@ pub fn bodies_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
+    bodies_but(module, rule, arch, mode, profile, &BTreeSet::new())
+}
+
+/// [`bodies_from`], with no body for the functions of `entered` (by
+/// their index in the module): those whose every call in the module
+/// goes to a typed entry ([`crate::qualify::entered`]). Such a body is
+/// entered by nothing; its outcome says so.
+pub(crate) fn bodies_but(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+    entered: &BTreeSet<u32>,
+) -> Result<Bodies, Error> {
+    bodies_knowing(module, rule, arch, mode, profile, &ops::answer, entered)
+}
+
+/// The instructions one call of each function of `module` runs
+/// ([`plan::run_of`]), by the function's index. A function that does
+/// not decode is not listed.
+pub(crate) fn runs(module: &BcModule) -> BTreeMap<u32, u32> {
+    enumerate_functions(module)
+        .iter()
+        .zip(0u32..)
+        .filter_map(|(f, func)| {
+            let (_, code) = decode_table(&f.instrs).ok()?;
+            Some((func, plan::run_of(&code)))
+        })
+        .collect()
+}
+
+/// [`bodies_as`], with every opcode of `declined` taken for one the
+/// generator has no answer for.
+///
+/// It is how the tests hold the decline to instructions the generator
+/// does compile: a function that holds one of them gets no body, its
+/// outcome names the first such instruction, and every other function
+/// gets the body [`bodies_as`] gives it. With `declined` empty it is
+/// [`bodies_as`].
+pub fn bodies_declining(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    declined: &[Op],
+) -> Result<Bodies, Error> {
+    let knows = |op: Op| match declined.contains(&op) {
+        true => Answer::Declined,
+        false => ops::answer(op),
+    };
+    bodies_knowing(module, rule, arch, mode, None, &knows, &BTreeSet::new())
+}
+
+/// [`bodies_from`], with `knows` as the list of opcodes the generator
+/// has an answer for ([`ops::answer`], but in a test of the decline).
+fn bodies_knowing(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+    knows: &dyn Fn(Op) -> Answer,
+    entered: &BTreeSet<u32>,
+) -> Result<Bodies, Error> {
     let isa = target_isa(arch)?;
     let align = arch.code_align() as usize;
     let records = Records::of(profile);
@@ -382,6 +458,7 @@ pub fn bodies_from(
             inline: (0, 0),
             native: Vec::new(),
             weighed: false,
+            narrowed: Vec::new(),
         };
         let flow = match flow::flow(f) {
             Ok(fl) => fl,
@@ -394,6 +471,25 @@ pub fn bodies_from(
             report.push(left("the rule gives no function a body".to_string()));
             continue;
         }
+        if entered.contains(&func) {
+            report.push(left(
+                "every call of it in the module goes to its typed entry, so it gets no body"
+                    .to_string(),
+            ));
+            continue;
+        }
+        // An instruction the generator has no answer for: nothing of
+        // the function is typed, planned or emitted, and the VM runs
+        // its bytecode. Every pass below reads only opcodes the list
+        // has classed.
+        let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, knows));
+        if let Ok(Some((pc, op))) = known {
+            report.push(left(format!(
+                "it holds an instruction the generator does not know (`{}` at pc {pc})",
+                op.mnemonic()
+            )));
+            continue;
+        }
         // The top level runs once: only its loops are weighed.
         let top = idx == 0;
         if rule == Rule::Loops && top && flow.loop_heads.is_empty() {
@@ -401,16 +497,27 @@ pub fn bodies_from(
             continue;
         }
         let sites = records.sites(func);
-        let made = match compile_one(f, &flow, &*isa, mode, rule, top, &sites) {
-            Ok(Some(c)) => c,
+        // What the profile says earlier builds of the function lost
+        // (decision 0010, section 5). Three lost builds end it.
+        let marks = records.marks(func);
+        if marks.no_body() {
+            report.push(left(format!(
+                "{} builds of it lost, so it gets no body",
+                marks.lost
+            )));
+            continue;
+        }
+        let (made, narrowed) = match compile_one(f, &flow, &*isa, mode, rule, top, &sites, &marks) {
+            Ok((Some(c), narrowed)) => (c, narrowed),
             // The plan found nothing that machine code would run faster.
-            Ok(None) => {
+            Ok((None, narrowed)) => {
                 let why = match top {
                     true => "none of its loops would run faster as machine code",
                     false => "it would not run faster as machine code",
                 };
                 report.push(BodyOutcome {
                     weighed: true,
+                    narrowed,
                     ..left(why.to_string())
                 });
                 continue;
@@ -460,6 +567,7 @@ pub fn bodies_from(
             inline: made.inline,
             native: made.native,
             weighed: false,
+            narrowed,
         });
     }
     while !code.len().is_multiple_of(align) {
@@ -472,6 +580,153 @@ pub fn bodies_from(
         rule,
         report,
     })
+}
+
+/// What one function's build from a profile is made with, before any
+/// code is: what [`built_from`] says of it. It is what a test holds a
+/// build to that the code's bytes do not show (decision 0010, section
+/// 5: which guesses, held registers and regions a profile's marks
+/// took).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Built {
+    /// The function's index in the bytecode module (0 is the top level).
+    pub func: u32,
+    /// The plan is asked for the function. `false` where it gets no
+    /// body before that: three builds of it lost, the rule gives no
+    /// function a body, it has no loop (the top level), it does not
+    /// decode, or it holds an instruction the generator does not know.
+    /// Everything below is then empty.
+    pub asked: bool,
+    /// The registers held on a guess, each one value of a register.
+    pub held: Vec<HeldValue>,
+    /// The pcs whose instruction gets an operand guess.
+    pub guessed: Vec<u32>,
+    /// The pcs whose instruction reads a register of a type that is a
+    /// guess or rests on one (decision 0010, section 1): a held value,
+    /// or what the pass derived through one. Where the guess goes, the
+    /// instruction reads the register from the frame again, and may
+    /// test it there.
+    pub rests: Vec<u32>,
+    /// The pcs of the closed points' regions: no guess is made there.
+    pub closed: Vec<u32>,
+    /// Of those, the pcs that are the interpreter's: no machine code
+    /// and no resume point.
+    pub interp: Vec<u32>,
+    /// The pcs the plan gives machine code; none where it gives the
+    /// function no body.
+    pub native: Vec<u32>,
+    /// The body's resume points; none where the function has no body.
+    pub resumes: Vec<u32>,
+}
+
+/// One value of a register that a build holds on a guess
+/// ([`Built::held`]). A register holds values of other types in other
+/// statements, and each is held or not by itself; which instructions
+/// write one value is read from the bytecode's flow alone, so the same
+/// value is the same three fields whatever the profile says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HeldValue {
+    /// The register.
+    pub reg: u32,
+    /// The call left the value there.
+    pub entry: bool,
+    /// The pcs of the instructions that write it, ascending.
+    pub defs: Vec<u32>,
+    /// The pcs it is held across: each instruction it reaches while it
+    /// is still to be read. Where the body lands at one, or comes to
+    /// one from the instruction that wrote the value, its guess is
+    /// compared.
+    pub across: Vec<u32>,
+}
+
+/// What each function of `module` is built from under `rule` and
+/// `mode` with `profile` ([`Built`]), in pre-order: what
+/// [`bodies_from`] decides before it makes code, with none made.
+pub fn built_from(
+    module: &BcModule,
+    rule: Rule,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Vec<Built> {
+    let records = Records::of(profile);
+    let mut out = Vec::new();
+    for (idx, f) in enumerate_functions(module).iter().enumerate() {
+        let func = idx as u32;
+        let mut built = Built {
+            func,
+            asked: false,
+            held: Vec::new(),
+            guessed: Vec::new(),
+            rests: Vec::new(),
+            closed: Vec::new(),
+            interp: Vec::new(),
+            native: Vec::new(),
+            resumes: Vec::new(),
+        };
+        let top = idx == 0;
+        let marks = records.marks(func);
+        let laid = flow::flow(f).ok().and_then(|flow| {
+            let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, &ops::answer));
+            let none = rule == Rule::None
+                || !matches!(known, Ok(None))
+                || (rule == Rule::Loops && top && flow.loop_heads.is_empty())
+                || marks.no_body();
+            match none {
+                true => None,
+                false => lay_out(f, &flow, mode, rule, top, &records.sites(func), &marks)
+                    .ok()
+                    .map(|laid| (flow, laid)),
+            }
+        });
+        if let Some((flow, laid)) = laid {
+            built.asked = true;
+            if laid.guessing {
+                built.held = laid
+                    .narrowed
+                    .webs
+                    .iter()
+                    .map(|web| HeldValue {
+                        reg: web.reg,
+                        entry: web.entry,
+                        defs: web.defs.clone(),
+                        across: web.across.clone(),
+                    })
+                    .collect();
+            }
+            let promoted = mode == Mode::Promoted;
+            for d in laid.code.iter().flatten() {
+                let seen = laid.narrowed.sites.at(d.pc);
+                if seen.is_some_and(|seen| guess::given(d, &laid.types, promoted, seen)) {
+                    built.guessed.push(d.pc);
+                }
+                let (typed, proven) = (laid.types.before(d.pc), laid.types.proven_before(d.pc));
+                if typed::reads(d)
+                    .into_iter()
+                    .any(|r| typed.get(r as usize) != proven.get(r as usize))
+                {
+                    built.rests.push(d.pc);
+                }
+                let regions = &laid.narrowed.regions;
+                if regions.iter().any(|r| (r.from..r.to).contains(&d.pc)) {
+                    built.closed.push(d.pc);
+                }
+                if laid.narrowed.interp(d.pc) {
+                    built.interp.push(d.pc);
+                }
+            }
+            if !laid.plan.resumes.is_empty() {
+                built.native = flow
+                    .pcs
+                    .iter()
+                    .copied()
+                    .filter(|pc| laid.plan.how(*pc) == How::Native)
+                    .collect();
+                built.resumes = laid.plan.resumes.clone();
+            }
+        }
+        out.push(built);
+    }
+    out
 }
 
 /// What [`body_section`] gives back.
@@ -571,19 +826,35 @@ struct OneBody {
     resumes: Vec<u32>,
 }
 
-/// One function's body, or `None` when the plan has nothing of it
-/// native.
-fn compile_one(
+/// What one function is built from, before anything is emitted: its
+/// decoded instructions, what the profile's marks took, the types the
+/// body is compiled from and the plan made from them.
+struct Laid {
+    code: Vec<Option<DecodedInstr>>,
+    /// The records and registers the marks left ([`marks::narrowed`]).
+    narrowed: marks::Narrowed,
+    /// The types: the guessed ones where a guess is held, the proven
+    /// ones otherwise.
+    types: Types,
+    /// A register is held on a guess.
+    guessing: bool,
+    /// The plan, with a resume point at each native loop's first pc
+    /// where a guess is held. No resume point: nothing of the function
+    /// is worth machine code.
+    plan: Plan,
+}
+
+/// Lay one function out ([`Laid`]): everything of its build that is
+/// decided before code is made.
+fn lay_out(
     f: &BcFunction,
     flow: &Flow,
-    isa: &dyn TargetIsa,
     mode: Mode,
     rule: Rule,
     top: bool,
     sites: &Sites,
-) -> Result<Option<OneBody>, String> {
-    let call_conv = isa.default_call_conv();
-    let ptr = isa.pointer_type();
+    marks: &Marks,
+) -> Result<Laid, String> {
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
     let proven = typed::infer(f, flow);
     let end = f.instrs.len() as u32;
@@ -593,10 +864,12 @@ fn compile_one(
     // no guess taken, nothing here changes: the types are the proven
     // ones, and the plan and the body are what they are with no
     // profile.
-    let guessed = match mode {
-        Mode::Promoted if !sites.is_empty() => guess::held_webs(f, flow, &code, sites).1,
-        _ => None,
-    };
+    //
+    // What earlier builds lost is read first (section 5): a mark takes
+    // a held register, a site's guess or a region's machine code, and
+    // with no mark the records are read as they are.
+    let narrowed = marks::narrowed(f, flow, &code, sites, marks, mode == Mode::Promoted);
+    let guessed = narrowed.types.clone();
     let guessing = guessed.is_some();
     let types = guessed.unwrap_or(proven);
     // The plan weighs a body as it will run: an instruction on held
@@ -619,10 +892,25 @@ fn compile_one(
         let mut after_interp = false;
         for d in code.iter().flatten() {
             let mut c = class_of(f, flow, types, &code, d);
+            // A form that tests its operands when it runs, at a site
+            // the profile's record says has operands the form does
+            // not cover: weighed as what it is told to be. The code is
+            // the same, and with no record nothing is told.
+            if matches!(c, Class::Guess(_) | Class::Index(_) | Class::Quick { .. }) {
+                if let Some(told) = guess::told(d, sites) {
+                    c = Class::Told(told);
+                }
+            }
             // A `nop` after an instruction the interpreter runs carries
             // a position for it: the interpreter goes on past it, so it
             // is the interpreter's too.
             if d.op == Op::NOP && after_interp {
+                c = Class::Interp;
+            }
+            // A closed point's region that is the interpreter's: no
+            // inline form there, whatever the instruction has one for.
+            // A call and a return are the VM's as they were.
+            if narrowed.interp(d.pc) && !matches!(c, Class::Call | Class::CallIndex | Class::Exit) {
                 c = Class::Interp;
             }
             after_interp = c == Class::Interp;
@@ -646,16 +934,51 @@ fn compile_one(
         guards: &guards,
         unheld: &unheld,
     };
-    let plan = plan::plan(rule, flow, &code, &class, &held, end, asked);
-    if plan.resumes.is_empty() {
-        return Ok(None);
-    }
+    let plan = plan::plan(rule, flow, &code, &class, &held, end, asked)
+        .without_resumes(|pc| narrowed.interp(pc));
     // A body that holds a guess gets a resume point at each native
     // loop's first pc.
-    let plan = match guessing {
+    let plan = match guessing && !plan.resumes.is_empty() {
         true => plan.with_loop_resumes(flow),
         false => plan,
     };
+    Ok(Laid {
+        code,
+        narrowed,
+        types,
+        guessing,
+        plan,
+    })
+}
+
+/// One function's body, or `None` when the plan has nothing of it
+/// native; and what the profile's marks took from the build
+/// ([`marks::Narrowed::said`]).
+#[allow(clippy::too_many_arguments)]
+fn compile_one(
+    f: &BcFunction,
+    flow: &Flow,
+    isa: &dyn TargetIsa,
+    mode: Mode,
+    rule: Rule,
+    top: bool,
+    sites: &Sites,
+    marks: &Marks,
+) -> Result<(Option<OneBody>, Vec<String>), String> {
+    let call_conv = isa.default_call_conv();
+    let ptr = isa.pointer_type();
+    let Laid {
+        code,
+        narrowed,
+        types,
+        guessing,
+        plan,
+    } = lay_out(f, flow, mode, rule, top, sites, marks)?;
+    if plan.resumes.is_empty() {
+        return Ok((None, narrowed.said));
+    }
+    let sites = &narrowed.sites;
+    let end = f.instrs.len() as u32;
     let live = live::live(f, flow);
     // The registers each loop can write with a plain store: a loop
     // counts where its first pc starts a block, which is where its
@@ -920,7 +1243,7 @@ fn compile_one(
         .ok_or("Cranelift gave no frame layout")?
         .frame_to_fp_offset as usize
         + 2 * isa.pointer_bytes() as usize;
-    Ok(Some(OneBody {
+    let made = OneBody {
         code: buffer.data().to_vec(),
         frame_bytes,
         traps,
@@ -928,7 +1251,8 @@ fn compile_one(
         inline,
         native,
         resumes: plan.resumes.clone(),
-    }))
+    };
+    Ok((Some(made), narrowed.said))
 }
 
 /// An operand of an inline form.
@@ -3821,6 +4145,7 @@ fn quick_runs(op: Op) -> bool {
             | Op::ITERPREP
             | Op::ITERNEXT
             | Op::CALL
+            | Op::CALLF
             | Op::TAILCALL
             | Op::RET
             | Op::WIDE
@@ -3872,7 +4197,8 @@ fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// read, up to the jump back: an item (or a register it was moved to)
 /// that is the object of a field or an index, or the receiver of a
 /// method, or called, owns memory for certain; one that is added,
-/// multiplied or ordered is most often a number.
+/// multiplied or ordered is most often a number. (A `callf` calls no
+/// register: its `R(A)` is only written, which ends the item there.)
 fn item_class(code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Class {
     let mut names: BTreeSet<u32> = BTreeSet::from([d.a + 3]);
     let mut number = false;
@@ -3937,10 +4263,22 @@ fn class_of(
     code: &[Option<DecodedInstr>],
     d: &DecodedInstr,
 ) -> Class {
-    match d.op {
-        Op::CALL => return Class::Call,
-        Op::RET | Op::TAILCALL => return Class::Exit,
-        _ => {}
+    // The generator's one list of opcodes first. A `callf` makes a
+    // frame as a `call` does, and is left or carried as one: which
+    // function it enters is the VM's to read from the instruction.
+    match ops::answer(d.op) {
+        // Reached only for the opcodes the list answers `Call` for.
+        Answer::Call => {
+            return match d.op {
+                Op::CALLF => Class::CallIndex,
+                _ => Class::Call,
+            }
+        }
+        Answer::Exit => return Class::Exit,
+        // No form, whatever its operands. (A declined instruction is
+        // never classed: its function gets no body.)
+        Answer::Interp | Answer::Prefix | Answer::Declined => return Class::Interp,
+        Answer::Inline => {}
     }
     // A register that can carry a cell is read and written through it.
     if names_a_cell(flow, d) {
@@ -4127,6 +4465,9 @@ fn class_of(
             Some(Constant::Str(name)) if !CALLS_BACK.contains(&name.as_str()) => quick(true, false),
             _ => Class::Interp,
         },
+        // Reached by no opcode today: each one the list gives a form
+        // has its arm above. One whose arm is taken out is the
+        // interpreter's.
         _ => Class::Interp,
     }
 }
@@ -4178,6 +4519,7 @@ mod scratch {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -4346,6 +4688,72 @@ mod scratch {
             ],
         );
         assert_eq!(found(&f), [(5, 9, vec![5])]);
+    }
+
+    #[test]
+    fn an_instruction_is_classed_as_the_list_of_opcodes_answers_for_it() {
+        for op in (0..=u8::MAX).filter_map(Op::from_byte) {
+            if op == Op::WIDE {
+                continue;
+            }
+            let f = function(
+                8,
+                vec![Instr::abc(op, 1, 2, 3), Instr::abc(Op::RET, 0, 0, 0)],
+            );
+            let flow = flow::flow(&f).expect("flows");
+            let types = typed::infer(&f, &flow);
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let d = code[0].expect("an instruction");
+            let class = class_of(&f, &flow, &types, &code, &d);
+            match ops::answer(op) {
+                Answer::Call => {
+                    let want = match op {
+                        Op::CALLF => Class::CallIndex,
+                        _ => Class::Call,
+                    };
+                    assert_eq!(class, want, "{op:?}")
+                }
+                Answer::Exit => assert_eq!(class, Class::Exit, "{op:?}"),
+                Answer::Interp => assert_eq!(class, Class::Interp, "{op:?}"),
+                Answer::Inline => {
+                    assert!(
+                        !matches!(class, Class::Call | Class::CallIndex | Class::Exit),
+                        "{op:?}"
+                    )
+                }
+                Answer::Prefix | Answer::Declined => panic!("{op:?} has no answer"),
+            }
+            // What the runtime's `quick` is never asked to run: a call
+            // and the frame's end among them.
+            if matches!(ops::answer(op), Answer::Call | Answer::Exit) {
+                assert!(!quick_runs(op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_callf_in_the_loop_leaves_every_register_above_its_result_out() {
+        // The loop of the test above with a `callf` for its `call`: R6
+        // is the result (anything), and R7 is undefined after it, so
+        // neither is the loop's scratch. Its third operand names the
+        // callee and is no row of nulls.
+        let f = counted(
+            8,
+            vec![
+                Instr::abc(Op::SUB, 5, 4, 3),
+                Instr::abc(Op::CALLF, 6, 0, 1),
+                Instr::abc(Op::SUB, 7, 4, 3),
+            ],
+        );
+        assert_eq!(found(&f), [(5, 9, vec![5])]);
+        // Where the `callf` is the last thing to write below a register
+        // the loop only writes numbers to, that register is scratch: a
+        // `callf` at R6 undefines nothing under R7.
+        let f = counted(
+            8,
+            vec![Instr::abc(Op::CALLF, 6, 0, 1), Instr::abc(Op::SUB, 5, 4, 3)],
+        );
+        assert_eq!(found(&f), [(5, 8, vec![5])]);
     }
 
     #[test]

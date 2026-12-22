@@ -53,6 +53,17 @@
 //! loaded native code says how many points it closed in the line it
 //! appends to the file `CIG_INTERNAL_NATIVE_STATS` names (`closed=`),
 //! and the suite names that file for these builds' runs alone.
+//! `marks` is the recorded profile with what runs on native code that
+//! lost would have left in it (decision 0010, section 5): every third
+//! resume point closed, and a `left` at every guess's pc. Three builds
+//! a script: with a body for every function, with the plan's bodies,
+//! and with a body for every function where the profile also says two
+//! builds of each lost. A region the marks give the interpreter has no
+//! machine code and no way in, so these builds have other bodies and
+//! resume points than the build from no profile, and are held to the
+//! reference's answers alone. The summary says how many marks were
+//! made, how many builds, and in how many scripts a mark changed the
+//! code; one script of the suite's own at the least.
 //! Each is one more program held to the same `cig run`, modes and step
 //! budgets alike. The module is the one `__feedback` recorded, the
 //! module `cig run` keeps (lowered under the name `""`), and
@@ -290,10 +301,21 @@ struct Profiled {
     /// there, and the bytecode took the point back.
     closed_builds: usize,
     closing: usize,
+    /// The marks put into the recorded profiles (`DIFF_PROFILE=marks`,
+    /// `profiled::marking`), the builds made from the marked profiles,
+    /// and the scripts whose build with a body for every function is
+    /// not the recorded profile's: a mark took a guess, a held
+    /// register or a region from it.
+    marks: usize,
+    marked_builds: usize,
+    marked: usize,
 }
 
 impl Profiled {
     fn add(&mut self, later: Profiled) {
+        self.marks += later.marks;
+        self.marked_builds += later.marked_builds;
+        self.marked += later.marked;
         self.recorded += later.recorded;
         self.guessed += later.guessed;
         self.lied += later.lied;
@@ -650,6 +672,20 @@ fn main() {
                 tally.profiled_own.turns,
                 tally.profiled_own.held,
                 profile_floors.held
+            );
+        }
+    }
+    if from_profiles.contains(&profiled::Side::Marks) {
+        println!(
+            "  from a profile with marks: {} marks in all, {} builds, and {} scripts whose build is not the recorded profile's",
+            tally.profiled.marks, tally.profiled.marked_builds, tally.profiled.marked
+        );
+        // No floor in the manifest yet: one script at the least, so
+        // that a side that marks nothing does not pass for a run.
+        if profiles_floored && tally.profiled_own.marked == 0 {
+            tally.failed.push(
+                "no script of the suite's own had a build changed by its profile's marks (DIFF_PROFILE=marks)"
+                    .to_string(),
             );
         }
     }
@@ -1837,6 +1873,30 @@ fn the_builds_from_a_profile(
                 built.push((stage, to));
             }
             counts.held += usize::from(differs);
+            continue;
+        }
+        if *side == profiled::Side::Marks {
+            // The recorded profile with marks: no build has the same
+            // bodies and resume points as the build from no profile (a
+            // region that is the interpreter's has no way in), so
+            // these are held to the reference's answers and to nothing
+            // else. A build the plan gives no body is not made.
+            let recorded = truthful(&mut from_seen)?;
+            for (nth, (stage, folder, rule, lost)) in profiled::MARKS.into_iter().enumerate() {
+                let (marked, marks) = profiled::marking(&seen, &parsed, lost);
+                let section = profiled::bodies_by(&tools.cherry, &module, Some(&marked), rule)?;
+                if nth == 0 {
+                    counts.marks += marks;
+                    counts.marked += usize::from(section != recorded);
+                }
+                if section.is_empty() {
+                    continue;
+                }
+                counts.marked_builds += 1;
+                let to = prog_at(folder);
+                profiled::program_with(prog_b, &module, &section, &to)?;
+                built.push((stage, to));
+            }
             continue;
         }
         if *side == profiled::Side::Plan {

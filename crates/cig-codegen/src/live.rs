@@ -232,7 +232,8 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
 ///   float, a bool or null, or both are known to be no string.
 /// - A constant, and a copy of a register, are what they copy.
 /// - A counted loop writes ints; a walk over a list writes its index.
-/// - A call leaves null in the rest of its row.
+/// - A call leaves null in the rest of its row. A `callf` has no row:
+///   its one write is its result, which may be anything.
 ///
 /// Everything else may write anything.
 pub fn plain_writer(d: &DecodedInstr, r: u32, before: &[Ty], konst: &dyn Fn(u32) -> Ty) -> bool {
@@ -255,6 +256,9 @@ pub fn plain_writer(d: &DecodedInstr, r: u32, before: &[Ty], konst: &dyn Fn(u32)
         Op::FORLOOP => r == d.a || r == d.a.saturating_add(3),
         Op::ITERPREP | Op::ITERNEXT => r == d.a.saturating_add(2),
         Op::CALL => r > d.a && r <= d.a.saturating_add(d.c),
+        // Its `C` is the callee's place in the function's table, no
+        // count of registers: nothing it writes is plain.
+        Op::CALLF => false,
         _ => false,
     }
 }
@@ -279,6 +283,7 @@ mod tests {
             upvalues: Vec::new(),
             constants,
             children: Vec::new(),
+            callees: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -391,6 +396,41 @@ mod tests {
     }
 
     #[test]
+    fn a_callf_reads_its_arguments_and_never_the_register_it_writes() {
+        //  0 callf r1, n=2, K=0   r1 = fn(r2, r3); r2 and up are undefined after
+        //  1 ret r1
+        let f = mk(
+            vec![Instr::abc(Op::CALLF, 1, 2, 0), Instr::abc(Op::RET, 1, 0, 0)],
+            vec![],
+            6,
+        );
+        // The two arguments and nothing else: r1 is written, and what
+        // r4 and r5 held is gone after it.
+        assert_eq!(alive(&f, 0), [2, 3]);
+        // A `call` over the same window reads its callee in r1 too.
+        let g = mk(
+            vec![Instr::abc(Op::CALL, 1, 2, 0), Instr::abc(Op::RET, 1, 0, 0)],
+            vec![],
+            6,
+        );
+        assert_eq!(alive(&g, 0), [1, 2, 3]);
+        //  0 loadint r1, 7        a value nobody reads:
+        //  1 callf r1, n=0, K=0   the `callf` writes over it
+        //  2 ret r1
+        let h = mk(
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 7),
+                Instr::abc(Op::CALLF, 1, 0, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+            vec![],
+            3,
+        );
+        assert_eq!(alive(&h, 1), Vec::<u32>::new());
+        assert_eq!(alive(&h, 2), [1]);
+    }
+
+    #[test]
     fn a_handler_keeps_everything_alive() {
         let mut f = mk(
             vec![
@@ -485,6 +525,13 @@ mod tests {
         assert!(!plain_writer(&call, 3, &any, &konst));
         assert!(plain_writer(&call, 4, &any, &konst) && plain_writer(&call, 5, &any, &konst));
         assert!(!plain_writer(&call, 6, &any, &konst));
+        // A `callf`'s third operand is its callee's place in the
+        // function's table, no row: its result may be anything, and it
+        // leaves null nowhere.
+        let callf = d(Op::CALLF, 3, 1, 2);
+        for r in 3..=6 {
+            assert!(!plain_writer(&callf, r, &any, &konst), "r{r}");
+        }
     }
 
     #[test]

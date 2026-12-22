@@ -56,15 +56,16 @@
 //! - the pc after every instruction that branches (so the fall-through path
 //!   starts a block too);
 //! - every handler's `handler_pc` and `finally_pc`;
-//! - the pc after a `jmp`, a `loop`, a `ret`, a `tailcall`, a `throw` and a
-//!   `call` (nothing falls through the first five, and a frame is gone back
-//!   to after the last).
+//! - the pc after a `jmp`, a `loop`, a `ret`, a `tailcall`, a `throw`, a
+//!   `call` and a `callf` (nothing falls through the first five, and a
+//!   frame is gone back to after the last two).
 //!
 //! ## Resume points
 //!
 //! Where a function's native code can be entered (cig-compile's decision
-//! 0008): pc 0, the pc after every `call`, every loop head, and every
-//! handler's `handler_pc` and `finally_pc`. Each is a leader.
+//! 0008): pc 0, the pc after every `call` and every `callf`, every loop
+//! head, and every handler's `handler_pc` and `finally_pc`. Each is a
+//! leader.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,8 +110,8 @@ pub struct Flow {
     /// Empty when `handlers` is false.
     pub handler_entries: Vec<HandlerFlow>,
     /// Where the function's native code can be entered, ascending: pc 0,
-    /// the pc after every `call`, every loop head, every handler's
-    /// `handler_pc` and `finally_pc`. The first is 0.
+    /// the pc after every `call` and `callf`, every loop head, every
+    /// handler's `handler_pc` and `finally_pc`. The first is 0.
     pub resumes: Vec<u32>,
     /// Every first-word pc of the function. `succs`'s keys are a subset.
     pub pcs: Vec<u32>,
@@ -209,8 +210,10 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
                 // all.
                 leader_set.insert(next);
             }
-            // The frame is gone back to at the pc after a call.
-            Op::CALL => {
+            // The frame is gone back to at the pc after a call, whether
+            // the callee is a value (`call`) or named by its index
+            // (`callf`).
+            op if is_call(op) => {
                 leader_set.insert(next);
             }
             Op::TRY_LEAVE => {
@@ -244,7 +247,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
     let mut resume_set: BTreeSet<u32> = loop_heads.clone();
     resume_set.insert(0);
     for d in code.iter().flatten() {
-        if d.op == Op::CALL {
+        if is_call(d.op) {
             resume_set.insert(d.pc + d.width);
         }
     }
@@ -267,6 +270,15 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         pcs,
         reg_count: f.reg_count,
     })
+}
+
+/// Whether `op` makes a frame the VM comes back from at the next pc: a
+/// `call` of a function value, or a `callf` of a function the
+/// instruction names by its index. A `tailcall` ends the frame it is in
+/// and is neither. The generator's one list of opcodes says which they
+/// are.
+pub fn is_call(op: Op) -> bool {
+    crate::ops::answer(op) == crate::ops::Answer::Call
 }
 
 /// The pcs an instruction can go on to.
@@ -355,6 +367,7 @@ mod tests {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
             regions: Vec::new(),
             handlers,
             instrs,
@@ -452,6 +465,35 @@ mod tests {
         let instrs = vec![
             Instr::abc(Op::LOADNULL, 0, 0, 0),
             Instr::abc(Op::CALL, 0, 0, 0),
+        ];
+        assert_eq!(flow(&mk(instrs, vec![])).unwrap().resumes, vec![0]);
+    }
+
+    #[test]
+    fn the_pc_after_a_callf_starts_a_block_and_is_a_resume_point() {
+        // 0 loadnull r1 ; 1 callf r0, n=1, K=0 ; 2 test r0, -2 (to 1) ;
+        // 3 callf r0, n=0, K=1 ; 4 ret r0
+        let instrs = vec![
+            Instr::abc(Op::LOADNULL, 1, 0, 0),
+            Instr::abc(Op::CALLF, 0, 1, 0),
+            Instr::asbx(Op::TEST, 0, -2),
+            Instr::abc(Op::CALLF, 0, 0, 1),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ];
+        let fl = flow(&mk(instrs, vec![])).unwrap();
+        // The start, the loop's start, and the pc after each `callf`:
+        // what a `call` in its place gives.
+        assert_eq!(fl.resumes, vec![0, 1, 2, 4]);
+        // The frame is gone back to at pc 2 and pc 4, so each starts a
+        // block; nothing else makes pc 2 one.
+        assert_eq!(fl.leaders, vec![0, 1, 2, 3, 4]);
+        // It goes on at the next pc and nowhere else.
+        assert_eq!(fl.succs.get(&1), Some(&vec![2]));
+        assert!(is_call(Op::CALLF) && is_call(Op::CALL) && !is_call(Op::TAILCALL));
+        // A `callf` that ends the function has no instruction after it.
+        let instrs = vec![
+            Instr::abc(Op::LOADNULL, 0, 0, 0),
+            Instr::abc(Op::CALLF, 0, 0, 0),
         ];
         assert_eq!(flow(&mk(instrs, vec![])).unwrap().resumes, vec![0]);
     }

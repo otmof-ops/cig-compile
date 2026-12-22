@@ -26,6 +26,16 @@
 //! shared context and returns a non-zero status, and the VM has the
 //! interpreter's own function make the error.
 //!
+//! ## An instruction the generator does not know
+//!
+//! Bodies are compiled from bytecode, and every opcode of the format
+//! has its answer in one list with no fallback (`ops::answer`): a form,
+//! the interpreter, a call, the frame's end, or declined. An opcode the
+//! format gains does not compile here until it is in the list. A
+//! function that holds a declined instruction gets no body, and its
+//! report names the instruction ([`BodyOutcome::why`]); the VM runs its
+//! bytecode.
+//!
 //! ## Determinism
 //!
 //! The same inputs give the same bytes, on any host: the crate holds
@@ -58,13 +68,15 @@ mod isa;
 mod link;
 pub mod live;
 mod lower;
+mod marks;
+mod ops;
 mod plan;
 mod qualify;
 pub mod types;
 
 pub use body::{
-    bodies, bodies_as, bodies_from, body_section, body_section_from, Bodies, BodyOutcome,
-    BodySection, Mode,
+    bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_from, built_from,
+    Bodies, BodyOutcome, BodySection, Built, HeldValue, Mode,
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
@@ -245,6 +257,12 @@ impl From<cig_native::FormatError> for Error {
 /// only of compiled code: a specialization whose frame is larger than
 /// [`cig_native::MAX_FRAME`] is dropped, with whatever calls it, and
 /// the rest is compiled again.
+///
+/// Every specialization that qualifies is compiled: with the IR alone
+/// nothing says how much of a function one call runs.
+/// [`script_section_from`] has the bytecode too, and under the plan's
+/// rule leaves out the entries that would not pay
+/// ([`qualify::unpaying`]).
 pub fn compile(
     m: &Module,
     inf: &Inference,
@@ -252,9 +270,39 @@ pub fn compile(
     module: [u8; 32],
     arch: Arch,
 ) -> Result<Output, Error> {
+    compile_knowing(m, inf, index, module, arch, None)
+}
+
+/// [`compile`], with the instructions one call of each function runs
+/// (`runs`, by the function's index in the module) where they are
+/// known: a specialization whose entry would not pay is then left to
+/// its bytecode, and its outcome says so.
+fn compile_knowing(
+    m: &Module,
+    inf: &Inference,
+    index: &BTreeMap<FuncId, u32>,
+    module: [u8; 32],
+    arch: Arch,
+    runs: Option<&BTreeMap<u32, u32>>,
+) -> Result<Output, Error> {
     let isa = isa::target(arch)?;
     // The qualifying set, and why each of the others is not in it.
     let (mut set, mut outcomes) = qualify::fixed_point(m, inf, index);
+    // The entries that would cost more than they save.
+    for (key, run) in runs
+        .map(|runs| qualify::unpaying(inf, index, &set, runs))
+        .unwrap_or_default()
+    {
+        set.remove(&key);
+        outcomes.push((
+            key,
+            format!(
+                "one call of it runs {run} instructions and nothing compiled calls it: \
+                 the call into a typed entry costs more than the entry saves under {}",
+                plan::entry_line()
+            ),
+        ));
+    }
     // Compile, measure, drop oversized frames, repeat. Specs are
     // compiled in sorted order so each one knows its site_base (the
     // section's index of its first site).
@@ -427,8 +475,29 @@ pub fn script_section_from(
         .ok_or_else(|| Error::Module("the module has no header".to_string()))?;
     let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
         .map_err(|e| Error::Module(format!("the module it made does not read ({e})")))?;
-    let made = compile(&lowered.cir, &types, &index, module, arch)?;
-    let mut bodied = bodies_from(&parsed, rule, arch, mode, profile)?;
+    // The plan's rule weighs the entries too (decision 0008, "Typed
+    // entries"): none where one would not pay, and no body for a
+    // function whose calls all go to its entry. Under any other rule
+    // everything that qualifies is compiled, as the tests build.
+    let weighs = rule == Rule::Loops;
+    let runs = weighs.then(|| body::runs(&parsed));
+    let made = compile_knowing(&lowered.cir, &types, &index, module, arch, runs.as_ref())?;
+    let entered: BTreeSet<u32> = match weighs {
+        true => {
+            let compiled: BTreeSet<SpecKey> = made
+                .report
+                .iter()
+                .filter(|outcome| outcome.compiled)
+                .map(|outcome| (outcome.func, outcome.row.clone()))
+                .collect();
+            qualify::entered(&lowered.cir, &types, &compiled)
+                .iter()
+                .filter_map(|func| index.get(func).copied())
+                .collect()
+        }
+        false => BTreeSet::new(),
+    };
+    let mut bodied = body::bodies_but(&parsed, rule, arch, mode, profile, &entered)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;

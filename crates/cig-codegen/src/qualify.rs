@@ -29,8 +29,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::{Ty as NTy, MAX_ARGS};
 use cigscript::lower::cir::infer::{Inference, Row, Spec};
-use cigscript::lower::cir::ir::{Block, FuncId, InstrId, Kind, Module, ShortOp, Ty, ValueId};
+use cigscript::lower::cir::ir::{
+    Block, FuncId, InstrId, Kind, Module, ShortOp, Ty, ValueId, VarId,
+};
 use cigscript::syntax::ast::BinOp;
+
+use crate::plan;
 
 /// A native scalar: the types native code holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,6 +444,132 @@ fn check_binop(op: BinOp, a: Scalar, b: Scalar) -> Result<(), String> {
         Range => Err("a range that is not a `for`'s".into()),
         And | Or | Coalesce => unreachable!("short-circuit ops are `Kind::Short`"),
     }
+}
+
+/// The members of `set` a typed entry does not pay for (decision
+/// 0008, "Typed entries"), each with the instructions one call of it
+/// runs.
+///
+/// A call from the VM's loop into an entry costs more than the same
+/// call interpreted, and the entry earns that back an instruction at a
+/// time ([`plan::entry_pays`]). So a specialization gets no entry when
+/// all of these hold:
+///
+/// - one call of it runs too few instructions to pay (`runs`, by the
+///   function's index in the module: [`plan::run_of`], where a loop's
+///   instructions count by its turns);
+/// - nothing compiled calls it, itself included: a call from machine
+///   code into an entry is a machine call, and does pay;
+/// - it calls nothing compiled: what it calls runs under it.
+///
+/// A function `runs` does not list keeps its entry. Taking these out
+/// leaves the set closed under calls: none of them is called from it.
+pub fn unpaying(
+    inf: &Inference,
+    index: &BTreeMap<FuncId, u32>,
+    set: &BTreeSet<SpecKey>,
+    runs: &BTreeMap<u32, u32>,
+) -> Vec<(SpecKey, u32)> {
+    let called: BTreeSet<&SpecKey> = set
+        .iter()
+        .filter_map(|key| inf.spec(key.0, &key.1))
+        .flat_map(|s| s.calls.values())
+        .collect();
+    set.iter()
+        .filter(|key| !called.contains(key))
+        .filter_map(|key| {
+            let s = inf.spec(key.0, &key.1)?;
+            let run = *runs.get(index.get(&key.0)?)?;
+            (s.calls.is_empty() && !plan::entry_pays(run)).then(|| (key.clone(), run))
+        })
+        .collect()
+}
+
+/// The functions whose every call in the module goes to a typed entry
+/// (`compiled`: the specializations that have one): a body of such a
+/// function is entered by nothing, and loading it costs every run.
+///
+/// A function is one when all of these hold:
+///
+/// - nothing reads it as a value. Its declaration makes its closure
+///   and declares it into a slot, and that is the closure's one use;
+///   the slot is never loaded or stored. A function that is passed,
+///   kept or returned can be called through its value from anywhere,
+///   with anything;
+/// - it is called at least once, and every `call.user` of it, in every
+///   specialization of the function the call is in, enters a
+///   specialization that is compiled. A call in a function the
+///   inference did not reach, and a call it gave no row, count as
+///   calls that enter none.
+pub fn entered(m: &Module, inf: &Inference, compiled: &BTreeSet<SpecKey>) -> BTreeSet<FuncId> {
+    // Which functions are read as a value.
+    let mut made: BTreeMap<FuncId, u32> = BTreeMap::new();
+    let mut slots: BTreeMap<FuncId, VarId> = BTreeMap::new();
+    let mut valued: BTreeSet<FuncId> = BTreeSet::new();
+    let mut read: BTreeSet<VarId> = BTreeSet::new();
+    for f in &m.funcs {
+        // A value's number is its function's own.
+        let mut closures: BTreeMap<ValueId, FuncId> = BTreeMap::new();
+        let mut uses: BTreeMap<ValueId, u32> = BTreeMap::new();
+        for_each_instr(&f.body, &mut |ins| {
+            for v in ins.kind.uses() {
+                *uses.entry(v).or_insert(0) += 1;
+            }
+            match (&ins.kind, ins.result) {
+                (Kind::Closure(g), Some(v)) => {
+                    *made.entry(*g).or_insert(0) += 1;
+                    closures.insert(v, *g);
+                }
+                (Kind::Closure(g), None) => {
+                    valued.insert(*g);
+                }
+                (Kind::Decl(var, v), _) => {
+                    if let Some(g) = closures.get(v) {
+                        slots.entry(*g).or_insert(*var);
+                    }
+                }
+                (Kind::Load(var) | Kind::Store(var, _), _) => {
+                    read.insert(*var);
+                }
+                _ => {}
+            }
+        });
+        for (v, g) in &closures {
+            if uses.get(v).copied() != Some(1) {
+                valued.insert(*g);
+            }
+        }
+    }
+    let only_called = |g: &FuncId| {
+        made.get(g) == Some(&1)
+            && !valued.contains(g)
+            && slots.get(g).is_some_and(|slot| !read.contains(slot))
+    };
+    // Where each call of a function goes.
+    let mut to_entry: BTreeSet<FuncId> = BTreeSet::new();
+    let mut elsewhere: BTreeSet<FuncId> = BTreeSet::new();
+    for f in &m.funcs {
+        let specs: Vec<&Spec> = inf.specs().iter().filter(|s| s.func == f.id).collect();
+        for_each_instr(&f.body, &mut |ins| {
+            let Kind::CallUser { func: g, .. } = &ins.kind else {
+                return;
+            };
+            let all = !specs.is_empty()
+                && specs.iter().all(|s| {
+                    s.calls
+                        .get(&ins.id)
+                        .is_some_and(|key| compiled.contains(key))
+                });
+            match all {
+                true => to_entry.insert(*g),
+                false => elsewhere.insert(*g),
+            };
+        });
+    }
+    to_entry
+        .into_iter()
+        .filter(|g| !elsewhere.contains(g) && only_called(g))
+        .collect()
 }
 
 /// The largest set of specializations that pass [`qualifies`] and call

@@ -1,0 +1,29 @@
+# Small float functions called by a compiled one: a product that
+# overflows to an infinity, a difference that makes a NaN, an ordering
+# that meets it ("cannot order a NaN"), a division by zero (E502).
+pull mulf(a, b) { snuff a * b }
+pull subf(a, b) { snuff a - b }
+pull divf(a, b) { snuff a / b }
+pull less(a, b) { snuff a < b }
+
+pull probe(a, b) {
+  roll big = mulf(a, 10.0)
+  roll gap = subf(big, big)
+  roll q = divf(a, b)
+  if less(gap, q) {
+    snuff q
+  }
+  snuff subf(q, gap)
+}
+
+for case in ["finite", "less", "nan", "zero", "neg-zero"] {
+  try {
+    if case == "finite"   { exhale probe(2.0, 4.0) }
+    if case == "less"     { exhale probe(-2.0, -4.0) }
+    if case == "nan"      { exhale probe(1e308, 2.0) }
+    if case == "zero"     { exhale probe(1.0, 0.0) }
+    if case == "neg-zero" { exhale probe(1.0, -0.0) }
+  } ashtray e {
+    exhale case, e.message
+  }
+}

@@ -13,10 +13,10 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", tag = "v1.26.0" }
+cigscript = { path = "/home/jay/cigi-wave/int/cig-dep" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", tag = "v1.26.0" }
+cig-native = { path = "/home/jay/cigi-wave/int/cig-dep/crates/cig-native" }
 
 [package]
 name = "cigcompile"
