@@ -141,6 +141,42 @@ project follows semantic versioning.
     machine code, which the suite reads to count a build from a lie
     only where a site of the lied guess is machine code.
 
+- **`cigcompile bench --auto`: what a user gets, held to the best of
+  every path** (otmof-ops/cig-script#339, phase 1). For each program of
+  the set that computes something it runs three paths (`bytecode`: `cig
+  run --engine vm` from a kept module with `CIG_NATIVE=0`; `warmed`:
+  `cig run` after `cig cherry warm`, where there was something to warm;
+  `compiled`: a stage `c` program) beside the two things a user gets
+  without asking (`run`: `cig run` after `--settle` runs of it, default
+  3; `build`: the program of a plain `cigcompile build`), all on one
+  cig, each from a home of its own, run by run in turn, the first round
+  thrown away, every output held to its `.expect` file.
+  - **What decides** (`src/autogate.rs`, which runs nothing): a user
+    side within 1.05 of the best path's median is `held`; over it, a
+    Mann-Whitney test of the samples makes it `not significant` or a
+    gap; a gap passes only while a row of the new `bench/auto.toml`
+    gives its cause and the most it may be. A gap with no row, one past
+    its row, or a user side that was not timed exits `1`.
+  - **A row says when it was true:** it may name a cig `version` and
+    the `stage` a build made, and fails the run when it applies and is
+    no longer so. A row that covered nothing, and one wider than 1.5
+    times what it covered, are said.
+  - **Noise excuses a gap only where the samples overlap,** the best
+    path's one slowest left out, and a run in which it excused more than
+    half of what was judged says that it decided nothing and exits `4`.
+  - **One cig:** `build` is judged only where its runtime is the cig
+    the paths ran on, by sha256; else it is shown as `other cig`.
+  - The three shortest programs are also run once in an empty home,
+    `cig run` held to `cig run --engine vm` at 1.03.
+  - `--cig` gives the cig the paths run on, `--known` another file of
+    gaps, `--against` an earlier run's `--json` (a failing line then
+    says what both of its sides were before); `--markdown` is the table
+    for a job's summary and `--json` has every sample.
+  - A new workflow, `auto-gate.yml`, runs it on x86-64 and aarch64 on a
+    musl build of this tree: a fast subset on a pull request, the whole
+    set nightly, cig's release nightly and when the pin changes. It is
+    a report there, and fails no pull request, until the rows of
+    `bench/auto.toml` have been measured on the runners.
 - **The pinned cig moves to cig-script `cc6beb4`**, which has what held
   guesses need of the runtime: a body that leaves on a guess sets
   `cig_native::Context::LEFT_ON_A_GUESS`, and the runtime counts the

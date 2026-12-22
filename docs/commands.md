@@ -276,6 +276,11 @@ Flags:
 | `--against <json>` | the regression gate: compare with a result saved from `main` by `--json`; repeat the flag to pool interleaved rounds. Exit `1` when it trips (below) |
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
 | `--trend <dir>` | the nightly trend gate over a folder of dated `--json` files; exit `1` after five slower nights in a row. Nothing is run |
+| `--auto` | the auto gate (below): every way of running a program beside what a user gets without asking, on one cig. Takes `--only`, `--runs`, `--cig`, `--known`, `--against`, `--markdown` and `--json`, and none of the other flags above |
+| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed (default 3) |
+| `--cig <path>` | with `--auto`: the cig the paths run on (default: `cig-runtime` beside this cigcompile, reported as `main`). cig's release, as `cigcompile fetch` keeps it, is known by its pinned sha256 and reported as `release`; any other is `other` |
+| `--known <file>` | with `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it |
+| `--against <json>` | with `--auto`: an earlier `--auto --json`. A failing line then says what both of its sides were in that run |
 
 A WRONG output fails the run: a side whose program's output differs
 from the `.expect` file is marked WRONG, gets no time and gives the run
@@ -289,6 +294,153 @@ or its allocations more than 10% over (in every round, where several result
 files are given for a side), and `--trend` when the set has been
 slower five nights in a row. A result file that is not `--json` output is a usage error (`3`),
 never a pass.
+
+**The auto gate** (`--auto`, otmof-ops/cig-script#339) asks whether the
+way a user gets without asking is the fastest way cig has. It is about
+ways to run a script, not about two builds of cig, so every side runs
+on one cig. For each program of the set that computes something
+(`hello` and the three `startup-*` programs time a start and are left
+out unless `--only` names them) it runs five sides, each from a home of
+its own. A round runs every side once, the order turned by one each
+round and backwards every other round, so that no side always follows
+the same one; the first round is thrown away. `--runs` is the most
+samples a side gets; a program stops sooner once every side has five
+and it has had three seconds a side.
+
+| side | what runs | what it is |
+|---|---|---|
+| `bytecode` | `cig run --engine vm P` with its module kept and `CIG_NATIVE=0` | a path |
+| `warmed` | `cig run P` after `cig cherry warm P` | a path, where there was something to warm |
+| `compiled` | the program of `cigcompile build --stage c --runtime <cig>` | a path |
+| `run` | `cig run P` after `--settle` runs of it and nothing else | what a user gets |
+| `build` | the program of `cigcompile build P`: no flag, and whatever runtime cigcompile finds or fetches | what a user gets |
+
+`cig` is the `cig-runtime` built beside this cigcompile, or `--cig`;
+`cig-cherry` is the one beside it, put in the `warmed` side's own cig
+home. Every run's output is held to the `.expect` file, and a WRONG
+side fails the run.
+
+**What a side runs with.** Its own home; on Unix a `PATH` of
+`/usr/bin:/bin`, so no `cig` of the caller's is there for a plain build
+to take; and none of the variables that choose an engine, a budget, a
+runtime or the code a build makes (`CIG_ENGINE`, `CIG_NATIVE`,
+`CIG_MAX_STEPS`, `CIG_MAX_ALLOC`, `CIG_AUTO_LOWER`, `CIG_VALIDATE`,
+`CIG_INTERNAL_FEEDBACK`, `CIG_KEYS_DIR`, `CIG_UPDATE_MANIFEST`,
+`CIGCOMPILE_RUNTIME`, `CIGCOMPILE_BODIES`, `CIGCOMPILE_OFFLINE`). So
+the user sides run as a user's shell runs them, with three things set
+that a user's shell does not have, the same on every side:
+`CIG_SEAL_KEY=file` (the tin's key in a file, never the keyring),
+`CIG_REPORTS=never` and `CIG_DOCTOR=0`. The paths run with the same
+settings. `bytecode` names its engine because a kept module alone does
+not make a run the VM's on every cig: on cig 1.25.0 as released a plain
+`cig run` is the tree-walker's.
+
+**What is not a path, and what is not judged.**
+
+- A path that cannot be had (no `cig-cherry`, a `warm` that fails, a
+  runtime that runs no stage `c` program) is `absent` with its reason,
+  never a zero.
+- `warmed` where `cig cherry warm` found nothing to warm is `cig run`
+  again. It is timed and shown (`no path`), and is not one of the
+  paths the best is taken from.
+- `build` is judged only where the runtime its program was made from
+  is the cig the paths ran on, by its sha256, as the build's own record
+  names it. Otherwise it is `other cig`: timed, shown, given no verdict,
+  and the report says which cig it was. To measure a cig of your own,
+  build it for musl as its release is and put it beside the compiler as
+  `cig-runtime`, where a plain build finds it. This repository's own
+  `cig-runtime` runs the same code without the allocator and the copy
+  routines cig's program file gives a musl build, and is much slower on
+  strings. A glibc `cig-runtime` beside the compiler is passed over by a
+  plain build, which then fetches cig's release.
+- After the `run` side's second settling run and each one after it,
+  the harness waits (ten seconds at most) for the lowering that run
+  left behind: for both the `.seen` mark and the `.lowering` marker
+  beside the modules to go. The engine of every timed run is read from
+  cig's own records, and a `run` side whose timed runs were not all on
+  one engine says so.
+
+**What decides.** The best path of a program is the lowest median of
+its paths.
+
+| a user side is | when |
+|---|---|
+| `held` | its median is at most 1.05 of the best's |
+| `not significant` | its median is over, and a one-sided Mann-Whitney test at 5% does not find its samples slower than the best's times 1.05. Said, and not a failure |
+| `known` | the test finds it slower (a gap), and a row of `bench/auto.toml` covers it within its `most` |
+| `OVER` | a gap past its row's `most`, by the same test. Exit `1` |
+| `UNEXPLAINED` | a gap no row covers. Exit `1` |
+| `noisy, not gated` | a gap that would fail, where the side or the best path has a coefficient of variation over 5% **and** the samples overlap: the side's fastest sample is at or under the limit (1.05, or its row's `most`) times the best path's slowest but one. Without the overlap noise excuses nothing, and one slow run of the best path is no overlap |
+| `ABSENT`, `NO PATH` | it was not timed, or no path was. Exit `1` |
+| `other cig` | `build`, on another cig than the paths': not judged |
+
+With fewer than five samples on a side the medians decide alone. A run
+in which noise excused more than half of the lines that were judged
+decided nothing: it says so and exits `4`, and is to be made again on a
+quieter machine. A run that could not be made exits `3`, as any usage
+error does. A failure exits `1` whatever the noise.
+
+A failing line gives both medians, because a ratio moves when either
+side does: a path that gets faster widens every gap held to it. With
+`--against <json>` it also says what each was in that earlier run.
+
+**The known gaps**, `bench/auto.toml`:
+
+```toml
+[[gap]]
+side = "build"          # run, build or first
+program = "mandel"      # a program, or "*" for every program
+cig = "release"         # optional: main or release
+arch = "x86_64"         # optional: x86_64 or aarch64
+version = "1.25.0"      # optional: the cig version the cause is true of
+stage = "b"             # optional, `build` rows: the stage the build made
+most = 7.6              # the largest ratio to the best path it may have
+cause = "cig 1.25.0 as released runs no stage c program, so a build on it makes stage b (otmof-ops/cig-script#339, phase 1)"
+```
+
+- A row counts as used whenever it applies and the side's median is
+  over the limit, whatever the test said.
+- A program's own row wins over `*`, and a row that names the machine
+  or the cig over one that does not.
+- A row that applies to the run and names another `version` than the
+  run's cig has, or another `stage` than the build made of that
+  program, covers nothing and fails the run (`no longer true`): its
+  cause has to be looked at again. So a row for cig's release names its
+  version, and the next pin turns it into an error and not into a cause
+  that is no longer so.
+- A row that covered nothing in a run of the whole set is said (`no
+  longer needed`; a `first` row only where the run ran its program
+  once, since which programs are the shortest is the run's), and a row
+  whose `most` is over 1.5 times the widest ratio it covered is said
+  (`wider than needed`). Neither fails.
+- The file is read strictly: an unknown key, a missing one, a `most`
+  under 1.05, a `version` that is not three numbers, a `stage` on a row
+  that is not `build`'s, or the same side, program, machine and cig
+  twice is a usage error (`3`) before anything runs.
+
+Apart from the five sides, the three shortest programs of the run are
+run once: `first`, the first `cig run` ever in an empty home, a fresh
+home a sample, is held to `first-vm`, the same with `--engine vm`, at
+1.03.
+
+The report is a row a program (each side's median and its ratio to
+the best path, the best path's name, the stage the plain build made,
+each user side's verdict), then the geometric means over the programs
+that have every side the run counted, the causes in full, what was not
+significant, noisy, no path, not judged or absent, what the rows came
+to, and the conditions: the machine, the cig the paths ran on and the
+one a plain build took with their versions and sha256, the stages
+built, the settle count, the variables, and the engine of `run`'s
+timed runs. `--markdown` is the table for a job's summary. `--json`
+has every sample of every side, with the report on standard error.
+
+`.github/workflows/auto-gate.yml` runs it on x86-64 and aarch64, on a
+musl build of this tree: a fast subset on a pull request that changes
+more than the docs, the whole set nightly and by hand, and a second
+leg on cig's release nightly and on a pull request that changes
+`src/digests.rs`. It is a report there and fails no pull request until
+its rows have been measured on the runners; the workflow's head says
+what turns it into a gate.
 
 ## Reading what a program carries
 
@@ -549,6 +701,7 @@ cigcompile shares cig's exit codes for the same things:
 | `1` | a difference (`test` found one, `verify` found one, `trial` found one, `bench` missed a budget) |
 | `2` | a script did not check |
 | `3` | a usage error (a flag, a path, a missing runtime, a carton `trial` cannot find) |
+| `4` | `bench --auto` decided nothing: noise excused more than half of what it judged |
 | `127` | `report` or `trial` found no ciginstaller |
 
 A deeper fault (a panic the thread wrapper catches) exits `70`.

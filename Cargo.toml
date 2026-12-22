@@ -80,6 +80,9 @@ hex = "0.4"
 # gzip for `--emit deb` (already compiled in by cigscript).
 flate2 = "1"
 regex = "1"
+# `bench/auto.toml`, the known gaps of the auto gate (already compiled in by
+# cigscript, with these features).
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [target.'cfg(unix)'.dependencies]
 # wait4, for a benchmark's peak resident set (already compiled in by cigscript).
