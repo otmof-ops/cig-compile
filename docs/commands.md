@@ -572,8 +572,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -590,6 +590,7 @@ interface 2
 profile 2
 generator cigcompile-0.6.0+cig-codegen-0.2.0+cranelift-0.137.3
 arch x86-64 aarch64
+auto 1
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 
@@ -600,9 +601,10 @@ of. `section` and `interface` are the `native` section's version and
 the version of what machine code and cig's VM share. `profile` is the
 format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's and
-Cranelift's), `arch` lists the machines `--arch` takes, and `image` is
-the sha256 of the executable that answers, by which cig tells two
-compilers apart behind one launcher.
+Cranelift's), `arch` lists the machines `--arch` takes, `auto` is the
+number of the rule `--auto` answers by (a compiler without the line
+has no `--auto`), and `image` is the sha256 of the executable that
+answers, by which cig tells two compilers apart behind one launcher.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the
 bytes cig keeps for a script, as a program's `bytecode` section holds
@@ -708,6 +710,53 @@ script's text for `entries`. N is a count of bytes in decimal digits.
 - Without `--profile`, standard input is read to its end as the module
   or the text, and the answer is byte for byte what it is above.
 
+**`--auto`**, on either command and only with `--profile`, compiles
+what pays and nothing else. A profile kept from ordinary runs holds how
+many samples fell at each `steps` instruction, and so how often each
+loop turns in a run. With `--auto` each function the plan would compile
+is weighed by that (decision 0010, "What pays"):
+
+- A function is compiled when what its machine code saves a run is
+  more than 1.57 times what it costs every run to carry (1.6
+  instructions a byte). A function the profile has no sample in saves
+  nothing, and no code is made of it.
+- The script is warmed when sixteen runs' saving, less what is
+  carried, is more than 1.57 times what the warm costs once: this
+  process, the code made, and what cig pays to keep the answer.
+- What is kept is compiled as without `--auto`: a body is the same
+  bytes, and where every function pays the whole answer is. Typed
+  entries are linked to one another, so they are made again of the set
+  that is kept. An entry that compiled code calls is weighed with its
+  caller and goes when its last compiled caller does.
+- The answer is always a section. Where nothing pays it has no code,
+  no entry and no body, names the module in its footer as any other
+  does, and the status is `0`: "nothing pays" is an answer. Whatever
+  could not be answered keeps its status and its line below.
+- `--report` adds, after its other lines, a line for each function
+  weighed and one for the script, in machine instructions a run:
+  `fn3 auto saves 12,300,000 carries 8,620: compiled`, `fn5 auto saves
+  0 carries 0: left out, the profile has no sample in what would be
+  machine code`, `auto saves 12,300,000 carries 179,508 costs
+  24,976,088: pays` (or `does not pay`). A script the plan compiles
+  nothing of has `auto: the plan names nothing to compile: nothing is
+  weighed` in place of that last line. A function left out has `fn5
+  none: left out: its machine code does not pay by the profile's
+  volume` where its body's line was. The other reasons are `it does
+  not save 1.57 times what it carries`, `by the profile it would lose`,
+  `no sample can fall in it: it counts no step of its own`, `what calls
+  its typed entry is left out` and `the script's saving does not pay
+  for the warm`. The cost of an answer with no code has nothing for
+  keeping it.
+- It weighs the plan's rule: with `--rule every` it is a usage error,
+  as it is without `--profile`.
+- A profile measured with a quantum of 0 (one `cig __feedback` wrote)
+  has no volume. The answer is the section with nothing in it, and
+  standard error says `auto: the profile was measured with a quantum
+  of 0 and has no volume: nothing is compiled`, with `--report` and
+  without it.
+- A function that took fewer than four samples in every run has no
+  record in a profile, so it has no volume either.
+
 Either command's answer depends on standard input and the arguments
 alone. Neither opens a file (`--versions` reads one, the executable
 itself, for its `image` line) and neither reads an environment variable
@@ -719,7 +768,7 @@ in one line on standard error.
 
 | code | meaning |
 |---|---|
-| `0` | done: a section, or nothing where there is nothing to compile |
+| `0` | done: a section, or nothing where there is nothing to compile; with `--auto` always a section, with no code where nothing pays |
 | `1` | standard input could not be read, or standard output could not be written (a reader that has gone gets no line) |
 | `2` | a usage error. A `cig-cherry` from before `entries` answers that command with this, which is how cig tells an older compiler |
 | `3` | the input was not accepted. A module: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify. A script: it is not UTF-8, does not parse, does not check, or holds something the lowering does not take. A profile: `--profile` counts more bytes than standard input holds, the bytes do not read as a profile (`--profile 0` never does), or the profile is of another module, which the line says with both hashes |

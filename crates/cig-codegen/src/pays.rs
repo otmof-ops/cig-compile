@@ -1,0 +1,1382 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Whether machine code pays, by how much a run does (decision 0010,
+//! "What pays").
+//!
+//! The plan ([`crate::plan`]) knows what a loop wins a turn and has no
+//! volume: it takes every loop to turn [`plan::Costs::turns`] times. A
+//! profile kept from ordinary runs has the volume: at each `steps`
+//! instruction a sample fell at, the most samples one run took there,
+//! as a power of two ([`cig_native::profile::Loop`]), and the steps
+//! between two samples ([`Profile::quantum`]). A sample falls at the
+//! `steps` whose count brings the run to the sample point, so the
+//! samples at one `steps` are the times it ran, times the steps it
+//! counts, over the quantum.
+//!
+//! From the two, for each function the plan would compile:
+//!
+//! - **the turns a run** of a loop ([`Volumes::turns`]): the samples at
+//!   the `steps` every turn of it runs, each bucket at its lower edge
+//!   and all of them together, times the quantum, over the steps those
+//!   count together ([`pooled`], [`every_turn`]). A loop with no sample
+//!   has none. A function's own code turns once a call, counted the
+//!   same way at the `steps` outside its loops; the top level runs
+//!   once;
+//! - **`S`, what it saves a run:** over its rings and its line
+//!   ([`plan::Ring`]), turns times what the plan leaves to the VM less
+//!   what it plans, without the search's charge for entering
+//!   ([`plan::Weighed`]). A ring whose plan costs more than leaving it
+//!   (one that is left and entered again around a loop inside it)
+//!   takes from the sum what its turns say. A typed entry saves
+//!   [`plan::Costs::entry_instr`] for each instruction the function
+//!   runs and costs [`plan::Costs::entry`] for each call the VM makes
+//!   of it: a call from a function that has an entry itself is a
+//!   machine call and pays nothing ([`Volumes::vm_calls`]);
+//! - **`L`, what it carries every run:** [`Figures::byte_milli`] for
+//!   each byte of its machine code, entered or not.
+//!
+//! A function is compiled when `S > (1 + E) x L` (`E` is the model's
+//! measured error: a decision inside it is not taken), and the script is
+//! warmed when `runs x (sum of S - sum of L - the section) >
+//! (1 + E) x C`, with `C` what is paid once ([`Figures`]): the process
+//! by the module's size, the machine code made to be weighed by its
+//! bytes, and what `cig` pays to take the answer. Everything is in
+//! machine instructions of a release build.
+//!
+//! An entry that compiled code calls is weighed with what calls it:
+//! what it saves and carries is added to its caller's, and it goes
+//! when its last compiled caller does ([`Rule::judge`]).
+//!
+//! Nothing here changes what is compiled into a body that is kept: the
+//! rule leaves functions out, whole. Typed entries are linked to one
+//! another, so they are made again of the set that is kept.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cig_native::profile::{Function, Profile};
+use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
+use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
+use cigscript::cig_bytecode::opcode::Op;
+
+use crate::plan::{self, Ring, COSTS};
+
+/// What the rule of volume reckons with, beside [`plan::COSTS`]. Each
+/// figure says where it was measured; the rows are in
+/// `docs/research/data/plan-costs/results/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Figures {
+    /// One unit of [`plan::COSTS`] in thousandths of a machine
+    /// instruction: a plain instruction in the interpreter is 15 units
+    /// and measures 41.1 instructions (the kit's README, 2026-12-20).
+    pub unit_milli: u64,
+    /// What a byte of machine code costs a run, entered or not, in
+    /// thousandths of an instruction: 1.6 instructions (2026-12-22:
+    /// cigo's `--version` carries 251,184 bytes it never runs for
+    /// 409,665 instructions).
+    pub byte_milli: u64,
+    /// What having a section costs a run, in instructions (2026-12-22:
+    /// a section with one body that is not entered, 170,888).
+    pub section: u64,
+    /// `E`, the model's error, in a hundred: the 90th percentile of
+    /// |predicted - counted| / counted over the programs that save 3%
+    /// of their run (2026-12-23, with the turns a kept profile gives:
+    /// 0.573 over 14 programs, median 0.17. On exact turns it was 0.39
+    /// over 15, on 2026-12-22: a bucket's lower edge is 0.54 to 0.95
+    /// of the count, and that is in the error now).
+    pub error: u64,
+    /// The runs to come a warm is set against: a choice, not a
+    /// measurement. A warm is made once for a script's text, in the
+    /// background and at idle priority, and costs 8 million to 427
+    /// million instructions for programs whose one run is 54 million
+    /// to 1.4 billion (2026-12-23), so it is set against more runs
+    /// than the few a script has been seen to make. At 16 a
+    /// loop that gains a twentieth of its run is warmed (2026-12-23:
+    /// `strings`, `regex-ish` and `words` pay from 6, 7 and 13 runs),
+    /// and what is predicted to save little against a large warm is
+    /// not (`richards` from 18, cigo from over 1,200).
+    pub runs: u64,
+    /// A `cig-cherry` process that reads a script and answers with
+    /// nothing compiled: its start, in instructions (2026-12-23: 20
+    /// scripts of 23 to 434 bytecode instructions fit 1,251,656 and
+    /// 77,639 an instruction, each count 0.55 to 1.51 of the line).
+    pub process: u64,
+    /// The same, for each bytecode instruction of the module: the
+    /// parse, the check, the lowering, the types and the plan. Over
+    /// the small scripts: cigo's 108,770 instructions measure 53,280
+    /// each, so a large script is reckoned dearer than it is.
+    pub process_instr: u64,
+    /// What `cig-cherry` pays to compile one byte of machine code, in
+    /// instructions (2026-12-23: 18 scripts of 1,056 to 263,915 bytes,
+    /// 3,696 to 5,136 a byte, 4,680 by least squares). By the
+    /// function's bytecode instructions the same compiles are 31,453
+    /// to 1,814,871 an instruction, which is no figure.
+    pub compile_byte: u64,
+    /// What `cig` pays to take an answer that holds code: the section
+    /// verified, proved by one load, signed and written, in
+    /// instructions (2026-12-23: 17 scripts fit 1,092,299 and 28.91 a
+    /// byte of code, each count 0.85 to 1.32 of the line).
+    pub keep: u64,
+    /// The same, for each byte of the section's code, in thousandths
+    /// of an instruction.
+    pub keep_byte_milli: u64,
+}
+
+/// The figures of one x86-64 laptop (`docs/research/data/plan-costs`,
+/// "Measured on 2026-12-23: what a warm costs").
+pub const FIGURES: Figures = Figures {
+    unit_milli: 2_741,
+    byte_milli: 1_600,
+    section: 170_888,
+    error: 57,
+    runs: 16,
+    process: 1_251_656,
+    process_instr: 77_639,
+    compile_byte: 4_680,
+    keep: 1_092_299,
+    keep_byte_milli: 28_910,
+};
+
+/// Thousandths of an instruction, signed: a saving can be a loss.
+type Milli = i128;
+
+/// One function under the rule: what it would save and carry, and what
+/// came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Weighing {
+    /// The function's index in the bytecode module (0 is the top level).
+    pub func: u32,
+    /// What its machine code saves a run, in instructions. Negative
+    /// where the profile says it would lose.
+    pub saves: i64,
+    /// What its machine code costs every run, in instructions. 0 where
+    /// no code was made of it: a function that saves nothing is not
+    /// compiled to be weighed.
+    pub carries: u64,
+    /// The bytes of its machine code that were weighed: its body and
+    /// its typed entries.
+    pub bytes: u32,
+    /// It is in the section.
+    pub compiled: bool,
+    /// Why it is not; empty when it is.
+    pub why: String,
+}
+
+/// What the rule made of a script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    /// A weighing for each function the plan would compile, in the
+    /// module's order.
+    pub functions: Vec<Weighing>,
+    /// What the functions that pay save a run together, in instructions.
+    pub saves: i64,
+    /// What they carry a run together, the section's own cost among it.
+    pub carries: u64,
+    /// What is paid once: the process, the compiles and what `cig`
+    /// pays to take the answer.
+    pub costs: u64,
+    /// The script is warmed.
+    pub pays: bool,
+    /// The profile was measured with a quantum of 0 (one that `cig
+    /// __feedback` wrote): it has no volume, and nothing was weighed.
+    pub no_volume: bool,
+    /// The plan gives no function of the script machine code, so there
+    /// was nothing to weigh: another "no" than a script whose machine
+    /// code does not pay.
+    pub nothing_planned: bool,
+}
+
+impl Judged {
+    /// A profile with no volume: nothing is weighed and nothing
+    /// compiled.
+    pub(crate) fn no_volume() -> Judged {
+        Judged {
+            functions: Vec::new(),
+            saves: 0,
+            carries: 0,
+            costs: 0,
+            pays: false,
+            no_volume: true,
+            nothing_planned: false,
+        }
+    }
+}
+
+/// One loop of a function as the volumes see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Span {
+    start: u32,
+    end: u32,
+    /// The turns a run; `None` with no sample at a `steps` of its own.
+    turns: Option<u64>,
+    /// The `steps` of its own, in none of the loops inside it: each
+    /// one's pc and the steps it counts.
+    steps: Vec<(u32, u32)>,
+    /// Of those, the pcs every turn runs ([`every_turn`]).
+    every: Vec<u32>,
+    /// The turns as the greatest single `steps` gives them
+    /// ([`Turns::greatest`]).
+    greatest: Option<u64>,
+}
+
+/// What a profile says of one function's volume.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Volume {
+    /// Its loops, an outer loop before the loops inside it.
+    spans: Vec<Span>,
+    /// The calls of it a run: `None` with no sample at a `steps`
+    /// outside its loops. The top level runs once.
+    calls: Option<u64>,
+    /// The bytecode instructions of it a run executes, by the turns
+    /// and the calls that are known.
+    run: u64,
+    /// How many bytecode instructions it has.
+    instrs: u64,
+    /// The `steps` outside its loops: each one's pc and the steps it
+    /// counts.
+    steps: Vec<(u32, u32)>,
+    /// Of those, the pcs every call runs ([`every_turn`]).
+    every: Vec<u32>,
+    /// The calls as the greatest single `steps` gives them
+    /// ([`Turns::greatest`]).
+    greatest: Option<u64>,
+    /// Its calls by index (`callf`): the function each one calls, by
+    /// its index in the module, and how often a run makes the call
+    /// (the turns of the loop it is in, or the function's own calls);
+    /// `None` where that has no sample.
+    sites: Vec<(u32, Option<u64>)>,
+    /// It has a `steps` that counts a step: a sample can fall in it.
+    counts: bool,
+}
+
+/// The volumes of a module's functions, by a profile of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Volumes {
+    by_function: Vec<Volume>,
+}
+
+/// How often a run executes the `steps` at `pc`, which counts
+/// `counted` steps: the lower edge of its bucket of samples, times the
+/// quantum, over what it counts. `None` where no sample fell there.
+fn times(record: Option<&Function>, quantum: u64, pc: u32, counted: u32) -> Option<u64> {
+    let at = record?.loops.iter().find(|l| l.pc == pc)?;
+    let samples = 1u64.checked_shl(u32::from(at.bucket))?;
+    let steps = samples.saturating_mul(quantum);
+    Some(steps / u64::from(counted.max(1)))
+}
+
+impl Volumes {
+    /// The volumes of `functions` (a module's, in its own order) by
+    /// `profile`. A function that does not decode has none.
+    pub(crate) fn of(functions: &[&BcFunction], profile: &Profile) -> Volumes {
+        let mut records = BTreeMap::new();
+        for function in &profile.functions {
+            records.entry(function.index).or_insert(function);
+        }
+        let quantum = u64::from(profile.quantum);
+        let by_function = functions
+            .iter()
+            .zip(0u32..)
+            .map(|(f, func)| {
+                let Ok((_, code)) = decode_table(&f.instrs) else {
+                    return Volume::default();
+                };
+                let record = records.get(&func).copied();
+                volume(&code, &f.callees, record, quantum, func == 0)
+            })
+            .collect();
+        Volumes { by_function }
+    }
+
+    fn at(&self, func: u32) -> Option<&Volume> {
+        self.by_function.get(func as usize)
+    }
+
+    /// The turns a run of the loop of `func` from `start` to `end`.
+    #[cfg(test)]
+    pub(crate) fn turns(&self, func: u32, start: u32, end: u32) -> Option<u64> {
+        self.at(func)?.turns(start, end)
+    }
+
+    /// The calls a run of `func`.
+    #[cfg(test)]
+    pub(crate) fn calls(&self, func: u32) -> Option<u64> {
+        self.at(func)?.calls
+    }
+
+    /// What the body of `func` saves a run by its plan's `rings`.
+    fn body_saves(&self, func: u32, rings: &[Ring]) -> Milli {
+        let Some(volume) = self.at(func) else {
+            return 0;
+        };
+        let unit = Milli::from(FIGURES.unit_milli);
+        let mut units: Milli = 0;
+        for ring in rings {
+            let turns = match ring.line {
+                true => volume.calls,
+                false => volume.turns(ring.start, ring.end),
+            };
+            let Some(turns) = turns else {
+                continue;
+            };
+            let turn = Milli::from(ring.weighed.left) - Milli::from(ring.weighed.planned);
+            units += Milli::from(turns) * turn;
+            // The top level has no line: a loop of it that machine
+            // code would run into is entered from the VM and left to
+            // it, once.
+            if func == 0 && ring.outer && ring.runs_in && !ring.line {
+                units -= Milli::from(COSTS.enter + COSTS.out);
+            }
+        }
+        units * unit
+    }
+
+    /// The calls of `func` a run that the VM makes: those from the
+    /// functions that have no typed entry themselves (`with_entry`
+    /// holds the ones that have), each call site as often as the
+    /// profile says its loop turns, and one with no sample not at all.
+    /// No more than the function is called, where that is known.
+    fn vm_calls(&self, func: u32, with_entry: &BTreeSet<u32>) -> u64 {
+        let mut calls = 0u64;
+        for (volume, caller) in self.by_function.iter().zip(0u32..) {
+            if with_entry.contains(&caller) {
+                continue;
+            }
+            for (callee, times) in &volume.sites {
+                if *callee == func {
+                    calls = calls.saturating_add(times.unwrap_or(0));
+                }
+            }
+        }
+        match self.at(func).and_then(|v| v.calls) {
+            Some(all) => calls.min(all),
+            None => calls,
+        }
+    }
+
+    /// What the typed entries of `func` save a run: for each
+    /// instruction it runs what an entry saves, less the VM's side of
+    /// each call the VM makes of it ([`Volumes::vm_calls`]).
+    fn entry_saves(&self, func: u32, with_entry: &BTreeSet<u32>) -> Milli {
+        let Some(volume) = self.at(func) else {
+            return 0;
+        };
+        let saved = Milli::from(volume.run) * Milli::from(COSTS.entry_instr);
+        let calls = Milli::from(self.vm_calls(func, with_entry)) * Milli::from(COSTS.entry);
+        (saved - calls) * Milli::from(FIGURES.unit_milli)
+    }
+
+    /// A sample can fall in `func`: it has a `steps` that counts.
+    fn counts(&self, func: u32) -> bool {
+        self.at(func).is_some_and(|v| v.counts)
+    }
+
+    /// The bytecode instructions of the module.
+    fn module_instrs(&self) -> u64 {
+        self.by_function.iter().map(|v| v.instrs).sum()
+    }
+}
+
+impl Volume {
+    fn turns(&self, start: u32, end: u32) -> Option<u64> {
+        let span = self
+            .spans
+            .iter()
+            .find(|s| (s.start, s.end) == (start, end))?;
+        span.turns
+    }
+}
+
+/// One function's volume: its loops' turns, its calls, and the
+/// instructions a run executes of it.
+fn volume(
+    code: &[Option<DecodedInstr>],
+    callees: &[u32],
+    record: Option<&Function>,
+    quantum: u64,
+    top: bool,
+) -> Volume {
+    let mut spans: Vec<Span> = plan::loop_spans(code)
+        .into_iter()
+        .map(|(start, end)| Span {
+            start,
+            end,
+            turns: None,
+            steps: Vec::new(),
+            every: Vec::new(),
+            greatest: None,
+        })
+        .collect();
+    // The innermost loop around a pc: the spans lie outer first, so
+    // the last that holds it.
+    let innermost =
+        |spans: &[Span], pc: u32| spans.iter().rposition(|s| (s.start..s.end).contains(&pc));
+    let mut line = Vec::new();
+    for d in code.iter().flatten().filter(|d| d.op == Op::STEPS) {
+        match innermost(&spans, d.pc) {
+            Some(at) => {
+                if let Some(span) = spans.get_mut(at) {
+                    span.steps.push((d.pc, d.b_u));
+                }
+            }
+            None => line.push((d.pc, d.b_u)),
+        }
+    }
+    // Where control goes other than on: each jump with its target,
+    // and each instruction that ends the frame.
+    let jumps: Vec<(u32, u32)> = code
+        .iter()
+        .flatten()
+        .filter_map(|d| Some((d.pc, crate::flow::target_of(d)?)))
+        .collect();
+    let ends: Vec<u32> = code
+        .iter()
+        .flatten()
+        .filter(|d| matches!(d.op, Op::RET | Op::TAILCALL))
+        .map(|d| d.pc)
+        .collect();
+    let read = |steps: &[(u32, u32)], every: &[u32]| {
+        let of = |pcs: &dyn Fn(u32) -> bool| {
+            let among: Vec<(u32, u32)> = steps.iter().copied().filter(|(pc, _)| pcs(*pc)).collect();
+            pooled(record, quantum, &among)
+        };
+        // Where every turn passes, if a sample fell there; otherwise
+        // over all of them, which no branch can make too many.
+        let turns = of(&|pc| every.contains(&pc)).or_else(|| of(&|_| true));
+        let greatest = steps
+            .iter()
+            .filter_map(|(pc, counted)| times(record, quantum, *pc, *counted))
+            .max();
+        (turns, greatest)
+    };
+    for span in &mut spans {
+        let (start, end) = (span.start, span.end);
+        span.every = every_turn(&span.steps, &jumps, &[], start, end);
+        (span.turns, span.greatest) = read(&span.steps, &span.every);
+    }
+    let end = code.len() as u32;
+    let every = every_turn(&line, &jumps, &ends, 0, end);
+    let (mut calls, greatest) = read(&line, &every);
+    // The top level runs once, whatever a sample says.
+    if top {
+        calls = Some(1);
+    }
+    let carried = plan::carried_nops(code);
+    let (mut run, mut instrs) = (0u64, 0u64);
+    let mut sites = Vec::new();
+    for d in code.iter().flatten() {
+        if carried.contains(&d.pc) {
+            continue;
+        }
+        instrs += 1;
+        let ran = match innermost(&spans, d.pc) {
+            Some(at) => spans.get(at).and_then(|s| s.turns),
+            None => calls,
+        };
+        run = run.saturating_add(ran.unwrap_or(0));
+        if d.op == Op::CALLF {
+            if let Some(callee) = callees.get(d.c as usize) {
+                sites.push((*callee, ran));
+            }
+        }
+    }
+    let counts = spans
+        .iter()
+        .flat_map(|s| &s.steps)
+        .chain(&line)
+        .any(|(_, n)| *n > 0);
+    Volume {
+        spans,
+        calls,
+        run,
+        instrs,
+        steps: line,
+        every,
+        greatest,
+        sites,
+        counts,
+    }
+}
+
+/// The `steps` among `steps` (a loop's own from `start` to `end`, or
+/// a function's outside its loops) that every turn runs: no jump
+/// before one, from inside the span, lands past it and still inside,
+/// and none of `ends` (where the frame ends) lies before it. A jump
+/// out of a loop ends its last turn and skips nothing of the others.
+fn every_turn(
+    steps: &[(u32, u32)],
+    jumps: &[(u32, u32)],
+    ends: &[u32],
+    start: u32,
+    end: u32,
+) -> Vec<u32> {
+    let passed = |pc: u32| {
+        let over = |(from, to): &(u32, u32)| (start..pc).contains(from) && pc < *to && *to < end;
+        jumps.iter().any(over) || ends.iter().any(|at| *at < pc)
+    };
+    steps
+        .iter()
+        .map(|(pc, _)| *pc)
+        .filter(|pc| !passed(*pc))
+        .collect()
+}
+
+/// How often a run takes the turn that the `steps` of `among` all
+/// lie in: the samples that fell at them (each one's lower edge),
+/// times the quantum, over the steps they count together. `None`
+/// where no sample fell at any of them.
+///
+/// Taken together and not one by one: of several `steps` that ran
+/// equally often one took the most samples by chance, and the
+/// greatest of them is over the turns more often than under
+/// (`docs/research/data/plan-costs`, "Measured on 2026-12-23: volumes
+/// from a profile").
+fn pooled(record: Option<&Function>, quantum: u64, among: &[(u32, u32)]) -> Option<u64> {
+    let loops = &record?.loops;
+    let mut samples: Option<u64> = None;
+    let mut counted = 0u64;
+    for (pc, steps) in among {
+        counted += u64::from(*steps);
+        if let Some(at) = loops.iter().find(|l| l.pc == *pc) {
+            let edge = 1u64.checked_shl(u32::from(at.bucket)).unwrap_or(u64::MAX);
+            samples = Some(samples.unwrap_or(0).saturating_add(edge));
+        }
+    }
+    Some(samples?.saturating_mul(quantum) / counted.max(1))
+}
+
+/// How often one loop of a module turns in a run, or how often one of
+/// its functions is called, as [`volumes`] reads it from a profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turns {
+    /// The function's index in the bytecode module (0 is the top level).
+    pub func: u32,
+    /// The loop's first pc and the pc after its last; `None` for the
+    /// function's own code outside its loops, which turns once a call.
+    pub span: Option<(u32, u32)>,
+    /// The turns a run (for a function's own code: the calls). `None`
+    /// where no sample fell at a `steps` of its own.
+    pub turns: Option<u64>,
+    /// The `steps` instructions the count is read at: each one's pc
+    /// and the steps it counts.
+    pub steps: Vec<(u32, u32)>,
+    /// Of those, the pcs every turn runs: no jump of the loop passes
+    /// over them. The count is read there where a sample fell there.
+    pub every: Vec<u32>,
+    /// The count as the greatest single `steps` gives it: what the
+    /// rule read before it was held to exact counts, kept so that the
+    /// two can be set side by side.
+    pub greatest: Option<u64>,
+}
+
+/// The volume `profile` holds of each loop and each function of
+/// `module`, in the module's order, a function's own code before its
+/// loops and an outer loop before the loops inside it: what the rule
+/// of [`crate::script_section_auto`] sets a saving against. It is how
+/// the volumes are held to exact counts
+/// (`docs/research/data/plan-costs`).
+pub fn volumes(module: &BcModule, profile: &Profile) -> Vec<Turns> {
+    let functions = crate::body::functions(module);
+    let volumes = Volumes::of(&functions, profile);
+    let mut out = Vec::new();
+    for (volume, func) in volumes.by_function.iter().zip(0u32..) {
+        out.push(Turns {
+            func,
+            span: None,
+            turns: volume.calls,
+            steps: volume.steps.clone(),
+            every: volume.every.clone(),
+            greatest: volume.greatest,
+        });
+        out.extend(volume.spans.iter().map(|span| Turns {
+            func,
+            span: Some((span.start, span.end)),
+            turns: span.turns,
+            steps: span.steps.clone(),
+            every: span.every.clone(),
+            greatest: span.greatest,
+        }));
+    }
+    out
+}
+
+/// What the plan would compile of one function, as the rule weighs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Parts {
+    /// The bytes of its body; `None` where it has none.
+    pub body: Option<u32>,
+    /// The bytes of its typed entries together; `None` where it has
+    /// none.
+    pub entries: Option<u32>,
+}
+
+/// `saves > (1 + E) x carries`, both in thousandths of an instruction.
+fn clears(saves: Milli, carries: Milli) -> bool {
+    saves * 100 > carries * Milli::from(100 + FIGURES.error)
+}
+
+/// Thousandths of an instruction as whole instructions, towards zero.
+fn whole(milli: Milli) -> i64 {
+    i64::try_from(milli / 1_000).unwrap_or(match milli < 0 {
+        true => i64::MIN,
+        false => i64::MAX,
+    })
+}
+
+/// The rule over a module's functions.
+pub(crate) struct Rule<'a> {
+    volumes: &'a Volumes,
+    /// What the plan weighed of each function it gives a body.
+    rings: &'a BTreeMap<u32, Vec<Ring>>,
+}
+
+impl<'a> Rule<'a> {
+    pub(crate) fn new(volumes: &'a Volumes, rings: &'a BTreeMap<u32, Vec<Ring>>) -> Rule<'a> {
+        Rule { volumes, rings }
+    }
+
+    /// What `func` saves a run with `parts` compiled: a turn runs in
+    /// its body or in its entry and not in both, so the greater.
+    /// `with_entry` is the functions that have a typed entry.
+    fn saves(&self, func: u32, parts: Parts, with_entry: &BTreeSet<u32>) -> Milli {
+        let body = parts.body.map(|_| {
+            let rings = self.rings.get(&func).map_or(&[][..], Vec::as_slice);
+            self.volumes.body_saves(func, rings)
+        });
+        let entries = parts
+            .entries
+            .map(|_| self.volumes.entry_saves(func, with_entry));
+        body.into_iter().chain(entries).max().unwrap_or(0)
+    }
+
+    /// Weigh every function of `parts` (what the plan compiles of
+    /// each, by its index); `calls` is, for each function with a typed
+    /// entry, the functions its entries call.
+    ///
+    /// **An entry is weighed with what it calls.** A function nothing
+    /// compiled calls from outside (a root) is set against the rule
+    /// with every entry its own reach to: what they save is added to
+    /// what it saves, and what they carry to what it carries. An entry
+    /// that compiled code calls is not set against the rule by itself:
+    /// it stays while a root that reaches it does. The roots that do
+    /// not clear the rule are given back beside the judgment; when
+    /// their entries are gone, what they called is weighed again as
+    /// what the VM calls ([`Volumes::vm_calls`]).
+    ///
+    /// Then the whole is set against what is paid once: the process,
+    /// the `compiled` bytes of machine code that were made to be
+    /// weighed, and, where anything is kept, what `cig` pays to take
+    /// the answer.
+    pub(crate) fn judge(
+        &self,
+        parts: &BTreeMap<u32, Parts>,
+        compiled: u64,
+        calls: &BTreeMap<u32, BTreeSet<u32>>,
+    ) -> (Judged, BTreeSet<u32>) {
+        let byte = Milli::from(FIGURES.byte_milli);
+        let with_entry: BTreeSet<u32> = parts
+            .iter()
+            .filter(|(_, part)| part.entries.is_some())
+            .map(|(func, _)| *func)
+            .collect();
+        // Each function's own saving, carrying and bytes.
+        let own: BTreeMap<u32, (Milli, Milli, u32)> = parts
+            .iter()
+            .map(|(func, part)| {
+                let bytes = part
+                    .body
+                    .unwrap_or(0)
+                    .saturating_add(part.entries.unwrap_or(0));
+                let s = self.saves(*func, *part, &with_entry);
+                (*func, (s, Milli::from(bytes) * byte, bytes))
+            })
+            .collect();
+        // What each function's entries reach through calls, itself
+        // not among them unless it is all there is.
+        let reach: BTreeMap<u32, BTreeSet<u32>> = parts
+            .keys()
+            .map(|func| (*func, reached(*func, calls, &with_entry)))
+            .collect();
+        // A root: every compiled caller of it is one it reaches
+        // itself (none, or the others of its own ring of calls).
+        let root = |func: u32| {
+            let mine = reach.get(&func);
+            calls
+                .iter()
+                .filter(|(caller, callees)| **caller != func && callees.contains(&func))
+                .all(|(caller, _)| mine.is_some_and(|mine| mine.contains(caller)))
+        };
+        let mut pays_by_root: BTreeMap<u32, bool> = BTreeMap::new();
+        let mut whole_of: BTreeMap<u32, (Milli, u32)> = BTreeMap::new();
+        for func in parts.keys().copied().filter(|func| root(*func)) {
+            let (mut s, mut l, mut bytes) = own.get(&func).copied().unwrap_or((0, 0, 0));
+            for other in reach
+                .get(&func)
+                .into_iter()
+                .flatten()
+                .filter(|o| **o != func)
+            {
+                let (so, lo, bo) = own.get(other).copied().unwrap_or((0, 0, 0));
+                s += so;
+                l += lo;
+                bytes = bytes.saturating_add(bo);
+            }
+            pays_by_root.insert(func, clears(s, l));
+            whole_of.insert(func, (s, bytes));
+        }
+        let kept = |func: u32| match pays_by_root.get(&func) {
+            Some(pays) => *pays,
+            // What compiled code calls stays while a root that
+            // reaches it does.
+            None => pays_by_root
+                .iter()
+                .any(|(r, pays)| *pays && reach.get(r).is_some_and(|set| set.contains(&func))),
+        };
+        let mut functions = Vec::with_capacity(parts.len());
+        let (mut saves, mut carries): (Milli, Milli) = (0, 0);
+        let mut code = 0u64;
+        let mut alone = BTreeSet::new();
+        for (func, (s, l, bytes)) in &own {
+            let pays = kept(*func);
+            if pays {
+                saves += *s;
+                carries += *l;
+                code += u64::from(*bytes);
+            } else if pays_by_root.contains_key(func) {
+                alone.insert(*func);
+            }
+            let why = match (pays, whole_of.get(func)) {
+                (true, _) => String::new(),
+                (false, Some((whole, all))) => why_not(*whole, *all, self.volumes.counts(*func)),
+                (false, None) => "what calls its typed entry is left out".to_string(),
+            };
+            functions.push(Weighing {
+                func: *func,
+                saves: whole(*s),
+                carries: whole(*l).unsigned_abs(),
+                bytes: *bytes,
+                compiled: pays,
+                why,
+            });
+        }
+        if code > 0 {
+            carries += Milli::from(FIGURES.section) * 1_000;
+        }
+        let f = &FIGURES;
+        let mut costs = f
+            .process
+            .saturating_add(f.process_instr.saturating_mul(self.volumes.module_instrs()))
+            .saturating_add(f.compile_byte.saturating_mul(compiled));
+        // An answer with no code is not kept: nothing is paid for it.
+        if code > 0 {
+            costs = costs
+                .saturating_add(f.keep)
+                .saturating_add(f.keep_byte_milli.saturating_mul(code) / 1_000);
+        }
+        let pays = code > 0
+            && clears(
+                Milli::from(f.runs) * (saves - carries),
+                Milli::from(costs) * 1_000,
+            );
+        if !pays {
+            for w in functions.iter_mut().filter(|w| w.compiled) {
+                w.compiled = false;
+                w.why = "the script's saving does not pay for the warm".to_string();
+            }
+        }
+        let judged = Judged {
+            functions,
+            saves: whole(saves),
+            carries: whole(carries).unsigned_abs(),
+            costs,
+            pays,
+            no_volume: false,
+            nothing_planned: parts.is_empty(),
+        };
+        (judged, alone)
+    }
+
+    /// Whether a body of `func` is worth compiling to be weighed, by
+    /// its plan's `rings` alone: one that saves nothing clears no
+    /// rule, whatever its size.
+    pub(crate) fn worth_weighing(volumes: &Volumes, func: u32, rings: &[Ring]) -> bool {
+        volumes.body_saves(func, rings) > 0
+    }
+}
+
+/// What the entries of `func` reach through calls: every function
+/// with an entry that one of them calls, and what those call. `func`
+/// itself is among them only where it is called back.
+fn reached(
+    func: u32,
+    calls: &BTreeMap<u32, BTreeSet<u32>>,
+    with_entry: &BTreeSet<u32>,
+) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    let mut next = vec![func];
+    while let Some(at) = next.pop() {
+        for callee in calls.get(&at).into_iter().flatten() {
+            if with_entry.contains(callee) && out.insert(*callee) {
+                next.push(*callee);
+            }
+        }
+    }
+    out
+}
+
+/// Why a function that does not clear the rule is left out: by what
+/// it saves with what it calls, the bytes of all of that, and whether
+/// a sample can fall in it at all (`counts`).
+fn why_not(saves: Milli, bytes: u32, counts: bool) -> String {
+    let e = FIGURES.error;
+    match (saves, bytes) {
+        (0, _) if !counts => "no sample can fall in it: it counts no step of its own".to_string(),
+        (0, _) => "the profile has no sample in what would be machine code".to_string(),
+        (s, _) if s < 0 => "by the profile it would lose".to_string(),
+        _ => format!("it does not save 1.{e:02} times what it carries"),
+    }
+}
+
+/// The functions `judged` keeps.
+pub(crate) fn kept(judged: &Judged) -> BTreeSet<u32> {
+    judged
+        .functions
+        .iter()
+        .filter(|w| w.compiled)
+        .map(|w| w.func)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+    use cig_native::profile::{Bucket, Loop};
+    use cig_native::Arch;
+    use cigscript::cig_bytecode as bc;
+
+    /// Three pulls that take a list, so none has a typed entry: one
+    /// loop, one loop, and two loops one after the other.
+    const SCRIPT: &str = "pull hot(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t + xs[0]\n}\npull cold(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 5\n  }\n  snuff t + xs[0]\n}\npull both(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 3\n  }\n  for j in 0..n {\n    t += j * j % 11\n  }\n  snuff t + xs[0]\n}\nexhale hot([1], 1000) + cold([1], 10) + both([1], 5)\n";
+    const HOT: u32 = 1;
+    const COLD: u32 = 2;
+    const BOTH: u32 = 3;
+    /// The quantum of a `cig run`.
+    const QUANTUM: u32 = 16_381;
+
+    fn lowered() -> cigscript::lower::Lowered {
+        lowered_of(SCRIPT)
+    }
+
+    fn lowered_of(script: &str) -> cigscript::lower::Lowered {
+        let program = cigscript::syntax::parse(script).expect("the script parses");
+        let level = cigscript::lower::DEFAULT_LEVEL;
+        cigscript::lower::lowered_with_cir(&program, "", level).expect("the script lowers")
+    }
+
+    fn module(lowered: &cigscript::lower::Lowered) -> BcModule {
+        bc::parse_module(&lowered.bytes).expect("a module")
+    }
+
+    /// A profile of `lowered` measured with `quantum`, with a bucket at
+    /// each (function, pc) of `loops`.
+    fn profile(
+        lowered: &cigscript::lower::Lowered,
+        quantum: u32,
+        loops: &[(u32, u32, u8)],
+    ) -> Profile {
+        let hash = bc::module_hash(&lowered.bytes).expect("the module's hash");
+        let mut functions: BTreeMap<u32, Function> = BTreeMap::new();
+        for (func, pc, bucket) in loops {
+            let f = functions
+                .entry(*func)
+                .or_insert_with(|| Function::new(*func, Bucket::Samples(*bucket)));
+            f.loops.push(Loop {
+                pc: *pc,
+                bucket: *bucket,
+            });
+            f.loops.sort_by_key(|l| l.pc);
+        }
+        Profile {
+            functions: functions.into_values().collect(),
+            ..Profile::new(hash, quantum, 256, 4)
+        }
+    }
+
+    /// The loops of `func`, first to last: each one's span and the pcs
+    /// of the `steps` every turn of it runs.
+    fn loops_of(module: &BcModule, func: u32) -> Vec<((u32, u32), Vec<u32>)> {
+        let none = Profile::new([0; 32], QUANTUM, 256, 4);
+        volumes(module, &none)
+            .into_iter()
+            .filter(|row| row.func == func)
+            .filter_map(|row| Some((row.span?, row.every)))
+            .collect()
+    }
+
+    /// The first `steps` every turn of loop `at` of `func` runs.
+    fn head(module: &BcModule, func: u32, at: usize) -> ((u32, u32), u32) {
+        let (span, every) = loops_of(module, func).swap_remove(at);
+        (
+            span,
+            *every.first().expect("a loop counts a step every turn"),
+        )
+    }
+
+    /// A loop a sample fell in turns, and a loop of the same function
+    /// that no sample fell in has no turns: a count is the loop's, not
+    /// the function's.
+    #[test]
+    fn a_loop_with_a_bucket_turns_and_the_loop_beside_it_without_one_does_not() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        assert_eq!(loops_of(&module, BOTH).len(), 2);
+        let ((start, end), pc) = head(&module, BOTH, 0);
+        let (second, _) = head(&module, BOTH, 1);
+        let p = profile(&lowered, QUANTUM, &[(BOTH, pc, 5)]);
+        let functions = crate::body::functions(&module);
+        let v = Volumes::of(&functions, &p);
+        assert!(v.turns(BOTH, start, end).is_some());
+        assert_eq!(v.turns(BOTH, second.0, second.1), None);
+        // And no other function's loop turns by it.
+        let ((start, end), _) = head(&module, HOT, 0);
+        assert_eq!(v.turns(HOT, start, end), None);
+        assert_eq!(v.calls(BOTH), None);
+        assert_eq!(v.calls(0), Some(1), "the top level runs once");
+    }
+
+    /// The samples of a bucket are its lower edge, and a `steps` that
+    /// counts two steps ran half as often for the same samples.
+    #[test]
+    fn turns_are_the_lower_edge_times_the_quantum_over_the_steps_counted() {
+        let record = Function {
+            loops: vec![Loop { pc: 7, bucket: 4 }, Loop { pc: 9, bucket: 0 }],
+            ..Function::new(3, Bucket::Samples(4))
+        };
+        let q = u64::from(QUANTUM);
+        // 16 to 31 samples: 16, not the 24 in the middle and not 31.
+        assert_eq!(times(Some(&record), q, 7, 1), Some(16 * q));
+        assert_eq!(times(Some(&record), q, 7, 2), Some(8 * q));
+        assert_eq!(times(Some(&record), q, 9, 1), Some(q));
+        assert_eq!(times(Some(&record), q, 8, 1), None, "no sample fell there");
+        assert_eq!(times(None, q, 7, 1), None);
+        assert_eq!(pooled(Some(&record), q, &[(7, 1)]), Some(16 * q));
+        assert_eq!(pooled(Some(&record), q, &[(7, 2)]), Some(8 * q));
+        // Together: the samples of both over the steps of both, and a
+        // `steps` no sample fell at still counts its steps.
+        assert_eq!(
+            pooled(Some(&record), q, &[(7, 1), (9, 1)]),
+            Some(17 * q / 2)
+        );
+        assert_eq!(pooled(Some(&record), q, &[(7, 1), (8, 3)]), Some(4 * q));
+        assert_eq!(pooled(Some(&record), q, &[(8, 1)]), None);
+        assert_eq!(pooled(Some(&record), 0, &[(7, 1)]), Some(0));
+    }
+
+    /// A `steps` a jump of the loop passes over is not one every turn
+    /// runs; one a jump lands at is, and so is one after a jump that
+    /// leaves the loop. In a function's own code a return before a
+    /// `steps` is a turn that never reaches it.
+    #[test]
+    fn the_steps_every_turn_runs_are_those_no_jump_passes_over() {
+        let steps = [(10, 1), (15, 1), (20, 1), (25, 1)];
+        // From 12 over 15 to 20; from 22 out of the loop.
+        let jumps = [(12, 20), (22, 99), (28, 8)];
+        assert_eq!(every_turn(&steps, &jumps, &[], 8, 30), [10, 20, 25]);
+        // The same jumps in a function's own code: the one that leaves
+        // passes over what follows it too.
+        assert_eq!(every_turn(&steps, &jumps, &[], 0, 100), [10, 20]);
+        assert_eq!(every_turn(&steps, &[], &[17], 0, 100), [10, 15]);
+        // A jump before the loop is none of its own.
+        assert_eq!(every_turn(&steps, &[(3, 26)], &[], 8, 30), [10, 15, 20, 25]);
+    }
+
+    /// The error is on the side of what is carried: a saving has to
+    /// be more than 1.57 times it.
+    #[test]
+    fn a_saving_clears_what_is_carried_only_beyond_the_models_error() {
+        assert_eq!(FIGURES.error, 57);
+        assert!(!clears(100, 100));
+        assert!(!clears(157, 100));
+        assert!(clears(158, 100));
+        assert!(!clears(0, 0), "nothing saved clears nothing");
+        assert!(!clears(-5, 0));
+        assert!(clears(1, 0));
+    }
+
+    /// What a function saves is in machine instructions: the turns the
+    /// profile gives its loop, times what the plan leaves to the VM
+    /// less what it plans, a unit at 2.741 instructions.
+    #[test]
+    fn a_saving_is_the_loops_turns_times_what_the_plan_wins_in_machine_instructions() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        let ((start, end), pc) = head(&module, HOT, 0);
+        let p = profile(&lowered, QUANTUM, &[(HOT, pc, 10)]);
+        let (_, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let functions = crate::body::functions(&module);
+        let v = Volumes::of(&functions, &p);
+        let turns = v.turns(HOT, start, end).expect("it turns");
+        assert_eq!(v.calls(HOT), None, "no sample outside its loop");
+        let all = |_: u32, _: &[Ring]| true;
+        let none = BTreeSet::new();
+        let bodied =
+            crate::body::bodies_worth(&module, Arch::X86_64, Mode::Promoted, &p, &none, &all)
+                .expect("bodies");
+        let ring = bodied.rings[&HOT]
+            .iter()
+            .find(|r| (r.start, r.end) == (start, end))
+            .expect("the loop's ring");
+        let turn = i128::from(ring.weighed.left) - i128::from(ring.weighed.planned);
+        assert!(turn > 0, "{ring:?}");
+        assert_eq!(FIGURES.unit_milli, 2_741);
+        let w = judged
+            .functions
+            .iter()
+            .find(|w| w.func == HOT)
+            .expect("weighed");
+        let want = i128::from(turns) * turn * 2_741 / 1_000;
+        assert_eq!(i128::from(w.saves), want);
+        assert_ne!(
+            i128::from(w.saves),
+            i128::from(turns) * turn,
+            "units are not instructions"
+        );
+        assert!(w.compiled, "{w:?}");
+        assert!(judged.pays, "{judged:?}");
+    }
+
+    /// A function whose saving does not clear what its code carries is
+    /// left out, the one beside it stays, and what the script carries
+    /// is the kept function's and the section's alone.
+    #[test]
+    fn a_function_under_what_it_carries_is_left_out_and_its_neighbor_stays() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        let (_, hot) = head(&module, HOT, 0);
+        let (_, cold) = head(&module, COLD, 0);
+        // A quantum of 16 steps: one sample is a few turns.
+        let p = profile(&lowered, 16, &[(HOT, hot, 31), (COLD, cold, 0)]);
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let of = |func: u32| {
+            judged
+                .functions
+                .iter()
+                .find(|w| w.func == func)
+                .expect("weighed")
+        };
+        assert!(of(HOT).compiled, "{:?}", of(HOT));
+        let left = of(COLD);
+        assert!(
+            !left.compiled && left.saves > 0 && left.bytes > 0,
+            "{left:?}"
+        );
+        assert!(
+            i128::from(left.saves) * 100 <= i128::from(left.carries) * 157,
+            "{left:?}"
+        );
+        assert_eq!(left.why, "it does not save 1.57 times what it carries");
+        assert!(judged.pays);
+        let bodies: Vec<u32> = made.section.bodies.iter().map(|b| b.func).collect();
+        assert_eq!(bodies, [HOT]);
+        // What is carried: the kept function's bytes and the section,
+        // and nothing of the one left out.
+        assert_eq!(judged.carries, of(HOT).carries + FIGURES.section);
+        assert_eq!(judged.saves, of(HOT).saves);
+        let said = made
+            .bodies
+            .iter()
+            .find(|o| o.func == COLD)
+            .expect("its outcome");
+        assert!(
+            !said.compiled && said.why.starts_with("left out"),
+            "{said:?}"
+        );
+        // The function with no sample was not compiled to be weighed.
+        let unweighed = of(BOTH);
+        assert_eq!(
+            (unweighed.saves, unweighed.carries, unweighed.bytes),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            unweighed.why,
+            "the profile has no sample in what would be machine code"
+        );
+    }
+
+    /// A script whose functions each clear their own rule, and whose
+    /// saving over the runs to come is under what the warm costs once,
+    /// gets a section with nothing in it.
+    #[test]
+    fn a_script_whose_saving_does_not_pay_for_the_warm_gets_nothing() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        let (_, hot) = head(&module, HOT, 0);
+        let p = profile(&lowered, QUANTUM, &[(HOT, hot, 0)]);
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let w = judged
+            .functions
+            .iter()
+            .find(|w| w.func == HOT)
+            .expect("weighed");
+        assert!(
+            i128::from(w.saves) * 100 > i128::from(w.carries) * 157,
+            "{w:?}"
+        );
+        assert!(!w.compiled, "{w:?}");
+        assert_eq!(w.why, "the script's saving does not pay for the warm");
+        assert!(!judged.pays);
+        assert_eq!(FIGURES.runs, 16);
+        let runs = i128::from(FIGURES.runs);
+        let net = i128::from(judged.saves) - i128::from(judged.carries);
+        assert!(
+            runs * net * 100 <= i128::from(judged.costs) * 157,
+            "{judged:?}"
+        );
+        // What is paid once: the process, the bytes compiled to be
+        // weighed, and the answer taken.
+        let compiled = u64::from(w.bytes);
+        let least = FIGURES.process + FIGURES.compile_byte * compiled + FIGURES.keep;
+        assert!(judged.costs >= least && w.bytes > 0, "{judged:?}");
+        let s = &made.section;
+        assert!(s.code.is_empty() && s.entries.is_empty() && s.bodies.is_empty());
+        assert_eq!(Some(s.module), bc::module_hash(&lowered.bytes));
+        assert!(made.bodies.iter().all(|o| !o.compiled));
+    }
+
+    /// A profile measured with a quantum of 0 has no volume: nothing
+    /// is weighed, and the section holds nothing.
+    #[test]
+    fn a_quantum_of_zero_is_no_volume_and_nothing_is_compiled() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        let (_, hot) = head(&module, HOT, 0);
+        let p = profile(&lowered, 0, &[(HOT, hot, 31)]);
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        assert!(judged.no_volume && !judged.pays && judged.functions.is_empty());
+        assert!(made.section.code.is_empty() && made.section.bodies.is_empty());
+        assert_eq!(Some(made.section.module), bc::module_hash(&lowered.bytes));
+    }
+
+    /// Where every function the plan compiles pays, the section is the
+    /// plan's own, byte for byte; and where one is left out, the body
+    /// that stays has the bytes it has there.
+    #[test]
+    fn what_is_kept_is_compiled_as_without_the_rule() {
+        let lowered = lowered();
+        let module = module(&lowered);
+        let mut hot = Vec::new();
+        for func in [HOT, COLD, BOTH] {
+            for (_, every) in loops_of(&module, func) {
+                hot.push((func, every[0], 20));
+            }
+        }
+        let p = profile(&lowered, QUANTUM, &hot);
+        let rule = cig_native::Rule::Loops;
+        let plain =
+            crate::script_section_from(&lowered, Arch::X86_64, rule, Mode::Promoted, Some(&p))
+                .expect("made");
+        assert_eq!(plain.section.bodies.len(), 3);
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        assert!(
+            judged.pays && judged.functions.iter().all(|w| w.compiled),
+            "{judged:?}"
+        );
+        assert_eq!(made.section.to_bytes().ok(), plain.section.to_bytes().ok());
+        // One left out: the other two bodies, each with its own bytes.
+        hot.retain(|(func, _, _)| *func != COLD);
+        let p = profile(&lowered, QUANTUM, &hot);
+        let plain =
+            crate::script_section_from(&lowered, Arch::X86_64, rule, Mode::Promoted, Some(&p))
+                .expect("made");
+        let (made, _) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let code = |s: &cig_native::Section, func: u32| {
+            let at = s.bodies.iter().position(|b| b.func == func)?;
+            let from = s.bodies[at].offset as usize;
+            let to = s
+                .bodies
+                .get(at + 1)
+                .map_or(s.code.len(), |b| b.offset as usize);
+            Some((s.bodies[at].resumes.clone(), s.code[from..to].to_vec()))
+        };
+        assert_eq!(code(&made.section, COLD), None);
+        for func in [HOT, BOTH] {
+            let kept = code(&made.section, func);
+            assert!(kept.is_some());
+            assert_eq!(kept, code(&plain.section, func), "fn{func}");
+        }
+    }
+
+    /// A one-line pull that a pull with a loop calls: both get a typed
+    /// entry, and the short one has its entry because compiled code
+    /// calls it.
+    const CALLS: &str = "pull sq(x) { snuff x * x }\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += sq(i)\n  }\n  snuff t\n}\nexhale sum(3000000)\n";
+    const SQ: u32 = 1;
+    const SUM: u32 = 2;
+
+    /// The profile of a run of [`CALLS`]: `bucket` samples at `sq`'s
+    /// one `steps` and at a `steps` every turn of `sum`'s loop runs.
+    fn called(lowered: &cigscript::lower::Lowered, quantum: u32, bucket: u8) -> Profile {
+        let module = module(lowered);
+        let (_, turn) = head(&module, SUM, 0);
+        profile(lowered, quantum, &[(SQ, 0, bucket), (SUM, turn, bucket)])
+    }
+
+    /// An entry that compiled code calls pays nothing for the VM's way
+    /// in, and is kept with its caller: the section is the plan's own.
+    #[test]
+    fn a_short_entry_compiled_code_calls_is_kept_with_its_caller() {
+        let lowered = lowered_of(CALLS);
+        let p = called(&lowered, QUANTUM, 7);
+        let rule = cig_native::Rule::Loops;
+        let plain =
+            crate::script_section_from(&lowered, Arch::X86_64, rule, Mode::Promoted, Some(&p))
+                .expect("made");
+        let entries: Vec<u32> = plain.section.entries.iter().map(|e| e.func).collect();
+        assert_eq!(entries, [SQ, SUM], "the plan gives both an entry");
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let of = |func: u32| {
+            judged
+                .functions
+                .iter()
+                .find(|w| w.func == func)
+                .expect("weighed")
+        };
+        // `sq` runs three instructions a call and no call of it is the
+        // VM's: it saves what an entry saves an instruction, and loses
+        // nothing to the way in.
+        let parsed = module(&lowered);
+        let functions = crate::body::functions(&parsed);
+        let v = Volumes::of(&functions, &p);
+        let calls = v.calls(SQ).expect("a sample at its `steps`");
+        let with_entry: BTreeSet<u32> = [SQ, SUM].into();
+        assert_eq!(v.vm_calls(SQ, &with_entry), 0);
+        assert_eq!(
+            v.vm_calls(SUM, &with_entry),
+            1,
+            "the top level calls it once"
+        );
+        let unit = i128::from(FIGURES.unit_milli);
+        let want = i128::from(calls) * 3 * i128::from(COSTS.entry_instr) * unit / 1_000;
+        assert_eq!(i128::from(of(SQ).saves), want);
+        assert!(
+            of(SQ).compiled && of(SUM).compiled && judged.pays,
+            "{judged:?}"
+        );
+        assert_eq!(made.section.to_bytes().ok(), plain.section.to_bytes().ok());
+        // With `sum` run by the VM, every call of `sq` would be the
+        // VM's, and a call of three instructions loses by it.
+        let alone: BTreeSet<u32> = [SQ].into();
+        let ((start, end), _) = head(&parsed, SUM, 0);
+        let turns = v.turns(SUM, start, end).expect("the loop turns");
+        assert_eq!(v.vm_calls(SQ, &alone), turns.min(calls));
+        assert!(turns > 0);
+        assert!(v.entry_saves(SQ, &alone) < 0);
+    }
+
+    /// When the caller does not clear the rule with what it calls, its
+    /// entry goes, and the entry only it called goes after it: what
+    /// was a machine call is the VM's now, and loses.
+    #[test]
+    fn a_short_entry_goes_when_its_last_compiled_caller_goes() {
+        let lowered = lowered_of(CALLS);
+        // A quantum of four steps: a sample is two turns of the loop.
+        let p = called(&lowered, 4, 0);
+        let (made, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        let of = |func: u32| {
+            judged
+                .functions
+                .iter()
+                .find(|w| w.func == func)
+                .expect("weighed")
+        };
+        assert!(
+            !of(SUM).compiled && !of(SQ).compiled && !judged.pays,
+            "{judged:?}"
+        );
+        assert_eq!(of(SUM).why, "it does not save 1.57 times what it carries");
+        assert_eq!(of(SQ).why, "by the profile it would lose");
+        assert!(of(SQ).saves < 0, "{:?}", of(SQ));
+        let s = &made.section;
+        assert!(s.entries.is_empty() && s.bodies.is_empty() && s.code.is_empty());
+        assert!(made.entries.iter().all(|o| !o.compiled));
+        // The same answer every time, however many rounds it took.
+        let (again, _) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        assert_eq!(again.section.to_bytes().ok(), s.to_bytes().ok());
+    }
+
+    /// What a root reaches through its entries' calls, and what makes
+    /// a function a root: two functions that call each other are one
+    /// ring, and an entry called from outside is reached, not a root.
+    #[test]
+    fn an_entrys_reach_is_what_its_calls_lead_to() {
+        let calls: BTreeMap<u32, BTreeSet<u32>> = [
+            (1, [2].into()),
+            (2, [3, 2].into()),
+            (4, [5].into()),
+            (5, [4].into()),
+        ]
+        .into();
+        let with: BTreeSet<u32> = [1, 2, 3, 4, 5].into();
+        assert_eq!(reached(1, &calls, &with), [2, 3].into());
+        assert_eq!(reached(2, &calls, &with), [2, 3].into());
+        assert_eq!(reached(3, &calls, &with), BTreeSet::new());
+        assert_eq!(reached(4, &calls, &with), [4, 5].into());
+        // A callee with no entry is not reached.
+        let with: BTreeSet<u32> = [1, 2].into();
+        assert_eq!(reached(1, &calls, &with), [2].into());
+    }
+
+    /// A function with no `steps` of its own can take no sample, and
+    /// its reason says so; one that has a `steps` and took none says
+    /// that the profile has none.
+    #[test]
+    fn a_function_no_sample_can_fall_in_says_so() {
+        let said = why_not(0, 100, false);
+        assert_eq!(
+            said,
+            "no sample can fall in it: it counts no step of its own"
+        );
+        let said = why_not(0, 100, true);
+        assert_eq!(
+            said,
+            "the profile has no sample in what would be machine code"
+        );
+        assert_eq!(why_not(-1, 100, false), "by the profile it would lose");
+    }
+
+    /// An answer with no code is not kept, so its cost has nothing for
+    /// keeping it; and a script the plan compiles nothing of is told
+    /// from one whose code does not pay.
+    #[test]
+    fn an_answer_with_no_code_costs_nothing_to_keep() {
+        let lowered = lowered();
+        let p = profile(&lowered, QUANTUM, &[]);
+        let (_, judged) =
+            crate::script_section_auto(&lowered, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        assert!(!judged.pays && !judged.nothing_planned && !judged.functions.is_empty());
+        let parsed = module(&lowered);
+        let functions = crate::body::functions(&parsed);
+        let instrs = Volumes::of(&functions, &p).module_instrs();
+        assert_eq!(
+            judged.costs,
+            FIGURES.process + FIGURES.process_instr * instrs
+        );
+        // No loop and no pull: the plan names nothing.
+        let hello = lowered_of("exhale \"hello\"\n");
+        let p = profile(&hello, QUANTUM, &[]);
+        let (made, judged) =
+            crate::script_section_auto(&hello, Arch::X86_64, Mode::Promoted, &p).expect("made");
+        assert!(judged.nothing_planned && !judged.pays && judged.functions.is_empty());
+        assert!(made.section.code.is_empty());
+    }
+}

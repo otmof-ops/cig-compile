@@ -5,6 +5,28 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cig-cherry --auto`: only what pays is compiled** (decision 0010,
+  "What pays"; otmof-ops/cig-script#339, phase 3). With `--profile`,
+  `entries --auto` and `bodies --auto` read from the profile how often
+  each loop turns in a run, and leave out every function whose machine
+  code does not save 1.57 times what it costs to carry, and everything
+  where sixteen runs' saving does not pay for the warm.
+  - What is kept is compiled as without `--auto`: a body is the same
+    bytes. A typed entry that compiled code calls is weighed with its
+    caller, and goes when its last compiled caller does.
+  - Where nothing pays the answer is a section with no code that names
+    the module, with status 0.
+  - `--report` adds a line a function (`fn3 auto saves 12,300,000
+    carries 8,620: compiled`) and one for the script (`auto saves ...
+    carries ... costs ...: pays`).
+  - `--versions` has a line `auto 1`, before `image`.
+  - A profile measured with a quantum of 0 has no volume, and nothing
+    is compiled from it.
+  - `cig_codegen::script_section_auto`, `body_section_auto`,
+    `volumes`, `Judged`, `Weighing`, `Turns`, `Figures` and `FIGURES`
+    are new; `crates/cig-codegen/examples/volumes.rs` prints the turns
+    a profile gives each loop.
+
 - **The plan weighs a loop by what a profile says its operands are, and
   leaves out the typed entries that cost more than they save**
   (decisions 0008 and 0010; otmof-ops/cig-script#339,

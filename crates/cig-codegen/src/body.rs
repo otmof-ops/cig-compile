@@ -295,6 +295,13 @@ pub struct Bodies {
     pub rule: Rule,
     /// One outcome per function of the module, in pre-order.
     pub report: Vec<BodyOutcome>,
+    /// What the plan weighed of each function that has a body, by the
+    /// function's index: what a body's saving is read from
+    /// ([`crate::pays`]).
+    pub(crate) rings: BTreeMap<u32, Vec<plan::Ring>>,
+    /// The functions the plan gives a body that the rule of volume
+    /// turned away before any code was made ([`Worth`]).
+    pub(crate) unweighed: BTreeSet<u32>,
 }
 
 impl Bodies {
@@ -306,6 +313,66 @@ impl Bodies {
             bodies: Vec::new(),
             rule: Rule::None,
             report: Vec::new(),
+            rings: BTreeMap::new(),
+            unweighed: BTreeSet::new(),
+        }
+    }
+
+    /// The bodies of the functions `kept` holds and no other, each
+    /// one's bytes as they are here: a body's code names nothing
+    /// outside itself, so leaving one out changes no byte of another.
+    /// The outcome of a function that loses its body says `why(func)`.
+    pub(crate) fn only(self, kept: &BTreeSet<u32>, why: impl Fn(u32) -> String) -> Bodies {
+        let align = self.arch.code_align() as usize;
+        let mut code = Vec::with_capacity(self.code.len());
+        let mut bodies = Vec::with_capacity(self.bodies.len());
+        let bytes: BTreeMap<u32, u32> = self
+            .report
+            .iter()
+            .filter(|o| o.compiled)
+            .map(|o| (o.func, o.code_bytes))
+            .collect();
+        for body in self.bodies {
+            if !kept.contains(&body.func) {
+                continue;
+            }
+            let from = body.offset as usize;
+            let len = bytes.get(&body.func).copied().unwrap_or(0) as usize;
+            let own = self.code.get(from..from + len).unwrap_or(&[]);
+            while !code.len().is_multiple_of(align) {
+                code.push(0);
+            }
+            let offset = code.len() as u32;
+            code.extend_from_slice(own);
+            bodies.push(Body { offset, ..body });
+        }
+        while !code.len().is_multiple_of(align) {
+            code.push(0);
+        }
+        let report = self
+            .report
+            .into_iter()
+            .map(|o| match o.compiled && !kept.contains(&o.func) {
+                true => BodyOutcome {
+                    compiled: false,
+                    why: why(o.func),
+                    code_bytes: 0,
+                    inline: (0, 0),
+                    native: Vec::new(),
+                    weighed: false,
+                    ..o
+                },
+                false => o,
+            })
+            .collect();
+        Bodies {
+            arch: self.arch,
+            code,
+            bodies,
+            rule: self.rule,
+            report,
+            rings: self.rings,
+            unweighed: self.unweighed,
         }
     }
 
@@ -389,7 +456,45 @@ pub(crate) fn bodies_but(
     profile: Option<&Profile>,
     entered: &BTreeSet<u32>,
 ) -> Result<Bodies, Error> {
-    bodies_knowing(module, rule, arch, mode, profile, &ops::answer, entered)
+    bodies_knowing(
+        module,
+        rule,
+        arch,
+        mode,
+        profile,
+        &ops::answer,
+        entered,
+        None,
+    )
+}
+
+/// [`bodies_but`], compiling only the bodies `worth` says are worth
+/// it ([`Worth`]). A function it turns away has no body, its outcome
+/// says so, and it is among [`Bodies::unweighed`] with what the plan
+/// weighed of it.
+pub(crate) fn bodies_worth(
+    module: &BcModule,
+    arch: Arch,
+    mode: Mode,
+    profile: &Profile,
+    entered: &BTreeSet<u32>,
+    worth: Worth<'_>,
+) -> Result<Bodies, Error> {
+    bodies_knowing(
+        module,
+        Rule::Loops,
+        arch,
+        mode,
+        Some(profile),
+        &ops::answer,
+        entered,
+        Some(worth),
+    )
+}
+
+/// The functions of `module` in the order the VM numbers them.
+pub(crate) fn functions(module: &BcModule) -> Vec<&BcFunction> {
+    enumerate_functions(module)
 }
 
 /// The instructions one call of each function of `module` runs
@@ -425,11 +530,23 @@ pub fn bodies_declining(
         true => Answer::Declined,
         false => ops::answer(op),
     };
-    bodies_knowing(module, rule, arch, mode, None, &knows, &BTreeSet::new())
+    bodies_knowing(
+        module,
+        rule,
+        arch,
+        mode,
+        None,
+        &knows,
+        &BTreeSet::new(),
+        None,
+    )
 }
 
 /// [`bodies_from`], with `knows` as the list of opcodes the generator
-/// has an answer for ([`ops::answer`], but in a test of the decline).
+/// has an answer for ([`ops::answer`], but in a test of the decline),
+/// and with `worth` asked of every planned body where there is one
+/// ([`Worth`]).
+#[allow(clippy::too_many_arguments)]
 fn bodies_knowing(
     module: &BcModule,
     rule: Rule,
@@ -438,6 +555,7 @@ fn bodies_knowing(
     profile: Option<&Profile>,
     knows: &dyn Fn(Op) -> Answer,
     entered: &BTreeSet<u32>,
+    worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
     let isa = target_isa(arch)?;
     let align = arch.code_align() as usize;
@@ -447,6 +565,8 @@ fn bodies_knowing(
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
     let mut report = Vec::<BodyOutcome>::with_capacity(fns.len());
+    let mut rings = BTreeMap::new();
+    let mut unweighed = BTreeSet::new();
 
     for (idx, f) in fns.iter().enumerate() {
         let func = idx as u32;
@@ -507,7 +627,18 @@ fn bodies_knowing(
             )));
             continue;
         }
-        let (made, narrowed) = match compile_one(f, &flow, &*isa, mode, rule, top, &sites, &marks) {
+        let worth_it = |rings: &[plan::Ring]| worth.is_none_or(|worth| worth(func, rings));
+        let one = compile_one(f, &flow, &*isa, mode, rule, top, &sites, &marks, &worth_it);
+        let (made, narrowed) = match one {
+            Ok((Some(c), narrowed)) if c.unweighed => {
+                report.push(BodyOutcome {
+                    narrowed,
+                    ..left(UNWEIGHED.to_string())
+                });
+                rings.insert(func, c.rings);
+                unweighed.insert(func);
+                continue;
+            }
             Ok((Some(c), narrowed)) => (c, narrowed),
             // The plan found nothing that machine code would run faster.
             Ok((None, narrowed)) => {
@@ -559,6 +690,7 @@ fn bodies_knowing(
             offset,
             resumes: made.resumes,
         });
+        rings.insert(func, made.rings);
         report.push(BodyOutcome {
             func,
             compiled: true,
@@ -579,8 +711,15 @@ fn bodies_knowing(
         bodies: rows,
         rule,
         report,
+        rings,
+        unweighed,
     })
 }
+
+/// Why a function the rule of volume turned away before any code was
+/// made has no body ([`Worth`]).
+pub(crate) const UNWEIGHED: &str =
+    "by the profile's volume its machine code would save nothing a run";
 
 /// What one function's build from a profile is made with, before any
 /// code is: what [`built_from`] says of it. It is what a test holds a
@@ -824,7 +963,19 @@ struct OneBody {
     native: Vec<u32>,
     /// Where the VM enters it: the plan's.
     resumes: Vec<u32>,
+    /// What the plan weighed of the function ([`Plan::rings`]).
+    rings: Vec<plan::Ring>,
+    /// No code was made: the caller's rule of volume said the plan's
+    /// body is not worth compiling to be weighed ([`Worth`]). The
+    /// plan's rings are all it holds.
+    unweighed: bool,
 }
+
+/// Whether a function's body is worth compiling, asked when its plan
+/// is made and before any code is: the function's index and what the
+/// plan weighed of it. The rule of volume asks it ([`crate::pays`]);
+/// nobody else does, and then every planned body is compiled.
+pub(crate) type Worth<'a> = &'a dyn Fn(u32, &[plan::Ring]) -> bool;
 
 /// What one function is built from, before anything is emitted: its
 /// decoded instructions, what the profile's marks took, the types the
@@ -964,6 +1115,7 @@ fn compile_one(
     top: bool,
     sites: &Sites,
     marks: &Marks,
+    worth: &dyn Fn(&[plan::Ring]) -> bool,
 ) -> Result<(Option<OneBody>, Vec<String>), String> {
     let call_conv = isa.default_call_conv();
     let ptr = isa.pointer_type();
@@ -976,6 +1128,20 @@ fn compile_one(
     } = lay_out(f, flow, mode, rule, top, sites, marks)?;
     if plan.resumes.is_empty() {
         return Ok((None, narrowed.said));
+    }
+    if !worth(&plan.rings) {
+        let unweighed = OneBody {
+            code: Vec::new(),
+            frame_bytes: 0,
+            traps: Vec::new(),
+            stray_relocs: Vec::new(),
+            inline: (0, 0),
+            native: Vec::new(),
+            resumes: Vec::new(),
+            rings: plan.rings,
+            unweighed: true,
+        };
+        return Ok((Some(unweighed), narrowed.said));
     }
     let sites = &narrowed.sites;
     let end = f.instrs.len() as u32;
@@ -1251,6 +1417,8 @@ fn compile_one(
         inline,
         native,
         resumes: plan.resumes.clone(),
+        rings: plan.rings.clone(),
+        unweighed: false,
     };
     Ok((Some(made), narrowed.said))
 }

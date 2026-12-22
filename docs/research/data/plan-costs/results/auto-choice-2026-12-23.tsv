@@ -1,0 +1,45 @@
+set	case	profile	cold	plan	auto	plan_bodies	plan_entries	plan_bytes	auto_bodies	auto_entries	auto_bytes	auto_saves	auto_carries	auto_costs	auto_verdict
+compute	closures	yes	234180437	234180437	234180437	0	0	0	0	0	0	0	0	0	the plan names nothing to compile
+compute	csv	yes	194507423	194507423	194507423	0	0	0	0	0	0	0	0	0	the plan names nothing to compile
+compute	deltablue	no	9760346	3955260	9760346	1	0	29232	0	0	0	0	0	0	not asked: no kept profile
+compute	dispatch	yes	193090232	193090232	193090232	0	0	0	0	0	0	0	0	0	the plan names nothing to compile
+compute	fannkuch	yes	555185656	163234632	163234658	1	0	60955	1	0	60955	292060131	268416	303428223	pays
+compute	fib	yes	157603085	13246340	13247485	0	1	807	0	1	807	60704924	172179	8007381	pays
+compute	hello	no	1271021	1271021	1271021	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	json	no	356099510	356099510	356099510	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	json-deep	no	11268041	11268041	11268041	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	lists	yes	161689257	149995850	149995848	1	0	3784	1	0	3784	12930779	176942	24976088	pays
+compute	loop	yes	88499462	20976363	20975211	1	0	3168	1	0	3168	50287846	175956	19047478	pays
+compute	mandel	yes	581031350	62693160	62693198	1	0	24640	1	0	24640	455199454	210312	125048451	pays
+compute	maps	yes	172575295	172575295	172575295	0	0	0	0	0	0	0	0	0	the plan names nothing to compile
+compute	nbody	yes	1141770765	442043677	440134434	3	0	153635	1	0	83024	300023944	303726	426991824	pays
+compute	regex-ish	yes	152862592	145461949	145461997	1	0	4067	1	0	4067	6465133	177395	27318016	pays
+compute	richards	yes	54076642	53359744	54076642	1	0	52264	0	0	0	23757044	254510	259164609	does not pay
+compute	sieve	yes	378609768	136696895	136696985	1	0	10784	1	0	10784	261498444	188142	59413599	pays
+compute	spectral	yes	507491592	511064348	507491592	1	0	12375	0	0	0	0	0	15614871	does not pay
+compute	startup-0	no	1273724	1273724	1273724	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	startup-1	no	1286774	1286774	1286774	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	startup-10	no	1392237	1392237	1392237	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	strbuild	no	7181805	7181805	7181805	0	0	0	0	0	0	0	0	0	not asked: no kept profile
+compute	strings	yes	72461009	64878992	64878983	1	0	3513	1	0	3513	6465133	176508	21603720	pays
+compute	trees	yes	1378610410	1392623583	1378610410	1	0	6450	0	0	0	0	0	10257780	does not pay
+compute	words	yes	146251857	138793387	138788089	1	0	8272	1	0	8272	6285532	184123	49059958	pays
+small	addany	yes	367582666	85376803	85376799	1	0	1397	1	0	1397	275867059	173123	11484389	pays
+small	float	yes	376579739	70368055	70368054	1	0	1056	1	0	1056	275867059	172577	9878650	pays
+small	sumidx	yes	619603627	181415875	181415941	1	0	3046	1	0	3046	356328434	175761	20336327	pays
+small	countto	yes	367578992	106376327	106376252	1	0	1796	1	0	1796	275867059	173761	13285605	pays
+cigo	cigo-version	no	82210094	82197339	82210094	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-help	no	82429782	82420309	82429782	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-list	no	104025367	104333759	104025367	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-audit-52	no	330966115	332026671	330966115	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-audit-one	no	152259287	152967635	152259287	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-blacklist-why	no	87832145	88043823	87832145	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-run-task	no	164308784	165121044	164308784	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-hook-benign	no	93522632	94054310	93522632	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-hook-curl-sh	no	99242632	99836868	99242632	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-hook-heredoc	yes	1080195853	1090413462	1080195853	28	0	263915	0	0	0	6824432	214867	8576727072	does not pay
+cigo	cigo-hook-200	yes	3453255590	3471903249	3453255590	28	0	263915	0	0	0	11374678	214867	8576727072	does not pay
+cigo	cigo-guard-benign	no	92684996	93211702	92684996	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+cigo	cigo-guard-curl-sh	no	98446367	99010426	98446367	28	0	264740	0	0	0	0	0	0	not asked: no kept profile
+# user instructions of one cig run on one performance core, least of 3, each run in a fresh copy of its home; cold: the module and the kept profile, no native entry; plan: after cig cherry warm from the kept profile; auto: after the same with the compiler started with --auto, and the cold run where it answers a section with no code or no profile is kept
+# cig: cig-script's tree of 2026-12-23 built as a release is; cig-cherry: this compiler, static musl, rustc 1.99.1; the rule's runs to come are 16

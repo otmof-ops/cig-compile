@@ -586,6 +586,30 @@ pub(crate) struct Plan {
     /// not the one before it.
     pub(crate) leaders: Vec<u32>,
     end: u32,
+    /// What the search weighed, a ring and a line each ([`Ring`]): what
+    /// a saving is set against a run's volume from ([`crate::pays`]).
+    /// None under a rule that weighs nothing.
+    pub(crate) rings: Vec<Ring>,
+}
+
+/// One loop's ring, or a function's line, as the search settled it:
+/// where it lies and its totals a turn ([`Weighed`]). A line turns
+/// once a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Ring {
+    /// Its first pc, and the pc after its last. A line: 0 and the
+    /// function's end.
+    pub start: u32,
+    pub end: u32,
+    /// A function's own code outside its loops.
+    pub line: bool,
+    /// A loop no other loop is around.
+    pub outer: bool,
+    /// Its answer starts native: the machine code around it runs into
+    /// it, so it has no way in of its own.
+    pub runs_in: bool,
+    /// What the search weighed of it, a turn.
+    pub weighed: Weighed,
 }
 
 impl Plan {
@@ -659,12 +683,19 @@ pub(crate) fn plan(
     end: u32,
     asked: Asked,
 ) -> Plan {
-    let how = match rule {
-        Rule::None => flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect(),
-        Rule::Every => every(flow, class, asked.carry),
+    let (how, rings) = match rule {
+        Rule::None => (
+            flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect(),
+            Vec::new(),
+        ),
+        Rule::Every => (every(flow, class, asked.carry), Vec::new()),
         Rule::Loops => loops(flow, code, class, held, asked.straight),
     };
     let mut how = how;
+    let mut rings = rings;
+    for line in rings.iter_mut().filter(|ring| ring.line) {
+        line.end = end;
+    }
     let mut leaders: BTreeSet<u32> = flow.leaders.iter().copied().collect();
     // The interpreter goes on past the `nop`s that follow an index
     // instruction (they carry its parts' positions), so they are run by
@@ -702,6 +733,7 @@ pub(crate) fn plan(
         resumes,
         leaders: leaders.into_iter().collect(),
         end,
+        rings,
     }
 }
 
@@ -894,7 +926,7 @@ fn loops(
     class: &BTreeMap<u32, Class>,
     held: &Held,
     straight: bool,
-) -> BTreeMap<u32, How> {
+) -> (BTreeMap<u32, How>, Vec<Ring>) {
     let outer = loops_of(code);
     let carried = carried_nops(code);
     let settled = |seconds: &BTreeSet<u32>| {
@@ -917,45 +949,51 @@ fn loops(
         // With nothing held the two are one, and nothing is done twice.
         let holds = !held.guards.is_empty() || class != held.unheld;
         let mut kinds = Vec::with_capacity(outer.len());
+        // The rings of the answers that stand, each nest's own.
+        let mut rings = Vec::new();
         for nest in &outer {
             let mut tried = how.clone();
-            let settled = settle(nest, &as_run, &mut tried);
+            let mut weighed = Vec::new();
+            let settled = settle(nest, &as_run, &mut tried, &mut weighed, true);
             if holds && settled.quiet {
                 // It holds a loop left to the interpreter: planned
                 // from the proven types throughout, its other loops
                 // too.
-                kinds.push(settle(nest, &unheld, &mut how).kind);
+                weighed.clear();
+                kinds.push(settle(nest, &unheld, &mut how, &mut weighed, true).kind);
             } else {
                 how = tried;
                 kinds.push(settled.kind);
             }
+            rings.append(&mut weighed);
         }
         if !straight {
-            return how;
+            return (how, rings);
         }
         if holds && kinds.contains(&Inner::Quiet) {
             // The line holds such a loop: the whole function as with
             // no guess held, so that no loop a guess made native draws
             // the line in around it.
             let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
+            let mut rings = Vec::new();
             let kinds: Vec<Inner> = outer
                 .iter()
-                .map(|nest| settle(nest, &unheld, &mut how).kind)
+                .map(|nest| settle(nest, &unheld, &mut how, &mut rings, true).kind)
                 .collect();
-            settle_line(&outer, &kinds, &unheld, &mut how);
-            return how;
+            rings.push(settle_line(&outer, &kinds, &unheld, &mut how));
+            return (how, rings);
         }
-        settle_line(&outer, &kinds, &as_run, &mut how);
-        how
+        rings.push(settle_line(&outer, &kinds, &as_run, &mut how));
+        (how, rings)
     };
     // First as the function with no body, whose bytecode the VM reads
     // with each pair of `steps` counted in one. Where nothing is worth
     // machine code against that, the function has no body and that is
     // its plan.
     let seconds = second_steps(flow, code);
-    let how = settled(&seconds);
+    let (how, rings) = settled(&seconds);
     if seconds.is_empty() || how.values().all(|h| *h != How::Native) {
-        return how;
+        return (how, rings);
     }
     // It keeps a body, and then the VM reads what is left to it one
     // instruction at a time: weighed again with every `steps` an
@@ -996,7 +1034,7 @@ impl Seen<'_> {
 /// The `nop`s after an index instruction that carry its parts'
 /// positions ([`past_nops`]): the interpreter goes on past them, and
 /// machine code emits nothing for them.
-fn carried_nops(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+pub(crate) fn carried_nops(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
     let mut out = BTreeSet::new();
     for d in code.iter().flatten() {
         if let Some(past) = past_nops(code, d) {
@@ -1367,8 +1405,7 @@ struct Settled {
     /// A ring of the nest (its own, or one inside it) holds a loop
     /// left to the interpreter whole.
     quiet: bool,
-    /// The loop's own ring's totals. Phase 3's model of a warm reads
-    /// them (cig-script #339); until it does, the tests do.
+    /// The loop's own ring's totals: what [`Ring::weighed`] holds.
     #[cfg_attr(not(test), allow(dead_code))]
     weighed: Weighed,
 }
@@ -1377,8 +1414,16 @@ struct Settled {
 /// loop's answers go to `how`. Returns what it is to a loop around it,
 /// whether a ring of the nest (its own, or one inside it) holds a
 /// loop left to the interpreter whole, and its own ring's totals
-/// ([`Weighed`]).
-fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Settled {
+/// ([`Weighed`]). Each ring of the nest is added to `rings`, a loop
+/// inside before the loop around it; `outer` says no loop is around
+/// this one.
+fn settle(
+    l: &Loop,
+    seen: &Seen,
+    how: &mut BTreeMap<u32, How>,
+    rings: &mut Vec<Ring>,
+    outer: bool,
+) -> Settled {
     let mut items = Vec::new();
     // Whether a ring of this nest holds a loop left to the interpreter.
     let mut quiet = false;
@@ -1395,7 +1440,7 @@ fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Settled {
             continue;
         }
         if let Some(i) = inner.peek().filter(|i| i.start == pc) {
-            let inside = settle(i, seen, how);
+            let inside = settle(i, seen, how, rings, false);
             quiet |= inside.quiet || inside.kind == Inner::Quiet;
             items.push(Item::Loop(i.start, i.end, inside.kind));
             skip_to = i.end;
@@ -1414,6 +1459,14 @@ fn settle(l: &Loop, seen: &Seen, how: &mut BTreeMap<u32, How>) -> Settled {
     } else {
         Inner::Quiet
     };
+    rings.push(Ring {
+        start: l.start,
+        end: l.end,
+        line: false,
+        outer,
+        runs_in: matches!(kind, Inner::Native { .. }),
+        weighed,
+    });
     Settled {
         kind,
         quiet,
@@ -1477,8 +1530,9 @@ const ENDS: u32 = u32::MAX;
 /// one item more that only the interpreter can have: so the line
 /// starts and ends out of the body, entering costs once where the
 /// first native item is and leaving once after the last, and nothing
-/// is spread over turns.
-fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<u32, How>) {
+/// is spread over turns. Returns the line as a [`Ring`]: its totals a
+/// call, the ways in and out among what is planned.
+fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<u32, How>) -> Ring {
     let mut items = vec![Item::Own(ENDS, Class::Exit)];
     let mut loops = outer.iter().zip(kinds).peekable();
     let mut skip_to = 0;
@@ -1494,8 +1548,18 @@ fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<
         }
         items.extend(seen.item(pc));
     }
-    let (states, _) = cheapest_guarded(&items, &LINE, seen.guards);
+    let (states, compared) = cheapest_guarded(&items, &LINE, seen.guards);
+    let weighed = weighed(&items, &states, compared, &LINE, seen.guards);
     answer(&items, &states, how);
+    Ring {
+        start: 0,
+        // [`plan`] sets it: the function's length in words.
+        end: 0,
+        line: true,
+        outer: true,
+        runs_in: false,
+        weighed,
+    }
 }
 
 /// What a line weighs: a ring's figures, with nothing spread over
@@ -1881,7 +1945,7 @@ mod tests {
         let loops = loops_of(&code);
         assert_eq!(loops.len(), 1);
         let mut how = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
-        settle(&loops[0], &seen, &mut how).weighed
+        settle(&loops[0], &seen, &mut how, &mut Vec::new(), true).weighed
     }
 
     #[test]

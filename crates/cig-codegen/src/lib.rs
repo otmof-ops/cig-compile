@@ -51,6 +51,16 @@
 //! [`cig_native::profile`]'s form. It is one more input, and the same
 //! inputs still give the same bytes. With none, the bytes are what they
 //! are without the question.
+//!
+//! ## What pays
+//!
+//! A profile kept from ordinary runs also says how much a run does:
+//! how many samples fell at each `steps` instruction. With it a script
+//! can be compiled for what pays alone ([`script_section_auto`],
+//! [`body_section_auto`]): a function is left out where what its
+//! machine code saves a run does not clear what it costs to carry, and
+//! everything is where the whole does not pay for the warm
+//! ([`Judged`]). What is kept is compiled as it is without the rule.
 
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
@@ -70,6 +80,7 @@ pub mod live;
 mod lower;
 mod marks;
 mod ops;
+mod pays;
 mod plan;
 mod qualify;
 pub mod types;
@@ -82,6 +93,7 @@ pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
 pub use guess::{held_guesses, HeldGuess};
 pub use isa::{target as target_isa, triple_of, IsaError};
+pub use pays::{volumes, Figures, Judged, Turns, Weighing, FIGURES};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
 
 /// This crate's version.
@@ -104,6 +116,11 @@ pub struct Output {
     /// Each specialization the inference found, compiled or not, and
     /// why not.
     pub report: Vec<Outcome>,
+    /// The bytes of code each function's entries take in the section,
+    /// by the function's index in the module: its specializations'
+    /// own code, and an even share of what the section holds beside
+    /// that (the wrappers the VM calls, and the padding).
+    pub(crate) bytes: BTreeMap<u32, u32>,
 }
 
 /// One specialization's outcome.
@@ -270,13 +287,15 @@ pub fn compile(
     module: [u8; 32],
     arch: Arch,
 ) -> Result<Output, Error> {
-    compile_knowing(m, inf, index, module, arch, None)
+    compile_knowing(m, inf, index, module, arch, None, &BTreeSet::new())
 }
 
 /// [`compile`], with the instructions one call of each function runs
 /// (`runs`, by the function's index in the module) where they are
 /// known: a specialization whose entry would not pay is then left to
-/// its bytecode, and its outcome says so.
+/// its bytecode, and its outcome says so. A function of `barred` gets
+/// no entry, and neither does what calls one: the rule of volume left
+/// it out ([`pays`]).
 fn compile_knowing(
     m: &Module,
     inf: &Inference,
@@ -284,6 +303,7 @@ fn compile_knowing(
     module: [u8; 32],
     arch: Arch,
     runs: Option<&BTreeMap<u32, u32>>,
+    barred: &BTreeSet<FuncId>,
 ) -> Result<Output, Error> {
     let isa = isa::target(arch)?;
     // The qualifying set, and why each of the others is not in it.
@@ -302,6 +322,19 @@ fn compile_knowing(
                 plan::entry_line()
             ),
         ));
+    }
+    // What the rule of volume left out, and what calls it.
+    if !barred.is_empty() {
+        let before = set.clone();
+        set.retain(|key| !barred.contains(&key.0));
+        for key in before.difference(&set) {
+            outcomes.push((key.clone(), LEFT_OUT.to_string()));
+        }
+        let before = set.clone();
+        set = prune_calls(inf, set);
+        for key in before.difference(&set) {
+            outcomes.push((key.clone(), "calls a function not compiled".into()));
+        }
     }
     // Compile, measure, drop oversized frames, repeat. Specs are
     // compiled in sorted order so each one knows its site_base (the
@@ -369,8 +402,21 @@ fn compile_knowing(
             outcomes.push((k.clone(), "calls a function not compiled".into()));
         }
     };
+    // What each specialization's own code takes, before it is linked.
+    let own: Vec<(Option<u32>, u32)> = compiled
+        .iter()
+        .map(|(key, out)| (index.get(&key.0).copied(), out.code.len() as u32))
+        .collect();
     // Build the section.
     let (section, compiled_keys) = link::assemble(index, module, arch, &*isa, compiled)?;
+    let beside = (section.code.len() as u32).saturating_sub(own.iter().map(|(_, n)| n).sum());
+    let share = beside / (own.len() as u32).max(1);
+    let mut bytes = BTreeMap::new();
+    for (func, n) in own {
+        if let Some(func) = func {
+            *bytes.entry(func).or_insert(0) += n + share;
+        }
+    }
     // Report: order of specs as the inference gives them (sorted by
     // `(FuncId, Row)`).
     let compiled_set: std::collections::BTreeSet<SpecKey> = compiled_keys.iter().cloned().collect();
@@ -401,8 +447,16 @@ fn compile_knowing(
             });
         }
     }
-    Ok(Output { section, report })
+    Ok(Output {
+        section,
+        report,
+        bytes,
+    })
 }
+
+/// Why a function the rule of volume leaves out has no entry and no
+/// body: its weighing says the rest ([`Weighing::why`]).
+const LEFT_OUT: &str = "left out: its machine code does not pay by the profile's volume";
 
 /// A script's native section as stage c makes it: an entry for every
 /// specialization that qualifies, compiled from the IR, and a body for
@@ -461,40 +515,23 @@ pub fn script_section_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<ScriptSection, Error> {
-    let types = cigscript::lower::cir::infer::infer(&lowered.cir);
-    // The module's index of each IR function that is one function of it.
-    let mut index = BTreeMap::new();
-    let mut twice = BTreeSet::new();
-    for (func, at) in lowered.funcs.iter().zip(0u32..) {
-        if index.insert(*func, at).is_some() {
-            twice.insert(*func);
-        }
-    }
-    index.retain(|func, _| !twice.contains(func));
-    let module = cigscript::cig_bytecode::module_hash(&lowered.bytes)
-        .ok_or_else(|| Error::Module("the module has no header".to_string()))?;
-    let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
-        .map_err(|e| Error::Module(format!("the module it made does not read ({e})")))?;
+    let Read {
+        types,
+        index,
+        module,
+        parsed,
+    } = read(lowered)?;
     // The plan's rule weighs the entries too (decision 0008, "Typed
     // entries"): none where one would not pay, and no body for a
     // function whose calls all go to its entry. Under any other rule
     // everything that qualifies is compiled, as the tests build.
     let weighs = rule == Rule::Loops;
     let runs = weighs.then(|| body::runs(&parsed));
-    let made = compile_knowing(&lowered.cir, &types, &index, module, arch, runs.as_ref())?;
+    let none = BTreeSet::new();
+    let (cir, runs) = (&lowered.cir, runs.as_ref());
+    let made = compile_knowing(cir, &types, &index, module, arch, runs, &none)?;
     let entered: BTreeSet<u32> = match weighs {
-        true => {
-            let compiled: BTreeSet<SpecKey> = made
-                .report
-                .iter()
-                .filter(|outcome| outcome.compiled)
-                .map(|outcome| (outcome.func, outcome.row.clone()))
-                .collect();
-            qualify::entered(&lowered.cir, &types, &compiled)
-                .iter()
-                .filter_map(|func| index.get(func).copied())
-                .collect()
-        }
+        true => entered(cir, &types, &index, &made),
         false => BTreeSet::new(),
     };
     let mut bodied = body::bodies_but(&parsed, rule, arch, mode, profile, &entered)?;
@@ -507,6 +544,293 @@ pub fn script_section_from(
         bodies,
         index,
     })
+}
+
+/// What a lowering is read as before anything is compiled from it.
+struct Read {
+    /// The types of the IR's functions, inferred across calls.
+    types: Inference,
+    /// The module's index of each IR function that is one function of
+    /// it.
+    index: BTreeMap<FuncId, u32>,
+    /// The module's hash.
+    module: [u8; 32],
+    /// The module, read back from the bytes the lowering made.
+    parsed: cigscript::cig_bytecode::module::Module,
+}
+
+fn read(lowered: &cigscript::lower::Lowered) -> Result<Read, Error> {
+    let types = cigscript::lower::cir::infer::infer(&lowered.cir);
+    let mut index = BTreeMap::new();
+    let mut twice = BTreeSet::new();
+    for (func, at) in lowered.funcs.iter().zip(0u32..) {
+        if index.insert(*func, at).is_some() {
+            twice.insert(*func);
+        }
+    }
+    index.retain(|func, _| !twice.contains(func));
+    let module = cigscript::cig_bytecode::module_hash(&lowered.bytes)
+        .ok_or_else(|| Error::Module("the module has no header".to_string()))?;
+    let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes)
+        .map_err(|e| Error::Module(format!("the module it made does not read ({e})")))?;
+    Ok(Read {
+        types,
+        index,
+        module,
+        parsed,
+    })
+}
+
+/// The functions whose every call in the module goes to a typed entry
+/// `made` holds, by their index in the module ([`qualify::entered`]).
+fn entered(
+    cir: &Module,
+    types: &Inference,
+    index: &BTreeMap<FuncId, u32>,
+    made: &Output,
+) -> BTreeSet<u32> {
+    let compiled: BTreeSet<SpecKey> = made
+        .report
+        .iter()
+        .filter(|outcome| outcome.compiled)
+        .map(|outcome| (outcome.func, outcome.row.clone()))
+        .collect();
+    qualify::entered(cir, types, &compiled)
+        .iter()
+        .filter_map(|func| index.get(func).copied())
+        .collect()
+}
+
+/// For each function that has a typed entry in `made`, by its index in
+/// the module: the functions its entries call.
+fn entry_calls(
+    types: &Inference,
+    index: &BTreeMap<FuncId, u32>,
+    made: &Output,
+) -> BTreeMap<u32, BTreeSet<u32>> {
+    let mut calls: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for outcome in made.report.iter().filter(|outcome| outcome.compiled) {
+        let (Some(caller), Some(spec)) = (
+            index.get(&outcome.func),
+            types.spec(outcome.func, &outcome.row),
+        ) else {
+            continue;
+        };
+        let callees = calls.entry(*caller).or_default();
+        callees.extend(spec.calls.values().filter_map(|(func, _)| index.get(func)));
+    }
+    calls
+}
+
+/// A section with nothing in it: what the rule of volume answers
+/// where nothing pays. It names its module, so whoever asked can tell
+/// "nothing pays" from no answer.
+fn empty_section(arch: Arch, module: [u8; 32]) -> Section {
+    Section {
+        arch,
+        module,
+        code: Vec::new(),
+        entries: Vec::new(),
+        sites: Vec::new(),
+        bodies: Vec::new(),
+        rule: Rule::Loops,
+    }
+}
+
+/// The outcome of a function the rule of volume leaves out, by its
+/// weighing.
+fn left_out(judged: &Judged, func: u32) -> String {
+    let why = judged.functions.iter().find(|w| w.func == func);
+    match why {
+        Some(w) if !w.why.is_empty() => format!("{LEFT_OUT}: {}", w.why),
+        _ => LEFT_OUT.to_string(),
+    }
+}
+
+/// [`script_section_from`] under the plan's rule, for what pays alone
+/// (decision 0010, "What pays"): each function the plan would compile
+/// is weighed by the volume `profile` holds, the ones that do not
+/// clear the rule are left out, and where the whole does not pay for
+/// the warm the section holds nothing. What is kept is compiled as
+/// [`script_section_from`] compiles it: a body byte for byte, and the
+/// entries as the generator makes them of the set that is kept.
+///
+/// A typed entry is weighed with the entries it calls, and one that
+/// compiled code calls goes when its last compiled caller does
+/// ([`Judged`]). A function whose entry is left out is planned again
+/// as one that has none, so it can get a body where its entry did not
+/// pay. A profile measured with a quantum of 0 has no volume: nothing
+/// is compiled, and [`Judged::no_volume`] says so.
+pub fn script_section_auto(
+    lowered: &cigscript::lower::Lowered,
+    arch: Arch,
+    mode: Mode,
+    profile: &Profile,
+) -> Result<(ScriptSection, Judged), Error> {
+    let Read {
+        types,
+        index,
+        module,
+        parsed,
+    } = read(lowered)?;
+    if profile.quantum == 0 {
+        let nothing = ScriptSection {
+            section: empty_section(arch, module),
+            entries: Vec::new(),
+            bodies: Vec::new(),
+            index,
+        };
+        return Ok((nothing, Judged::no_volume()));
+    }
+    let cir = &lowered.cir;
+    let runs = body::runs(&parsed);
+    let functions = body::functions(&parsed);
+    let volumes = pays::Volumes::of(&functions, profile);
+    // The entries and the bodies the plan gives, as with no rule; a
+    // body that saves nothing by the volume is not compiled to be
+    // weighed.
+    let mut barred: BTreeSet<FuncId> = BTreeSet::new();
+    let mut made = compile_knowing(cir, &types, &index, module, arch, Some(&runs), &barred)?;
+    let mut called = entered(cir, &types, &index, &made);
+    let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
+    let mut bodied = body::bodies_worth(&parsed, arch, mode, profile, &called, &worth)?;
+    let by_index: BTreeMap<u32, FuncId> = index.iter().map(|(func, at)| (*at, *func)).collect();
+    // What was compiled to be weighed: the bodies, and the entries of
+    // the first round.
+    let compiled = (bodied.code.len() + made.section.code.len()) as u64;
+    // The weighings of the functions whose entries a later round no
+    // longer holds.
+    let mut gone: BTreeMap<u32, Weighing> = BTreeMap::new();
+    let judged = loop {
+        let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
+        for o in bodied.report.iter().filter(|o| o.compiled) {
+            parts.entry(o.func).or_default().body = Some(o.code_bytes);
+        }
+        for func in &bodied.unweighed {
+            parts.entry(*func).or_default().body = Some(0);
+        }
+        for (func, bytes) in &made.bytes {
+            parts.entry(*func).or_default().entries = Some(*bytes);
+        }
+        let rule = pays::Rule::new(&volumes, &bodied.rings);
+        let calls = entry_calls(&types, &index, &made);
+        let (judged, alone) = rule.judge(&parts, compiled, &calls);
+        // The entries of a function that is left out go. What they
+        // called is then what the VM calls, and a function all of
+        // whose calls went to its entry is one the plan may give a
+        // body: everything is made and weighed again, until nothing
+        // more goes.
+        let dropped: BTreeSet<FuncId> = alone
+            .iter()
+            .filter(|func| parts.get(func).is_some_and(|p| p.entries.is_some()))
+            .filter_map(|func| by_index.get(func).copied())
+            .collect();
+        if dropped.is_empty() {
+            break judged;
+        }
+        for w in judged.functions {
+            if alone.contains(&w.func) {
+                gone.insert(w.func, w);
+            }
+        }
+        barred.extend(dropped);
+        made = compile_knowing(cir, &types, &index, module, arch, Some(&runs), &barred)?;
+        let now = entered(cir, &types, &index, &made);
+        if now != called {
+            called = now;
+            bodied = body::bodies_worth(&parsed, arch, mode, profile, &called, &worth)?;
+        }
+    };
+    let mut judged = judged;
+    let weighed: BTreeSet<u32> = judged.functions.iter().map(|w| w.func).collect();
+    for (func, w) in gone {
+        if !weighed.contains(&func) {
+            judged.functions.push(w);
+        }
+    }
+    judged.functions.sort_by_key(|w| w.func);
+    let kept = pays::kept(&judged);
+    let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
+    let bodies = std::mem::take(&mut bodied.report);
+    let mut entries = made.report;
+    let mut section = match judged.pays {
+        true => made.section,
+        false => {
+            // Nothing is kept: no entry is in the section.
+            for outcome in entries.iter_mut().filter(|o| o.compiled) {
+                outcome.compiled = false;
+                outcome.why = index
+                    .get(&outcome.func)
+                    .map_or_else(|| LEFT_OUT.to_string(), |func| left_out(&judged, *func));
+            }
+            empty_section(arch, module)
+        }
+    };
+    bodied.join(&mut section)?;
+    if section.entries.is_empty() && section.bodies.is_empty() {
+        section = empty_section(arch, module);
+    }
+    Ok((
+        ScriptSection {
+            section,
+            entries,
+            bodies,
+            index,
+        },
+        judged,
+    ))
+}
+
+/// [`body_section_from`] under the plan's rule, for what pays alone
+/// ([`script_section_auto`], with no typed entry). The bytes are
+/// always a section: one with no body where nothing pays, which names
+/// the module as any other does.
+pub fn body_section_auto(
+    module: &cigscript::cig_bytecode::Verified<'_>,
+    hash: [u8; 32],
+    arch: Arch,
+    profile: &Profile,
+) -> Result<(BodySection, Judged), Error> {
+    if profile.quantum == 0 {
+        let nothing = BodySection {
+            bytes: empty_section(arch, hash).to_bytes()?,
+            report: Vec::new(),
+        };
+        return Ok((nothing, Judged::no_volume()));
+    }
+    let functions = body::functions(module.module());
+    let volumes = pays::Volumes::of(&functions, profile);
+    let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
+    let none = BTreeSet::new();
+    let bodied = body::bodies_worth(
+        module.module(),
+        arch,
+        Mode::Promoted,
+        profile,
+        &none,
+        &worth,
+    )?;
+    let rule = pays::Rule::new(&volumes, &bodied.rings);
+    let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
+    for o in bodied.report.iter().filter(|o| o.compiled) {
+        parts.entry(o.func).or_default().body = Some(o.code_bytes);
+    }
+    for func in &bodied.unweighed {
+        parts.entry(*func).or_default().body = Some(0);
+    }
+    let (judged, _) = rule.judge(&parts, bodied.code.len() as u64, &BTreeMap::new());
+    let kept = pays::kept(&judged);
+    let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
+    let report = std::mem::take(&mut bodied.report);
+    let mut section = empty_section(arch, hash);
+    bodied.join(&mut section)?;
+    Ok((
+        BodySection {
+            bytes: section.to_bytes()?,
+            report,
+        },
+        judged,
+    ))
 }
 
 /// Shrink `set` by removing any member whose calls name a spec not in

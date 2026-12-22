@@ -33,6 +33,9 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/micro-every-2026-12-23.tsv` | the micro programs counted on the runtime of cig-script's tree of 2026-12-23, the four above among them |
 | `results/trial-sets-2026-12-23.tsv` | 202 trial sets of `enter`, `turns`, `view`, `begin` and the index forms' estimates: which of 36 programs each builds differently, and which of those run slower or faster |
 | `results/trial-cigo-2026-12-23.tsv` | cigo's 13 cases under the 50 sets that were followed: its bodies, their bytes, and each case's count beside stage `b` and today's build |
+| `results/volumes-2026-12-23.tsv` | the turns a run that a kept profile gives each loop of 23 cases, beside how often R9's instrumented runtime counted it: as the rule reads them, and as the greatest single `steps` gives them |
+| `results/warm-costs-2026-12-23.tsv` | what a warm costs once, counted on `cig-cherry` and on `cig`: a process that compiles nothing, the plan's compile, `--auto`, and `cig cherry warm`, for the same 23 cases |
+| `results/auto-choice-2026-12-23.tsv` | 42 cases, one `cig run` each on its bytecode, with the plan's entry and with `--auto`'s, and what `--auto` said, with 16 runs to come in its rule |
 
 ## Run it
 
@@ -378,3 +381,63 @@ and with 187 at `turns` 17 `spectral` flips (+26.5%), at 20 `maps` too (+3.6%).
 
 Measured on 2026-12-22 with `micro/callf.cig` and callees of 2 to 49 bytecode instructions: a call from the VM's loop into a typed entry costs 309.5 machine instructions more than the same call interpreted, less 36.8 for each instruction of the callee, level at 8.4 instructions. In units: 113 and 13. The plan gives no typed entry to a function one call of which runs 8 instructions or fewer, that nothing compiled calls and that calls nothing compiled, and no body to a function whose every call goes to its entry (decision 0008, "Typed entries the plan leaves out"). `callf.cig`, 1.368 of its stage `b` program with the entry, has none now.
 
+## Measured on 2026-12-23: volumes from a profile, and what a warm costs
+
+`cig-cherry --auto` sets what the plan says a loop wins a turn against how often a kept profile says the loop turns, and against what a warm costs once (decision 0010, "What pays"; the figures are `FIGURES` in `crates/cig-codegen/src/pays.rs`). Three things were counted for it, on the runtime of cig-script's tree of 2026-12-23 built as a release is, with the profile each case's own three ordinary runs keep (`cig run --engine vm`); user instructions on one performance core, least of 3.
+
+```sh
+# the turns a profile gives each loop of a script: a row a loop
+cargo run -p cig-codegen --example volumes -- script.cig profile.bytes
+```
+
+The profile is the bytes a compiler is handed: a launcher that stands where cig looks for `cig-cherry` and keeps its standard input has them, after the script's text.
+
+### The turns a run (`results/volumes-2026-12-23.tsv`)
+
+| reading | least | median | most | over the exact count | under half of it |
+|---|---:|---:|---:|---:|---:|
+| the greatest single `steps` of the loop | 0.540 | 0.819 | 8.191 | 10 of 43 | 0 |
+| the samples at the `steps` every turn runs, together, over the steps those count | 0.540 | 0.746 | 4.095 | 2 of 43 | 0 |
+
+- **The greatest is over the turns where a loop has many `steps` and few samples at each.** `spectral`'s outer loop in `mulav` turns 2,000 times and reads 16,381; cigo's `hook_line_canonical`, with 28 `steps`, reads 2.51 and 1.34 times its turns; `fannkuch`'s outer loop 1.63; `richards`' scheduler loop 1.64.
+- **Read together they are 0.54 to 0.95 of the count in 41 of 43.** The two over are `richards`' loop at 1.17 (10,000 turns, 0.6 samples expected at each `steps`) and `spectral`'s 2,000-turn loop at 4.1 (two samples where half a sample is expected). A loop under a quantum of steps a run is noise whatever is read.
+- **12 loops and functions of 1,000 turns or more have no sample.** Six are functions with no `steps` of their own (one-expression pulls called 30,002 to 100,000 times); the others turn 1,247 to 5,456 times. `nbody`'s top-level loop, 20,000 turns, has none either: the top level took fewer than four samples, so the profile holds no record of it.
+
+### What a warm costs once (`results/warm-costs-2026-12-23.tsv`)
+
+| what | counted | the figure | each count over the line |
+|---|---|---|---|
+| a process that compiles nothing | 2.39 M (`strings`, 35 bytecode instructions) to 31.2 M (`nbody`, 434); cigo, 108,770 instructions, 5,795 M | 1,251,656 + 77,639 a bytecode instruction of the module (20 small scripts) | 0.55 to 1.51; cigo 0.69 |
+| a compile | 18 scripts, 1,056 to 263,915 bytes of code | 4,680 a byte of machine code made | 0.79 to 1.10 |
+| an answer kept by cig (verified, loaded once, signed, written) | 17 scripts | 1,092,299 + 28.91 a byte of code | 0.85 to 1.32 |
+
+- **A compile goes by the bytes it makes.** By the function's bytecode instructions the same 18 compiles are 31,453 to 1,814,871 instructions each.
+- **Trusting the compiler is not in these.** `cig cherry warm` of a script with nothing to warm costs 117,895,768 instructions, 2 M of them the compiler's two starts. The rest is `cig-cherry --versions` (48,947,935: the sha256 of its own file of 19 MB) and cig's own hash of that file, at every look and whatever the answer.
+
+### What `--auto` chooses (`results/auto-choice-2026-12-23.tsv`)
+
+One `cig run`, over the same run on its bytecode. The plan's entry is `cig cherry warm` from the kept profile; `--auto`'s is the same with the compiler started with `--auto`, and where it answers a section with no code, or no profile is kept, nothing is warmed.
+
+| program | the plan's entry | `--auto`'s entry | `--auto` predicted a run | counted a run |
+|---|---:|---:|---:|---:|
+| `mandel` | 0.1079 | 0.1079 | 454,989,142 | 518,338,152 |
+| `fannkuch` | 0.2940 | 0.2940 | 291,791,715 | 391,950,998 |
+| `fib` | 0.0840 | 0.0841 | 60,532,745 | 144,355,600 |
+| `loop` | 0.2370 | 0.2370 | 50,111,890 | 67,524,251 |
+| `sieve` | 0.3610 | 0.3610 | 261,310,302 | 241,912,783 |
+| `nbody` | 0.3872 (3 bodies) | 0.3855 (1 body) | 299,720,218 | 701,636,331 |
+| `lists` | 0.9277 | 0.9277 | 12,753,837 | 11,693,409 |
+| `strings` | 0.8954 | 0.8954 | 6,288,625 | 7,582,026 |
+| `regex-ish` | 0.9516 | 0.9516 | 6,287,738 | 7,400,595 |
+| `words` | 0.9490 | 0.9490 | 6,101,409 | 7,463,768 |
+| `richards` | 0.9867 | 1.0000 (refused) | 23,502,534 | 716,898 |
+| `spectral` | 1.0070 | 1.0000 (nothing) | 0 | -3,572,756 |
+| `trees` | 1.0102 | 1.0000 (nothing) | 0 | -14,013,173 |
+| cigo, `agent hook` with a heredoc | 1.0095 | 1.0000 (refused) | 6,609,565 | -10,217,609 |
+| cigo, `agent hook` with 200 commands | 1.0054 | 1.0000 (refused) | 11,159,811 | -18,647,659 |
+
+- **The error of the prediction is 0.57** as the 90th percentile over the 14 programs that save 3% of their run and have a profile (median 0.17): `nbody` 0.573 and `fib` 0.581 are the two over 0.26, and both predict less than is counted. On exact turns it was 0.39 (2026-12-22). It is taken over the programs that save 3% or more: under that the prediction is too high by up to 32 times (`richards`), and what refuses such a program is the cost of the warm.
+- **No program is over its bytecode with `--auto`'s entry,** where the plan's is over it for `spectral`, `trees` and eleven of cigo's commands.
+- **The rule sets a warm against 16 runs to come.** `strings`, `regex-ish` and `words` each save about 6.2 M a run by prediction against a warm of 21.6 M, 27.3 M and 49.1 M: they pay from 6, 7 and 13 runs and are warmed. At 4 runs all three were refused, and ran 11.7%, 5.1% and 5.4% over their best path. `richards` pays from 18 and is refused, 1.3% over its best; cigo pays from more than 1,200.
+- **A typed entry pays the VM's way in only for the calls the VM makes.** A one-line pull called from a pull with a loop (`pull sq(x) { snuff x * x }`, summed 3,000,000 times) runs at 0.0728 of its bytecode with the plan's two entries. Charged the way in at every call, the short entry was predicted to lose 425 M a run and took its caller's entry with it, and `--auto` answered nothing. Weighed with its caller it is kept, with the plan's bytes. `fib`'s prediction went from 20.1 M to 60.7 M of a counted 144.4 M by the same change.
+- **The other programs** have no loop the plan compiles (`closures`, `csv`, `dispatch`, `maps`: the plan names nothing, and the report says so) or keep no profile, because no function of theirs takes four samples in a run: `deltablue`, which runs at 0.405 warmed by hand, the `startup` programs, `hello`, `json`, `json-deep`, `strbuild`, and eleven of cigo's thirteen commands.
