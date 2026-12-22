@@ -518,6 +518,33 @@ differential one that reports itself (`harness = false` in
 `Cargo.toml`). A unit test for any passes, writers and readers lives
 beside its module in `src/`.
 
+The speed gates are `cigcompile bench`'s, and each keeps what decides
+apart from what runs: `src/bench.rs` runs programs and hands over
+samples, `src/benchgate.rs` holds a pull request to `main`
+([benchmarks](BENCHMARKS.md#the-gates)), and `src/autogate.rs` holds
+what a user gets to the best way cig has (otmof-ops/cig-script#339).
+That last one, `bench --auto`, times three paths a user must ask for
+(the VM from a kept module, `cig run` after `cig cherry warm`, a stage
+`c` program) beside `cig run` after a few runs and the program of a
+plain `cigcompile build`, all on one cig, a program's sides run by run
+in turn. A user side over 1.05 of the best path, by its median and by
+a Mann-Whitney test of the samples, is a gap, and a gap passes only
+while a row of `bench/auto.toml` names its cause and the most it may
+be; a row says which cig version and which built stage it is true of,
+and fails the run when it no longer is. Noise excuses a gap only where
+the samples overlap, and a run noise decided says that it decided
+nothing. `.github/workflows/auto-gate.yml` runs it on x86-64 and
+aarch64 on a musl build of this tree, as a release is built, with the
+pinned cig, built as its own release is, beside the compiler, where a
+plain build finds it: a fast subset on a pull request that changes more
+than the docs, the whole set nightly, and cig's release nightly and when
+the pin changes. Only this repository builds cig, `cig-cherry` and
+`cigcompile` together.
+There it is a report and not yet a gate: its rows were measured on one
+machine, and the workflow says what has to be so before it may fail a
+pull request. [Commands](commands.md#cigcompile-bench) has the sides,
+the verdicts and the file.
+
 ## Where a start goes
 
 A program is cig, so its start is cig's start plus a payload lookup:

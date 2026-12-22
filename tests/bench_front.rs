@@ -625,3 +625,494 @@ fn build_phases_on_the_fd() {
         assert!(!text(&o.stderr).contains("\"v\":1") && !text(&o.stdout).contains("\"v\":1"));
     }
 }
+
+// ----- the auto gate (otmof-ops/cig-script#339, phase 1) -------------------------
+
+/// `cigcompile --json bench --auto <args>` in the sandbox, its temp folder
+/// the sandbox's own. The sandbox sets `CIG_ENGINE=tree`, as every test
+/// here does, and names with `CIGCOMPILE_RUNTIME` the runtime given:
+/// `--auto` hands neither on.
+fn auto(s: &Sandbox, runtime_variable: &Path, args: &[&str]) -> Output {
+    let tmp = s.path().join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut c = Command::new(CC);
+    s.env(&mut c);
+    c.env("TMPDIR", &tmp)
+        .env("CIGCOMPILE_RUNTIME", runtime_variable)
+        .args(["--json", "bench", "--auto"])
+        .args(args);
+    run_for(c, 900)
+}
+
+fn json_of(o: &Output) -> serde_json::Value {
+    serde_json::from_str(text(&o.stdout).trim())
+        .unwrap_or_else(|e| panic!("not JSON ({e}):\n{}\n{}", text(&o.stdout), text(&o.stderr)))
+}
+
+/// A side of an `--auto` run is its samples or the reason it has none,
+/// never a zero and never both. True when it was timed.
+fn timed(side: &serde_json::Value, what: &str, runs: usize) -> bool {
+    assert!(side["wrong"].is_null(), "{what} is WRONG: {side}");
+    match side["absent"].as_str() {
+        Some(why) => {
+            assert!(!why.trim().is_empty(), "{what} is absent with no reason");
+            assert!(side["median_ms"].is_null(), "{what}: {side}");
+            false
+        }
+        None => {
+            let samples = side["samples_ms"].as_array().unwrap_or_else(|| {
+                panic!("{what} has no samples and no reason: {side}");
+            });
+            assert_eq!(
+                samples.len(),
+                runs,
+                "{what}: the first round is thrown away"
+            );
+            assert!(samples
+                .iter()
+                .all(|x| x.as_f64().is_some_and(|ms| ms > 0.0)));
+            assert!(side["median_ms"].as_f64().is_some_and(|ms| ms > 0.0));
+            true
+        }
+    }
+}
+
+/// Rows that cover any gap of any side: with them a run fails only on a
+/// side that is WRONG or was not timed.
+fn every_gap_is_known(s: &Sandbox) -> String {
+    let rows: String = ["run", "build", "first"]
+        .iter()
+        .map(|side| {
+            format!("[[gap]]\nside = \"{side}\"\nprogram = \"*\"\ncause = \"a test's row\"\nmost = 100000\n\n")
+        })
+        .collect();
+    s.write("known.toml", &rows);
+    "known.toml".to_string()
+}
+
+/// A runtime that is cig and is not the one beside the compiler: the real
+/// one with a byte more at the end.
+fn another_runtime(s: &Sandbox) -> PathBuf {
+    let mut bytes = fs::read(RT).unwrap();
+    bytes.push(0);
+    let p = s.path().join("another/cig");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    p
+}
+
+/// A stand-in for `cig`: the real one, but a `run` for which `wrong_when`
+/// (a shell test) holds prints a wrong answer.
+#[cfg(unix)]
+fn stand_in(s: &Sandbox, wrong_when: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = s.path().join("stand-in-cig");
+    fs::write(
+        &p,
+        format!("#!/bin/sh\nif [ \"$1\" = run ] && {wrong_when}; then echo 'a wrong answer'; exit 0; fi\nexec '{RT}' \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// Every side of two programs, on the cig beside the compiler, with rows
+/// that cover every gap: the run passes.
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_times_every_side_on_one_cig_and_passes() {
+    let s = Sandbox::new();
+    let known = every_gap_is_known(&s);
+    // The variable names another cig than the one beside the compiler.
+    let other = another_runtime(&s);
+    let o = auto(
+        &s,
+        &other,
+        &["--only", "hello,loop", "--runs", "5", "--known", &known],
+    );
+    let v = json_of(&o);
+    let err = text(&o.stderr);
+    assert_eq!(v["auto"], true);
+    assert_eq!(v["settle"], 3);
+    assert_eq!(v["cig"]["which"], "main");
+    assert_eq!(v["cig"]["version"], cigscript::VERSION);
+    assert_eq!(v["whole"], false);
+    let beside = sha(&fs::read(RT).unwrap());
+    assert_eq!(v["cig"]["sha256"], beside.as_str());
+    // A plain build took the runtime a user's would: the one beside the
+    // compiler, and not the one `CIGCOMPILE_RUNTIME` named. So `build` ran
+    // on the paths' cig, and is judged.
+    assert_eq!(
+        v["build_runtime"]["sha256"],
+        beside.as_str(),
+        "{}",
+        v["build_runtime"]
+    );
+    assert_ne!(
+        v["build_runtime"]["sha256"],
+        sha(&fs::read(&other).unwrap()).as_str()
+    );
+    let programs = v["programs"].as_array().unwrap();
+    let names: Vec<&str> = programs.iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(names, ["hello", "loop"]);
+    // The paths cig has on Linux for x86-64 and aarch64: all three.
+    let native = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    for p in programs {
+        let name = p["name"].as_str().unwrap();
+        let sides = p["sides"].as_object().unwrap();
+        let mut has: Vec<&str> = sides.keys().map(String::as_str).collect();
+        has.sort_unstable();
+        assert_eq!(
+            has,
+            ["build", "bytecode", "compiled", "run", "warmed"],
+            "{name}"
+        );
+        for (side, got) in sides {
+            let was_timed = timed(got, &format!("{name} ({side})"), 5);
+            let any_cig_can = matches!(side.as_str(), "bytecode" | "run" | "build");
+            assert!(
+                was_timed || !(any_cig_can || native),
+                "{name} ({side}) was not timed: {got}\n{err}"
+            );
+        }
+        assert!(p["best"].is_string(), "{name} has a best path");
+        assert!(
+            p["not_judged"].as_object().unwrap().is_empty(),
+            "{name}: {}",
+            p["not_judged"]
+        );
+        // `run` was a user's run: the sandbox's `CIG_ENGINE=tree` did not
+        // reach it, so after three runs every timed one was on the VM.
+        let engine = p["notes"]["run"].as_str().unwrap_or_default();
+        assert!(
+            engine.contains("\"engine\":\"vm\"") && engine.contains("in 5 of its 5 timed runs"),
+            "{name}: {engine}"
+        );
+        assert!(
+            !engine.contains("NOT ALL ON ONE ENGINE"),
+            "{name}: {engine}"
+        );
+        assert!(
+            matches!(p["stage"].as_str(), Some("a" | "b" | "c")),
+            "{name}: {}",
+            p["stage"]
+        );
+        // `warmed` is a path where `cig cherry warm` warmed something, and
+        // is shown as no path where it found nothing.
+        if let Some(said) = p["notes"]["warmed"].as_str() {
+            assert_eq!(
+                said.starts_with("warmed "),
+                p["no_path"]["warmed"].is_null(),
+                "{name}: {said}: {}",
+                p["no_path"]
+            );
+        }
+    }
+    if native {
+        // `hello` has no loop and no function: there is nothing to warm.
+        assert_eq!(
+            programs[0]["no_path"]["warmed"], "`cig cherry warm` found nothing to warm",
+            "{}",
+            programs[0]["notes"]
+        );
+    }
+    if native {
+        let looped = &programs[1];
+        assert_eq!(
+            looped["notes"]["compiled"], "a stage c program",
+            "{}",
+            looped["notes"]
+        );
+        assert!(
+            looped["notes"]["warmed"]
+                .as_str()
+                .unwrap()
+                .starts_with("warmed loop.cig"),
+            "{}",
+            looped["notes"]
+        );
+        assert!(looped["no_path"].as_object().unwrap().is_empty());
+        // A build with no flag makes the stage `--stage c` does.
+        assert_eq!(looped["stage"], "c");
+    }
+    // Both are among the shortest of the run, so both are run once.
+    let first = v["first"].as_array().unwrap();
+    assert_eq!(first.len(), 2, "{first:?}");
+    for p in first {
+        let name = p["name"].as_str().unwrap();
+        for side in ["first", "first-vm"] {
+            assert!(
+                timed(&p["sides"][side], &format!("{name} ({side})"), 5),
+                "{name} ({side})\n{err}"
+            );
+        }
+    }
+    // Every user side is decided.
+    let lines = v["gate"]["lines"].as_array().unwrap();
+    let decided: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|l| (l["program"].as_str().unwrap(), l["side"].as_str().unwrap()))
+        .collect();
+    for want in [
+        ("hello", "run"),
+        ("hello", "build"),
+        ("loop", "run"),
+        ("loop", "build"),
+    ] {
+        assert!(decided.contains(&want), "{want:?} in {decided:?}");
+    }
+    assert_eq!(decided.iter().filter(|d| d.1 == "first").count(), 2);
+    for l in lines {
+        let verdict = l["verdict"].as_str().unwrap();
+        assert!(
+            ["held", "not significant", "known"].contains(&verdict),
+            "{l}"
+        );
+        assert!(l["held_to"].is_string() && l["ratio"].is_number(), "{l}");
+    }
+    // With a row for every gap nothing fails, and the run says so with 0.
+    assert_eq!(v["gate"]["failures"].as_array().unwrap().len(), 0, "{err}");
+    assert_eq!(v["gate"]["undecided"], false);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    // The report is beside the JSON, on standard error.
+    assert!(
+        err.contains(&format!(
+            "cigcompile bench --auto, cig {} (main), ",
+            cigscript::VERSION
+        )),
+        "{err}"
+    );
+    assert!(err.contains("bytecode ms"), "{err}");
+    assert!(err.contains("settle: 3 runs of `cig run`"), "{err}");
+    assert!(err.contains("the auto gate passes"), "{err}");
+    // Nothing is left in the temp folder.
+    let left: Vec<_> = fs::read_dir(s.path().join("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A path that prints a wrong answer fails the run by itself: here the
+/// stand-in is wrong only where `CIG_NATIVE=0` is set, which is the
+/// `bytecode` side's timed runs, and every gap has a row.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_fails_on_a_wrong_path_alone() {
+    let s = Sandbox::new();
+    let known = every_gap_is_known(&s);
+    let cig = stand_in(&s, "[ \"${CIG_NATIVE:-}\" = 0 ]");
+    let o = auto(
+        &s,
+        Path::new(RT),
+        &[
+            "--only",
+            "loop",
+            "--runs",
+            "5",
+            "--known",
+            &known,
+            "--cig",
+            cig.to_str().unwrap(),
+        ],
+    );
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    let p = &v["programs"][0];
+    let why = p["sides"]["bytecode"]["wrong"].as_str().unwrap_or_else(|| {
+        panic!("bytecode is not WRONG: {}\n{err}", p["sides"]["bytecode"]);
+    });
+    assert!(
+        why.starts_with("run 0 printed") && why.contains("a wrong answer"),
+        "{why}"
+    );
+    assert!(p["sides"]["bytecode"]["samples_ms"].is_null());
+    assert!(err.contains("bench: loop (bytecode) is WRONG: "), "{err}");
+    // The stand-in is neither the cig beside the compiler nor the release.
+    assert_eq!(v["cig"]["which"], "other");
+    // `run` was timed and has its samples: nothing of it is wrong.
+    assert!(timed(&p["sides"]["run"], "loop (run)", 5), "{err}");
+    // A plain build took the cig beside the compiler, which is not the
+    // stand-in: it is timed, shown and not judged.
+    assert!(timed(&p["sides"]["build"], "loop (build)", 5), "{err}");
+    assert!(
+        p["not_judged"]["build"]
+            .as_str()
+            .is_some_and(|w| w.contains("and the paths ran on sha256")),
+        "{}",
+        p["not_judged"]
+    );
+    let build = v["gate"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["side"] == "build")
+        .unwrap();
+    assert_eq!(build["verdict"], "other cig", "{build}");
+    assert!(err.contains("ANOTHER cig than the paths ran on"), "{err}");
+    if cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        // `warmed` is a path here, so `run` has something to be held to
+        // and the gate itself fails nothing: the exit is the WRONG side's.
+        assert_eq!(
+            v["gate"]["failures"].as_array().unwrap().len(),
+            0,
+            "{}",
+            v["gate"]["failures"]
+        );
+    }
+    assert_eq!(o.status.code(), Some(1), "{err}");
+}
+
+/// A stand-in for `cig` whose every `run` prints a wrong answer: each side
+/// that runs it is WRONG before anything is timed, and the run fails.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_fails_on_a_wrong_answer() {
+    let s = Sandbox::new();
+    let cig = stand_in(&s, "true");
+    let o = auto(
+        &s,
+        Path::new(RT),
+        &[
+            "--only",
+            "hello",
+            "--runs",
+            "5",
+            "--cig",
+            cig.to_str().unwrap(),
+        ],
+    );
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    let v = json_of(&o);
+    let sides = &v["programs"][0]["sides"];
+    for side in ["bytecode", "warmed", "run"] {
+        let why = sides[side]["wrong"].as_str().unwrap_or_else(|| {
+            panic!("{side} is not WRONG: {}", sides[side]);
+        });
+        assert!(why.contains("a wrong answer"), "{side}: {why}");
+        assert!(sides[side]["median_ms"].is_null(), "{side} has a time");
+        assert!(sides[side]["samples_ms"].is_null(), "{side} has samples");
+        assert!(
+            err.contains(&format!("bench: hello ({side}) is WRONG: ")),
+            "{side}: {err}"
+        );
+    }
+    assert!(
+        sides["run"]["wrong"]
+            .as_str()
+            .unwrap()
+            .starts_with("settling run 1 printed"),
+        "{}",
+        sides["run"]
+    );
+    // A stand-in is no runtime: there is no stage c program to build on it.
+    assert!(
+        sides["compiled"]["absent"]
+            .as_str()
+            .unwrap()
+            .contains("runs no stage c program"),
+        "{}",
+        sides["compiled"]
+    );
+    // With nothing timed there is no shortest program to run once.
+    assert_eq!(v["first"].as_array().unwrap().len(), 0);
+    let failures = text(&serde_json::to_vec(&v["gate"]["failures"]).unwrap());
+    assert!(
+        failures.contains("hello (run) was not timed: WRONG: "),
+        "{failures}"
+    );
+}
+
+/// The known gaps and the run before are read before anything runs, and a
+/// file that cannot be read as written is a usage error, never a pass.
+#[test]
+fn auto_refuses_files_it_cannot_read() {
+    let s = Sandbox::new();
+    let row = "[[gap]]\nside = \"run\"\nprogram = \"*\"\ncause = \"c\"\n";
+    s.write("twice.toml", &format!("{row}most = 2\n\n{row}most = 3\n"));
+    s.write("low.toml", &format!("{row}most = 1.01\n"));
+    s.write("key.toml", &format!("{row}most = 2\nwhy = \"x\"\n"));
+    s.write(
+        "version.toml",
+        &format!("{row}most = 2\nversion = \"next\"\n"),
+    );
+    s.write("stage.toml", &format!("{row}most = 2\nstage = \"b\"\n"));
+    for (file, says) in [
+        ("twice.toml", "twice.toml: row 2 is row 1 again"),
+        ("low.toml", "low.toml: row 1: `most` is 1.01, under 1.05"),
+        ("key.toml", "key.toml: row 1: unknown key `why`"),
+        (
+            "version.toml",
+            "version.toml: row 1: `version` is `next`, not a cig version",
+        ),
+        (
+            "stage.toml",
+            "stage.toml: row 1: `stage` is the stage a build made, and the row is `run`'s",
+        ),
+        ("none.toml", "--known none.toml: "),
+    ] {
+        let o = auto(&s, Path::new(RT), &["--only", "hello", "--known", file]);
+        assert_eq!(o.status.code(), Some(3), "{file}: {}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains(says),
+            "{file}: {}",
+            text(&o.stderr)
+        );
+        assert_eq!(text(&o.stdout), "", "{file}: nothing was run");
+    }
+    // The run before is an `--auto --json` file, or the run is not made.
+    s.write("ok.toml", "");
+    s.write("bench.json", "{\"programs\": []}\n");
+    s.write("words.json", "not json\n");
+    for (file, says) in [
+        (
+            "bench.json",
+            "--against bench.json: not bench --auto --json output",
+        ),
+        (
+            "words.json",
+            "--against words.json: not bench --auto --json output",
+        ),
+        ("no.json", "--against no.json: "),
+    ] {
+        let o = auto(
+            &s,
+            Path::new(RT),
+            &["--only", "hello", "--known", "ok.toml", "--against", file],
+        );
+        assert_eq!(o.status.code(), Some(3), "{file}: {}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains(says),
+            "{file}: {}",
+            text(&o.stderr)
+        );
+        assert_eq!(text(&o.stdout), "", "{file}: nothing was run");
+    }
+    // `--settle` and `--known` are `--auto`'s.
+    let o = s.cc(&["bench", "--settle", "2"]);
+    assert_ne!(o.status.code(), Some(0));
+    let help = text(&s.cc(&["bench", "--help"]).stdout);
+    for flag in ["--auto", "--settle", "--known"] {
+        assert!(help.contains(flag), "{flag} is not in bench --help");
+    }
+}

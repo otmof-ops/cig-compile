@@ -1,0 +1,242 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# The auto report (otmof-ops/cig-script#339, phase 1): is the way a user gets
+# without asking the fastest way cig has? `cigcompile bench --auto` runs each
+# program's three paths (the VM from a kept module, `cig run` after `cig cherry
+# warm`, a stage c program) and the two things a user gets (`cig run` after a
+# few runs, and a plain `cigcompile build`), all on one cig, run by run in
+# turn, and holds each user side to the best path: within 5%, or a gap that
+# `bench/auto.toml` names with its cause and the most it may be. The table goes
+# to the job's summary and the samples to an artifact.
+#
+# IT IS A REPORT, NOT YET A GATE. The rows of `bench/auto.toml` were measured
+# on one developer machine, and a ratio between the tree-walker, the VM and
+# native code is not the same on another CPU. So a pull request's job is
+# `continue-on-error`: it says what it found and fails nothing. Nightly and by
+# hand it ends red when a line is unexplained, for a reader to look at.
+# What turns it into a gate (remove `continue-on-error`, then make the check
+# required):
+#   1. the rows of `bench/auto.toml` measured again from each runner's own
+#      artifact (`auto-main.json`, `auto-release.json`; aarch64 rows take
+#      `arch`), by the rule at the head of that file;
+#   2. after that, a week of nights on both machines with no `UNEXPLAINED`,
+#      `OVER` or `DECIDED NOTHING`.
+#
+# Two legs, in one job a machine, on one musl build of this tree (as a
+# release is built):
+#   main      every side on the cig this tree pins, built from its own
+#             source as its release workflow builds it, and put in
+#             `cig-runtime`'s place beside the compiler, where a plain
+#             `cigcompile build` finds it. This tree's own `cig-runtime`
+#             would not do: it has neither the allocator nor the copy
+#             routines cig's program file gives a musl build, and runs
+#             string work up to eight times slower than what a user gets.
+#             On a pull request a fast subset; nightly and by hand the
+#             whole set.
+#   released  every side on cig's release as `src/digests.rs` pins it: the
+#             compiler is run from a folder with no runtime beside it, so a
+#             plain build fetches the release as a user's would. Its two
+#             binaries change only when the pin does, so it runs at night
+#             (for the trend against the night before) and on a pull request
+#             that changes `src/digests.rs`.
+#
+# It lives here because only this repository builds cig, `cig-cherry` and
+# `cigcompile` together.
+name: auto-gate
+
+on:
+  pull_request:
+    branches: [main]
+    # A change to the docs alone moves no time.
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  schedule:
+    - cron: "29 2 * * *"
+  workflow_dispatch:
+    inputs:
+      released:
+        description: "also run the released leg"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  # The nightly reads the samples of the night before from its artifact.
+  actions: read
+
+# A new push to a pull request cancels its earlier run; a nightly or a run by
+# hand finishes.
+concurrency:
+  group: auto-gate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_RETRY: "10"
+  # The fast subset: five short programs, one a loop, one calls, one on
+  # lists, one on maps, one on strings.
+  FAST: "loop,fib,lists,maps,strings"
+  RUNS: "10"
+
+jobs:
+  report:
+    name: auto (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # A report until its rows come from the runners (the head of this file).
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    env:
+      BIN: target/${{ matrix.target }}/release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request's merge commit and its first parent, to see
+          # whether the pin changed.
+          fetch-depth: 2
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: musl C toolchain (cig builds C on musl, zstd and mimalloc)
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 300 sudo apt-get -o Acquire::Retries=3 update
+          timeout 300 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools
+          rustup target add "${{ matrix.target }}"
+      - name: build cigcompile, cig-runtime and cig-cherry, as a release is built
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --bins --target "${{ matrix.target }}"
+      - name: which legs
+        id: legs
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED: ${{ inputs.released }}
+        run: |
+          set -euo pipefail
+          released=false
+          case "$EVENT" in
+            schedule) released=true ;;
+            workflow_dispatch) released="${ASKED:-false}" ;;
+            pull_request)
+              if git diff --name-only HEAD^1 HEAD | grep -qx 'src/digests.rs'; then released=true; fi ;;
+          esac
+          echo "released=$released" | tee -a "$GITHUB_OUTPUT"
+      - name: the end-to-end tests of the report, where a plain build finds a runtime beside the compiler
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: cargo test --release --locked --target "${{ matrix.target }}" --test bench_front auto_
+      - name: the pinned cig, built as its release is, in the runtime's place
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          pin=$(sed -nE 's/^cigscript = .*(rev|tag) = "([^"]+)".*/\2/p' Cargo.toml)
+          [ -n "$pin" ] || { echo "::error::Cargo.toml names no commit or tag for cigscript"; exit 1; }
+          src="$RUNNER_TEMP/cig-script" out="$RUNNER_TEMP/cig-target"
+          git clone --quiet --filter=blob:none https://github.com/otmof-ops/cig-script "$src"
+          git -C "$src" -c advice.detachedHead=false checkout --quiet "$pin"
+          (cd "$src" && rustup target add "$TARGET" && CARGO_TARGET_DIR="$out" cargo build --release --locked --target "$TARGET" --bin cig)
+          cp "$out/$TARGET/release/cig" "$BIN/cig-runtime"
+          echo "the main leg runs on cig at $pin: $("$BIN/cig-runtime" --version)"
+      - name: the run before
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: auto-gate-${{ matrix.os }}
+        run: |
+          # The last nightly that kept its samples; the first night has none.
+          prev=$(gh run list --workflow auto-gate.yml --event schedule --status completed --limit 20 --json databaseId --jq '.[].databaseId' |
+            while read -r id; do
+              if gh run download "$id" --name "$ARTIFACT" --dir before 2>/dev/null; then echo "$id"; break; fi
+            done) || true
+          if [ -n "$prev" ]; then echo "the run before: $prev"; ls before; else echo "no run before: this is the first night"; fi
+      - name: the main leg
+        id: main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
+        run: |
+          set -uo pipefail
+          args=(bench --auto --runs "$RUNS" --markdown --json)
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -s before/auto-main.json ]; then args+=(--against before/auto-main.json); fi
+          # The samples on stdout, the table on stderr.
+          "$BIN/cigcompile" "${args[@]}" > auto-main.json 2> auto-main.md
+          status=$?
+          cat auto-main.md >> "$GITHUB_STEP_SUMMARY"
+          cat auto-main.md
+          case "$status" in
+            0) ;;
+            3) echo "::error::the auto report could not be made on the main leg (exit 3): see the message above" ;;
+            4) echo "::error::the auto report decided nothing on the main leg (exit 4): noise excused more than half of it" ;;
+            *) echo "::error::the auto report failed on the main leg (exit $status): see the table in the job's summary" ;;
+          esac
+          exit "$status"
+      - name: the released leg
+        if: always() && steps.legs.outputs.released == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIGSCRIPT_HOME: ${{ runner.temp }}/released
+          ALONE: ${{ runner.temp }}/alone
+          ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
+        run: |
+          set -uo pipefail
+          # The compiler with no runtime beside it, as a user who has
+          # cigcompile alone: a plain build fetches cig's release.
+          mkdir -p "$ALONE"
+          cp "$BIN/cigcompile" "$BIN/cig-cherry" "$ALONE/"
+          # `fetch` keeps the asset only at its pinned sha256, at
+          # <cig home>/cigcompile/runtimes/<version>/<asset>/cig.
+          if ! "$ALONE/cigcompile" fetch; then
+            echo "::error::cig's release could not be fetched"
+            exit 1
+          fi
+          found=$(find "$CIGSCRIPT_HOME/cigcompile/runtimes" -type f -name cig)
+          if [ "$(printf '%s\n' "$found" | grep -c .)" != 1 ]; then
+            echo "::error::expected one fetched cig under $CIGSCRIPT_HOME/cigcompile/runtimes, found: ${found:-none}"
+            exit 1
+          fi
+          args=(bench --auto --runs "$RUNS" --markdown --json --cig "$found")
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          if [ -s before/auto-release.json ]; then args+=(--against before/auto-release.json); fi
+          "$ALONE/cigcompile" "${args[@]}" > auto-release.json 2> auto-release.md
+          status=$?
+          cat auto-release.md >> "$GITHUB_STEP_SUMMARY"
+          cat auto-release.md
+          case "$status" in
+            0) ;;
+            3) echo "::error::the auto report could not be made on the released leg (exit 3): see the message above" ;;
+            4) echo "::error::the auto report decided nothing on the released leg (exit 4): noise excused more than half of it" ;;
+            *) echo "::error::the auto report failed on the released leg (exit $status): see the table in the job's summary" ;;
+          esac
+          exit "$status"
+      - name: the samples and the tables
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-gate-${{ matrix.os }}
+          path: |
+            auto-main.json
+            auto-main.md
+            auto-release.json
+            auto-release.md
+          if-no-files-found: warn
+          retention-days: 90

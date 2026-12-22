@@ -8,6 +8,7 @@
 //! `cig run` (CigScript's docs/PROGRAMS.md).
 
 mod audit;
+mod autogate;
 mod bench;
 mod benchgate;
 mod build;
@@ -174,7 +175,9 @@ struct BenchArgs {
     #[arg(conflicts_with = "set")]
     script: Option<PathBuf>,
     /// The most samples per program and side, after a warm-up run (a side
-    /// stops sooner once it has three and has run three seconds).
+    /// stops sooner once it has three and has run three seconds; with
+    /// `--auto`, once every side of the program has five and it has had
+    /// three seconds a side).
     #[arg(long, default_value_t = 10)]
     runs: usize,
     /// Run the Python, Node and Rust references too, where they are installed.
@@ -229,9 +232,18 @@ struct BenchArgs {
     /// Only the cases of these groups (comma separated).
     #[arg(long, value_delimiter = ',', value_name = "GROUPS")]
     group: Vec<String>,
-    /// The cig that has `cig bench` (default: the runtime programs are built on, so both sides of a case run the same bytes).
+    /// The cig that has `cig bench` (default: the runtime programs are built on, so both sides of a case run the same bytes). With `--auto`: the cig the paths run on (default: `cig-runtime` beside this cigcompile).
     #[arg(long, value_name = "CIG")]
     cig: Option<PathBuf>,
+    /// The auto gate (otmof-ops/cig-script#339): each program's three paths (`bytecode`, `warmed`, `compiled`) and what a user gets without asking (`run`: `cig run` after `--settle` runs; `build`: a plain `cigcompile build`), all on one cig, run by run in turn, each from a home of its own. A user side over 1.05 of the best path by its median and by a Mann-Whitney test of the samples is a gap, and a gap no row of `bench/auto.toml` covers, or one past its row's `most`, exits 1; a run in which noise excused more than half of what was judged exits 4. Takes `--only`, `--runs`, `--cig`, `--known`, `--against` (an earlier `--auto --json`), `--markdown` and `--json`.
+    #[arg(long, conflicts_with_all = ["script", "set", "refs", "runtime", "budgets", "orchestrate", "alloc", "current", "trend", "manifest", "watch", "timings", "stats", "syscalls", "group"])]
+    auto: bool,
+    /// With `--auto`: runs of `cig run` before the `run` side is timed.
+    #[arg(long, value_name = "N", default_value_t = 3, requires = "auto")]
+    settle: usize,
+    /// With `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it.
+    #[arg(long, value_name = "FILE", requires = "auto")]
+    known: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -466,6 +478,18 @@ fn run() -> i32 {
         Some(Command::Package(a)) => package_cmd(&ctx, &a),
         Some(Command::Doctor) => doctor::run(&ctx),
         Some(Command::Report { args }) => installer::report(&args),
+        Some(Command::Bench(a)) if a.auto => bench::auto(
+            &ctx,
+            &bench::AutoOpts {
+                runs: a.runs.max(1),
+                settle: a.settle,
+                only: &a.only,
+                cig: a.cig.as_deref(),
+                known: a.known.as_deref(),
+                against: a.against.first().map(PathBuf::as_path),
+                markdown: a.markdown,
+            },
+        ),
         Some(Command::Bench(a)) if a.trend.is_some() || !a.current.is_empty() => {
             bench::gate_only(&ctx, a.trend.as_deref(), &a.against, &a.current, a.markdown)
         }

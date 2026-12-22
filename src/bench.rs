@@ -19,6 +19,7 @@
 //! table says the stage each is. A budget nothing meets yet is said as "not
 //! yet", never as passed.
 
+use crate::autogate;
 use crate::benchgate;
 use crate::build::exit;
 use crate::runtime::Runtime;
@@ -362,16 +363,7 @@ fn benchmarks(
         }]);
     }
     let Some(dir) = set else {
-        return Ok(SET
-            .iter()
-            .map(|b| Loaded {
-                name: b.name.to_string(),
-                source: b.source.to_string(),
-                expect: b.expect.to_string(),
-                expect5x: b.expect5x.map(|s| s.to_string()),
-                args: b.args.iter().map(|a| a.to_string()).collect(),
-            })
-            .collect());
+        return Ok(the_set());
     };
     let mut out = Vec::new();
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -398,6 +390,19 @@ fn benchmarks(
         });
     }
     Ok(out)
+}
+
+/// The set this cigcompile carries.
+fn the_set() -> Vec<Loaded> {
+    SET.iter()
+        .map(|b| Loaded {
+            name: b.name.to_string(),
+            source: b.source.to_string(),
+            expect: b.expect.to_string(),
+            expect5x: b.expect5x.map(|s| s.to_string()),
+            args: b.args.iter().map(|a| a.to_string()).collect(),
+        })
+        .collect()
 }
 
 /// Run `cig run <script>` once and keep its stdout: the output every
@@ -1270,6 +1275,16 @@ struct Conditions {
 
 impl Conditions {
     fn here(runtime: &Runtime) -> Conditions {
+        Conditions::of(
+            runtime
+                .bytes()
+                .map(|b| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b)))
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The machine, with a runtime's sha256 as given.
+    fn of(runtime_sha256: String) -> Conditions {
         let read = |p: &str| {
             std::fs::read_to_string(p)
                 .ok()
@@ -1300,10 +1315,6 @@ impl Conditions {
             })
             .map(|r| format!("{} {r}", std::env::consts::OS))
             .unwrap_or_else(|| std::env::consts::OS.to_string());
-        let runtime_sha256 = runtime
-            .bytes()
-            .map(|b| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b)))
-            .unwrap_or_default();
         Conditions {
             cpu,
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -2091,9 +2102,1144 @@ fn print_syscalls(json: &str) {
     }
 }
 
+// ----- the auto gate (otmof-ops/cig-script#339, phase 1) -------------------------
+
+/// The programs of the set that take no compute: each times a start, which
+/// every path shares. `bench --auto` leaves them out unless `--only` names
+/// one.
+pub const NO_COMPUTE: &[&str] = &["hello", "startup-0", "startup-1", "startup-10"];
+
+/// The known gaps this build carries (`--known` reads another file).
+const KNOWN_GAPS: &str = include_str!("../bench/auto.toml");
+
+/// How many programs are also run once (`first` against `first-vm`): the
+/// shortest of the run.
+const RUN_ONCE: usize = 3;
+
+/// The exit code of an `--auto` run that decided nothing: nothing failed,
+/// and noise excused more than half of what was judged. A number of its
+/// own: a run that could not be made exits 3, and is to be put right, where
+/// this one is to be made again on a quieter machine.
+pub const UNDECIDED: i32 = 4;
+
+/// What a child of an `--auto` run must not inherit: each chooses an
+/// engine, a budget, a runtime or the code a build makes, where the run is
+/// to measure what a user gets.
+const NOT_INHERITED: &[&str] = &[
+    "CIG_ENGINE",
+    "CIG_NATIVE",
+    "CIG_MAX_STEPS",
+    "CIG_MAX_ALLOC",
+    "CIG_AUTO_LOWER",
+    "CIG_VALIDATE",
+    "CIG_INTERNAL_FEEDBACK",
+    "CIG_KEYS_DIR",
+    "CIG_UPDATE_MANIFEST",
+    "CIGCOMPILE_RUNTIME",
+    "CIGCOMPILE_BODIES",
+    "CIGCOMPILE_OFFLINE",
+    "CIG_TIMINGS_FD",
+    "CIG_STATS_FD",
+];
+
+/// The `PATH` of every side, where the system has one to give: no `cig`
+/// of the caller's is on it for a plain build to take.
+#[cfg(unix)]
+const SIDE_PATH: Option<&str> = Some("/usr/bin:/bin");
+#[cfg(not(unix))]
+const SIDE_PATH: Option<&str> = None;
+
+/// How `bench --auto` was asked for.
+pub struct AutoOpts<'a> {
+    /// The most samples per side, after the round that is thrown away.
+    pub runs: usize,
+    /// Runs of `cig run` before the `run` side is timed.
+    pub settle: usize,
+    /// Only these programs of the set.
+    pub only: &'a [String],
+    /// The cig the paths run on (default: `cig-runtime` beside this
+    /// cigcompile).
+    pub cig: Option<&'a Path>,
+    /// The known gaps (default: `bench/auto.toml` as this build carries it).
+    pub known: Option<&'a Path>,
+    /// An earlier run's `--json`: a failing line says what both sides were
+    /// in it.
+    pub against: Option<&'a Path>,
+    pub markdown: bool,
+}
+
+/// One side of one program while it is being measured.
+struct Lane {
+    name: &'static str,
+    home: PathBuf,
+    how: How,
+    samples: Vec<f64>,
+    /// Why it has no time: WRONG, or it cannot be had.
+    ended: Option<Side>,
+    /// What is worth knowing about it (what `warm` said, the stage built).
+    note: Option<String>,
+    /// Why it is timed and is no path (`warmed` with nothing to warm).
+    no_path: Option<String>,
+    /// Why it is timed and not judged (`build` on another cig).
+    not_judged: Option<String>,
+}
+
+/// How a side runs.
+enum How {
+    /// `cig run <script>`, with these arguments before the script and this
+    /// variable set.
+    Cig {
+        before: &'static [&'static str],
+        set: Option<(&'static str, &'static str)>,
+    },
+    /// A built program.
+    Program(PathBuf),
+}
+
+impl Lane {
+    fn new(name: &'static str, home: PathBuf, how: How) -> Lane {
+        Lane {
+            name,
+            home,
+            how,
+            samples: Vec::new(),
+            ended: None,
+            note: None,
+            no_path: None,
+            not_judged: None,
+        }
+    }
+}
+
+/// One program of an `--auto` run: its sides, and what was noted of them.
+#[derive(Default)]
+struct AutoRow {
+    name: String,
+    sides: Vec<(&'static str, Side)>,
+    notes: Vec<(&'static str, String)>,
+    no_path: Vec<(String, String)>,
+    not_judged: Vec<(String, String)>,
+    /// The stage the plain build made.
+    stage: Option<String>,
+}
+
+impl AutoRow {
+    fn of(name: &str, lanes: Vec<Lane>, stage: Option<String>) -> AutoRow {
+        let mut row = AutoRow {
+            name: name.to_string(),
+            stage,
+            ..AutoRow::default()
+        };
+        for lane in lanes {
+            let timed = lane.ended.is_none();
+            let side = lane
+                .ended
+                .unwrap_or_else(|| Side::Timed(Stats::of(&lane.samples, None)));
+            row.sides.push((lane.name, side));
+            if let Some(n) = lane.note {
+                row.notes.push((lane.name, n));
+            }
+            if let Some(why) = lane.no_path.filter(|_| timed) {
+                row.no_path.push((lane.name.to_string(), why));
+            }
+            if let Some(why) = lane.not_judged.filter(|_| timed) {
+                row.not_judged.push((lane.name.to_string(), why));
+            }
+        }
+        row
+    }
+
+    fn median(&self, side: &str) -> Option<f64> {
+        self.sides
+            .iter()
+            .find(|(n, _)| *n == side)
+            .and_then(|(_, s)| s.stats())
+            .map(|s| s.median)
+    }
+
+    /// As the gate reads it. A WRONG side has no time there either; the
+    /// run fails on it apart from the gate.
+    fn decided(&self) -> autogate::Program {
+        autogate::Program {
+            name: self.name.clone(),
+            sides: self
+                .sides
+                .iter()
+                .map(|(n, s)| {
+                    let t = match s {
+                        Side::Timed(st) => autogate::Timing::Timed {
+                            median: st.median,
+                            cv: st.cv,
+                            samples: st.raw.clone(),
+                        },
+                        Side::Wrong(why) => autogate::Timing::Absent(format!("WRONG: {why}")),
+                        Side::Absent(why) => autogate::Timing::Absent(why.clone()),
+                    };
+                    (n.to_string(), t)
+                })
+                .collect(),
+            no_path: self.no_path.clone(),
+            not_judged: self.not_judged.clone(),
+            stage: self.stage.clone(),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let pairs = |list: &[(String, String)]| {
+            list.iter()
+                .map(|(n, s)| (n.clone(), serde_json::Value::from(s.as_str())))
+                .collect::<serde_json::Map<_, _>>()
+        };
+        serde_json::json!({
+            "name": self.name, "stresses": stresses(&self.name),
+            "sides": self.sides.iter().map(|(n, s)| (n.to_string(), side_json(s))).collect::<serde_json::Map<_, _>>(),
+            "notes": self.notes.iter().map(|(n, s)| (n.to_string(), serde_json::Value::from(s.as_str()))).collect::<serde_json::Map<_, _>>(),
+            "no_path": pairs(&self.no_path), "not_judged": pairs(&self.not_judged),
+            "stage": self.stage,
+            "best": self.decided().best().map(|b| b.0),
+        })
+    }
+}
+
+/// The first line of what a command said, for a reason.
+fn first_line(s: &str) -> String {
+    clip(
+        s.lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim(),
+    )
+}
+
+/// Wait for what `cig run` on `auto` leaves behind. A script's first run
+/// leaves a `.seen` mark beside the modules; its second starts `cig
+/// __lower` as its last act, and that process holds a `.lowering` marker
+/// while it works and takes both away when the module is kept. So after a
+/// second run the lowering is over when neither is there: the `.seen`
+/// mark covers the moment before the child has made its marker. A user's
+/// runs are seconds apart; the harness's are not, so it waits, ten seconds
+/// at most. Nothing is run and nothing is set.
+fn settled(home: &Path) {
+    fn marked(dir: &Path, depth: usize) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        entries.filter_map(|e| e.ok()).any(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                depth > 0 && marked(&p, depth - 1)
+            } else {
+                p.extension()
+                    .is_some_and(|x| x == "lowering" || x == "seen")
+            }
+        })
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while marked(home, 6) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The order the sides of a round run in: turned by one each round, and
+/// backwards every other round, so that no side always follows the same
+/// one.
+fn round_order(n: usize, round: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).map(|k| (k + round) % n).collect();
+    if round % 2 == 1 {
+        order.reverse();
+    }
+    order
+}
+
+/// Rounds over the sides that can still be timed: a round runs each once
+/// ([`round_order`]), and the first round is thrown away. Every run's
+/// output is held to `expect`; a side that prints anything else is WRONG
+/// and is run no more. It stops at `runs` samples a side, or sooner once
+/// every side has enough for the gate's test and the program has had
+/// [`PER_SIDE`] for each of its sides.
+fn rounds(
+    lanes: &mut [Lane],
+    runs: usize,
+    expect: &str,
+    mut command: impl FnMut(&Lane, usize) -> (Command, Option<PathBuf>),
+) {
+    let expect = lines(expect);
+    let started = Instant::now();
+    for round in 0..=runs.max(1) {
+        let live = lanes.iter().filter(|l| l.ended.is_none()).count();
+        if live == 0 {
+            break;
+        }
+        let enough = lanes
+            .iter()
+            .filter(|l| l.ended.is_none())
+            .all(|l| l.samples.len() >= benchgate::MIN_SAMPLES);
+        if enough && started.elapsed() > PER_SIDE * live as u32 {
+            break;
+        }
+        for k in round_order(lanes.len(), round) {
+            let lane = &mut lanes[k];
+            if lane.ended.is_some() {
+                continue;
+            }
+            let (mut c, scratch) = command(lane, round);
+            match measure(&mut c) {
+                Ok(m) if lines(&m.stdout) == expect => {
+                    if round > 0 {
+                        lane.samples.push(m.ms);
+                    }
+                }
+                Ok(m) => {
+                    lane.ended = Some(Side::Wrong(format!(
+                        "run {round} printed {:?}, not {:?}",
+                        clip(&m.stdout),
+                        clip(&expect)
+                    )))
+                }
+                Err(e) => lane.ended = Some(Side::Wrong(e)),
+            }
+            if let Some(dir) = scratch {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// A file's sha256, hex.
+fn sha256_of(path: &Path) -> Option<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|b| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b)))
+}
+
+/// The medians of an earlier `bench --auto --json`, side by side.
+fn medians_before(path: &Path) -> Result<Vec<autogate::Before>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text.trim())
+        .map_err(|e| format!("not bench --auto --json output: {e}"))?;
+    if v["auto"] != true || !v["programs"].is_array() {
+        return Err("not bench --auto --json output".into());
+    }
+    let mut out = Vec::new();
+    for list in ["programs", "first"] {
+        for p in v[list].as_array().into_iter().flatten() {
+            let (Some(name), Some(sides)) = (p["name"].as_str(), p["sides"].as_object()) else {
+                continue;
+            };
+            for (side, s) in sides {
+                if let Some(ms) = s["median_ms"].as_f64() {
+                    out.push(autogate::Before {
+                        program: name.to_string(),
+                        side: side.clone(),
+                        ms,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The engines of a home's newest `n` runs, as cig's own records have
+/// them, each with how many runs it had.
+fn engines_of(
+    cig: &Path,
+    env: &dyn Fn(&mut Command, &Path),
+    home: &Path,
+    n: usize,
+) -> Vec<(String, usize)> {
+    let mut c = Command::new(cig);
+    env(&mut c, home);
+    c.current_dir(home).args(["--json", "runs"]);
+    let said = c.stdout(Stdio::piped()).stderr(Stdio::null()).output();
+    let runs = said
+        .ok()
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+    let mut engines: Vec<(String, usize)> = Vec::new();
+    // The newest record is first.
+    for r in runs
+        .as_ref()
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .take(n)
+    {
+        let engine = match &r["engine"] {
+            serde_json::Value::Null => continue,
+            e => e.to_string(),
+        };
+        match engines.iter_mut().find(|(e, _)| *e == engine) {
+            Some((_, k)) => *k += 1,
+            None => engines.push((engine, 1)),
+        }
+    }
+    engines
+}
+
+/// `cigcompile bench --auto`: every path and what a user gets, measured
+/// side by side on one cig, and held by `src/autogate.rs`.
+pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
+    let (known_text, known_from) = match o.known {
+        None => (
+            KNOWN_GAPS.to_string(),
+            "bench/auto.toml, as this cigcompile was built".to_string(),
+        ),
+        Some(p) => match std::fs::read_to_string(p) {
+            Ok(t) => (t, p.display().to_string()),
+            Err(e) => {
+                eprintln!("bench: --known {}: {e}", p.display());
+                return exit::USAGE;
+            }
+        },
+    };
+    let gaps = match autogate::Gaps::parse(&known_text) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("bench: --auto: {known_from}: {e}");
+            return exit::USAGE;
+        }
+    };
+    let before = match o.against.map(|p| (p, medians_before(p))) {
+        None => Vec::new(),
+        Some((_, Ok(b))) => b,
+        Some((p, Err(e))) => {
+            eprintln!("bench: --against {}: {e}", p.display());
+            return exit::USAGE;
+        }
+    };
+    let me = std::env::current_exe().expect("this program's path");
+    let beside = me.parent().map(Path::to_path_buf).unwrap_or_default();
+    let host = crate::runtime::host();
+    let beside_cig = beside.join(format!("cig-runtime{}", std::env::consts::EXE_SUFFIX));
+    let beside_cig = std::fs::canonicalize(&beside_cig).unwrap_or(beside_cig);
+    // The cig is read, not held to the version this compiler pins: the
+    // paths that only run it (`bytecode`, `warmed`, `run`) run whatever cig
+    // it is, and the report says which. `compiled` builds on it, and that
+    // build holds it to the pin.
+    let cig_path = o
+        .cig
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+        .unwrap_or_else(|| beside_cig.clone());
+    let (cig_version, cig_sha256, runs_c) = match std::fs::read(&cig_path) {
+        Ok(bytes) => (
+            cigscript::program::runtime_version(&bytes).unwrap_or_else(|| "unknown".into()),
+            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
+            cigscript::program::runtime_runs(&bytes, cigscript::program::Stage::C),
+        ),
+        Err(e) => {
+            eprintln!(
+                "bench: --auto: cannot read the cig {}: {e}\nbench: --auto: build cig-runtime beside this cigcompile, or give a cig with --cig",
+                cig_path.display()
+            );
+            return exit::USAGE;
+        }
+    };
+    let conditions = Conditions::of(cig_sha256);
+    // Which cig: cig's release for this machine, by the sha256 this
+    // compiler pins; the one built beside this compiler; or another.
+    let released = crate::digests::of(&crate::fetch::asset_file(host))
+        .is_some_and(|d| d == conditions.runtime_sha256);
+    let which = if released {
+        "release"
+    } else if cig_path == beside_cig {
+        "main"
+    } else {
+        "other"
+    };
+    let cherry = beside.join(format!("cig-cherry{}", std::env::consts::EXE_SUFFIX));
+
+    let all = the_set();
+    for n in o.only {
+        if !all.iter().any(|b| b.name == *n) {
+            eprintln!("bench: --only {n}: no such benchmark");
+            return exit::USAGE;
+        }
+    }
+    let set: Vec<Loaded> = all
+        .into_iter()
+        .filter(|b| match o.only.is_empty() {
+            true => !NO_COMPUTE.contains(&b.name.as_str()),
+            false => o.only.contains(&b.name),
+        })
+        .collect();
+
+    let root = std::env::temp_dir().join(format!("cigcompile-bench-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // Every side's variables: a home of its own, the same short `PATH`, and
+    // nothing that chooses an engine, a budget or a runtime. A user's shell
+    // has none of those, and the paths are run with the user's settings
+    // too, so a side differs from another only by the way it runs. Three
+    // are set that a user's shell does not have, the same on every side:
+    // the seal key in a file (never the keyring), no report, no doctor.
+    let env = |c: &mut Command, home: &Path| {
+        for v in NOT_INHERITED {
+            c.env_remove(v);
+        }
+        if let Some(path) = SIDE_PATH {
+            c.env("PATH", path);
+        }
+        c.env("HOME", home)
+            .env("CIGSCRIPT_HOME", home.join(".cigscript"))
+            .env("CIGO_HOME", home.join(".cig-orchestrator"))
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
+            .env("CIG_SEAL_KEY", "file")
+            .env("CIG_REPORTS", "never")
+            .env("CIG_DOCTOR", "0")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null());
+    };
+    // One home for every plain build of the run, so a runtime a user's
+    // build fetches is fetched once.
+    let builder = root.join("builder");
+    let mut user_runtime: Option<(PathBuf, String, String)> = None;
+    // The engine, or engines, of each program's timed `run`s.
+    let mut run_engines: Vec<String> = Vec::new();
+    let mut work_n = 0usize;
+    let mut rows: Vec<AutoRow> = Vec::new();
+    for b in &set {
+        let (name, source, expect, args) = (&b.name, &b.source, &b.expect, &b.args);
+        let file = format!("{name}.cig");
+        let base = root.join(name);
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).expect("a temp folder");
+        let script = src.join(&file);
+        std::fs::write(&script, source).expect("write the script");
+        // A folder of its own for every run, with the script in it.
+        let mut fresh = || {
+            work_n += 1;
+            let work = base.join("work").join(work_n.to_string());
+            std::fs::create_dir_all(&work).expect("a run folder");
+            std::fs::write(work.join(&file), source).expect("the script");
+            work
+        };
+        let home = |side: &str| base.join("home").join(side);
+        // `cig <words> <script> [-- args]` in a fresh folder.
+        let cig_cmd = |home: &Path, words: &[&str], work: &Path, script_args: bool| {
+            let mut c = Command::new(&cig_path);
+            env(&mut c, home);
+            c.current_dir(work).args(words).arg(&file);
+            if script_args && !args.is_empty() {
+                c.arg("--").args(args);
+            }
+            c
+        };
+        // A run before anything is timed: its output is the `.expect` file's,
+        // or the side is WRONG.
+        let check = |mut c: Command, what: &str| -> Result<(), Side> {
+            match measure(&mut c) {
+                Err(e) => Err(Side::Wrong(format!("{what}: {e}"))),
+                Ok(m) if lines(&m.stdout) != lines(expect) => Err(Side::Wrong(format!(
+                    "{what} printed {:?}, not {:?}",
+                    clip(&m.stdout),
+                    clip(expect)
+                ))),
+                Ok(_) => Ok(()),
+            }
+        };
+        // `cigcompile --json build <script> -o <program> <flags>`: what
+        // was built (its runtime), or why not.
+        let build = |home: &Path, out: &Path, flags: &[&std::ffi::OsStr]| {
+            let mut c = Command::new(&me);
+            env(&mut c, home);
+            c.arg("--json")
+                .arg("build")
+                .arg(&script)
+                .arg("-o")
+                .arg(out)
+                .args(flags);
+            let out = c
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("the build did not start: {e}"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let said = |key: &str| {
+                stdout
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .find(|v| v.get(key).is_some())
+            };
+            if !out.status.success() {
+                // With `--json` a build says why it failed as a diagnostic
+                // on standard output.
+                let why = match said("message") {
+                    // The hint is where a build says what it found and
+                    // could not use (a release it could not fetch).
+                    Some(d) => format!(
+                        "{}: {}{}",
+                        d["code"].as_str().unwrap_or("error"),
+                        d["message"].as_str().unwrap_or_default(),
+                        d["hint"]
+                            .as_str()
+                            .map(|h| format!(" ({})", h.chars().take(400).collect::<String>()))
+                            .unwrap_or_default()
+                    ),
+                    None => {
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        first_line(if err.trim().is_empty() { &stdout } else { &err })
+                    }
+                };
+                return Err(format!("the build failed: {why}"));
+            }
+            Ok::<serde_json::Value, String>(said("program").unwrap_or(serde_json::Value::Null))
+        };
+        // The stage of a built program, from its own record.
+        let stage_of =
+            |program: &Path| crate::build::stage_at(program).map(|s| s.as_str().to_string());
+        let exe = |side: &str| {
+            base.join("bin")
+                .join(format!("{name}-{side}{}", std::env::consts::EXE_SUFFIX))
+        };
+
+        // bytecode: the module kept by one run on the VM, then `cig run
+        // --engine vm` with native code off. The flag is what makes it this
+        // path on any cig: a cig whose `auto` is the default runs a kept
+        // module on the VM by itself, and cig 1.25.0 as released, whose
+        // default is the tree-walker, does not.
+        let mut bytecode = Lane::new(
+            "bytecode",
+            home("bytecode"),
+            How::Cig {
+                before: &["--engine", "vm"],
+                set: Some(("CIG_NATIVE", "0")),
+            },
+        );
+        let kept = cig_cmd(&bytecode.home, &["run", "--engine", "vm"], &fresh(), true);
+        bytecode.ended = check(kept, "the run that keeps the module").err();
+
+        // warmed: the module kept, `cig cherry warm`, then `cig run`. cig
+        // looks for `cig-cherry` on `PATH` and then in its own home's
+        // `bin`: the one built beside this cigcompile is put there.
+        let mut warmed = Lane::new(
+            "warmed",
+            home("warmed"),
+            How::Cig {
+                before: &[],
+                set: None,
+            },
+        );
+        if !cherry.is_file() {
+            warmed.ended = Some(Side::Absent(format!(
+                "no cig-cherry beside this cigcompile ({})",
+                cherry.display()
+            )));
+        } else {
+            let bin = warmed.home.join(".cigscript").join("bin");
+            let placed = bin.join(format!("cig-cherry{}", std::env::consts::EXE_SUFFIX));
+            let put = std::fs::create_dir_all(&bin).and_then(|()| {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(&cherry, &placed)
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::copy(&cherry, &placed).map(|_| ())
+                }
+            });
+            if let Err(e) = put {
+                warmed.ended = Some(Side::Absent(format!(
+                    "cig-cherry could not be put in the side's home: {e}"
+                )));
+            }
+        }
+        if warmed.ended.is_none() {
+            let kept = cig_cmd(&warmed.home, &["run", "--engine", "vm"], &fresh(), true);
+            warmed.ended = check(kept, "the run that keeps the module").err();
+        }
+        if warmed.ended.is_none() {
+            let mut c = cig_cmd(&warmed.home, &["cherry", "warm"], &fresh(), false);
+            match c.stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+                Ok(out) if out.status.success() => {
+                    let said = first_line(&String::from_utf8_lossy(&out.stdout));
+                    // Nothing to warm: the runs that follow are `cig run`
+                    // again. They are timed and shown, and are no path.
+                    if !said.starts_with("warmed ") {
+                        warmed.no_path =
+                            Some("`cig cherry warm` found nothing to warm".to_string());
+                    }
+                    warmed.note = Some(said);
+                }
+                Ok(out) => {
+                    warmed.ended = Some(Side::Absent(format!(
+                        "cig cherry warm: exit {}: {}",
+                        out.status
+                            .code()
+                            .map_or("by a signal".to_string(), |c| c.to_string()),
+                        first_line(&String::from_utf8_lossy(&out.stderr))
+                    )))
+                }
+                Err(e) => {
+                    warmed.ended = Some(Side::Absent(format!("cig cherry warm did not start: {e}")))
+                }
+            }
+        }
+
+        // compiled: `cigcompile build --stage c --runtime CIG`.
+        let mut compiled = Lane::new("compiled", home("compiled"), How::Program(exe("c")));
+        if !runs_c {
+            compiled.ended = Some(Side::Absent(format!(
+                "its runtime, cig {cig_version} ({which}), runs no stage c program"
+            )));
+        } else {
+            let flags: [&std::ffi::OsStr; 4] = [
+                "--stage".as_ref(),
+                "c".as_ref(),
+                "--runtime".as_ref(),
+                cig_path.as_os_str(),
+            ];
+            match build(&compiled.home, &exe("c"), &flags) {
+                Ok(_) => {
+                    compiled.note = Some(format!(
+                        "a stage {} program",
+                        stage_of(&exe("c")).as_deref().unwrap_or("?")
+                    ))
+                }
+                Err(e) => compiled.ended = Some(Side::Absent(e)),
+            }
+        }
+
+        // run: what a user gets from `cig run`, after `settle` runs of it
+        // and nothing else. From the second on, each waits for the lowering
+        // it left behind.
+        let mut run = Lane::new(
+            "run",
+            home("run"),
+            How::Cig {
+                before: &[],
+                set: None,
+            },
+        );
+        for i in 1..=o.settle {
+            let c = cig_cmd(&run.home, &["run"], &fresh(), true);
+            if let Err(wrong) = check(c, &format!("settling run {i}")) {
+                run.ended = Some(wrong);
+                break;
+            }
+            if i >= 2 {
+                settled(&run.home);
+            }
+        }
+
+        // build: what a user gets from `cigcompile build`, no flag, and
+        // whatever runtime it finds or fetches. It is judged only when
+        // that runtime is the cig the paths run on.
+        let mut built = Lane::new("build", home("build"), How::Program(exe("u")));
+        let mut stage = None;
+        match build(&builder, &exe("u"), &[]) {
+            Ok(said) => {
+                stage = stage_of(&exe("u"));
+                let took = said["runtime"]["path"].as_str().map(PathBuf::from);
+                let version = said["runtime"]["cig"].as_str().unwrap_or("unknown");
+                let sha = took.as_deref().and_then(sha256_of);
+                built.note = Some(format!(
+                    "a stage {} program on cig {version}",
+                    stage.as_deref().unwrap_or("?")
+                ));
+                let short = |s: &str| s[..s.len().min(12)].to_string();
+                match (&took, &sha) {
+                    (Some(p), Some(sha)) => {
+                        if *sha != conditions.runtime_sha256 {
+                            built.not_judged = Some(format!(
+                                "its runtime is cig {version}, sha256 {}, and the paths ran on sha256 {}",
+                                short(sha),
+                                short(&conditions.runtime_sha256)
+                            ));
+                        }
+                        if user_runtime.is_none() {
+                            user_runtime = Some((p.clone(), version.to_string(), sha.clone()));
+                        }
+                    }
+                    _ => {
+                        built.not_judged =
+                            Some("the build's record names no runtime that can be read".to_string())
+                    }
+                }
+            }
+            Err(e) => built.ended = Some(Side::Absent(e)),
+        }
+
+        let mut lanes = vec![bytecode, warmed, compiled, run, built];
+        rounds(&mut lanes, o.runs, expect, |lane, _| {
+            let work = fresh();
+            let mut c = match &lane.how {
+                How::Cig { before, set } => {
+                    let mut words = vec!["run"];
+                    words.extend_from_slice(before);
+                    let mut c = cig_cmd(&lane.home, &words, &work, true);
+                    if let Some((k, v)) = set {
+                        c.env(k, v);
+                    }
+                    c
+                }
+                How::Program(p) => {
+                    let mut c = Command::new(p);
+                    env(&mut c, &lane.home);
+                    c.current_dir(&work).args(args);
+                    c
+                }
+            };
+            c.stdin(Stdio::null());
+            (c, Some(work))
+        });
+        // Which engine a user's timed runs were on, as cig's own records
+        // say: the newest as many as were timed.
+        if let Some(run) = lanes
+            .iter_mut()
+            .find(|l| l.name == "run" && l.ended.is_none())
+        {
+            let timed = run.samples.len();
+            let engines = engines_of(&cig_path, &env, &run.home, timed);
+            if !engines.is_empty() {
+                let parts: Vec<String> = engines
+                    .iter()
+                    .map(|(e, n)| format!("{e} in {n} of its {timed} timed runs"))
+                    .collect();
+                run_engines.push(
+                    engines
+                        .iter()
+                        .map(|(e, _)| e.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                );
+                run.note = Some(format!(
+                    "{}{}",
+                    parts.join(", "),
+                    if engines.len() > 1 {
+                        ": NOT ALL ON ONE ENGINE"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        rows.push(AutoRow::of(name, lanes, stage));
+        // The homes and the programs of this benchmark are done with; the
+        // script stays for the runs once, below.
+        for dir in ["home", "bin", "work"] {
+            let _ = std::fs::remove_dir_all(base.join(dir));
+        }
+    }
+
+    // A script run once: the shortest programs of the run, each sample the
+    // first run ever in an empty home, on `auto` and with `--engine vm`.
+    let mut shortest: Vec<(&Loaded, f64)> = set
+        .iter()
+        .zip(&rows)
+        .filter_map(|(b, r)| Some((b, r.median("run").or(r.median("bytecode"))?)))
+        .collect();
+    shortest.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut once: Vec<AutoRow> = Vec::new();
+    for (b, _) in shortest.into_iter().take(RUN_ONCE) {
+        let file = format!("{}.cig", b.name);
+        let base = root.join(&b.name);
+        let mut n = 0usize;
+        let mut lanes = vec![
+            Lane::new(
+                autogate::FIRST,
+                base.join("once"),
+                How::Cig {
+                    before: &[],
+                    set: None,
+                },
+            ),
+            Lane::new(
+                autogate::FIRST_VM,
+                base.join("once"),
+                How::Cig {
+                    before: &["--engine", "vm"],
+                    set: None,
+                },
+            ),
+        ];
+        rounds(&mut lanes, o.runs, &b.expect, |lane, _| {
+            n += 1;
+            // The home and the folder are this one run's.
+            let scratch = lane.home.join(n.to_string());
+            let work = scratch.join("work");
+            std::fs::create_dir_all(&work).expect("a run folder");
+            std::fs::write(work.join(&file), &b.source).expect("the script");
+            let How::Cig { before, .. } = &lane.how else {
+                unreachable!("a run once is cig's");
+            };
+            let mut c = Command::new(&cig_path);
+            env(&mut c, &scratch.join("home"));
+            c.current_dir(&work).arg("run").args(*before).arg(&file);
+            if !b.args.is_empty() {
+                c.arg("--").args(&b.args);
+            }
+            (c, Some(scratch))
+        });
+        once.push(AutoRow::of(&b.name, lanes, None));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+
+    let run = autogate::Run {
+        arch: std::env::consts::ARCH.to_string(),
+        cig: which.to_string(),
+        version: cig_version.clone(),
+        whole: o.only.is_empty(),
+        programs: rows.iter().map(AutoRow::decided).collect(),
+        first: once.iter().map(AutoRow::decided).collect(),
+        before,
+    };
+    let report = autogate::decide(&run, &gaps);
+    let short = |s: &str| s[..s.len().min(16)].to_string();
+    // What was the same of every program, counted: a note of a side, or
+    // the stage built.
+    let counted = |items: Vec<String>| -> String {
+        let mut kinds: Vec<(String, usize)> = Vec::new();
+        for item in items {
+            match kinds.iter_mut().find(|(k, _)| *k == item) {
+                Some((_, n)) => *n += 1,
+                None => kinds.push((item, 1)),
+            }
+        }
+        kinds
+            .iter()
+            .map(|(k, n)| format!("{k} ({n} program{})", if *n == 1 { "" } else { "s" }))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let note_of = |r: &AutoRow, side: &str| {
+        r.notes
+            .iter()
+            .find(|(n, _)| *n == side)
+            .map(|(_, note)| note.clone())
+    };
+    let mixed: Vec<&str> = rows
+        .iter()
+        .filter(|r| note_of(r, "run").is_some_and(|n| n.contains("NOT ALL ON ONE ENGINE")))
+        .map(|r| r.name.as_str())
+        .collect();
+    let mut said = vec![
+        conditions.line(&cig_version),
+        format!(
+            "the paths run on {} ({which}): cig {cig_version}, sha256 {}",
+            cig_path.display(),
+            short(&conditions.runtime_sha256)
+        ),
+        match &user_runtime {
+            Some((p, v, sha)) => format!(
+                "a plain `cigcompile build` took {}: cig {v}, sha256 {}: {}",
+                p.display(),
+                short(sha),
+                if *sha == conditions.runtime_sha256 {
+                    "the cig the paths ran on"
+                } else {
+                    "ANOTHER cig than the paths ran on, so `build` is not judged"
+                }
+            ),
+            None => "a plain `cigcompile build` built nothing".to_string(),
+        },
+        format!(
+            "a plain `cigcompile build` made: {}",
+            match counted(rows.iter().filter_map(|r| note_of(r, "build")).collect()) {
+                s if s.is_empty() => "nothing".to_string(),
+                s => s,
+            }
+        ),
+        format!(
+            "cig-cherry: {}",
+            if cherry.is_file() {
+                cherry.display().to_string()
+            } else {
+                "none beside this cigcompile".to_string()
+            }
+        ),
+        format!(
+            "settle: {} run{} of `cig run` before `run` is timed; up to {} samples a side, after a round that is thrown away, a program's sides run by run in turn, the order turned by one each round and backwards every other round",
+            o.settle,
+            if o.settle == 1 { "" } else { "s" },
+            o.runs.max(1)
+        ),
+        format!(
+            "every side runs in a home of its own{}, without {}, and with CIG_SEAL_KEY=file, CIG_REPORTS=never and CIG_DOCTOR=0, which a user's shell does not set; `bytecode` alone sets CIG_NATIVE=0 and passes `--engine vm`",
+            SIDE_PATH.map(|p| format!(" with PATH={p}")).unwrap_or_default(),
+            NOT_INHERITED.join(", ")
+        ),
+        match counted(run_engines) {
+            s if s.is_empty() => "`run`: cig keeps no record of which engine ran".to_string(),
+            s => format!("`run`, by cig's own records: {s}"),
+        },
+        format!(
+            "known gaps: {known_from} ({} row{})",
+            gaps.rows.len(),
+            if gaps.rows.len() == 1 { "" } else { "s" }
+        ),
+    ];
+    if !mixed.is_empty() {
+        said.push(format!(
+            "`run` was NOT ALL ON ONE ENGINE on {}: its time is of two ways to run, and more settling runs would give one",
+            mixed.join(", ")
+        ));
+    }
+    if let Some(p) = o.against {
+        said.push(format!("the run before: {}", p.display()));
+    }
+    let text = autogate::render(&run, &report, &gaps, &said, o.markdown);
+    let failures = report.failures(&run, &gaps);
+    if ctx.json {
+        let runtime_json = |p: &Path, v: &str, sha: &str| serde_json::json!({"path": p.to_string_lossy(), "version": v, "sha256": sha});
+        println!(
+            "{}",
+            serde_json::json!({
+                "auto": true, "runs": o.runs.max(1), "settle": o.settle,
+                "arch": run.arch, "whole": run.whole,
+                "cigcompile": env!("CARGO_PKG_VERSION"),
+                "cig": {"which": which, "path": cig_path.to_string_lossy(), "version": cig_version,
+                        "sha256": conditions.runtime_sha256, "runs_stage_c": runs_c},
+                "build_runtime": user_runtime.as_ref().map(|(p, v, sha)| runtime_json(p, v, sha)),
+                "cig_cherry": cherry.is_file().then(|| cherry.to_string_lossy().into_owned()),
+                "conditions": {"cpu": conditions.cpu, "cores": conditions.cores, "kernel": conditions.kernel,
+                               "governor": conditions.governor, "seal_key": conditions.seal_key,
+                               "path": SIDE_PATH, "not_inherited": NOT_INHERITED},
+                "known_gaps": known_from,
+                "against": o.against.map(|p| p.to_string_lossy().into_owned()),
+                "programs": rows.iter().map(AutoRow::json).collect::<Vec<_>>(),
+                "first": once.iter().map(AutoRow::json).collect::<Vec<_>>(),
+                "gate": report.json(&run, &gaps),
+            })
+        );
+        eprintln!("{text}");
+    } else {
+        println!("{text}");
+    }
+    let mut wrong = false;
+    for r in rows.iter().chain(&once) {
+        for (side, s) in &r.sides {
+            if let Side::Wrong(why) = s {
+                eprintln!("bench: {} ({side}) is WRONG: {why}", r.name);
+                wrong = true;
+            }
+        }
+    }
+    auto_exit(wrong || !failures.is_empty(), report.undecided())
+}
+
+/// What an `--auto` run exits with: a failure is a failure whatever the
+/// noise; a run that failed nothing and decided nothing says so with a
+/// code of its own.
+fn auto_exit(failed: bool, undecided: bool) -> i32 {
+    if failed {
+        exit::DIFFERS
+    } else if undecided {
+        UNDECIDED
+    } else {
+        exit::OK
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_rounds_turn_by_one_and_run_backwards_every_other_round() {
+        assert_eq!(round_order(5, 0), [0, 1, 2, 3, 4]);
+        assert_eq!(round_order(5, 1), [0, 4, 3, 2, 1]);
+        assert_eq!(round_order(5, 2), [2, 3, 4, 0, 1]);
+        assert_eq!(round_order(5, 3), [2, 1, 0, 4, 3]);
+        // Over ten rounds no side always runs straight after the same one.
+        for side in 0..5 {
+            let mut before = std::collections::BTreeSet::new();
+            for round in 0..10 {
+                let order = round_order(5, round);
+                let at = order.iter().position(|k| *k == side).unwrap();
+                before.insert(order[(at + 4) % 5]);
+            }
+            assert!(before.len() > 1, "side {side} always follows {before:?}");
+        }
+        // Every round runs every side once.
+        for round in 0..7 {
+            let mut order = round_order(3, round);
+            order.sort_unstable();
+            assert_eq!(order, [0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn auto_settling_waits_for_the_seen_mark_and_for_the_lowering_marker() {
+        for marker in ["0123.seen", "0123.lowering"] {
+            let home = tempfile::tempdir().unwrap();
+            let modules = home.path().join(".cigscript/tin/modules/01");
+            std::fs::create_dir_all(&modules).unwrap();
+            std::fs::write(modules.join("0123"), b"a module").unwrap();
+            // Nothing is marked: there is nothing to wait for.
+            let started = Instant::now();
+            settled(home.path());
+            assert!(started.elapsed() < Duration::from_millis(200), "{marker}");
+            // The marker goes after 300 ms: the wait ends then, not before.
+            let mark = modules.join(marker);
+            std::fs::write(&mark, b"").unwrap();
+            let gone = {
+                let mark = mark.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::fs::remove_file(mark).unwrap();
+                })
+            };
+            let started = Instant::now();
+            settled(home.path());
+            let waited = started.elapsed();
+            assert!(!mark.exists(), "{marker}: the wait ended with it there");
+            assert!(waited >= Duration::from_millis(250), "{marker}: {waited:?}");
+            assert!(waited < Duration::from_secs(5), "{marker}: {waited:?}");
+            gone.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn auto_exits_1_on_a_failure_4_when_it_decided_nothing_and_0_otherwise() {
+        assert_eq!(auto_exit(false, false), 0);
+        assert_eq!(auto_exit(false, true), UNDECIDED);
+        assert_ne!(UNDECIDED, exit::USAGE, "a run that could not be made");
+        assert_eq!(UNDECIDED, 4);
+        assert_eq!(auto_exit(true, false), 1);
+        assert_eq!(auto_exit(true, true), 1, "a failure is a failure");
+    }
+
+    #[test]
+    fn auto_reads_the_medians_of_the_run_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("before.json");
+        let write = |v: serde_json::Value| std::fs::write(&file, v.to_string()).unwrap();
+        write(serde_json::json!({
+            "auto": true,
+            "programs": [{"name": "loop", "sides": {
+                "run": {"median_ms": 22.5, "samples_ms": [22.0, 22.5, 23.0]},
+                "compiled": {"median_ms": 7.5},
+                "warmed": {"absent": "no cig-cherry"},
+            }}],
+            "first": [{"name": "loop", "sides": {"first": {"median_ms": 90.0}, "first-vm": {"wrong": "x"}}}],
+        }));
+        let got = medians_before(&file).unwrap();
+        let of = |side: &str| {
+            got.iter()
+                .find(|b| b.program == "loop" && b.side == side)
+                .map(|b| b.ms)
+        };
+        assert_eq!(of("run"), Some(22.5));
+        assert_eq!(of("compiled"), Some(7.5));
+        assert_eq!(of("first"), Some(90.0));
+        // A side with no time in that run has none here.
+        assert_eq!(of("warmed"), None);
+        assert_eq!(of("first-vm"), None);
+        assert_eq!(got.len(), 3);
+        // `bench --json` of the set harness is another file.
+        write(serde_json::json!({"stage": "A", "programs": []}));
+        assert_eq!(
+            medians_before(&file).unwrap_err(),
+            "not bench --auto --json output"
+        );
+        std::fs::write(&file, "words").unwrap();
+        assert!(medians_before(&file)
+            .unwrap_err()
+            .starts_with("not bench --auto --json output: "));
+        assert!(medians_before(&dir.path().join("none.json")).is_err());
+    }
 
     #[test]
     fn statistics_are_medians_and_spreads_and_a_noisy_side_says_so() {
