@@ -45,7 +45,8 @@
 //! The answer is a function of standard input and the arguments alone:
 //! no file is opened, and no environment variable and no clock is read.
 //! The profile is input like the rest. Nothing is written to standard
-//! output before the whole answer exists.
+//! output before the whole answer exists. `--versions` reads one file,
+//! this executable's own, and its last line is that file's sha256.
 //!
 //! Exit status: 0 done; 2 usage; 3 the input was not accepted (a module
 //! that does not parse, whose hash does not match, of another format
@@ -61,6 +62,7 @@ use std::process::ExitCode;
 use cig_native::profile::Profile;
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
+use sha2::{Digest, Sha256};
 
 /// Standard input or standard output failed.
 const IO: u8 = 1;
@@ -220,11 +222,25 @@ fn set<T: Copy>(
     }
 }
 
+/// The sha256 of this executable's own file, or `None` where it cannot be
+/// read. On Linux the file that runs is read, whatever lies at its path by
+/// now.
+fn image() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let file = std::path::PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let file = std::env::current_exe().ok()?;
+    Some(hex::encode(Sha256::digest(std::fs::read(file).ok()?)))
+}
+
 /// The versions answer: what this executable was built from, a name and
-/// a value a line.
+/// a value a line, and last which executable it is ([`image`]). `cig
+/// cherry warm` knows a compiler by its file's bytes and by this answer.
+/// Where what it starts is a launcher, whose own file stays the same when
+/// the compiler behind it changes, that last line is what differs.
 fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
-    let lines: [(&str, String); 9] = [
+    let lines: [(&str, String); 10] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
         ("lowering", cigscript::lower::VERSION.to_string()),
@@ -232,6 +248,7 @@ fn versions() -> String {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
+        ("profile", cig_native::profile::FORMAT.to_string()),
         // This package's version comes first: it moves with every
         // release, and so with every change to what the plan picks.
         (
@@ -244,7 +261,11 @@ fn versions() -> String {
         ),
         ("arch", arches.join(" ")),
     ];
-    lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect()
+    let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    if let Some(image) = image() {
+        said.push_str(&format!("image {image}\n"));
+    }
+    said
 }
 
 /// Standard input as `--profile` cuts it: what the command reads (the

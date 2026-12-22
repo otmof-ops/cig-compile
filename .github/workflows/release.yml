@@ -197,23 +197,52 @@ jobs:
         run: |
           # shellcheck disable=SC2211
           ./cigcompile-*-${{ matrix.asset }}${{ matrix.ext }} --version
+      # What `cig cherry warm` starts to compile a script's hot code: an executable of its own, for the
+      # two machines cig loads native code on.
+      - name: cig-cherry, where cig loads native code
+        if: matrix.asset == 'linux-x86_64' || matrix.asset == 'linux-aarch64'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --bin cig-cherry --target ${{ matrix.target }}
+          name="cig-cherry-${GITHUB_REF_NAME//\//-}-${{ matrix.asset }}"
+          cp "target/${{ matrix.target }}/release/cig-cherry" "$name"
+          sha256sum "$name" | tee "$name.sha256"
+          "./$name" --versions
       - name: keep the build (a dry run)
         if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: actions/upload-artifact@v4
         with:
           name: cigcompile-${{ matrix.asset }}
-          path: cigcompile-*-${{ matrix.asset }}${{ matrix.ext }}*
+          path: |
+            cigcompile-*-${{ matrix.asset }}${{ matrix.ext }}*
+            cig-cherry-*-${{ matrix.asset }}*
       - name: attest the build
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: cigcompile-${{ github.ref_name }}-${{ matrix.asset }}${{ matrix.ext }}
-      - uses: softprops/action-gh-release@v2
+          subject-path: |
+            cigcompile-${{ github.ref_name }}-${{ matrix.asset }}${{ matrix.ext }}
+            cig-cherry-${{ github.ref_name }}-${{ matrix.asset }}
+      # The notices job makes the release and writes its text. A build only adds its files to it: when
+      # every build also writes the release itself, two at once can fail one of them.
+      - name: put the asset on the release
         if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          files: |
-            cigcompile-*-${{ matrix.asset }}${{ matrix.ext }}
-            cigcompile-*-${{ matrix.asset }}${{ matrix.ext }}.sha256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(cigcompile-*-${{ matrix.asset }}${{ matrix.ext }}* cig-cherry-*-${{ matrix.asset }}*)
+          printf '%s\n' "${files[@]}"
+          for i in 1 2 3 4 5; do
+            if gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"; then
+              exit 0
+            fi
+            sleep $((i * 15))
+          done
+          exit 1
 
   # FreeBSD has no hosted runner: a VM builds the asset natively. It must not
   # hold the other assets back, so a failure here is reported, not fatal.
@@ -253,9 +282,18 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: cigcompile-${{ github.ref_name }}-freebsd-x86_64
-      - uses: softprops/action-gh-release@v2
+      - name: put the asset on the release
         if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          files: |
-            cigcompile-*-freebsd-x86_64
-            cigcompile-*-freebsd-x86_64.sha256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in 1 2 3 4 5; do
+            if gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+                cigcompile-*-freebsd-x86_64 \
+                cigcompile-*-freebsd-x86_64.sha256; then
+              exit 0
+            fi
+            sleep $((i * 15))
+          done
+          exit 1

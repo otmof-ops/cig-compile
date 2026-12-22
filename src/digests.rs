@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 //! The sha256 of every runtime this compiler accepts from a release, and
-//! the stages of program those runtimes run: cig v1.25.0's assets, as its
-//! release published them. Written by `ci/digests.sh v1.25.0`; the version
+//! the stages of program those runtimes run: cig v1.26.0's assets, as its
+//! release published them. Written by `ci/digests.sh v1.26.0`; the version
 //! below must be the one Cargo.toml pins (a test holds it to
 //! `cigscript::VERSION`).
 
 /// The cig version these are for.
-pub const VERSION: &str = "1.25.0";
+pub const VERSION: &str = "1.26.0";
 
 /// The stages of program that release's runtimes run, as their letters:
 /// what its Linux x86-64 asset says in its own bytes
@@ -15,41 +15,41 @@ pub const VERSION: &str = "1.25.0";
 /// `a` and `b`). A build with no flag for another machine, whose
 /// runtime is the release's, makes a stage `c` program only when `c`
 /// is here.
-pub const STAGES: &str = "ab";
+pub const STAGES: &str = "abc";
 
 /// Asset name and sha256, hex.
 pub const DIGESTS: &[(&str, &str)] = &[
     (
-        "cig-v1.25.0-freebsd-x86_64",
-        "d02c0206d25d7e79de35642b7bd4052100ee85c72d3637099614d97fa7b94905",
+        "cig-v1.26.0-freebsd-x86_64",
+        "f5fb04faf361a9e64dceab4bdfdc3b54c9189f04dcde5f3ae7eaa8448cd0c0e5",
     ),
     (
-        "cig-v1.25.0-linux-aarch64",
-        "a1f3487fe6f8ca7c4c21525e59a2975dd3f603b2164d1b7ae1ea738f47a56ddc",
+        "cig-v1.26.0-linux-aarch64",
+        "c9a5bcbf88ac4fb8483658b58aeebba624c709e213fb5929e24a57b0d5fb74b7",
     ),
     (
-        "cig-v1.25.0-linux-arm",
-        "e145f8e2ba8a8d6e9773189c5e36ce90ca4cec3fbcb61631fc72517b38bebc8f",
+        "cig-v1.26.0-linux-arm",
+        "5c2a3c76f4f3a82dedaa6e7fba50433ed80ffee25420d0542ded5ce4462c373a",
     ),
     (
-        "cig-v1.25.0-linux-x86_64",
-        "423d648340fd0db8fd541319f5dec3f1adf0329a387ebdf5d98c064232a90e46",
+        "cig-v1.26.0-linux-x86_64",
+        "0f0a5a53cdde9918e0a56fbe08ae4beb28027ab2c2cccba68b47c4cf0aa99424",
     ),
     (
-        "cig-v1.25.0-macos-aarch64",
-        "5920132f6dd38cf1c7cceb89c3c98c06db8d2ec874843e29ba58065378d81abd",
+        "cig-v1.26.0-macos-aarch64",
+        "49287cdec5a352a02858f2cd807eb7adea291bbf7c232870fcc14de54471cb5c",
     ),
     (
-        "cig-v1.25.0-macos-x86_64",
-        "aa75cbc960c393092c7536983597f8a2d550018d6e7755d666459e2476b5b981",
+        "cig-v1.26.0-macos-x86_64",
+        "58df954e8a6b02753854dfe4636b685da5e4f4ae74a26d2be609041f779ce56a",
     ),
     (
-        "cig-v1.25.0-windows-aarch64.exe",
-        "0c447ff62c317d1da6f7733066fb6bc5d59b17e9955a1522c05e7764d5a22dda",
+        "cig-v1.26.0-windows-aarch64.exe",
+        "d5a73d7b6a5d4c3dc31d837ba4863eeaeb52e3bb9761aeb89eede7fc28f54bfa",
     ),
     (
-        "cig-v1.25.0-windows-x86_64.exe",
-        "5b0ffa7540c7a52666fc2da44f1d1442f8a923c79a9adcc8422f0eccfb97e9f4",
+        "cig-v1.26.0-windows-x86_64.exe",
+        "91c503e366332573444cd7d8c89f1bb6be61354d6c835eaa997214506f9e5df0",
     ),
 ];
 

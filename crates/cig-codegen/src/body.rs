@@ -2627,7 +2627,7 @@ impl Emit<'_> {
         // cover (an overflow, a zero divisor) the runtime's fast path
         // does not either.
         let proven = class_of(self.f, self.flow, self.types, self.code, d) == Class::Sure;
-        if self.flow.cells.is_empty() && quick_runs(d.op) && !proven {
+        if !names_a_cell(self.flow, d) && quick_runs(d.op) && !proven {
             let none = b.create_block();
             self.quick(b, d, none, join)?;
             b.switch_to_block(none);
@@ -3789,6 +3789,15 @@ impl Emit<'_> {
     }
 }
 
+/// Whether `d` reads or writes a register that can carry a cell, as an
+/// operand or in a window it spans. The runtime's own list of what an
+/// instruction names decides it, the one its fast path stops by, so the
+/// two agree on every instruction.
+fn names_a_cell(flow: &Flow, d: &DecodedInstr) -> bool {
+    !flow.cells.is_empty()
+        && cigscript::cig_bytecode::names_register(d, |r| flow.cells.contains(&r))
+}
+
 /// Whether the runtime may be asked to run an instruction of this kind
 /// where the frame stands (`quick`): one that goes on at the next
 /// instruction and nowhere else, counts no step and ends no frame. The
@@ -3934,10 +3943,7 @@ fn class_of(
         _ => {}
     }
     // A register that can carry a cell is read and written through it.
-    let cell = |r: u32| flow.cells.contains(&r);
-    if typed::reads(d).iter().any(|r| cell(*r))
-        || typed::writes(d).regs.iter().any(|(r, _)| cell(*r))
-    {
+    if names_a_cell(flow, d) {
         return Class::Interp;
     }
     let before = types.before(d.pc);
@@ -3959,12 +3965,9 @@ fn class_of(
     };
     let number = |t: Ty| matches!(t, Ty::Int | Ty::Float);
     let no_number = |t: Ty| matches!(t, Ty::Null | Ty::Bool);
-    // The runtime runs an instruction where the frame stands only in a
-    // function none of whose registers carries a cell.
-    let quick = |moves: bool, direct: bool| match flow.cells.is_empty() {
-        true => Class::Quick { moves, direct },
-        false => Class::Interp,
-    };
+    // The runtime runs an instruction where the frame stands when none of
+    // the registers it names can carry a cell, which holds here.
+    let quick = |moves: bool, direct: bool| Class::Quick { moves, direct };
     match d.op {
         Op::NOP | Op::JMP | Op::LOOP | Op::STEPS => Class::Sure,
         Op::LOADNULL | Op::LOADBOOL | Op::LOADINT => dst(d.a),
@@ -4072,9 +4075,7 @@ fn class_of(
         },
         Op::FORPREP | Op::FORLOOP => {
             let last = d.a.saturating_add(3);
-            if cell(last) {
-                Class::Interp
-            } else if (d.a..last).all(|r| ty(r) == Ty::Int) {
+            if (d.a..last).all(|r| ty(r) == Ty::Int) {
                 dst(last)
             } else {
                 Class::Guess(90)

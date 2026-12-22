@@ -32,4 +32,4 @@ body:
     id: versions
     attributes:
       label: Versions
-      placeholder: cigcompile 0.5.1, cig 1.25.0, Linux x86_64
+      placeholder: cigcompile 0.6.0, cig 1.26.0, Linux x86_64

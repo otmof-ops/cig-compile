@@ -46,7 +46,14 @@ and typed entries are linked to one another.
    generator's control-flow pass assumes a verified module.
 3. **It answers `--versions` with what it was built against.**
    `cig cherry warm` reads that first and refuses a compiler built for
-   another cig, naming the field that differs.
+   another cig, naming the field that differs. The answer's last line,
+   `image`, is the sha256 of the executable that answers. cig uses a kept
+   entry only where the compiler that made it is the one it trusts, which
+   it knows by its file's bytes and by this answer
+   (otmof-ops/cig-script's decision 0007, point 12): behind a launcher
+   whose own file never changes, this line is what says that the compiler
+   did. That answer is the only one that reads a file, the executable's
+   own.
 4. **`cig cherry warm` starts it. `cig run` never starts it,** never
    waits for it and never links it. Where it is not installed, every run
    is as it was.

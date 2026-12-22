@@ -223,7 +223,10 @@ pull counter(n) {
 }
 exhale counter(1)
 ";
-    assert!(left(shared, "counter").starts_with("line 3: a closure"));
+    assert_eq!(
+        left(shared, "counter"),
+        "line 2: a variable another function shares (`total`)"
+    );
     let chain = "\
 pull text(n) { snuff str(n) }
 pull calls(n) { snuff text(n) }

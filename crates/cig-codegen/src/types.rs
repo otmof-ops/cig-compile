@@ -395,7 +395,10 @@ pub fn reads(d: &DecodedInstr) -> Vec<u32> {
                 out.push(d.a.saturating_add(1).saturating_add(k));
             }
         }
-        Op::CLOSURE => {} // captures are parent registers, not this frame's
+        // What the new closure captures of this frame is in its
+        // function's own list, which an instruction does not carry:
+        // `live` adds those registers from there.
+        Op::CLOSURE => {}
         Op::GETUP => {}
         Op::SETUP => out.push(d.b_u),
         Op::CELLNEW => out.push(d.a),

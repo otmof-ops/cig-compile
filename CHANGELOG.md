@@ -5,6 +5,85 @@ project follows semantic versioning.
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-23
+
+`cigcompile build` makes native code. With no `--stage` a build is the best
+the script, the target and the runtime allow, and the runtime it fetches, cig
+1.26.0, runs stage `c` programs on Linux. Against 0.5.1 and the runtime that
+one fetches, each with no flag, the 21 compute programs of cig-script's
+`bench/compute` run 0.27 of the instructions and take 0.30 of the time, every
+one of them faster; `hello` starts in 0.85 of the time.
+
+- **`--stage c` is native code or an error** (`E1011`) that names the runtime
+  and a way out. It was a stage `b` program and a note.
+- **Loops become native code, not only functions on numbers:** `for`, fields of
+  records, list elements, pushes, upvalues, calls left in the middle of a
+  loop, with a plan that leaves a loop to the VM where native code would not
+  pay.
+- **`cig-cherry`** is the same code generator for a script you run and never
+  build: `cig cherry warm script.cig` compiles what the script spends its time
+  in and keeps it, signed, for every later run. It takes a profile of the
+  script's values and holds them in registers where the profile says they
+  keep their type.
+- **`cigcompile bench --auto`** holds what a user gets without asking to the
+  best path cig has, program by program.
+- **The differential suite runs every script on cig and as each stage's
+  program,** with native code everywhere it has a form, and warmed, and holds
+  them all to one answer; a night of generated programs does the same.
+
+- **Native code in a function that captures a variable pays**
+  (otmof-ops/cig-script#335). The runtime ran nothing of such a function
+  on its fast path, so what a body handed back cost ten times what it
+  costs elsewhere, and the generator did not ask for the fast path there
+  at all. cig now runs every instruction that names no captured register
+  on the fast path (otmof-ops/cig-script#354, otmof-ops/cig-script#358),
+  and the generator asks for it by the instruction, with the runtime's
+  own list of the registers one names (`cig_bytecode::names_register`).
+  - A script whose hot loop stands in such a function (200,000 turns,
+    arithmetic and two fields of a record), in counted instructions:
+    warmed, 808.6 million before and 40.4 million now, where the same
+    loop in a function that captures nothing takes 40.4 million; on its
+    bytecode, 725.8 million before and 130.3 million now. Native code
+    there cost more than the bytecode it replaced.
+  - `cig-codegen`'s reason for a function it leaves to the bytecode names
+    the first thing in source order, which for a counter is now the
+    variable the closure shares and not the closure: cig makes a `pull`
+    where the last name it reads is declared.
+
+- **`cig-cherry --versions` ends with `image`, the sha256 of the
+  executable that answers** (otmof-ops/cig-script#338). cig uses native
+  code only where the compiler that made it is the one it trusts, which
+  it knows by the compiler's file and by this answer. Where what `PATH`
+  finds is a launcher whose own file never changes, this line is what
+  tells `cig cherry warm` that the compiler behind it did (decision
+  [0009](docs/decisions/0009-how-cig-cherry-runs.md), point 3). Tests:
+  the line is the hash of the file that ran, and two compilers behind one
+  launcher differ in it and in nothing else.
+  A second new line, `profile`, says which format of profile it takes, so
+  a cig that keeps another can say so before it hands one over.
+
+- **A release has `cig-cherry`,** the compiler `cig cherry warm` starts,
+  for Linux on x86-64 and aarch64: `cig-cherry-<version>-<machine>`, with
+  its checksum and a build attestation. Until now it had to be built from
+  this repository.
+
+- **A release's jobs no longer write to the release at once.** Each build
+  rewrote the release's text as it added its asset, which failed one of
+  eight on cig-script's v1.26.0. The notices job makes the release, and a
+  build only adds its files, trying again where GitHub refuses.
+
+- **cig 1.26.0.** `Cargo.toml` and `fuzz/Cargo.toml` pin `cigscript` at
+  the tag `v1.26.0`, `src/digests.rs` has that release's checksums as
+  `ci/digests.sh v1.26.0` writes them, and the bench nightly asks for its
+  runtime. Its Linux runtimes run stage `c` programs, so a build with no
+  flag makes native code there with nothing to pass, and the rows of
+  `bench/auto.toml` that excused 1.25.0's release are gone. That cig
+  copies a captured variable nobody writes after the closure took it, keeps
+  a script's native code to the compiler that made it (entry format 3), and
+  drops a value nested millions deep in a loop. The differential suite on
+  it: 3,181 rows on its scripts and 3,318 on random programs the same, none
+  different.
+
 - **A build with no `--stage` makes the fastest program it can, and
   `--stage c` is native code or an error** (otmof-ops/cig-script#339,
   phase 1; #31).
