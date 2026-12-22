@@ -70,7 +70,9 @@ one of them faster; `hello` starts in 0.85 of the time.
 - **A release's jobs no longer write to the release at once.** Each build
   rewrote the release's text as it added its asset, which failed one of
   eight on cig-script's v1.26.0. The notices job makes the release, and a
-  build only adds its files, trying again where GitHub refuses.
+  build only adds its files, trying again where GitHub refuses. And a dry
+  run of a release builds every target again: its builds were skipped with
+  the check that only a tag runs.
 
 - **cig 1.26.0.** `Cargo.toml` and `fuzz/Cargo.toml` pin `cigscript` at
   the tag `v1.26.0`, `src/digests.rs` has that release's checksums as
