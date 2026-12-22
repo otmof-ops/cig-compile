@@ -1261,8 +1261,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     }
     // Stage c, where there is one: the build makes the stage b program,
     // with a note, of a script none of whose functions compiles to native
-    // code and for a machine that does not load it. That program is the
-    // one just compared, so it is not compared twice.
+    // code, and refuses (E1011) for a machine that does not load it. The
+    // stage b program is the one just compared, so it is not compared
+    // twice.
     if programs.len() == 2 {
         let mut c = Command::new(&tools.cc);
         env(&mut c);
@@ -1277,6 +1278,9 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         tally.typed += usize::from(typed);
         match built_c.code {
             Some(0) if built_c.stderr.contains("is a stage b program") => {}
+            // A machine that loads no native code refuses `--stage c`
+            // (E1011): its best program is the stage b one just compared.
+            Some(3) if !NATIVE_HERE && built_c.stderr.contains("E1011") => {}
             Some(0) => {
                 tally.native += 1;
                 tally.typed_native += usize::from(typed);
@@ -1289,6 +1293,25 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 || format!("built at stage b, and at stage c: {built_c:?}"),
             ),
         }
+    }
+    // With no flag a build makes the best of these stages, and the same
+    // program byte for byte: what a user gets is what is compared here.
+    if let Some((stage, best)) = programs.last() {
+        let mut c = Command::new(&tools.cc);
+        env(&mut c);
+        let prog_best = prog_at("best");
+        let built = run(c.args(["build", &build_name, "-o"]).arg(&prog_best));
+        if unwritten(tally, case, &built) {
+            return;
+        }
+        let bytes = |p: &Path| std::fs::read(p).ok();
+        let same = built.code == Some(0) && bytes(best) == bytes(&prog_best);
+        report(
+            tally,
+            &format!("{} (no flag, stage {stage})", case.script),
+            same,
+            || format!("not the bytes of --stage {stage}: {built:?}"),
+        );
     }
     // The compiler's test builds of the same stage c program
     // (DIFF_BODIES), each one more program held to the reference.
@@ -1306,6 +1329,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             }
             match built.code {
                 Some(0) if built.stderr.contains("is a stage b program") => {}
+                Some(3) if !NATIVE_HERE && built.stderr.contains("E1011") => {}
                 Some(0) => programs.push((stage, prog_m)),
                 _ => report(
                     tally,
@@ -1614,6 +1638,13 @@ enum Way<'a> {
         start: &'a dyn Fn(&mut Command) -> Outcome,
     },
 }
+
+/// Where a program loads native code, so `--stage c` is not refused:
+/// Linux on x86-64 and aarch64 (`native_arch` in `src/build.rs`).
+const NATIVE_HERE: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
 
 /// The compiler's test builds `DIFF_BODIES` names: what
 /// `CIGCOMPILE_BODIES` is set to, and what the program is called in a

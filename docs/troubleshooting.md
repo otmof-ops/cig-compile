@@ -138,6 +138,41 @@ another name on a terminal; cig refuses to run such a program
 (`E1050`), so cigcompile refuses to make one. Rename the script to a
 name that shows as it is.
 
+### `E1011 a stage c program that cannot be had`
+
+```
+error[E1011 usage]: tool.cig cannot be a stage c program: its runtime, cig 1.25.0
+  at /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig, runs
+  stages a and b, not stage c
+  = hint: pass a cig 1.25.0 that runs stage c with --runtime (cig-runtime, built
+    for x86_64-unknown-linux-musl from cigcompile's source, is one), or leave
+    out --stage c for a stage b program, the best this runtime runs
+```
+
+`--stage c` asks for native code, and the build makes it or stops:
+it never hands back a stage `b` program in its place. Nothing was
+written, and a program already at `--out` is as it was. There are two
+causes, and the message says which.
+
+**The runtime runs no stage `c` program.** A cig says in its own bytes
+which stages it runs, and cig 1.25.0's release says `a` and `b`. Pass a
+cig of the pinned version that runs stage `c` with `--runtime`: the
+`cig-runtime` that `cargo build --release --target
+x86_64-unknown-linux-musl` makes from cigcompile's source is one.
+`cigcompile fetch` prints what the kept release runs. Or leave out
+`--stage c`: the build then makes the stage `b` program, and says in a
+note that the runtime is why.
+
+**The target loads no native code.** Native code is built for Linux on
+x86-64 and aarch64; the message names the target (macOS, Windows,
+FreeBSD, 32-bit ARM). No runtime changes that, and this refusal comes
+before any runtime is fetched. Leave out `--stage c`: the build makes
+the stage `b` program, which is the fastest there is for that machine.
+
+A script with nothing that would run faster as native code is not
+this error: `--stage c` builds it as a stage `b` program and says why
+in a note.
+
 ## While a program runs
 
 A compiled program is cig for its target, so its errors are cig's
@@ -182,8 +217,11 @@ back any run; a program's own `--unburn` is its own runs only.
 
 ### `cigcompile test` says a program differs
 
-At stage A a program *is* the interpreter, so a difference is a bug
-in the compiler, in the runtime, or in the kernel cig has here. The
+A program does what its script does at every stage, so a difference
+is a bug in the compiler, in the runtime, or in the kernel cig has
+here. `cigcompile build --stage a` makes the program that is the
+interpreter with the script inside; if that one agrees with the script
+and the default build does not, say so in the report. The
 failing script and command go in a bug report: `cigcompile reduce
 <script>` cuts it down to the smallest script that still differs
 (by default; with a command after `--`, to the smallest that makes

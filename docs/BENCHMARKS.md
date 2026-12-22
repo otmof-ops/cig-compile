@@ -1,6 +1,6 @@
 # Benchmarks
 
-`cigcompile bench` runs the set below interpreted (`cig run`) and compiled, from fresh folders, and says how the stage that exists meets the budgets in #14. The set and the harness are #30; the targets each later stage has to reach are in #42.
+`cigcompile bench` runs the set below interpreted (`cig run`) and compiled, from fresh folders, and says which of the budgets in #14 they meet. The set and the harness are #30; the targets each later stage has to reach are in #42.
 
 ## How a benchmark is measured
 
@@ -155,7 +155,7 @@ On cig 1.21.0 as released the row is shown and reads `not yet`: a hello peaks at
 | `the_markdown_report_renders` | the pull request table |
 | `references_agree_with_the_expect_files` | Python, Node and Rust print the `.expect` output (nightly; `--ignored`) |
 
-The gate tests plant their slowdowns in saved results, because at stage A both sides of a pull request are the pinned cig and no program gets faster or slower; stage B (#31) is what gives the gates a real change to see.
+The gate tests plant their slowdowns in saved results, so that they hold whatever a change does to a program's speed.
 
 ## On the family's harness: `bench/bench.toml`
 
@@ -166,7 +166,7 @@ The gate tests plant their slowdowns in saved results, because at stage A both s
 | `build` | `build` of hello and of the whole set, a rebuild with nothing changed, `-O0`, `-O1`, `-O2` | wall, rss, and with `--timings` the phases |
 | `programs` | each of 21 programs of the set, interpreted (`cig run`) and compiled | wall, rss, and with `--syscalls` the calls |
 | `start-up` | a compiled hello, and the interpreter's | wall |
-| `size` | the file a build writes, for hello and nbody | `file:` bytes, reported, not gated (#14's 4 MB waits on stage B) |
+| `size` | the file a build writes, for hello and nbody | `file:` bytes, reported, not gated (#14's 4 MB is not met yet) |
 | `artefacts` | `--sbom`, `--sign`, `--emit oci`, `--emit deb`, `verify`, `audit` | wall |
 | `passes` | each pass alone on a generated 10,000-line script | wall |
 
@@ -213,4 +213,4 @@ The full table is in #30 and #42. In short:
 | `hello` start-up, compiled | 5 ms | 3 ms | 2 ms |
 | `hello` size | 4 MB | 4 MB | 3 MB |
 
-At stage A a pull request cannot change how fast a program runs: both sides are the pinned cig. So the regression gate (a benchmark 5% slower than `main`) is proven on planted slowdowns now, and sees a real one from stage B (#31), where the compiler makes the code that runs.
+`cigcompile bench` builds each program with no `--stage`, as a user builds one, and its table says the stage each is: `c` where the target and the runtime allow it and something of the script compiles, else `b`. So the regression gate (a benchmark 5% slower than `main`) sees what a pull request does to the code that runs, and is proven on planted slowdowns besides.

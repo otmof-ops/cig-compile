@@ -1,34 +1,66 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
-# Write src/digests.rs from a CigScript release's published checksums: the
-# runtimes cigcompile accepts, pinned in the compiler itself (#10).
+# Write src/digests.rs from a CigScript release: its published checksums,
+# which are the runtimes cigcompile accepts, pinned in the compiler itself
+# (#10), and the stages of program its runtimes run.
 #
 #   bash ci/digests.sh v1.15.0 > src/digests.rs
+#
+# What it prints is the file as `cargo fmt` leaves it.
 set -euo pipefail
 tag=${1:?usage: digests.sh <tag>}
 version=${tag#v}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 gh release download "$tag" -R otmof-ops/cig-script -p 'cig-*.sha256' -D "$tmp" >/dev/null
+# The stages, from the Linux x86-64 asset's own mark, as
+# cigscript::program::runtime_stages reads it: `cig-runtime-stages=` and
+# one to eight of the letters a to c, between two NUL bytes. A cig from
+# before stage c has no mark, and runs `a` and `b`. The asset is held to
+# its published checksum before it is read.
+asset="cig-${tag}-linux-x86_64"
+mkdir "$tmp/asset"
+gh release download "$tag" -R otmof-ops/cig-script -p "$asset" -D "$tmp/asset" >/dev/null
+read -r want _ < "$tmp/$asset.sha256"
+got=$(sha256sum "$tmp/asset/$asset" | cut -d' ' -f1)
+if [ "$got" != "$want" ]; then
+  echo "digests.sh: $asset has sha256 $got; its release says $want" >&2
+  exit 1
+fi
+stages=$(LC_ALL=C tr '\n\0' ' \n' < "$tmp/asset/$asset" \
+  | LC_ALL=C grep -a -x -m1 'cig-runtime-stages=[abc]\{1,8\}' | cut -d= -f2 || true)
+if [ -z "$stages" ]; then
+  echo "digests.sh: $asset names no stages, so it runs a and b (a cig from before stage c)" >&2
+  stages=ab
+fi
 cat <<HEAD
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! The sha256 of every runtime this compiler accepts from a release: cig
-//! ${tag}'s assets, as its release published them. Written by
-//! \`ci/digests.sh ${tag}\`; the version below must be the one Cargo.toml pins
-//! (a test holds it to \`cigscript::VERSION\`).
+//! The sha256 of every runtime this compiler accepts from a release, and
+//! the stages of program those runtimes run: cig ${tag}'s assets, as its
+//! release published them. Written by \`ci/digests.sh ${tag}\`; the version
+//! below must be the one Cargo.toml pins (a test holds it to
+//! \`cigscript::VERSION\`).
 
 /// The cig version these are for.
 pub const VERSION: &str = "${version}";
 
+/// The stages of program that release's runtimes run, as their letters:
+/// what its Linux x86-64 asset says in its own bytes
+/// (\`cigscript::program::runtime_stages\`; a cig that says nothing runs
+/// \`a\` and \`b\`). A build with no flag for another machine, whose
+/// runtime is the release's, makes a stage \`c\` program only when \`c\`
+/// is here.
+pub const STAGES: &str = "${stages}";
+
 /// Asset name and sha256, hex.
 pub const DIGESTS: &[(&str, &str)] = &[
 HEAD
-for f in $(ls "$tmp" | sort); do
-  read -r sum name < "$tmp/$f"
+for f in "$tmp"/*.sha256; do
+  read -r sum name < "$f"
   name=${name#\*}
-  printf '    ("%s", "%s"),\n' "$name" "$sum"
+  printf '    (\n        "%s",\n        "%s",\n    ),\n' "$name" "$sum"
 done
 cat <<'TAIL'
 ];
@@ -42,9 +74,46 @@ pub fn of(asset: &str) -> Option<&'static str> {
 mod tests {
     #[test]
     fn the_digests_are_for_the_pinned_cig() {
-        assert_eq!(super::VERSION, cigscript::VERSION, "run ci/digests.sh for the pinned tag");
+        assert_eq!(
+            super::VERSION,
+            cigscript::VERSION,
+            "run ci/digests.sh for the pinned tag"
+        );
         assert!(super::DIGESTS.len() >= 6);
         assert!(super::DIGESTS.iter().all(|(_, d)| d.len() == 64));
+    }
+
+    /// `STAGES` is `ab` or `abc`: every cig a program is made from runs
+    /// `a` and `b`, and a build with no flag makes stage `b` without
+    /// asking. Where the release's Linux x86-64 asset is on this machine
+    /// (the file `CIGCOMPILE_RELEASE_ASSET` names, else the copy
+    /// `cigcompile fetch` keeps), `STAGES` is what that file says.
+    #[test]
+    fn the_stages_are_what_the_pinned_release_runs() {
+        use sha2::{Digest, Sha256};
+        let stages = super::STAGES;
+        assert!(
+            matches!(stages, "ab" | "abc"),
+            "STAGES is {stages:?}: run ci/digests.sh for the pinned tag"
+        );
+        let linux = crate::runtime::target(Some("x86_64-unknown-linux-musl")).expect("a target");
+        let given = std::env::var_os("CIGCOMPILE_RELEASE_ASSET").map(std::path::PathBuf::from);
+        let Some(path) = given.or_else(|| crate::fetch::kept(linux)) else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            Some(hex::encode(Sha256::digest(&bytes)).as_str()),
+            super::of(&crate::fetch::asset_file(linux)),
+            "{} is not the pinned release's Linux x86-64 asset",
+            path.display()
+        );
+        assert_eq!(
+            cigscript::program::runtime_stages(&bytes),
+            stages,
+            "{} says otherwise: run ci/digests.sh for the pinned tag",
+            path.display()
+        );
     }
 }
 TAIL

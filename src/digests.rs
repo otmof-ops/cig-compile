@@ -1,12 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! The sha256 of every runtime this compiler accepts from a release: cig
-//! v1.25.0's assets, as its release published them. Written by
-//! `ci/digests.sh v1.25.0`; the version below must be the one Cargo.toml pins
-//! (a test holds it to `cigscript::VERSION`).
+//! The sha256 of every runtime this compiler accepts from a release, and
+//! the stages of program those runtimes run: cig v1.25.0's assets, as its
+//! release published them. Written by `ci/digests.sh v1.25.0`; the version
+//! below must be the one Cargo.toml pins (a test holds it to
+//! `cigscript::VERSION`).
 
 /// The cig version these are for.
 pub const VERSION: &str = "1.25.0";
+
+/// The stages of program that release's runtimes run, as their letters:
+/// what its Linux x86-64 asset says in its own bytes
+/// (`cigscript::program::runtime_stages`; a cig that says nothing runs
+/// `a` and `b`). A build with no flag for another machine, whose
+/// runtime is the release's, makes a stage `c` program only when `c`
+/// is here.
+pub const STAGES: &str = "ab";
 
 /// Asset name and sha256, hex.
 pub const DIGESTS: &[(&str, &str)] = &[
@@ -60,5 +69,38 @@ mod tests {
         );
         assert!(super::DIGESTS.len() >= 6);
         assert!(super::DIGESTS.iter().all(|(_, d)| d.len() == 64));
+    }
+
+    /// `STAGES` is `ab` or `abc`: every cig a program is made from runs
+    /// `a` and `b`, and a build with no flag makes stage `b` without
+    /// asking. Where the release's Linux x86-64 asset is on this machine
+    /// (the file `CIGCOMPILE_RELEASE_ASSET` names, else the copy
+    /// `cigcompile fetch` keeps), `STAGES` is what that file says.
+    #[test]
+    fn the_stages_are_what_the_pinned_release_runs() {
+        use sha2::{Digest, Sha256};
+        let stages = super::STAGES;
+        assert!(
+            matches!(stages, "ab" | "abc"),
+            "STAGES is {stages:?}: run ci/digests.sh for the pinned tag"
+        );
+        let linux = crate::runtime::target(Some("x86_64-unknown-linux-musl")).expect("a target");
+        let given = std::env::var_os("CIGCOMPILE_RELEASE_ASSET").map(std::path::PathBuf::from);
+        let Some(path) = given.or_else(|| crate::fetch::kept(linux)) else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            Some(hex::encode(Sha256::digest(&bytes)).as_str()),
+            super::of(&crate::fetch::asset_file(linux)),
+            "{} is not the pinned release's Linux x86-64 asset",
+            path.display()
+        );
+        assert_eq!(
+            cigscript::program::runtime_stages(&bytes),
+            stages,
+            "{} says otherwise: run ci/digests.sh for the pinned tag",
+            path.display()
+        );
     }
 }

@@ -169,7 +169,7 @@ ones (a program needs nothing else).
 
 ```
 $ cigcompile build hello.cig --emit oci --target x86_64-unknown-linux-musl
-compiled hello.cig -> hello (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage a)
+compiled hello.cig -> hello (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage b)
   sha256 ...
   image  hello.oci.tar (docker load -i, then run localhost/hello:latest)
 ```
@@ -191,7 +191,7 @@ ar + tar + gzip, written here, so no dpkg is needed to make one.
 ```
 $ cigcompile build hello.cig --emit deb --target x86_64-unknown-linux-musl \
     --pkg-version 1.0.0 --pkg-description "greeting program"
-compiled hello.cig -> hello (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage a)
+compiled hello.cig -> hello (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage b)
   sha256 ...
   deb    hello_1.0.0_amd64.deb (hello_1.0.0_amd64.deb, dpkg -i to install to /usr/bin/hello)
 ```

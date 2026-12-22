@@ -573,7 +573,7 @@ fn build_phases_on_the_fd() {
         fd_rows.push((v["phase"].as_str().unwrap().to_string(), format!("{ms:.3}")));
     }
     let phases: Vec<&str> = fd_rows.iter().map(|(p, _)| p.as_str()).collect();
-    for want in ["read", "check", "assemble", "write"] {
+    for want in ["read", "check", "bytecode", "assemble", "write"] {
         assert!(phases.contains(&want), "no `{want}` in {phases:?}");
     }
     let mut seen = phases.clone();
@@ -592,7 +592,8 @@ fn build_phases_on_the_fd() {
             let mut w = l.split_whitespace();
             let (p, ms) = (w.next()?, w.next()?);
             [
-                "read", "index", "check", "pin", "runtime", "assemble", "hash", "write", "sbom",
+                "read", "index", "check", "pin", "bytecode", "runtime", "assemble", "hash",
+                "write", "sbom",
             ]
             .contains(&p)
             .then(|| (p.to_string(), ms.to_string()))

@@ -42,6 +42,16 @@ fn no(why: String, hint: String) -> Diagnostic {
     usage(why).code("E1001").with_hint(hint)
 }
 
+/// The stages of program the runtime at `path` runs, as their letters
+/// (`ab`), from its own bytes; `None` when it cannot be read. For a
+/// runtime made of parts it is the first part's, and the parts are one
+/// release's.
+pub fn stages_at(path: &Path) -> Option<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|b| cigscript::program::runtime_stages(&b))
+}
+
 /// The kept copy of `t`'s runtime, when its sha256 is the pinned one.
 pub fn kept(t: &Target) -> Option<PathBuf> {
     if !t.parts.is_empty() {

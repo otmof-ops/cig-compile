@@ -121,6 +121,18 @@ jobs:
       # native code with (crates/cig-codegen).
       - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Two tests hold what src/digests.rs and `cigcompile fetch` say of the pinned cig's
+      # release to the release's own Linux x86-64 asset. Without the file they have nothing
+      # to read, and pass.
+      - name: the pinned cig's release asset
+        if: matrix.part == 'scripts' && matrix.os == 'ubuntu-latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^pub const VERSION: &str = "([^"]+)";$/\1/p' src/digests.rs)
+          asset="cig-v$version-linux-x86_64"
+          gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
+          echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
       - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
         run: cargo test --workspace
       # The scripts the differential suite compares come from the CigScript
@@ -329,7 +341,9 @@ jobs:
           mkdir -p "$w/bin" "$w/src" "$w/out"
           cp "target/release/cigcompile$exe" "$w/bin/"
           export CIGSCRIPT_HOME="$w/home"
-          printf 'exhale "the same bytes"\n' > "$w/src/same.cig"
+          # A loop, so that a target whose runtime runs stage c programs has native code in it:
+          # the same machine code has to come out of every runner.
+          printf 'roll t = 0\nfor i in 0..100000 {\n  t += i\n}\nexhale "the same bytes: ${t}"\n' > "$w/src/same.cig"
           for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
             "$w/bin/cigcompile$exe" build "$w/src/same.cig" --target "$t" -o "$w/out/$t"
           done
@@ -341,7 +355,7 @@ jobs:
           name: sha256-${{ matrix.os }}
           path: sha256-${{ matrix.os }}.txt
       # The build above is this command's own, so it starts the bench at once.
-      - name: the budgets stage A can meet (#14)
+      - name: the budgets (#14)
         shell: bash
         # On Linux the runtime built here links glibc, so cig's static
         # release is fetched and measured (#27).
@@ -575,7 +589,7 @@ jobs:
           set -euo pipefail
           printf 'exhale "hello from a program"\n' > hello.cig
           ./target/release/cigcompile build hello.cig -o hello | tee build.txt
-          grep -q 'for x86_64-unknown-linux-musl, stage a)' build.txt
+          grep -q 'for x86_64-unknown-linux-musl, stage b)' build.txt
           file hello
           if file hello | grep -q 'dynamically linked'; then echo "the program is dynamically linked"; exit 1; fi
           for image in debian:12 alpine:3.20; do

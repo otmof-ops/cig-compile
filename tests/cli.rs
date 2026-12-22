@@ -987,37 +987,68 @@ fn verify_detects_a_changed_byte() {
     }
 }
 
-/// Without `--stage` a build makes stage a (`DEFAULT_STAGE`, until stage
-/// b passes its speed gates), with no `bytecode` section and no note, even
-/// for a script that lowers. `--stage b` opts in, and refuses a script
-/// that does not lower with E1010 at the construct; `--stage a` always
-/// makes stage a.
+/// Without `--stage` a build makes the best stage that can be had: stage
+/// c for a script with something to compile, where this machine loads
+/// native code (this build's runtime runs it); stage b for a script that
+/// lowers, there and everywhere else; and neither says a note. A script
+/// that does not lower is stage a, with a note naming the construct.
+/// `--stage b` refuses such a script with E1010 at the construct;
+/// `--stage a` always makes stage a.
 #[test]
-fn the_default_stage_is_a_and_stage_b_is_asked_for() {
+fn no_flag_makes_the_best_stage_and_stage_a_and_b_are_asked_for() {
     let s = Sandbox::new();
     s.write("lowers.cig", "exhale \"hi\"\n");
+    s.write(
+        "loops.cig",
+        "roll t = 0\nfor i in 0..1000 {\n  t += i\n}\nexhale t\n",
+    );
     s.write(
         "packs.cig",
         "pack { root() }\npull root() {\n  snuff \".\"\n}\nexhale \"packed\"\n",
     );
-    for script in ["lowers", "packs"] {
-        let built = s.cc(&["build", &format!("{script}.cig")]);
-        let out = ok(&built);
-        assert!(out.contains("stage a)"), "{out}");
-        assert!(
-            !text(&built.stderr).contains("note:"),
-            "{}",
-            text(&built.stderr)
-        );
+    let sections = |script: &str| {
         let mut f = fs::File::open(s.exe(script)).unwrap();
         let l = cigscript::program::read(&mut f).unwrap().unwrap();
-        assert_eq!(l.record().unwrap().stage, cigscript::program::Stage::A);
-        assert_eq!(l.record().unwrap().opt, "1");
+        let r = l.record().unwrap();
+        (r.stage, r.opt.clone(), l.entry("bytecode").is_some())
+    };
+    // Nothing to compile: stage b, and nothing is said.
+    let built = s.cc(&["build", "lowers.cig"]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(out.contains("stage b)") && !out.contains("native"), "{out}");
+    assert!(!err.contains("note:"), "{err}");
+    assert_eq!(
+        sections("lowers"),
+        (cigscript::program::Stage::B, "1".to_string(), true)
+    );
+    // A loop of arithmetic: stage c where this machine loads native
+    // code, stage b where it does not, and nothing is said either way.
+    let built = s.cc(&["build", "loops.cig"]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(!err.contains("note:"), "{err}");
+    if NATIVE {
         assert!(
-            l.entry("bytecode").is_none(),
-            "{script}: no bytecode at stage a"
+            out.contains("stage c)") && out.contains("\n  native the top level compiled\n"),
+            "{out}"
         );
+        assert_eq!(sections("loops").0, cigscript::program::Stage::C);
+    } else {
+        assert!(out.contains("stage b)") && !out.contains("native"), "{out}");
+        assert_eq!(sections("loops").0, cigscript::program::Stage::B);
     }
+    assert_eq!(text(&s.prog(&exe_name("loops"), &[]).stdout), "499500\n");
+    // A script that does not lower: stage a, and the note names why.
+    let built = s.cc(&["build", "packs.cig"]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(out.contains("stage a)"), "{out}");
+    assert!(
+        err.contains("note: packs.cig is a stage a program: packs.cig:1:1: a `pack` root that runs a pull or a function is not lowered to bytecode\n"),
+        "{err}"
+    );
+    assert_eq!(
+        sections("packs"),
+        (cigscript::program::Stage::A, "1".to_string(), false)
+    );
     assert_eq!(text(&s.prog(&exe_name("packs"), &[]).stdout), "packed\n");
     // --stage b: built, and recorded.
     let out = ok(&s.cc(&["build", "lowers.cig", "--stage", "b", "-o", &exe_name("b1")]));
@@ -1035,9 +1066,12 @@ fn the_default_stage_is_a_and_stage_b_is_asked_for() {
         "{err}"
     );
     assert!(!s.path().join("nope").exists());
-    // --stage a: stage a, whatever the script.
+    // --stage a: stage a, whatever the script, with no bytecode.
     ok(&s.cc(&["build", "lowers.cig", "--stage", "a", "-o", &exe_name("la")]));
-    assert_eq!(record_of(&s.exe("la")).stage, cigscript::program::Stage::A);
+    assert_eq!(
+        sections("la"),
+        (cigscript::program::Stage::A, "1".to_string(), false)
+    );
     // --stage b at -O0: the level is recorded.
     ok(&s.cc(&[
         "build",
@@ -1145,53 +1179,109 @@ const NATIVE: bool = cfg!(all(
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
 
+/// A copy of this build's runtime that says it runs stages a and b, as
+/// cig's 1.25.0 release does by saying nothing: a cig from before stage c.
+fn a_runtime_without_stage_c(s: &Sandbox) -> PathBuf {
+    let mut runtime = fs::read(RT).unwrap();
+    let mark = b"\0cig-runtime-stages=abc\0";
+    let at = runtime
+        .windows(mark.len())
+        .position(|w| w == mark)
+        .expect("this build's runtime says the stages it runs");
+    // `ab`: the mark ends one letter sooner.
+    runtime[at + mark.len() - 2] = 0;
+    let old = s.exe("old-cig");
+    fs::write(&old, &runtime).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    old
+}
+
+/// `--stage c` on a machine that loads no native code: refused (E1011)
+/// for the machine, with the way that works there, and nothing built.
+fn refused_here(o: &Output) {
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert_eq!(text(&o.stdout), "", "{err}");
+    assert!(
+        err.contains("E1011")
+            && err.contains(
+                " cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for "
+            ),
+        "{err}"
+    );
+    assert!(err.contains("leave out --stage c: a build for "), "{err}");
+}
+
+/// The stages cig's pinned release runs: `STAGES` in `src/digests.rs`.
+fn pinned_stages() -> String {
+    let digests = repo_text("src/digests.rs");
+    digests
+        .lines()
+        .find_map(|l| l.strip_prefix("pub const STAGES: &str = \""))
+        .and_then(|rest| rest.strip_suffix("\";"))
+        .expect("src/digests.rs says the stages")
+        .to_string()
+}
+
 /// A script with a function that compiles to native code (`fib`) and
 /// one that does not (`label` makes a string).
 const TYPED: &str = "pull fib(n) {\n  if n < 2 { snuff n }\n  snuff fib(n - 1) + fib(n - 2)\n}\npull label(n) { snuff \"fib = ${n}\" }\nexhale label(fib(20))\n";
 
 /// `--stage c`: where native code can be had the program is a stage c
 /// program, with native code for the functions that compile and a line
-/// that counts them; elsewhere it is the stage b program, with a note.
-/// It runs the same either way, and without its native code.
+/// that counts them, and it runs the same with its native code and
+/// without. Where this machine loads none it is refused (E1011), and
+/// the build with no flag makes the stage b program, which runs the same.
 #[test]
 fn stage_c_compiles_what_it_can_and_the_program_runs_the_same() {
     let s = Sandbox::new();
     s.write("typed.cig", TYPED);
     let built = s.cc(&["build", "typed.cig", "--stage", "c"]);
+    if !NATIVE {
+        refused_here(&built);
+        assert!(!s.exe("typed").exists());
+        let built = s.cc(&["build", "typed.cig"]);
+        let (out, err) = (ok(&built), text(&built.stderr));
+        assert!(out.contains("stage b)") && !out.contains("native"), "{out}");
+        assert!(!err.contains("note:"), "{err}");
+        assert_eq!(
+            record_of(&s.exe("typed")).stage,
+            cigscript::program::Stage::B
+        );
+        assert_eq!(
+            text(&s.prog(&exe_name("typed"), &[]).stdout),
+            "fib = 6765\n"
+        );
+        return;
+    }
     let (out, err) = (ok(&built), text(&built.stderr));
     let r = record_of(&s.exe("typed"));
-    if NATIVE {
-        assert!(out.contains("stage c)"), "{out}");
-        assert!(
-            out.contains("\n  native 1 function compiled, 1 left to the bytecode\n"),
-            "{out}"
-        );
-        assert!(!err.contains("note:"), "{err}");
-        assert_eq!(r.stage, cigscript::program::Stage::C);
-        let bytes = fs::read(s.exe("typed")).unwrap();
-        let l = layout(&bytes);
-        let ids: Vec<&str> = l.sections.iter().map(|(i, _)| i.as_str()).collect();
-        assert_eq!(ids, ["source", "bytecode", "native"]);
-        // The section a program maps lies on a 64 KiB boundary of the file.
-        let (_, native) = &l.sections[2];
-        assert_eq!(native.start % 65_536, 0);
-        let t = cig_native::Tables::parse(&bytes[native.clone()]).expect("its tables");
-        assert_eq!(t.entries.len(), 1);
-        assert_eq!(
-            (t.entries[0].args.as_slice(), t.entries[0].ret),
-            ([cig_native::Ty::Int].as_slice(), cig_native::Ty::Int)
-        );
-        let said = ok(&s.prog(&exe_name("typed"), &["--cig-program"]));
-        assert!(said.contains("native code"), "{said}");
-    } else {
-        assert!(out.contains("stage b)"), "{out}");
-        assert!(!out.contains("native"), "{out}");
-        assert!(
-            err.contains("note: typed.cig is a stage b program: native code is built for Linux on x86-64 and aarch64, not for "),
-            "{err}"
-        );
-        assert_eq!(r.stage, cigscript::program::Stage::B);
-    }
+    assert!(out.contains("stage c)"), "{out}");
+    assert!(
+        out.contains("\n  native 1 function compiled, 1 left to the bytecode\n"),
+        "{out}"
+    );
+    assert!(!err.contains("note:"), "{err}");
+    assert_eq!(r.stage, cigscript::program::Stage::C);
+    let bytes = fs::read(s.exe("typed")).unwrap();
+    let l = layout(&bytes);
+    let ids: Vec<&str> = l.sections.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(ids, ["source", "bytecode", "native"]);
+    // The section a program maps lies on a 64 KiB boundary of the file.
+    let (_, native) = &l.sections[2];
+    assert_eq!(native.start % 65_536, 0);
+    let t = cig_native::Tables::parse(&bytes[native.clone()]).expect("its tables");
+    assert_eq!(t.entries.len(), 1);
+    assert_eq!(
+        (t.entries[0].args.as_slice(), t.entries[0].ret),
+        ([cig_native::Ty::Int].as_slice(), cig_native::Ty::Int)
+    );
+    let said = ok(&s.prog(&exe_name("typed"), &["--cig-program"]));
+    assert!(said.contains("native code"), "{said}");
     // The same run, with its native code and without.
     let with = s.prog(&exe_name("typed"), &[]);
     assert_eq!(text(&with.stdout), "fib = 6765\n", "{}", text(&with.stderr));
@@ -1210,40 +1300,33 @@ fn stage_c_compiles_what_it_can_and_the_program_runs_the_same() {
         &exe_name("j"),
     ]));
     let j: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
-    if NATIVE {
-        assert_eq!(j["stage"], "c", "{j}");
-        let n = &j["native"];
-        assert_eq!(
-            (&n["compiled"], &n["left"], &n["why"]),
-            (
-                &1.into(),
-                &1.into(),
-                &serde_json::json!(["`label`: line 5: a string"])
-            ),
-            "{j}"
-        );
-        // One entry (`fib`), and no body: the script has no loop, and
-        // neither function's own code would run faster as machine code
-        // (both were weighed).
-        assert_eq!(
-            (&n["top"], &n["bodies"], &n["typed"], &n["weighed"]),
-            (&false.into(), &0.into(), &1.into(), &2.into()),
-            "{j}"
-        );
-        assert!(n["bytes"].as_u64().is_some_and(|b| b > 0), "{j}");
-        assert_eq!(j["warnings"], serde_json::json!([]), "{j}");
-    } else {
-        assert_eq!(
-            (&j["stage"], &j["native"]),
-            (&"b".into(), &serde_json::Value::Null),
-            "{j}"
-        );
-    }
+    assert_eq!(j["stage"], "c", "{j}");
+    let n = &j["native"];
+    assert_eq!(
+        (&n["compiled"], &n["left"], &n["why"]),
+        (
+            &1.into(),
+            &1.into(),
+            &serde_json::json!(["`label`: line 5: a string"])
+        ),
+        "{j}"
+    );
+    // One entry (`fib`), and no body: the script has no loop, and
+    // neither function's own code would run faster as machine code
+    // (both were weighed).
+    assert_eq!(
+        (&n["top"], &n["bodies"], &n["typed"], &n["weighed"]),
+        (&false.into(), &0.into(), &1.into(), &2.into()),
+        "{j}"
+    );
+    assert!(n["bytes"].as_u64().is_some_and(|b| b > 0), "{j}");
+    assert_eq!(j["warnings"], serde_json::json!([]), "{j}");
 }
 
 /// `--stage c` on a script with nothing that is faster as native code
-/// makes the stage b program and says why; on a script that does not
-/// lower it is refused, as `--stage b` is.
+/// still builds: it makes the stage b program and says why in a note,
+/// alone and as one script of a folder. On a script that does not lower
+/// it is refused, as `--stage b` is.
 #[test]
 fn stage_c_says_why_a_script_has_no_native_code() {
     let s = Sandbox::new();
@@ -1263,6 +1346,13 @@ fn stage_c_says_why_a_script_has_no_native_code() {
         "packs.cig",
         "pack { root() }\npull root() {\n  snuff \".\"\n}\nexhale \"packed\"\n",
     );
+    if !NATIVE {
+        // No script gets native code here: the target is why, before
+        // the script is looked at.
+        refused_here(&s.cc(&["build", "plain.cig", "--stage", "c"]));
+        refused_here(&s.cc(&["build", "packs.cig", "--stage", "c"]));
+        return;
+    }
     for (script, why, said) in [
         (
             "plain",
@@ -1283,14 +1373,10 @@ fn stage_c_says_why_a_script_has_no_native_code() {
         let built = s.cc(&["build", &format!("{script}.cig"), "--stage", "c"]);
         let (out, err) = (ok(&built), text(&built.stderr));
         assert!(out.contains("stage b)") && !out.contains("native"), "{out}");
-        if NATIVE {
-            assert!(
-                err.contains(&format!("note: {script}.cig is a stage b program: {why}\n")),
-                "{err}"
-            );
-        } else {
-            assert!(err.contains("native code is built for Linux"), "{err}");
-        }
+        assert!(
+            err.contains(&format!("note: {script}.cig is a stage b program: {why}\n")),
+            "{err}"
+        );
         assert_eq!(
             record_of(&s.exe(script)).stage,
             cigscript::program::Stage::B
@@ -1323,6 +1409,24 @@ fn stage_c_says_why_a_script_has_no_native_code() {
             .starts_with("note: walk.cig is a stage b program: "),
         "{j}"
     );
+    // A folder with one such script builds whole: the note is the
+    // compiler's answer about that script, not a failure of the build.
+    s.write("proj/typed.cig", TYPED);
+    s.write("proj/plain.cig", "exhale \"hi\"\n");
+    let built = s.cc(&["build", "proj", "--stage", "c"]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(
+        out.contains("stage c)") && out.contains("stage b)"),
+        "{out}"
+    );
+    assert!(
+        err.contains("plain.cig is a stage b program: it has no loop and no function"),
+        "{err}"
+    );
+    for (program, stage) in [("typed", "c"), ("plain", "b")] {
+        let at = s.path().join("proj/bin").join(exe_name(program));
+        assert_eq!(record_of(&at).stage.as_str(), stage, "{program}");
+    }
     let refused = s.cc(&["build", "packs.cig", "--stage", "c", "-o", "nope"]);
     assert_eq!(refused.status.code(), Some(3));
     let err = text(&refused.stderr);
@@ -1346,11 +1450,11 @@ fn a_loop_of_arithmetic_gets_a_body_and_the_program_runs_the_same() {
         "roll t = 0\nfor i in 0..1000 {\n  t += i\n}\nexhale t\n",
     );
     let built = s.cc(&["build", "top.cig", "--stage", "c"]);
-    let out = ok(&built);
     if !NATIVE {
-        assert!(out.contains("stage b)"), "{out}");
+        refused_here(&built);
         return;
     }
+    let out = ok(&built);
     assert!(
         out.contains("stage c)") && out.contains("\n  native the top level compiled\n"),
         "{out}"
@@ -1456,11 +1560,11 @@ fn a_loop_over_a_list_of_numbers_gets_a_body_and_the_program_runs_the_same() {
         "roll is = []\nfor i in 0..201 {\n  is.push(true)\n}\nroll p = 2\nwhile p * p <= 200 {\n  if is[p] {\n    roll m = p * p\n    while m <= 200 {\n      is[m] = false\n      m += p\n    }\n  }\n  p += 1\n}\nroll c = 0\nroll i = 2\nwhile i <= 200 {\n  if is[i] { c += 1 }\n  i += 1\n}\nexhale c\nis[7] = \"seven\"\nroll w = 0\nroll j = 2\nwhile j <= 200 {\n  if is[j] { w += 1 }\n  j += 1\n}\nexhale w, is[7]\n",
     );
     let built = s.cc(&["build", "sieve.cig", "--stage", "c"]);
-    let out = ok(&built);
     if !NATIVE {
-        assert!(out.contains("stage b)"), "{out}");
+        refused_here(&built);
         return;
     }
+    let out = ok(&built);
     assert!(
         out.contains("stage c)") && out.contains("\n  native the top level compiled\n"),
         "{out}"
@@ -1783,44 +1887,125 @@ fn a_stage_c_program_runs_its_native_code_and_verify_answers_for_it() {
     );
 }
 
-/// A runtime from before stage c (it has no mark that says it runs it)
-/// gets the stage b program, and the note says so.
+/// `--stage c` on a runtime that runs no stage c program is refused
+/// (E1011): the message names the script, the runtime and what it runs,
+/// and the hint the ways that work. Nothing is written: no new program,
+/// nothing over an older one, and no program of a folder.
 #[test]
-fn stage_c_on_a_runtime_that_does_not_run_it_is_stage_b_with_a_note() {
+fn stage_c_on_a_runtime_that_does_not_run_it_is_refused_and_nothing_is_written() {
     let s = Sandbox::new();
     s.write("typed.cig", TYPED);
-    let mut runtime = fs::read(RT).unwrap();
-    let mark = b"\0cig-runtime-stages=abc\0";
-    let at = runtime
-        .windows(mark.len())
-        .position(|w| w == mark)
-        .expect("this build's runtime says the stages it runs");
-    // `ab`, as a cig of before says by saying nothing.
-    runtime[at + mark.len() - 2] = 0;
-    let old = s.exe("old-cig");
-    fs::write(&old, &runtime).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    let old = a_runtime_without_stage_c(&s);
+    let at = fs::canonicalize(&old).unwrap();
+    let old = old.to_str().unwrap();
+    // An older program at --out: what no flag makes on this runtime.
+    let kept = s.exe("kept");
+    ok(&s.cc(&[
+        "build",
+        "typed.cig",
+        "--runtime",
+        old,
+        "-o",
+        &exe_name("kept"),
+    ]));
+    let before = fs::read(&kept).unwrap();
+    let mtime = fs::metadata(&kept).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    for out in [exe_name("kept"), exe_name("new")] {
+        let refused = s.cc(&[
+            "build",
+            "typed.cig",
+            "--stage",
+            "c",
+            "--runtime",
+            old,
+            "-o",
+            &out,
+        ]);
+        let err = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(3), "{err}");
+        assert_eq!(text(&refused.stdout), "", "{err}");
+        assert!(
+            err.contains("E1011") && err.contains("typed.cig cannot be a stage c program: "),
+            "{err}"
+        );
+        if NATIVE {
+            assert!(
+                err.contains(&format!(
+                    "its runtime, cig {} at {}, runs stages a and b, not stage c\n",
+                    cigscript::VERSION,
+                    at.display()
+                )),
+                "{err}"
+            );
+            assert!(
+                err.contains("that runs stage c with --runtime (cig-runtime, built for ")
+                    && err.contains(
+                        ", or leave out --stage c for a stage b program, the best this runtime runs\n"
+                    ),
+                "{err}"
+            );
+            // `cigcompile fetch` is a way only when what it keeps runs
+            // stage c.
+            assert_eq!(
+                err.contains("cigcompile fetch"),
+                pinned_stages().contains('c'),
+                "{err}"
+            );
+        } else {
+            assert!(err.contains("native code is built for Linux"), "{err}");
+        }
     }
-    let built = s.cc(&[
+    assert!(!s.exe("new").exists());
+    assert_eq!(fs::read(&kept).unwrap(), before);
+    assert_eq!(fs::metadata(&kept).unwrap().modified().unwrap(), mtime);
+    // A folder: the first script is named, and no program is written.
+    s.write("proj/a.cig", TYPED);
+    s.write("proj/b.cig", "exhale 1\n");
+    let refused = s.cc(&["build", "proj", "--stage", "c", "--runtime", old]);
+    let err = text(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(3), "{err}");
+    assert!(
+        err.contains("E1011") && err.contains("a.cig cannot be a stage c program: "),
+        "{err}"
+    );
+    assert!(!s.path().join("proj/bin").exists());
+    // --json: the refusal is one object, with the code.
+    let refused = s.cc(&[
+        "--json",
         "build",
         "typed.cig",
         "--stage",
         "c",
         "--runtime",
-        old.to_str().unwrap(),
+        old,
+        "-o",
+        &exe_name("new"),
     ]);
+    assert_eq!(refused.status.code(), Some(3));
+    let said = text(&refused.stderr) + &text(&refused.stdout);
+    let j: serde_json::Value = serde_json::from_str(said.trim()).unwrap();
+    assert_eq!(j["code"], "E1011", "{j}");
+    assert!(!s.exe("new").exists());
+}
+
+/// With no flag, a runtime that runs no stage c program gets the stage b
+/// program. Where this machine loads native code and the script has
+/// something to compile, one note says the runtime is why and names a
+/// way to get native code, and that way works. A script with nothing to
+/// compile, and a machine that loads no native code, are said nothing.
+#[test]
+fn no_flag_on_a_runtime_that_does_not_run_stage_c_is_stage_b_and_the_note_names_a_way_that_works() {
+    let s = Sandbox::new();
+    s.write("typed.cig", TYPED);
+    s.write("plain.cig", "exhale \"hi\"\n");
+    let old = a_runtime_without_stage_c(&s);
+    let at = fs::canonicalize(&old).unwrap();
+    let old = old.to_str().unwrap();
+    let notes = |err: &str| err.lines().filter(|l| l.starts_with("note:")).count();
+    let built = s.cc(&["build", "typed.cig", "--runtime", old]);
     let (out, err) = (ok(&built), text(&built.stderr));
     assert!(out.contains("stage b)") && !out.contains("native"), "{out}");
-    if NATIVE {
-        assert!(
-            err.contains("note: typed.cig is a stage b program: its runtime, cig ")
-                && err.contains(", does not run stage c programs\n"),
-            "{err}"
-        );
-    }
     assert_eq!(
         record_of(&s.exe("typed")).stage,
         cigscript::program::Stage::B
@@ -1829,6 +2014,126 @@ fn stage_c_on_a_runtime_that_does_not_run_it_is_stage_b_with_a_note() {
         text(&s.prog(&exe_name("typed"), &[]).stdout),
         "fib = 6765\n"
     );
+    if NATIVE {
+        assert_eq!(notes(&err), 1, "{err}");
+        assert!(
+            err.contains(&format!(
+                "note: typed.cig is a stage b program: its runtime, cig {} at {}, runs stages a and b, not stage c; for native code, ",
+                cigscript::VERSION,
+                at.display()
+            )),
+            "{err}"
+        );
+        assert!(
+            err.contains("that runs stage c with --runtime (cig-runtime, built for "),
+            "{err}"
+        );
+        // `cigcompile fetch` is a way only when what it keeps runs stage
+        // c (the line, not the warning about a dynamically linked cig).
+        let note = err.lines().find(|l| l.starts_with("note:")).unwrap();
+        assert_eq!(
+            note.contains("cigcompile fetch"),
+            pinned_stages().contains('c'),
+            "{note}"
+        );
+        // The way it names: this build's cig-runtime, with --runtime.
+        let with = s.cc(&["build", "typed.cig", "--runtime", RT]);
+        let out = ok(&with);
+        assert!(out.contains("stage c)"), "{out}");
+        assert_eq!(notes(&text(&with.stderr)), 0);
+        assert_eq!(
+            text(&s.prog(&exe_name("typed"), &[]).stdout),
+            "fib = 6765\n"
+        );
+    } else {
+        assert_eq!(notes(&err), 0, "{err}");
+    }
+    // --json carries the note, and prints none.
+    let built = s.cc(&[
+        "build",
+        "typed.cig",
+        "--runtime",
+        old,
+        "--json",
+        "-o",
+        &exe_name("j"),
+    ]);
+    assert_eq!(notes(&text(&built.stderr)), 0);
+    let j: serde_json::Value = serde_json::from_str(ok(&built).trim()).unwrap();
+    assert_eq!(j["stage"], "b", "{j}");
+    let carried = j["warnings"].as_array().expect("its warnings");
+    assert_eq!(carried.len(), usize::from(NATIVE), "{j}");
+    // Nothing to compile: no runtime would give this script native
+    // code, so nothing is said.
+    let built = s.cc(&["build", "plain.cig", "--runtime", old]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(out.contains("stage b)"), "{out}");
+    assert_eq!(notes(&err), 0, "{err}");
+}
+
+/// `--stage c` for a target that loads no native code is refused (E1011)
+/// before its runtime is looked for: with none kept and the network
+/// forbidden, the build says E1011, not that a runtime is missing, and
+/// keeps nothing.
+#[test]
+fn stage_c_for_a_target_without_native_code_is_refused_before_anything_is_fetched() {
+    let s = Sandbox::new();
+    s.write("typed.cig", TYPED);
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cigcompile"));
+        s.env(&mut c);
+        c.env_remove("CIGCOMPILE_RUNTIME")
+            .args(args)
+            .output()
+            .expect("run cigcompile")
+    };
+    for triple in ["aarch64-apple-darwin", "armv7-unknown-linux-musleabihf"] {
+        let refused = run(&[
+            "build",
+            "typed.cig",
+            "--stage",
+            "c",
+            "--target",
+            triple,
+            "-o",
+            "other",
+        ]);
+        let err = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(3), "{err}");
+        assert!(
+            err.contains("E1011")
+                && err.contains(&format!(
+                    "typed.cig cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for {triple}\n"
+                )),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!(
+                "leave out --stage c: a build for {triple} makes a stage b program"
+            )),
+            "{err}"
+        );
+        assert!(
+            !err.contains("E1001") && !err.contains("not kept here"),
+            "{err}"
+        );
+        assert!(!s.path().join("other").exists());
+        assert!(!s.path().join("home/cigcompile/runtimes").exists());
+    }
+    // The same build without --stage c gets as far as its runtime, which
+    // is not kept here (on a machine that is not that target itself).
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        let wants = run(&[
+            "build",
+            "typed.cig",
+            "--target",
+            "aarch64-apple-darwin",
+            "-o",
+            "other",
+        ]);
+        let err = text(&wants.stderr);
+        assert!(err.contains("E1001"), "{err}");
+    }
 }
 
 /// A stage c build that changes nothing says the program is up to date,
@@ -1837,6 +2142,10 @@ fn stage_c_on_a_runtime_that_does_not_run_it_is_stage_b_with_a_note() {
 fn a_stage_c_build_that_changes_nothing_says_up_to_date() {
     let s = Sandbox::new();
     s.write("typed.cig", TYPED);
+    if !NATIVE {
+        refused_here(&s.cc(&["build", "typed.cig", "--stage", "c"]));
+        return;
+    }
     ok(&s.cc(&["build", "typed.cig", "--stage", "c"]));
     let again = ok(&s.cc(&["build", "typed.cig", "--stage", "c"]));
     assert!(
@@ -1850,12 +2159,17 @@ fn a_stage_c_build_that_changes_nothing_says_up_to_date() {
         (&false.into(), &serde_json::Value::Null),
         "{j}"
     );
-    assert_eq!(j["stage"], if NATIVE { "c" } else { "b" }, "{j}");
+    assert_eq!(j["stage"], "c", "{j}");
 }
 
-/// The same inputs give the same bytes at stage c too.
+/// The same inputs give the same bytes at stage c too, where there is
+/// one (with no flag, everywhere:
+/// `the_same_build_twice_gives_the_same_bytes_with_no_flag`).
 #[test]
 fn the_same_build_twice_gives_the_same_bytes_at_stage_c() {
+    if !NATIVE {
+        return;
+    }
     let s = Sandbox::new();
     s.write("typed.cig", TYPED);
     ok(&s.cc(&["build", "typed.cig", "--stage", "c", "-o", &exe_name("one")]));
@@ -1893,6 +2207,54 @@ fn the_same_build_twice_gives_the_same_bytes_at_both_stages() {
         fs::read(s.path().join(exe_name("one-a"))).unwrap(),
         fs::read(s.path().join(exe_name("one-b"))).unwrap()
     );
+}
+
+/// With no flag the same inputs give the same bytes, wherever the program
+/// is written, and they are the bytes of the stage the build names:
+/// asking for that stage makes the same program.
+#[test]
+fn the_same_build_twice_gives_the_same_bytes_with_no_flag() {
+    let s = Sandbox::new();
+    s.write(
+        "same.cig",
+        "roll t = 0\nfor i in 0..10000 {\n  t += i\n}\nexhale t\n",
+    );
+    s.write("plain.cig", "exhale \"hi\"\n");
+    s.write(
+        "packs.cig",
+        "pack { root() }\npull root() {\n  snuff \".\"\n}\nexhale \"packed\"\n",
+    );
+    for (script, stage) in [
+        ("same", if NATIVE { "c" } else { "b" }),
+        ("plain", "b"),
+        ("packs", "a"),
+    ] {
+        let file = format!("{script}.cig");
+        let one = s.exe(&format!("one-{script}"));
+        let two = s
+            .path()
+            .join("out")
+            .join(exe_name(&format!("two-{script}")));
+        let asked = s.exe(&format!("asked-{script}"));
+        ok(&s.cc(&["build", &file, "-o", one.to_str().unwrap()]));
+        ok(&s.cc(&["build", &file, "-o", two.to_str().unwrap()]));
+        let bytes = fs::read(&one).unwrap();
+        assert_eq!(bytes, fs::read(&two).unwrap(), "{script}");
+        assert_eq!(record_of(&one).stage.as_str(), stage, "{script}");
+        ok(&s.cc(&[
+            "build",
+            &file,
+            "--stage",
+            stage,
+            "-o",
+            asked.to_str().unwrap(),
+        ]));
+        assert_eq!(
+            bytes,
+            fs::read(&asked).unwrap(),
+            "{script}: no flag, and --stage {stage}"
+        );
+    }
 }
 
 /// #37, #12, #40: `--timings` tables the phases (and writes a Chrome trace),
@@ -1984,10 +2346,13 @@ fn timings_progress_and_sboms_say_what_the_build_did() {
     assert_eq!(fs::read_to_string(&sbom_path).unwrap(), first);
 }
 
-/// #41: `targets` says, for each machine, the stage its programs are built
-/// at, how CI proves them, and what a program there lacks.
+/// #41: `targets` says, for each machine, the best stage a build with no
+/// flag makes there, how CI proves its programs, and what a program
+/// there lacks. The stage is the runtime's a build here would use for
+/// this machine, and the pinned release's for every other; `--json` says
+/// the same letter in lower case.
 #[test]
-fn targets_say_the_stage_how_ci_proves_them_and_what_is_missing() {
+fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
     let s = Sandbox::new();
     let out = ok(&s.cc(&["targets"]));
     let line = |triple: &str| {
@@ -1996,7 +2361,7 @@ fn targets_say_the_stage_how_ci_proves_them_and_what_is_missing() {
             .unwrap_or_else(|| panic!("{triple}: {out}"))
             .to_string()
     };
-    assert!(line("x86_64-unknown-linux-musl").contains("stage A  run on its own runner"));
+    assert!(line("x86_64-unknown-linux-musl").contains("  run on its own runner"));
     assert!(!line("aarch64-unknown-linux-musl").contains("no box"));
     assert!(line("armv7-unknown-linux-musleabihf").contains("built, not run"));
     assert!(line("aarch64-apple-darwin").contains("no box (E777, E763)"));
@@ -2008,13 +2373,99 @@ fn targets_say_the_stage_how_ci_proves_them_and_what_is_missing() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    // Every target, and whether a program for it loads native code.
+    let all = [
+        ("x86_64-unknown-linux-musl", true),
+        ("aarch64-unknown-linux-musl", true),
+        ("armv7-unknown-linux-musleabihf", false),
+        ("aarch64-apple-darwin", false),
+        ("x86_64-apple-darwin", false),
+        ("universal2-apple-darwin", false),
+        ("x86_64-pc-windows-msvc", false),
+        ("aarch64-pc-windows-msvc", false),
+        ("x86_64-unknown-freebsd", false),
+    ];
+    assert_eq!(json.len(), all.len(), "{json:?}");
+    let pinned = pinned_stages();
+    for (triple, native) in all {
+        let j = json
+            .iter()
+            .find(|t| t["triple"] == triple)
+            .unwrap_or_else(|| panic!("{triple}: {json:?}"));
+        // This machine's runtime is this build's, which runs stage c;
+        // another machine's is the pinned release.
+        let runs_c = j["this_machine"] == true || pinned.contains('c');
+        let stage = if native && runs_c { "c" } else { "b" };
+        assert_eq!(j["stage"], stage, "{j}");
+        assert!(
+            line(triple).contains(&format!(" stage {}  ", stage.to_uppercase())),
+            "{}",
+            line(triple)
+        );
+    }
     let freebsd = json
         .iter()
         .find(|t| t["triple"] == "x86_64-unknown-freebsd")
         .unwrap();
-    assert_eq!(freebsd["stage"], "A");
     assert_eq!(freebsd["ci"], "built, not run");
     assert_eq!(freebsd["missing"], "no box (E777, E763)");
+    // A runtime here that runs stages a and b: this machine's best is b.
+    let old = a_runtime_without_stage_c(&s);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cigcompile"));
+    s.env(&mut c);
+    let with_old = c
+        .env("CIGCOMPILE_RUNTIME", &old)
+        .args(["--json", "targets"])
+        .output()
+        .unwrap();
+    let here: Vec<serde_json::Value> = ok(&with_old)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|t: &serde_json::Value| t["this_machine"] == true)
+        .collect();
+    for t in &here {
+        assert_eq!(t["stage"], "b", "{t}");
+    }
+    assert_eq!(
+        here.len(),
+        usize::from(json.iter().any(|t| t["this_machine"] == true))
+    );
+}
+
+/// `fetch` says which stages the runtime it keeps runs, from the file's
+/// own bytes. Held where the pinned release's Linux x86-64 asset is on
+/// this machine (`CIGCOMPILE_RELEASE_ASSET` names it): kept where `fetch`
+/// keeps it, it is found without the network.
+#[test]
+fn fetch_says_the_stages_the_kept_runtime_runs() {
+    let Some(asset) = std::env::var_os("CIGCOMPILE_RELEASE_ASSET") else {
+        return;
+    };
+    let s = Sandbox::new();
+    let kept = s
+        .path()
+        .join("home/cigcompile/runtimes")
+        .join(cigscript::VERSION)
+        .join("linux-x86_64/cig");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::copy(&asset, &kept).unwrap();
+    let pinned = pinned_stages();
+    let said = match pinned.as_str() {
+        "ab" => "runs stages a and b",
+        _ => "runs stages a, b and c",
+    };
+    let out = ok(&s.cc(&["fetch", "--target", "x86_64-unknown-linux-musl"]));
+    assert!(
+        out.starts_with("x86_64-unknown-linux-musl ") && out.ends_with(&format!("cig  {said}\n")),
+        "{out}"
+    );
+    let json = ok(&s.cc(&["--json", "fetch", "--target", "x86_64-unknown-linux-musl"]));
+    let j: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
+    assert_eq!(j["stages"], pinned.as_str(), "{j}");
+    assert!(
+        j["runtime"].as_str().is_some_and(|p| p.ends_with("cig")),
+        "{j}"
+    );
 }
 
 /// #40: `audit` reads a program's hardening from its headers, the rows for
@@ -2911,8 +3362,10 @@ fn bench_script_runs_one_user_script_through_the_set_harness() {
     let s = Sandbox::new();
     s.write("mine.cig", "exhale 1 + 2\n");
     let out = ok(&s.cc(&["bench", "mine.cig", "--runs", "2"]));
-    // The table has the stage-A header and a row named after the script.
-    assert!(out.contains("stage A (bundle):"), "{out}");
+    // The table says the stage of the program it built, in its header and
+    // in the row named after the script: a build with no flag, of a script
+    // with nothing to compile.
+    assert!(out.contains("compiled at stage b: up to"), "{out}");
     let row = out
         .lines()
         .find(|l| l.starts_with("mine "))

@@ -11,7 +11,7 @@
   <a href="https://github.com/otmof-ops/cig-script"><img alt="a CigScript tool" src="https://img.shields.io/badge/a-CigScript%20tool-f97316"></a>
   <a href="https://github.com/otmof-ops/cig-compile/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/otmof-ops/cig-compile?color=f97316&label=release"></a>
   <a href="docs/commands.md#cigcompile-targets"><img alt="9 machines" src="https://img.shields.io/badge/machines-9-6b7280"></a>
-  <a href="docs/roadmap.md"><img alt="stage A shipped" src="https://img.shields.io/badge/stage-A%20shipped-6b7280"></a>
+  <a href="docs/roadmap.md"><img alt="stages a, b and c" src="https://img.shields.io/badge/stages-a%20b%20c-6b7280"></a>
   <a href="LICENSE"><img alt="license FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-6b7280"></a>
   <img alt="installs needed: 0" src="https://img.shields.io/badge/installs%20needed-0-2ea44f">
 </p>
@@ -82,7 +82,8 @@ and puts everything back, with no cig on the machine:
 | stage b | 1.97 (4/0/14) | 2.77 (3/0/15) | 5.20 (2/0/16) | 0.82 (12/2/7) | 0.84 (10/1/9) | 26.2 (0/0/6) |
 
 - **A stage `b` program** (`cigcompile build --stage b`, the script's bytecode on cig's VM) takes 0.52 of `cig run`'s time, faster on all 21, and 0.82 of CPython 3.13's; it starts in 3.7 ms, where CPython takes 13.5 ms.
-- **A stage `a` program**, the default, runs on the interpreter as `cig run` does (0.93 of its time).
+- **A stage `a` program** (`--stage a`, and what a build makes of a script that does not lower) runs on the interpreter as `cig run` does (0.93 of its time).
+- **A build with no `--stage` makes the fastest of the three it can**: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a`.
 - **Lua is faster**: a stage `b` program takes 1.97 times Lua 5.4's time and 5.20 times LuaJIT's.
 - **Stage `c`** (`--stage c`, on `main`, in no release yet) adds native code for a script's loops, for the lists and records they work on and for its functions on numbers, where the compiler counts that as coming out ahead. Measured on 2026-11-26, both built from `main`, on another machine than the table above ([the paper](https://github.com/otmof-ops/cig-script/blob/main/docs/BENCHMARKS-2026-11-26.md)):
 
@@ -132,6 +133,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Where the pieces live](docs/decisions/0007-where-the-pieces-live.md) | see which crate holds the inference, the code generator and the loader |
 | [Native code on the VM's frame](docs/decisions/0008-native-code-on-the-vms-frame.md) | see how every function gets native code: it runs on the VM's frame, and the bytecode goes on wherever it stops |
 | [How cig-cherry runs](docs/decisions/0009-how-cig-cherry-runs.md) | see why the compiler `cig cherry warm` starts is an executable of its own, and what it compiles |
+| [The stage a build makes](docs/decisions/0012-the-stage-a-build-makes.md) | see what a build with no `--stage` picks, and why `--stage c` is native code or an error |
 | [Guesses in the generator](docs/decisions/0010-guesses-in-the-generator.md) | see which guesses native code is compiled with from what a script was seen to do, where a held one leaves, and how a profile comes in |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
@@ -194,11 +196,16 @@ not run. The compiler itself is released for the same machines.
   itself ([measured](docs/BENCHMARKS-2026-11-15.md#cigcompiles-own-suite)). A runtime that is only what a
   program uses waits on the crate split ([#1](https://github.com/otmof-ops/cig-compile/issues/1),
   [#4](https://github.com/otmof-ops/cig-compile/issues/4)).
-- **A program runs at the interpreter's speed unless it is built at stage `b`.**
-  Stage `a`, the default, is the bundle; `--stage b` runs the script's
-  bytecode on cig's VM ([how fast](#how-fast-a-program-runs)), and becomes
-  the default once it passes its speed gates
-  ([#31](https://github.com/otmof-ops/cig-compile/issues/31)).
+- **A program is native code only on a runtime that runs it.** A build
+  with no `--stage` makes the fastest program it can
+  ([how fast](#how-fast-a-program-runs)): the script's bytecode on cig's
+  VM, and native code beside it where the target loads it and the
+  runtime runs stage `c` programs. cig 1.25.0's release runs stages `a`
+  and `b`, so a program built on it is a stage `b` program, and the
+  build says so in a note when the script would have had native code.
+  `--stage c` on such a runtime is refused (`E1011`), never answered
+  with a stage `b` program
+  ([stages](docs/commands.md#stages)).
 - **Native code is for arithmetic and lists of numbers, so far.**
   `--stage c` (on `main`, in no release yet) compiles two things on
   Linux: a loop whose work is arithmetic and reads and writes of a list's

@@ -15,8 +15,9 @@
 //! - **The conditions are said:** the CPU, cores, kernel and governor, the
 //!   versions, `CIG_SEAL_KEY` and the runtime's sha256.
 //!
-//! The budgets are held to the stage that exists: one that stage A cannot
-//! meet is said as "not yet", never as passed.
+//! Each program is built with no `--stage`, as a user builds one, and the
+//! table says the stage each is. A budget nothing meets yet is said as "not
+//! yet", never as passed.
 
 use crate::benchgate;
 use crate::build::exit;
@@ -300,6 +301,9 @@ impl Side {
 
 struct Row {
     name: String,
+    /// The stage the build made of it, from the program's own record;
+    /// `None` when it did not build.
+    stage: Option<cigscript::program::Stage>,
     build_ms: f64,
     bytes: u64,
     interpreted: Side,
@@ -571,6 +575,7 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
         };
         rows.push(Row {
             name: name.clone(),
+            stage: crate::build::stage_at(&bin),
             build_ms,
             bytes,
             interpreted,
@@ -1404,7 +1409,7 @@ fn budgets(
         ),
         (
             "compiled vs interpreted, median".into(),
-            "at least 3x (stage B)".into(),
+            "at least 3x".into(),
             format!("{speedup:.2}x"),
             false,
             speedup >= 3.0,
@@ -1491,7 +1496,7 @@ fn verdict(c: &Check) -> &'static str {
         (_, true) => "met",
         (true, false) => "MISSED",
         (false, false) if c.2.starts_with("not measured") => "not measured",
-        (false, false) => "not yet (a later stage)",
+        (false, false) => "not yet",
     }
 }
 
@@ -1547,10 +1552,20 @@ fn rss_cell(s: &Side) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// The stages the programs of `rows` are, a letter each in order: `bc`.
+fn stages_of(rows: &[Row]) -> String {
+    let each: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|r| r.stage.map(|s| s.as_str()))
+        .collect();
+    each.into_iter().collect()
+}
+
 fn print_table(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
     let version = cigscript::VERSION;
     println!(
-        "stage A (bundle): up to {} samples a side after a warm-up, the median in ms; ~ is noisy (CV over 5%)",
+        "compiled at {}: up to {} samples a side after a warm-up, the median in ms; ~ is noisy (CV over 5%)",
+        crate::build::stages_said(&stages_of(rows)),
         o.runs
     );
     println!("{}", c.line(version));
@@ -1559,8 +1574,16 @@ fn print_table(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
     }
     println!();
     let mut head = format!(
-        "{:<11} {:>9} {:>8} {:>12} {:>10} {:>10} {:>6} {:>8}",
-        "program", "build ms", "size MB", "interpreted", "compiled", "compute ms", "CV", "RSS MB"
+        "{:<11} {:>5} {:>9} {:>8} {:>12} {:>10} {:>10} {:>6} {:>8}",
+        "program",
+        "stage",
+        "build ms",
+        "size MB",
+        "interpreted",
+        "compiled",
+        "compute ms",
+        "CV",
+        "RSS MB"
     );
     if o.alloc.is_some() {
         head.push_str(&format!(" {:>10}", "allocs"));
@@ -1579,8 +1602,9 @@ fn print_table(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
             .map(|s| format!("{:.1}%", s.cv * 100.0))
             .unwrap_or_else(|| "-".into());
         let mut line = format!(
-            "{:<11} {:>9.1} {:>8.1} {:>12} {:>10} {:>10} {:>6} {:>8}",
+            "{:<11} {:>5} {:>9.1} {:>8.1} {:>12} {:>10} {:>10} {:>6} {:>8}",
             r.name,
+            r.stage.map_or("-", |s| s.as_str()),
             r.build_ms,
             r.bytes as f64 / 1e6,
             cell(&r.interpreted),
@@ -1754,7 +1778,8 @@ fn json_value(
                 .map(|(l, s)| (l.to_string(), side_json(s)))
                 .collect();
             serde_json::json!({
-                "name": r.name, "stresses": stresses(&r.name), "build_ms": r.build_ms, "bytes": r.bytes,
+                "name": r.name, "stresses": stresses(&r.name), "stage": r.stage.map(|s| s.as_str()),
+                "build_ms": r.build_ms, "bytes": r.bytes,
                 "interpreted": side_json(&r.interpreted), "compiled": side_json(&r.compiled),
                 "interpreted_5x": r.interpreted_5x.as_ref().map(side_json),
                 "compiled_5x": r.compiled_5x.as_ref().map(side_json),
@@ -1770,7 +1795,7 @@ fn json_value(
         .collect();
     {
         serde_json::json!({
-            "stage": "A", "runs": o.runs, "cig": runtime.version, "cigcompile": env!("CARGO_PKG_VERSION"),
+            "runs": o.runs, "cig": runtime.version, "cigcompile": env!("CARGO_PKG_VERSION"),
             "conditions": {"cpu": c.cpu, "cores": c.cores, "kernel": c.kernel, "governor": c.governor,
                            "seal_key": c.seal_key, "runtime_sha256": c.runtime_sha256},
             "references": c.refs.iter().map(|(l, v)| (l.to_string(), serde_json::Value::from(v.as_str()))).collect::<serde_json::Map<_, _>>(),
@@ -2166,6 +2191,7 @@ mod tests {
     fn a_compiled_hello_over_its_memory_budget_is_missed() {
         let row = |memory: Option<Memory>, rss: Option<u64>| Row {
             name: "hello".into(),
+            stage: None,
             build_ms: 1.0,
             bytes: 1,
             interpreted: Side::Timed(Stats::of(&[5.0], rss)),
@@ -2231,7 +2257,7 @@ mod tests {
         )
         .expect("a row");
         assert_eq!((released.3, released.4), (false, false), "{released:?}");
-        assert_eq!(verdict(&released), "not yet (a later stage)");
+        assert_eq!(verdict(&released), "not yet");
         assert!(released.1.contains("after 1.21.0"), "{released:?}");
         for (v, small) in [
             ("1.21.0", false),
