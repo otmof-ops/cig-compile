@@ -204,8 +204,8 @@ Every machine cig is released for, and the runtime cigcompile found for
 this one:
 
 ```
-x86_64-unknown-linux-musl        linux-x86_64     stage B  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage B  run on its own runner
+x86_64-unknown-linux-musl        linux-x86_64     stage C  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage C  run on its own runner
 armv7-unknown-linux-musleabihf   linux-arm        stage B  built, not run
 aarch64-apple-darwin             macos-aarch64    stage B  run on its own runner  no box (E777, E763)
 ...
@@ -222,10 +222,9 @@ The stage is `C` where a program loads native code (Linux on x86-64
 and aarch64) and its runtime runs stage `c` programs, and `B`
 everywhere else. For this machine the runtime is the one a build here
 would use; for every other machine, and for this one when a build
-would fetch, it is cig's release of the pinned version. cig 1.25.0's
-release runs stages `a` and `b`, so the table above says `B` on every
-row; a runtime found here that runs stage `c` makes this machine's row
-say `C`.
+would fetch, it is cig's release of the pinned version. cig 1.26.0's
+release runs stage `c`; a runtime found here that does not makes this
+machine's row say `B`.
 
 `--json` prints the same as objects, with the stage as a build's own
 `--json` says it (`"stage": "b"`).
@@ -245,10 +244,10 @@ Each line says where the runtime is kept and which stages of program
 it runs, read from the file's own bytes:
 
 ```
-x86_64-unknown-linux-musl        /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig  runs stages a and b
+x86_64-unknown-linux-musl        /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig  runs stages a, b and c
 ```
 
-`--json` carries them as `"stages": "ab"`. A runtime that does not run
+`--json` carries them as `"stages": "abc"`. A runtime that does not run
 stage `c` makes stage `b` programs at best: see [stages](#stages).
 
 ### `cigcompile bench`
@@ -332,7 +331,7 @@ that a user's shell does not have, the same on every side:
 `CIG_SEAL_KEY=file` (the tin's key in a file, never the keyring),
 `CIG_REPORTS=never` and `CIG_DOCTOR=0`. The paths run with the same
 settings. `bytecode` names its engine because a kept module alone does
-not make a run the VM's on every cig: on cig 1.25.0 as released a plain
+not make a run the VM's on every cig: on cig 1.25.0 and older a plain
 `cig run` is the tree-walker's.
 
 **What is not a path, and what is not judged.**
@@ -392,10 +391,10 @@ side = "build"          # run, build or first
 program = "mandel"      # a program, or "*" for every program
 cig = "release"         # optional: main or release
 arch = "x86_64"         # optional: x86_64 or aarch64
-version = "1.25.0"      # optional: the cig version the cause is true of
+version = "1.26.0"      # optional: the cig version the cause is true of
 stage = "b"             # optional, `build` rows: the stage the build made
 most = 7.6              # the largest ratio to the best path it may have
-cause = "cig 1.25.0 as released runs no stage c program, so a build on it makes stage b (otmof-ops/cig-script#339, phase 1)"
+cause = "what makes it slower, and the issue that will change it"
 ```
 
 - A row counts as used whenever it applies and the side's median is
@@ -581,25 +580,29 @@ cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>
 a value a line with one space between them, and exits `0`:
 
 ```
-cig-cherry 0.5.1
-cigscript 1.25.0
-lowering 1
+cig-cherry 0.6.0
+cigscript 1.26.0
+lowering 2
 level 1
 bytecode 2
 section 2
 interface 2
-generator cigcompile-0.5.1+cig-codegen-0.2.0+cranelift-0.137.3
+profile 1
+generator cigcompile-0.6.0+cig-codegen-0.2.0+cranelift-0.137.3
 arch x86-64 aarch64
+image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 
 `cig-cherry` is this package's version and `cigscript` the cig it was
 built against. `lowering`, `level` and `bytecode` are the lowering's
 version, its default level and the bytecode format a module must be
 of. `section` and `interface` are the `native` section's version and
-the version of what machine code and cig's VM share. `generator` is
-one word for what makes the code (this package's version, the code
-generator's and Cranelift's), and `arch` lists the machines `--arch`
-takes.
+the version of what machine code and cig's VM share. `profile` is the
+format of the profiles `--profile` takes. `generator` is one word for
+what makes the code (this package's version, the code generator's and
+Cranelift's), `arch` lists the machines `--arch` takes, and `image` is
+the sha256 of the executable that answers, by which cig tells two
+compilers apart behind one launcher.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the
 bytes cig keeps for a script, as a program's `bytecode` section holds
@@ -672,7 +675,8 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   or the text, and the answer is byte for byte what it is above.
 
 Either command's answer depends on standard input and the arguments
-alone. The executable opens no file and reads no environment variable
+alone. Neither opens a file (`--versions` reads one, the executable
+itself, for its `image` line) and neither reads an environment variable
 (`CIGCOMPILE_BODIES` is `cigcompile build`'s, and changes nothing
 here) and no clock, so the same input gives the same bytes on any
 machine. Nothing is written to standard output until the whole answer
@@ -729,7 +733,7 @@ message.
 | `E1008` | the runtime would tie programs to this machine's libc: the only cig here is dynamically linked, so a program made from it would start only where the same glibc is |
 | `E1009` | a script whose name is not printable: the name holds a control or an invisible character, and cig would refuse to run such a program (`E1050`) |
 | `E1010` | a script that cannot be a stage b (or c) program: `--stage b` or `--stage c`, and the script holds a construct the lowering to bytecode does not cover (today a `pack` root that runs a pull or a function), or needs an instruction the pinned runtime's VM does not run. The message names it and its line; without `--stage` the build makes stage a |
-| `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig 1.25.0's release runs `a` and `b`). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
+| `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig's release has run stage c on Linux since 1.26.0). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
 
 **A compiled program at runtime** (`E1050`-`E1053`):
 
@@ -881,12 +885,11 @@ runtime that runs none, is a stage `b` program with a note that names
 the runtime and a way to get native code:
 
 ```
-note: tool.cig is a stage b program: its runtime, cig 1.25.0 at /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig, runs stages a and b, not stage c; for native code, pass a cig 1.25.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one)
+note: tool.cig is a stage b program: its runtime, cig 1.26.0 at /opt/cig, runs stages a and b, not stage c; for native code, pass cig's release with --runtime (cigcompile fetch --target x86_64-unknown-linux-musl keeps it and prints where it is), or a cig 1.26.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one)
 ```
 
-cig 1.25.0's release is such a runtime, so that is what a build with no
-flag says today wherever it uses the release, for a script with a loop
-of arithmetic or a function on numbers.
+cig's release has run stage `c` on Linux since 1.26.0, so this is said
+of a cig of your own, given with `--runtime` or found on this machine.
 
 `--stage b` asks for the bytecode: the script must lower whole
 (only a `pack` root that runs a pull or a function does not, today),
@@ -906,7 +909,7 @@ on numbers. The build that writes the program says what got it (one
 that finds it up to date says that, and no more):
 
 ```
-compiled tool.cig -> tool (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage c)
+compiled tool.cig -> tool (18.0 MB, cig 1.26.0 for x86_64-unknown-linux-musl, stage c)
   native the top level and 3 functions compiled, 2 left to the bytecode
 ```
 
@@ -916,8 +919,8 @@ the script and the runtime or the target, and the hint says how to get
 what was asked and what a build without `--stage` makes instead:
 
 ```
-error[E1011 usage]: tool.cig cannot be a stage c program: its runtime, cig 1.25.0 at /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig, runs stages a and b, not stage c
-  = hint: pass a cig 1.25.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one), or leave out --stage c for a stage b program, the best this runtime runs
+error[E1011 usage]: tool.cig cannot be a stage c program: its runtime, cig 1.26.0 at /opt/cig, runs stages a and b, not stage c
+  = hint: pass cig's release with --runtime (cigcompile fetch --target x86_64-unknown-linux-musl keeps it and prints where it is), or a cig 1.26.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one), or leave out --stage c for a stage b program, the best this runtime runs
 ```
 
 ```

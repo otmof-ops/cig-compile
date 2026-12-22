@@ -16,7 +16,9 @@
 # of a plain `cigcompile build`) or `first` (a script's first run ever,
 # held to the same with `--engine vm`). `cig` is the cig every side ran
 # on: `main` (the one built beside the compiler, from this tree) or
-# `release` (cig's release asset, as `src/digests.rs` pins it).
+# `release` (cig's release asset, as `src/digests.rs` pins it). A row
+# that names neither speaks of both: while this tree pins a released cig
+# by its tag, the two are one source.
 #
 # THE RULE THESE ROWS WERE WRITTEN BY.
 # - A row is written only for a gap the test found and no noise excused:
@@ -33,9 +35,9 @@
 #
 # WHERE THEY WERE MEASURED. On 2026-12-22, on one x86-64 machine (Intel
 # Core Ultra 7 255H, Linux 7.0, every process held to one CPU with
-# `taskset -c 2`), on a musl build of this tree and on the cig 1.25.0
-# release, five runs of the whole set on each and four of the pull
-# request's subset on each. The machine was busy throughout (load
+# `taskset -c 2`), on a musl build of this tree as it stood before it
+# pinned cig 1.26.0, five runs of the whole set and four of the pull
+# request's subset. The machine was busy throughout (load
 # average 5 to 33 on 16 cores), so its times are rough and many real
 # gaps were excused as noise in one run or the other: a row here is the
 # union of what either run found. Nothing was measured on aarch64 or on
@@ -44,295 +46,104 @@
 # own artifact, by the rule above, before it may fail a pull request
 # (aarch64 rows take `arch = "aarch64"`).
 #
-# WHAT IS NOT HERE, AND WHY. `build` has no row on either cig: since a
+# WHAT IS NOT HERE, AND WHY. `build` has no row: since a
 # build with no flag makes the best stage it can (decision 0012), its
 # program was within 1.05 of the best path, or not significantly over,
-# on every program of both legs.
+# on every program. cig 1.25.0's rows went with its pin: that release
+# ran a script on the tree-walker unless asked, and no stage `c` program.
 
 [[gap]]
 side = "run"
 program = "deltablue"
-cig = "main"
 most = 2.3  # measured 1.77
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "fannkuch"
-cig = "main"
 most = 3.6  # measured 2.85
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "fib"
-cig = "main"
 most = 6.4  # measured 5.05
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "json-deep"
-cig = "main"
 most = 1.6  # measured 1.24
 cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "lists"
-cig = "main"
 most = 1.4  # measured 1.06
 cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "loop"
-cig = "main"
 most = 3.8  # measured 3.00
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "mandel"
-cig = "main"
 most = 9.2  # measured 7.33
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "nbody"
-cig = "main"
 most = 2.3  # measured 1.84
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "orchestrate"
-cig = "main"
 most = 1.6  # measured 1.23
 cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "richards"
-cig = "main"
 most = 1.9  # measured 1.49
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "run"
 program = "sieve"
-cig = "main"
 most = 2.0  # measured 1.56
 cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
 
 [[gap]]
 side = "first"
 program = "deltablue"
-cig = "main"
 most = 2.0  # measured 1.55
 cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
 
 [[gap]]
 side = "first"
 program = "fib"
-cig = "main"
 most = 4.9  # measured 3.86
 cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
 
 [[gap]]
 side = "first"
 program = "loop"
-cig = "main"
 most = 8.3  # measured 6.56
 cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
 
 [[gap]]
 side = "first"
 program = "richards"
-cig = "main"
 most = 2.5  # measured 1.92
 cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
 
 [[gap]]
 side = "first"
 program = "strings"
-cig = "main"
 most = 1.6  # measured 1.27
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "run"
-program = "closures"
-cig = "release"
-version = "1.25.0"
-most = 1.6  # measured 1.28
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "csv"
-cig = "release"
-version = "1.25.0"
-most = 1.4  # measured 1.09
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "deltablue"
-cig = "release"
-version = "1.25.0"
-most = 2.7  # measured 2.09
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "dispatch"
-cig = "release"
-version = "1.25.0"
-most = 2.6  # measured 2.06
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "fannkuch"
-cig = "release"
-version = "1.25.0"
-most = 5.1  # measured 4.08
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "fib"
-cig = "release"
-version = "1.25.0"
-most = 2.7  # measured 2.12
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "json-deep"
-cig = "release"
-version = "1.25.0"
-most = 1.4  # measured 1.07
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "loop"
-cig = "release"
-version = "1.25.0"
-most = 6.0  # measured 4.76
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "mandel"
-cig = "release"
-version = "1.25.0"
-most = 6.9  # measured 5.48
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "maps"
-cig = "release"
-version = "1.25.0"
-most = 1.7  # measured 1.30
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "nbody"
-cig = "release"
-version = "1.25.0"
-most = 4.3  # measured 3.37
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "orchestrate"
-cig = "release"
-version = "1.25.0"
-most = 3.6  # measured 2.81
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "regex-ish"
-cig = "release"
-version = "1.25.0"
-most = 1.8  # measured 1.36
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "richards"
-cig = "release"
-version = "1.25.0"
-most = 2.7  # measured 2.15
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "sieve"
-cig = "release"
-version = "1.25.0"
-most = 4.0  # measured 3.14
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "spectral"
-cig = "release"
-version = "1.25.0"
-most = 3.8  # measured 3.04
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "strings"
-cig = "release"
-version = "1.25.0"
-most = 1.9  # measured 1.50
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "trees"
-cig = "release"
-version = "1.25.0"
-most = 2.3  # measured 1.84
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "run"
-program = "words"
-cig = "release"
-version = "1.25.0"
-most = 1.9  # measured 1.47
-cause = "cig 1.25.0 as released runs a script on the tree-walker unless asked: `auto` is in no release yet (otmof-ops/cig-script#339 phase 1, a release asset built from main)"
-
-[[gap]]
-side = "first"
-program = "deltablue"
-cig = "release"
-version = "1.25.0"
-most = 2.2  # measured 1.71
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "maps"
-cig = "release"
-version = "1.25.0"
-most = 1.6  # measured 1.28
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "strings"
-cig = "release"
-version = "1.25.0"
-most = 1.7  # measured 1.36
 cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"

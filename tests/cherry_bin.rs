@@ -218,6 +218,55 @@ fn body_codes(s: &Section) -> Vec<(u32, Vec<u32>, Vec<u8>)> {
         .collect()
 }
 
+/// The sha256 of the file at `path`, in hex.
+fn sha256_of(path: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(std::fs::read(path).expect("reads")))
+}
+
+/// `cig cherry warm` knows a compiler by its file and by this answer, and a
+/// launcher's file never changes. Two builds of the compiler that say the
+/// same of themselves otherwise answer with another last line.
+#[cfg(unix)]
+#[test]
+fn versions_name_the_executable_behind_a_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| dir.path().join(name);
+    let built = std::fs::read(env!("CARGO_BIN_EXE_cig-cherry")).expect("reads");
+    // The same program with a byte more at its end: another file, and every
+    // constant the same.
+    let mut other = built.clone();
+    other.push(0);
+    // It starts the one that the file beside it names.
+    let here = dir.path().display();
+    let launcher = format!("#!/bin/sh\nexec \"{here}/$(cat '{here}/which')\" \"$@\"\n");
+    for (name, bytes) in [
+        ("one", built.as_slice()),
+        ("two", other.as_slice()),
+        ("cig-cherry", launcher.as_bytes()),
+    ] {
+        std::fs::write(at(name), bytes).expect("writes");
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let ask = |behind: &str| {
+        std::fs::write(at("which"), behind).expect("writes");
+        let mut asked = Command::new(at("cig-cherry"));
+        let out = asked.arg("--versions").output().expect("runs");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("text")
+    };
+    let (one, two) = (ask("one"), ask("two"));
+    let split = |s: &str| {
+        let (before, image) = s.trim_end().rsplit_once("\nimage ").expect("its last line");
+        (before.to_string(), image.to_string())
+    };
+    let ((before, first), (after, second)) = (split(&one), split(&two));
+    assert_eq!(before, after, "all but the image is the same");
+    assert_ne!(first, second);
+    assert_eq!(first, sha256_of(env!("CARGO_BIN_EXE_cig-cherry")));
+}
+
 /// A package's version as `Cargo.lock` records it.
 fn locked(package: &str) -> String {
     let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock")).unwrap();
@@ -237,8 +286,9 @@ fn locked(package: &str) -> String {
     versions[0].to_string()
 }
 
-/// The versions answer: nine names, once each, in the order the
-/// interface gives, each with the constant this test was built with.
+/// The versions answer: eleven names, once each, in the order the
+/// interface gives, each with the constant this test was built with, and
+/// last the sha256 of the executable that answered.
 #[test]
 fn versions_are_this_builds_constants() {
     let r = cherry(&["--versions"], b"");
@@ -258,14 +308,16 @@ fn versions_are_this_builds_constants() {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
+        ("profile", cig_native::profile::FORMAT.to_string()),
         ("generator", generator),
         ("arch", "x86-64 aarch64".to_string()),
+        ("image", sha256_of(env!("CARGO_BIN_EXE_cig-cherry"))),
     ];
     let want: String = want.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     assert_eq!(said, want);
     // Every machine it names is one `bodies` takes, and this machine is
     // among them where a section has a code for it.
-    let arch = said.lines().last().unwrap().strip_prefix("arch ").unwrap();
+    let arch = said.lines().find_map(|l| l.strip_prefix("arch ")).unwrap();
     let module = module_of(HELLO);
     for word in arch.split(' ') {
         let r = cherry(&["bodies", "--arch", word], &module);
@@ -690,12 +742,27 @@ fn opened(args: &[&str], input: &[u8]) -> Option<(Ran, Vec<String>)> {
     Some((ran, paths))
 }
 
+/// The paths a run opens by starting, in order: what a run that only
+/// prints the versions opens, less the one file that answer reads, this
+/// executable's own, once, for its `image` line. `None` where strace
+/// cannot trace.
+#[cfg(target_os = "linux")]
+fn opened_by_starting() -> Option<Vec<String>> {
+    let (versions, mut paths) = opened(&["--versions"], b"")?;
+    assert_eq!(versions.code, Some(0), "{}", versions.err);
+    let own = |path: &String| path == "/proc/self/exe";
+    assert_eq!(paths.iter().filter(|p| own(p)).count(), 1, "{paths:#?}");
+    paths.retain(|p| !own(p));
+    Some(paths)
+}
+
 /// It opens no file of its own. Every path a `bodies` run opens is one
 /// the process opens before any of this executable's code runs: the
 /// loader's (its cache and the shared libraries), and, in a build
 /// against glibc, the standard library's one reading of
 /// `/proc/self/maps` for the main thread's stack. A run that only
-/// prints the versions opens the same paths, in the same order.
+/// prints the versions opens the same paths, in the same order, and its
+/// own executable besides ([`opened_by_starting`]).
 #[cfg(target_os = "linux")]
 #[test]
 fn it_opens_no_file_of_its_own() {
@@ -735,10 +802,9 @@ fn it_opens_no_file_of_its_own() {
         paths.iter().filter(|p| *p == "/proc/self/maps").count() <= 1,
         "{paths:#?}"
     );
-    let Some((versions, starting)) = opened(&["--versions"], b"") else {
+    let Some(starting) = opened_by_starting() else {
         return;
     };
-    assert_eq!(versions.code, Some(0), "{}", versions.err);
     assert_eq!(paths, starting, "compiling opens what starting opens");
 }
 
@@ -1269,8 +1335,8 @@ fn entries_usage_is_status_two() {
     );
 }
 
-/// `entries` opens no file of its own either: what a run that only
-/// prints the versions opens, in the same order.
+/// `entries` opens no file of its own either: what starting opens, in
+/// the same order.
 #[cfg(target_os = "linux")]
 #[test]
 fn entries_opens_no_file_of_its_own() {
@@ -1295,10 +1361,9 @@ fn entries_opens_no_file_of_its_own() {
         (traced.code, &traced.out, &traced.err),
         (Some(0), &plain.out, &plain.err)
     );
-    let Some((versions, starting)) = opened(&["--versions"], b"") else {
+    let Some(starting) = opened_by_starting() else {
         return;
     };
-    assert_eq!(versions.code, Some(0), "{}", versions.err);
     assert_eq!(paths, starting, "compiling opens what starting opens");
 }
 
@@ -1893,8 +1958,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
 }
 
 /// With a profile on standard input the executable still opens no
-/// file of its own: what it opens is what a run that only prints the
-/// versions opens.
+/// file of its own: what it opens is what starting opens.
 #[cfg(target_os = "linux")]
 #[test]
 fn it_opens_no_file_for_a_profile() {
@@ -1926,9 +1990,8 @@ fn it_opens_no_file_for_a_profile() {
         return;
     };
     assert_eq!((traced.code, &traced.out), (Some(0), &plain.out));
-    let Some((versions, starting)) = opened(&["--versions"], b"") else {
+    let Some(starting) = opened_by_starting() else {
         return;
     };
-    assert_eq!(versions.code, Some(0), "{}", versions.err);
     assert_eq!(paths, starting, "a profile opens what starting opens");
 }

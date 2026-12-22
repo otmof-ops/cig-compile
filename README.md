@@ -85,7 +85,7 @@ and puts everything back, with no cig on the machine:
 - **A stage `a` program** (`--stage a`, and what a build makes of a script that does not lower) runs on the interpreter as `cig run` does (0.93 of its time).
 - **A build with no `--stage` makes the fastest of the three it can**: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a`.
 - **Lua is faster**: a stage `b` program takes 1.97 times Lua 5.4's time and 5.20 times LuaJIT's.
-- **Stage `c`** (`--stage c`, on `main`, in no release yet) adds native code for a script's loops, for the lists and records they work on and for its functions on numbers, where the compiler counts that as coming out ahead. Measured on 2026-11-26, both built from `main`, on another machine than the table above ([the paper](https://github.com/otmof-ops/cig-script/blob/main/docs/BENCHMARKS-2026-11-26.md)):
+- **Stage `c`** (since 0.6.0: a build with no flag makes it wherever it can) adds native code for a script's loops, for the lists and records they work on and for its functions on numbers, where the compiler counts that as coming out ahead. Measured on 2026-11-26, both built from `main`, on another machine than the table above ([the paper](https://github.com/otmof-ops/cig-script/blob/main/docs/BENCHMARKS-2026-11-26.md)):
 
   | program | stage b, ms | stage c, ms | stage c ÷ stage b | Lua 5.4, ms | CPython 3.12, ms |
   |---|---:|---:|---:|---:|---:|
@@ -180,6 +180,14 @@ machine that builds offline. Releases keep their assets (`cigcompile-<version>-<
 each with a `.sha256`), the `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`
 and the SBOM beside them; they are what the installer reads.
 
+**`cig-cherry`,** the compiler `cig cherry warm` starts, is an asset of its
+own since 0.6.0, `cig-cherry-<version>-<machine>`, for the two machines cig
+loads native code on: Linux on x86-64 and aarch64. cig looks for it on `PATH`
+and then in the `bin` folder of its home, and it works with the one cig its
+release pins (`cig-cherry --versions` names it). ciginstaller does not
+install it yet
+([cig-installer#79](https://github.com/otmof-ops/cig-installer/issues/79)).
+
 ## Where it runs
 
 Programs run on the nine machines `cigcompile targets` lists: Linux on
@@ -200,14 +208,13 @@ not run. The compiler itself is released for the same machines.
   with no `--stage` makes the fastest program it can
   ([how fast](#how-fast-a-program-runs)): the script's bytecode on cig's
   VM, and native code beside it where the target loads it and the
-  runtime runs stage `c` programs. cig 1.25.0's release runs stages `a`
-  and `b`, so a program built on it is a stage `b` program, and the
-  build says so in a note when the script would have had native code.
-  `--stage c` on such a runtime is refused (`E1011`), never answered
-  with a stage `b` program
-  ([stages](docs/commands.md#stages)).
+  runtime runs stage `c` programs, as cig's release has since 1.26.0.
+  On a runtime of your own that does not, the build makes a stage `b`
+  program and says so in a note. Where native code cannot be had,
+  `--stage c` is refused (`E1011`), never answered with a stage `b`
+  program ([stages](docs/commands.md#stages)).
 - **Native code is for arithmetic and lists of numbers, so far.**
-  `--stage c` (on `main`, in no release yet) compiles two things on
+  Stage `c` (since 0.6.0) compiles two things on
   Linux: a loop whose work is arithmetic and reads and writes of a list's
   elements by an int, wherever it stands (the top level included), and a
   function whose every value is an int, a float, a bool or null. A loop

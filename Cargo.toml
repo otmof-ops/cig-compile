@@ -9,20 +9,18 @@ members = ["crates/cig-codegen"]
 exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 
 # CigScript, pinned once for the workspace (`fuzz/Cargo.toml` names it
-# again: its own workspace). Between cig's releases the pin is a commit
-# of cig-script's main, as here: cig 1.25.0 with the VM's call into
-# native code, the inference stage c compiles from, a profile's bytes,
-# and the layout native code is compiled against as constants. A
-# release of cigcompile pins cig's release tag.
+# again: its own workspace). A release of cigcompile pins cig's release
+# tag, as here; between cig's releases the pin is a commit of cig-script's
+# main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "f501be5e6c074dce9b20a40be2b60c8d03466bc4" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", tag = "v1.26.0" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "f501be5e6c074dce9b20a40be2b60c8d03466bc4" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", tag = "v1.26.0" }
 
 [package]
 name = "cigcompile"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 # Cranelift, which `crates/cig-codegen` compiles native code with, needs
 # 1.97.

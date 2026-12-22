@@ -88,8 +88,9 @@ faster costs more than it protects.
   compile in the time it did (a laptop, one core, 2026-12-22).
 - On a runtime that runs no stage `c`, a build with no flag compiles the
   script all the same, to know whether the runtime is what stands between
-  it and native code, and drops the code. That ends when the pinned
-  release runs stage `c`.
+  it and native code, and drops the code. For a build that fetches its
+  runtime that ended with the pin of cig 1.26.0, whose release runs
+  stage `c`.
 - A user who builds with cigcompile's next version gets another program
   from the same script than from the last. It says the same things,
   sooner.
@@ -114,6 +115,8 @@ faster costs more than it protects.
 - [x] A build with no flag makes stage `c` where it can be had, `b` or `a`
       elsewhere, on every target CI builds for.
 - [x] `--stage c` is native code or `E1011`, with nothing written.
-- [ ] The release cigcompile pins runs stage `c`, so that the fetched
-      runtime gives it by default.
+- [x] The release cigcompile pins runs stage `c`, so that the fetched
+      runtime gives it by default (cig 1.26.0, cigcompile 0.6.0).
 - [ ] The `auto` gate holds the default build to the best of every path.
+      It reports on every pull request and every night; it fails none
+      until its known gaps are measured on the runners it runs on.

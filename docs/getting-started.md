@@ -41,24 +41,26 @@ cigcompile build hello.cig
 The first build on a machine prints the fetch, once:
 
 ```
-fetching cig-v1.25.0-linux-x86_64 from otmof-ops/cig-script (sha256 423d648340fd...)
-kept /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig (sha256 matches the pin)
-compiled hello.cig -> hello (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage b)
-  sha256 0b2aa8b8b5e7100380ef7ed33e561b3acd1bb873e7dc45ff3959893442acac4e
+fetching cig-v1.26.0-linux-x86_64 from otmof-ops/cig-script (sha256 0f0a5a53cdde...)
+kept /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig (sha256 matches the pin)
+compiled hello.cig -> hello (18.0 MB, cig 1.26.0 for x86_64-unknown-linux-musl, stage b)
+  sha256 52e998cdb2c173d19fe945de7531aaa01e1acd5dd72fb931665ee73e46a40c21
 ```
 
 The line names the stage the build made. With no `--stage` that is the
 fastest program the build can make: here stage `b`, the script's
-bytecode on cig's VM. [Stages](commands.md#stages) says when it is
-stage `c`, native code, and when stage `a`.
+bytecode on cig's VM, because one `exhale` has nothing to compile. A
+script with a loop of arithmetic or a function on numbers gets stage
+`c`, native code, on Linux; [Stages](commands.md#stages) says when, and
+when it is stage `a`.
 
 A second `cigcompile build` with nothing changed reads neither the
 runtime nor the program, writes nothing, and takes about a
 millisecond:
 
 ```
-up to date: hello (17.0 MB)
-  sha256 0b2aa8b8b5e7100380ef7ed33e561b3acd1bb873e7dc45ff3959893442acac4e
+up to date: hello (18.0 MB)
+  sha256 52e998cdb2c173d19fe945de7531aaa01e1acd5dd72fb931665ee73e46a40c21
 ```
 
 That's the build index at work; see [how it works](how-it-works.md).
@@ -82,11 +84,11 @@ program (`--dry-run`, `--no-rollback`, `--unburn`, and so on), and
 ```
 hello  a CigScript program
   compiled from  hello.cig  (sha256 de4c85156932095faef8c6bb02e3d49759b4f41f0a6bb71f41d94396ebcb49e8)
-  compiled by    cigcompile 0.5.1
-  runs on        cig 1.25.0 (this binary)
+  compiled by    cigcompile 0.6.0
+  runs on        cig 1.26.0 (this binary)
   format         2, stage b
   built          opt 1 for x86_64-unknown-linux-musl
-  runtime        sha256 423d648340fd0db8fd541319f5dec3f1adf0329a387ebdf5d98c064232a90e46
+  runtime        sha256 0f0a5a53cdde9918e0a56fbe08ae4beb28027ab2c2cccba68b47c4cf0aa99424
   sections
     source           39 bytes         39 decoded  stored   required  sha256 de4c85156932095faef8c6bb02e3d49759b4f41f0a6bb71f41d94396ebcb49e8
     bytecode        241 bytes        241 decoded  stored   required  sha256 21fb2278595dc8b10e70ae1f443f1b1ff4f219db8d5e1309d3aaa4178c3c5b04
@@ -103,8 +105,8 @@ didn't go wrong in between:
 
 ```
 $ cigcompile test hello.cig
-up to date: hello (17.0 MB)
-  sha256 0b2aa8b8b5e7100380ef7ed33e561b3acd1bb873e7dc45ff3959893442acac4e
+up to date: hello (18.0 MB)
+  sha256 52e998cdb2c173d19fe945de7531aaa01e1acd5dd72fb931665ee73e46a40c21
 same     hello.cig (dry run: the same plan, output and exit)
 ```
 
@@ -119,8 +121,8 @@ machine. `cigcompile targets` lists them:
 
 ```
 $ cigcompile targets
-x86_64-unknown-linux-musl        linux-x86_64     stage B  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage B  run on its own runner
+x86_64-unknown-linux-musl        linux-x86_64     stage C  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage C  run on its own runner
 armv7-unknown-linux-musleabihf   linux-arm        stage B  built, not run
 aarch64-apple-darwin             macos-aarch64    stage B  run on its own runner  no box (E777, E763)
 x86_64-apple-darwin              macos-x86_64     stage B  run on its own runner  no box (E777, E763)
@@ -136,10 +138,10 @@ Linux's). To build a hello for Apple Silicon:
 
 ```
 $ cigcompile build hello.cig -o bin-mac/hello --target aarch64-apple-darwin
-fetching cig-v1.25.0-macos-aarch64 from otmof-ops/cig-script (sha256 5920132f6dd3...)
-kept /home/you/.cigscript/cigcompile/runtimes/1.25.0/macos-aarch64/cig (sha256 matches the pin)
-compiled hello.cig -> bin-mac/hello (10.9 MB, cig 1.25.0 for aarch64-apple-darwin, stage b)
-  sha256 e0fcb5d3027c0865b5b138f8b841943dfb52c9d9e475945a187a04e57390424b
+fetching cig-v1.26.0-macos-aarch64 from otmof-ops/cig-script (sha256 49287cdec5a3...)
+kept /home/you/.cigscript/cigcompile/runtimes/1.26.0/macos-aarch64/cig (sha256 matches the pin)
+compiled hello.cig -> bin-mac/hello (11.5 MB, cig 1.26.0 for aarch64-apple-darwin, stage b)
+  sha256 f32187523ec8f1949cd013c6a44a323e66327e92c0819c6979a91dd4432c4652
 ```
 
 The runtime for another machine is cig's own release asset for it, of
@@ -161,8 +163,8 @@ it, and the padding and the trailer against what a build writes.
 ```
 $ cigcompile verify hello --script hello.cig
 hello
-  runtime          ok        cig's release asset cig-v1.25.0-linux-x86_64 (sha256 423d648340fd0db8)
-  record           ok        hello: hello.cig for cig 1.25.0, built by cigcompile 0.5.1, stage b, -O1, x86_64-unknown-linux-musl
+  runtime          ok        cig's release asset cig-v1.26.0-linux-x86_64 (sha256 0f0a5a53cdde9918)
+  record           ok        hello: hello.cig for cig 1.26.0, built by cigcompile 0.6.0, stage b, -O1, x86_64-unknown-linux-musl
   section source   ok        hello.cig is the script it was built from (1 lines, sha256 de4c85156932095f)
   section bytecode ok        241 bytes, verifies, and is what hello.cig lowers to at -O1
   section table    ok        2 sections: source, bytecode

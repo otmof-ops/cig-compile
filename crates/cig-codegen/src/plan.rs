@@ -99,13 +99,13 @@
 //! `steps` an instruction, which is what the loops left beside the
 //! body then cost.
 //!
-//! **Where that is not how the VM runs it:** a function that makes a
-//! cell for a captured variable (it has a `cellnew`) never runs on the
-//! fast loop, body or none, so the VM reads its pairs as two. The first
-//! weighing pairs them all the same, and such a function's bytecode is
-//! weighed a `steps` a pair cheaper than it runs. What that costs is a
-//! loop that would only just have paid and is left to the VM: machine
-//! code not made, never machine code that loses to its bytecode.
+//! **A function that makes a cell for a captured variable** (it has a
+//! `cellnew`) runs on the fast loop too, pairs and all. The loop stops at
+//! each instruction that names a register with a cell, and the VM's
+//! general path runs that one at a few times the price. The bytecode's
+//! side is weighed without the difference, so what it costs is a loop
+//! that would only just have paid and is left to the VM: machine code
+//! not made, never machine code that loses to its bytecode.
 //!
 //! The pair was weighed as two everywhere until the figures were fit
 //! again (cig-compile#117). Weighed as one with the figures as they

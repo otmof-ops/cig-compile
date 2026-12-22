@@ -2665,7 +2665,7 @@ mod runs {
     }
 
     fn list_of(values: Vec<Value>) -> Value {
-        Value::List(std::rc::Rc::new(std::cell::RefCell::new(values)))
+        Value::list(values)
     }
 
     fn elements(v: &Value) -> Vec<String> {
