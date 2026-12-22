@@ -2,7 +2,7 @@
 
 ```
 cigcompile build [path] [-o out] [--target T] [--runtime cig] [--check]
-                 [--stage a|b] [--args direct]
+                 [--stage a|b|c] [--args direct]
                  [--emit cir|cir-opt|bc|oci|deb] [-O 0|1|2] [--passes a,b,...] [--passes-diff]
                  [--remarks] [--timings[=FILE]] [--json-progress] [--sbom]
                  [--sign <key>] [--pass] [--watch]
@@ -109,7 +109,7 @@ Flags:
 | `--strength mild \| medium \| full` | for a `.cigar` file, check it as if it declared this strength; see [`.cigar` files](#cigar-files-and---strength). A `.cig` script is always mild and ignores it |
 | `--check` | parse and check; write nothing, need no runtime |
 | `--emit cir \| cir-opt` | the verified IR instead of a program; see [IR and passes](#ir-and-passes) |
-| `--stage a \| b \| c` | `b`: the program runs the bytecode its script lowers to on cig's VM, and a script that does not lower is refused (`E1010`) naming the construct and its line. `c`: a stage `b` program with native code for the functions that compile to it, where one can be had; elsewhere the stage `b` program, with a note. `a`: it runs its script on the tree-walker. Without the flag a build makes stage `a`, until stage `b` passes its speed gates: `--stage b` and `--stage c` opt in. See [stages](#stages) |
+| `--stage a \| b \| c` | Without the flag a build makes the fastest program it can: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a` for a script that does not lower. `c`: native code, or an error. It is refused (`E1011`) where the target loads no native code or the runtime runs none; a script with nothing that would run faster as native code is the stage `b` program, with a note. `b`: the program runs the bytecode its script lowers to on cig's VM, and a script that does not lower is refused (`E1010`) naming the construct and its line. `a`: it runs its script on the tree-walker. See [stages](#stages) |
 | `--args direct` | every argument on the program's command line is its script's, flags included (`tool --version`), and the program takes no run flags: the build's name for what a script says with `pack { ".", own_flags: true }`. A script that says it needs no flag |
 | `--emit bc` | the bytecode the IR lowers to, verified and disassembled: what a stage `b` program carries; see [IR and passes](#ir-and-passes) |
 | `--emit oci` | the program, and beside it an OCI image of it; Linux targets only |
@@ -159,8 +159,8 @@ same     hello.cig (dry run: the same plan, output and exit)
 
 A script that differs is named, and the exit is `1`.
 
-At stage A a program *is* the interpreter, so a difference is a bug in
-the compiler, or in the runtime it fetched. Keep its output and
+A program does what its script does at every stage, so a difference is
+a bug in the compiler, or in the runtime it fetched. Keep its output and
 `cigcompile reduce` cuts the script down to the smallest one that still
 shows the problem.
 
@@ -204,20 +204,31 @@ Every machine cig is released for, and the runtime cigcompile found for
 this one:
 
 ```
-x86_64-unknown-linux-musl        linux-x86_64     stage A  run on its own runner                        this machine; runtime /home/you/.local/bin/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage A  run on its own runner
-armv7-unknown-linux-musleabihf   linux-arm        stage A  built, not run
-aarch64-apple-darwin             macos-aarch64    stage A  run on its own runner  no box (E777, E763)
+x86_64-unknown-linux-musl        linux-x86_64     stage B  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage B  run on its own runner
+armv7-unknown-linux-musleabihf   linux-arm        stage B  built, not run
+aarch64-apple-darwin             macos-aarch64    stage B  run on its own runner  no box (E777, E763)
 ...
 ```
 
 The columns: the target triple, the release-asset short name, the
-stage, how CI proves its programs (run on its own runner, run on both
-Macs for universal2, or built and not run where there is no runner),
-and what a program there lacks (`no box` on every target that isn't
-Linux; see [how it works](how-it-works.md#the-box-is-linuxs)).
+best stage a build with no `--stage` makes there, how CI proves its
+programs (run on its own runner, run on both Macs for universal2, or
+built and not run where there is no runner), and what a program there
+lacks (`no box` on every target that isn't Linux; see [how it
+works](how-it-works.md#the-box-is-linuxs)).
 
-`--json` prints the same as objects.
+The stage is `C` where a program loads native code (Linux on x86-64
+and aarch64) and its runtime runs stage `c` programs, and `B`
+everywhere else. For this machine the runtime is the one a build here
+would use; for every other machine, and for this one when a build
+would fetch, it is cig's release of the pinned version. cig 1.25.0's
+release runs stages `a` and `b`, so the table above says `B` on every
+row; a runtime found here that runs stage `c` makes this machine's row
+say `C`.
+
+`--json` prints the same as objects, with the stage as a build's own
+`--json` says it (`"stage": "b"`).
 
 ### `cigcompile fetch`
 
@@ -229,6 +240,16 @@ Each asset is kept at
 `<cig home>/cigcompile/runtimes/<version>/<asset>/cig` and accepted
 only at the sha256 this compiler was built knowing. See [how it
 works](how-it-works.md#pinned-digests).
+
+Each line says where the runtime is kept and which stages of program
+it runs, read from the file's own bytes:
+
+```
+x86_64-unknown-linux-musl        /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig  runs stages a and b
+```
+
+`--json` carries them as `"stages": "ab"`. A runtime that does not run
+stage `c` makes stage `b` programs at best: see [stages](#stages).
 
 ### `cigcompile bench`
 
@@ -354,8 +375,8 @@ part differs; the first `DIFFERS` is named.
 
 Cut a script down to the smallest one that still shows the problem,
 for a bug report. By default, "interesting" means a program built from
-it differs from its script (what `cigcompile test` would find); at
-stage A that never happens, and `reduce` says so. With a command after
+it differs from its script (what `cigcompile test` would find); when
+the script and its program agree, `reduce` says so. With a command after
 `--`, "interesting" means the command exits `0` on the candidate:
 `{}` is the candidate's path, else it goes last. Every candidate must
 still pass `cig check`.
@@ -535,12 +556,12 @@ A deeper fault (a panic the thread wrapper catches) exits `70`.
 ## Error codes
 
 All the codes cigcompile prints end in `cig explain E<code>`, which
-has the long version. Compiler-side codes live in `E1000`-`E1010`;
+has the long version. Compiler-side codes live in `E1000`-`E1011`;
 the runtime a compiled program carries meets `E1050`-`E1053` of its
 own. [Troubleshooting](troubleshooting.md) is keyed by the exact
 message.
 
-**The compiler** (`E1000`-`E1010`):
+**The compiler** (`E1000`-`E1011`):
 
 | code | when |
 |---|---|
@@ -555,6 +576,7 @@ message.
 | `E1008` | the runtime would tie programs to this machine's libc: the only cig here is dynamically linked, so a program made from it would start only where the same glibc is |
 | `E1009` | a script whose name is not printable: the name holds a control or an invisible character, and cig would refuse to run such a program (`E1050`) |
 | `E1010` | a script that cannot be a stage b (or c) program: `--stage b` or `--stage c`, and the script holds a construct the lowering to bytecode does not cover (today a `pack` root that runs a pull or a function), or needs an instruction the pinned runtime's VM does not run. The message names it and its line; without `--stage` the build makes stage a |
+| `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig 1.25.0's release runs `a` and `b`). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
 
 **A compiled program at runtime** (`E1050`-`E1053`):
 
@@ -683,10 +705,37 @@ its **stage**:
 - **stage `a`** — the program carries the script alone, and the
   tree-walker runs it.
 
-Without `--stage`, a build makes stage `a`. Stage `b` is faster than the
-tree-walker on every one of the 25 programs it was measured on
-([BENCHMARKS-2026-11-15.md](BENCHMARKS-2026-11-15.md)), and it becomes the
-default once it passes its speed gates ([#31](https://github.com/otmof-ops/cig-compile/issues/31)). `--stage b` opts in: the script must lower whole
+Without `--stage`, a build makes the fastest program it can, and the
+`compiled` line names the stage it made:
+
+- stage `c`, where the program is for Linux on x86-64 or aarch64, its
+  runtime runs stage `c` programs, and something of the script is
+  faster as native code;
+- else stage `b`, where the script lowers. Stage `b` is faster than
+  the tree-walker on every one of the 25 programs it was measured on
+  ([BENCHMARKS-2026-11-15.md](BENCHMARKS-2026-11-15.md));
+- else stage `a`, with a note that names what did not lower:
+
+```
+note: tool.cig is a stage a program: tool.cig:1:1: a `pack` root that runs a pull or a function is not lowered to bytecode
+```
+
+A build for a machine that loads no native code, and a build of a
+script with nothing to compile, say nothing more: the program is as
+fast as this compiler makes it. One case is said, because there is
+something to do about it. A script that would get native code, on a
+runtime that runs none, is a stage `b` program with a note that names
+the runtime and a way to get native code:
+
+```
+note: tool.cig is a stage b program: its runtime, cig 1.25.0 at /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig, runs stages a and b, not stage c; for native code, pass a cig 1.25.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one)
+```
+
+cig 1.25.0's release is such a runtime, so that is what a build with no
+flag says today wherever it uses the release, for a script with a loop
+of arithmetic or a function on numbers.
+
+`--stage b` asks for the bytecode: the script must lower whole
 (only a `pack` root that runs a pull or a function does not, today),
 verify, and load in this cig's VM, or the build is refused (`E1010`,
 naming the construct and its line):
@@ -696,20 +745,40 @@ error[E1010 usage]: tool.cig cannot be a stage b program: a `pack` root that run
   --> tool.cig:1:1
 ```
 
-`--stage c` asks for native code where it can be had. It is had when
-the program is for Linux on x86-64 or aarch64, its runtime runs stage
-`c` programs (a cig says which stages it runs), and something of the
-script is faster as native code: a loop, or a function on numbers. The
-build that writes the program says what got it (one that finds it up to
-date says that, and no more):
+`--stage c` asks for native code, and gets it or an error. Native code
+is had when the program is for Linux on x86-64 or aarch64, its runtime
+runs stage `c` programs (a cig says which stages it runs), and
+something of the script is faster as native code: a loop, or a function
+on numbers. The build that writes the program says what got it (one
+that finds it up to date says that, and no more):
 
 ```
 compiled tool.cig -> tool (17.0 MB, cig 1.25.0 for x86_64-unknown-linux-musl, stage c)
   native the top level and 3 functions compiled, 2 left to the bytecode
 ```
 
-Otherwise it makes the stage `b` program, which is the same program
-without native code, and says why in a note:
+Where the target loads no native code, or the runtime runs none, the
+build is refused (`E1011`) and nothing is written. The message names
+the script and the runtime or the target, and the hint says how to get
+what was asked and what a build without `--stage` makes instead:
+
+```
+error[E1011 usage]: tool.cig cannot be a stage c program: its runtime, cig 1.25.0 at /home/you/.cigscript/cigcompile/runtimes/1.25.0/linux-x86_64/cig, runs stages a and b, not stage c
+  = hint: pass a cig 1.25.0 that runs stage c with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is one), or leave out --stage c for a stage b program, the best this runtime runs
+```
+
+```
+error[E1011 usage]: tool.cig cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for aarch64-apple-darwin
+  = hint: leave out --stage c: a build for aarch64-apple-darwin makes a stage b program, the fastest there is for it, or a stage a program from a script that does not lower
+```
+
+The second is said before any runtime is fetched. A script that does
+not lower is refused as `--stage b` refuses it (`E1010`).
+
+A script with nothing that would run faster as native code is not an
+error: the build makes the stage `b` program, which is the same program
+without native code, and says why in a note. A folder with such a
+script in it builds whole:
 
 ```
 note: tool.cig is a stage b program: none of its loops would run faster as native code, and none of its functions has native code of its own (`total`: line 4: a list or a map)
@@ -767,4 +836,6 @@ and `CIG_NATIVE=0` runs a program on its bytecode alone
 `--stage a` always makes stage `a`. The record says the stage, the level (`opt`), the target
 triple, the runtime's sha256 and, when every argument is the program's,
 `own_flags`; a program prints them with `--cig-program`. The same
-inputs give the same bytes at either stage.
+inputs give the same bytes at every stage, and a build with no
+`--stage` writes the same bytes as a build that asks for the stage it
+made.

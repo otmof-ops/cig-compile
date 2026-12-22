@@ -262,7 +262,7 @@ struct BuildArgs {
     /// Run exactly these passes, in this order, for bisecting: a comma list of fold-consts, copy-prop, sccp, dead-pure. They shape --emit and --remarks; a program is lowered at -O's level.
     #[arg(long, value_name = "A,B", value_delimiter = ',')]
     passes: Option<Vec<String>>,
-    /// `b`: the program runs its bytecode on cig's VM, and a script that does not lower is refused (E1010). `c`: a stage b program with native code for the functions that compile to it, where one can be had (Linux on x86-64 and aarch64); elsewhere, and for a script none of whose functions compiles, the stage b program, with a note. `a` (the default, until stage b passes its speed gates): it runs its script on the tree-walker.
+    /// Without it a build makes the fastest program it can: stage c where the target loads native code (Linux on x86-64 and aarch64), its runtime runs it and something of the script compiles to it, else stage b, else stage a for a script that does not lower. `c`: native code, or an error: refused where the target loads none or the runtime runs none (E1011); a script with nothing that would run faster as native code is the stage b program, with a note. `b`: the program runs its bytecode on cig's VM, and a script that does not lower is refused (E1010). `a`: it runs its script on the tree-walker.
     #[arg(long, value_name = "a|b|c", value_parser = ["a", "b", "c"])]
     stage: Option<String>,
     /// `direct`: every argument on the program's command line is its script's, flags included, and the program takes no run flags (as a script's `pack { own_flags: true }` says).
@@ -663,6 +663,12 @@ fn build_cmd(
             ))
             .with_hint("build for Linux: --target x86_64-unknown-linux-musl (or aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf)"),
         ));
+    }
+    // Pre-flight: `--stage c` for a target that loads no native code is
+    // refused before its runtime is looked for, and so before one is
+    // fetched; and by `--check` too, which says what a build would refuse.
+    if a.stage.as_deref() == Some("c") {
+        build::stage_c_needs_native(ctx, &jobs, target)?;
     }
     timings::enable(a.timings.is_some(), a.json_progress);
     let started = std::time::Instant::now();
@@ -1634,13 +1640,18 @@ fn fetch_cmd(ctx: &Ctx, a: &FetchArgs) -> i32 {
     for t in wanted {
         match fetch::fetch(t, !ctx.json) {
             Ok(p) => {
+                // The stages the kept runtime runs, from its own bytes.
+                let stages = fetch::stages_at(&p);
                 if ctx.json {
                     println!(
                         "{}",
-                        serde_json::json!({"target": t.triple, "runtime": p.to_string_lossy()})
+                        serde_json::json!({"target": t.triple, "runtime": p.to_string_lossy(), "stages": stages})
                     );
                 } else {
-                    println!("{:<32} {}", t.triple, p.display());
+                    let runs = stages
+                        .map(|s| format!("  runs {}", build::stages_said(&s)))
+                        .unwrap_or_default();
+                    println!("{:<32} {}{runs}", t.triple, p.display());
                 }
             }
             Err(d) => {
@@ -1658,15 +1669,27 @@ fn targets(ctx: &Ctx) -> i32 {
     // What a build here would use, without fetching anything to say so.
     let here = runtime::find_with(host, None, &mut index, false);
     index.save();
+    // The best stage a build with no flag makes for a target: on this
+    // machine from the runtime a build would use, elsewhere (and here,
+    // when a build would fetch one) from the stages cig's pinned release
+    // runs.
+    let best = |t: &runtime::Target, this: bool| match (this, &here) {
+        (true, Ok(r)) => match build::native_for(t, r) {
+            Ok(_) => cigscript::program::Stage::C,
+            Err(_) => cigscript::program::Stage::B,
+        },
+        _ => build::best_stage(t.triple, digests::STAGES),
+    };
     for t in runtime::TARGETS {
         let this = t.triple == host.triple;
+        let stage = best(t, this).as_str();
         if ctx.json {
             println!(
                 "{}",
                 serde_json::json!({
                     "triple": t.triple,
                     "asset": t.asset,
-                    "stage": runtime::STAGE,
+                    "stage": stage,
                     "ci": t.ci(),
                     "missing": t.missing(),
                     "this_machine": this,
@@ -1689,7 +1712,7 @@ fn targets(ctx: &Ctx) -> i32 {
                 "{:<32} {:<16} stage {}  {:<22} {:<20}{note}",
                 t.triple,
                 t.asset,
-                runtime::STAGE,
+                stage.to_uppercase(),
                 t.ci(),
                 t.missing()
             );

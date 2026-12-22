@@ -5,6 +5,53 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A build with no `--stage` makes the fastest program it can, and
+  `--stage c` is native code or an error** (otmof-ops/cig-script#339,
+  phase 1; #31).
+  - **No flag:** stage `c` where the target loads native code (Linux on
+    x86-64 and aarch64), its runtime runs stage `c` programs and
+    something of the script compiles to it; else stage `b` where the
+    script lowers; else stage `a`, with the note that names what did
+    not lower. Before, no flag made stage `a`. The `compiled` line and
+    `--json`'s `"stage"` name the stage made, and the bytes are the ones
+    a build asking for that stage writes.
+  - **A runtime that runs no stage `c` program** (cig 1.25.0's release
+    runs `a` and `b`): with no flag, a script that would get native
+    code is a stage `b` program with one note naming the runtime and a
+    way to get native code. A script with nothing to compile, and a
+    target that loads no native code, are said nothing.
+  - **`--stage c` is refused with the new `E1011`** (exit 3, nothing
+    written, a program already at `--out` untouched) where the target
+    loads no native code or the runtime runs none. Before, it made a
+    stage `b` program and said so in a note. For a target, the refusal
+    comes before a runtime is fetched. A script with nothing that
+    would run faster as native code still builds, as the stage `b`
+    program with its note.
+  - **`cigcompile targets`** prints the best stage a build with no flag
+    makes for each target, where it printed `stage A` for all of them;
+    `--json`'s `"stage"` is now the lower-case letter a build's own
+    `--json` uses (`"b"`, where it was `"A"`).
+  - **`cigcompile fetch`** says which stages the runtime it keeps runs
+    (`runs stages a and b`; `--json`: `"stages": "ab"`).
+  - **`src/digests.rs` carries `STAGES`**, the stages the pinned
+    release's runtimes run, written by `ci/digests.sh` from the Linux
+    x86-64 asset's own mark and held to the asset by a test.
+  - The build index no longer takes a program an earlier cigcompile
+    noted under no flag or under `--stage c` as up to date.
+  - **`cigcompile bench` says the stage of each program** it built, in
+    its table and in `--json` (`"stage"` a program, where the whole run
+    said `"A"`): it builds as a user does, so its compiled side is now
+    stage `b` or `c`. `--timings` has a row for the bytecode and native
+    code, which was in `other`.
+  - `--check` refuses a `--stage c` that no build for the target could
+    make.
+  - The differential suite builds every case with no flag too, and holds
+    the program to the bytes of the best stage it was compared at.
+  - The pinned cig moves to `f501be5`, which registers `E1011`; so does
+    the fuzz crate's, which #145 had left behind, and a test now holds
+    the four files that name the pin to one commit.
+  - The reasons are in decision
+    [0012](docs/decisions/0012-the-stage-a-build-makes.md).
 - **The suite sees the runtime give a wrong guess up**
   (otmof-ops/cig-script#279; decision 0010's fourth to sixth boxes are
   ticked). A guess that keeps failing closes its resume point, after

@@ -15,10 +15,10 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # and the layout native code is compiled against as constants. A
 # release of cigcompile pins cig's release tag.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "97ad202c85cd5255755de95e721a422698d70bb4" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "f501be5e6c074dce9b20a40be2b60c8d03466bc4" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "97ad202c85cd5255755de95e721a422698d70bb4" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "f501be5e6c074dce9b20a40be2b60c8d03466bc4" }
 
 [package]
 name = "cigcompile"

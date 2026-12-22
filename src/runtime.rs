@@ -28,10 +28,6 @@ pub struct Target {
     pub parts: &'static [&'static str],
 }
 
-/// The stage every target's programs are built at: the checked script
-/// appended to cig's runtime (stage A). Stage B is the bytecode (#31).
-pub const STAGE: &str = "A";
-
 impl Target {
     /// How cigcompile's CI proves its programs: run on a runner of that
     /// machine, or built and their bytes checked where no runner exists.

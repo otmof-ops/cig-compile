@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The fast set: each runs in well under half a second at stage A.
+  # The fast set: each runs in well under half a second interpreted.
   FAST: "hello,loop,fib,strings,maps,lists,json,csv,closures,dispatch,words,regex-ish,json-deep,strbuild,startup-0,startup-1,startup-10"
   ROUNDS: "3"
 

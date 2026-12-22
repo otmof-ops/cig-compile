@@ -94,7 +94,7 @@ pub struct Span {
 
 /// The order phases are reported in.
 pub const PHASES: &[&str] = &[
-    "read", "index", "check", "pin", "runtime", "assemble", "hash", "write", "sbom",
+    "read", "index", "check", "pin", "bytecode", "runtime", "assemble", "hash", "write", "sbom",
 ];
 
 pub fn enable(timings: bool, progress: bool) {
