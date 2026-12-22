@@ -272,11 +272,10 @@ the plan itself makes (`cig-cherry bodies --rule loops`). A body made
 for every function is entered whatever its guesses do; the plan's is
 under the runtime's give-up rule, so these are the builds in which a
 guess that fails at every turn closes its resume point and the
-bytecode has the loop back. The runtime says nothing of the points it
-closed to the suite, so the floor those builds have
-(`planned` in `tests/differential.toml`) is of the scripts with a build
-that runs a site of the lied-about guess as machine code, and no
-count of closed points.
+bytecode has the loop back. Those builds have two floors in
+`tests/differential.toml`: the scripts with a build that runs a site of
+the lied-about guess as machine code (`planned`), and the scripts with
+a build whose own run says it closed a point (`closing`).
 For `seen` it records the profile itself: `cig __feedback --profile`
 for every run of the case in every mode, with the case's files and
 arguments, the records joined. So the guesses are of what the runs
