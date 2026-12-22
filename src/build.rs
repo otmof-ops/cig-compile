@@ -89,8 +89,9 @@ impl Bodies {
     /// `none`, `loops` or `every` for which functions, and
     /// `every-frame` or `every-checked` to give every function a body
     /// that keeps every register in the frame (the second also holds
-    /// each type the compiler proved to the register's real value). A
-    /// program records which functions were given one; `verify` reads
+    /// each type the compiler proved to the register's real value).
+    /// `every-audited` is `every` with each store it leaves out held to
+    /// the frame. A program records which functions were given one; `verify` reads
     /// the same variable for how.
     pub fn from_env() -> Bodies {
         use cig_codegen::Mode;
@@ -100,6 +101,7 @@ impl Bodies {
             Ok("every") => (Rule::Every, Mode::Promoted),
             Ok("every-frame") => (Rule::Every, Mode::Frame),
             Ok("every-checked") => (Rule::Every, Mode::Checked),
+            Ok("every-audited") => (Rule::Every, Mode::Audited),
             _ => (Rule::Loops, Mode::Promoted),
         };
         Bodies { rule, mode }

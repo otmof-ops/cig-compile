@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
-use cigscript::cig_bytecode::module::{Function, UpvalKind};
+use cigscript::cig_bytecode::module::Function;
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::Flow;
@@ -133,21 +133,16 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         let Some(Some(d)) = table.get(*pc as usize) else {
             return every(n);
         };
-        for r in reads(d) {
-            set(&mut uses[i], r);
+        // What a `closure` captures is its child's to say, and what a
+        // list form reads its list's. A module that has neither is no
+        // verified one, and says nothing of what it reads.
+        let child = d.op != Op::CLOSURE || f.children.get(d.b_u as usize).is_some();
+        let list = d.list().is_none_or(|l| f.lists.get(l as usize).is_some());
+        if !child || !list {
+            return every(n);
         }
-        if d.op == Op::CLOSURE {
-            // The registers the new closure's function captures: a
-            // cell where the register carries one, the value itself
-            // where it does not.
-            let Some(child) = f.children.get(d.b_u as usize) else {
-                return every(n);
-            };
-            for up in &child.upvalues {
-                if up.kind == UpvalKind::ParentLocal {
-                    set(&mut uses[i], u32::from(up.index));
-                }
-            }
+        for r in reads(d, f) {
+            set(&mut uses[i], r);
         }
         let w = writes(d);
         // These write on one of their ways out only (the turn taken,
@@ -270,7 +265,8 @@ mod tests {
     use crate::types::infer;
     use cigscript::cig_bytecode::instr::Instr;
     use cigscript::cig_bytecode::module::{
-        Constant, FuncKind, Function, HandlerEntry, SpanBase, UpvalDesc,
+        BurnRegion, Constant, FuncKind, Function, HandlerEntry, RegionLabel, SpanBase, UpvalDesc,
+        UpvalKind,
     };
 
     fn mk(instrs: Vec<Instr>, constants: Vec<Constant>, reg_count: u32) -> Function {
@@ -284,6 +280,7 @@ mod tests {
             constants,
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -428,6 +425,62 @@ mod tests {
         );
         assert_eq!(alive(&h, 1), Vec::<u32>::new());
         assert_eq!(alive(&h, 2), [1]);
+    }
+
+    #[test]
+    fn a_list_form_keeps_the_registers_of_its_list_alive_and_no_other() {
+        use cigscript::cig_bytecode::Operand::{Const, Reg};
+        //  0 loadint r1, 7     a value nobody reads: the list form
+        //  1 <form> r1, L0     writes over it. L0 is r4, constant 2, r3
+        //  2 ret r1
+        for form in [
+            Instr::abc(Op::CALLB_L, 1, 0, 0),
+            Instr::abc(Op::CALLM_L, 1, 0, 0),
+            Instr::abc(Op::INTERP_L, 1, 0, 0),
+            Instr::abc(Op::LISTOF, 1, 0, 0),
+            Instr::abc(Op::MAPOF, 1, 0, 0),
+        ] {
+            let mut f = mk(
+                vec![
+                    Instr::asbx(Op::LOADINT, 1, 7),
+                    form,
+                    Instr::abc(Op::RET, 1, 0, 0),
+                ],
+                vec![Constant::Str("a".into()); 3],
+                6,
+            );
+            f.lists = vec![vec![Reg(4), Const(2), Reg(3)]];
+            // The registers of its list, and neither the register the
+            // constant's index would be nor the one it writes.
+            assert_eq!(alive(&f, 1), [3, 4], "{:?}", form.op());
+            assert_eq!(alive(&f, 0), [3, 4], "{:?}", form.op());
+            assert_eq!(alive(&f, 2), [1], "{:?}", form.op());
+            // A list the function does not have: nothing is known of
+            // what is read.
+            f.lists.clear();
+            assert_eq!(alive(&f, 1), [0, 1, 2, 3, 4, 5], "{:?}", form.op());
+        }
+    }
+
+    #[test]
+    fn a_burn_reads_the_register_its_label_is_in() {
+        //  0 loadnull r1; 1 burn.enter region 0 (its label is r3); 2 ret r1
+        let mut f = mk(
+            vec![
+                Instr::abc(Op::LOADNULL, 1, 0, 0),
+                Instr::abx(Op::BURN_ENTER, 0, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ],
+            vec![],
+            5,
+        );
+        f.regions = vec![BurnRegion {
+            class: 0,
+            label: RegionLabel::Reg(3),
+        }];
+        assert_eq!(alive(&f, 0), [3]);
+        assert_eq!(alive(&f, 1), [1, 3]);
+        assert_eq!(alive(&f, 2), [1]);
     }
 
     #[test]

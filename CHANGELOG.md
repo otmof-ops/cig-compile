@@ -5,6 +5,43 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A body stores a register where the frame lacks it and somebody reads
+  it again, and nowhere else** (decision 0008, "What is stored, and
+  when"; otmof-ops/cig-script#339). Machine code keeps numbers in machine
+  registers and wrote every one of them to the frame each time it asked
+  the runtime for something, and each time a loop turned. Now a register
+  nobody reads again stays where it is, one the frame has already is not
+  written again, and a loop that asks the runtime at every turn has its
+  limit, its step and whatever else it only reads written once, on the
+  way in.
+  - The 25 programs of cig-script's `bench/compute`, each warmed from the
+    profile of its own runs: `mandel` runs 0.81 of the instructions it
+    ran, `loop` 0.90, `richards` 0.93, `nbody` 0.94, `sieve` 0.95,
+    `fannkuch` 0.96, `strings`, `deltablue` and `regex-ish` 0.97; the
+    other 16 are between 0.99 and 1.00.
+  - The machine code is smaller: the body of a loop that sums ten numbers
+    1,178 bytes (1,479), `mandel`'s 15,888 (24,640).
+  - `CIGCOMPILE_BODIES=every-audited` builds bodies that compare the frame
+    with the machine register at each store they leave out, and
+    `DIFF_AUDIT=1` has the differential suite build its test programs so,
+    as CI does.
+  - `cig-codegen` 0.3.0: a kept entry of another generator is told apart
+    by it.
+
+- **What seven builtins give is known** (`len`, `int`, `math.floor` and
+  `math.ceil` an int, `float` and `math.sqrt` a float, `bool` a bool): a
+  body holds their results in machine registers with no tag compared. A
+  test calls each on a value of every kind.
+
+- **Calls and literals that name their operands in a list are compiled**
+  (otmof-ops/cig-script#364). `callm.l`, `callb.l`, `interp.l`, `listof`
+  and `mapof` are each one instruction the runtime runs where the frame
+  stands, `math.sqrt` of a listed operand is a machine instruction, and a
+  profile's record of a listed receiver says of it what a `callm`'s does.
+  What an instruction reads is asked of cig's own bytecode crate
+  (`registers_read`), the table its verifier trusts; the compiler's copy of
+  that table is gone.
+
 - **`cig-cherry --auto`: only what pays is compiled** (decision 0010,
   "What pays"; otmof-ops/cig-script#339, phase 3). With `--profile`,
   `entries --auto` and `bodies --auto` read from the profile how often

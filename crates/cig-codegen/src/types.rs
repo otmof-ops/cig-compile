@@ -45,8 +45,9 @@
 //!
 //! ## `reads` and `writes`
 //!
-//! The same table drives [`reads`] and [`writes`], one row an opcode. A
-//! call ([`Op::CALL`], [`Op::CALLF`]) sets `writes.above`: every register
+//! [`reads`] is the bytecode's own table, the one its verifier trusts;
+//! [`writes`] has one row an opcode, since it gives each register its type
+//! too, and a test holds its registers to the bytecode's. A call ([`Op::CALL`], [`Op::CALLF`]) sets `writes.above`: every register
 //! from that index up is undefined after the call and becomes `Any`. The
 //! generator uses this to tell which registers it may keep in machine
 //! registers across the call, and which it must write back first.
@@ -62,6 +63,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::{registers_read, Operand};
 
 use crate::flow::Flow;
 
@@ -313,144 +315,24 @@ fn seeded_edge(
     (out, taken)
 }
 
-/// The registers an instruction reads. The order is the order the operands
-/// are declared in; duplicates are kept (so a reader can find each use).
-pub fn reads(d: &DecodedInstr) -> Vec<u32> {
-    let mut out: Vec<u32> = Vec::new();
-    match d.op {
-        Op::NOP => {}
-        Op::MOV => out.push(d.b_u),
-        Op::LOADK | Op::LOADNULL | Op::LOADBOOL | Op::LOADINT | Op::LOADG => {}
-        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => {
-            out.push(d.b_u);
-            out.push(d.c);
-        }
-        Op::NEG | Op::NOT => out.push(d.b_u),
-        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::POWK => out.push(d.b_u),
-        Op::EQ | Op::LT | Op::LE => {
-            out.push(d.b_u);
-            out.push(d.c);
-        }
-        Op::EQK | Op::LTK | Op::LEK => out.push(d.b_u),
-        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
-            out.push(d.a);
-            out.push(d.b_u);
-        }
-        Op::JMP | Op::LOOP => {}
-        Op::TEST | Op::TESTN => out.push(d.a),
-        Op::TESTSET => out.push(d.b_u),
-        Op::FORPREP | Op::FORLOOP => {
-            out.push(d.a);
-            out.push(d.a + 1);
-            out.push(d.a + 2);
-        }
-        Op::ITERPREP => out.push(d.a),
-        Op::ITERNEXT => {
-            out.push(d.a + 1);
-            out.push(d.a + 2);
-        }
-        Op::NEWLIST | Op::NEWMAP => {}
-        Op::GETFIELD => out.push(d.b_u),
-        Op::SETFIELD => {
-            out.push(d.a);
-            out.push(d.c);
-        }
-        Op::GETINDEX => {
-            out.push(d.b_u);
-            out.push(d.c);
-        }
-        Op::SETINDEX => {
-            out.push(d.a);
-            out.push(d.b_u);
-            out.push(d.c);
-        }
-        Op::APPENDLIST => {
-            out.push(d.a);
-            out.push(d.b_u);
-        }
-        Op::INSERTMAP => {
-            out.push(d.a);
-            out.push(d.b_u);
-            out.push(d.c);
-        }
-        Op::INTERP => {
-            for r in d.b_u..=(d.b_u.saturating_add(d.c)) {
-                out.push(r);
-            }
-        }
-        Op::CALL => {
-            out.push(d.a); // callee
-            for k in 0..d.b_u {
-                out.push(d.a.saturating_add(1).saturating_add(k));
-            }
-        }
-        // The callee is in the instruction (`C` is its place in the
-        // function's table): `R(A)` is written and never read.
-        Op::CALLF => {
-            for k in 0..d.b_u {
-                out.push(d.a.saturating_add(1).saturating_add(k));
-            }
-        }
-        Op::CALLB => {
-            for k in 0..d.c {
-                out.push(d.a.saturating_add(1).saturating_add(k));
-            }
-        }
-        Op::CALLM => {
-            for k in 0..=d.c {
-                out.push(d.a.saturating_add(k));
-            }
-        }
-        Op::RET => out.push(d.a),
-        Op::TAILCALL => {
-            out.push(d.a);
-            for k in 0..d.b_u {
-                out.push(d.a.saturating_add(1).saturating_add(k));
-            }
-        }
-        // What the new closure captures of this frame is in its
-        // function's own list, which an instruction does not carry:
-        // `live` adds those registers from there.
-        Op::CLOSURE => {}
-        Op::GETUP => {}
-        Op::SETUP => out.push(d.b_u),
-        Op::CELLNEW => out.push(d.a),
-        Op::CELLGET => {}
-        Op::CELLSET => out.push(d.b_u),
-        Op::TRY_ENTER => {}
-        Op::TRY_LEAVE => {}
-        Op::THROW => out.push(d.a),
-        Op::BURN_ENTER => {}
-        Op::BURN_OP => {
-            // A + 1 .. A + 1 + arg_count; unwidened, (c >> 4) is the count,
-            // wide, c's high byte is the count.
-            let count = if d.wide { d.c >> 8 } else { d.c >> 4 };
-            for k in 0..count {
-                out.push(d.a.saturating_add(1).saturating_add(k));
-            }
-        }
-        Op::BURN_LEAVE => {}
-        Op::COMP_ENTER => out.push(d.a),
-        Op::COMP_LEAVE => {}
-        Op::PACK => {
-            for k in 0..d.b_u {
-                out.push(d.a.saturating_add(k));
-            }
-        }
-        Op::EXHALE => {
-            for k in 0..d.b_u {
-                out.push(d.a.saturating_add(k));
-            }
-        }
-        Op::CHAIN_MAKE => {
-            for k in 0..=d.b_u {
-                out.push(d.a.saturating_add(k));
-            }
-        }
-        Op::STEPS => {}
-        Op::WIDE => {}
-    }
+/// The registers the instruction `d` of the function `f` reads, one for
+/// each place it names one. The bytecode's own answer
+/// (`registers_read`), the one its verifier holds a module to: a list
+/// form (`callm.l`, `callb.l`, `interp.l`, `listof`, `mapof`) reads the
+/// registers of its list, a `closure` the ones its child captures, a
+/// `burn.enter` its label's. There is no second table here that could
+/// say otherwise.
+pub fn reads(d: &DecodedInstr, f: &Function) -> Vec<u32> {
+    let mut out = Vec::new();
+    registers_read(d, f, &mut out);
     out
+}
+
+/// The operands of a list form, each where it lies: the list of `f`
+/// that `d` names. None for any other instruction.
+pub(crate) fn operands<'f>(d: &DecodedInstr, f: &'f Function) -> &'f [Operand] {
+    let list = d.list().and_then(|l| f.lists.get(l as usize));
+    list.map_or(&[], Vec::as_slice)
 }
 
 /// What an instruction writes.
@@ -465,6 +347,27 @@ pub struct Writes {
     /// only on `call` and `callf`). The data-flow pass sets each such
     /// register to `Any`.
     pub above: Option<u32>,
+}
+
+/// The type of what a call of the builtin at this place of the catalogue
+/// leaves in its result: the one type of every value the builtin
+/// returns, whatever it was given, or [`Ty::Any`]. One that raises
+/// leaves nothing.
+///
+/// Only what is so of the builtin itself is here. `math.abs`, `math.min`
+/// and their like give what they are given, and `math.round` an int or a
+/// float by its arguments. A test calls each of these on a value of
+/// every kind; and a register typed by this is read back from the frame
+/// with its tag compared, as every proven one is, where the runtime made
+/// the call.
+fn gives(builtin: u32) -> Ty {
+    let catalogue = cigscript::stdlib::builtin_catalogue();
+    match catalogue.get(builtin as usize).map(|b| b.name) {
+        Some("len" | "int" | "math.floor" | "math.ceil") => Ty::Int,
+        Some("float" | "math.sqrt") => Ty::Float,
+        Some("bool") => Ty::Bool,
+        _ => Ty::Any,
+    }
 }
 
 /// The registers an instruction writes when it goes on, and the type it
@@ -522,6 +425,9 @@ pub fn writes(d: &DecodedInstr) -> Writes {
         Op::GETFIELD | Op::GETINDEX => w.regs.push((d.a, Ty::Any)),
         Op::SETFIELD | Op::SETINDEX | Op::APPENDLIST | Op::INSERTMAP => {}
         Op::INTERP => w.regs.push((d.a, Ty::Any)),
+        // A list form writes its result and no other register, and leaves
+        // none undefined: no window lies above it.
+        Op::INTERP_L | Op::CALLM_L | Op::LISTOF | Op::MAPOF => w.regs.push((d.a, Ty::Any)),
 
         Op::CALL => {
             // R(A) is Any; R(A+1 ..= A+C) is Null (the rest of the row);
@@ -538,7 +444,8 @@ pub fn writes(d: &DecodedInstr) -> Writes {
             w.regs.push((d.a, Ty::Any));
             w.above = Some(d.a.saturating_add(1));
         }
-        Op::CALLB | Op::CALLM => w.regs.push((d.a, Ty::Any)),
+        Op::CALLB | Op::CALLB_L => w.regs.push((d.a, gives(d.b_u))),
+        Op::CALLM => w.regs.push((d.a, Ty::Any)),
         Op::RET | Op::TAILCALL | Op::THROW => {}
         Op::CLOSURE => w.regs.push((d.a, Ty::Any)),
         Op::GETUP | Op::CELLGET => w.regs.push((d.a, Ty::Any)),
@@ -1072,10 +979,15 @@ fn has_rule(op: Op) -> bool {
             | Op::APPENDLIST
             | Op::INSERTMAP
             | Op::INTERP
+            | Op::INTERP_L
+            | Op::LISTOF
+            | Op::MAPOF
             | Op::CALL
             | Op::CALLF
             | Op::CALLB
+            | Op::CALLB_L
             | Op::CALLM
+            | Op::CALLM_L
             | Op::RET
             | Op::TAILCALL
             | Op::CLOSURE
@@ -1101,9 +1013,9 @@ fn has_rule(op: Op) -> bool {
 
 /// How many of the format's instruction opcodes the pass has a transfer
 /// rule for, and how many fall to the `Any`-everything fallback. The count
-/// is of the 73 instruction opcodes the `Op` enum carries (74 variants
+/// is of the 78 instruction opcodes the `Op` enum carries (79 variants
 /// minus `WIDE`, which is a prefix, not an instruction).
-pub const RULE_COUNTS: (u32, u32) = (73, 0);
+pub const RULE_COUNTS: (u32, u32) = (78, 0);
 
 #[cfg(test)]
 mod tests {
@@ -1111,6 +1023,7 @@ mod tests {
     use crate::flow::flow;
     use cigscript::cig_bytecode::instr::Instr;
     use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, HandlerEntry, SpanBase};
+    use cigscript::cig_bytecode::registers_written;
 
     fn mk(
         instrs: Vec<Instr>,
@@ -1128,6 +1041,7 @@ mod tests {
             constants,
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers,
             instrs,
@@ -1440,13 +1354,13 @@ mod tests {
 
         let d = decode_single(Instr::abc(Op::CALLF, 2, 1, 3));
         // One argument, R(3); R(2) is written and never read.
-        assert_eq!(reads(&d), vec![3]);
+        assert_eq!(reads(&d, &f), vec![3]);
         let w = writes(&d);
         assert_eq!(w.regs, vec![(2, Ty::Any)]);
         assert_eq!(w.above, Some(3));
         assert!(has_rule(Op::CALLF));
         // With no argument it reads nothing at all.
-        assert!(reads(&decode_single(Instr::abc(Op::CALLF, 2, 0, 3))).is_empty());
+        assert!(reads(&decode_single(Instr::abc(Op::CALLF, 2, 0, 3)), &f).is_empty());
     }
 
     #[test]
@@ -1479,14 +1393,15 @@ mod tests {
 
     #[test]
     fn reads_writes_round_trip_simple_ops() {
+        let f = mk(vec![], vec![], vec![], 8);
         let d = decode_single(Instr::abc(Op::ADD, 3, 1, 2));
-        assert_eq!(reads(&d), vec![1, 2]);
+        assert_eq!(reads(&d, &f), vec![1, 2]);
         let w = writes(&d);
         assert_eq!(w.regs, vec![(3, Ty::None)]);
         assert!(w.above.is_none());
 
         let d = decode_single(Instr::abc(Op::CALL, 2, 1, 3));
-        assert_eq!(reads(&d), vec![2, 3]);
+        assert_eq!(reads(&d, &f), vec![2, 3]);
         let w = writes(&d);
         // (2, Any), (3, Null), (4, Null), (5, Null); above = 6.
         assert_eq!(w.regs[0], (2, Ty::Any));
@@ -1494,6 +1409,143 @@ mod tests {
         assert_eq!(w.regs[2], (4, Ty::Null));
         assert_eq!(w.regs[3], (5, Ty::Null));
         assert_eq!(w.above, Some(6));
+    }
+
+    /// What an instruction writes is a table of this file, for the types
+    /// in it; which registers those are is the bytecode's to say.
+    #[test]
+    fn the_registers_written_are_the_bytecodes_own() {
+        for op in (0..=u8::MAX).filter_map(Op::from_byte) {
+            if op == Op::WIDE {
+                continue;
+            }
+            let d = decode_single(Instr::abc(op, 9, 2, 3));
+            let mut own = Vec::new();
+            registers_written(&d, &mut own);
+            let own: BTreeSet<u32> = own.into_iter().collect();
+            let here: BTreeSet<u32> = writes(&d).regs.iter().map(|(r, _)| *r).collect();
+            assert_eq!(here, own, "{op:?}");
+        }
+    }
+
+    /// What a builtin is said to give is what it gives, on a value of
+    /// every kind and on numbers at the ends of their ranges: one type,
+    /// or an error. Every builtin said to give one takes a single
+    /// argument.
+    #[test]
+    fn a_builtins_one_type_is_the_type_of_all_it_returns() {
+        use cigscript::burn::{Kernel, Mode};
+        use cigscript::interp::Interp;
+        use cigscript::syntax::span::Span;
+        use cigscript::value::Value;
+        let list = || Value::list(vec![Value::Int(1), Value::Float(0.5)]);
+        let given = [
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int(0),
+            Value::Int(-7),
+            Value::Int(i64::MAX),
+            Value::Int(i64::MIN),
+            Value::Float(0.0),
+            Value::Float(-0.0),
+            Value::Float(2.5),
+            Value::Float(-2.5),
+            Value::Float(1e300),
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Str("".into()),
+            Value::Str("12".into()),
+            Value::Str("1.5".into()),
+            Value::Str("true".into()),
+            Value::Str("no number".into()),
+            list(),
+            Value::list(Vec::new()),
+            Value::map(Default::default()),
+        ];
+        let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+        let mut typed = Vec::new();
+        for (at, builtin) in cigscript::stdlib::builtin_catalogue().iter().enumerate() {
+            let said = gives(at as u32);
+            if said == Ty::Any {
+                continue;
+            }
+            assert_eq!((builtin.min_args, builtin.max_args), (1, Some(1)));
+            let mut returned = 0;
+            for value in &given {
+                let args = [value.clone()];
+                let Ok(got) = (builtin.func)(&mut interp, &args, Span::default()) else {
+                    continue;
+                };
+                let is = match got {
+                    Value::Bool(_) => Ty::Bool,
+                    Value::Int(_) => Ty::Int,
+                    Value::Float(_) => Ty::Float,
+                    _ => Ty::Any,
+                };
+                assert_eq!(is, said, "{} of {}", builtin.name, value.repr());
+                returned += 1;
+            }
+            assert!(returned >= 3, "{}: {returned}", builtin.name);
+            typed.push(builtin.name);
+        }
+        assert_eq!(
+            typed,
+            [
+                "len",
+                "int",
+                "float",
+                "bool",
+                "math.floor",
+                "math.ceil",
+                "math.sqrt"
+            ]
+        );
+        assert_eq!(gives(u32::MAX), Ty::Any);
+    }
+
+    /// A list form reads the registers of its list, in the list's order
+    /// and once for each place it names one, and no constant of it. It
+    /// writes `R(A)`, which it does not read, and leaves every register
+    /// above it what it was: it makes no window and no frame.
+    #[test]
+    fn a_list_form_reads_its_list_and_writes_its_result() {
+        use Operand::{Const, Reg};
+        let mut f = mk(vec![], vec![], vec![], 12);
+        f.lists = vec![vec![Reg(3)], vec![Reg(7), Const(0), Reg(5), Reg(7)]];
+        for (i, list) in [
+            (Instr::abc(Op::CALLB_L, 2, 0, 1), vec![7, 5, 7]),
+            (Instr::abc(Op::CALLM_L, 2, 0, 1), vec![7, 5, 7]),
+            (Instr::abc(Op::INTERP_L, 2, 1, 0), vec![7, 5, 7]),
+            (Instr::abc(Op::LISTOF, 2, 1, 0), vec![7, 5, 7]),
+            (Instr::abc(Op::MAPOF, 2, 1, 0), vec![7, 5, 7]),
+            (Instr::abc(Op::CALLB_L, 2, 1, 0), vec![3]),
+            (Instr::abc(Op::INTERP_L, 2, 0, 1), vec![3]),
+        ] {
+            let d = decode_single(i);
+            assert_eq!(reads(&d, &f), list, "{:?}", d.op);
+            assert_eq!(operands(&d, &f), f.lists[usize::from(list.len() == 3)]);
+            let w = writes(&d);
+            // Builtin 0 is `len`, which gives an int.
+            let ty = match (d.op, d.b_u) {
+                (Op::CALLB_L, 0) => Ty::Int,
+                _ => Ty::Any,
+            };
+            assert_eq!(w.regs, vec![(2, ty)], "{:?}", d.op);
+            assert_eq!(w.above, None, "{:?}", d.op);
+        }
+        assert!(operands(&decode_single(Instr::abc(Op::CALLB, 2, 0, 1)), &f).is_empty());
+
+        // An int below, in and above its operands stays an int after it.
+        let mut code: Vec<Instr> = (0..12).map(|r| Instr::asbx(Op::LOADINT, r, 1)).collect();
+        code.push(Instr::abc(Op::INTERP_L, 2, 1, 0));
+        code.push(Instr::abc(Op::RET, 2, 0, 0));
+        let mut f = mk(code, vec![Constant::Str("a".into())], vec![], 12);
+        f.lists = vec![vec![Reg(3)], vec![Reg(7), Const(0), Reg(5), Reg(7)]];
+        let t = infer(&f, &flow(&f).unwrap());
+        let mut after = vec![Ty::Int; 12];
+        after[2] = Ty::Any;
+        assert_eq!(t.before(13), after);
     }
 
     fn decode_single(i: Instr) -> DecodedInstr {

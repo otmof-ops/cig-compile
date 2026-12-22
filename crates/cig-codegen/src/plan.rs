@@ -405,8 +405,7 @@ impl Costs {
 /// - **A held register's reads and writes are weighed as the proven
 ///   form's,** with no figure of their own: `a = a + b` on two values
 ///   held on a guess runs 25.00 instructions a turn, and on two proven
-///   ints, in a body that holds a guess elsewhere, 25.01 (33.01 where
-///   the body holds none, and so stores every register a turn).
+///   ints 25.01.
 /// - **`guard` is 1.** A read whose result is held and added, less the
 ///   read alone, against a proven value added, less that value alone:
 ///   11.01 against 8.02, so the compare and the load are 3
@@ -1813,6 +1812,7 @@ mod tests {
             constants: Vec::new(),
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,

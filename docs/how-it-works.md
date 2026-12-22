@@ -277,10 +277,11 @@ body leave, with the frame whole, and the interpreter goes on at that
 instruction. A body that holds a guess can be entered at the first
 instruction of each of its loops, so after a leave the body is entered
 again there, and runs the first turn that starts with every register
-it holds there of its type. Only what is read again is stored at a way
-out and compared at a way in: a register nobody reads before it is
-written is neither, so a guess held for one read costs a compare and a
-load. The plan weighs such a body as it runs (an instruction on held
+it holds there of its type. In every body, guess or none, only what is
+read again is stored at a way out and compared at a way in, and what
+the frame has already is not stored again: a guess held for one read
+costs a compare and a load, and a loop's limit is written to the frame
+once. The plan weighs such a body as it runs (an instruction on held
 registers as the proven form, each guarded result with its guard), so
 a profile can change which loops get machine code. No register is held
 on a guess in a function with a `try` or a burn.

@@ -22,8 +22,9 @@
 //! of a function is flowed into a body, typed, planned or emitted
 //! before [`declined`] has looked at every instruction of it.
 //!
-//! What an instruction reads and writes is [`crate::types::reads`] and
-//! [`crate::types::writes`], which match every opcode too.
+//! What an instruction reads is the bytecode's own table
+//! ([`crate::types::reads`]), and what it writes [`crate::types::writes`],
+//! which matches every opcode too and is held to the bytecode's.
 
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::opcode::Op;
@@ -106,6 +107,13 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::INTERP
         | Op::CALLB
         | Op::CALLM
+        // The five that name their operands in a list: each is one
+        // instruction the runtime runs, as its window form is.
+        | Op::INTERP_L
+        | Op::CALLB_L
+        | Op::CALLM_L
+        | Op::LISTOF
+        | Op::MAPOF
         | Op::GETUP
         | Op::CELLGET
         | Op::STEPS => Answer::Inline,

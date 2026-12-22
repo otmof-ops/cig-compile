@@ -264,7 +264,9 @@ pub(crate) fn told(d: &DecodedInstr, sites: &Sites) -> Option<Told> {
         // a read and a write alike.
         Op::GETINDEX => (pair()? == (value::MAP, value::STR)).then_some(Told::KeyGet),
         Op::SETINDEX => (pair()? == (value::MAP, value::STR)).then_some(Told::KeySet),
-        Op::CALLM => (one(sites.receiver(d.pc)?)? == value::MAP).then_some(Told::MapMethod),
+        Op::CALLM | Op::CALLM_L => {
+            (one(sites.receiver(d.pc)?)? == value::MAP).then_some(Told::MapMethod)
+        }
         _ => None,
     }
 }
@@ -404,11 +406,14 @@ fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) {
 /// The register a method's, a field's and a call's record is of: the
 /// receiver, the map, the callee. A `callf`'s record is of no register:
 /// its callee is in the instruction, and `R(A)` is only written there,
-/// so the record keeps no web from being held.
-fn object_register(d: &DecodedInstr) -> Option<u32> {
+/// so the record keeps no web from being held. A `callm.l`'s receiver is
+/// the first operand of its list, and of no register where that is a
+/// constant.
+fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
     match d.op {
         Op::GETFIELD => Some(d.b_u),
         Op::SETFIELD | Op::CALLM | Op::CALL | Op::TAILCALL => Some(d.a),
+        Op::CALLM_L => typed::operands(d, f).first().and_then(|o| o.reg()),
         Op::CALLF => None,
         _ => None,
     }
@@ -615,7 +620,7 @@ pub(crate) fn webs(
                 note(d.pc, reg, Some(right), Some(true));
             }
         }
-        if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d)) {
+        if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d, f)) {
             note(d.pc, reg, *seen, None);
         }
     }
@@ -689,7 +694,7 @@ struct Reached {
 }
 
 impl Reached {
-    fn of(flow: &Flow, code: &[Option<DecodedInstr>], sites: &Sites) -> Reached {
+    fn of(f: &BcFunction, flow: &Flow, code: &[Option<DecodedInstr>], sites: &Sites) -> Reached {
         let regs = flow.reg_count as usize;
         let n = flow.pcs.len();
         let mut this = Reached {
@@ -713,7 +718,7 @@ impl Reached {
                 read(r, right);
             }
             if let Some(Some(receiver)) = sites.objects.get(pc) {
-                read(object_register(&d), *receiver);
+                read(object_register(&d, f), *receiver);
             }
         }
         loop {
@@ -857,7 +862,7 @@ pub(crate) fn held_webs(
     if held.is_empty() {
         return (held, None);
     }
-    let reached = Reached::of(flow, code, sites);
+    let reached = Reached::of(f, flow, code, sites);
     loop {
         let seeds = seeds(&held);
         if seeds.is_empty() {
@@ -1219,7 +1224,7 @@ mod tests {
     // ----- held guesses ------------------------------------------------------
 
     use cigscript::cig_bytecode::instr::Instr;
-    use cigscript::cig_bytecode::module::{FuncKind, HandlerEntry, SpanBase};
+    use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, SpanBase};
 
     fn code_of(reg_count: u32, instrs: Vec<Instr>) -> BcFunction {
         BcFunction {
@@ -1232,6 +1237,7 @@ mod tests {
             constants: Vec::new(),
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -1520,6 +1526,27 @@ mod tests {
             held(&f, vec![seen(0, INT, INT), method(STR)]),
             vec![(1, value::INT, true, vec![])]
         );
+        // The same call with its receiver where it lies: R3 = R0.m(),
+        // whose record is of the list's first operand and not of R3.
+        use cigscript::cig_bytecode::Operand::{Const, Reg};
+        let mut f = code_of(
+            4,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::CALLM_L, 3, 0, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("m".into())];
+        f.lists = vec![vec![Reg(0)]];
+        assert_eq!(held(&f, vec![seen(0, INT, INT), method(INT)]).len(), 2);
+        assert_eq!(
+            held(&f, vec![seen(0, INT, INT), method(STR)]),
+            vec![(1, value::INT, true, vec![])]
+        );
+        // A constant's method says nothing of any register.
+        f.lists = vec![vec![Const(0)]];
+        assert_eq!(held(&f, vec![seen(0, INT, INT), method(STR)]).len(), 2);
     }
 
     /// What the type pass takes of a web: a guess where it has

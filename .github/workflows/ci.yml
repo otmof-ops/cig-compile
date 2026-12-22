@@ -216,7 +216,8 @@ jobs:
           # build would have left. Native code has to load for those builds: Linux, on x86-64 and
           # aarch64.
           if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan,marks; fi
-          DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
+          # DIFF_AUDIT holds each store those builds leave out to the frame.
+          DIFF_AUDIT=1 DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
           # count the programs that have one.

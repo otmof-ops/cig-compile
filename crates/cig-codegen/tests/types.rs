@@ -294,18 +294,20 @@ fn reads_and_writes_match_the_opcode_table() {
         let (_, c) = decode_table(&[i, Instr::abc(Op::RET, 0, 0, 0)]).unwrap();
         c[0].unwrap()
     };
+    // None of these reads a table of its function.
+    let f = Module::empty("").main;
     let d = decode_one(Instr::abc(Op::MOV, 2, 3, 0));
-    assert_eq!(reads(&d), vec![3]);
+    assert_eq!(reads(&d, &f), vec![3]);
     assert_eq!(writes(&d).regs.len(), 1);
 
     let d = decode_one(Instr::abc(Op::EXHALE, 1, 3, 0));
     // A range of three registers: 1, 2, 3.
-    assert_eq!(reads(&d), vec![1, 2, 3]);
+    assert_eq!(reads(&d, &f), vec![1, 2, 3]);
     assert!(writes(&d).regs.is_empty());
 
     let d = decode_one(Instr::abc(Op::CALL, 2, 1, 0));
     // callee = R(2); one arg = R(3).
-    assert_eq!(reads(&d), vec![2, 3]);
+    assert_eq!(reads(&d, &f), vec![2, 3]);
     let w = writes(&d);
     assert_eq!(w.regs[0], (2, Ty::Any)); // result
                                          // C = 0: no extra row registers.
@@ -314,7 +316,7 @@ fn reads_and_writes_match_the_opcode_table() {
     let d = decode_one(Instr::abc(Op::CALLF, 2, 1, 5));
     // The callee is entry 5 of the function's table; one arg = R(3).
     // R(2) is written and never read.
-    assert_eq!(reads(&d), vec![3]);
+    assert_eq!(reads(&d, &f), vec![3]);
     let w = writes(&d);
     assert_eq!(w.regs, vec![(2, Ty::Any)]);
     // No row: everything above the result is undefined.

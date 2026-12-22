@@ -22,6 +22,12 @@
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
+//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`
+//! and those of `DIFF_PROFILE`: a body does not write a held register to
+//! the frame where its place has the value already, and an audited body
+//! compares the two there, so that one it was wrong about stops the run
+//! (`Defect`) whether or not anything would have read it. What a user
+//! gets, the plain stage c program and the warmed way, is never audited.
 //! `DIFF_PROFILE=<build>[,<build>]` builds each script's stage c program
 //! from a profile (cig-compile's decision 0010): `cig-cherry` is handed
 //! the script's module with a profile after it and makes a body for
@@ -1695,6 +1701,9 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(|m| match m {
+            "every" if profiled::audits() => {
+                ("every-audited", "c (a body for every function, audited)")
+            }
             "every" => ("every", "c (a body for every function)"),
             "every-frame" => ("every-frame", "c (every body on the frame)"),
             "every-checked" => ("every-checked", "c (every body checked)"),

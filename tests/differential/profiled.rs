@@ -287,7 +287,46 @@ pub fn bodies_by(
             said.trim_end()
         ));
     }
-    Ok(section)
+    match audits() && !section.is_empty() {
+        true => audited(module, profile, rule),
+        false => Ok(section),
+    }
+}
+
+/// Whether the builds that hold registers are audited (`DIFF_AUDIT=1`):
+/// each store a build leaves out, because the frame has the value, is
+/// held to the frame. Any other word than `1` and `0` stops the suite.
+pub fn audits() -> bool {
+    match std::env::var("DIFF_AUDIT").as_deref() {
+        Err(_) | Ok("0") => false,
+        Ok("1") => true,
+        Ok(other) => panic!("DIFF_AUDIT is `{other}`: 1, or 0 as when it is unset"),
+    }
+}
+
+/// The mode of the suite's builds that hold registers.
+fn held() -> cig_codegen::Mode {
+    match audits() {
+        true => cig_codegen::Mode::Audited,
+        false => cig_codegen::Mode::Promoted,
+    }
+}
+
+/// The section [`bodies_by`] asks `cig-cherry` for, audited. No option
+/// of `cig-cherry` makes one: it comes from the generator this suite is
+/// linked with, which is the one `cig-cherry` has.
+fn audited(module: &[u8], profile: Option<&Profile>, rule: &str) -> Result<Vec<u8>, String> {
+    let arch = cig_native::Arch::host().ok_or("no machine like this one")?;
+    let rule = match rule {
+        "every" => cig_codegen::Rule::Every,
+        _ => cig_codegen::Rule::Loops,
+    };
+    let parsed = bc::parse_module(module).map_err(|e| format!("not a module: {e}"))?;
+    let hash = bc::module_hash(module).ok_or("a module with no header")?;
+    let verified = bc::verify_module(&parsed).map_err(|e| format!("not verified: {e}"))?;
+    cig_codegen::body_section_as(&verified, hash, rule, arch, held(), profile)
+        .map(|made| made.bytes)
+        .map_err(|e| format!("the audited build failed: {e}"))
 }
 
 /// Whether `section`, the build `cig-cherry` made under the plan's rule
@@ -297,10 +336,11 @@ pub fn bodies_by(
 /// compared where that code runs, and fails.
 ///
 /// The plan is not in a section, so the generator is asked for it here
-/// as `cig-cherry` asks it (the same module, rule and profile; its
-/// report names the pcs it gave machine code, `BodyOutcome::native`),
-/// and what it compiles is held to the section's code: a build this
-/// does not reproduce byte for byte counts for nothing.
+/// as `cig-cherry` asks it (the same module, rule and profile, and the
+/// suite's own mode, [`held`]; its report names the pcs it gave machine
+/// code, `BodyOutcome::native`), and what it compiles is held to the
+/// section's code: a build this does not reproduce byte for byte counts
+/// for nothing.
 pub fn runs_a_site_native(
     module: &bc::Module,
     lie: &Profile,
@@ -315,14 +355,8 @@ pub fn runs_a_site_native(
     let Some(arch) = cig_native::Arch::host() else {
         return Ok(false);
     };
-    let made = cig_codegen::bodies_from(
-        module,
-        cig_native::Rule::Loops,
-        arch,
-        cig_codegen::Mode::Promoted,
-        Some(lie),
-    )
-    .map_err(|e| format!("the generator made no bodies under the plan's rule: {e:?}"))?;
+    let made = cig_codegen::bodies_from(module, cig_native::Rule::Loops, arch, held(), Some(lie))
+        .map_err(|e| format!("the generator made no bodies under the plan's rule: {e:?}"))?;
     if made.code != read.code {
         return Ok(false);
     }
@@ -717,6 +751,7 @@ pub fn knows_a_profile_that_lies() {
         constants: Vec::new(),
         children: Vec::new(),
         callees: Vec::new(),
+        lists: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),
         instrs,
@@ -857,6 +892,7 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
             constants: Vec::new(),
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs: vec![

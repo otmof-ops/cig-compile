@@ -57,7 +57,7 @@
 
 - **A type pass over the bytecode** gives, for each register at each instruction, the type it has on every path the bytecode can take: `int`, `float`, `bool`, `null`, or "anything". It is the lattice of [0005](0005-what-goes-native-first.md) and #34, read from the instructions' own rules (an `int` plus an `int` is an `int` or an error; a counted loop's variable is an `int`).
 - **A register proven to be a number or a bool is held in a machine register** while native code runs: no tag is tested, nothing is read from or written to the frame, and a loop of arithmetic is a loop of machine arithmetic.
-- **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it.
+- **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it. (Where somebody reads it again and the frame does not have it: "What is stored, and when", below.)
 - **Proven, never guessed.** #34 keeps speculation (types that a profile or the VM saw) apart from inference, and so does this: a body tests no guess. What is not proven is read with its tag (section 4).
 - **A proven type is still checked where it comes from the frame** (at a resume point, after a stretch the interpreter ran): one compare a register. A value of another type there is a defect in the type pass, and the run stops with an internal error naming the place: never a wrong answer ([0006](0006-native-code-in-a-program.md), section 5).
 - **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that.
@@ -230,6 +230,37 @@ A benchmark run the day after the list forms showed what one of them cost where 
 **Measured** (cycles of whole processes, pinned to one core, against this compiler before, on one runtime): `mandel` 0.66, `loop` 0.90, `fannkuch` 0.98, `richards` 0.98, and the 21 programs 0.976; instructions `mandel` 0.71 and `loop` 0.79, none more than 1.001.
 
 **What it leaves.** `nbody` barely moves (0.99): its temporaries are written by `+` and `*` on values read from fields, which may be strings for all the pass knows. That is the same missing fact as before, a type for what a field holds; with it those writes are plain too. A `mov` of a value that is not proven still carries its own call (`copy`), for the same reason and with the same cost to the loop around it.
+
+## What is stored, and when
+
+A held register is in the frame before anything else can read the frame (section 5). Until 2026-12-23 that was every held register, written at every such place. What it cost showed when the type pass learned what a few builtins give. `stick scale = int(args.get(0, "1"))`, the first line of many programs, then put an int in a machine register for the whole run, and each question the body asked the runtime stored it once more: `richards` went from 0.987 of its bytecode's instructions to 1.010, for knowing more.
+
+- **What nobody reads again is not stored.** A register that every way from here writes before it reads it (`src/live.rs`) stays in its machine register, and its place keeps an older value, which owns no memory and which nothing reads. A loop's turn no longer stores, on its way back to the loop's head, what it computed on the way. Decision [0010](0010-guesses-in-the-generator.md) (section 4) had this for a body that holds a guess; it is every body's now.
+- **What the frame has already is not stored again.** `src/unstored.rs` is a forward pass over the bytecode's flow. It says, for each instruction, which held registers may be in a machine register alone: the ones machine code has written since the last place that stored them. Where the runtime was asked, where the interpreter ran and where the body was entered, none is. Where two ways meet, one that either left unstored is unstored.
+- **A loop's limit is stored on the way in.** A turn is one piece of code for the first turn and for every other. A register the loop only reads, and that came to it unstored, would be stored by each turn's first question. So where every turn asks the runtime something, such registers are stored on the way into the loop. A loop that asks on some turns only stores nothing ahead: it may never ask.
+- **One list of what asks.** Whether an instruction's form asks the runtime on every way through it is one function's answer (`asks` in `body.rs`), which the emitter goes by and the pass reads. A form that asks only where its operands are not what it covers stores on that way alone.
+- **A build that looks.** A store that is wrongly left out leaves an old number in the frame, and a program shows that only if something reads it. `CIGCOMPILE_BODIES=every-audited` builds the same bodies with a compare at each place a store is left out, and stops with `Defect(pc)` where the frame has another value. `DIFF_AUDIT=1` makes the suite's test builds so, and CI runs them so on every script.
+
+**Measured** 2026-12-23: the 25 programs of cig-script's `bench/compute` under `cig run`, each with the native code `cig cherry warm` makes from the profile four of its own runs kept, by the generator before this section and after it, on one cig. User instructions, over those of the program's bytecode; the least of four runs.
+
+| program | before | after | after ÷ before |
+|---|---:|---:|---:|
+| `mandel` | 0.108 | 0.088 | 0.811 |
+| `loop` | 0.237 | 0.214 | 0.904 |
+| `richards` | 1.010 | 0.934 | 0.926 |
+| `nbody` | 0.383 | 0.361 | 0.941 |
+| `sieve` | 0.360 | 0.342 | 0.949 |
+| `fannkuch` | 0.296 | 0.285 | 0.962 |
+| `strings` | 0.912 | 0.885 | 0.970 |
+| `deltablue` | 0.406 | 0.395 | 0.974 |
+| `regex-ish` | 0.951 | 0.926 | 0.974 |
+| `lists` | 0.927 | 0.919 | 0.992 |
+| `csv` | 0.992 | 0.986 | 0.994 |
+| `words` | 0.958 | 0.953 | 0.995 |
+
+The other 13 are within 0.07% of what they were. Over the 25 the geometric mean goes from 0.657 to 0.640.
+
+**What it leaves.** A map's fields are read through a step the runtime gives, multiplied at each access, though every map with a shape has the same one. And where a loop asks on some turns only, its limit is stored at each question.
 
 ## Typed entries the plan leaves out, and a body nothing enters
 

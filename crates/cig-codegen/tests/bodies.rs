@@ -22,6 +22,7 @@ use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, Module, SpanBase};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::Operand;
 
 fn function(reg_count: u32, arity: u16, instrs: Vec<Instr>) -> Function {
     Function {
@@ -34,6 +35,7 @@ fn function(reg_count: u32, arity: u16, instrs: Vec<Instr>) -> Function {
         constants: Vec::new(),
         children: Vec::new(),
         callees: Vec::new(),
+        lists: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),
         instrs,
@@ -482,6 +484,44 @@ fn a_loop_over_a_lists_items_and_a_loop_that_pushes_get_bodies() {
     let out = bodies(&push_all(), Rule::Loops, Arch::X86_64).expect("bodies");
     assert_eq!(out.bodies[0].resumes, vec![4]);
     assert_eq!(out.report[0].inline, (5, 10));
+}
+
+/// [`count_true`]'s loop with `call` in each turn and then `adds` more
+/// adds of two proven ints.
+fn walk_and_call(call: Vec<Instr>, adds: usize) -> Module {
+    let turn = 3 + (call.len() + adds) as i16;
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 1, 0),
+        Instr::asbx(Op::LOADINT, 6, 1),
+        Instr::abc(Op::MOV, 2, 0, 0),
+        Instr::abc(Op::ITERPREP, 2, 0, 0),
+        Instr::asbx(Op::ITERNEXT, 2, turn - 1),
+        steps(1, 1),
+    ];
+    instrs.extend(call);
+    instrs.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 6), adds));
+    instrs.push(Instr::asbx(Op::LOOP, 0, -turn));
+    instrs.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(9, 1, instrs);
+    f.constants = vec![Constant::Str("len".to_string())];
+    f.lists = vec![vec![Operand::Reg(5)], vec![Operand::Reg(0)]];
+    module(f)
+}
+
+/// An item whose method is called owns memory, which no inline
+/// `iternext` copies: the plan counts the item as the runtime's, every
+/// turn. A loop that calls a method of another value pays for its items
+/// where this one does not, by a window and by a list alike.
+#[test]
+fn a_loop_that_calls_a_method_of_its_items_is_weighed_as_one_of_values() {
+    let window = |r: u8| vec![Instr::abc(Op::MOV, 7, r, 0), Instr::abc(Op::CALLM, 7, 0, 0)];
+    let list = |l: u8| vec![Instr::abc(Op::CALLM_L, 7, 0, l)];
+    for (said, item, other) in [("window", window(5), window(0)), ("list", list(0), list(1))] {
+        assert!(!weighed(&walk_and_call(item.clone(), 10)).0, "{said}");
+        assert!(weighed(&walk_and_call(other, 10)).0, "{said}");
+        // With more of the machine's own work it pays all the same.
+        assert!(weighed(&walk_and_call(item, 14)).0, "{said}");
+    }
 }
 
 /// `fn(m) { t = 0; for i in 0..4 { t = t + m.x; m.y = t }; return t }`.
@@ -2002,18 +2042,17 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.2.0";
+const GENERATOR: &str = "0.3.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint for x86-64 and
 /// for aarch64. Both arguments are held as ints from the landing on
 /// (decision 0010, section 1), and a way out stores the ones that are
-/// read again. No generator that reads a profile was
-/// released before it held a register on one, so the version is the
-/// one the operand guesses came with.
+/// read again and that the frame does not have. Both were just read
+/// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 2] = [
-    (709, 4_556_349_721_763_293_686),
-    (596, 837_221_452_070_155_021),
+    (591, 5_633_645_308_371_957_532),
+    (520, 17_834_458_465_115_840_446),
 ];
 
 #[test]
@@ -2043,8 +2082,8 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 }
 
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint.
-const X86_64_SUM_LOOP: (usize, u64) = (1479, 18_395_959_923_850_581_249);
-const AARCH64_SUM_LOOP: (usize, u64) = (1224, 17_820_732_550_131_740_509);
+const X86_64_SUM_LOOP: (usize, u64) = (1178, 8_486_039_898_475_004_195);
+const AARCH64_SUM_LOOP: (usize, u64) = (976, 7_354_651_981_099_289_376);
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
 /// frame, with a host that records what the body asks of the runtime.
@@ -2086,8 +2125,10 @@ mod runs {
         clear_calls: Vec<u32>,
         /// `push`, `copy` and `clear` say they cannot, and do nothing.
         refuses: bool,
-        /// The pcs `quick` was asked to run, in order.
+        /// The pcs `quick` was asked to run, in order, and the frame as
+        /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
+        quick_frames: Vec<Vec<String>>,
         /// What `quick` answers, one a call, in order, and the register
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
@@ -2214,6 +2255,8 @@ mod runs {
         }
         fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
             self.quick_calls.push(pc);
+            let found = self.regs().iter().map(Value::repr).collect();
+            self.quick_frames.push(found);
             if self.quick_returns.is_empty() {
                 return 0;
             }
@@ -2338,8 +2381,8 @@ mod runs {
     }
 
     #[test]
-    fn a_loop_runs_to_its_end_in_machine_code_and_the_frame_is_whole_after() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+    fn a_loop_runs_to_its_end_in_machine_code_and_the_frame_has_what_is_read_after() {
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&sum_loop(), Rule::Loops, mode);
             let mut frame = at_the_loop(0, 0);
             let mut host = Recording::default();
@@ -2355,11 +2398,13 @@ mod runs {
                 "{mode:?}: {}",
                 frame[0].repr()
             );
-            assert!(
-                matches!(frame[4], Value::Int(9)),
-                "{mode:?}: {}",
-                frame[4].repr()
-            );
+            // Nobody reads the loop's variable after it: a body that holds
+            // it in a machine register does not store it.
+            let last = match mode {
+                Mode::Promoted | Mode::Audited => "0",
+                Mode::Frame | Mode::Checked => "9",
+            };
+            assert_eq!(frame[4].repr(), last, "{mode:?}");
         }
     }
 
@@ -2797,18 +2842,15 @@ mod runs {
             assert_eq!(args, ["0", "1", "2"], "the argument is in the frame");
             found
         };
-        // A body that holds no guess writes every register it holds
-        // before the runtime runs: the difference is in the frame, and
-        // the `callf` writes over it.
-        assert_eq!(run(None), ["-1", "0", "1"]);
-        // A body that holds a guess stores only what is read again, and
-        // a `callf` does not read the register it writes: the
-        // difference never reaches the frame. Its place holds null in
-        // the first turn (the string found there was freed where the
-        // body took the frame: nobody reads it, and the body holds the
-        // register as a number), and then the result of the turn
-        // before. (A `call` reads its callee there, so nothing else
-        // could be in it.)
+        // A body stores only what is read again, and a `callf` does not
+        // read the register it writes: the difference never reaches the
+        // frame. Its place holds null in the first turn (the string
+        // found there was freed where the body took the frame: nobody
+        // reads it, and the body holds the register as a number), and
+        // then the result of the turn before. (A `call` reads its callee
+        // there, so nothing else could be in it.) A guess changes
+        // nothing about it.
+        assert_eq!(run(None), ["null", "100", "200"]);
         assert_eq!(run(Some(&callf_seen(29))), ["null", "100", "200"]);
     }
 
@@ -2951,11 +2993,13 @@ mod runs {
                 "{mode:?}: {}",
                 frame[1].repr()
             );
-            assert!(
-                matches!(frame[4], Value::Int(5)),
-                "{mode:?}: {}",
-                frame[4].repr()
-            );
+            // The walk's place is not read once the loop has run out of
+            // items: a body that holds it does not store it.
+            let place = match mode {
+                Mode::Promoted => "0",
+                _ => "5",
+            };
+            assert_eq!(frame[4].repr(), place, "{mode:?}");
             assert_eq!(frame[5].repr(), "0.5", "{mode:?}: the last item");
             assert_eq!(ctx.steps_left, 995, "{mode:?}: a step a turn");
         }
@@ -3263,6 +3307,515 @@ mod runs {
             vec![0, 0],
             "asked again after the interpreter ran"
         );
+    }
+
+    /// The place of the builtin called `name` in the catalogue: `B` of
+    /// a `callb` and of a `callb.l`.
+    fn builtin(name: &str) -> u8 {
+        let all = cigscript::stdlib::builtin_catalogue();
+        let at = all.iter().position(|b| b.name == name);
+        u8::try_from(at.expect("a builtin")).expect("a byte")
+    }
+
+    /// `total = 0; for i in 0..4 { total = total + i; FORM }; return total`
+    /// where FORM writes R5 and reads list 0: two strings, the loop's
+    /// variable and the running total, which a body holds in machine
+    /// registers.
+    ///
+    /// ```text
+    /// 0 loadint R0, 0      total
+    /// 1..3                 the window: 0, 4, 1
+    /// 4 forprep R1 -> 9
+    /// 5 steps 1, 1         <- the loop
+    /// 6 add R0, R0, R4
+    /// 7 FORM R5, "k", R4, "w", R0
+    /// 8 forloop R1 -> 5
+    /// 9 ret R0
+    /// ```
+    fn list_form_loop(form: Instr) -> Module {
+        let mut f = function(
+            6,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 4),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 4),
+                steps(1, 1),
+                Instr::abc(Op::ADD, 0, 0, 4),
+                form,
+                Instr::asbx(Op::FORLOOP, 1, -4),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        f.constants = ["k", "w", "has"].map(|s| Constant::Str(s.into())).into();
+        f.lists = vec![vec![
+            Operand::Const(0),
+            Operand::Reg(4),
+            Operand::Const(1),
+            Operand::Reg(0),
+        ]];
+        module(f)
+    }
+
+    /// The five instructions that name their operands in a list are one
+    /// question of the runtime each, and it finds every register of the
+    /// list as the bytecode would have left it: what a body holds in a
+    /// machine register is in the frame before it is asked.
+    #[test]
+    fn a_list_form_is_the_runtimes_and_finds_its_operands_in_the_frame() {
+        for form in [
+            Instr::abc(Op::CALLB_L, 5, builtin("range"), 0),
+            Instr::abc(Op::CALLM_L, 5, 2, 0),
+            Instr::abc(Op::INTERP_L, 5, 0, 0),
+            Instr::abc(Op::LISTOF, 5, 0, 0),
+            Instr::abc(Op::MAPOF, 5, 0, 0),
+        ] {
+            let said = form.op().expect("an opcode");
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
+                let mut frame = vec![Value::Null; 6];
+                let made = |n: i64| (1, Some((5, Value::Str(format!("made {n}").into()))));
+                let mut host = Recording {
+                    quick_returns: (0..4).map(made).collect(),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+                assert!(matches!(stop, Stop::At(9)), "{said:?} {mode:?}: {stop:?}");
+                assert_eq!(host.quick_calls, [7, 7, 7, 7], "{said:?} {mode:?}");
+                assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+                let mut total = 0;
+                for (i, found) in host.quick_frames.iter().enumerate() {
+                    total += i;
+                    assert_eq!(found[4], i.to_string(), "{said:?} {mode:?}: i");
+                    assert_eq!(found[0], total.to_string(), "{said:?} {mode:?}: total");
+                }
+                assert_eq!(frame[0].repr(), "6", "{said:?} {mode:?}");
+                assert_eq!(frame[5].repr(), "\"made 3\"", "{said:?} {mode:?}");
+            }
+        }
+    }
+
+    /// A held register is written to the frame once for each value it
+    /// has: the loop's limit in R2 is there from the first question on,
+    /// and no later one writes it again. The host shows it: it puts
+    /// another number in R2's place, which a runtime never does, and the
+    /// place still has that number at every question after it, while the
+    /// loop goes by its machine register. An audited body compares the
+    /// place where it leaves the store out, and stops at the first
+    /// question after the change.
+    #[test]
+    fn a_register_a_turn_does_not_change_is_stored_once() {
+        let form = Instr::abc(Op::INTERP_L, 5, 0, 0);
+        let scribbling = || Recording {
+            quick_returns: vec![
+                (1, Some((2, Value::Int(99)))),
+                (1, None),
+                (1, None),
+                (1, None),
+            ],
+            ..Recording::default()
+        };
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Promoted);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(9), "four turns, by the limit it holds");
+        let limits: Vec<&str> = host.quick_frames.iter().map(|f| f[2].as_str()).collect();
+        assert_eq!(limits, ["4", "99", "99", "99"]);
+        // What each turn changes is stored at each.
+        let totals: Vec<&str> = host.quick_frames.iter().map(|f| f[0].as_str()).collect();
+        assert_eq!(totals, ["0", "1", "3", "6"]);
+
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Audited);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+        assert_eq!(host.quick_calls, [7], "the second question is not asked");
+        // The limit's own bits under another tag are another value.
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        host.quick_returns[0] = (1, Some((2, Value::Float(f64::from_bits(4)))));
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+    }
+
+    /// A body never stores a number over a value that owns memory: what a
+    /// register held is freed when machine code first writes a number to
+    /// it. The host breaks that here, which a runtime never does: at the
+    /// first question it leaves a string in the place of the loop's sum.
+    /// An audited body looks before each store, and stops at the next.
+    #[test]
+    fn a_store_over_an_owner_of_memory_is_a_defect_of_an_audited_body() {
+        let form = Instr::abc(Op::INTERP_L, 5, 0, 0);
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Audited);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((0, Value::str("kept")))), (1, None)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+        assert_eq!(host.quick_calls, [7], "the second question is not asked");
+        assert!(matches!(&frame[0], Value::Str(s) if &**s == "kept"));
+    }
+
+    /// Where an instruction's jump goes to the pc after it, its two ways
+    /// on are one, and what it writes on one of them is written or not at
+    /// that pc. Machine code cannot say which, so the interpreter runs
+    /// it, on a whole frame, and what is held after it is read from
+    /// there. Nothing of cig's lowering reads such a register after such
+    /// an instruction; a module written by hand may.
+    #[test]
+    fn an_instruction_whose_two_ways_are_one_is_the_interpreters() {
+        let run = |instrs: Vec<Instr>, writes: Vec<(u32, Value)>, mode: Mode| {
+            let (pc, end) = (instrs.len() as u32 - 2, instrs.len() as u32 - 1);
+            let mut f = function(5, 0, instrs);
+            f.constants = vec![Constant::Str("s".into()), Constant::Float(2.5)];
+            let (code, rows) = load(&module(f), Rule::Every, mode);
+            let mut frame = vec![Value::Null; 5];
+            let mut host = Recording {
+                run_returns: vec![Stop::At(end)],
+                run_writes: vec![writes],
+                quick_returns: vec![(1, Some((4, Value::str("s"))))],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end));
+            assert_eq!(host.run_calls, [(pc, end)]);
+            (host.run_frames.remove(0), frame[3].repr())
+        };
+        let window = |from: i16| {
+            vec![
+                Instr::asbx(Op::LOADINT, 0, from),
+                Instr::asbx(Op::LOADINT, 1, 5),
+                Instr::asbx(Op::LOADINT, 2, 1),
+            ]
+        };
+        for mode in [Mode::Promoted, Mode::Audited] {
+            // A turn is taken: the loop's variable R3 is 0 after it, and
+            // its place had 99 from the question before.
+            let mut turn = window(0);
+            turn.extend([
+                Instr::asbx(Op::LOADINT, 3, 99),
+                Instr::abx(Op::LOADK, 4, 0),
+                Instr::asbx(Op::FORPREP, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ]);
+            let (_, after) = run(turn, vec![(3, Value::Int(0))], mode);
+            assert_eq!(after, "0");
+            // None is: R3 is the float it was, which no place had yet.
+            let mut none = window(5);
+            none.extend([
+                Instr::abx(Op::LOADK, 3, 1),
+                Instr::asbx(Op::FORPREP, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ]);
+            let (asked, after) = run(none, Vec::new(), mode);
+            assert_eq!((asked[3].as_str(), after.as_str()), ("2.5", "2.5"));
+            // And each of the others that write on one way alone.
+            for form in [
+                Instr::asbx(Op::FORLOOP, 0, 0),
+                Instr::abc(Op::TESTSET, 3, 0, 0),
+            ] {
+                let mut instrs = window(5);
+                instrs.extend([
+                    Instr::abx(Op::LOADK, 3, 1),
+                    form,
+                    Instr::abc(Op::RET, 3, 0, 0),
+                ]);
+                let (asked, after) = run(instrs, Vec::new(), mode);
+                assert_eq!((asked[3].as_str(), after.as_str()), ("2.5", "2.5"));
+            }
+        }
+    }
+
+    /// A register held on a guess and read by nothing but a list form is
+    /// in the frame when the runtime reads it. A body that holds a guess
+    /// stores only what is read again, so this rests on the list being
+    /// part of what the instruction reads.
+    #[test]
+    fn a_guessed_register_only_a_list_names_is_stored_for_it() {
+        // for i in 0..3 { t = x * i; made = "${t}" }; return made
+        // 0..2                 the window: 0, 3, 1
+        // 3 forprep R1 -> 8
+        // 4 steps 1, 1         <- the loop
+        // 5 mul R5, R0, R4
+        // 6 interp.l R6, R5
+        // 7 forloop R1 -> 4
+        // 8 ret R6
+        let mut f = function(
+            7,
+            1,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 3),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 4),
+                steps(1, 1),
+                Instr::abc(Op::MUL, 5, 0, 4),
+                Instr::abc(Op::INTERP_L, 6, 0, 0),
+                Instr::asbx(Op::FORLOOP, 1, -4),
+                Instr::abc(Op::RET, 6, 0, 0),
+            ],
+        );
+        f.lists = vec![vec![Operand::Reg(5)]];
+        let p = profile_of(0, vec![(5, operands(TagSet::INT, TagSet::INT))]);
+        let (code, rows) = load_from(&module(f), Rule::Every, Mode::Promoted, Some(&p));
+        let mut frame = vec![Value::Null; 7];
+        frame[0] = Value::Int(7);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((6, Value::Null))); 3],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(8));
+        assert_eq!(host.quick_calls, [6, 6, 6]);
+        let products: Vec<&str> = host.quick_frames.iter().map(|f| f[5].as_str()).collect();
+        assert_eq!(products, ["0", "7", "14"]);
+    }
+
+    /// What a list form leaves in `R(A)` is what the runtime wrote
+    /// there, whatever the register held before: a number a body kept in
+    /// a machine register is that number no longer.
+    #[test]
+    fn a_list_forms_result_is_read_from_the_frame() {
+        // for i in 0..4 { n = 1; n = len(xs); total = total + n }
+        //  0 loadint R0, 0      total
+        //  1..3                 the window: 0, 4, 1
+        //  4 forprep R1 -> 10
+        //  5 steps 1, 1         <- the loop
+        //  6 loadint R5, 1
+        //  7 callb.l R5, len, R6
+        //  8 add R0, R0, R5
+        //  9 forloop R1 -> 5
+        // 10 ret R0
+        let mut f = function(
+            7,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 4),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 5),
+                steps(1, 1),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::abc(Op::CALLB_L, 5, builtin("len"), 0),
+                Instr::abc(Op::ADD, 0, 0, 5),
+                Instr::asbx(Op::FORLOOP, 1, -5),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        f.lists = vec![vec![Operand::Reg(6)]];
+        let m = module(f);
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let mut frame = vec![Value::Null; 7];
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((5, Value::Int(3)))); 4],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(10), "{mode:?}");
+            assert_eq!(host.quick_calls, [7, 7, 7, 7], "{mode:?}");
+            assert_eq!(frame[0].repr(), "12", "{mode:?}");
+        }
+    }
+
+    /// The square root of one number is a machine instruction, whether
+    /// the number lies after the result, in a register a list names or
+    /// in the constants; a number below zero and what is no number are
+    /// the runtime's.
+    #[test]
+    fn a_square_root_is_machine_code_wherever_its_number_lies() {
+        // 0 <the call> R1; 1 ret R1
+        let root = |call: Instr, list: Vec<Operand>| {
+            let code = vec![call, Instr::abc(Op::RET, 1, 0, 0)];
+            let mut f = function(4, 0, code);
+            f.constants = vec![Constant::Float(6.25), Constant::Str("x".into())];
+            f.lists = vec![list];
+            module(f)
+        };
+        let sqrt = builtin("math.sqrt");
+        let by_list = Instr::abc(Op::CALLB_L, 1, sqrt, 0);
+        let in_window = root(Instr::abc(Op::CALLB, 1, sqrt, 1), vec![Operand::Reg(0)]);
+        let named = root(by_list, vec![Operand::Reg(3)]);
+        let constant = root(by_list, vec![Operand::Const(0)]);
+        let host = || Recording {
+            again_returns: vec![Stop::At(1)],
+            ..Recording::default()
+        };
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            for (said, m, at) in [("window", &in_window, 2), ("list", &named, 3)] {
+                let (code, rows) = load(m, Rule::Every, mode);
+                for (x, want) in [(Value::Int(16), "4.0"), (Value::Float(2.25), "1.5")] {
+                    let mut frame = vec![Value::Null; 4];
+                    frame[at] = x;
+                    let mut asked = host();
+                    let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+                    assert_eq!(stop, Stop::At(1), "{said} {mode:?}");
+                    assert_eq!(frame[1].repr(), want, "{said} {mode:?}");
+                    assert!(asked.quick_calls.is_empty() && asked.again_calls.is_empty());
+                }
+                for x in [Value::Int(-1), Value::Str("4".into())] {
+                    let mut frame = vec![Value::Null; 4];
+                    frame[at] = x;
+                    let mut asked = host();
+                    enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+                    assert_eq!(
+                        (asked.quick_calls, asked.again_calls),
+                        (vec![0], vec![0]),
+                        "{said} {mode:?}"
+                    );
+                }
+            }
+            let (code, rows) = load(&constant, Rule::Every, mode);
+            let mut frame = vec![Value::Null; 4];
+            let mut asked = host();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+            assert_eq!(stop, Stop::At(1), "{mode:?}");
+            assert_eq!(frame[1].repr(), "2.5", "{mode:?}");
+            assert!(asked.quick_calls.is_empty() && asked.again_calls.is_empty());
+        }
+        // Another builtin of one number is no root, and a root of two
+        // numbers is the builtin's error: the runtime is asked for each.
+        let one = Instr::abc(Op::CALLB_L, 1, builtin("float"), 0);
+        let two = Instr::abc(Op::CALLB, 1, sqrt, 2);
+        for (said, call, list) in [
+            ("float", one, vec![Operand::Reg(3)]),
+            (
+                "two listed",
+                by_list,
+                vec![Operand::Reg(3), Operand::Reg(2)],
+            ),
+            ("two in a window", two, vec![Operand::Reg(3)]),
+        ] {
+            let (code, rows) = load(&root(call, list), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null, Value::Null, Value::Int(9), Value::Int(16)];
+            let mut asked = Recording {
+                quick_returns: vec![(1, Some((1, Value::Bool(true))))],
+                ..Recording::default()
+            };
+            enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+            assert_eq!(asked.quick_calls, [0], "{said}");
+        }
+        // The root of a constant string is the builtin's error, which
+        // the interpreter raises: no number to take it of.
+        let text = root(by_list, vec![Operand::Const(1)]);
+        let (code, rows) = load(&text, Rule::Every, Mode::Promoted);
+        let mut frame = vec![Value::Null; 4];
+        let mut asked = Recording {
+            run_returns: vec![Stop::At(1)],
+            ..Recording::default()
+        };
+        enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+        assert_eq!(asked.run_calls.len(), 1);
+    }
+
+    /// A list form that names a register with a cell is the
+    /// interpreter's: the runtime does not follow a cell where the frame
+    /// stands. One that names none, beside it, is the runtime's.
+    #[test]
+    fn a_list_form_that_names_a_cell_is_the_interpreters() {
+        // 0 loadint R0, 1; 1 cellnew R0; 2 interp.l R1, L; 3 ret R1
+        let with = |list: Vec<Operand>| {
+            let code = vec![
+                Instr::asbx(Op::LOADINT, 0, 1),
+                Instr::abc(Op::CELLNEW, 0, 0, 0),
+                Instr::abc(Op::INTERP_L, 1, 0, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ];
+            let mut f = function(3, 0, code);
+            f.constants = vec![Constant::Str("k".into())];
+            f.lists = vec![list];
+            module(f)
+        };
+        // The pcs the interpreter's stretch covers, and what the
+        // runtime was asked to run where the frame stands.
+        let asked_of = |list: Vec<Operand>, stretch: (u32, u32)| {
+            let (code, rows) = load(&with(list), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null; 3];
+            let mut host = Recording {
+                run_returns: vec![Stop::At(stretch.1)],
+                quick_returns: vec![(1, None)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(3));
+            assert_eq!(host.run_calls, [stretch]);
+            host.quick_calls
+        };
+        let beside = vec![Operand::Const(0), Operand::Reg(2)];
+        assert_eq!(asked_of(beside, (0, 2)), [2]);
+        let none: [u32; 0] = [];
+        let named = vec![Operand::Reg(2), Operand::Reg(0)];
+        assert_eq!(asked_of(named, (0, 3)), none);
+    }
+
+    /// A builtin or a method that names its operands may add to the list
+    /// a loop reads or take from it, as a window form may: the list is
+    /// asked for again after it. What builds a string, a list or a map
+    /// of its operands moves nothing.
+    #[test]
+    fn a_list_in_view_is_asked_for_again_after_a_call_that_names_its_operands() {
+        // for i in 0..3 { total = total + xs[i]; FORM R7 }
+        //  0 loadint R1, 0      total
+        //  1..3                 the window: 0, 3, 1
+        //  4 forprep R2 -> 11
+        //  5 steps 1, 1         <- the loop
+        //  6 getindex R6, R0, R5
+        //  7 nop
+        //  8 add R1, R1, R6
+        //  9 FORM R7, R0
+        // 10 forloop R2 -> 5
+        // 11 ret R1
+        for (form, asked) in [
+            (Instr::abc(Op::CALLM_L, 7, 0, 0), 3),
+            (Instr::abc(Op::CALLB_L, 7, builtin("len"), 0), 3),
+            (Instr::abc(Op::INTERP_L, 7, 0, 0), 1),
+            (Instr::abc(Op::LISTOF, 7, 0, 0), 1),
+            (Instr::abc(Op::MAPOF, 7, 1, 0), 1),
+        ] {
+            let mut f = function(
+                8,
+                1,
+                vec![
+                    Instr::asbx(Op::LOADINT, 1, 0),
+                    Instr::asbx(Op::LOADINT, 2, 0),
+                    Instr::asbx(Op::LOADINT, 3, 3),
+                    Instr::asbx(Op::LOADINT, 4, 1),
+                    Instr::asbx(Op::FORPREP, 2, 6),
+                    steps(1, 1),
+                    Instr::abc(Op::GETINDEX, 6, 0, 5),
+                    Instr::abc(Op::NOP, 0, 0, 0),
+                    Instr::abc(Op::ADD, 1, 1, 6),
+                    form,
+                    Instr::asbx(Op::FORLOOP, 2, -6),
+                    Instr::abc(Op::RET, 1, 0, 0),
+                ],
+            );
+            f.constants = vec![Constant::Str("len".into())];
+            f.lists = vec![
+                vec![Operand::Reg(0)],
+                vec![Operand::Const(0), Operand::Reg(0)],
+            ];
+            let (code, rows) = load(&module(f), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null; 8];
+            frame[0] = list_of(ints(&[5, 6, 7]));
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((7, Value::Int(3)))); 3],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            let said = form.op().expect("an opcode");
+            assert_eq!(stop, Stop::At(11), "{said:?}");
+            assert_eq!(host.quick_calls, [9, 9, 9], "{said:?}");
+            assert_eq!(host.list_calls, vec![0; asked], "{said:?}");
+            assert_eq!(frame[1].repr(), "18", "{said:?}");
+        }
     }
 
     /// A map with these fields, in this order, as a script's literal
@@ -3575,8 +4128,13 @@ mod runs {
                     && host.quick_calls.is_empty(),
                 "{mode:?}"
             );
-            assert!(matches!(frame[5], Value::Int(1)), "{mode:?}");
-            assert!(matches!(frame[10], Value::Int(-1)), "{mode:?}");
+            // What the last turn left in them nobody reads: a body that
+            // holds them leaves the null they were freed to.
+            let left = [frame[5].repr(), frame[10].repr()];
+            match mode {
+                Mode::Promoted => assert_eq!(left, ["null", "null"]),
+                _ => assert_eq!(left, ["1", "-1"], "{mode:?}"),
+            }
         }
     }
 
@@ -5266,8 +5824,8 @@ mod runs {
             ["2.0", "12.0", "null", "null", "null", "null", "3.0", "null"],
             "the sum, and nothing nobody reads"
         );
-        // With no profile the same run stores what it stored: every
-        // register the body holds.
+        // With no profile the same: what is stored is what is read
+        // again, whatever the types rest on.
         let (code, rows) = load(&scale(), Rule::Every, Mode::Promoted);
         let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
         let mut host = Recording::default();
@@ -5275,8 +5833,8 @@ mod runs {
         assert_eq!(stop, Stop::At(11));
         assert_eq!(
             reprs(&frame)[2..=6],
-            ["12.0", "2", "3", "1", "2"],
-            "no profile: the window and the variable are written back"
+            ["12.0", "null", "null", "null", "null"],
+            "no profile: the sum alone"
         );
     }
 
@@ -5855,6 +6413,7 @@ fn told_loop(site: Vec<Instr>) -> Module {
     ]);
     let mut f = function(10, 2, instrs);
     f.constants = vec![Constant::Str("len".to_string())];
+    f.lists = vec![vec![Operand::Reg(0)]];
     module(f)
 }
 
@@ -5912,6 +6471,18 @@ fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
                 Instr::abc(Op::ADD, 8, 1, 1),
             ],
             7,
+            Seen::Method {
+                receiver: TagSet::MAP,
+            },
+        ),
+        // The same call with the map where it lies: no move before it.
+        (
+            "a method of a map its list names",
+            vec![
+                Instr::abc(Op::CALLM_L, 7, 0, 0),
+                Instr::abc(Op::ADD, 8, 1, 1),
+            ],
+            6,
             Seen::Method {
                 receiver: TagSet::MAP,
             },

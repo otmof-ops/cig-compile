@@ -588,7 +588,7 @@ bytecode 2
 section 2
 interface 2
 profile 2
-generator cigcompile-0.6.0+cig-codegen-0.2.0+cranelift-0.137.3
+generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64
 auto 1
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947

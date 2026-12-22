@@ -3,7 +3,7 @@
 
 [package]
 name = "cig-codegen"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 # What Cranelift 0.137 needs.
 rust-version = "1.97"

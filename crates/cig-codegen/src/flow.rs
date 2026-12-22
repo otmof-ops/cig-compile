@@ -368,6 +368,7 @@ mod tests {
             constants: Vec::new(),
             children: Vec::new(),
             callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers,
             instrs,
