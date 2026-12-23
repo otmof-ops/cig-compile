@@ -136,6 +136,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [The stage a build makes](docs/decisions/0012-the-stage-a-build-makes.md) | see what a build with no `--stage` picks, and why `--stage c` is native code or an error |
 | [Guesses in the generator](docs/decisions/0010-guesses-in-the-generator.md) | see which guesses native code is compiled with from what a script was seen to do, where a held one leaves, and how a profile comes in |
 | [A value inside a value](docs/decisions/0013-a-value-inside-a-value.md) | see how native code reads `rows[i].x` and `grid[y][x]` where they lie, what it keeps of a row from one statement to the next, and what ends that |
+| [A call that is seldom made](docs/decisions/0014-a-seldom-call-keeps-the-registers.md) | see why native code keeps its values in registers over the calls it hardly ever makes, and which calls those are |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in

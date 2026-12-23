@@ -5,6 +5,14 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A call the runtime is seldom asked to make moves nothing out of a machine
+  register any more** (#152; decision 0014). Behind nearly every instruction
+  of native code lies a call for the case it does not cover. Those calls are
+  hardly ever made, and the values that lived past them went to the stack for
+  them in every turn all the same. They go through a small function now that
+  keeps every register. `mandel` takes 28% fewer cycles, a list summed by its
+  index 20%, the game of life 17%, `nbody` 5%; over 43 programs and loops it
+  is 3.1% fewer, and 3.9% fewer instructions.
 - **A row with a name, and what a function captured, stay where they lie**
   (#150; decision 0013, amended; interface 6 of cig-script's `cig-native`,
   otmof-ops/cig-script#375).

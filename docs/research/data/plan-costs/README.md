@@ -44,6 +44,7 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `micro/row-add.cig`, `micro/grid-add.cig`, `micro/row-twice.cig` | a number of a record in a list and of a list in a list added to, and two fields of a record that has a name of its own |
 | `micro/up-base.cig`, `micro/up-get.cig`, `micro/up-add.cig`, `micro/up-row.cig`, `micro/up-row-twice.cig` | the loop in a function, and in it a captured number read and counted up, and what lies in a captured list read by an access and through a name |
 | `results/micro-lent-2026-12-24.tsv`, `programs-lent-2026-12-24.tsv` | the statements and the programs before a row could be lent and a captured variable read where it lies (`before`) and with both (`now`), and on bytecode |
+| `results/seldom-calls-2026-12-24.tsv` | 43 programs and statements before and after a body's seldom calls kept the machine's registers (decision 0014), in millions |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it

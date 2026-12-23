@@ -75,6 +75,7 @@ mod body;
 pub mod flow;
 mod guess;
 mod isa;
+mod keeper;
 mod link;
 pub mod live;
 mod lower;
@@ -191,6 +192,9 @@ pub enum Error {
         /// Cranelift's own description.
         what: String,
     },
+    /// The function a body makes its seldom calls through could not be
+    /// compiled (decision 0014). A defect in the generator.
+    Keeper(String),
     /// A body generator counted more of something than fits in the
     /// section's own count.
     BodyTooMany {
@@ -234,6 +238,9 @@ impl core::fmt::Display for Error {
                 f,
                 "body of function {func} has a relocation this generator does not resolve: {what}"
             ),
+            Error::Keeper(what) => {
+                write!(f, "what a body's seldom calls go through: {what}")
+            }
             Error::BodyTooMany { what, count } => {
                 write!(f, "{count} {what}, more than a section holds")
             }
