@@ -1225,8 +1225,10 @@ const WARMS_HERE: bool = cfg!(all(
 /// The `run` side settles until the script has warmed itself: its five
 /// settling runs are told to wait for the compiler they start, the second
 /// starts it (the script is a short one), and it has ended before the
-/// third starts. Every timed run of every side is told to start none, and
-/// the caller's own `CIG_WARM` reaches no run.
+/// third starts. Its runs go on, told the same, until they have decided
+/// whether that code is faster, which five have not. Every timed run of
+/// every side is told to start none, and the caller's own `CIG_WARM`
+/// reaches no run.
 #[cfg(unix)]
 #[test]
 #[cfg_attr(
@@ -1243,8 +1245,14 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
     assert_eq!(o.status.code(), Some(0), "{err}");
     let starts = fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = starts.lines().collect();
-    // The `run` side's own runs, in order: five that settle, then one
-    // round that is thrown away and three that are timed.
+    // The `run` side's own runs, in order: five that settle, those that
+    // decide, then one round that is thrown away and three that are timed.
+    let deciding = v["programs"][0]["deciding_runs"].as_u64().unwrap() as usize;
+    if WARMS_HERE {
+        assert!((1..=100).contains(&deciding), "{deciding}: {err}");
+    } else {
+        assert_eq!(deciding, 0, "{err}");
+    }
     let of_run: Vec<(usize, &str)> = lines
         .iter()
         .copied()
@@ -1252,7 +1260,7 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
         .filter(|(_, l)| l.starts_with("run home=run "))
         .collect();
     let said: Vec<&str> = of_run.iter().map(|(_, l)| *l).collect();
-    let mut want = vec!["run home=run warm=wait"; 5];
+    let mut want = vec!["run home=run warm=wait"; 5 + deciding];
     want.extend(["run home=run warm=off"; 4]);
     assert_eq!(said, want, "{starts}");
     // No other side's run waits for a compiler. A side's first run keeps
