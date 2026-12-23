@@ -59,41 +59,101 @@
 # MOST OF WHAT IS LEFT IS ONE THING. `cig run` starts 0.2 ms slower than
 # a compiled program does: it reads the script, finds its module and its
 # profile, and keeps a record of the run. That is over 5% of a program that
-# runs for 1 to 4 ms, and of no other.
+# runs for 1 to 5 ms, and of no other. (`strings`, at 4.7 ms, was over it in
+# a fourth run, after the three.) These rows are the main leg's (`cig =
+# "main"`): cig's release ran no native code of its own.
 
 [[gap]]
 side = "run"
 program = "deltablue"
+cig = "main"
 most = 1.9  # measured 1.52
 cause = "two things. No function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). And `cig run` starts 0.2 ms slower than a compiled program, which is a quarter of this one"
 
 [[gap]]
 side = "run"
 program = "json-deep"
+cig = "main"
 most = 1.5  # measured 1.16
 cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2 on a script that runs for 1.2, with nothing in it to compile"
 
 [[gap]]
 side = "run"
 program = "loop"
+cig = "main"
 most = 1.5  # measured 1.17
 cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2, both on native code. `warmed` is where `run` is (1.4 ms)"
 
 [[gap]]
 side = "run"
 program = "orchestrate"
+cig = "main"
 most = 1.4  # measured 1.10
 cause = "the start of `cig run` against a compiled program's: 4.9 ms and 4.5. The script is 13,248 lines, 612 kB that every start reads and hashes to find the module kept for them (`--timings`: 0.46 ms), and a compiled program carries its own"
 
 [[gap]]
 side = "run"
 program = "strbuild"
+cig = "main"
 most = 1.5  # measured 1.13
 cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.5 on a script that runs for 1.5, with nothing in it to compile"
+
+[[gap]]
+side = "run"
+program = "strings"
+cig = "main"
+most = 1.4  # measured 1.07, in one run of four
+cause = "the start of `cig run` against a compiled program's: 5.0 ms and 4.7"
 
 [[gap]]
 side = "build"
 program = "nbody"
 stage = "c"
+cig = "main"
 most = 1.8  # measured 1.37
 cause = "a build has no profile: with the one its runs kept (`--profile`) its loop is compiled for what it saw (19 ms), and without it from what can be proven (26 ms). Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-script#339): its program would then depend on the machine's history"
+
+# THE RELEASED LEG'S. cig 1.26.0 is the cig before a short script's first run
+# went to the VM. The figures are 2026-12-22's, three runs on the machine
+# above, by the same rule; on GitHub's x86-64 runner `loop` was at 5.85 and
+# `fib` at 2.55.
+
+[[gap]]
+side = "first"
+program = "deltablue"
+cig = "release"
+version = "1.26.0"
+most = 2.0  # measured 1.55
+cause = "cig 1.26.0 runs a script's first run on the tree-walker whatever it computes; the cig after it lowers one of up to 4 KiB at once (otmof-ops/cig-script#365)"
+
+[[gap]]
+side = "first"
+program = "fib"
+cig = "release"
+version = "1.26.0"
+most = 4.9  # measured 3.86
+cause = "cig 1.26.0 runs a script's first run on the tree-walker whatever it computes; the cig after it lowers one of up to 4 KiB at once (otmof-ops/cig-script#365)"
+
+[[gap]]
+side = "first"
+program = "loop"
+cig = "release"
+version = "1.26.0"
+most = 8.3  # measured 6.56
+cause = "cig 1.26.0 runs a script's first run on the tree-walker whatever it computes; the cig after it lowers one of up to 4 KiB at once (otmof-ops/cig-script#365)"
+
+[[gap]]
+side = "first"
+program = "richards"
+cig = "release"
+version = "1.26.0"
+most = 2.5  # measured 1.92
+cause = "cig 1.26.0 runs a script's first run on the tree-walker whatever it computes; the cig after it lowers one of up to 4 KiB at once (otmof-ops/cig-script#365)"
+
+[[gap]]
+side = "first"
+program = "strings"
+cig = "release"
+version = "1.26.0"
+most = 1.6  # measured 1.27
+cause = "cig 1.26.0 runs a script's first run on the tree-walker whatever it computes; the cig after it lowers one of up to 4 KiB at once (otmof-ops/cig-script#365)"

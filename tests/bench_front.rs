@@ -633,9 +633,15 @@ fn build_phases_on_the_fd() {
 /// here does, and names with `CIGCOMPILE_RUNTIME` the runtime given:
 /// `--auto` hands neither on.
 fn auto(s: &Sandbox, runtime_variable: &Path, args: &[&str]) -> Output {
+    auto_by(Path::new(CC), s, runtime_variable, args)
+}
+
+/// [`auto`] by another copy of the compiler: a plain build takes the
+/// runtime that lies beside it.
+fn auto_by(compiler: &Path, s: &Sandbox, runtime_variable: &Path, args: &[&str]) -> Output {
     let tmp = s.path().join("tmp");
     fs::create_dir_all(&tmp).unwrap();
-    let mut c = Command::new(CC);
+    let mut c = Command::new(compiler);
     s.env(&mut c);
     c.env("TMPDIR", &tmp)
         .env("CIGCOMPILE_RUNTIME", runtime_variable)
@@ -949,6 +955,79 @@ fn auto_times_every_side_on_one_cig_and_passes() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// A cig that reads another bytecode than this compiler writes, as cig's
+/// release does while the pin is ahead of it: a plain build is a stage `a`
+/// program there, whatever a faster path would give. It is timed, shown
+/// with why, and not judged, and no row is asked for.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_sets_a_build_aside_whose_runtime_reads_another_bytecode() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let ours = cigscript::cig_bytecode::FORMAT_VERSION;
+    let mut bytes = fs::read(RT).unwrap();
+    let mark = format!("\0cig-runtime-bytecode={ours}\0");
+    let at = bytes
+        .windows(mark.len())
+        .position(|w| w == mark.as_bytes())
+        .expect("this build's runtime says the bytecode it reads");
+    bytes[at + mark.len() - 2] -= 1;
+    let pair = s.path().join("pair");
+    fs::create_dir(&pair).unwrap();
+    let other = pair.join("cig-runtime");
+    fs::write(&other, &bytes).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let compiler = pair.join("cigcompile");
+    fs::copy(CC, &compiler).unwrap();
+    // Every gap of the paths is known, and none of the build.
+    let known = s.path().join("known.toml");
+    let rows: String = ["run", "first"]
+        .map(|side| format!("[[gap]]\nside = \"{side}\"\nprogram = \"loop\"\nmost = 1000\ncause = \"a test\"\n\n"))
+        .concat();
+    fs::write(&known, rows).unwrap();
+    let o = auto_by(
+        &compiler,
+        &s,
+        &other,
+        &[
+            "--only",
+            "loop",
+            "--runs",
+            "5",
+            "--known",
+            known.to_str().unwrap(),
+            "--cig",
+            other.to_str().unwrap(),
+        ],
+    );
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    let p = &v["programs"][0];
+    assert_eq!(p["stage"], "a", "{err}");
+    assert!(timed(&p["sides"]["build"], "loop (build)", 5), "{err}");
+    let why = p["not_judged"]["build"].as_str().unwrap_or_default();
+    assert!(
+        why.contains(&format!(
+            "reads bytecode {}, and this cigcompile writes {ours}",
+            ours - 1
+        )),
+        "{}\n{err}",
+        p["not_judged"]
+    );
+    let build = v["gate"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["side"] == "build")
+        .unwrap();
+    assert_eq!(build["verdict"], "not judged", "{build}");
+    assert_eq!(o.status.code(), Some(0), "{err}");
+}
+
 /// A path that prints a wrong answer fails the run by itself: here the
 /// stand-in is wrong only where `CIG_NATIVE=0` is set, which is the
 /// `bytecode` side's timed runs, and every gap has a row.
@@ -1008,7 +1087,7 @@ fn auto_fails_on_a_wrong_path_alone() {
         .iter()
         .find(|l| l["side"] == "build")
         .unwrap();
-    assert_eq!(build["verdict"], "other cig", "{build}");
+    assert_eq!(build["verdict"], "not judged", "{build}");
     assert!(err.contains("ANOTHER cig than the paths ran on"), "{err}");
     if cfg!(all(
         target_os = "linux",

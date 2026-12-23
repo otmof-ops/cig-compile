@@ -32,8 +32,10 @@
 //!   made, covers nothing and fails the run: its cause has to be looked
 //!   at again.
 //! - **One cig.** `build` is judged only when the runtime its program was
-//!   made from is the cig the paths ran on, by its sha256; otherwise it is
-//!   `other cig`, shown and not judged.
+//!   made from is the cig the paths ran on, by its sha256, and reads the
+//!   bytecode this compiler writes: on one that reads another a build is a
+//!   stage `a` program and can be no faster. Otherwise it is `not judged`,
+//!   shown with why.
 //! - **A script run once:** `first` (the first `cig run` in an empty home)
 //!   is held to `first-vm` (the same with `--engine vm`) the same way, at
 //!   1.03.
@@ -108,7 +110,8 @@ pub struct Program {
     /// `warmed` where there was nothing to warm.
     pub no_path: Vec<(String, String)>,
     /// A side that was timed and is not judged, with why: `build` on
-    /// another cig than the paths'.
+    /// another cig than the paths', or on one that reads another bytecode
+    /// than this compiler writes.
     pub not_judged: Vec<(String, String)>,
     /// The stage the plain build made (`a`, `b` or `c`).
     pub stage: Option<String>,
@@ -412,8 +415,9 @@ pub enum Verdict {
     /// No path was timed, so there is nothing to hold the side to: fails
     /// the run.
     NoPath,
-    /// Timed on another cig than the paths': not judged.
-    OtherCig(String),
+    /// Timed and set aside, with why: it is another cig's than the paths',
+    /// or its runtime let it be no more than a stage `a` program.
+    NotJudged(String),
 }
 
 impl Verdict {
@@ -427,7 +431,7 @@ impl Verdict {
             Verdict::Noisy => "noisy, not gated",
             Verdict::Absent(_) => "ABSENT",
             Verdict::NoPath => "NO PATH",
-            Verdict::OtherCig(_) => "other cig",
+            Verdict::NotJudged(_) => "not judged",
         }
     }
 
@@ -442,7 +446,7 @@ impl Verdict {
     fn judged(&self) -> bool {
         !matches!(
             self,
-            Verdict::Absent(_) | Verdict::NoPath | Verdict::OtherCig(_)
+            Verdict::Absent(_) | Verdict::NoPath | Verdict::NotJudged(_)
         )
     }
 }
@@ -597,7 +601,7 @@ impl Deciding<'_> {
         };
         line.ms = Some(timed.0);
         if let Some(why) = Program::aside(&program.not_judged, side) {
-            line.verdict = Verdict::OtherCig(why.to_string());
+            line.verdict = Verdict::NotJudged(why.to_string());
             return line;
         }
         let Some((_, best)) = base else {
@@ -852,7 +856,7 @@ impl Report {
                     "ratio": l.ratio, "p": l.p, "noisy": l.noisy,
                     "verdict": l.verdict.word().to_lowercase(),
                     "why": match &l.verdict {
-                        Verdict::Absent(w) | Verdict::OtherCig(w) => Some(w),
+                        Verdict::Absent(w) | Verdict::NotJudged(w) => Some(w),
                         _ => None,
                     },
                     "cause": row.map(|r| &r.cause), "most": row.map(|r| r.most),
@@ -930,7 +934,7 @@ fn cell(p: &Program, side: &str, best: Option<f64>) -> String {
         return format!("{ms:.1} (no path)");
     }
     if Program::aside(&p.not_judged, side).is_some() {
-        return format!("{ms:.1} (other cig)");
+        return format!("{ms:.1} (not judged)");
     }
     match best.filter(|b| *b > 0.0) {
         Some(b) => format!("{ms:.1} ({:.2})", ms / b),
@@ -1686,7 +1690,7 @@ mod tests {
         let g = gaps("[[gap]]\nside = \"build\"\nprogram = \"p\"\ncause = \"c\"\nmost = 4\n");
         let r = decide(&run, &g);
         let l = r.line("p", "build").unwrap();
-        assert!(matches!(l.verdict, Verdict::OtherCig(_)), "{l:?}");
+        assert!(matches!(l.verdict, Verdict::NotJudged(_)), "{l:?}");
         assert_eq!(l.ratio, None);
         assert_eq!(l.row, None);
         assert!(r.failures(&run, &g).is_empty());
@@ -1694,14 +1698,14 @@ mod tests {
         assert_eq!(r.unneeded, vec![0]);
         let text = render(&run, &r, &g, &[], true);
         assert!(
-            text.contains("| 300.0 (other cig) | - | other cig |"),
+            text.contains("| 300.0 (not judged) | - | not judged |"),
             "{text}"
         );
         assert!(
             text.contains("Timed, and not judged:\n\n- `build`: its runtime is cig 1.25.0, sha256 423d, and the paths ran on sha256 f119 (`p`)"),
             "{text}"
         );
-        assert_eq!(r.json(&run, &g)["lines"][1]["verdict"], "other cig");
+        assert_eq!(r.json(&run, &g)["lines"][1]["verdict"], "not judged");
     }
 
     #[test]

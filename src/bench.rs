@@ -2209,7 +2209,8 @@ struct Lane {
     note: Option<String>,
     /// Why it is timed and is no path (`warmed` with nothing to warm).
     no_path: Option<String>,
-    /// Why it is timed and not judged (`build` on another cig).
+    /// Why it is timed and not judged (`build` on another cig, or held to
+    /// stage `a` by the bytecode its runtime reads).
     not_judged: Option<String>,
 }
 
@@ -2554,6 +2555,15 @@ impl AutoRow {
     }
 }
 
+/// The line of what a command said that says what went wrong, for a reason:
+/// cig's own errors have one before it that says only that something did.
+fn error_line(s: &str) -> String {
+    match s.lines().find(|l| l.starts_with("error")) {
+        Some(l) => clip(l.trim()),
+        None => first_line(s),
+    }
+}
+
 /// The first line of what a command said, for a reason.
 fn first_line(s: &str) -> String {
     clip(
@@ -2773,11 +2783,12 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         .cig
         .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
         .unwrap_or_else(|| beside_cig.clone());
-    let (cig_version, cig_sha256, runs_c) = match std::fs::read(&cig_path) {
+    let (cig_version, cig_sha256, runs_c, reads) = match std::fs::read(&cig_path) {
         Ok(bytes) => (
             cigscript::program::runtime_version(&bytes).unwrap_or_else(|| "unknown".into()),
             hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
             cigscript::program::runtime_runs(&bytes, cigscript::program::Stage::C),
+            cigscript::program::runtime_bytecode(&bytes),
         ),
         Err(e) => {
             eprintln!(
@@ -2787,6 +2798,9 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             return exit::USAGE;
         }
     };
+    // A pin ahead of cig's release: the release reads the bytecode before.
+    let reads_other =
+        (reads != u32::from(cigscript::cig_bytecode::FORMAT_VERSION)).then_some(reads);
     let conditions = Conditions::of(cig_sha256);
     // Which cig: cig's release for this machine, by the sha256 this
     // compiler pins; the one built beside this compiler; or another.
@@ -3026,7 +3040,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                         out.status
                             .code()
                             .map_or("by a signal".to_string(), |c| c.to_string()),
-                        first_line(&String::from_utf8_lossy(&out.stderr))
+                        error_line(&String::from_utf8_lossy(&out.stderr))
                     )))
                 }
                 Err(e) => {
@@ -3122,6 +3136,11 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                                 "its runtime is cig {version}, sha256 {}, and the paths ran on sha256 {}",
                                 short(sha),
                                 short(&conditions.runtime_sha256)
+                            ));
+                        } else if let Some(reads) = reads_other {
+                            built.not_judged = Some(format!(
+                                "its runtime, cig {version}, reads bytecode {reads}, and this cigcompile writes {}: a build is a stage a program there, whatever a faster path would give",
+                                cigscript::cig_bytecode::FORMAT_VERSION
                             ));
                         }
                         if user_runtime.is_none() {

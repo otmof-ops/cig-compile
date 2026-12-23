@@ -15,8 +15,9 @@ project follows semantic versioning.
   reads another one a build with no `--stage` is a stage `a` program,
   which works, with a note that says why and which runtime gives more;
   `--stage b` and `--stage c` are refused with nothing written. `fetch`
-  and `targets` say it too, and `src/digests.rs` carries the bytecode of
-  the release it pins. In a release the two agree, and a test holds that
+  and `targets` say it too, and `bench --auto` times such a build and does
+  not judge it. `src/digests.rs` carries the bytecode of the release it
+  pins. In a release the two agree, and a test holds that
   wherever the pin is a tag. CI builds the pinned cig's static runtime
   for the Linux budgets where no release has it.
 
@@ -59,11 +60,11 @@ project follows semantic versioning.
   - **`bench/auto.toml`** was measured again, three runs of the whole set
     on the pair this repository pins. Over the 25 programs `cig run` is at
     1.05 to 1.06 of the best path and a plain build at 1.01 to 1.02, where
-    bytecode is at 1.42 to 1.46. Eight rows of `run` went and all five of
-    `first`. Of the six there are, five are the 0.2 to 0.5 ms by which
-    `cig run` starts slower than a compiled program (`deltablue` is too
-    short to be sampled besides), and one is a plain build of `nbody`,
-    which has no profile.
+    bytecode is at 1.42 to 1.46. Of its seven rows six are the 0.2 to 0.5 ms
+    by which `cig run` starts slower than a compiled program (`deltablue` is
+    too short to be sampled besides), and one is a plain build of `nbody`,
+    which has no profile. The five rows of `first` are cig 1.26.0's alone:
+    the cig after it lowers a short script in its first run.
   - `cig_codegen::script_section_leaving` is new and hidden from the
     documentation: the way in the suite builds that through.
 
