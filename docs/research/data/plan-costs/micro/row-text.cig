@@ -1,0 +1,15 @@
+# A text of a record in a list: the value owns memory too, so only the runtime can share it.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+roll rows = [{n: "a", y: 2}, {n: "b", y: 4}, {n: "c", y: 6}, {n: "d", y: 8}]
+for i in 0..100000 {
+  t += 1
+  s = rows[i % 4].n
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

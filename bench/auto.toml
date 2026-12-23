@@ -47,28 +47,30 @@
 # alone has `arch = "aarch64"`).
 #
 # WHAT THE THREE RUNS SAID. Over the 25 programs, by the geometric mean of
-# the ratio to each one's best path, `cig run` was at 1.03, 1.05 and 1.04 (in
-# the second, `files` was at 1.67 by samples that say nothing either way), a
-# plain build at 1.03, 1.03 and 1.01, and bytecode at 1.36. Eleven programs
+# the ratio to each one's best path, `cig run` was at 1.03, 1.04 and 1.03, a
+# plain build at 1.02, 1.01 and 1.02, and bytecode at 1.40. Twelve programs
 # were timed on native code their own runs had compiled (csv, fannkuch, fib,
-# lists, loop, mandel, nbody, regex-ish, sieve, strings, words). `richards`
-# had its own compiled too, was timed both ways, and is on its bytecode
-# again, at 0.96 to 1.00 of its best path: with that code it was at 1.09 to
-# 1.11. For five a compiler was asked and nothing paid.
+# lists, loop, mandel, nbody, regex-ish, richards, sieve, strings, words).
+# `richards` was on its bytecode until its fields of records in a list were
+# read where they lie (decision 0013): 1.05, 1.06 and 1.03 of its best path
+# now, whose bytecode is at 2.2 to 2.3. For five a compiler was asked and
+# nothing paid.
 #
-# WHAT WENT. The rows of `json-deep`, `loop`, `orchestrate` and `strings` and
-# the x86-64 side of `fib`'s were one thing: `cig run` started 0.2 ms slower
-# than a compiled program does, and it is 0.08 since
-# otmof-ops/cig-script#370. That is over 5% of a program that runs for 1 ms or
-# less. `regex-ish`'s went too: 1.04 and 1.05 in all three runs, where it had
-# been at 1.08 in two of three. These rows are the main leg's
-# (`cig = "main"`): cig's release ran no native code of its own.
+# WHAT WENT. `richards`' build on aarch64: the runtime's share and free of
+# each record was its cause. `orchestrate`'s run on aarch64: cig hashed the
+# script in software, and twice; it has the processor's instructions there and
+# does it once since otmof-ops/cig-script#373. If something else is left of
+# either, the nightly says so with no row to hide it. `strbuild`'s row stays
+# against the rule's letter: three runs had it at 1.05, 1.07 and 1.10 and each
+# called it not significant (p 0.106), and its cause is there to be read. The
+# rows of `cig run` are the main leg's (`cig = "main"`): cig's release ran no
+# native code of its own.
 
 [[gap]]
 side = "run"
 program = "deltablue"
 cig = "main"
-most = 1.7  # measured 1.31
+most = 1.6  # measured 1.26
 cause = "no function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: 1.0 ms and 0.8. Asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). The start is 0.08 ms of it"
 
 [[gap]]
@@ -81,17 +83,9 @@ cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, bo
 
 [[gap]]
 side = "run"
-program = "orchestrate"
-arch = "aarch64"
-cig = "main"
-most = 1.9  # measured 1.52, on GitHub's arm64 runner
-cause = "`cig run` hashes the script's text for the run's record, and a compiled program does not: cig-orchestrator's script is 612 KB, and on this machine cig computes SHA-256 in software (the `sha2` crate uses the processor's instructions on aarch64 only when it is asked to): 9.6 ms and 6.3. On x86-64, where it uses them, the two are 6.4 and 6.5"
-
-[[gap]]
-side = "run"
 program = "strbuild"
 cig = "main"
-most = 1.4  # measured 1.09
+most = 1.4  # measured 1.10
 cause = "the start of `cig run` against a compiled program's: 1.07 ms and 0.98 on a script that runs for 1.0, with nothing in it to compile"
 
 [[gap]]
@@ -99,8 +93,8 @@ side = "build"
 program = "nbody"
 stage = "c"
 cig = "main"
-most = 1.8  # measured 1.36
-cause = "a build has no profile: with the one its runs kept (`--profile`) its loop is compiled for what it saw (18 ms), and without it from what can be proven (25 ms). Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-script#339): its program would then depend on the machine's history"
+most = 1.9  # measured 1.48
+cause = "a build has no profile: with the one its runs kept (`--profile`) its loop is compiled for what it saw (16 ms), and without it from what can be proven (24 ms). Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-script#339): its program would then depend on the machine's history"
 
 [[gap]]
 side = "build"
@@ -110,15 +104,6 @@ stage = "c"
 cig = "main"
 most = 1.4  # measured 1.07, on GitHub's arm64 runner
 cause = "a build has no profile, as `nbody`'s has none: 14.3 ms, and 13.5 with the one its runs kept"
-
-[[gap]]
-side = "build"
-program = "richards"
-arch = "aarch64"
-stage = "c"
-cig = "main"
-most = 1.6  # measured 1.21, on GitHub's arm64 runner
-cause = "its loops read and write fields of records in a list, and each such record is the runtime's to share and to free: its native code is slower than its bytecode, 6.2 ms and 5.2 (otmof-ops/cig-compile#150). A script's own runs find that out and go back to the bytecode; a build is not timed"
 
 # THE RELEASED LEG'S. cig 1.26.0 is the cig before a short script's first run
 # went to the VM. The figures are 2026-12-22's, three runs on the machine

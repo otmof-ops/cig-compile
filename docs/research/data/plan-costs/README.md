@@ -38,6 +38,10 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/volumes-2026-12-23.tsv` | the turns a run that a kept profile gives each loop of 23 cases, beside how often R9's instrumented runtime counted it: as the rule reads them, and as the greatest single `steps` gives them |
 | `results/warm-costs-2026-12-23.tsv` | what a warm costs once, counted on `cig-cherry` and on `cig`: a process that compiles nothing, the plan's compile, `--auto`, and `cig cherry warm`, for the same 23 cases |
 | `results/auto-choice-2026-12-23.tsv` | 42 cases, one `cig run` each on its bytecode, with the plan's entry and with `--auto`'s, and what `--auto` said, with 16 runs to come in its rule |
+| `micro/row-text.cig`, `micro/row-same.cig`, `micro/grid-set.cig`, `micro/grid-row.cig`, `micro/text-char.cig` | a text of a record in a list, a field of one record in every turn, a number stored into a list in a list, the numbers of one row, and a character of a text in a list |
+| `programs/` | four ordinary programs that are little else than values inside values: the product of two matrices, the game of life, the longest common part of two sequences, particles as records |
+| `results/micro-inside-2026-12-23.tsv`, `programs-inside-2026-12-23.tsv` | the statements and the programs before a value inside a value was read where it lies (`before`) and with it (`now`), and on bytecode |
+| `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it
 
@@ -462,3 +466,46 @@ The same laptop, core and kit; this compiler on cig-script `a38ebc3`, whose valu
 | `a = grid[i % 4][1]` | 255.3 | 262.5 |
 
 The plan weighs both halves as inline reads, 18 units against 54 left to the VM. They are two calls of the runtime. `richards` is little else, and its body, 24 million instructions a run ahead by prediction, is 4.5 million behind by count.
+
+## Measured on 2026-12-23: a value inside a value, read where it lies
+
+The same laptop, core and kit; decision 0013, on cig-script `753d000` (interface 5 of `cig-native`). `before` is this compiler at `83f3270` on the cig it pinned. Machine instructions and cycles a turn beyond the base loop, both compilers in one session (`results/micro-inside-2026-12-23.tsv`).
+
+| the statement | program | before | now | interpreter |
+|---|---|---:|---:|---:|
+| `a = rows[i % 4].x` | `row-get` | 259 / 41 | 88 / 15 | 248 / 41 |
+| `rows[i % 4].x = t` | `row-set` | 256 / 39 | 79 / 10 | 249 / 42 |
+| `s = rows[i % 4].n`, a text | `row-text` | 406 / 62 | 155 / 27 | 273 / 53 |
+| `a = rows[k].x`, one row in every turn | `row-same` | 260 / 46 | 40 / 6 | 195 / 29 |
+| `a = grid[i % 4][1]` | `grid-get` | 264 / 41 | 82 / 12 | 257 / 47 |
+| `grid[i % 4][1] = t` | `grid-set` | 259 / 42 | 75 / 12 | 264 / 48 |
+| `a = grid[k][i % 2]`, one row in every turn | `grid-row` | 263 / 46 | 46 / 7 | 257 / 48 |
+| `s = names[i % 4][1]`, a character of a text | `text-char` | 598 / 86 | 521 / 72 | 380 / 59 |
+| `a = xs[i % 4]` | `list-get` | 44 / 5 | 43 / 6 | 158 / 26 |
+| `a = b.x` | `field-get` | 35 / 2 | 36 / 6 | 96 / 13 |
+
+- **The plan's figures stand.** It weighs both steps as inline reads, 18 units together, against 54 left to the VM: 36 units saved are 99 instructions, and 96 are counted (`row-get` less `a = i % 4` on each side, 70 against 166). That was wrong by a factor of five while the row went to a register. A row that stays the same saves 1.6 times as much, and the plan does not know that it does.
+- **A character of a text in a list** still asks for a view that is not there and then runs as before.
+
+Programs (`results/programs-inside-2026-12-23.tsv`), in cycles over the bytecode's: `richards` 1.09 to 0.37, `nbody` 0.71 to 0.70, `matmul` 1.21 to 0.32, `life` 0.68 to 0.34, `lcs` 0.83 to 0.35, `particles` 1.28 to 0.95. `deltablue`, `fannkuch`, `sieve`, `lists`, `strings` and `csv` are within 1.2% of the instructions they had.
+
+## Measured on 2026-12-23: how far a prediction is over the count
+
+`cig-cherry --auto` believes a saving that is more than `1 + E` times its cost. `E` was 0.57, the 90th percentile of the prediction's error either way. With the access forms `richards` saves 32.5 million instructions a run of 43.9, is predicted at 23.8, and was refused: 16 runs at 23.5 million are 376 million, against 1.57 times the 258 million of its compile.
+
+| program | predicted | counted | predicted over counted |
+|---|---:|---:|---:|
+| `sieve` | 261.3 M | 198.2 M | 1.32 |
+| `lists` | 12.8 M | 10.8 M | 1.19 |
+| `words` | 6.2 M | 5.5 M | 1.13 |
+| `regex-ish` | 8.6 M | 8.1 M | 1.07 |
+| `strings` | 6.4 M | 6.1 M | 1.06 |
+| `countto`, `mandel`, `addany`, `float` | 275.7 to 455.0 M | 288.2 to 477.4 M | 0.92 to 0.96 |
+| `sumidx`, `fannkuch` | 356.2 M, 291.8 M | 414.2 M, 343.8 M | 0.86, 0.85 |
+| `richards`, `loop` | 23.5 M, 50.1 M | 32.5 M, 70.3 M | 0.72, 0.71 |
+| `nbody` | 296.5 M | 543.4 M | 0.55 |
+| `fib` | 60.5 M | 141.4 M | 0.43 |
+
+- **The margin was set by the two programs that save twice what is predicted.** It is there for savings that do not come. Of 15 programs that save 3% of their run nine in ten are predicted at 1.187 times the count or less: `E` is 0.19.
+- **What that changes:** `richards` pays from 14 runs, where it was 18, and is compiled. Nothing else in the set moves. cigo's two hook commands, which are predicted to save 7 and 11 million and lose 10 and 19 (11% of their run, with the access forms too), pay from 1,010 and 617 runs and stay refused by what their compile costs.
+- **A bucket read at its middle was tried and not taken.** A bucket holds a power of two of samples, and its lower edge is 0.70 of the exact count at the median over 28 loops; its middle, `(3 x 2^k - 1) / 2`, is 0.95, with 0.24 for the error's 90th percentile where the edge has 0.36. But the saving a turn is as much too high as the edge is too low: read at the middle, the predictions go from 0.88 of the count to 1.23 (geometric mean) and the 90th percentile of their error from 0.45 to 0.59. `richards` does not move at all: its loops take one sample each. Both have to be set right together.

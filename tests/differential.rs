@@ -170,6 +170,8 @@
 mod gen;
 #[path = "differential/log.rs"]
 mod log;
+#[path = "differential/nested.rs"]
+mod nested;
 #[path = "differential/profiled.rs"]
 mod profiled;
 #[path = "differential/real_world.rs"]
@@ -621,6 +623,16 @@ fn main() {
             jobs.push(Job::Case(case));
         }
     }
+    // Random programs over lists and records that lie in one another
+    // ([`nested`]): DIFF_NESTED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_NESTED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::NestedRandom(seed.wrapping_add(k)));
+        }
+    }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
     // makes `count` typed programs from seed `seed` and compares each
     // like the hand-written corpus. A program that differs is shrunk
@@ -1019,6 +1031,8 @@ enum Job {
     /// ([`left_to_warm_itself`]).
     LeftAlone(Case),
     ExplainPages,
+    /// `DIFF_NESTED_RANDOM`'s program of this seed.
+    NestedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1046,38 +1060,57 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         // A program that differs is shrunk here, as part of its job: the
         // smaller programs' rows and the smallest program follow its own
         // rows in the log.
+        &Job::NestedRandom(seed) => {
+            let family = ("nested program", nested::random_case as MakeCase);
+            run_random(
+                tools,
+                src,
+                filter,
+                seed,
+                nested::program(seed),
+                family,
+                tally,
+            );
+        }
         &Job::TypedRandom(seed) => {
+            let family = ("typed program", typed::random_case as MakeCase);
             let stmts = gen::typed_program(seed);
-            let case = typed::random_case(seed, &stmts);
-            if !case.script.contains(filter) {
-                return;
-            }
-            let before = tally.failed.len();
-            run_case(tools, src, &case, tally);
-            if tally.failed.len() > before {
-                let smallest = shrink_typed(tools, src, seed, stmts, tally);
-                tally.say(&format!(
-                    "the smallest typed program that differs, from seed {seed}:\n{}\n",
-                    smallest.join("\n")
-                ));
-            }
+            run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::Random(seed) => {
-            let stmts = gen::program(seed);
-            let case = random_case(seed, &stmts);
-            if !case.script.contains(filter) {
-                return;
-            }
-            let before = tally.failed.len();
-            run_case(tools, src, &case, tally);
-            if tally.failed.len() > before {
-                let smallest = shrink(tools, src, seed, stmts, tally);
-                tally.say(&format!(
-                    "the smallest program that differs, from seed {seed}:\n{}\n",
-                    smallest.join("\n")
-                ));
-            }
+            let family = ("program", random_case as MakeCase);
+            run_random(tools, src, filter, seed, gen::program(seed), family, tally);
         }
+    }
+}
+
+/// The case of a random program: its seed and its statements.
+type MakeCase = fn(u64, &[String]) -> Case;
+
+/// One random program, `stmts`, of a family (what the log calls it, and how
+/// a program of it is a case, which names it too). One that differs is
+/// shrunk to the fewest statements that still differ.
+fn run_random(
+    tools: &Tools,
+    src: &Path,
+    filter: &str,
+    seed: u64,
+    stmts: Vec<String>,
+    (what, case_of): (&str, MakeCase),
+    tally: &mut Tally,
+) {
+    let case = case_of(seed, &stmts);
+    if !case.script.contains(filter) {
+        return;
+    }
+    let before = tally.failed.len();
+    run_case(tools, src, &case, tally);
+    if tally.failed.len() > before {
+        let smallest = shrink(tools, src, seed, stmts, case_of, tally);
+        tally.say(&format!(
+            "the smallest {what} that differs, from seed {seed}:\n{}\n",
+            smallest.join("\n")
+        ));
     }
 }
 
@@ -1885,7 +1918,15 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             tally.profiled_own.add(closes);
         }
     }
-    if std::env::var("DIFF_BUDGETS").map_or(true, |v| v != "0") {
+    // A nested program has no sweep of its own unless every budget is asked
+    // for: what machine code does in one between two `steps` counts none, and
+    // the other programs hold where a budget stops one.
+    let swept = match std::env::var("DIFF_BUDGETS").as_deref() {
+        Ok("0") => false,
+        Ok("all" | "only") => true,
+        _ => !nested::is_one(case),
+    };
+    if swept {
         // A stage a program is the tree-walker, and so is a warmed run of a
         // script the lowering does not take: neither has a sweep.
         for (stage, other) in ways
@@ -2416,6 +2457,7 @@ fn shrink(
     src: &Path,
     seed: u64,
     mut stmts: Vec<String>,
+    case_of: MakeCase,
     tally: &Tally,
 ) -> Vec<String> {
     let mut k = stmts.len();
@@ -2424,30 +2466,7 @@ fn shrink(
         let mut candidate = stmts.clone();
         candidate.remove(k);
         let mut t = tally.beside();
-        run_case(tools, src, &random_case(seed, &candidate), &mut t);
-        if !t.failed.is_empty() {
-            stmts = candidate;
-        }
-    }
-    stmts
-}
-
-/// The same shrinker for the typed random mode, through
-/// [`typed::random_case`] so the case is named like its full siblings.
-fn shrink_typed(
-    tools: &Tools,
-    src: &Path,
-    seed: u64,
-    mut stmts: Vec<String>,
-    tally: &Tally,
-) -> Vec<String> {
-    let mut k = stmts.len();
-    while k > 0 {
-        k -= 1;
-        let mut candidate = stmts.clone();
-        candidate.remove(k);
-        let mut t = tally.beside();
-        run_case(tools, src, &typed::random_case(seed, &candidate), &mut t);
+        run_case(tools, src, &case_of(seed, &candidate), &mut t);
         if !t.failed.is_empty() {
             stmts = candidate;
         }
@@ -3421,9 +3440,12 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 }
 
 /// Whether a case is a generated program (`DIFF_RANDOM`,
-/// `DIFF_TYPED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`) and not one of the suite's
+/// own scripts.
 fn generated(case: &Case) -> bool {
-    case.script.starts_with("random/") || case.script.starts_with("typed-random/")
+    ["random/", "typed-random/", "nested-random/"]
+        .iter()
+        .any(|kind| case.script.starts_with(kind))
 }
 
 /// The row that says a script's warmed runs were what `cig cherry warm`

@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# The game of life on 48 x 32 cells, 12 turns: a row is named by a sum and a remainder.
+stick w = 48
+stick h = 32
+roll grid = []
+for y in 0..h {
+  roll row = []
+  for x in 0..w {
+    row.push((x * 7 + y * 13) % 5 == 0)
+  }
+  grid.push(row)
+}
+pull step(grid, w, h) {
+  roll next = []
+  for y in 0..h {
+    roll row = []
+    for x in 0..w {
+      roll n = 0
+      for dy in 0..3 {
+        for dx in 0..3 {
+          if grid[(y + dy + h - 1) % h][(x + dx + w - 1) % w] {
+            if dy != 1 or dx != 1 {
+              n += 1
+            }
+          }
+        }
+      }
+      if grid[y][x] {
+        row.push(n == 2 or n == 3)
+      } else {
+        row.push(n == 3)
+      }
+    }
+    next.push(row)
+  }
+  snuff next
+}
+for turn in 0..12 {
+  grid = step(grid, w, h)
+}
+roll alive = 0
+for y in 0..h {
+  for x in 0..w {
+    if grid[y][x] { alive += 1 }
+  }
+}
+exhale alive

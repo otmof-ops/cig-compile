@@ -5,6 +5,38 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A value inside a value is read and stored where it lies** (#150;
+  decision 0013; interface 5 of cig-script's `cig-native`,
+  otmof-ops/cig-script#373). `rows[i].x`, `grid[y][x]` and `m.rows[i].l[k]`
+  gave each list and map on the way to a register, which only the runtime
+  can do, for one read. Native code looks at them where they lie now, and
+  keeps what it learned of a row for the next statement that goes the same
+  way: in a loop over `x`, `grid[y]` is asked for once.
+  - **It was the one kind of statement on which native code lost to its
+    bytecode.** `a = rows[i % 4].x` is 88 machine instructions a turn where
+    it was 259 (248 on bytecode), and 40 where the row stays the same.
+    `richards` runs in 0.37 of its bytecode's cycles, where it took 1.09. The
+    product of two matrices went from 1.21 to 0.32, the game of life from
+    0.68 to 0.34.
+  - **An index is known by what it is computed from:** `grid[(y + 1) % h]` is
+    one row in every turn of a loop over `x`.
+  - **A text, a list or a record read out of another** is shared by its
+    address, from an access, from a plain read and by a `for` loop's item.
+  - **The differential suite has a third family of random programs**
+    (`DIFF_NESTED_RANDOM`): lists and records that lie in one another, whose
+    rows are replaced, grown, shrunk and laid in two places under the
+    statements that read them. Audited bodies ask the runtime again at every
+    view they take to hold.
+  - `cig-cherry --versions` says `interface 5`: a cig of interface 4 does not
+    take this compiler's code, nor a cig of 5 the code of an older one.
+- **`cig-cherry --auto` holds back only for savings that may not come**
+  (decision 0010, "How much of a saving is believed"). A saving had to be
+  1.57 times its cost, a margin that two programs had set which save twice
+  what is predicted. Nine predictions in ten are at most 1.19 times what is
+  counted, and that is the margin now. A script like `richards`, with much
+  code beside a short run, is compiled by its own runs: it pays from 14 runs
+  and was refused at 18.
+
 - **`cigcompile bench --auto` waits until a script's own runs have decided
   which way it goes** (otmof-ops/cig-script#372, its decision 0012). A cig
   times its runs with the native code they had compiled and without it, and
