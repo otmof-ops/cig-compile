@@ -72,6 +72,14 @@ cause = "two things. No function of it takes four samples in a run (58,591 steps
 
 [[gap]]
 side = "run"
+program = "fib"
+arch = "aarch64"
+cig = "main"
+most = 1.5  # measured 1.19, on GitHub's arm64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, both on native code. `warmed` is where `run` is (2.8 ms)"
+
+[[gap]]
+side = "run"
 program = "json-deep"
 cig = "main"
 most = 1.5  # measured 1.16

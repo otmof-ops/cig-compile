@@ -76,10 +76,9 @@ jobs:
             test_oses='["ubuntu-latest"]'
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), and one (`all`) on
-          # macos-latest, so that a run starts five macOS jobs and no more, and on
-          # ubuntu-24.04-arm, which is never the last system to finish.
+          # macos-latest, so that a run starts five macOS jobs and no more.
           test_legs=$(jq -cn --argjson oses "$test_oses" \
-            '[$oses[] | if . == "macos-latest" or . == "ubuntu-24.04-arm" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
+            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
           {
             echo "code_changed=$code_changed"
             echo "test_oses=$test_oses"
@@ -94,11 +93,12 @@ jobs:
   #              CigScript carries and on this repository's corpora: no generated program;
   #   generated  the suite on the 100 random and the 100 typed programs alone, the way
   #              differential-random.yml runs a night's;
-  #   all        the whole suite in one leg, on macos-latest and ubuntu-24.04-arm. The account
-  #              runs five macOS jobs at once and a run starts five: three on macos-15-intel
-  #              (the slowest system, so it has the three), two on macos-latest, whose fmt,
-  #              clippy and `cargo test --workspace` are in its `build` job. ubuntu-24.04-arm
-  #              keeps fmt, clippy and the tests in this leg: it is never the last to finish.
+  #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
+  #              at once and a run starts five: three on macos-15-intel (the slowest system,
+  #              so it has the three), two on macos-latest, whose fmt, clippy and
+  #              `cargo test --workspace` are in its `build` job.
+  # The two Linux systems compare the most by far: native code loads there, so each stage c
+  # program is built again from the profiles below, some twenty minutes a leg on a runner.
   # Between them the two legs run every case: `scripts` sets no seed and no filter, so it runs
   # all that is not generated; `generated` sets both seeds and filters on `random/`, which
   # every generated program's name holds. The legs are `changes`' `test_legs`.
@@ -115,11 +115,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo fmt --all --check
       # The workspace: the compiler and the code generator it builds
       # native code with (crates/cig-codegen).
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Two tests hold what src/digests.rs and `cigcompile fetch` say of the pinned cig's
       # release to the release's own Linux x86-64 asset. Without the file they have nothing
@@ -133,7 +133,7 @@ jobs:
           asset="cig-v$version-linux-x86_64"
           gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
           echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo test --workspace
       # The scripts the differential suite compares come from the CigScript
       # the compiler pins: one source, Cargo.toml.
