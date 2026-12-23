@@ -6,7 +6,7 @@
 - Status: accepted
 - Date: 2026-12-23
 - Issues: [#150](https://github.com/otmof-ops/cig-compile/issues/150), otmof-ops/cig-script#339
-- Related: [0008](0008-native-code-on-the-vms-frame.md) (bodies, views, the fall back), [0010](0010-guesses-in-the-generator.md); `otmof-ops/cig-script`'s decision 0013 (the runtime's half: `look` and `take`)
+- Related: [0008](0008-native-code-on-the-vms-frame.md) (bodies, views, the fall back), [0010](0010-guesses-in-the-generator.md); `otmof-ops/cig-script`'s decision 0013 (the runtime's half: `look`, `take` and `captured`)
 
 ## Context
 
@@ -82,6 +82,62 @@ Programs, in cycles as a share of the bytecode's:
 
 ## What it does not do
 
-- **`rows[i].x += v` is not an access.** cig lowers it with a builtin's call that asks what the row is, and a read by a text: that goes in otmof-ops/cig-script#374. And the row is read twice, for the read and for the store, so a register takes it. The 200 particles above are little else.
+- **`rows[i].x += v` was not an access** when this was written. It is since the amendment below, and since otmof-ops/cig-script#374, which lowers it to one read and one store.
 - **A character of a text in a list** (`names[i][0]`) asks for a view that is not there. It takes 521 instructions a turn, where it took 598, and 380 on bytecode.
 - **A function with a `try`** has no access: an error could go to a handler that reads any register.
+
+## Amendment: a row with a name, and what a function captured (2026-12-24)
+
+Two kinds of statement were left out, and between them they are how most programs are written. `roll r = rows[i]`, then `r.x` and `r.y`: a second reader, so a register took the row. And `pull step() { … bodies[i].x … }`: the list is a captured variable, and a `getup` was the runtime's, so a register took the list.
+
+### 6. A row that is read more than once is lent
+
+The register is not written. Up to the last instruction that reads it, whatever looks into it looks into the row where it lies: the register has the row on **loan**. It costs one `look`, and nothing is shared or freed.
+
+- **It is handed over when somebody wants it there.** An instruction that reads the register itself, a run of the interpreter, and a leave from a guess each find the row in the register, shared, as the instructions left it. That is done on the way that needs it, which in a loop is most often none.
+- **It is lent only where it can stay.** All that reads it between the first and the last use looks into it, in one way, as a map or as a list, and runs as machine code. Nothing in between writes a register or a variable the way to it names. There is one way to each of those instructions. The way is not out of something lent itself, and the function catches no errors. Each of these was found by a program that got slower or a test that got it wrong; a call among the readers makes the loan dearer than the register (`nbody` 21% slower), and so does a way that is lost at once (15%).
+
+### 7. A way may start at a captured variable
+
+`captured(ctx, up)` gives the address of what a captured variable holds, and it stands for as long as the body runs (interface 6, otmof-ops/cig-script#375). `getup` and `setup` of a value that owns no memory are a load and a store there. A path may start at the variable as it does at a register, and an index may be named by one. Writing the variable ends every view that names it, and any run of the interpreter ends them all.
+
+A body keeps the address by the upvalue's number, and so rests on a variable having one number in a function. The lowering sees to that. The format does not forbid the other, so a function with two gets no body.
+
+### 8. What machine code knows lies in the machine's frame
+
+A view, a loan and a captured variable's address are written seldom and read often, and the seldom way changes them: whatever the runtime runs in an instruction's place may end a view. Kept in variables of the generator's, each was two values to merge after every instruction with a test that can fail. In a long function the register allocator copied each of them from one place of the frame to another there, 61 copies in one turn of `nbody`. They are kept in places of the machine's frame now. The way that runs in every turn writes nothing, and reads a view where it uses it. Over 23 programs and loops that is 1.5% fewer instructions and 3.6% fewer cycles.
+
+### What it is worth
+
+Machine instructions and cycles a turn, counted as above. "Before" is the compiler of the sections above on the cig it was built with, and the bytecode is that of otmof-ops/cig-script#375. The first two statements owe a part of it to otmof-ops/cig-script#374, which made each of them one read and one store.
+
+| the statement | before | now | bytecode |
+|---|---:|---:|---:|
+| `rows[i % 4].x += 1` | 1,321 / 232 | 136 / 18 | 375 / 61 |
+| `grid[i % 4][1] += 1` | 1,725 / 301 | 133 / 16 | 387 / 63 |
+| `r = rows[i % 4]`, `a = r.x + r.y` | 240 / 35 | 154 / 21 | 382 / 57 |
+| in a function: `a = k`, captured | 113 / 13 | 22 / 2 | 68 / 7 |
+| in a function: `k += 1`, captured | 652 / 86 | 45 / 5 | 174 / 31 |
+| in a function: `a = rows[i % 4].x`, captured | 247 / 40 | 81 / 10 | 312 / 56 |
+
+The programs, in cycles as a share of the bytecode's:
+
+| the program | before | now |
+|---|---:|---:|
+| `nbody` | 0.70 | 0.59 |
+| `richards` | 0.37 | 0.34 |
+| `fannkuch` | 0.33 | 0.30 |
+| the product of two matrices | 0.33 | 0.30 |
+| the longest common part of two sequences | 0.35 | 0.32 |
+| 200 particles as records | 1.59 | 0.32 |
+
+(The particles were at 0.95 above. Their bytecode has become faster since, by the same change that made their statements a read and a store.) No other program of the benchmark set executes more than 0.1% more.
+
+The random programs were widened with both: rows and lists with a name of their own that are used several times with changes in between, and functions that work on captured lists by captured indexes, which another function writes.
+
+### Tried, and not taken
+
+- **A question at every use** of a lent row, "is it still in view?", answered from the views every other access shares: each use's seldom way then changed them, and every use after had them to merge.
+- **The loan's address handed from block to block** in place of a home of its own: 90 more stores to the stack in a turn of `nbody`.
+- **The way gone again to hand a row over,** with the indexes that led there kept: right, and 160 KB of machine code in `nbody` for exits that are never taken, which took its compile from 0.58 to 1.36 billion instructions. A loan keeps the row's own address, and a compile takes 0.81.
+- **Keeping the frame's address over an instruction the interpreter ran** when that calls no function, so that it need not be read back: it lies on the stack for another reason, and `fannkuch` took 8% more cycles. The reason is in [#152](https://github.com/otmof-ops/cig-compile/issues/152).

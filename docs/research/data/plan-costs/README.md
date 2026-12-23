@@ -41,6 +41,10 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `micro/row-text.cig`, `micro/row-same.cig`, `micro/grid-set.cig`, `micro/grid-row.cig`, `micro/text-char.cig` | a text of a record in a list, a field of one record in every turn, a number stored into a list in a list, the numbers of one row, and a character of a text in a list |
 | `programs/` | four ordinary programs that are little else than values inside values: the product of two matrices, the game of life, the longest common part of two sequences, particles as records |
 | `results/micro-inside-2026-12-23.tsv`, `programs-inside-2026-12-23.tsv` | the statements and the programs before a value inside a value was read where it lies (`before`) and with it (`now`), and on bytecode |
+| `micro/row-add.cig`, `micro/grid-add.cig`, `micro/row-twice.cig` | a number of a record in a list and of a list in a list added to, and two fields of a record that has a name of its own |
+| `micro/up-base.cig`, `micro/up-get.cig`, `micro/up-add.cig`, `micro/up-row.cig`, `micro/up-row-twice.cig` | the loop in a function, and in it a captured number read and counted up, and what lies in a captured list read by an access and through a name |
+| `results/micro-lent-2026-12-24.tsv`, `programs-lent-2026-12-24.tsv` | the statements and the programs before a row could be lent and a captured variable read where it lies (`before`) and with both (`now`), and on bytecode |
+| `results/seldom-calls-2026-12-24.tsv` | 43 programs and statements before and after a body's seldom calls kept the machine's registers (decision 0014), in millions |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it
@@ -488,6 +492,28 @@ The same laptop, core and kit; decision 0013, on cig-script `753d000` (interface
 - **A character of a text in a list** still asks for a view that is not there and then runs as before.
 
 Programs (`results/programs-inside-2026-12-23.tsv`), in cycles over the bytecode's: `richards` 1.09 to 0.37, `nbody` 0.71 to 0.70, `matmul` 1.21 to 0.32, `life` 0.68 to 0.34, `lcs` 0.83 to 0.35, `particles` 1.28 to 0.95. `deltablue`, `fannkuch`, `sieve`, `lists`, `strings` and `csv` are within 1.2% of the instructions they had.
+
+## Measured on 2026-12-24: rows with a name, and what a function captured
+
+The same laptop, core and kit; decision 0013, its amendment, on the cig of otmof-ops/cig-script#375 (interface 6). `before` is the compiler of the section above on the cig it pinned, so the first two statements have cig's own part of the change as well (otmof-ops/cig-script#374). Machine instructions and cycles a turn beyond the base loop; the last four beyond `up-base`, the same loop in a function (`results/micro-lent-2026-12-24.tsv`).
+
+| the statement | program | before | now | interpreter |
+|---|---|---:|---:|---:|
+| `rows[i % 4].x += 1` | `row-add` | 1,321 / 232 | 136 / 18 | 375 / 61 |
+| `grid[i % 4][1] += 1` | `grid-add` | 1,725 / 301 | 133 / 16 | 387 / 63 |
+| `r = rows[i % 4]`, `a = r.x + r.y` | `row-twice` | 240 / 35 | 154 / 21 | 382 / 57 |
+| `a = rows[i % 4].x` | `row-get` | 88 / 14 | 83 / 10 | 247 / 39 |
+| `a = rows[k].x`, one row in every turn | `row-same` | 40 / 6 | 33 / 5 | 194 / 31 |
+| `a = grid[k][i % 2]`, one row in every turn | `grid-row` | 46 / 7 | 38 / 5 | 257 / 47 |
+| `a = k`, captured | `up-get` | 113 / 13 | 22 / 2 | 68 / 7 |
+| `k += 1`, captured | `up-add` | 652 / 86 | 45 / 5 | 174 / 31 |
+| `a = rows[i % 4].x`, captured | `up-row` | 247 / 40 | 81 / 10 | 312 / 56 |
+| `r = rows[i % 4]`, `a = r.x + r.y`, captured | `up-row-twice` | 428 / 80 | 152 / 22 | 447 / 78 |
+
+- **A row that is looked at in every turn costs one `look`,** 40 to 45 of the instructions above, however often it is read or written after.
+- **The rows of the section above got cheaper too,** by 5 to 8 instructions where the row stays the same: what is known of it is read from the machine's frame where it is used, and nothing is merged after each instruction.
+
+Programs (`results/programs-lent-2026-12-24.tsv`), in cycles over the bytecode's: `nbody` 0.70 to 0.59, `richards` 0.37 to 0.34, `fannkuch` 0.33 to 0.30, `matmul` 0.33 to 0.30, `lcs` 0.35 to 0.32, `particles` 1.59 to 0.32. No other program executes more than 0.1% more.
 
 ## Measured on 2026-12-23: how far a prediction is over the count
 

@@ -199,8 +199,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block as CbBlock, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef,
-    Signature, Type as CbType, UserFuncName, Value as CbValue,
+    types, AbiParam, Block as CbBlock, BlockArg, FuncRef, Function, InstBuilder, JumpTableData,
+    MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, Type as CbType,
+    UserFuncName, Value as CbValue,
 };
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::Context;
@@ -216,10 +217,11 @@ use cigscript::cig_bytecode::{Operand, Verified};
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
 use crate::isa::target as target_isa;
+use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
 use crate::ops::{self, Answer};
-use crate::paths::{self, Access, Path};
+use crate::paths::{self, Access, Loan, Path, Paths, Root};
 use crate::plan::{self, Class, How, Plan};
 use crate::types::{self as typed, Ty, Types};
 use crate::unstored::{Loop, Step, Unstored};
@@ -240,6 +242,7 @@ const HLP_FIELDS: i32 = cig_native::layout::HELPERS_FIELDS as i32;
 const HLP_QUICK: i32 = cig_native::layout::HELPERS_QUICK as i32;
 const HLP_TAKE: i32 = cig_native::layout::HELPERS_TAKE as i32;
 const HLP_LOOK: i32 = cig_native::layout::HELPERS_LOOK as i32;
+const HLP_CAPTURED: i32 = cig_native::layout::HELPERS_CAPTURED as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -267,6 +270,7 @@ const _: () = {
     assert!(HLP_QUICK == 56);
     assert!(HLP_TAKE == 64);
     assert!(HLP_LOOK == 72);
+    assert!(HLP_CAPTURED == 80);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
     assert!(CTX_SITES == 72);
@@ -618,9 +622,16 @@ fn bodies_knowing(
 ) -> Result<Bodies, Error> {
     let isa = target_isa(arch)?;
     let align = arch.code_align() as usize;
+    let keeper = Keeper::new(&*isa).map_err(Error::Keeper)?;
+    let target = Target {
+        arch,
+        isa: &*isa,
+        keeper: &keeper,
+    };
     let records = Records::of(profile);
 
     let fns = enumerate_functions(module);
+    let captured_twice = captured_twice(module);
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
     let mut report = Vec::<BodyOutcome>::with_capacity(fns.len());
@@ -657,6 +668,12 @@ fn bodies_knowing(
             ));
             continue;
         }
+        if captured_twice.contains(&func) {
+            report.push(left(
+                "two of its captured variables may be one variable".to_string(),
+            ));
+            continue;
+        }
         // An instruction the generator has no answer for: nothing of
         // the function is typed, planned or emitted, and the VM runs
         // its bytecode. Every pass below reads only opcodes the list
@@ -687,7 +704,9 @@ fn bodies_knowing(
             continue;
         }
         let worth_it = |rings: &[plan::Ring]| worth.is_none_or(|worth| worth(func, rings));
-        let one = compile_one(f, &flow, &*isa, mode, rule, top, &sites, &marks, &worth_it);
+        let one = compile_one(
+            f, &flow, &target, mode, rule, top, &sites, &marks, &worth_it,
+        );
         let (made, narrowed) = match one {
             Ok((Some(c), narrowed)) if c.unweighed => {
                 report.push(BodyOutcome {
@@ -847,6 +866,7 @@ pub fn built_from(
     profile: Option<&Profile>,
 ) -> Vec<Built> {
     let records = Records::of(profile);
+    let captured_twice = captured_twice(module);
     let mut out = Vec::new();
     for (idx, f) in enumerate_functions(module).iter().enumerate() {
         let func = idx as u32;
@@ -868,7 +888,8 @@ pub fn built_from(
             let none = rule == Rule::None
                 || !matches!(known, Ok(None))
                 || (rule == Rule::Loops && top && flow.loop_heads.is_empty())
-                || marks.no_body();
+                || marks.no_body()
+                || captured_twice.contains(&func);
             match none {
                 true => None,
                 false => lay_out(f, &flow, mode, rule, top, &records.sites(func), &marks)
@@ -1025,6 +1046,40 @@ fn enumerate_functions(module: &BcModule) -> Vec<&BcFunction> {
     out
 }
 
+/// The functions of `module` two of whose captured variables may be one: two
+/// upvalues are the same register or upvalue of the function around it, there
+/// or in a function further out.
+///
+/// The lowering gives a variable one upvalue in a function. A body rests on
+/// it, since writing a captured variable ends what is in view by that
+/// upvalue's number and no other's, and the format does not forbid it: a
+/// module made by hand may have such a function, which gets no body.
+fn captured_twice(module: &BcModule) -> BTreeSet<u32> {
+    fn walk(f: &BcFunction, around: bool, func: &mut u32, out: &mut BTreeSet<u32>) {
+        let mut seen = BTreeSet::new();
+        let mut of = f.upvalues.iter().map(|u| (u.kind as u8, u.index));
+        let twice = around || of.any(|u| !seen.insert(u));
+        if twice {
+            out.insert(*func);
+        }
+        *func += 1;
+        for c in &f.children {
+            walk(c, twice, func, out);
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(&module.main, false, &mut 0, &mut out);
+    out
+}
+
+/// What the bodies of one module are compiled for.
+struct Target<'a> {
+    arch: Arch,
+    isa: &'a dyn TargetIsa,
+    /// What each body calls the runtime through where it seldom does.
+    keeper: &'a Keeper,
+}
+
 /// One compiled body's bytes and what is known of them.
 struct OneBody {
     code: Vec<u8>,
@@ -1066,6 +1121,10 @@ struct Laid {
     /// where a guess is held. No resume point: nothing of the function
     /// is worth machine code.
     plan: Plan,
+    /// The pcs of the machine code that runs alone: an inline form, for
+    /// which the runtime reads the frame when a test of it fails and not
+    /// before.
+    alone: BTreeSet<u32>,
 }
 
 /// Lay one function out ([`Laid`]): everything of its build that is
@@ -1166,12 +1225,24 @@ fn lay_out(
         true => plan.with_loop_resumes(flow),
         false => plan,
     };
+    let inline = |class: &Class| {
+        matches!(
+            class,
+            Class::Sure | Class::Guess(_) | Class::Index(_) | Class::Field(_)
+        )
+    };
+    let alone = class
+        .iter()
+        .filter(|(pc, class)| plan.how(**pc) == How::Native && inline(class))
+        .map(|(pc, _)| *pc)
+        .collect();
     Ok(Laid {
         code,
         narrowed,
         types,
         guessing,
         plan,
+        alone,
     })
 }
 
@@ -1182,7 +1253,7 @@ fn lay_out(
 fn compile_one(
     f: &BcFunction,
     flow: &Flow,
-    isa: &dyn TargetIsa,
+    target: &Target<'_>,
     mode: Mode,
     rule: Rule,
     top: bool,
@@ -1190,6 +1261,7 @@ fn compile_one(
     marks: &Marks,
     worth: &dyn Fn(&[plan::Ring]) -> bool,
 ) -> Result<(Option<OneBody>, Vec<String>), String> {
+    let isa = target.isa;
     let call_conv = isa.default_call_conv();
     let ptr = isa.pointer_type();
     let Laid {
@@ -1198,6 +1270,7 @@ fn compile_one(
         types,
         guessing,
         plan,
+        alone,
     } = lay_out(f, flow, mode, rule, top, sites, marks)?;
     if plan.resumes.is_empty() {
         return Ok((None, narrowed.said));
@@ -1244,20 +1317,9 @@ fn compile_one(
     run_sig.params.push(AbiParam::new(types::I32));
     run_sig.returns.push(AbiParam::new(types::I64));
     let run_sig = b.import_signature(run_sig);
-    // `again(ctx, pc) -> u64`.
-    let mut again_sig = Signature::new(call_conv);
-    again_sig.params.push(AbiParam::new(ptr));
-    again_sig.params.push(AbiParam::new(types::I32));
-    again_sig.returns.push(AbiParam::new(types::I64));
-    let again_sig = b.import_signature(again_sig);
-    // `list(ctx, reg) -> u32`.
-    let mut list_sig = Signature::new(call_conv);
-    list_sig.params.push(AbiParam::new(ptr));
-    list_sig.params.push(AbiParam::new(types::I32));
-    list_sig.returns.push(AbiParam::new(types::I32));
-    let list_sig = b.import_signature(list_sig);
-    // `push(ctx, list, value, dst) -> u32`, `copy(ctx, dst, src) -> u32`
-    // and `clear(ctx, reg) -> u32`: a context and so many registers.
+    // `push(ctx, list, value, dst) -> u32`, `copy(ctx, dst, src) -> u32`,
+    // and `clear`, `list` and `fields`, each `(ctx, reg) -> u32`: a context
+    // and so many registers.
     let mut regs_sig = |n: usize| {
         let mut sig = Signature::new(call_conv);
         sig.params.push(AbiParam::new(ptr));
@@ -1267,7 +1329,7 @@ fn compile_one(
         sig.returns.push(AbiParam::new(types::I32));
         b.import_signature(sig)
     };
-    let (push_sig, copy_sig, clear_sig) = (regs_sig(3), regs_sig(2), regs_sig(1));
+    let (push_sig, copy_sig, reg_sig) = (regs_sig(3), regs_sig(2), regs_sig(1));
     // `take(ctx, dst, at) -> u32` and `look(ctx, at) -> u32`: an address,
     // after a register in the first.
     let mut at_sig = |regs: usize| {
@@ -1281,6 +1343,7 @@ fn compile_one(
         b.import_signature(sig)
     };
     let (take_sig, look_sig) = (at_sig(1), at_sig(0));
+    let keeper = keeper::import(&mut b, ptr);
 
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -1295,9 +1358,18 @@ fn compile_one(
     b.def_var(frame, null);
     let zero = b.ins().iconst(types::I64, 0);
     b.def_var(steps, zero);
-    // A view for each register a native index form takes its list
-    // from: whether its elements are in view, where the first lies and
-    // how many there are. Nothing is in view when the body is entered.
+    // Nothing is in view when the body is entered.
+    let not_seen = |b: &mut FunctionBuilder| {
+        let kind = StackSlotKind::ExplicitSlot;
+        let slot = b.create_sized_stack_slot(StackSlotData::new(kind, InView::SIZE, 3));
+        let view = InView {
+            slot,
+            holder: false,
+        };
+        view.forget(b, null);
+        view
+    };
+    // A view for each register a native index form takes its list from.
     let mut views = BTreeMap::new();
     for d in code.iter().flatten() {
         let list = match d.op {
@@ -1310,16 +1382,7 @@ fn compile_one(
         if plan.how(d.pc) != How::Native || views.contains_key(&list) {
             continue;
         }
-        let view = View {
-            known: b.declare_var(types::I8),
-            first: b.declare_var(ptr),
-            count: b.declare_var(types::I64),
-        };
-        let no = b.ins().iconst(types::I8, 0);
-        b.def_var(view.known, no);
-        b.def_var(view.first, null);
-        b.def_var(view.count, zero);
-        views.insert(list, view);
+        views.insert(list, not_seen(&mut b));
     }
     // And one for each register a native field form takes its map from.
     let mut maps = BTreeMap::new();
@@ -1332,16 +1395,7 @@ fn compile_one(
         if plan.how(d.pc) != How::Native || maps.contains_key(&map) {
             continue;
         }
-        let view = MapView {
-            known: b.declare_var(types::I8),
-            first: b.declare_var(ptr),
-            shape: b.declare_var(types::I64),
-        };
-        let no = b.ins().iconst(types::I8, 0);
-        b.def_var(view.known, no);
-        b.def_var(view.first, null);
-        b.def_var(view.shape, zero);
-        maps.insert(map, view);
+        maps.insert(map, not_seen(&mut b));
     }
 
     // And one for each list and map inside another that an access looks
@@ -1355,29 +1409,79 @@ fn compile_one(
         let now = held(from, r);
         now == held(to, r) && (now.is_none() || unstored.before(from, r) == unstored.before(to, r))
     };
-    let accesses: BTreeMap<u32, Access> = paths::accesses(f, flow, &code, &live, &native, &alike)
-        .into_iter()
-        .map(|a| (a.steps[0].pc, a))
-        .collect();
-    let loops: Vec<LoopWrites> = match accesses.is_empty() {
-        true => Vec::new(),
-        false => plan::loop_spans(&code)
-            .into_iter()
-            .map(|(start, end)| LoopWrites::of(&code, start, end))
-            .collect(),
+    let asked = paths::Asked {
+        native: &native,
+        alone: &|pc| alone.contains(&pc),
+        alike: &alike,
     };
+    let Paths { accesses, loans } = paths::paths(f, flow, &code, &live, &asked);
+    let accesses: BTreeMap<u32, Access> = accesses.into_iter().map(|a| (a.start(), a)).collect();
+    // What the runtime runs by its nature, and not where a test of machine
+    // code fails: a call, a text or a list made, a method.
+    let of_the_runtime = code.iter().flatten().filter(|d| {
+        let class = class_of(f, flow, &types, &code, d);
+        plan.how(d.pc) != How::Native || matches!(class, Class::Quick { .. } | Class::Push)
+    });
+    let spans = plan::loop_spans(&code);
+    let quiet = keeper::quiet(&spans, of_the_runtime.map(|d| d.pc));
+    let loops: Vec<LoopFacts> = spans
+        .iter()
+        .zip(quiet)
+        .map(|((start, end), quiet)| LoopFacts::of(&code, *start, *end, quiet))
+        .collect();
     let mut inner = BTreeMap::new();
-    for a in accesses.values() {
-        for (n, d) in a.steps.iter().enumerate().skip(1) {
-            inner.entry((a.into(n), Is::of(d))).or_insert_with(|| {
-                let view = InnerView {
-                    first: b.declare_var(ptr),
-                    of: b.declare_var(types::I64),
-                };
-                b.def_var(view.first, null);
-                b.def_var(view.of, zero);
-                view
+    for a in accesses.values().chain(loans.iter().map(|l| &l.access)) {
+        // A register's own list or map has a view of its own.
+        let of_the_path = match a.path.root {
+            Root::Reg(_) => 1,
+            Root::Captured(_) => 0,
+        };
+        for (n, d) in a.steps.iter().enumerate().skip(of_the_path) {
+            let key = (a.into(n), Is::of(d));
+            inner.entry(key).or_insert_with(|| not_seen(&mut b));
+        }
+    }
+    for loan in &loans {
+        if let Some(view) = inner.get_mut(&lent_from(loan)) {
+            view.holder = true;
+        }
+    }
+
+    // Where what the function captured lies, once the runtime said so.
+    let mut captured = BTreeMap::new();
+    for d in code.iter().flatten() {
+        let up = match d.op {
+            Op::GETUP => d.b_u,
+            Op::SETUP => d.a,
+            _ => continue,
+        };
+        if plan.how(d.pc) == How::Native {
+            captured.entry(up).or_insert_with(|| {
+                let kind = StackSlotKind::ExplicitSlot;
+                let slot = b.create_sized_stack_slot(StackSlotData::new(kind, 8, 3));
+                b.ins().stack_store(ptr, null, slot, 0);
+                slot
             });
+        }
+    }
+
+    // And for each row that is lent a place in the machine's frame.
+    let mut lent = Vec::with_capacity(loans.len());
+    for loan in &loans {
+        let indexes = match mode {
+            Mode::Audited => loan.access.steps.len() as u32 - 1,
+            _ => 0,
+        };
+        let bytes = Lent::INDEXES as u32 + 8 * indexes;
+        let kind = StackSlotKind::ExplicitSlot;
+        let slot = b.create_sized_stack_slot(StackSlotData::new(kind, bytes, 3));
+        b.ins().stack_store(ptr, zero, slot, Lent::IS);
+        lent.push(Lent { slot });
+    }
+    let mut lent_before: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, loan) in loans.iter().enumerate() {
+        for pc in &loan.within {
+            lent_before.entry(*pc).or_default().push(i);
         }
     }
 
@@ -1402,19 +1506,23 @@ fn compile_one(
         mode,
         ptr,
         run_sig,
-        again_sig,
-        list_sig,
         push_sig,
         copy_sig,
-        clear_sig,
+        reg_sig,
         take_sig,
         look_sig,
+        captured,
         views,
         maps,
         inner,
         accesses: &accesses,
         joins: BTreeMap::new(),
+        loans: &loans,
+        lent: &lent,
+        lent_before: &lent_before,
+        broken: None,
         loops: &loops,
+        keeper,
         none: null,
         ctx,
         frame,
@@ -1497,6 +1605,9 @@ fn compile_one(
         e.fill_edges(&mut b);
     }
 
+    if let Some(why) = e.broken.take() {
+        return Err(why);
+    }
     b.seal_all_blocks();
     b.finalize(isa.frontend_config());
     let native: Vec<u32> = flow
@@ -1514,13 +1625,16 @@ fn compile_one(
         .take_compiled_code()
         .ok_or("Cranelift did not leave a compiled code")?;
     let buffer = &compiled.buffer;
-    // A body calls nothing but the runtime's functions, through the
-    // context: any relocation is a defect.
-    let stray_relocs: Vec<String> = buffer
-        .relocs()
-        .iter()
-        .map(|r| format!("{:?}", r.target))
-        .collect();
+    // A body calls nothing but its keeper and the runtime's functions,
+    // those through the context: any other relocation is a defect.
+    let mut calls = Vec::new();
+    let mut stray_relocs = Vec::new();
+    for r in buffer.relocs() {
+        match keeper::Call::of(&cx.func, r) {
+            Some(call) => calls.push(call),
+            None => stray_relocs.push(format!("{:?}", r.target)),
+        }
+    }
     // The traps Cranelift may record are those of the machine's
     // division inside an `srem` and an `sdiv`: a zero divisor, and the
     // least int by -1. No run reaches either: `%` and `/` test for both
@@ -1534,13 +1648,18 @@ fn compile_one(
         })
         .map(|t| format!("{t:?}"))
         .collect();
-    let frame_bytes = buffer
+    let mut frame_bytes = buffer
         .frame_layout()
         .ok_or("Cranelift gave no frame layout")?
         .frame_to_fp_offset as usize
         + 2 * isa.pointer_bytes() as usize;
+    let mut body = buffer.data().to_vec();
+    if !calls.is_empty() {
+        body = target.keeper.behind(isa, target.arch, &body, &calls)?;
+        frame_bytes += target.keeper.frame_bytes;
+    }
     let made = OneBody {
-        code: buffer.data().to_vec(),
+        code: body,
         frame_bytes,
         traps,
         stray_relocs,
@@ -1576,27 +1695,69 @@ enum Cond {
     If(CbValue),
 }
 
-/// A list's elements as machine code has them in view: the runtime said
-/// where the first lies and how many there are, and that holds until
-/// machine code next calls a function of the runtime that runs the
-/// interpreter (it may grow the list, or put another in the register).
+/// A list's elements or a map's values as machine code has them in view: the
+/// runtime said where the first lies, and how many there are or which shape
+/// the map has. That holds until machine code next calls a function of the
+/// runtime that runs the interpreter (it may grow the list, or put another
+/// in the register) or runs an instruction that may move them.
+///
+/// Of a list or a map inside another no register holds it, but what it is in
+/// does, by way of the path's root: its view holds as long as a register's
+/// would, and as long as nothing writes a register the path names
+/// ([`Path::names`]) and nothing is put in the place of a list or a map
+/// ([`replaces`]).
+///
+/// **It is kept in the machine's frame.** Whatever the runtime runs in an
+/// instruction's place may end a view, so every instruction with a test that
+/// can fail is followed by a place where two ways meet, one of which has
+/// another idea of every view. In variables that is two values to merge for
+/// each view at each such place, and in a long function the register allocator
+/// copied each from one place of the frame to another there. In the frame the
+/// way that runs in every turn writes nothing, and reads a view where it uses
+/// it: over 23 programs and loops 1.5% fewer machine instructions and 3.6%
+/// fewer cycles than with variables, the shortest loops among them.
 #[derive(Clone, Copy)]
-struct View {
-    /// 1 while the two below hold.
-    known: Variable,
-    first: Variable,
-    count: Variable,
+struct InView {
+    slot: StackSlot,
+    /// It says as well where the value lies that is the list or the map
+    /// ([`Self::HOLDER`]).
+    holder: bool,
 }
 
-/// A map's values as machine code has them in view: the runtime said
-/// where the first lies and which shape the map has. It holds as long as
-/// a list's view does.
-#[derive(Clone, Copy)]
-struct MapView {
-    /// 1 while the two below hold.
-    known: Variable,
-    first: Variable,
-    shape: Variable,
+impl InView {
+    /// Where the first value lies, and zero while it is not in view. (An
+    /// empty list's is an address too.)
+    const FIRST: i32 = 0;
+    /// How many elements a list has, or a map's shape.
+    const OF: i32 = 8;
+    /// Where the value lies that holds it, in the list, the map or the
+    /// variable it was reached from: what gives it to a register that was
+    /// lent it. Kept where a loan is made at the end of the way.
+    const HOLDER: i32 = 16;
+    const SIZE: u32 = 24;
+
+    fn first(self, b: &mut FunctionBuilder) -> CbValue {
+        b.ins()
+            .stack_load(types::I64, types::I64, self.slot, Self::FIRST)
+    }
+
+    fn of(self, b: &mut FunctionBuilder) -> CbValue {
+        b.ins()
+            .stack_load(types::I64, types::I64, self.slot, Self::OF)
+    }
+
+    /// The runtime gave a view.
+    fn keep(self, b: &mut FunctionBuilder, first: CbValue, of: CbValue) {
+        b.ins()
+            .stack_store(types::I64, first, self.slot, Self::FIRST);
+        b.ins().stack_store(types::I64, of, self.slot, Self::OF);
+    }
+
+    /// It is not in view any more. `none` is an address that is none.
+    fn forget(self, b: &mut FunctionBuilder, none: CbValue) {
+        b.ins()
+            .stack_store(types::I64, none, self.slot, Self::FIRST);
+    }
 }
 
 /// What an instruction that reads or stores a value looks into.
@@ -1623,6 +1784,59 @@ impl Is {
             Is::List => cig_native::Item::LIST,
         }
     }
+
+    /// The tag of a register that holds one.
+    fn tag(self) -> u8 {
+        match self {
+            Is::Map => value::MAP,
+            Is::List => value::LIST,
+        }
+    }
+
+    /// What the runtime is asked with for a register's: `fields` or `list`,
+    /// each `(ctx, reg) -> u32`.
+    fn asked_with(self) -> i32 {
+        match self {
+            Is::Map => HLP_FIELDS,
+            Is::List => HLP_LIST,
+        }
+    }
+}
+
+/// The way to what `loan` is of, and what that is.
+fn lent_from(loan: &Loan) -> (Path, Is) {
+    let access = &loan.access;
+    (access.into(access.steps.len() - 1), Is::of(access.last()))
+}
+
+/// What machine code knows of a list or a map that may be lent ([`Loan`]), in
+/// the machine's frame as a view is ([`InView`]): it is written where the loan
+/// is made and read at every use of the register, and only ways that seldom
+/// run change it.
+///
+/// It is a copy of the view it was lent from. That one ends where a register
+/// its way names is written, which the last instruction that reads the row
+/// may do (`k = r.next`).
+#[derive(Clone, Copy)]
+struct Lent {
+    slot: StackSlot,
+}
+
+impl Lent {
+    /// 1 while it is lent: its register does not have it. 0 once the
+    /// register was given it, by the instruction that reads it, by
+    /// [`Emit::deliver`], or by the interpreter the body took over from.
+    const IS: i32 = 0;
+    /// Where its first value lies, and how many it has or its shape, as it
+    /// was in view when it was lent. That holds for as long as it is:
+    /// whatever could change it has it delivered first.
+    const FIRST: i32 = 8;
+    const OF: i32 = 16;
+    /// Where the value lies that it is, which gives it to the register.
+    const HOLDER: i32 = 24;
+    /// In [`Mode::Audited`], the index of each step to it as it was there,
+    /// and nothing for a field: the way is gone again at every use.
+    const INDEXES: i32 = 32;
 }
 
 /// Where a value lies that is in view: so far from the first of its list or
@@ -1648,40 +1862,34 @@ impl Place {
     }
 }
 
-/// A loop, by the pcs it runs from and to, and the registers written in it.
-struct LoopWrites {
+/// A loop, by the pcs it runs from and to, and the registers and the
+/// captured variables written in it.
+struct LoopFacts {
     start: u32,
     end: u32,
     written: BTreeSet<u32>,
+    captured: BTreeSet<u32>,
+    /// Whether a turn of it, the loops inside it aside, holds nothing that
+    /// is the runtime's to run by its nature.
+    quiet: bool,
 }
 
-impl LoopWrites {
-    fn of(code: &[Option<DecodedInstr>], start: u32, end: u32) -> LoopWrites {
-        let inside = code.iter().flatten();
-        let written = inside
-            .filter(|d| (start..end).contains(&d.pc))
-            .flat_map(|d| typed::writes(d).regs)
-            .map(|(r, _)| r)
-            .collect();
-        LoopWrites {
+impl LoopFacts {
+    fn of(code: &[Option<DecodedInstr>], start: u32, end: u32, quiet: bool) -> LoopFacts {
+        let inside = || {
+            let all = code.iter().flatten();
+            all.filter(|d| (start..end).contains(&d.pc))
+        };
+        let written = inside().flat_map(|d| typed::writes(d).regs);
+        let captured = inside().filter(|d| d.op == Op::SETUP);
+        LoopFacts {
             start,
             end,
-            written,
+            written: written.map(|(r, _)| r).collect(),
+            captured: captured.map(|d| d.a).collect(),
+            quiet,
         }
     }
-}
-
-/// The values of a list or a map inside another as machine code has them
-/// in view. No register holds it, but what it is in does, by way of the
-/// path's root: the view holds as long as a register's would, and as long
-/// as nothing writes a register the path names ([`Path::names`]) and
-/// nothing is put in the place of a list or a map ([`replaces`]).
-#[derive(Clone, Copy)]
-struct InnerView {
-    /// Where the first value lies, and zero while it is not in view.
-    first: Variable,
-    /// A map's shape, or how many elements a list has.
-    of: Variable,
 }
 
 /// An operand guess while its instruction is emitted.
@@ -1829,28 +2037,42 @@ struct Emit<'a> {
     mode: Mode,
     ptr: CbType,
     run_sig: SigRef,
-    again_sig: SigRef,
-    list_sig: SigRef,
     push_sig: SigRef,
     copy_sig: SigRef,
-    clear_sig: SigRef,
+    reg_sig: SigRef,
     take_sig: SigRef,
     look_sig: SigRef,
+    /// The address of what each captured variable that machine code reads or
+    /// writes holds, by its upvalue, in the machine's frame as a view is
+    /// ([`InView`]): zero until the runtime was asked, and the same from then
+    /// on for as long as the body runs.
+    captured: BTreeMap<u32, StackSlot>,
     /// The view of each register a native index form takes a list from.
-    views: BTreeMap<u32, View>,
+    views: BTreeMap<u32, InView>,
     /// The view of each register a native field form takes a map from.
-    maps: BTreeMap<u32, MapView>,
+    maps: BTreeMap<u32, InView>,
     /// The view of each list and map inside another that an access looks
     /// into, by the way to it.
-    inner: BTreeMap<(Path, Is), InnerView>,
+    inner: BTreeMap<(Path, Is), InView>,
     /// The runs of instructions that reach one value inside a list or a
     /// map, by the pc of the first ([`paths`]).
     accesses: &'a BTreeMap<u32, Access>,
     /// For the last instruction of an access, by its pc: the block its
     /// form goes on in, which the access goes to when it did it all.
     joins: BTreeMap<u32, CbBlock>,
+    /// The lists and maps that stay out of the register they are read into
+    /// ([`Loan`]), and what machine code knows of each.
+    loans: &'a [Loan],
+    lent: &'a [Lent],
+    /// The ones that may be lent before an instruction, by its pc.
+    lent_before: &'a BTreeMap<u32, Vec<usize>>,
+    /// What could not be emitted, where that is found too deep to be said:
+    /// the body is given up at its end.
+    broken: Option<String>,
     /// Every loop, with the registers its instructions write.
-    loops: &'a [LoopWrites],
+    loops: &'a [LoopFacts],
+    /// What the seldom calls go through ([`Emit::seldom`]).
+    keeper: FuncRef,
     /// An address that is none, made where the body is entered: one value
     /// for every place that says so, so that a view no way brings along is
     /// known to be gone where two ways meet.
@@ -2082,43 +2304,79 @@ impl Emit<'_> {
         fb: CbBlock,
         not_list: Option<CbBlock>,
     ) -> Result<(CbValue, CbValue), String> {
-        let view = *self
-            .views
+        self.seen(b, pc, r, Is::List, fb, not_list)
+    }
+
+    /// The list or the map (`is`) in register `r`, for the instruction at
+    /// `pc`: where its first value lies, and how many it has or its shape.
+    /// They are asked of the runtime when they are not in view. It goes to
+    /// `fb` when there is none, or by its tag alone to `not_it` where a site
+    /// has another way for that.
+    fn seen(
+        &mut self,
+        b: &mut FunctionBuilder,
+        pc: u32,
+        r: u32,
+        is: Is,
+        fb: CbBlock,
+        not_it: Option<CbBlock>,
+    ) -> Result<(CbValue, CbValue), String> {
+        if let Some(i) = self.loan_of(pc, r) {
+            return self.lent_view(b, pc, i, is, fb, not_it);
+        }
+        let views = match is {
+            Is::Map => &self.maps,
+            Is::List => &self.views,
+        };
+        let view = *views
             .get(&r)
             .ok_or_else(|| format!("no view was made for register {r}"))?;
         let have = b.create_block();
         let ask = b.create_block();
-        let known = b.use_var(view.known);
+        let first = view.first(b);
         let kept = self.audited(b);
-        b.ins().brif(known, kept.unwrap_or(have), &[], ask, &[]);
+        b.ins().brif(first, kept.unwrap_or(have), &[], ask, &[]);
         if let Some(kept) = kept {
             b.switch_to_block(kept);
             let reg = b.ins().iconst(types::I32, i64::from(r));
-            let given = self.helper(b, HLP_LIST, self.list_sig, &[reg]);
-            let was = (b.use_var(view.first), b.use_var(view.count));
+            let given = self.helper(b, is.asked_with(), self.reg_sig, &[reg]);
+            let was = (view.first(b), view.of(b));
             self.has_to_hold(b, pc, given, was, have);
         }
         b.switch_to_block(ask);
-        b.set_cold_block(ask);
-        let is_list = self.tag_is(b, r, value::LIST);
-        let a_list = b.create_block();
-        b.set_cold_block(a_list);
-        let miss = not_list.unwrap_or(fb);
-        b.ins().brif(is_list, a_list, &[], miss, &[]);
-        b.switch_to_block(a_list);
-        let reg = b.ins().iconst(types::I32, i64::from(r));
-        let got = self.helper(b, HLP_LIST, self.list_sig, &[reg]);
-        let yes = b.create_block();
-        b.ins().brif(got, yes, &[], fb, &[]);
-        b.switch_to_block(yes);
-        let (first, count) = self.given(b);
-        b.def_var(view.first, first);
-        b.def_var(view.count, count);
-        let one = b.ins().iconst(types::I8, 1);
-        b.def_var(view.known, one);
+        let (first, of) = self.asked(b, r, is, fb, not_it);
+        view.keep(b, first, of);
         b.ins().jump(have, &[]);
         b.switch_to_block(have);
-        Ok((b.use_var(view.first), b.use_var(view.count)))
+        Ok((view.first(b), view.of(b)))
+    }
+
+    /// What the runtime says of the list or the map (`is`) in register `r`,
+    /// in the block being filled, which seldom runs: where the first value
+    /// lies, and how many or which shape.
+    fn asked(
+        &mut self,
+        b: &mut FunctionBuilder,
+        r: u32,
+        is: Is,
+        fb: CbBlock,
+        not_it: Option<CbBlock>,
+    ) -> (CbValue, CbValue) {
+        if let Some(here) = b.current_block() {
+            b.set_cold_block(here);
+        }
+        let is_one = self.tag_is(b, r, is.tag());
+        let one = b.create_block();
+        b.set_cold_block(one);
+        b.ins().brif(is_one, one, &[], not_it.unwrap_or(fb), &[]);
+        b.switch_to_block(one);
+        let reg = b.ins().iconst(types::I32, i64::from(r));
+        let got = self.helper(b, is.asked_with(), self.reg_sig, &[reg]);
+        let yes = b.create_block();
+        b.set_cold_block(yes);
+        b.ins().brif(got, yes, &[], fb, &[]);
+        b.switch_to_block(yes);
+        self.given(b)
     }
 
     /// The address of element `index` of the list whose elements are
@@ -2182,6 +2440,7 @@ impl Emit<'_> {
     /// a list (it is shared, and only the interpreter counts shares).
     fn getindex(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
+        self.not_lent(b, d.pc);
         let pc = d.pc;
         let fb = b.create_block();
         let join = self.join_of(b, pc);
@@ -2285,42 +2544,7 @@ impl Emit<'_> {
         r: u32,
         fb: CbBlock,
     ) -> Result<(CbValue, CbValue), String> {
-        let view = *self
-            .maps
-            .get(&r)
-            .ok_or_else(|| format!("no view was made for the map in register {r}"))?;
-        let have = b.create_block();
-        let ask = b.create_block();
-        let known = b.use_var(view.known);
-        let kept = self.audited(b);
-        b.ins().brif(known, kept.unwrap_or(have), &[], ask, &[]);
-        if let Some(kept) = kept {
-            b.switch_to_block(kept);
-            let reg = b.ins().iconst(types::I32, i64::from(r));
-            let given = self.helper(b, HLP_FIELDS, self.clear_sig, &[reg]);
-            let was = (b.use_var(view.first), b.use_var(view.shape));
-            self.has_to_hold(b, pc, given, was, have);
-        }
-        b.switch_to_block(ask);
-        b.set_cold_block(ask);
-        let is_map = self.tag_is(b, r, value::MAP);
-        let a_map = b.create_block();
-        b.set_cold_block(a_map);
-        b.ins().brif(is_map, a_map, &[], fb, &[]);
-        b.switch_to_block(a_map);
-        let reg = b.ins().iconst(types::I32, i64::from(r));
-        let got = self.helper(b, HLP_FIELDS, self.clear_sig, &[reg]);
-        let yes = b.create_block();
-        b.ins().brif(got, yes, &[], fb, &[]);
-        b.switch_to_block(yes);
-        let (first, shape) = self.given(b);
-        b.def_var(view.first, first);
-        b.def_var(view.shape, shape);
-        let one = b.ins().iconst(types::I8, 1);
-        b.def_var(view.known, one);
-        b.ins().jump(have, &[]);
-        b.switch_to_block(have);
-        Ok((b.use_var(view.first), b.use_var(view.shape)))
+        self.seen(b, pc, r, Is::Map, fb, None)
     }
 
     /// The address of the value the field instruction at `pc` names in a
@@ -2387,6 +2611,7 @@ impl Emit<'_> {
         };
         let pc = first.pc;
         let last = access.last();
+        let loan = self.loan_by(last.pc);
         // They are written, as far as the script goes, and hold something
         // else than the last time: nothing is in view by a path that names
         // one.
@@ -2409,6 +2634,14 @@ impl Emit<'_> {
                 indexes.push(index.map(|r| self.as_made(b, pc, r, &made)));
             }
         }
+        // The whole way to a list or a map that stays where it lies: its
+        // indexes are kept with it.
+        let loan = loan.filter(|i| self.loans[*i].access.start() == pc);
+        if loan.is_some() {
+            for x in indexes.iter_mut().flatten() {
+                *x = Opd::Int(self.index_of(b, *x, other));
+            }
+        }
         let value = paths::stored(last).map(|r| {
             let v = self.operand(b, pc, r);
             self.plain_value(b, v, other)
@@ -2419,11 +2652,252 @@ impl Emit<'_> {
         }
         match value {
             Some((tag, payload)) => self.write_at(b, at, tag, payload, other),
-            None => self.read_at(b, pc, last.a, at, other),
+            None => match loan {
+                Some(i) => self.lend(b, i, &indexes, other)?,
+                None => self.read_at(b, pc, last.a, at, other),
+            },
         }
         b.ins().jump(done, &[]);
         b.switch_to_block(other);
         Ok(())
+    }
+
+    // ----- what is lent -------------------------------------------------------
+
+    /// The loan that may stand before the instruction at `pc` for register
+    /// `r`.
+    fn loan_of(&self, pc: u32, r: u32) -> Option<usize> {
+        let here = self.lent_before.get(&pc)?;
+        here.iter().copied().find(|i| self.loans[*i].reg == r)
+    }
+
+    /// The loan of what the instruction at `pc` reads.
+    fn loan_by(&self, pc: u32) -> Option<usize> {
+        self.loans.iter().position(|l| l.given_by().pc == pc)
+    }
+
+    fn lent_now(&self, b: &mut FunctionBuilder, i: usize, is: bool) {
+        let is = b.ins().iconst(types::I64, i64::from(is));
+        b.ins()
+            .stack_store(self.ptr, is, self.lent[i].slot, Lent::IS);
+    }
+
+    fn is_lent(&self, b: &mut FunctionBuilder, i: usize) -> CbValue {
+        b.ins()
+            .stack_load(self.ptr, types::I64, self.lent[i].slot, Lent::IS)
+    }
+
+    /// What the loan `i` keeps at `at` of its place ([`Lent`]).
+    fn lent_word(&self, b: &mut FunctionBuilder, i: usize, at: i32) -> CbValue {
+        let slot = self.lent[i].slot;
+        b.ins().stack_load(self.ptr, types::I64, slot, at)
+    }
+
+    /// The instruction at `pc` runs by itself: the register of what it would
+    /// have lent gets it.
+    fn not_lent(&self, b: &mut FunctionBuilder, pc: u32) {
+        if let Some(i) = self.loan_by(pc) {
+            self.lent_now(b, i, false);
+        }
+    }
+
+    /// The indexes that led to loan `i`, and none for what looks into it.
+    fn lent_indexes(&self, b: &mut FunctionBuilder, i: usize) -> Vec<Option<Opd>> {
+        let steps = &self.loans[i].access.steps;
+        let slot = self.lent[i].slot;
+        let mut out = Vec::with_capacity(steps.len());
+        let mut at = Lent::INDEXES;
+        for step in &steps[..steps.len() - 1] {
+            let kept = paths::index(step).map(|_| {
+                let index = b.ins().stack_load(self.ptr, types::I64, slot, at);
+                Opd::Int(index)
+            });
+            out.push(kept);
+            at += 8;
+        }
+        out.push(None);
+        out
+    }
+
+    /// The list or the map that the way of loan `i` ends at stays where it
+    /// lies: its register is not written, and is known not to be. `indexes`
+    /// are the ones that led there, ints. To `fb` with nothing written when
+    /// it is not what the instructions that read the register look into.
+    fn lend(
+        &mut self,
+        b: &mut FunctionBuilder,
+        i: usize,
+        indexes: &[Option<Opd>],
+        fb: CbBlock,
+    ) -> Result<(), String> {
+        let loans = self.loans;
+        let access = &loans[i].access;
+        let n = access.steps.len() - 1;
+        let mut all = indexes.to_vec();
+        all.push(None);
+        let (first, of) = self.inside(b, access, n, &all, fb, fb)?;
+        let view = self.inner.get(&lent_from(&loans[i])).copied();
+        let view = view.ok_or("no view was made for what is lent")?;
+        let slot = self.lent[i].slot;
+        let holder = b
+            .ins()
+            .stack_load(self.ptr, self.ptr, view.slot, InView::HOLDER);
+        for (v, at) in [(first, Lent::FIRST), (of, Lent::OF), (holder, Lent::HOLDER)] {
+            b.ins().stack_store(self.ptr, v, slot, at);
+        }
+        if self.mode == Mode::Audited {
+            let mut at = Lent::INDEXES;
+            for index in indexes {
+                if let Some(Opd::Int(x)) = index {
+                    b.ins().stack_store(self.ptr, *x, self.lent[i].slot, at);
+                }
+                at += 8;
+            }
+        }
+        self.lent_now(b, i, true);
+        // Another list or map is in the register from here on, as far as
+        // the paths that start there go.
+        self.written(b, loans[i].reg);
+        Ok(())
+    }
+
+    /// [`Emit::seen`] of a register that may have been lent what it holds
+    /// ([`Loan`]): its values are where they were when it was. Once the
+    /// register has it the runtime is asked at each use, and nothing is kept:
+    /// that is after an inline form's test has failed, and what this side
+    /// learned would have to be carried on by the other.
+    fn lent_view(
+        &mut self,
+        b: &mut FunctionBuilder,
+        pc: u32,
+        i: usize,
+        is: Is,
+        fb: CbBlock,
+        not_it: Option<CbBlock>,
+    ) -> Result<(CbValue, CbValue), String> {
+        let have = b.create_block();
+        let first = b.append_block_param(have, self.ptr);
+        let of = b.append_block_param(have, types::I64);
+        let (by_path, by_register) = (b.create_block(), b.create_block());
+        let lent = self.is_lent(b, i);
+        b.ins().brif(lent, by_path, &[], by_register, &[]);
+        b.switch_to_block(by_path);
+        let was = [Lent::FIRST, Lent::OF].map(|at| self.lent_word(b, i, at));
+        if self.mode == Mode::Audited {
+            self.still_lent(b, pc, i, was)?;
+        }
+        b.ins().jump(have, &was.map(BlockArg::Value));
+        b.switch_to_block(by_register);
+        let loans = self.loans;
+        let (x, y) = self.asked(b, loans[i].reg, is, fb, not_it);
+        b.ins()
+            .jump(have, &[BlockArg::Value(x), BlockArg::Value(y)]);
+        b.switch_to_block(have);
+        Ok((first, of))
+    }
+
+    /// In [`Mode::Audited`]: the whole way to what loan `i` is of is gone
+    /// again, and the body stops with `Defect(pc)` unless that ends where it
+    /// did (`was`) when it was lent.
+    fn still_lent(
+        &mut self,
+        b: &mut FunctionBuilder,
+        pc: u32,
+        i: usize,
+        was: [CbValue; 2],
+    ) -> Result<(), String> {
+        let lost = b.create_block();
+        let loans = self.loans;
+        let indexes = self.lent_indexes(b, i);
+        let n = indexes.len() - 1;
+        let (first, of) = self.inside(b, &loans[i].access, n, &indexes, lost, lost)?;
+        let same = b.ins().icmp(IntCC::Equal, first, was[0]);
+        let same_of = b.ins().icmp(IntCC::Equal, of, was[1]);
+        let both = b.ins().band(same, same_of);
+        let on = b.create_block();
+        b.ins().brif(both, on, &[], lost, &[]);
+        self.defect(b, lost, pc);
+        b.switch_to_block(on);
+        Ok(())
+    }
+
+    /// Before the instruction at `pc`: every register gets what it was lent.
+    /// Whatever reads the frame next finds it as the instructions left it.
+    fn deliver_all(&mut self, b: &mut FunctionBuilder, pc: u32) {
+        for i in self.lent_before.get(&pc).into_iter().flatten() {
+            self.deliver(b, pc, *i);
+        }
+    }
+
+    /// The register of loan `i` gets what it was lent, shared by the
+    /// runtime, if it was. It lies where it did: nothing that could have
+    /// moved it, or put another value in its place, has run since.
+    fn deliver(&mut self, b: &mut FunctionBuilder, pc: u32, i: usize) {
+        let due = b.create_block();
+        let on = b.create_block();
+        let lent = self.is_lent(b, i);
+        b.ins().brif(lent, due, &[], on, &[]);
+        b.switch_to_block(due);
+        b.set_cold_block(due);
+        let lost = b.create_block();
+        match self.held_at(b, i, lost) {
+            Ok(at) => {
+                let to = self.loans[i].reg;
+                let took = self.seldom_at(b, HLP_TAKE, to, at, types::I32);
+                self.lent_now(b, i, false);
+                b.ins().brif(took, on, &[], lost, &[]);
+            }
+            Err(why) => {
+                self.broken.get_or_insert(why);
+                b.ins().jump(on, &[]);
+            }
+        }
+        self.defect(b, lost, pc);
+        b.switch_to_block(on);
+    }
+
+    /// Where the value lies that loan `i` is of. In [`Mode::Audited`] the
+    /// way to it is gone again: to `lost` unless it ends there.
+    fn held_at(
+        &mut self,
+        b: &mut FunctionBuilder,
+        i: usize,
+        lost: CbBlock,
+    ) -> Result<CbValue, String> {
+        let at = self.lent_word(b, i, Lent::HOLDER);
+        if self.mode == Mode::Audited {
+            let loans = self.loans;
+            let indexes = self.lent_indexes(b, i);
+            let n = indexes.len() - 2;
+            let now = self.place(b, &loans[i].access, n, &indexes, lost, lost)?;
+            let now = now.address_aside(b);
+            let same = b.ins().icmp(IntCC::Equal, now, at);
+            let still = b.create_block();
+            b.ins().brif(same, still, &[], lost, &[]);
+            b.switch_to_block(still);
+        }
+        Ok(at)
+    }
+
+    /// Before `doing`, the instructions at `pc` that are emitted in one: a
+    /// register that one of them reads for itself, and not to look into, gets
+    /// what it was lent. (A register that the way to it names is written by
+    /// no instruction before the last that reads it: [`paths::paths`].)
+    fn deliver_for(&mut self, b: &mut FunctionBuilder, pc: u32, doing: &[DecodedInstr]) {
+        for i in self.lent_before.get(&pc).into_iter().flatten() {
+            let loans = self.loans;
+            let loan = &loans[*i];
+            let wants = |d: &DecodedInstr| {
+                let read = typed::reads(d, self.f).contains(&loan.reg);
+                let looks = paths::object(d) == Some(loan.reg)
+                    && paths::index(d) != Some(loan.reg)
+                    && paths::stored(d) != Some(loan.reg);
+                read && !looks
+            };
+            if doing.iter().any(wants) {
+                self.deliver(b, pc, *i);
+            }
+        }
     }
 
     /// Register `r` as the instructions of an access that starts at `pc`
@@ -2455,6 +2929,7 @@ impl Emit<'_> {
             Op::LOADINT => return Ok(Opd::Int(b.ins().iconst(types::I64, i64::from(d.b_s)))),
             Op::LOADK => return self.konst(b, d.b_u),
             Op::MOV => return Ok(self.as_made(b, pc, d.b_u, made)),
+            Op::GETUP => self.captured(b, d.pc, d.b_u, fb)?,
             Op::GETFIELD => {
                 let (first, shape) = self.map_view(b, d.pc, d.b_u, fb)?;
                 self.field_at(b, d.pc, first, shape, fb)?
@@ -2529,10 +3004,10 @@ impl Emit<'_> {
     ) -> Result<(CbValue, CbValue), String> {
         let d = &access.steps[n];
         let is = Is::of(d);
-        if n == 0 {
+        if let (0, Root::Reg(root)) = (n, access.path.root) {
             return match is {
-                Is::Map => self.map_view(b, d.pc, access.path.root, fb),
-                Is::List => self.view(b, d.pc, access.path.root, fb, None),
+                Is::Map => self.map_view(b, d.pc, root, fb),
+                Is::List => self.view(b, d.pc, root, fb, None),
             };
         }
         let view = *self
@@ -2541,7 +3016,7 @@ impl Emit<'_> {
             .ok_or_else(|| format!("no view was made for what pc {} looks into", d.pc))?;
         let have = b.create_block();
         let ask = b.create_block();
-        let first = b.use_var(view.first);
+        let first = view.first(b);
         let kept = self.audited(b);
         b.ins().brif(first, kept.unwrap_or(have), &[], ask, &[]);
         if let Some(kept) = kept {
@@ -2551,13 +3026,13 @@ impl Emit<'_> {
             // site says nothing of where its field lies.
             b.switch_to_block(kept);
             let lost = b.create_block();
-            let place = self.place(b, access, n - 1, indexes, lost, have)?;
+            let place = self.holder(b, access, n, indexes, lost, have)?;
             let at = place.address(b);
             let got = self.helper(b, HLP_LOOK, self.look_sig, &[at]);
             let found = b
                 .ins()
                 .icmp_imm_s(IntCC::Equal, got, i64::from(is.answer()));
-            let was = (b.use_var(view.first), b.use_var(view.of));
+            let was = (view.first(b), view.of(b));
             self.has_to_hold(b, d.pc, found, was, have);
             self.defect(b, lost, d.pc);
         }
@@ -2571,9 +3046,10 @@ impl Emit<'_> {
             }
         };
         switch(b, ask);
-        let at = self
-            .place(b, access, n - 1, indexes, fb, untold)?
-            .address(b);
+        let at = self.holder(b, access, n, indexes, fb, untold)?.address(b);
+        if view.holder {
+            b.ins().stack_store(self.ptr, at, view.slot, InView::HOLDER);
+        }
         let got = self.helper(b, HLP_LOOK, self.look_sig, &[at]);
         let found = b
             .ins()
@@ -2582,22 +3058,113 @@ impl Emit<'_> {
         b.ins().brif(found, yes, &[], fb, &[]);
         switch(b, yes);
         let (first, of) = self.given(b);
-        b.def_var(view.first, first);
-        b.def_var(view.of, of);
+        view.keep(b, first, of);
         b.ins().jump(have, &[]);
         b.switch_to_block(have);
-        Ok((b.use_var(view.first), b.use_var(view.of)))
+        Ok((view.first(b), view.of(b)))
+    }
+
+    /// Where the value lies that holds what step `n` of `access` looks into:
+    /// in what the step before looks into, or in the captured variable the
+    /// way starts from.
+    fn holder(
+        &mut self,
+        b: &mut FunctionBuilder,
+        access: &Access,
+        n: usize,
+        indexes: &[Option<Opd>],
+        fb: CbBlock,
+        untold: CbBlock,
+    ) -> Result<Place, String> {
+        match (n, access.path.root) {
+            (0, Root::Captured(up)) => self.captured(b, access.start(), up, fb),
+            _ => self.place(b, access, n - 1, indexes, fb, untold),
+        }
+    }
+
+    /// Where the value lies that the captured variable `up` holds. The
+    /// runtime is asked once a body ([`HLP_CAPTURED`]): the closure or the
+    /// variable's cell has it, and neither moves. An audited body asks again
+    /// at every use and compares. To `fb` when there is no such variable,
+    /// which no verified function asks for.
+    fn captured(
+        &mut self,
+        b: &mut FunctionBuilder,
+        pc: u32,
+        up: u32,
+        fb: CbBlock,
+    ) -> Result<Place, String> {
+        let slot = *self
+            .captured
+            .get(&up)
+            .ok_or_else(|| format!("no address was kept for captured variable {up}"))?;
+        let (have, ask) = (b.create_block(), b.create_block());
+        let was = b.ins().stack_load(self.ptr, self.ptr, slot, 0);
+        b.ins().brif(was, have, &[], ask, &[]);
+        b.switch_to_block(ask);
+        b.set_cold_block(ask);
+        let given = self.seldom(b, HLP_CAPTURED, up, self.ptr);
+        b.ins().stack_store(self.ptr, given, slot, 0);
+        b.ins().brif(given, have, &[], fb, &[]);
+        b.switch_to_block(have);
+        let first = b.ins().stack_load(self.ptr, self.ptr, slot, 0);
+        if self.mode == Mode::Audited {
+            let given = self.seldom(b, HLP_CAPTURED, up, self.ptr);
+            let same = b.ins().icmp(IntCC::Equal, first, given);
+            let (on, moved) = (b.create_block(), b.create_block());
+            b.ins().brif(same, on, &[], moved, &[]);
+            self.defect(b, moved, pc);
+            b.switch_to_block(on);
+        }
+        let distance = b.ins().iconst(self.ptr, 0);
+        Ok(Place { first, distance })
+    }
+
+    /// `getup A, B`: `R(A)` takes what the captured variable `B` holds, from
+    /// where it lies, as [`Emit::read_at`] takes a value of a list.
+    fn getup(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+        self.reached(b, d)?;
+        let fb = b.create_block();
+        let join = self.join_of(b, d.pc);
+        let at = self.captured(b, d.pc, d.b_u, fb)?;
+        self.read_at(b, d.pc, d.a, at, fb);
+        b.ins().jump(join, &[]);
+        self.fall_back(b, d, fb, join)?;
+        b.switch_to_block(join);
+        Ok(())
+    }
+
+    /// `setup A, B`: the captured variable `A` takes a value that owns no
+    /// memory, over one that owns none. Nothing is in view by a way that
+    /// names the variable.
+    fn setup(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+        self.forget_inner(b, |path| path.names_captured(d.a));
+        let fb = b.create_block();
+        let join = b.create_block();
+        let v = self.operand(b, d.pc, d.b_u);
+        let (tag, payload) = self.plain_value(b, v, fb);
+        let at = self.captured(b, d.pc, d.a, fb)?;
+        self.write_at(b, at, tag, payload, fb);
+        b.ins().jump(join, &[]);
+        self.fall_back(b, d, fb, join)?;
+        b.switch_to_block(join);
+        Ok(())
     }
 
     /// Whether the innermost loop around `pc` writes nothing `path` names:
     /// what lies there is then the same in every turn. `false` outside
     /// loops, where there is one turn.
     fn settled(&self, pc: u32, path: &Path) -> bool {
-        self.loops
-            .iter()
-            .filter(|l| (l.start..l.end).contains(&pc))
-            .min_by_key(|l| l.end - l.start)
-            .is_some_and(|l| !l.written.iter().any(|r| path.names(*r)))
+        self.around(pc).is_some_and(|l| {
+            !l.written.iter().any(|r| path.names(*r))
+                && !l.captured.iter().any(|up| path.names_captured(*up))
+        })
+    }
+
+    /// The innermost loop around `pc`.
+    fn around(&self, pc: u32) -> Option<&LoopFacts> {
+        let around = self.loops.iter().filter(|l| (l.start..l.end).contains(&pc));
+        around.min_by_key(|l| l.end - l.start)
     }
 
     /// What `list`, `fields` or `look` just gave a view on, as the context
@@ -2740,7 +3307,7 @@ impl Emit<'_> {
     /// What lies where `which` says is not in view any more.
     fn forget_inner(&self, b: &mut FunctionBuilder, which: impl Fn(&Path) -> bool) {
         for (_, view) in self.inner.iter().filter(|((path, _), _)| which(path)) {
-            b.def_var(view.first, self.none);
+            view.forget(b, self.none);
         }
     }
 
@@ -2753,6 +3320,7 @@ impl Emit<'_> {
     /// a map without the field (the interpreter's error).
     fn getfield(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
+        self.not_lent(b, d.pc);
         let pc = d.pc;
         let fb = b.create_block();
         let join = self.join_of(b, pc);
@@ -2872,6 +3440,7 @@ impl Emit<'_> {
     /// ([`Emit::unread`]) in the frame. One whose place has its value already is not
     /// written again ([`crate::unstored`]).
     fn sync(&mut self, b: &mut FunctionBuilder, pc: u32) {
+        self.deliver_all(b, pc);
         for r in 0..self.flow.reg_count {
             if self.unread(pc, r) {
                 continue;
@@ -3012,6 +3581,7 @@ impl Emit<'_> {
     /// left there. `pc` is an instruction boundary with nothing run at
     /// it, so it is never a `steps` whose mark the body counted.
     fn leave_on_a_guess(&mut self, b: &mut FunctionBuilder, pc: u32, back: &[(u32, Ty)]) {
+        self.deliver_all(b, pc);
         for (r, t) in back {
             self.write_back(b, pc, *r, *t);
         }
@@ -3061,12 +3631,7 @@ impl Emit<'_> {
     fn again(&mut self, b: &mut FunctionBuilder, pc: u32) -> CbValue {
         self.sync(b, pc);
         self.flush_steps(b);
-        let ctx = b.use_var(self.ctx);
-        let helpers = b.ins().load(self.ptr, flags(), ctx, CTX_HELPERS);
-        let again = b.ins().load(self.ptr, flags(), helpers, HLP_AGAIN);
-        let pc_v = b.ins().iconst(types::I32, i64::from(pc));
-        let call = b.ins().call_indirect(self.again_sig, again, &[ctx, pc_v]);
-        let stop = b.inst_results(call)[0];
+        let stop = self.seldom(b, HLP_AGAIN, pc, types::I64);
         self.reload_context(b);
         stop
     }
@@ -3356,6 +3921,11 @@ impl Emit<'_> {
                     let d = self.instr(pc)?;
                     last = pc;
                     self.check(b, &d);
+                    let accesses = self.accesses;
+                    match accesses.get(&pc) {
+                        Some(access) => self.deliver_for(b, pc, &access.in_order()),
+                        None => self.deliver_for(b, pc, &[d]),
+                    }
                     // What is in view by a path stays so until a register
                     // the path names is written.
                     for (r, _) in typed::writes(&d).regs {
@@ -3532,8 +4102,7 @@ impl Emit<'_> {
         b.set_cold_block(stuck);
         b.ins().brif(owns, help, &[], ok, &[]);
         b.switch_to_block(help);
-        let reg = b.ins().iconst(types::I32, i64::from(r));
-        let done = self.helper(b, HLP_CLEAR, self.clear_sig, &[reg]);
+        let done = self.clear(b, pc, r);
         self.forget_view(b, r);
         b.ins().brif(done, ok, &[], stuck, &[]);
         b.switch_to_block(stuck);
@@ -3640,10 +4209,10 @@ impl Emit<'_> {
             .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, t, i64::from(value::OWNS));
         let help = b.create_block();
         let ok = b.create_block();
+        b.set_cold_block(help);
         b.ins().brif(owns, help, &[], ok, &[]);
         b.switch_to_block(help);
-        let reg = b.ins().iconst(types::I32, i64::from(r));
-        let done = self.helper(b, HLP_CLEAR, self.clear_sig, &[reg]);
+        let done = self.clear(b, pc, r);
         self.forget_view(b, r);
         b.ins().brif(done, ok, &[], fb, &[]);
         b.switch_to_block(ok);
@@ -3669,17 +4238,65 @@ impl Emit<'_> {
         b.inst_results(call)[0]
     }
 
-    /// Register `r` no longer holds the list machine code last saw
-    /// there (the runtime put another value in it).
+    /// The same for a helper that takes a number, where the call is seldom
+    /// made: it leaves every machine register as it was ([`crate::keeper`]),
+    /// so that nothing is moved out of one for it on the way that does not
+    /// make it. It costs some 60 instructions more when it is made.
+    fn seldom(&mut self, b: &mut FunctionBuilder, at: i32, n: u32, gives: CbType) -> CbValue {
+        let ctx = b.use_var(self.ctx);
+        let what = keeper::what(b, at as usize, n);
+        b.ins().call(self.keeper, &[ctx, what]);
+        b.ins().load(gives, flags(), ctx, CTX_LEFT)
+    }
+
+    /// The same for a helper that takes an address after the number.
+    fn seldom_at(
+        &mut self,
+        b: &mut FunctionBuilder,
+        at: i32,
+        n: u32,
+        address: CbValue,
+        gives: CbType,
+    ) -> CbValue {
+        let ctx = b.use_var(self.ctx);
+        b.ins().store(flags(), address, ctx, CTX_LEFT);
+        self.seldom(b, at, n, gives)
+    }
+
+    /// Whether the runtime seldom has anything to run where the form of `d`
+    /// does not cover it. Where its operands are proven, only the register
+    /// it writes can stand in the way, and `clear` was asked about that. And
+    /// an operator that numbers alone have leaves an error to raise: a text
+    /// has `+`, `*` and an order.
+    fn seldom_left(&self, d: &DecodedInstr) -> bool {
+        let class = class_of(self.f, self.flow, self.types, self.code, d);
+        let of_numbers = matches!(
+            d.op,
+            Op::SUB | Op::SUBK | Op::DIV | Op::DIVK | Op::MOD | Op::MODK | Op::NEG
+        );
+        of_numbers || class == Class::Guess(NOTHING_TO_FREE)
+    }
+
+    /// The runtime frees what register `r` holds (`clear`), ahead of a store
+    /// at `pc`. It seldom has to in a loop that makes nothing but numbers.
+    /// Beside a call, or a text or a list made, the register may hold such a
+    /// value in every turn, and what lives in machine registers goes to the
+    /// stack around that anyway. (So it does in the code outside every loop,
+    /// which ends in a `ret` at the least.)
+    fn clear(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) -> CbValue {
+        if self.around(pc).is_some_and(|l| l.quiet) {
+            return self.seldom(b, HLP_CLEAR, r, types::I32);
+        }
+        let reg = b.ins().iconst(types::I32, i64::from(r));
+        self.helper(b, HLP_CLEAR, self.reg_sig, &[reg])
+    }
+
+    /// Register `r` no longer holds the list or the map machine code last
+    /// saw there (the runtime put another value in it).
     fn forget_view(&self, b: &mut FunctionBuilder, r: u32) {
         self.written(b, r);
-        if let Some(view) = self.views.get(&r) {
-            let no = b.ins().iconst(types::I8, 0);
-            b.def_var(view.known, no);
-        }
-        if let Some(view) = self.maps.get(&r) {
-            let no = b.ins().iconst(types::I8, 0);
-            b.def_var(view.known, no);
+        for view in self.views.get(&r).into_iter().chain(self.maps.get(&r)) {
+            view.forget(b, self.none);
         }
     }
 
@@ -3687,14 +4304,8 @@ impl Emit<'_> {
     /// one, which may have moved its elements).
     fn forget_views(&self, b: &mut FunctionBuilder) {
         self.forget_inner(b, |_| true);
-        for known in self
-            .views
-            .values()
-            .map(|v| v.known)
-            .chain(self.maps.values().map(|v| v.known))
-        {
-            let no = b.ins().iconst(types::I8, 0);
-            b.def_var(known, no);
+        for view in self.views.values().chain(self.maps.values()) {
+            view.forget(b, self.none);
         }
     }
 
@@ -3753,8 +4364,13 @@ impl Emit<'_> {
     ) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         self.sync(b, pc);
-        let at = b.ins().iconst(types::I32, i64::from(pc));
-        let done = self.helper(b, HLP_QUICK, self.clear_sig, &[at]);
+        let done = match self.seldom_left(d) {
+            true => self.seldom(b, HLP_QUICK, pc, types::I32),
+            false => {
+                let at = b.ins().iconst(types::I32, i64::from(pc));
+                self.helper(b, HLP_QUICK, self.reg_sig, &[at])
+            }
+        };
         // What it may have added to or taken from is no longer where
         // machine code saw it; otherwise only what it wrote is not.
         if moves(d.op) {
@@ -4216,6 +4832,8 @@ impl Emit<'_> {
             Op::SETINDEX => self.setindex(b, d),
             Op::GETFIELD => self.getfield(b, d),
             Op::SETFIELD => self.setfield(b, d),
+            Op::GETUP => self.getup(b, d),
+            Op::SETUP => self.setup(b, d),
             Op::ITERNEXT => self.iternext(b, d),
             Op::CALLB | Op::CALLB_L if sqrt_of(self.f, d).is_some() => self.sqrt(b, d),
             other => Err(format!("{other:?} has no inline form")),
@@ -5016,6 +5634,11 @@ fn quick_runs(op: Op) -> bool {
     )
 }
 
+/// How often, in a hundred, a register that is written is taken to hold
+/// nothing the runtime has to free first: the guess of a form whose operands
+/// are all proven ([`class_of`]).
+const NOTHING_TO_FREE: u8 = 97;
+
 /// Whether the form of `d` asks the runtime on every way through it, so
 /// that every held register is in the frame when it is done: what a
 /// string, a list, a map, a call of a builtin or of a method, an upvalue
@@ -5038,7 +5661,6 @@ fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
         | Op::INTERP_L
         | Op::LISTOF
         | Op::MAPOF
-        | Op::GETUP
         | Op::CELLGET => true,
         _ => false,
     }
@@ -5325,7 +5947,7 @@ fn class_of(
     // memory, and tests for that otherwise.
     let dst = |r: u32| match tag_of(ty(r)) {
         Some(_) => Class::Sure,
-        None => Class::Guess(97),
+        None => Class::Guess(NOTHING_TO_FREE),
     };
     let number = |t: Ty| matches!(t, Ty::Int | Ty::Float);
     let no_number = |t: Ty| matches!(t, Ty::Null | Ty::Bool);
@@ -5474,7 +6096,10 @@ fn class_of(
         // What the runtime runs where the frame stands: an upvalue, a
         // string, a list or a map made, a builtin or a method that
         // calls no function of the script.
-        Op::GETUP | Op::CELLGET => quick(false, true),
+        Op::CELLGET => quick(false, true),
+        // What the function captured, read and written where it lies: most
+        // often it owns no memory, or is on the way to a value that does not.
+        Op::GETUP | Op::SETUP => Class::Guess(70),
         Op::NEWLIST | Op::NEWMAP | Op::INTERP => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),

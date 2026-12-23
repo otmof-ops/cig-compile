@@ -5,6 +5,33 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A call the runtime is seldom asked to make moves nothing out of a machine
+  register any more** (#152; decision 0014). Behind nearly every instruction
+  of native code lies a call for the case it does not cover. Those calls are
+  hardly ever made, and the values that lived past them went to the stack for
+  them in every turn all the same. They go through a small function now that
+  keeps every register. `mandel` takes 28% fewer cycles, a list summed by its
+  index 20%, the game of life 17%, `nbody` 5%; over 43 programs and loops it
+  is 3.1% fewer, and 3.9% fewer instructions.
+- **A row with a name, and what a function captured, stay where they lie**
+  (#150; decision 0013, amended; interface 6 of cig-script's `cig-native`,
+  otmof-ops/cig-script#375).
+  - `roll r = rows[i]` and then `r.x`, `r.y`, `r.y += 1`: nothing gives the
+    row to its variable until something wants it there. `rows[i].x += 1` is
+    136 machine instructions a turn where it was 1,321, `grid[i][1] += 1` is
+    133 where it was 1,725.
+  - A function that works on a list declared around it reads and writes it
+    as one that was handed the list. A captured number that is counted up
+    (`k += 1`) is 45 instructions where it was 652.
+  - Compiled, `nbody` runs in 0.59 of its bytecode's cycles (0.70 before),
+    `richards` in 0.34 (0.37), `fannkuch` in 0.30 (0.33), and 200 particles
+    kept as records in 0.32, where they took 1.59 times what their bytecode
+    takes.
+  - What machine code knows of a list or a map is kept in the machine's
+    frame and no longer in registers it had to share: 3.6% fewer cycles over
+    23 programs and loops.
+  - The random programs of `DIFF_NESTED_RANDOM` name rows and lists, and
+    work on captured ones that another function writes.
 - **A value inside a value is read and stored where it lies** (#150;
   decision 0013; interface 5 of cig-script's `cig-native`,
   otmof-ops/cig-script#373). `rows[i].x`, `grid[y][x]` and `m.rows[i].l[k]`
@@ -27,8 +54,9 @@ project follows semantic versioning.
     rows are replaced, grown, shrunk and laid in two places under the
     statements that read them. Audited bodies ask the runtime again at every
     view they take to hold.
-  - `cig-cherry --versions` says `interface 5`: a cig of interface 4 does not
-    take this compiler's code, nor a cig of 5 the code of an older one.
+  - `cig-cherry --versions` says `interface 6` (5 with this change, 6 with
+    the one above): a cig of an older interface does not take this
+    compiler's code, nor a cig of 6 the code of an older compiler.
 - **`cig-cherry --auto` holds back only for savings that may not come**
   (decision 0010, "How much of a saving is believed"). A saving had to be
   1.57 times its cost, a margin that two programs had set which save twice

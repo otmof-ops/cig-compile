@@ -694,11 +694,11 @@ fn the_bytes_are_the_same_on_every_host() {
             (arch, bytes.len(), fingerprint(&bytes))
         })
         .collect();
-    // Updated for interface 5, whose number the section's footer has: the
-    // code is the bytes it was at interface 4.
+    // Updated for interface 6, whose number the section's footer has: the
+    // code is the bytes it was at interface 5.
     let held = [
-        (Arch::X86_64, 3384, 4_917_671_129_631_578_770),
-        (Arch::Aarch64, 3216, 7_760_785_638_755_078_417),
+        (Arch::X86_64, 3384, 9_093_929_517_543_356_817),
+        (Arch::Aarch64, 3216, 12_969_003_205_982_912_786),
     ];
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
 }

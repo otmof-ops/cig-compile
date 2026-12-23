@@ -28,10 +28,20 @@
 //! of the script that changed all the same: so an access starts with
 //! forgetting every path that names one ([`Access::unwritten`]).
 //!
+//! **A row that is read more than once stays where it lies too.** In
+//! `rows[i].x += v` one register has the row for a read and a store, and in
+//! `r = rows[i]` for as many as there are. A [`Loan`] says so: from the
+//! instruction that reads the row to the last one that reads the register,
+//! machine code knows the row by its path, and leaves the register as it
+//! was. What cannot do with that (the runtime, the interpreter, an
+//! instruction that wants the row itself) has it put in the register first.
+//! Where that is sure to come, a builtin's call in between, nothing is lent:
+//! it would be handed over in every turn.
+//!
 //! This is bytecode alone: which instructions are machine code and what is
 //! held in machine registers is the caller's to say.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::{Constant, Function};
@@ -46,6 +56,15 @@ use crate::types;
 /// looked for. Both are far over what a statement of a script lowers to.
 const MOST: usize = 16;
 
+/// What holds the outermost list or map of a way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Root {
+    /// A register.
+    Reg(u32),
+    /// A variable the function captured, by its upvalue.
+    Captured(u32),
+}
+
 /// How an index is named: by what it cannot change without.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Index {
@@ -53,6 +72,8 @@ pub(crate) enum Index {
     Int(i64),
     /// What the register holds.
     Reg(u32),
+    /// What the captured variable holds, by its upvalue.
+    Captured(u32),
     /// What this opcode (`add`, `sub`, `mul` or `mod`) gives of two ints.
     Made(u8, Box<Index>, Box<Index>),
 }
@@ -60,9 +81,17 @@ pub(crate) enum Index {
 impl Index {
     fn names(&self, r: u32) -> bool {
         match self {
-            Index::Int(_) => false,
+            Index::Int(_) | Index::Captured(_) => false,
             Index::Reg(x) => *x == r,
             Index::Made(_, x, y) => x.names(r) || y.names(r),
+        }
+    }
+
+    fn names_captured(&self, up: u32) -> bool {
+        match self {
+            Index::Int(_) | Index::Reg(_) => false,
+            Index::Captured(x) => *x == up,
+            Index::Made(_, x, y) => x.names_captured(up) || y.names_captured(up),
         }
     }
 }
@@ -79,9 +108,10 @@ pub(crate) enum Step {
 /// The way to a list or a map inside another.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Path {
-    /// The register that holds the outermost one.
-    pub root: u32,
-    /// The steps from there, one at least.
+    /// What holds the outermost one.
+    pub root: Root,
+    /// The steps from there: one at least from a register, whose own list
+    /// or map is no matter of a path.
     pub steps: Vec<Step>,
 }
 
@@ -89,11 +119,19 @@ impl Path {
     /// Whether writing register `r` ends what is known of what lies here:
     /// it holds the outermost list or map, or an index was read from it.
     pub fn names(&self, r: u32) -> bool {
-        self.root == r
-            || self.steps.iter().any(|step| match step {
-                Step::Element(index) => index.names(r),
-                Step::Field(_) => false,
-            })
+        self.root == Root::Reg(r) || self.any_index(|index| index.names(r))
+    }
+
+    /// The same for writing the captured variable `up`.
+    pub fn names_captured(&self, up: u32) -> bool {
+        self.root == Root::Captured(up) || self.any_index(|index| index.names_captured(up))
+    }
+
+    fn any_index(&self, is: impl Fn(&Index) -> bool) -> bool {
+        self.steps.iter().any(|step| match step {
+            Step::Element(index) => is(index),
+            Step::Field(_) => false,
+        })
     }
 }
 
@@ -101,8 +139,13 @@ impl Path {
 /// they run.
 #[derive(Clone, Debug)]
 pub(crate) struct Access {
+    /// The `getup` it starts with, where a captured variable holds the
+    /// outermost list or map: no register takes that either.
+    pub from: Option<DecodedInstr>,
     /// The reads and, last, the read or the store of the value: each but
-    /// the first looks into what the one before it gave.
+    /// the first looks into what the one before it gave. One alone is an
+    /// access where a captured variable holds what it looks into, and where
+    /// what it reads is lent ([`Loan`]).
     pub steps: Vec<DecodedInstr>,
     /// The instructions between them that compute an index on the way.
     pub between: Vec<DecodedInstr>,
@@ -111,13 +154,18 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    /// The pc of its first instruction.
+    pub fn start(&self) -> u32 {
+        self.from.as_ref().unwrap_or(&self.steps[0]).pc
+    }
+
     /// The instruction that reads or stores the value.
     pub fn last(&self) -> &DecodedInstr {
-        // An access has two steps at least.
         &self.steps[self.steps.len() - 1]
     }
 
-    /// The way to what step `n` looks into, for a step after the first.
+    /// The way to what step `n` looks into: for a step after the first, and
+    /// for the first where a captured variable holds that.
     pub fn into(&self, n: usize) -> Path {
         Path {
             root: self.path.root,
@@ -129,10 +177,12 @@ impl Access {
     /// every one's but the last's.
     pub fn unwritten(&self) -> impl Iterator<Item = u32> + '_ {
         let on_the_way = &self.steps[..self.steps.len() - 1];
-        on_the_way.iter().chain(&self.between).map(|d| d.a)
+        let all = self.from.iter().chain(on_the_way).chain(&self.between);
+        all.map(|d| d.a)
     }
 
-    /// Every instruction, in the order they run.
+    /// Every instruction that reads something, in the order they run: all but
+    /// the one it may start [`from`](Self::from).
     pub fn in_order(&self) -> Vec<DecodedInstr> {
         let mut all = self.steps.clone();
         all.extend(self.between.iter().copied());
@@ -172,27 +222,208 @@ fn is_read(d: &DecodedInstr) -> bool {
     matches!(d.op, Op::GETFIELD | Op::GETINDEX)
 }
 
-/// The accesses of a function, by the pc of their first instruction, each as
-/// long as it can be. One that starts at another's second step is an access
-/// too: it is what is left when the first step has to be run by itself.
-///
-/// `native` says which instructions are machine code: all of an access are.
-/// `alike` says whether a register is held in the same way before two
-/// instructions, which every register the access does not write has to be:
-/// going from the first instruction to past the last is one step for them.
-pub(crate) fn accesses(
+/// A list or a map that an instruction reads out of another, and that
+/// machine code need not put in the instruction's register for as long as
+/// what reads the register looks into it.
+#[derive(Clone, Debug)]
+pub(crate) struct Loan {
+    /// The register.
+    pub reg: u32,
+    /// The way to it: an access whose last step but one gives it, and whose
+    /// last is the first instruction that looks into it.
+    pub access: Access,
+    /// The pcs before which the register has it: from the instruction after
+    /// the read to the last one that reads the register, on every way. The
+    /// interpreter may arrive at any of them with the register written.
+    pub within: BTreeSet<u32>,
+}
+
+impl Loan {
+    /// The instruction that reads it out of the other.
+    pub fn given_by(&self) -> &DecodedInstr {
+        &self.access.steps[self.access.steps.len() - 2]
+    }
+}
+
+/// What a function's instructions reach inside its lists and maps.
+#[derive(Debug, Default)]
+pub(crate) struct Paths {
+    /// The accesses, by their first instruction, each as long as it can be.
+    /// One that starts at another's second step is an access too: it is
+    /// what is left when the first step has to be run by itself.
+    pub accesses: Vec<Access>,
+    /// What is lent, by the instruction that reads it.
+    pub loans: Vec<Loan>,
+}
+
+/// What the finder has to be told of a function's instructions.
+pub(crate) struct Asked<'a> {
+    /// Which are machine code, by pc: all of an access are.
+    pub native: &'a dyn Fn(u32) -> bool,
+    /// Which run without the runtime reading the frame, but for when a test
+    /// of theirs fails: nothing is lent across any other.
+    pub alone: &'a dyn Fn(u32) -> bool,
+    /// Whether a register is held in the same way before two instructions,
+    /// which every register an access does not write has to be: going from
+    /// its first instruction to past its last is one step for them.
+    pub alike: &'a dyn Fn(u32, u32, u32) -> bool,
+}
+
+/// The accesses and loans of a function.
+pub(crate) fn paths(
     f: &Function,
     flow: &Flow,
     code: &[Option<DecodedInstr>],
     live: &Live,
-    native: &dyn Fn(u32) -> bool,
-    alike: &dyn Fn(u32, u32, u32) -> bool,
-) -> Vec<Access> {
-    code.iter()
+    asked: &Asked,
+) -> Paths {
+    let native = asked.native;
+    let mut accesses: Vec<Access> = code
+        .iter()
         .flatten()
-        .filter(|d| is_read(d) && native(d.pc))
-        .filter_map(|d| from(f, flow, code, live, native, alike, d))
-        .collect()
+        .filter(|d| (is_read(d) || d.op == Op::GETUP) && native(d.pc))
+        .filter_map(|d| from(f, flow, code, live, native, asked.alike, d))
+        .collect();
+    // A function with a handler has every register read everywhere: nothing
+    // in it stays out of its register.
+    if flow.handlers {
+        return Paths {
+            accesses,
+            loans: Vec::new(),
+        };
+    }
+    let mut came_from: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (pc, tos) in &flow.succs {
+        for to in tos {
+            came_from.entry(*to).or_default().push(*pc);
+        }
+    }
+    let mut loans: Vec<Loan> = Vec::new();
+    for d in code.iter().flatten() {
+        if !is_read(d) || !native(d.pc) {
+            continue;
+        }
+        // What an access reads on its way is in no register to begin with.
+        // The value one ends with is reached by the whole of it.
+        let on_a_way = |a: &Access| a.steps[..a.steps.len() - 1].iter().any(|s| s.pc == d.pc);
+        if accesses.iter().any(on_a_way) {
+            continue;
+        }
+        let ends_here = accesses.iter().find(|a| a.last().pc == d.pc);
+        let single = Access {
+            from: None,
+            steps: vec![*d],
+            between: Vec::new(),
+            path: Path {
+                root: Root::Reg(d.b_u),
+                steps: Vec::new(),
+            },
+        };
+        let to = ends_here.unwrap_or(&single);
+        // Not out of a list or a map that is lent itself: that is in its
+        // register only for as long as something reads it.
+        let lent =
+            |l: &Loan| Root::Reg(l.reg) == to.path.root && l.within.contains(&to.steps[0].pc);
+        if loans.iter().any(lent) {
+            continue;
+        }
+        let Some(loan) = loan(f, flow, code, live, asked, &came_from, to) else {
+            continue;
+        };
+        if ends_here.is_none() {
+            accesses.push(single);
+        }
+        loans.push(loan);
+    }
+    Paths { accesses, loans }
+}
+
+/// What the last step of `to` reads, as a loan: where the register it goes
+/// to is looked into, by one kind of instruction, and has nothing else in it
+/// before any that reads it, and where nothing on the way to the last of
+/// them has the runtime read the frame.
+fn loan(
+    f: &Function,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+    live: &Live,
+    asked: &Asked,
+    came_from: &BTreeMap<u32, Vec<u32>>,
+    to: &Access,
+) -> Option<Loan> {
+    let by = to.last();
+    let reg = by.a;
+    let at = |pc: u32| code.get(pc as usize).and_then(Option::as_ref);
+    let writes = |d: &DecodedInstr| {
+        let w = types::writes(d);
+        w.above.is_some_and(|above| reg >= above) || w.regs.iter().any(|(r, _)| *r == reg)
+    };
+    let mut within = BTreeSet::new();
+    let mut work: Vec<u32> = flow.succs.get(&by.pc)?.clone();
+    while let Some(pc) = work.pop() {
+        if !live.before(pc, reg) || !within.insert(pc) {
+            continue;
+        }
+        if pc == by.pc || !(asked.alone)(pc) {
+            return None;
+        }
+        if !writes(at(pc)?) {
+            work.extend(flow.succs.get(&pc).into_iter().flatten());
+        }
+    }
+    let given =
+        |pc: &u32| *pc == by.pc || (within.contains(pc) && at(*pc).is_some_and(|d| !writes(d)));
+    let one_way_in = |pc: &u32| came_from.get(pc).is_some_and(|from| from.iter().all(given));
+    if !within.iter().all(one_way_in) {
+        return None;
+    }
+    let looks = |d: &&DecodedInstr| {
+        let others = [index(d), stored(d)];
+        object(d) == Some(reg) && (asked.native)(d.pc) && !others.contains(&Some(reg))
+    };
+    let mut looking = within.iter().filter_map(|pc| at(*pc)).filter(looks);
+    let first = looking.next()?;
+    let a_field = |d: &DecodedInstr| index(d).is_none();
+    if looking.any(|d| a_field(d) != a_field(first)) {
+        return None;
+    }
+    let mut access = to.clone();
+    access.path.steps.push(match index(by) {
+        Some(r) => Step::Element(
+            Line {
+                f,
+                flow,
+                code,
+                end: by.pc,
+            }
+            .name(r),
+        ),
+        None => Step::Field(by.c),
+    });
+    // The register is its own index (`r = rows[r]`): what names it is gone.
+    if access.path.names(reg) {
+        return None;
+    }
+    // Nor one whose way loses a register while something still reads the row:
+    // it would have to be handed over there.
+    let loses = |pc: &u32| {
+        let lost = at(*pc).is_some_and(|d| {
+            let written = types::writes(d).regs;
+            written.iter().any(|(r, _)| access.path.names(*r))
+                || (d.op == Op::SETUP && access.path.names_captured(d.a))
+        });
+        let mut next = flow.succs.get(pc).into_iter().flatten();
+        lost && next.any(|pc| within.contains(pc))
+    };
+    if within.iter().any(loses) {
+        return None;
+    }
+    access.steps.push(*first);
+    Some(Loan {
+        reg,
+        access,
+        within,
+    })
 }
 
 /// The access that starts with `first`.
@@ -205,9 +436,12 @@ fn from(
     alike: &dyn Fn(u32, u32, u32) -> bool,
     first: &DecodedInstr,
 ) -> Option<Access> {
-    let root = object(first)?;
+    // From a captured variable the first step is the one after.
+    let (given, root, mut steps) = match first.op {
+        Op::GETUP => (Some(*first), Root::Captured(first.b_u), Vec::new()),
+        _ => (None, Root::Reg(object(first)?), vec![*first]),
+    };
     let after = |d: &DecodedInstr| past_nops(code, d).unwrap_or(d.pc + d.width);
-    let mut steps = vec![*first];
     let mut between: Vec<DecodedInstr> = Vec::new();
     // How long the longest whole access found so far is: its steps and
     // what is between them.
@@ -223,7 +457,7 @@ fn from(
         if !native(pc) || flow.leaders.binary_search(&pc).is_ok() {
             break;
         }
-        let from = steps[steps.len() - 1].a;
+        let from = steps.last().unwrap_or(first).a;
         let mut others = types::reads(d, f);
         if object(d) == Some(from) {
             // The next step. What it looks into is read by nothing else, and
@@ -247,7 +481,7 @@ fn from(
             // An index computed on the way, of numbers and of plain reads.
             let made = |r: u32| between.iter().any(|b| b.a == r);
             let plain = match d.op {
-                Op::LOADINT | Op::MOV => true,
+                Op::LOADINT | Op::MOV | Op::GETUP => true,
                 Op::LOADK => matches!(f.constants.get(d.b_u as usize), Some(Constant::Int(_))),
                 Op::ADD | Op::SUB | Op::MUL | Op::MOD => true,
                 Op::ADDK | Op::SUBK | Op::MULK | Op::MODK => {
@@ -257,7 +491,8 @@ fn from(
                 _ => false,
             };
             let reads_the_way = others.iter().any(|r| on_the_way.contains(r));
-            if !plain || reads_the_way || on_the_way.contains(&d.a) || d.a == root {
+            let writes_the_root = root == Root::Reg(d.a);
+            if !plain || reads_the_way || on_the_way.contains(&d.a) || writes_the_root {
                 break;
             }
             between.push(*d);
@@ -269,23 +504,16 @@ fn from(
     between.truncate(m);
     let last = steps[n - 1];
     let next = last.pc + last.width;
-    // What the access leaves out writing is read by nothing after it. What
-    // the last instruction writes, it writes.
+    // An index computed on the way goes to no register, so nothing after the
+    // access may read one. (Nothing reads what a step looked into: that was
+    // asked at the step.) What the last instruction writes, it writes.
     let written = is_read(&last).then_some(last.a);
-    let unwritten: BTreeSet<u32> = steps[..n - 1]
-        .iter()
-        .chain(&between)
-        .map(|d| d.a)
-        .filter(|r| Some(*r) != written)
-        .collect();
-    if unwritten.iter().any(|r| live.before(next, *r)) {
+    let read_after = |r: u32| Some(r) != written && live.before(next, r);
+    if between.iter().any(|d| read_after(d.a)) {
         return None;
     }
-    let rest = (0..flow.reg_count).filter(|r| !unwritten.contains(r) && Some(*r) != written);
-    if !rest
-        .filter(|r| live.before(next, *r))
-        .all(|r| alike(first.pc, last.pc, r))
-    {
+    let mut rest = (0..flow.reg_count).filter(|r| read_after(*r));
+    if !rest.all(|r| alike(first.pc, last.pc, r)) {
         return None;
     }
     let path = Path {
@@ -307,10 +535,42 @@ fn from(
             .collect(),
     };
     Some(Access {
+        from: given,
         steps,
         between,
         path,
     })
+}
+
+/// Whether an instruction of this kind writes no captured variable and calls
+/// nothing that might.
+fn stays_put(op: Op) -> bool {
+    matches!(
+        op,
+        Op::NOP
+            | Op::STEPS
+            | Op::MOV
+            | Op::LOADK
+            | Op::LOADNULL
+            | Op::LOADBOOL
+            | Op::LOADINT
+            | Op::ADD
+            | Op::SUB
+            | Op::MUL
+            | Op::DIV
+            | Op::MOD
+            | Op::ADDK
+            | Op::SUBK
+            | Op::MULK
+            | Op::DIVK
+            | Op::MODK
+            | Op::NEG
+            | Op::GETFIELD
+            | Op::SETFIELD
+            | Op::GETINDEX
+            | Op::SETINDEX
+            | Op::GETUP
+    )
 }
 
 /// The straight line of instructions that ends before the one at `end`, which
@@ -346,6 +606,7 @@ impl Line<'_> {
         let (op, y) = match d.op {
             Op::LOADINT => return Some(Index::Int(i64::from(d.b_s))),
             Op::LOADK => return konst(d.b_u),
+            Op::GETUP => return self.captured(d),
             Op::MOV => return value(d.b_u),
             Op::ADD | Op::SUB | Op::MUL | Op::MOD => (d.op, value(d.c)?),
             Op::ADDK => (Op::ADD, konst(d.c)?),
@@ -356,6 +617,21 @@ impl Line<'_> {
         };
         let x = value(d.b_u)?;
         Some(Index::Made(op as u8, Box::new(x), Box::new(y)))
+    }
+
+    /// What the `getup` `d` gave, by the variable's name, where nothing up to
+    /// the last instruction can have written the variable: a `setup`, or a
+    /// function of the script's that some instruction calls.
+    fn captured(&self, d: &DecodedInstr) -> Option<Index> {
+        let mut pc = self.end;
+        while pc > d.pc {
+            let before = self.before(pc)?;
+            if before.pc != d.pc && !stays_put(before.op) {
+                return None;
+            }
+            pc = before.pc;
+        }
+        Some(Index::Captured(d.b_u))
     }
 
     /// The instruction before the one at `at` in the line, if any.
@@ -413,7 +689,7 @@ mod tests {
     use crate::flow::flow;
     use crate::live::live;
     use cigscript::cig_bytecode::instr::{decode_table, Instr};
-    use cigscript::cig_bytecode::module::{FuncKind, SpanBase};
+    use cigscript::cig_bytecode::module::{FuncKind, HandlerEntry, SpanBase, RESERVED_U32};
 
     fn abc(op: Op, a: u8, b: u8, c: u8) -> Instr {
         Instr::abc(op, a, b, c)
@@ -459,17 +735,44 @@ mod tests {
         found_where(code, constants, &|_| true, &|_, _, _| true)
     }
 
+    fn paths_of(
+        f: &Function,
+        native: &dyn Fn(u32) -> bool,
+        alike: &dyn Fn(u32, u32, u32) -> bool,
+    ) -> Paths {
+        let flow = flow(f).expect("flows");
+        let (_, table) = decode_table(&f.instrs).expect("decodes");
+        let live = live(f, &flow);
+        let asked = Asked {
+            native,
+            alone: native,
+            alike,
+        };
+        paths(f, &flow, &table, &live, &asked)
+    }
+
     fn accesses_of(
         code: Vec<Instr>,
         constants: Vec<Constant>,
         native: &dyn Fn(u32) -> bool,
         alike: &dyn Fn(u32, u32, u32) -> bool,
     ) -> Vec<Access> {
-        let f = function(code, constants);
-        let flow = flow(&f).expect("flows");
-        let (_, table) = decode_table(&f.instrs).expect("decodes");
-        let live = live(&f, &flow);
-        accesses(&f, &flow, &table, &live, native, alike)
+        paths_of(&function(code, constants), native, alike).accesses
+    }
+
+    /// The loans of `code`: the pc that reads each, its register, the pcs it
+    /// is known at and the way to it.
+    fn lent(code: Vec<Instr>) -> Vec<(u32, u32, Vec<u32>, Path)> {
+        lent_in(&function(code, vec![]), &|_| true)
+    }
+
+    fn lent_in(f: &Function, native: &dyn Fn(u32) -> bool) -> Vec<(u32, u32, Vec<u32>, Path)> {
+        let loans = paths_of(f, native, &|_, _, _| true).loans;
+        let said = |l: Loan| {
+            let within = l.within.iter().copied().collect();
+            (l.given_by().pc, l.reg, within, l.access.path)
+        };
+        loans.into_iter().map(said).collect()
     }
 
     fn found_where(
@@ -480,6 +783,7 @@ mod tests {
     ) -> Vec<(Vec<u32>, Vec<u32>, Path)> {
         accesses_of(code, constants, native, alike)
             .into_iter()
+            .filter(|a| a.steps.len() > 1)
             .map(|a| {
                 let pcs = |of: &[DecodedInstr]| of.iter().map(|d| d.pc).collect();
                 (pcs(&a.steps), pcs(&a.between), a.path)
@@ -488,7 +792,10 @@ mod tests {
     }
 
     fn path(root: u32, steps: Vec<Step>) -> Path {
-        Path { root, steps }
+        Path {
+            root: Root::Reg(root),
+            steps,
+        }
     }
 
     fn made(op: Op, x: Index, y: Index) -> Index {
@@ -776,5 +1083,268 @@ mod tests {
             abc(Op::SETFIELD, 4, 1, 5),
         ];
         assert_eq!(found(code, vec![Constant::Int(1)]), []);
+    }
+
+    /// `R4 = R0[R1]`, then `after`.
+    fn row_then(after: &[Instr]) -> Vec<Instr> {
+        let mut code = vec![abc(Op::GETINDEX, 4, 0, 1), nop()];
+        code.extend(after);
+        code
+    }
+
+    /// The way to `R0[R1]`.
+    fn one_row() -> Path {
+        path(0, vec![Step::Element(Index::Reg(1))])
+    }
+
+    /// The way from the captured variable 3.
+    fn captured(steps: Vec<Step>) -> Path {
+        Path {
+            root: Root::Captured(3),
+            steps,
+        }
+    }
+
+    #[test]
+    fn a_way_starts_at_a_captured_variable_as_it_does_at_a_register() {
+        // `rows[k].x`, and `m.x`: no register takes the list or the map.
+        let code = vec![
+            abc(Op::GETUP, 4, 3, 0),
+            abc(Op::GETINDEX, 5, 4, 1),
+            nop(),
+            abc(Op::GETFIELD, 2, 5, 0),
+        ];
+        let row = captured(vec![Step::Element(Index::Reg(1))]);
+        let all = accesses_of(code.clone(), vec![], &|_| true, &|_, _, _| true);
+        let whole = &all[0];
+        assert_eq!((whole.start(), whole.last().pc, &whole.path), (0, 3, &row));
+        assert_eq!(whole.unwritten().collect::<Vec<_>>(), [4, 5]);
+        assert_eq!((whole.into(0), whole.into(1)), (captured(vec![]), row));
+        let code = vec![abc(Op::GETUP, 4, 3, 0), abc(Op::GETFIELD, 2, 4, 0)];
+        let all = accesses_of(code, vec![], &|_| true, &|_, _, _| true);
+        let pcs = |a: &Access| (a.start(), a.steps.len(), a.path.clone());
+        let all: Vec<_> = all.iter().map(pcs).collect();
+        assert_eq!(all, [(0, 1, captured(vec![]))]);
+        // Not where the register is read again, and not from a `getup` that
+        // is no machine code.
+        for (read_again, native) in [(true, 0), (false, 1)] {
+            let mut code = vec![abc(Op::GETUP, 4, 3, 0), abc(Op::GETFIELD, 2, 4, 0)];
+            if read_again {
+                code.push(abc(Op::MOV, 1, 4, 0));
+            }
+            let all = accesses_of(code, vec![], &|pc| pc >= native, &|_, _, _| true);
+            assert!(all.iter().all(|a| a.from.is_none()), "{read_again}");
+        }
+    }
+
+    #[test]
+    fn a_way_names_the_captured_variables_it_comes_from() {
+        // `rows[n].x`, with `n` captured, and `rows[(n + 1) % n].x`.
+        let read = [
+            abc(Op::GETINDEX, 4, 0, 5),
+            nop(),
+            abc(Op::GETFIELD, 2, 4, 0),
+        ];
+        let named = |first: Vec<Instr>| {
+            let mut code = first;
+            code.extend(read);
+            found(code, vec![Constant::Int(1)])[0].2.clone()
+        };
+        let n = path(0, vec![Step::Element(Index::Captured(2))]);
+        assert_eq!(named(vec![abc(Op::GETUP, 5, 2, 0)]), n);
+        assert!(n.names_captured(2) && !n.names_captured(0) && !n.names(2) && n.names(0));
+        let sum = made(Op::ADD, Index::Captured(2), Index::Int(1));
+        let rest = made(Op::MOD, sum, Index::Captured(2));
+        let code = vec![
+            abc(Op::GETUP, 5, 2, 0),
+            abc(Op::ADDK, 5, 5, 0),
+            abc(Op::GETUP, 6, 2, 0),
+            abc(Op::MOD, 5, 5, 6),
+        ];
+        let rest = path(0, vec![Step::Element(rest)]);
+        assert_eq!(named(code), rest);
+        assert!(rest.names_captured(2) && !rest.names_captured(1));
+        // The list itself, and not a register of the same number.
+        let of = captured(vec![Step::Field(0)]);
+        assert!(of.names_captured(3) && !of.names(3) && !of.names_captured(0));
+        // Written between the `getup` and the read, by this function or by
+        // one that is called: the index is what the register holds.
+        for between in [
+            abc(Op::SETUP, 2, 1, 0),
+            abc(Op::SETUP, 7, 1, 0),
+            abc(Op::CALL, 7, 0, 0),
+            abc(Op::CALLB, 7, 0, 0),
+        ] {
+            let by = path(0, vec![Step::Element(Index::Reg(5))]);
+            let code = vec![abc(Op::GETUP, 5, 2, 0), between];
+            assert_eq!(named(code), by, "{between:?}");
+        }
+        // What writes no variable may stand there.
+        let code = vec![abc(Op::GETUP, 5, 2, 0), abc(Op::ADDK, 7, 1, 0)];
+        assert_eq!(named(code), n);
+    }
+
+    #[test]
+    fn a_row_of_a_captured_list_is_lent_while_nobody_writes_the_variable() {
+        // `r = rows[k]; r.x; r.y`.
+        let row = |between: &[Instr]| {
+            let mut code = vec![
+                abc(Op::GETUP, 5, 3, 0),
+                abc(Op::GETINDEX, 4, 5, 1),
+                nop(),
+                abc(Op::GETFIELD, 2, 4, 0),
+            ];
+            code.extend(between);
+            code.push(abc(Op::GETFIELD, 1, 4, 1));
+            code
+        };
+        let way = captured(vec![Step::Element(Index::Reg(1))]);
+        assert_eq!(lent(row(&[])), [(1, 4, vec![2, 3, 4], way.clone())]);
+        let other = [abc(Op::SETUP, 2, 1, 0)];
+        assert_eq!(lent(row(&other)), [(1, 4, vec![2, 3, 4, 5], way)]);
+        assert_eq!(lent(row(&[abc(Op::SETUP, 3, 1, 0)])), []);
+    }
+
+    #[test]
+    fn a_row_that_is_read_more_than_once_is_lent() {
+        // `rows[k].x += v`, which reads the row for the read and the store.
+        let (get, set) = (abc(Op::GETFIELD, 5, 4, 0), abc(Op::SETFIELD, 4, 0, 5));
+        let add = row_then(&[get, abc(Op::ADD, 5, 5, 2), set]);
+        assert_eq!(lent(add), [(0, 4, vec![1, 2, 3, 4], one_row())]);
+        // Read for itself in between, or last: whoever wants it is given it.
+        let and_kept = row_then(&[get, abc(Op::MOV, 2, 4, 0), set]);
+        assert_eq!(lent(and_kept), [(0, 4, vec![1, 2, 3, 4], one_row())]);
+        // What is known of it ends with the last that reads it.
+        let once_more = row_then(&[get, set, abc(Op::MOV, 1, 5, 0)]);
+        assert_eq!(lent(once_more), [(0, 4, vec![1, 2, 3], one_row())]);
+        // And with the one that puts something else in the register:
+        // `r = r.next`, read again after.
+        let on = row_then(&[get, abc(Op::GETFIELD, 4, 4, 1), abc(Op::MOV, 1, 4, 0)]);
+        assert_eq!(lent(on), [(0, 4, vec![1, 2, 3], one_row())]);
+        // Lists as well: `h = grid[k]; h[a] = h[b]`.
+        let list = row_then(&[
+            abc(Op::GETINDEX, 5, 4, 2),
+            nop(),
+            abc(Op::SETINDEX, 4, 1, 5),
+            nop(),
+            nop(),
+        ]);
+        assert_eq!(lent(list), [(0, 4, vec![1, 2, 3, 4], one_row())]);
+        // At the end of a way: `r = m.rows[k]`.
+        let code = vec![
+            abc(Op::GETFIELD, 4, 0, 0),
+            abc(Op::GETINDEX, 4, 4, 1),
+            nop(),
+            abc(Op::GETFIELD, 2, 4, 1),
+            abc(Op::GETFIELD, 1, 4, 2),
+        ];
+        let way = path(0, vec![Step::Field(0), Step::Element(Index::Reg(1))]);
+        assert_eq!(lent(code), [(1, 4, vec![2, 3, 4], way)]);
+    }
+
+    #[test]
+    fn a_row_no_instruction_can_look_into_where_it_lies_is_its_registers() {
+        let get = abc(Op::GETFIELD, 5, 4, 0);
+        for (why, after) in [
+            ("read by one alone, an access", vec![get]),
+            (
+                "read for itself alone",
+                vec![abc(Op::MOV, 2, 4, 0), abc(Op::MOV, 1, 4, 0)],
+            ),
+            // `r[r]` and `r.x = r`.
+            (
+                "its own index",
+                vec![
+                    abc(Op::GETINDEX, 2, 4, 4),
+                    nop(),
+                    abc(Op::GETINDEX, 1, 4, 4),
+                    nop(),
+                ],
+            ),
+            (
+                "stored in itself",
+                vec![abc(Op::SETFIELD, 4, 0, 4), abc(Op::SETFIELD, 4, 1, 4)],
+            ),
+            (
+                "a map for one and a list for another",
+                vec![get, abc(Op::GETINDEX, 2, 4, 1), nop()],
+            ),
+        ] {
+            assert_eq!(lent(row_then(&after)), [], "{why}");
+        }
+        // What its way starts from, or its index, is written while something
+        // still reads it; the last that does may.
+        let twice = |between: Instr, last: Instr| row_then(&[get, between, last]);
+        for reg in [0, 1] {
+            let write = Instr::asbx(Op::LOADINT, reg, 1);
+            let still_read = twice(write, abc(Op::GETFIELD, 2, 4, 1));
+            assert_eq!(lent(still_read), [], "R{reg}");
+            let last = twice(nop(), abc(Op::GETFIELD, reg, 4, 1));
+            assert_eq!(lent(last).len(), 1, "R{reg}");
+        }
+        // `r = rows[r]`: what the way was named by is gone.
+        let own = vec![
+            abc(Op::GETINDEX, 1, 0, 1),
+            nop(),
+            abc(Op::GETFIELD, 5, 1, 0),
+            abc(Op::GETFIELD, 1, 1, 1),
+        ];
+        assert_eq!(lent(own), []);
+        // The register comes from elsewhere on another way.
+        let two = vec![
+            Instr::asbx(Op::TEST, 1, 2),
+            abc(Op::GETINDEX, 4, 0, 1),
+            nop(),
+            abc(Op::GETFIELD, 5, 4, 0),
+            abc(Op::GETFIELD, 2, 4, 1),
+        ];
+        assert_eq!(lent(two), []);
+        // An instruction that knows it is not machine code that runs alone,
+        // first, in between or last.
+        let twice = row_then(&[
+            get,
+            abc(Op::CALLB, 5, 7, 1),
+            abc(Op::GETFIELD, 2, 4, 1),
+            abc(Op::MOV, 1, 5, 0),
+        ]);
+        let f = function(twice, vec![]);
+        assert_eq!(lent_in(&f, &|_| true).len(), 1);
+        for of_the_runtime in [0, 2, 3, 4] {
+            let native = |pc| pc != of_the_runtime;
+            assert_eq!(lent_in(&f, &native), [], "{of_the_runtime}");
+        }
+        assert_eq!(lent_in(&f, &|pc| pc != 5).len(), 1, "after the last");
+    }
+
+    #[test]
+    fn nothing_is_lent_out_of_what_is_lent() {
+        // `rows = m.rows; r = rows[k]; r.x; r.y; rows[a]`: the rows are lent,
+        // and are in no register for the row to be reached from.
+        let code = vec![
+            abc(Op::GETFIELD, 4, 0, 0),
+            abc(Op::GETINDEX, 5, 4, 1),
+            nop(),
+            abc(Op::GETFIELD, 6, 5, 1),
+            abc(Op::GETFIELD, 6, 5, 2),
+            abc(Op::GETINDEX, 2, 4, 2),
+            nop(),
+        ];
+        let rows = path(0, vec![Step::Field(0)]);
+        assert_eq!(lent(code), [(0, 4, vec![1, 2, 3, 4, 5], rows)]);
+    }
+
+    #[test]
+    fn nothing_is_lent_in_a_function_that_catches_errors() {
+        let (get, set) = (abc(Op::GETFIELD, 5, 4, 0), abc(Op::SETFIELD, 4, 0, 5));
+        let mut f = function(row_then(&[get, set]), vec![]);
+        assert_eq!(lent_in(&f, &|_| true).len(), 1);
+        f.handlers = vec![HandlerEntry {
+            pc_start: 0,
+            pc_end: 4,
+            handler_pc: 4,
+            catch_reg: 7,
+            finally_pc: RESERVED_U32,
+        }];
+        assert_eq!(lent_in(&f, &|_| true), []);
     }
 }
