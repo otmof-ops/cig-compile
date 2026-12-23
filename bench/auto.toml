@@ -46,29 +46,25 @@
 # alone has `arch = "aarch64"`).
 #
 # WHAT THE THREE RUNS SAID. Over the 25 programs, by the geometric mean of
-# the ratio to each one's best path, `cig run` was at 1.05 to 1.06 and a
-# plain build at 1.01 to 1.02, where bytecode was at 1.42 to 1.46. Twelve
-# programs were timed on native code their own runs had compiled (csv,
-# fannkuch, fib, lists, loop, mandel, nbody, regex-ish, richards, sieve,
-# strings, words), and for five a compiler was asked and nothing paid. The
-# `run` rows of fannkuch, fib, lists, mandel, nbody, richards, sieve and
-# strings went since the table of 2026-12-22, and so did every row of
-# `first`: a script of up to 4 KiB is on the VM from its first run, and was
-# within 1.02 of the same with `--engine vm`.
+# the ratio to each one's best path, `cig run` was at 1.03, 1.04 and 1.08 (in
+# the last another program kept the disk busy under `files`) and a plain
+# build at 1.02, where bytecode was at 1.35. Twelve programs were timed on
+# native code their own runs had compiled (csv, fannkuch, fib, lists, loop,
+# mandel, nbody, regex-ish, richards, sieve, strings, words), and for five a
+# compiler was asked and nothing paid.
 #
-# MOST OF WHAT IS LEFT IS ONE THING. `cig run` starts 0.2 ms slower than
-# a compiled program does: it reads the script, finds its module and its
-# profile, and keeps a record of the run. That is over 5% of a program that
-# runs for 1 to 5 ms, and of no other. (`strings`, at 4.7 ms, was over it in
-# a fourth run, after the three.) These rows are the main leg's (`cig =
-# "main"`): cig's release ran no native code of its own.
+# WHAT WENT. Five of the `run` rows (fib on x86-64, json-deep, loop,
+# orchestrate, strings) were one thing: `cig run` started 0.2 ms slower than a
+# compiled program does, and it is 0.08 since otmof-ops/cig-script#370. That is
+# over 5% of a program that runs for 1 ms or less. These rows are the main leg's
+# (`cig = "main"`): cig's release ran no native code of its own.
 
 [[gap]]
 side = "run"
 program = "deltablue"
 cig = "main"
-most = 1.9  # measured 1.52
-cause = "two things. No function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). And `cig run` starts 0.2 ms slower than a compiled program, which is a quarter of this one"
+most = 1.7  # measured 1.31
+cause = "no function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: 1.0 ms and 0.8. Asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). The start is 0.08 ms of it"
 
 [[gap]]
 side = "run"
@@ -80,38 +76,17 @@ cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, bo
 
 [[gap]]
 side = "run"
-program = "json-deep"
-cig = "main"
-most = 1.5  # measured 1.16
-cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2 on a script that runs for 1.2, with nothing in it to compile"
-
-[[gap]]
-side = "run"
-program = "loop"
-cig = "main"
-most = 1.5  # measured 1.17
-cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2, both on native code. `warmed` is where `run` is (1.4 ms)"
-
-[[gap]]
-side = "run"
-program = "orchestrate"
-cig = "main"
-most = 1.4  # measured 1.10
-cause = "the start of `cig run` against a compiled program's: 4.9 ms and 4.5. The script is 13,248 lines, 612 kB that every start reads and hashes to find the module kept for them (`--timings`: 0.46 ms), and a compiled program carries its own"
-
-[[gap]]
-side = "run"
 program = "strbuild"
 cig = "main"
-most = 1.5  # measured 1.13
-cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.5 on a script that runs for 1.5, with nothing in it to compile"
+most = 1.4  # measured 1.09
+cause = "the start of `cig run` against a compiled program's: 1.06 ms and 0.99 on a script that runs for 1.0, with nothing in it to compile"
 
 [[gap]]
 side = "run"
-program = "strings"
+program = "regex-ish"
 cig = "main"
-most = 1.4  # measured 1.07, in one run of four
-cause = "the start of `cig run` against a compiled program's: 5.0 ms and 4.7"
+most = 1.4  # measured 1.08, in two runs of three
+cause = "the same machine instructions, and 157 page faults more (1,129 against 973): 52 are the start's, and the rest are where the allocator's first pages lie: 8.1 ms and 7.5"
 
 [[gap]]
 side = "build"

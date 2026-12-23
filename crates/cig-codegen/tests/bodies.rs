@@ -1948,53 +1948,53 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
-        (634, 1_329_709_227_079_192_622),
-        (544, 17_927_778_093_317_445_856),
+        (634, 18_100_244_027_196_617_446),
+        (544, 2_513_864_472_687_224_696),
     ),
     (
         "mod",
-        (448, 14_764_895_089_317_169_008),
-        (376, 6_900_889_998_067_703_964),
+        (448, 14_834_561_791_637_977_840),
+        (376, 13_845_525_991_955_431_352),
     ),
     (
         "eq",
-        (676, 11_949_508_448_077_748_391),
-        (600, 30_839_540_325_792_731),
+        (676, 17_998_459_734_513_343_279),
+        (600, 5_491_085_217_916_649_063),
     ),
     (
         "lt",
-        (663, 10_908_774_180_052_599_034),
-        (568, 17_525_997_240_049_565_610),
+        (663, 3_961_025_761_215_109_474),
+        (568, 15_571_658_849_255_224_154),
     ),
     (
         "addk",
-        (528, 16_522_017_487_938_352_507),
-        (448, 732_764_025_198_081_917),
+        (528, 607_519_100_975_608_411),
+        (448, 2_295_455_154_335_595_877),
     ),
     (
         "neg",
-        (496, 11_641_206_310_187_584_452),
-        (424, 313_652_273_721_647_297),
+        (496, 14_724_082_025_685_235_428),
+        (424, 10_497_869_990_206_556_449),
     ),
     (
         "ltj",
-        (1025, 5_217_087_618_541_970_558),
-        (916, 6_472_419_326_750_324_978),
+        (1025, 2_304_892_151_805_815_654),
+        (916, 13_675_373_023_707_201_634),
     ),
     (
         "nej",
-        (1138, 4_156_266_206_194_717_039),
-        (976, 2_931_305_544_799_432_632),
+        (1138, 12_492_418_676_460_505_559),
+        (976, 11_623_969_638_087_153_188),
     ),
     (
         "read",
-        (464, 4_403_250_059_479_496_108),
-        (400, 3_543_557_180_212_629_070),
+        (464, 12_918_573_706_037_414_903),
+        (396, 406_545_801_408_258_447),
     ),
     (
         "write",
-        (441, 10_839_457_483_848_177_840),
-        (384, 12_633_388_645_416_824_652),
+        (439, 15_028_452_791_504_424_185),
+        (380, 504_824_839_152_871_952),
     ),
 ];
 
@@ -2051,8 +2051,8 @@ const GENERATOR: &str = "0.3.0";
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 2] = [
-    (591, 5_633_645_308_371_957_532),
-    (520, 17_834_458_465_115_840_446),
+    (591, 9_994_485_999_039_043_260),
+    (520, 11_186_609_395_883_980_514),
 ];
 
 #[test]
@@ -2082,8 +2082,8 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 }
 
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint.
-const X86_64_SUM_LOOP: (usize, u64) = (1178, 8_486_039_898_475_004_195);
-const AARCH64_SUM_LOOP: (usize, u64) = (976, 7_354_651_981_099_289_376);
+const X86_64_SUM_LOOP: (usize, u64) = (1178, 11_056_159_857_484_954_611);
+const AARCH64_SUM_LOOP: (usize, u64) = (976, 8_902_451_972_584_656_476);
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
 /// frame, with a host that records what the body asks of the runtime.
@@ -2466,11 +2466,11 @@ mod runs {
         assert!(matches!(frame[2], Value::Int(5)), "{}", frame[2].repr());
         assert!(host.again_calls.is_empty());
         // An int and a float, as two floats.
-        let mut frame = vec![Value::Int(2), Value::Float(0.5), Value::Null];
+        let mut frame = vec![Value::Int(2), Value::float(0.5), Value::Null];
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::At(1));
         assert!(
-            matches!(frame[2], Value::Float(v) if v == 2.5),
+            matches!(frame[2], Value::Float(v) if v.get() == 2.5),
             "{}",
             frame[2].repr()
         );
@@ -2907,7 +2907,7 @@ mod runs {
                         frame[2].repr()
                     ),
                     false => assert!(
-                        matches!(frame[2], Value::Float(q) if q.to_bits() == (a as f64 / b as f64).to_bits()),
+                        matches!(frame[2], Value::Float(q) if q.get().to_bits() == (a as f64 / b as f64).to_bits()),
                         "{mode:?}: {a} / {b} = {}",
                         frame[2].repr()
                     ),
@@ -2928,11 +2928,11 @@ mod runs {
             }
             // An int by a float and a float by an int are floats, and
             // a float by zero is the interpreter's.
-            let mut frame = vec![Value::Int(7), Value::Float(2.0), Value::Null];
+            let mut frame = vec![Value::Int(7), Value::float(2.0), Value::Null];
             let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
             assert_eq!(stop, Stop::At(1));
-            assert!(matches!(frame[2], Value::Float(q) if q == 3.5));
-            let mut frame = vec![Value::Float(7.0), Value::Int(0), Value::Null];
+            assert!(matches!(frame[2], Value::Float(q) if q.get() == 3.5));
+            let mut frame = vec![Value::float(7.0), Value::Int(0), Value::Null];
             host.again_calls.clear();
             host.again_returns = vec![Stop::Raised(0)];
             let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
@@ -2970,11 +2970,11 @@ mod runs {
         for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&count_true(), Rule::Loops, mode);
             let items = list_of(vec![
-                Value::Bool(true),
-                Value::Bool(false),
+                Value::bool(true),
+                Value::bool(false),
                 Value::Int(7),
                 Value::Null,
-                Value::Float(0.5),
+                Value::float(0.5),
             ]);
             let mut frame = counting(items, 0, 0);
             let mut host = Recording::default();
@@ -3007,7 +3007,7 @@ mod runs {
         // puts it in the item's register. The loop goes on in machine
         // code, to the `testn` of the string, which is the
         // interpreter's (scripted to leave the loop).
-        let items = list_of(vec![Value::Bool(true), Value::Str("s".into())]);
+        let items = list_of(vec![Value::bool(true), Value::Str("s".into())]);
         let mut frame = counting(items, 0, 0);
         let mut host = Recording {
             again_returns: vec![Stop::At(9)],
@@ -3030,7 +3030,7 @@ mod runs {
         );
         // A count below zero is no item: the loop is over, with nothing
         // written.
-        let mut frame = counting(list_of(vec![Value::Bool(true)]), -1, 0);
+        let mut frame = counting(list_of(vec![Value::bool(true)]), -1, 0);
         let mut host = Recording::default();
         let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(9));
@@ -3178,10 +3178,10 @@ mod runs {
         // Floats come out as floats, and the add takes them.
         let (code, rows) = load(&sum_list(), Rule::Loops, Mode::Promoted);
         let floats = vec![
-            Value::Float(0.5),
-            Value::Float(1.5),
+            Value::float(0.5),
+            Value::float(1.5),
             Value::Int(2),
-            Value::Float(4.0),
+            Value::float(4.0),
         ];
         let mut frame = summing(list_of(floats), 0, 0);
         let mut host = Recording::default();
@@ -3192,7 +3192,7 @@ mod runs {
         assert_eq!(stop, Stop::At(10));
         assert!(host.again_calls.is_empty());
         assert!(
-            matches!(frame[1], Value::Float(v) if v == 8.0),
+            matches!(frame[1], Value::Float(v) if v.get() == 8.0),
             "{}",
             frame[1].repr()
         );
@@ -3267,8 +3267,8 @@ mod runs {
             let (code, rows) = load(&fill_list(), Rule::Loops, mode);
             let mut frame = filling(list_of(vec![
                 Value::Null,
-                Value::Bool(true),
-                Value::Float(2.5),
+                Value::bool(true),
+                Value::float(2.5),
                 Value::Int(-1),
             ]));
             let mut host = Recording::default();
@@ -3432,7 +3432,7 @@ mod runs {
         // The limit's own bits under another tag are another value.
         let mut frame = vec![Value::Null; 6];
         let mut host = scribbling();
-        host.quick_returns[0] = (1, Some((2, Value::Float(f64::from_bits(4)))));
+        host.quick_returns[0] = (1, Some((2, Value::float(f64::from_bits(4)))));
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::Defect(7));
     }
@@ -3646,7 +3646,7 @@ mod runs {
         for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
             for (said, m, at) in [("window", &in_window, 2), ("list", &named, 3)] {
                 let (code, rows) = load(m, Rule::Every, mode);
-                for (x, want) in [(Value::Int(16), "4.0"), (Value::Float(2.25), "1.5")] {
+                for (x, want) in [(Value::Int(16), "4.0"), (Value::float(2.25), "1.5")] {
                     let mut frame = vec![Value::Null; 4];
                     frame[at] = x;
                     let mut asked = host();
@@ -3691,7 +3691,7 @@ mod runs {
             let (code, rows) = load(&root(call, list), Rule::Every, Mode::Promoted);
             let mut frame = vec![Value::Null, Value::Null, Value::Int(9), Value::Int(16)];
             let mut asked = Recording {
-                quick_returns: vec![(1, Some((1, Value::Bool(true))))],
+                quick_returns: vec![(1, Some((1, Value::bool(true))))],
                 ..Recording::default()
             };
             enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
@@ -3854,7 +3854,7 @@ mod runs {
     /// map of shape `shape`, as the runtime writes it: the field's value is
     /// `place` entries, each a key and a value, from the map's first.
     fn found(shape: u32, place: u16) -> u64 {
-        let entry = std::mem::size_of::<(std::rc::Rc<str>, Value)>() as u16;
+        let entry = std::mem::size_of::<(cigscript::value::Text, Value)>() as u16;
         cig_native::layout::field_cell(shape, place * entry, place)
     }
 
@@ -3862,7 +3862,7 @@ mod runs {
     fn a_field_is_read_and_written_where_it_lies_once_its_site_knows_the_maps_shape() {
         for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&sum_fields(), Rule::Loops, mode);
-            let m = record(&[("x", Value::Float(2.5)), ("y", Value::Int(0))]);
+            let m = record(&[("x", Value::float(2.5)), ("y", Value::Int(0))]);
             let shape = shape_of(&m);
             assert_ne!(shape, cigscript::shape::NONE);
             let mut frame = summing_fields(m.clone(), Value::Int(0), 0);
@@ -3878,7 +3878,7 @@ mod runs {
             let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(10), "{mode:?}");
             assert!(
-                matches!(frame[1], Value::Float(v) if v == 10.0),
+                matches!(frame[1], Value::Float(v) if v.get() == 10.0),
                 "{mode:?}: {}",
                 frame[1].repr()
             );
@@ -3900,7 +3900,7 @@ mod runs {
     #[test]
     fn a_field_whose_site_has_not_seen_the_maps_shape_is_the_runtimes_to_find() {
         let (code, rows) = load(&sum_fields(), Rule::Loops, Mode::Promoted);
-        let m = record(&[("x", Value::Float(2.5)), ("y", Value::Int(0))]);
+        let m = record(&[("x", Value::float(2.5)), ("y", Value::Int(0))]);
         let shape = shape_of(&m);
         let mut frame = summing_fields(m.clone(), Value::Int(0), 0);
         // The cells are zero: no shape. The runtime runs each field
@@ -3909,7 +3909,7 @@ mod runs {
         // failed guess.
         let turn = |n: usize| -> Vec<(u32, Option<(u32, Value)>)> {
             (0..n)
-                .flat_map(|_| [(1, Some((6, Value::Float(2.5)))), (1, None)])
+                .flat_map(|_| [(1, Some((6, Value::float(2.5)))), (1, None)])
                 .collect()
         };
         let mut host = Recording {
@@ -3920,13 +3920,13 @@ mod runs {
         assert_eq!(stop, Stop::At(10));
         assert_eq!(host.quick_calls, vec![6, 8, 6, 8, 6, 8, 6, 8]);
         assert!(host.again_calls.is_empty(), "{:?}", host.again_calls);
-        assert!(matches!(frame[1], Value::Float(v) if v == 10.0));
+        assert!(matches!(frame[1], Value::Float(v) if v.get() == 10.0));
         // The map stayed in view through all of it: the runtime wrote
         // a register and a value, and moved nothing.
         assert_eq!(host.fields_calls, vec![0]);
         // A site that knows another shape is no better off: the same
         // fields in another order are another map to it.
-        let other = record(&[("y", Value::Int(0)), ("x", Value::Float(2.5))]);
+        let other = record(&[("y", Value::Int(0)), ("x", Value::float(2.5))]);
         assert_ne!(shape_of(&other), shape);
         let mut frame = summing_fields(other, Value::Int(0), 3);
         let mut sites = vec![0; 256];
@@ -3965,7 +3965,7 @@ mod runs {
         assert_eq!(stop, Stop::At(10));
         assert_eq!((host.quick_calls, host.again_calls), (vec![6], vec![6]));
         // A string where the write goes: the runtime frees it.
-        let m = record(&[("x", Value::Float(1.0)), ("y", Value::Str("old".into()))]);
+        let m = record(&[("x", Value::float(1.0)), ("y", Value::Str("old".into()))]);
         let mut frame = summing_fields(m.clone(), Value::Int(0), 3);
         let mut host = Recording {
             quick_returns: vec![(1, None)],
@@ -3984,7 +3984,7 @@ mod runs {
         let mut entries = cigscript::shape::Entries::new();
         for (name, value) in [
             ("z", Value::Null),
-            ("x", Value::Float(1.0)),
+            ("x", Value::float(1.0)),
             ("y", Value::Int(0)),
         ] {
             entries.add_field(name, value);
@@ -3993,7 +3993,7 @@ mod runs {
         assert_eq!(entries.shape(), cigscript::shape::NONE);
         let mut frame = summing_fields(Value::record(entries), Value::Int(0), 3);
         let mut host = Recording {
-            quick_returns: vec![(1, Some((6, Value::Float(1.0)))), (1, None)],
+            quick_returns: vec![(1, Some((6, Value::float(1.0)))), (1, None)],
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
@@ -4015,7 +4015,7 @@ mod runs {
     #[test]
     fn an_instruction_the_runtime_raised_in_ends_the_body_with_its_error() {
         let (code, rows) = load(&sum_fields(), Rule::Loops, Mode::Promoted);
-        let m = record(&[("x", Value::Float(2.5)), ("y", Value::Int(0))]);
+        let m = record(&[("x", Value::float(2.5)), ("y", Value::Int(0))]);
         let mut frame = summing_fields(m, Value::Int(7), 1);
         let mut host = Recording {
             quick_returns: vec![(2, None)],
@@ -4092,7 +4092,7 @@ mod runs {
     fn entering(r5: Value, r10: Value) -> Vec<Value> {
         let mut frame = ints(&[0, 0, 3, 1, 0]);
         frame.push(r5);
-        frame.extend([Value::str("x"), Value::Null, Value::Bool(true)]);
+        frame.extend([Value::str("x"), Value::Null, Value::bool(true)]);
         frame.push(Value::Int(0));
         frame.push(r10);
         frame
@@ -4138,7 +4138,7 @@ mod runs {
     #[test]
     fn a_scratch_register_that_owns_nothing_asks_the_runtime_for_nothing() {
         let (code, rows) = load(&two_loops(), Rule::Loops, Mode::Promoted);
-        let mut frame = entering(Value::Int(77), Value::Float(1.5));
+        let mut frame = entering(Value::Int(77), Value::float(1.5));
         frame[6] = Value::Null;
         let mut host = Recording::default();
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
@@ -4225,25 +4225,28 @@ mod runs {
         for mode in [Mode::Promoted, Mode::Checked] {
             let (code, rows) = load(&sum_loop(), Rule::Loops, mode);
             let mut frame = at_the_loop(0, 0);
-            frame[0] = Value::Float(1.5);
+            frame[0] = Value::float(1.5);
             let mut host = Recording::default();
             let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
             assert!(
                 matches!(stop, Stop::Defect(5) | Stop::Defect(6)),
                 "{mode:?}: {stop:?}"
             );
-            assert!(matches!(frame[0], Value::Float(v) if v == 1.5), "untouched");
+            assert!(
+                matches!(frame[0], Value::Float(v) if v.get() == 1.5),
+                "untouched"
+            );
         }
         // Read with its tag at every instruction, the same frame is no
         // defect: the add's inline form takes two numbers.
         let (code, rows) = load(&sum_loop(), Rule::Loops, Mode::Frame);
         let mut frame = at_the_loop(0, 9);
-        frame[0] = Value::Float(1.5);
+        frame[0] = Value::float(1.5);
         let mut host = Recording::default();
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(8));
         assert!(
-            matches!(frame[0], Value::Float(v) if v == 10.5),
+            matches!(frame[0], Value::Float(v) if v.get() == 10.5),
             "{}",
             frame[0].repr()
         );
@@ -4302,8 +4305,8 @@ mod runs {
             // (which the form compiled with no profile adds inline), and
             // a string.
             for (a, b) in [
-                (Value::Int(2), Value::Float(0.5)),
-                (Value::Float(0.5), Value::Int(2)),
+                (Value::Int(2), Value::float(0.5)),
+                (Value::float(0.5), Value::Int(2)),
                 (text("a"), Value::Int(3)),
                 (Value::Int(3), text("a")),
             ] {
@@ -4360,10 +4363,10 @@ mod runs {
                 ([0].as_slice(), [0].as_slice())
             );
             // And two numbers of either kind are added inline.
-            let frame = vec![Value::Int(2), Value::Float(0.5), Value::Null];
+            let frame = vec![Value::Int(2), Value::float(0.5), Value::Null];
             let (_, frame, host) = once(&m, Mode::Promoted, profile, frame, 1);
             assert!(
-                matches!(frame[2], Value::Float(v) if v == 2.5),
+                matches!(frame[2], Value::Float(v) if v.get() == 2.5),
                 "{}",
                 frame[2].repr()
             );
@@ -4387,9 +4390,9 @@ mod runs {
             once(&m, Mode::Frame, Some(p), vec![a, b, Value::Null], 1)
         };
         let floats = guess(TagSet::FLOAT, TagSet::FLOAT);
-        let (_, frame, host) = run(&floats, Value::Float(2.5), Value::Float(0.5));
+        let (_, frame, host) = run(&floats, Value::float(2.5), Value::float(0.5));
         assert!(
-            matches!(frame[2], Value::Float(v) if v == 2.0),
+            matches!(frame[2], Value::Float(v) if v.get() == 2.0),
             "{}",
             frame[2].repr()
         );
@@ -4401,14 +4404,14 @@ mod runs {
         );
         assert!(matches!(frame[2], Value::Null));
         let mixed = guess(TagSet::INT, TagSet::FLOAT);
-        let (_, frame, host) = run(&mixed, Value::Int(2), Value::Float(0.5));
+        let (_, frame, host) = run(&mixed, Value::Int(2), Value::float(0.5));
         assert!(
-            matches!(frame[2], Value::Float(v) if v == 1.5),
+            matches!(frame[2], Value::Float(v) if v.get() == 1.5),
             "{}",
             frame[2].repr()
         );
         assert!(host.again_calls.is_empty());
-        let (_, _, host) = run(&mixed, Value::Float(0.5), Value::Int(2));
+        let (_, _, host) = run(&mixed, Value::float(0.5), Value::Int(2));
         assert_eq!(
             (host.again_calls.as_slice(), host.quick_calls.len()),
             ([0].as_slice(), 0)
@@ -4419,7 +4422,7 @@ mod runs {
             &m,
             Mode::Frame,
             Some(&floats),
-            vec![Value::Float(1.0), Value::Float(0.0), Value::Null],
+            vec![Value::float(1.0), Value::float(0.0), Value::Null],
             1,
         );
         assert_eq!(
@@ -4459,11 +4462,11 @@ mod runs {
                 &m,
                 Mode::Frame,
                 Some(&p),
-                vec![Value::Float(0.5), Value::Null],
+                vec![Value::float(0.5), Value::Null],
                 1,
             );
             assert!(
-                matches!(frame[1], Value::Float(v) if v == 1.5),
+                matches!(frame[1], Value::Float(v) if v.get() == 1.5),
                 "{}",
                 frame[1].repr()
             );
@@ -4496,7 +4499,7 @@ mod runs {
         );
         assert!(matches!(frame[1], Value::Int(-7)), "{}", frame[1].repr());
         assert!(host.again_calls.is_empty());
-        for miss in [Value::Float(1.5), Value::Int(i64::MIN), text("a")] {
+        for miss in [Value::float(1.5), Value::Int(i64::MIN), text("a")] {
             let (_, frame, host) = once(&m, Mode::Frame, Some(&p), vec![miss, Value::Null], 1);
             assert_eq!(
                 (host.again_calls.as_slice(), host.quick_calls.len()),
@@ -4521,7 +4524,7 @@ mod runs {
             let (stop, frame, host) = once(&m, Mode::Frame, Some(&ints), ints_of(&[a, b]), 1);
             assert_eq!(stop, Stop::At(1), "{op:?}");
             assert!(
-                matches!(frame[2], Value::Bool(v) if v == want),
+                matches!(frame[2], Value::Bool(v) if v.get() == want),
                 "{op:?} {a} {b}: {}",
                 frame[2].repr()
             );
@@ -4533,7 +4536,7 @@ mod runs {
             // compares them inline; so do two strings, which that form
             // hands to `quick`.
             for (x, y) in [
-                (Value::Float(1.0), Value::Float(2.0)),
+                (Value::float(1.0), Value::float(2.0)),
                 (text("a"), text("b")),
             ] {
                 let said = format!("{op:?}: {} and {}", x.repr(), y.repr());
@@ -4563,7 +4566,7 @@ mod runs {
             &m,
             Mode::Frame,
             Some(&floats),
-            vec![Value::Float(f64::NAN), Value::Float(1.0), Value::Null],
+            vec![Value::float(f64::NAN), Value::float(1.0), Value::Null],
             1,
         );
         assert_eq!(
@@ -4595,7 +4598,7 @@ mod runs {
                 &m,
                 Mode::Frame,
                 Some(&ints),
-                vec![Value::Float(1.0), Value::Float(2.0), Value::Null],
+                vec![Value::float(1.0), Value::float(2.0), Value::Null],
                 3,
             );
             assert_eq!(host.again_calls, vec![0], "{op:?}: floats miss");
@@ -4763,7 +4766,7 @@ mod runs {
         let floats = || {
             list_of(vec![
                 Value::Int(1),
-                Value::Float(0.5),
+                Value::float(0.5),
                 Value::Int(2),
                 Value::Int(3),
             ])
@@ -4823,9 +4826,9 @@ mod runs {
                 let (code, rows) = load(&m, Rule::Every, mode);
                 // A string machine code has no `not` for: the runtime
                 // runs the instruction and writes its answer.
-                let mut frame = vec![text("s"), Value::Null, Value::Bool(true), text("t")];
+                let mut frame = vec![text("s"), Value::Null, Value::bool(true), text("t")];
                 let mut host = Recording {
-                    quick_returns: vec![(1, Some((1, Value::Bool(wrote))))],
+                    quick_returns: vec![(1, Some((1, Value::bool(wrote))))],
                     ..Recording::default()
                 };
                 let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
@@ -4844,10 +4847,10 @@ mod runs {
             // where the frame stands and the interpreter does.
             for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
                 let (code, rows) = load(&m, Rule::Every, mode);
-                let mut frame = vec![text("s"), Value::Null, Value::Bool(true), text("t")];
+                let mut frame = vec![text("s"), Value::Null, Value::bool(true), text("t")];
                 let mut host = Recording {
                     again_returns: vec![Stop::At(3)],
-                    again_writes: vec![(1, Value::Bool(wrote))],
+                    again_writes: vec![(1, Value::bool(wrote))],
                     ..Recording::default()
                 };
                 let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
@@ -4871,8 +4874,8 @@ mod runs {
             let mut frame = vec![
                 text("s"),
                 Value::Null,
-                Value::Bool(true),
-                Value::Bool(false),
+                Value::bool(true),
+                Value::bool(false),
             ];
             let mut host = Recording::default();
             let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
@@ -4902,12 +4905,12 @@ mod runs {
                     let mut frame = frame();
                     let mut host = match by_again {
                         false => Recording {
-                            quick_returns: vec![(1, Some((reg, Value::Bool(wrote))))],
+                            quick_returns: vec![(1, Some((reg, Value::bool(wrote))))],
                             ..Recording::default()
                         },
                         true => Recording {
                             again_returns: vec![Stop::At(pc + 1)],
-                            again_writes: vec![(reg, Value::Bool(wrote))],
+                            again_writes: vec![(reg, Value::bool(wrote))],
                             ..Recording::default()
                         },
                     };
@@ -4952,7 +4955,7 @@ mod runs {
                 vec![
                     text("s"),
                     Value::Null,
-                    Value::Bool(true),
+                    Value::bool(true),
                     text("a"),
                     text("b"),
                 ]
@@ -5018,9 +5021,9 @@ mod runs {
             for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
                 let said = format!("{mode:?}, again: {by_again}");
                 let (code, rows) = load(&m, Rule::Every, mode);
-                let mut frame = vec![text("a"), Value::Bool(true), text("a")];
+                let mut frame = vec![text("a"), Value::bool(true), text("a")];
                 frame.resize(8, Value::Null);
-                let answers = [(7, Value::Bool(false)), (7, Value::Bool(true))];
+                let answers = [(7, Value::bool(false)), (7, Value::bool(true))];
                 let mut host = match by_again {
                     false => Recording {
                         quick_returns: answers.iter().cloned().map(|w| (1, Some(w))).collect(),
@@ -5070,7 +5073,7 @@ mod runs {
         ));
         let window = |step: i64| {
             vec![
-                Value::Bool(true),
+                Value::bool(true),
                 Value::Int(5),
                 Value::Int(20),
                 Value::Int(step),
@@ -5130,7 +5133,7 @@ mod runs {
                 Instr::abc(Op::RET, 1, 0, 0),
             ],
         ));
-        let frame = || vec![Value::Null, Value::Int(7), Value::Bool(true), text("t")];
+        let frame = || vec![Value::Null, Value::Int(7), Value::bool(true), text("t")];
         the_runtimes_answer_goes_on(&m, &frame, (2, 1, 3), "not over a held bool");
     }
 
@@ -5143,7 +5146,7 @@ mod runs {
     }
 
     fn floats_of(values: &[f64]) -> Vec<Value> {
-        values.iter().map(|v| Value::Float(*v)).collect()
+        values.iter().map(|v| Value::float(*v)).collect()
     }
 
     /// The frame of `scale` as the call makes it.
@@ -5164,12 +5167,12 @@ mod runs {
     #[test]
     fn a_held_guess_that_holds_runs_in_machine_code_to_the_end() {
         let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::float(2.0));
         let mut host = Recording::default();
         let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(11), "the return is the VM's");
         assert!(
-            matches!(frame[2], Value::Float(v) if v == 12.0),
+            matches!(frame[2], Value::Float(v) if v.get() == 12.0),
             "{}",
             frame[2].repr()
         );
@@ -5202,7 +5205,7 @@ mod runs {
         // The loop's landing reads the argument, the sum and the
         // window: turn 1, with a string where the float was.
         let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), text("two"));
-        frame[2] = Value::Float(2.0);
+        frame[2] = Value::float(2.0);
         for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
             frame[r] = Value::Int(v);
         }
@@ -5216,7 +5219,7 @@ mod runs {
         // A sum that is no float there is a fact that rests on the
         // guesses (the pass derived it from them): a leave too, and no
         // defect.
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::float(2.0));
         frame[2] = Value::Int(2);
         for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
             frame[r] = Value::Int(v);
@@ -5238,8 +5241,8 @@ mod runs {
     #[test]
     fn a_result_of_another_type_leaves_at_the_next_pc_and_the_next_turn_comes_back() {
         let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
-        let xs = list_of(vec![Value::Float(1.0), Value::Int(7), Value::Float(3.0)]);
-        let mut frame = scaling(xs, Value::Float(2.0));
+        let xs = list_of(vec![Value::float(1.0), Value::Int(7), Value::float(3.0)]);
+        let mut frame = scaling(xs, Value::float(2.0));
         let mut host = Recording::default();
         let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(7), "the pc after the read");
@@ -5257,8 +5260,8 @@ mod runs {
         );
         // The interpreter runs the rest of the turn: the product, the
         // sum, the `forloop`.
-        frame[8] = Value::Float(14.0);
-        frame[2] = Value::Float(16.0);
+        frame[8] = Value::float(14.0);
+        frame[2] = Value::float(16.0);
         frame[3] = Value::Int(2);
         frame[6] = Value::Int(2);
         let mut host = Recording::default();
@@ -5266,7 +5269,7 @@ mod runs {
         assert_eq!(stop, Stop::At(11), "the last turn ran in machine code");
         assert!(!marked(&ctx));
         assert!(
-            matches!(frame[2], Value::Float(v) if v == 22.0),
+            matches!(frame[2], Value::Float(v) if v.get() == 22.0),
             "{}",
             frame[2].repr()
         );
@@ -5335,7 +5338,7 @@ mod runs {
         assert!(!marked(&ctx));
         // A float, which machine code copies, and a string, which the
         // runtime puts in the item's register.
-        for odd in [Value::Float(0.5), text("s")] {
+        for odd in [Value::float(0.5), text("s")] {
             let said = odd.repr();
             let items = list_of(vec![Value::Int(1), odd, Value::Int(2)]);
             let mut frame = walking(items, 0, 0);
@@ -5448,7 +5451,7 @@ mod runs {
         // Turn 1, as the interpreter leaves the frame at pc 45.
         let mut frame = vec![
             Value::Null,
-            Value::Float(1.5),
+            Value::float(1.5),
             Value::Int(10),
             Value::Int(1),
             Value::Int(3),
@@ -5505,9 +5508,9 @@ mod runs {
             vec![1]
         );
         let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&p));
-        let framed = |r3: Value| vec![Value::Null, Value::Null, Value::Bool(true), r3, Value::Null];
+        let framed = |r3: Value| vec![Value::Null, Value::Null, Value::bool(true), r3, Value::Null];
         // Inline, and a float: on to the sum.
-        let mut frame = framed(Value::Float(1.5));
+        let mut frame = framed(Value::float(1.5));
         let mut host = Recording::default();
         let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::At(4));
@@ -5525,7 +5528,7 @@ mod runs {
         // form for) and wrote a float: that float goes on to the sum.
         let mut frame = framed(text("x"));
         let mut host = Recording {
-            quick_returns: vec![(1, Some((1, Value::Float(2.5))))],
+            quick_returns: vec![(1, Some((1, Value::float(2.5))))],
             ..Recording::default()
         };
         let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
@@ -5638,7 +5641,7 @@ mod runs {
         let kept = kept.clone();
         let mut frame = vec![Value::Null; 13];
         frame[1] = Value::Int(0);
-        frame[2] = Value::Bool(true);
+        frame[2] = Value::bool(true);
         frame[6] = list_of(ints(&[20]));
         for (r, v) in [(8, 0), (9, 2), (10, 1), (11, 0)] {
             frame[r] = Value::Int(v);
@@ -5742,8 +5745,8 @@ mod runs {
     /// The frame of [`scale_twice`] where its second turn starts, with
     /// `p` in the product's register.
     fn second_turn(p: Value) -> Vec<Value> {
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
-        frame[2] = Value::Float(2.0);
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::float(2.0));
+        frame[2] = Value::float(2.0);
         for (r, v) in [(3, 1), (4, 3), (5, 1), (6, 1)] {
             frame[r] = Value::Int(v);
         }
@@ -5771,7 +5774,7 @@ mod runs {
             (text("left"), vec![8]),
             (Value::Int(5), vec![]),
             (Value::Null, vec![]),
-            (Value::Float(4.0), vec![]),
+            (Value::float(4.0), vec![]),
         ] {
             let was = left.repr();
             let mut frame = second_turn(left);
@@ -5781,7 +5784,7 @@ mod runs {
             assert!(!marked(&ctx), "{was}: no leave");
             assert_eq!(host.clear_calls, freed, "{was}");
             assert!(
-                matches!(frame[2], Value::Float(v) if v == 12.0),
+                matches!(frame[2], Value::Float(v) if v.get() == 12.0),
                 "{was}: {}",
                 frame[2].repr()
             );
@@ -5811,7 +5814,7 @@ mod runs {
     #[test]
     fn a_way_out_stores_the_registers_that_are_read_again_and_no_other() {
         let (code, rows) = load_from(&scale(), Rule::Every, Mode::Promoted, Some(&scale_seen()));
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::float(2.0));
         let mut host = Recording::default();
         let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(11));
@@ -5824,7 +5827,7 @@ mod runs {
         // With no profile the same: what is stored is what is read
         // again, whatever the types rest on.
         let (code, rows) = load(&scale(), Rule::Every, Mode::Promoted);
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::float(2.0));
         let mut host = Recording::default();
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(11));
@@ -5849,7 +5852,7 @@ mod runs {
             Mode::Promoted,
             Some(&scale_twice_seen()),
         );
-        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0])), Value::Float(2.0));
+        let mut frame = scaling(list_of(floats_of(&[1.0, 2.0])), Value::float(2.0));
         let mut host = Recording {
             again_returns: vec![Stop::Raised(7)],
             ..Recording::default()
@@ -5876,8 +5879,8 @@ mod runs {
         // the list, none taken yet, the sum at 0.0.
         let mut frame = vec![
             Value::Null,
-            Value::Bool(false),
-            Value::Float(0.0),
+            Value::bool(false),
+            Value::float(0.0),
             Value::Null,
             list_of(vec![text("a"), text("b"), text("c")]),
             Value::Int(0),
@@ -6004,7 +6007,7 @@ mod runs {
         let mut frame = vec![
             Value::Int(i64::MIN),
             Value::Int(1),
-            Value::Bool(true),
+            Value::bool(true),
             Value::Null,
             Value::Null,
         ];

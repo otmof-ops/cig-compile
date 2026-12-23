@@ -5,6 +5,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Registers of 16 bytes** (otmof-ops/cig-script#369; interface 4 of
+  cig-script's `cig-native`). A value in cig is two words where it was
+  three, so what a body reads and writes lies 16 bytes apart. The generator
+  asks `cig-native` for the layout, and nothing in it changed: a body is as
+  long as it was and names other offsets, and one that indexes a list is 2
+  to 4 bytes shorter. Timed in turn with the pair before, over 25 programs,
+  a script that has warmed itself takes 0.88 of the cycles it took, and a
+  plain build 0.88. `cig-cherry --versions` says `interface 4`: a cig of
+  interface 3 does not take this compiler's code, nor a cig of 4 the code of
+  an older one.
+  - The pinned cig also starts in 0.79 of the time
+    (otmof-ops/cig-script#370), and a compiled program in 0.94.
+  - `bench/auto.toml` was measured again on this pair. `cig run` is at 1.03
+    of the best path over the 25 programs, where it was at 1.05, and four of
+    its rows went.
+  - `docs/research/data/plan-costs` has three programs more: a field of a
+    record in a list read and written, and a list in a list (#150).
+
 - **No program carries bytecode its runtime cannot read** (`E1012`,
   decision 0012). A cigcompile built from this repository between two
   releases of cig writes the bytecode of cig's source, and cig 1.26.0's

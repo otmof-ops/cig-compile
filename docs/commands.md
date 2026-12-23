@@ -631,11 +631,11 @@ a value a line with one space between them, and exits `0`:
 ```
 cig-cherry 0.6.0
 cigscript 1.26.0
-lowering 2
+lowering 5
 level 1
-bytecode 2
+bytecode 3
 section 2
-interface 3
+interface 4
 profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64

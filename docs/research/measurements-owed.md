@@ -178,9 +178,9 @@ Taken off the owed list since the independent data run (`data/census/README.md`,
 
 [studies/11-the-value-layout.md](studies/11-the-value-layout.md)
 
-- **NaN-boxed 8 against tagged-16 against today's 24,** on `nbody`, `fannkuch`, `mandel`, `trees`, `sieve`, `loop`, counting callgrind machine instructions and peak RSS; decides the 15% threshold in #35 (entries 3, 15).
+- **NaN-boxed 8 against tagged-16 against today's 24,** on `nbody`, `fannkuch`, `mandel`, `trees`, `sieve`, `loop`, counting callgrind machine instructions and peak RSS; decides the 15% threshold in #35 (entries 3, 15). (Tagged-16 against 24 is measured, in cig-script's decision 0010, and built. NaN-boxed 8 is still owed.)
 - **Paired-tag test on `num_add`,** before and after ordering `Value::Int` at discriminant 0, on `nbody`, `loop`, `fib`; decides entry 5's adaptation.
-- **A copy of a 16-byte tagged `Value` through two registers,** against three words through memory for the 24-byte `Value`, on `fib` and on `loop`; decides entry 8.
+- **A copy of a 16-byte tagged `Value` through two registers,** against three words through memory for the 24-byte `Value`, on `fib` and on `loop`; decides entry 8. (Measured 2026-12-23, cig-script's decision 0010: on the VM `fib` takes 0.93 of its cycles and `loop` 0.85, and 21 compute programs 0.81; on the tree-walker 0.58, 0.68 and 0.73. The size alone gave nothing: rustc passes a value in two registers only when every kind's payload is one whole number or pointer, so a float is kept as its bits.)
 - **The immortal-constants path on cigo,** against the baseline cigo start-up (`data/census/report.md` finding 6's 2,323 lists, 804 maps, 662 closures built every call); decides entry 12.
 
 ## V8 and JavaScriptCore: feedback, tiers, leaving optimized code, and a lighter back end
