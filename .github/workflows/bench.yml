@@ -33,20 +33,26 @@ jobs:
           python-version: "3.13"
       - run: cargo build --release
       - run: cargo build --release --bin cig-runtime --features alloc-count --target-dir target-alloc
+      # The programs are built on cig's release, or on the pinned cig where that is no release's
+      # and may write bytecode the release does not read.
+      - name: the pinned cig's static runtime, where it is no release's
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: bash ci/pinned-runtime.sh
       - name: bench --ref
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          ./target/release/cigcompile bench --ref --markdown --alloc target-alloc/release/cig-runtime | tee -a "$GITHUB_STEP_SUMMARY"
+          ./target/release/cigcompile bench --ref --markdown ${PINNED_RUNTIME:+--runtime "$PINNED_RUNTIME"} --alloc target-alloc/release/cig-runtime | tee -a "$GITHUB_STEP_SUMMARY"
       - name: tonight's numbers, as JSON
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p history
-          ./target/release/cigcompile bench --runs 10 --alloc target-alloc/release/cig-runtime --json > "history/$(date -u +%F).json"
+          ./target/release/cigcompile bench --runs 10 ${PINNED_RUNTIME:+--runtime "$PINNED_RUNTIME"} --alloc target-alloc/release/cig-runtime --json > "history/$(date -u +%F).json"
       - name: the history so far
         shell: bash
         env:

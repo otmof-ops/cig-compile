@@ -1,0 +1,16 @@
+# Negative zero through several float operations in one function: a
+# product, a sum, a difference and a sign flip. The function is long
+# enough that its typed entry pays for the call into it.
+pull zeros(a, b) {
+  roll p = a * b
+  roll q = p + b
+  roll r = q - a
+  roll s = p * -1.0
+  roll t = s + p
+  roll u = r * t
+  snuff u + p
+}
+
+exhale zeros(0.0, -0.0), zeros(-0.0, 0.0), zeros(-0.0, -0.0)
+exhale zeros(1.0, -0.0), zeros(-0.0, 5.0), zeros(0.0, 0.0)
+exhale zeros(-0.0, -0.0) == 0.0, zeros(1.5, -2.0)

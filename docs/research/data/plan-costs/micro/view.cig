@@ -1,0 +1,16 @@
+# `view`: a list read by a proven int after a stretch. The stretch calls the runtime, so the list's elements are
+# asked for again every turn: `stretch` and `list-get` in one loop, and what is left over is the view.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  f = f % 3.25
+  a = xs[i % 4]
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

@@ -626,16 +626,22 @@ fn build_phases_on_the_fd() {
     }
 }
 
-// ----- the auto gate (otmof-ops/cig-script#339, phase 1) -------------------------
+// ----- the auto gate (otmof-ops/cig-script#339, phases 1 and 3) ------------------
 
 /// `cigcompile --json bench --auto <args>` in the sandbox, its temp folder
 /// the sandbox's own. The sandbox sets `CIG_ENGINE=tree`, as every test
 /// here does, and names with `CIGCOMPILE_RUNTIME` the runtime given:
 /// `--auto` hands neither on.
 fn auto(s: &Sandbox, runtime_variable: &Path, args: &[&str]) -> Output {
+    auto_by(Path::new(CC), s, runtime_variable, args)
+}
+
+/// [`auto`] by another copy of the compiler: a plain build takes the
+/// runtime that lies beside it.
+fn auto_by(compiler: &Path, s: &Sandbox, runtime_variable: &Path, args: &[&str]) -> Output {
     let tmp = s.path().join("tmp");
     fs::create_dir_all(&tmp).unwrap();
-    let mut c = Command::new(CC);
+    let mut c = Command::new(compiler);
     s.env(&mut c);
     c.env("TMPDIR", &tmp)
         .env("CIGCOMPILE_RUNTIME", runtime_variable)
@@ -741,7 +747,11 @@ fn auto_times_every_side_on_one_cig_and_passes() {
     let v = json_of(&o);
     let err = text(&o.stderr);
     assert_eq!(v["auto"], true);
-    assert_eq!(v["settle"], 3);
+    // With no `--settle` a script is given the five runs it takes to have
+    // itself compiled and to run once on what was kept.
+    assert_eq!(v["settle"], 5);
+    assert_eq!(v["settling_warm"], "wait");
+    assert_eq!(v["timed_warm"], "off");
     assert_eq!(v["cig"]["which"], "main");
     assert_eq!(v["cig"]["version"], cigscript::VERSION);
     assert_eq!(v["whole"], false);
@@ -793,7 +803,7 @@ fn auto_times_every_side_on_one_cig_and_passes() {
             p["not_judged"]
         );
         // `run` was a user's run: the sandbox's `CIG_ENGINE=tree` did not
-        // reach it, so after three runs every timed one was on the VM.
+        // reach it, so after its settling runs every timed one was on the VM.
         let engine = p["notes"]["run"].as_str().unwrap_or_default();
         assert!(
             engine.contains("\"engine\":\"vm\"") && engine.contains("in 5 of its 5 timed runs"),
@@ -827,6 +837,38 @@ fn auto_times_every_side_on_one_cig_and_passes() {
             programs[0]["notes"]
         );
     }
+    // What `run` was timed with, as cig says. `hello` is timed as it was:
+    // its runs keep no profile, and no compiler is asked.
+    assert_eq!(
+        programs[0]["self_warmed"]["state"], "not-asked",
+        "{}",
+        programs[0]["self_warmed"]
+    );
+    assert_eq!(programs[0]["self_warmed"]["native"], false);
+    assert_eq!(programs[0]["self_warmed"]["entries_after"], 0);
+    if native {
+        // `loop` is hot: its second run had it compiled, and every timed
+        // run found that native code in the side's own tin.
+        let warmed = &programs[1]["self_warmed"];
+        assert_eq!(warmed["state"], "native", "{warmed}\n{err}");
+        assert_eq!(warmed["native"], true);
+        assert_eq!(warmed["entries_before"], 1, "{warmed}");
+        assert_eq!(warmed["entries_after"], 1, "{warmed}");
+        assert_eq!(v["self_warmed"]["native"], serde_json::json!(["loop"]));
+        assert_eq!(v["self_warmed"]["not-asked"], serde_json::json!(["hello"]));
+        assert!(
+            err.contains("`run` was timed with native code its own runs had compiled on 1 of 2 programs (loop)"),
+            "{err}"
+        );
+        assert!(
+            err.contains("- run: timed with native code of its own: its home's tin kept 1 entry before its timed runs and after them (loop)"),
+            "{err}"
+        );
+    }
+    assert!(
+        err.contains("- run: no compiler was asked: its runs kept no profile (hello)"),
+        "{err}"
+    );
     if native {
         let looped = &programs[1];
         assert_eq!(
@@ -894,11 +936,96 @@ fn auto_times_every_side_on_one_cig_and_passes() {
         "{err}"
     );
     assert!(err.contains("bytecode ms"), "{err}");
-    assert!(err.contains("settle: 3 runs of `cig run`"), "{err}");
+    assert!(err.contains("warmed itself"), "{err}");
+    assert!(
+        err.contains("settle: 5 runs of `cig run` before `run` is timed, each with CIG_WARM=wait"),
+        "{err}"
+    );
+    assert!(
+        err.contains("cig-cherry in that side's home, as in `warmed`'s"),
+        "{err}"
+    );
+    assert!(
+        err.contains("every timed run, of every side, has CIG_WARM=off: none starts a compiler"),
+        "{err}"
+    );
     assert!(err.contains("the auto gate passes"), "{err}");
     // Nothing is left in the temp folder.
     let left: Vec<_> = fs::read_dir(s.path().join("tmp")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// A cig that reads another bytecode than this compiler writes, as cig's
+/// release does while the pin is ahead of it: a plain build is a stage `a`
+/// program there, whatever a faster path would give. It is timed, shown
+/// with why, and not judged, and no row is asked for.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_sets_a_build_aside_whose_runtime_reads_another_bytecode() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    let ours = cigscript::cig_bytecode::FORMAT_VERSION;
+    let mut bytes = fs::read(RT).unwrap();
+    let mark = format!("\0cig-runtime-bytecode={ours}\0");
+    let at = bytes
+        .windows(mark.len())
+        .position(|w| w == mark.as_bytes())
+        .expect("this build's runtime says the bytecode it reads");
+    bytes[at + mark.len() - 2] -= 1;
+    let pair = s.path().join("pair");
+    fs::create_dir(&pair).unwrap();
+    let other = pair.join("cig-runtime");
+    fs::write(&other, &bytes).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    let compiler = pair.join("cigcompile");
+    fs::copy(CC, &compiler).unwrap();
+    // Every gap of the paths is known, and none of the build.
+    let known = s.path().join("known.toml");
+    let rows: String = ["run", "first"]
+        .map(|side| format!("[[gap]]\nside = \"{side}\"\nprogram = \"loop\"\nmost = 1000\ncause = \"a test\"\n\n"))
+        .concat();
+    fs::write(&known, rows).unwrap();
+    let o = auto_by(
+        &compiler,
+        &s,
+        &other,
+        &[
+            "--only",
+            "loop",
+            "--runs",
+            "5",
+            "--known",
+            known.to_str().unwrap(),
+            "--cig",
+            other.to_str().unwrap(),
+        ],
+    );
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    let p = &v["programs"][0];
+    assert_eq!(p["stage"], "a", "{err}");
+    assert!(timed(&p["sides"]["build"], "loop (build)", 5), "{err}");
+    let why = p["not_judged"]["build"].as_str().unwrap_or_default();
+    assert!(
+        why.contains(&format!(
+            "reads bytecode {}, and this cigcompile writes {ours}",
+            ours - 1
+        )),
+        "{}\n{err}",
+        p["not_judged"]
+    );
+    let build = v["gate"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["side"] == "build")
+        .unwrap();
+    assert_eq!(build["verdict"], "not judged", "{build}");
+    assert_eq!(o.status.code(), Some(0), "{err}");
 }
 
 /// A path that prints a wrong answer fails the run by itself: here the
@@ -960,7 +1087,7 @@ fn auto_fails_on_a_wrong_path_alone() {
         .iter()
         .find(|l| l["side"] == "build")
         .unwrap();
-    assert_eq!(build["verdict"], "other cig", "{build}");
+    assert_eq!(build["verdict"], "not judged", "{build}");
     assert!(err.contains("ANOTHER cig than the paths ran on"), "{err}");
     if cfg!(all(
         target_os = "linux",
@@ -1040,6 +1167,419 @@ fn auto_fails_on_a_wrong_answer() {
     assert!(
         failures.contains("hello (run) was not timed: WRONG: "),
         "{failures}"
+    );
+}
+
+/// A stand-in for `cig` that writes down how it was started: each start
+/// appends its first word, the side whose home it was given (the home's
+/// last folder: `run`, `warmed`, `bytecode`, or `home` for a run once) and
+/// what `CIG_WARM` was, to `log`. `before` is shell that runs after the
+/// line is written and before the real cig is started in its place.
+#[cfg(unix)]
+fn logging_cig(s: &Sandbox, log: &Path, before: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = s.path().join("logging-cig");
+    fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nprintf '%s home=%s warm=%s\\n' \"$1\" \"${{HOME##*/}}\" \"${{CIG_WARM-unset}}\" >> '{}'\n{before}\nexec '{RT}' \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// `bench --auto --only loop --runs 3` on a stand-in `cig`, with a row for
+/// every gap. `CIG_INTERNAL_WARM_LOG` names the stand-in's own log: the
+/// process a run starts to have its script compiled (`cig cherry __warm`)
+/// appends `started` there when it starts and `ended <what came of it>`
+/// when it ends, so the log holds every start of a compiler between the
+/// runs it happened between. The caller's `CIG_WARM` is set to a word
+/// that would make every run wait, and must reach no side.
+#[cfg(unix)]
+fn auto_on_loop(s: &Sandbox, cig: &Path, log: &Path, more: &[&str]) -> Output {
+    let known = every_gap_is_known(s);
+    let tmp = s.path().join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut c = Command::new(CC);
+    s.env(&mut c);
+    c.env("TMPDIR", &tmp)
+        .env("CIG_INTERNAL_WARM_LOG", log)
+        .env("CIG_WARM", "wait")
+        .args(["--json", "bench", "--auto", "--only", "loop", "--runs", "3"])
+        .args(["--known", &known, "--cig", cig.to_str().unwrap()])
+        .args(more);
+    run_for(c, 900)
+}
+
+/// Where native code loads, and so where a run can have its script
+/// compiled: Linux on x86-64 and aarch64.
+#[cfg(unix)]
+const WARMS_HERE: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
+/// The `run` side settles until the script has warmed itself: its five
+/// settling runs are told to wait for the compiler they start, the second
+/// starts it (the script is a short one), and it has ended before the
+/// third starts. Every timed run of every side is told to start none, and
+/// the caller's own `CIG_WARM` reaches no run.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_settles_run_until_the_script_has_warmed_itself() {
+    let s = Sandbox::new();
+    let log = s.path().join("starts.log");
+    let cig = logging_cig(&s, &log, "");
+    let o = auto_on_loop(&s, &cig, &log, &[]);
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    let starts = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = starts.lines().collect();
+    // The `run` side's own runs, in order: five that settle, then one
+    // round that is thrown away and three that are timed.
+    let of_run: Vec<(usize, &str)> = lines
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("run home=run "))
+        .collect();
+    let said: Vec<&str> = of_run.iter().map(|(_, l)| *l).collect();
+    let mut want = vec!["run home=run warm=wait"; 5];
+    want.extend(["run home=run warm=off"; 4]);
+    assert_eq!(said, want, "{starts}");
+    // No other side's run waits for a compiler. A side's first run keeps
+    // its module and is not timed: the caller's `CIG_WARM` did not reach
+    // it. Every run after it is timed, and is told to start none.
+    for side in ["bytecode", "warmed", "home"] {
+        let runs: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| l.starts_with(&format!("run home={side} ")))
+            .collect();
+        assert!(!runs.is_empty(), "{side}: {starts}");
+        let timed_from = usize::from(side != "home");
+        for (i, l) in runs.iter().enumerate() {
+            let want = if i < timed_from { "unset" } else { "off" };
+            assert!(
+                l.ends_with(&format!("warm={want}")),
+                "{side}, run {}: {l}\n{starts}",
+                i + 1
+            );
+        }
+    }
+    if WARMS_HERE {
+        // One compiler was started in the whole run: by the second
+        // settling run, which waited for it.
+        let started: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| **l == "started")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(started.len(), 1, "{starts}");
+        assert!(
+            of_run[1].0 < started[0] && started[0] < of_run[2].0,
+            "{starts}"
+        );
+        assert_eq!(lines[started[0] + 1], "ended Kept", "{starts}");
+        let warmed = &v["programs"][0]["self_warmed"];
+        assert_eq!(warmed["state"], "native", "{warmed}\n{err}");
+        assert_eq!(v["self_warmed"]["native"], serde_json::json!(["loop"]));
+    }
+    assert!(timed(&v["programs"][0]["sides"]["run"], "loop (run)", 3));
+}
+
+/// No timed run starts a process: with one settling run the first timed
+/// run is the one that agrees with the kept profile and would ask a
+/// compiler, and it is told to start none. So nothing is compiled, and
+/// the report says what was timed: a profile is kept, no compiler was
+/// asked, and no native code is kept.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_timed_runs_start_no_compiler() {
+    let s = Sandbox::new();
+    let log = s.path().join("starts.log");
+    let cig = logging_cig(&s, &log, "");
+    let o = auto_on_loop(&s, &cig, &log, &["--settle", "1"]);
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert_eq!(v["settle"], 1);
+    let starts = fs::read_to_string(&log).unwrap();
+    // What happened first, then what each run was told.
+    assert!(
+        !starts.lines().any(|l| l == "started"),
+        "a compiler was started:\n{starts}"
+    );
+    let said: Vec<&str> = starts
+        .lines()
+        .filter(|l| l.starts_with("run home=run "))
+        .collect();
+    let mut want = vec!["run home=run warm=wait"; 1];
+    want.extend(["run home=run warm=off"; 4]);
+    assert_eq!(said, want, "{starts}");
+    let p = &v["programs"][0];
+    assert!(timed(&p["sides"]["run"], "loop (run)", 3), "{err}");
+    let warmed = &p["self_warmed"];
+    assert_eq!(warmed["native"], false, "{warmed}");
+    assert_eq!(warmed["entries_before"], 0, "{warmed}");
+    assert_eq!(warmed["entries_after"], 0, "{warmed}");
+    assert!(v["self_warmed"]["native"].is_null(), "{}", v["self_warmed"]);
+    if WARMS_HERE {
+        assert_eq!(warmed["state"], "not-asked", "{warmed}");
+        assert!(
+            warmed["said"].as_str().unwrap().starts_with(
+                "no compiler was asked: its runs kept a profile that no compiler has judged"
+            ),
+            "{warmed}"
+        );
+    }
+    // What the report says is true of the one run it was given.
+    assert!(
+        err.contains("settle: 1 run of `cig run` before `run` is timed"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "`run` was timed with native code its own runs had compiled on 0 of 1 program,"
+        ),
+        "{err}"
+    );
+}
+
+/// The count of the programs that warmed themselves is of the state that
+/// was timed. Here the settling runs leave native code in the side's tin,
+/// and the stand-in takes it away as the first timed run starts: the
+/// report counts no program as warmed, and says what was kept changed.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    any(
+        all(target_os = "linux", not(target_env = "musl")),
+        not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))
+    ),
+    ignore = "needs native code (Linux on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_counts_the_state_that_was_timed() {
+    let s = Sandbox::new();
+    let log = s.path().join("starts.log");
+    let cig = logging_cig(
+        &s,
+        &log,
+        "if [ \"$1\" = run ] && [ \"${HOME##*/}\" = run ] && [ \"${CIG_WARM-}\" = off ]; then rm -rf \"$CIGSCRIPT_HOME/tin/native\"; fi",
+    );
+    let o = auto_on_loop(&s, &cig, &log, &[]);
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    // The settling runs did have the script compiled.
+    let starts = fs::read_to_string(&log).unwrap();
+    assert!(starts.lines().any(|l| l == "ended Kept"), "{starts}");
+    let p = &v["programs"][0];
+    assert!(timed(&p["sides"]["run"], "loop (run)", 3), "{err}");
+    let warmed = &p["self_warmed"];
+    assert_eq!(warmed["state"], "changed", "{warmed}");
+    assert_eq!(warmed["native"], false, "{warmed}");
+    assert_eq!(warmed["entries_before"], 1, "{warmed}");
+    assert_eq!(warmed["entries_after"], 0, "{warmed}");
+    assert!(v["self_warmed"]["native"].is_null(), "{}", v["self_warmed"]);
+    assert_eq!(v["self_warmed"]["changed"], serde_json::json!(["loop"]));
+    assert!(
+        err.contains(
+            "`run` was timed with native code its own runs had compiled on 0 of 1 program,"
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("what was kept CHANGED while it was timed on 1 (loop)"),
+        "{err}"
+    );
+}
+
+/// A cig that knows nothing of `warm`, as cig 1.25.0 is: it ignores
+/// `CIG_WARM`, samples nothing, its `tin` counts no native code and it has
+/// no `__feedback` command. The stand-in is the real cig made to answer
+/// so. It is driven without an error: `run` is timed, and the report says
+/// this cig does not say what it was timed with.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_drives_a_cig_that_knows_no_warm() {
+    let s = Sandbox::new();
+    let log = s.path().join("starts.log");
+    let cig = logging_cig(
+        &s,
+        &log,
+        &format!(
+            "export CIG_WARM=off CIG_PROFILE=off\nif [ \"$1\" = __feedback ]; then echo \"error: unrecognized subcommand '__feedback'\" >&2; exit 3; fi\nif [ \"$1\" = --json ] && [ \"$2\" = tin ]; then '{RT}' \"$@\" | sed -e 's/,\"native\":[0-9]*,\"native_bytes\":[0-9]*//' -e 's/,\"profiles\":[0-9]*,\"profiles_bytes\":[0-9]*//'; exit 0; fi"
+        ),
+    );
+    let o = auto_on_loop(&s, &cig, &log, &[]);
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert!(!err.contains("WRONG"), "{err}");
+    let p = &v["programs"][0];
+    assert!(timed(&p["sides"]["run"], "loop (run)", 3), "{err}");
+    assert!(
+        timed(&p["sides"]["bytecode"], "loop (bytecode)", 3),
+        "{err}"
+    );
+    let warmed = &p["self_warmed"];
+    assert_eq!(warmed["state"], "unsaid", "{warmed}");
+    assert_eq!(warmed["native"], false, "{warmed}");
+    assert!(warmed["entries_after"].is_null(), "{warmed}");
+    assert!(
+        err.contains("- run: this cig does not say: its `cig --json tin` does not count the native code a home keeps (loop)"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "`run` was timed with native code its own runs had compiled on 0 of 1 program,"
+        ),
+        "{err}"
+    );
+    // It was asked, and it started no compiler.
+    let starts = fs::read_to_string(&log).unwrap();
+    assert!(
+        starts.lines().any(|l| l.starts_with("--json home=run ")),
+        "{starts}"
+    );
+    assert!(!starts.lines().any(|l| l == "started"), "{starts}");
+}
+
+/// A program under another path: the same file where the folder is on the
+/// same disk, and a copy where it is not.
+#[cfg(unix)]
+fn the_same_program_at(from: &Path, to: &Path) {
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    if fs::hard_link(from, to).is_err() {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// `cig-cherry` is put in the `run` side's own home, as in `warmed`'s. A
+/// run that has its script compiled starts only a compiler in one of
+/// cig's own places: beside the running `cig`, and its home's `bin`. Here
+/// the cig is in a folder with nothing beside it, as a fetched release
+/// is, so the one in the side's home is the only one there is.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    any(
+        all(target_os = "linux", not(target_env = "musl")),
+        not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))
+    ),
+    ignore = "needs native code (Linux on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_puts_cig_cherry_in_the_run_sides_home() {
+    let s = Sandbox::new();
+    let known = every_gap_is_known(&s);
+    let cig = s.path().join("elsewhere/cig");
+    the_same_program_at(Path::new(RT), &cig);
+    let o = auto(
+        &s,
+        Path::new(RT),
+        &[
+            "--only",
+            "loop",
+            "--runs",
+            "3",
+            "--known",
+            &known,
+            "--cig",
+            cig.to_str().unwrap(),
+        ],
+    );
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert_eq!(v["cig"]["which"], "other");
+    let warmed = &v["programs"][0]["self_warmed"];
+    assert_eq!(warmed["state"], "native", "{warmed}\n{err}");
+    assert_eq!(v["self_warmed"]["native"], serde_json::json!(["loop"]));
+}
+
+/// With no `cig-cherry` beside the compiler the `run` side runs all the
+/// same: `warmed` is absent, `run` is timed on what its runs left, and the
+/// report says that none was put in its home.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    ignore = "a plain build passes over a glibc cig-runtime beside the compiler and would fetch cig's release: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+)]
+fn auto_runs_the_run_side_without_cig_cherry() {
+    let s = Sandbox::new();
+    let known = every_gap_is_known(&s);
+    // The compiler and its runtime in a folder of their own, with no
+    // `cig-cherry` beside them: the same files under another name where
+    // the folder is on the same disk, and copies where it is not.
+    let alone = s.path().join("alone");
+    for (from, name) in [(CC, "cigcompile"), (RT, "cig-runtime")] {
+        the_same_program_at(Path::new(from), &alone.join(name));
+    }
+    let tmp = s.path().join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut c = Command::new(alone.join("cigcompile"));
+    s.env(&mut c);
+    c.env("TMPDIR", &tmp)
+        .args(["--json", "bench", "--auto", "--only", "loop", "--runs", "3"])
+        .args(["--known", &known]);
+    let o = run_for(c, 900);
+    let err = text(&o.stderr);
+    let v = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{err}");
+    assert_eq!(v["cig"]["which"], "main");
+    assert!(v["cig_cherry"].is_null(), "{}", v["cig_cherry"]);
+    let p = &v["programs"][0];
+    let absent = p["sides"]["warmed"]["absent"].as_str().unwrap_or_default();
+    assert!(
+        absent.starts_with("no cig-cherry beside this cigcompile ("),
+        "{}",
+        p["sides"]["warmed"]
+    );
+    assert!(timed(&p["sides"]["run"], "loop (run)", 3), "{err}");
+    let warmed = &p["self_warmed"];
+    assert_eq!(warmed["native"], false, "{warmed}");
+    assert_eq!(warmed["entries_after"], 0, "{warmed}");
+    assert_eq!(warmed["state"], "not-asked", "{warmed}");
+    assert!(
+        err.contains(
+            "no cig-cherry put in that side's home: no cig-cherry beside this cigcompile ("
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("cig-cherry: none beside this cigcompile"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "`run` was timed with native code its own runs had compiled on 0 of 1 program,"
+        ),
+        "{err}"
     );
 }
 

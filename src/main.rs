@@ -238,8 +238,8 @@ struct BenchArgs {
     /// The auto gate (otmof-ops/cig-script#339): each program's three paths (`bytecode`, `warmed`, `compiled`) and what a user gets without asking (`run`: `cig run` after `--settle` runs; `build`: a plain `cigcompile build`), all on one cig, run by run in turn, each from a home of its own. A user side over 1.05 of the best path by its median and by a Mann-Whitney test of the samples is a gap, and a gap no row of `bench/auto.toml` covers, or one past its row's `most`, exits 1; a run in which noise excused more than half of what was judged exits 4. Takes `--only`, `--runs`, `--cig`, `--known`, `--against` (an earlier `--auto --json`), `--markdown` and `--json`.
     #[arg(long, conflicts_with_all = ["script", "set", "refs", "runtime", "budgets", "orchestrate", "alloc", "current", "trend", "manifest", "watch", "timings", "stats", "syscalls", "group"])]
     auto: bool,
-    /// With `--auto`: runs of `cig run` before the `run` side is timed.
-    #[arg(long, value_name = "N", default_value_t = 3, requires = "auto")]
+    /// With `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (`CIG_WARM=wait`). Five take a script longer than 4 KiB through the tree-walker, the lowering, the VM's first sampled run, the run that has it compiled, and one run on what that kept; a shorter one has itself compiled in its second.
+    #[arg(long, value_name = "N", default_value_t = bench::SETTLE, requires = "auto")]
     settle: usize,
     /// With `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it.
     #[arg(long, value_name = "FILE", requires = "auto")]
@@ -1664,16 +1664,25 @@ fn fetch_cmd(ctx: &Ctx, a: &FetchArgs) -> i32 {
     for t in wanted {
         match fetch::fetch(t, !ctx.json) {
             Ok(p) => {
-                // The stages the kept runtime runs, from its own bytes.
-                let stages = fetch::stages_at(&p);
+                // The stages the kept runtime runs of the programs made
+                // here, from its own bytes.
+                let runs = fetch::runs_at(&p);
                 if ctx.json {
+                    let (stages, bytecode) = runs.unzip();
                     println!(
                         "{}",
-                        serde_json::json!({"target": t.triple, "runtime": p.to_string_lossy(), "stages": stages})
+                        serde_json::json!({"target": t.triple, "runtime": p.to_string_lossy(), "stages": stages, "bytecode": bytecode})
                     );
                 } else {
-                    let runs = stages
-                        .map(|s| format!("  runs {}", build::stages_said(&s)))
+                    let ours = u32::from(cigscript::cig_bytecode::FORMAT_VERSION);
+                    let runs = runs
+                        .map(|(s, reads)| match reads == ours {
+                            true => format!("  runs {}", build::stages_said(&s)),
+                            false => format!(
+                                "  runs {} (it reads bytecode {reads}, and this cigcompile writes {ours})",
+                                build::stages_said(&s)
+                            ),
+                        })
                         .unwrap_or_default();
                     println!("{:<32} {}{runs}", t.triple, p.display());
                 }
@@ -1698,11 +1707,15 @@ fn targets(ctx: &Ctx) -> i32 {
     // when a build would fetch one) from the stages cig's pinned release
     // runs.
     let best = |t: &runtime::Target, this: bool| match (this, &here) {
-        (true, Ok(r)) => match build::native_for(t, r) {
-            Ok(_) => cigscript::program::Stage::C,
-            Err(_) => cigscript::program::Stage::B,
-        },
-        _ => build::best_stage(t.triple, digests::STAGES),
+        (true, Ok(r)) => {
+            let runs = build::Runs::of(t, r);
+            match (runs.other, runs.native) {
+                (Some(_), _) => cigscript::program::Stage::A,
+                (None, Ok(_)) => cigscript::program::Stage::C,
+                (None, Err(_)) => cigscript::program::Stage::B,
+            }
+        }
+        _ => build::best_stage(t.triple, &digests::stages()),
     };
     for t in runtime::TARGETS {
         let this = t.triple == host.triple;

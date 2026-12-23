@@ -76,10 +76,9 @@ jobs:
             test_oses='["ubuntu-latest"]'
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), and one (`all`) on
-          # macos-latest, so that a run starts five macOS jobs and no more, and on
-          # ubuntu-24.04-arm, which is never the last system to finish.
+          # macos-latest, so that a run starts five macOS jobs and no more.
           test_legs=$(jq -cn --argjson oses "$test_oses" \
-            '[$oses[] | if . == "macos-latest" or . == "ubuntu-24.04-arm" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
+            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
           {
             echo "code_changed=$code_changed"
             echo "test_oses=$test_oses"
@@ -94,11 +93,12 @@ jobs:
   #              CigScript carries and on this repository's corpora: no generated program;
   #   generated  the suite on the 100 random and the 100 typed programs alone, the way
   #              differential-random.yml runs a night's;
-  #   all        the whole suite in one leg, on macos-latest and ubuntu-24.04-arm. The account
-  #              runs five macOS jobs at once and a run starts five: three on macos-15-intel
-  #              (the slowest system, so it has the three), two on macos-latest, whose fmt,
-  #              clippy and `cargo test --workspace` are in its `build` job. ubuntu-24.04-arm
-  #              keeps fmt, clippy and the tests in this leg: it is never the last to finish.
+  #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
+  #              at once and a run starts five: three on macos-15-intel (the slowest system,
+  #              so it has the three), two on macos-latest, whose fmt, clippy and
+  #              `cargo test --workspace` are in its `build` job.
+  # The two Linux systems compare the most by far: native code loads there, so each stage c
+  # program is built again from the profiles below, some twenty minutes a leg on a runner.
   # Between them the two legs run every case: `scripts` sets no seed and no filter, so it runs
   # all that is not generated; `generated` sets both seeds and filters on `random/`, which
   # every generated program's name holds. The legs are `changes`' `test_legs`.
@@ -115,11 +115,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo fmt --all --check
       # The workspace: the compiler and the code generator it builds
       # native code with (crates/cig-codegen).
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Two tests hold what src/digests.rs and `cigcompile fetch` say of the pinned cig's
       # release to the release's own Linux x86-64 asset. Without the file they have nothing
@@ -133,7 +133,7 @@ jobs:
           asset="cig-v$version-linux-x86_64"
           gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
           echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
-      - if: matrix.part == 'scripts' || matrix.os == 'ubuntu-24.04-arm'
+      - if: matrix.part == 'scripts'
         run: cargo test --workspace
       # The scripts the differential suite compares come from the CigScript
       # the compiler pins: one source, Cargo.toml.
@@ -212,10 +212,18 @@ jobs:
           # And each stage c program built from a profile (decision 0010): the one a run of the
           # script recorded, one that lies at every operand site, and, for a held guess at a time
           # (at most three a script), one that lies about it alone, built once with a body for every
-          # function and once as the plan builds it. Native code has to load for those builds:
-          # Linux, on x86-64 and aarch64.
-          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan; fi
-          DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
+          # function and once as the plan builds it; the recorded one with the marks a losing
+          # build would have left; and the plan's own build, typed entries and bodies, from the
+          # recorded one with a seeded half of what it compiles left out, as `cig-cherry --auto`
+          # leaves out what does not pay (`some`: the seed is the script's name's, and the log
+          # says it with what was left out). Native code has to load for those builds: Linux, on
+          # x86-64 and aarch64. Where it loads, the scripts leg also runs each program of the
+          # checkout's bench/compute five times with nothing asked of it but `cig run`, and holds
+          # each run to the tree-walker (a script left to warm itself; `DIFF_WARMED=self` runs
+          # those rows alone).
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan,marks,some; fi
+          # DIFF_AUDIT holds each store those builds leave out to the frame.
+          DIFF_AUDIT=1 DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
           # count the programs that have one.
@@ -354,14 +362,24 @@ jobs:
         with:
           name: sha256-${{ matrix.os }}
           path: sha256-${{ matrix.os }}.txt
+      # On Linux the runtime built above links glibc, so the budgets below fetch cig's static
+      # release and measure that (#27). Between two releases of cig this repository pins cig's
+      # source, whose bytecode the release may not read: then the static runtime is built here,
+      # as its release will build it.
+      - name: the pinned cig's static runtime, where it is no release's
+        if: runner.os == 'Linux'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: bash ci/pinned-runtime.sh
       # The build above is this command's own, so it starts the bench at once.
       - name: the budgets (#14)
         shell: bash
-        # On Linux the runtime built here links glibc, so cig's static
-        # release is fetched and measured (#27).
         env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo run --release --bin cigcompile -- bench --runs 3 --budgets --orchestrate cigo-src/orchestrate.cig
+        run: |
+          cargo run --release --bin cigcompile -- bench --runs 3 --budgets \
+            ${PINNED_RUNTIME:+--runtime "$PINNED_RUNTIME"} --orchestrate cigo-src/orchestrate.cig
       # macos-latest's legs of `probe` and `burns`, with the build above. The two scripts are
       # those jobs' own but for where the build and the programs are: a change to one is a
       # change to both.
@@ -456,35 +474,7 @@ jobs:
           path: cigscript-src
       - name: musl C toolchain (cig 1.21.0 builds C on musl, zstd and mimalloc)
         if: runner.os == 'Linux'
-        run: |
-          # Canonical's names can stop resolving for hours (2026-11-11: the runner's mirror list and
-          # archive.ubuntu.com alike, while public resolvers still answered). Each try is time-bound; after
-          # a failed one apt goes to the main archive, and a name this runner cannot resolve is pinned in
-          # /etc/hosts from DNS over HTTPS to 1.1.1.1, which needs no lookup. apt still checks signatures.
-          for i in 1 2 3 4; do
-            if timeout 300 sudo apt-get -o Acquire::Retries=3 update \
-              && timeout 300 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools; then
-              break
-            fi
-            if [ "$i" -eq 4 ]; then exit 1; fi
-            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-              if [ -f "$f" ] && grep -q 'mirror+file:' "$f"; then
-                sudo sed -i 's#mirror+file:/etc/apt/apt-mirrors.txt#http://archive.ubuntu.com/ubuntu/#g' "$f"
-                echo "apt: $f now uses archive.ubuntu.com"
-              fi
-            done
-            for h in archive.ubuntu.com security.ubuntu.com; do
-              if ! getent hosts "$h" >/dev/null; then
-                ip=$(curl -fsS --max-time 10 -H 'accept: application/dns-json' "https://1.1.1.1/dns-query?name=$h&type=A" \
-                  | jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' || true)
-                if [ -n "$ip" ]; then
-                  echo "$ip $h" | sudo tee -a /etc/hosts >/dev/null
-                  echo "apt: $h pinned to $ip"
-                fi
-              fi
-            done
-            sleep $((i * 15))
-          done
+        run: bash ci/musl-tools.sh
       # A static runtime on Linux, as cig's release is (#27).
       - name: build
         shell: bash
@@ -588,8 +578,12 @@ jobs:
         run: |
           set -euo pipefail
           printf 'exhale "hello from a program"\n' > hello.cig
-          ./target/release/cigcompile build hello.cig -o hello | tee build.txt
-          grep -q 'for x86_64-unknown-linux-musl, stage b)' build.txt
+          ./target/release/cigcompile build hello.cig -o hello 2>&1 | tee build.txt
+          # Stage b, but for a pin that is ahead of cig's release: where the release's runtime
+          # reads another bytecode than this source writes, the build says so and makes stage a.
+          stage=b
+          if grep -q 'is a stage a program: its runtime.* reads bytecode' build.txt; then stage=a; fi
+          grep -q "for x86_64-unknown-linux-musl, stage $stage)" build.txt
           file hello
           if file hello | grep -q 'dynamically linked'; then echo "the program is dynamically linked"; exit 1; fi
           for image in debian:12 alpine:3.20; do
@@ -634,35 +628,7 @@ jobs:
           ref: ${{ env.CIGSCRIPT_REF }}
           path: cigscript-src
       - name: musl C toolchain (cig 1.21.0 builds C on musl, zstd and mimalloc)
-        run: |
-          # Canonical's names can stop resolving for hours (2026-11-11: the runner's mirror list and
-          # archive.ubuntu.com alike, while public resolvers still answered). Each try is time-bound; after
-          # a failed one apt goes to the main archive, and a name this runner cannot resolve is pinned in
-          # /etc/hosts from DNS over HTTPS to 1.1.1.1, which needs no lookup. apt still checks signatures.
-          for i in 1 2 3 4; do
-            if timeout 300 sudo apt-get -o Acquire::Retries=3 update \
-              && timeout 300 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools; then
-              break
-            fi
-            if [ "$i" -eq 4 ]; then exit 1; fi
-            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-              if [ -f "$f" ] && grep -q 'mirror+file:' "$f"; then
-                sudo sed -i 's#mirror+file:/etc/apt/apt-mirrors.txt#http://archive.ubuntu.com/ubuntu/#g' "$f"
-                echo "apt: $f now uses archive.ubuntu.com"
-              fi
-            done
-            for h in archive.ubuntu.com security.ubuntu.com; do
-              if ! getent hosts "$h" >/dev/null; then
-                ip=$(curl -fsS --max-time 10 -H 'accept: application/dns-json' "https://1.1.1.1/dns-query?name=$h&type=A" \
-                  | jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' || true)
-                if [ -n "$ip" ]; then
-                  echo "$ip $h" | sudo tee -a /etc/hosts >/dev/null
-                  echo "apt: $h pinned to $ip"
-                fi
-              fi
-            done
-            sleep $((i * 15))
-          done
+        run: bash ci/musl-tools.sh
       - run: cargo build --release --target x86_64-unknown-linux-musl
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc

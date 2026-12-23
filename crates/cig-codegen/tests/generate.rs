@@ -123,6 +123,80 @@ fn an_entry_has_its_functions_row_and_result_as_the_language_types_them() {
 }
 
 #[test]
+fn a_function_called_by_its_index_has_its_typed_entry_and_no_upvalue() {
+    use cig_codegen::{script_section, Mode, Rule};
+    use cigscript::cig_bytecode::instr::decode_table;
+    use cigscript::cig_bytecode::module::Function;
+    use cigscript::cig_bytecode::opcode::Op;
+    // `fib` names itself and `both` names `positive`: neither captures
+    // anything, so every call of the script is a `callf`, and the
+    // callee of each has the entry the VM enters for its arguments.
+    let program = cigscript::syntax::parse(SEVERAL).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let made = script_section(&lowered, Arch::X86_64, Rule::Every, Mode::Promoted).expect("made");
+    let parsed = cigscript::cig_bytecode::parse_module(&lowered.bytes).expect("reads");
+    fn walk<'a>(f: &'a Function, out: &mut Vec<&'a Function>) {
+        out.push(f);
+        for child in &f.children {
+            walk(child, out);
+        }
+    }
+    let mut functions = Vec::new();
+    walk(&parsed.main, &mut functions);
+    let entered = |index: u32| made.section.entries.iter().any(|e| e.func == index);
+    let mut callfs = 0;
+    for (at, f) in functions.iter().enumerate() {
+        assert!(f.upvalues.is_empty(), "{}: {:?}", f.name, f.upvalues);
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        for d in code.iter().flatten() {
+            assert_ne!(
+                d.op,
+                Op::CALL,
+                "{} calls through a value at pc {}",
+                f.name,
+                d.pc
+            );
+            if d.op != Op::CALLF {
+                continue;
+            }
+            callfs += 1;
+            let callee = f.callees[d.c as usize];
+            assert!(
+                entered(callee),
+                "{} at pc {}: fn{callee} has no typed entry",
+                f.name,
+                d.pc
+            );
+            // The body of the function that makes the call can be
+            // entered after it, where the entry's result is.
+            let body = made.section.bodies.iter().find(|b| b.func == at as u32);
+            let body = body.unwrap_or_else(|| panic!("{} has no body", f.name));
+            assert!(body.resumes.contains(&(d.pc + d.width)), "{}", f.name);
+        }
+    }
+    // `fib` twice in itself, `positive` twice in `both`, and the eight
+    // calls of the top level.
+    assert_eq!(callfs, 12);
+    let fib = functions.iter().position(|f| f.name == "fib").expect("fib");
+    let (_, code) = decode_table(&functions[fib].instrs).expect("decodes");
+    let own: Vec<u32> = code
+        .iter()
+        .flatten()
+        .filter(|d| d.op == Op::CALLF)
+        .map(|d| functions[fib].callees[d.c as usize])
+        .collect();
+    assert_eq!(
+        own,
+        [fib as u32, fib as u32],
+        "it calls itself by its index"
+    );
+    assert!(made
+        .entries
+        .iter()
+        .any(|o| o.compiled && made.index.get(&o.func) == Some(&(fib as u32))));
+}
+
+#[test]
 fn every_specialization_is_reported_compiled_or_with_its_reason() {
     let (m, out) = generate(SEVERAL, Arch::X86_64);
     let specs = infer::infer(&m);
@@ -620,13 +694,239 @@ fn the_bytes_are_the_same_on_every_host() {
             (arch, bytes.len(), fingerprint(&bytes))
         })
         .collect();
-    // Updated for interface 2: the footer carries new fields (body
-    // count, resume count, rule) and the version and interface bytes
-    // moved from 1 to 2. `Rule::None` keeps the code and the entry
-    // and site tables the same byte for byte; only the footer differs.
+    // Updated for interface 3, which is about a record's fields: this
+    // script reads none, so its code and tables are byte for byte what
+    // they were, and one byte of the footer, the interface's number,
+    // went from 2 to 3 (with a 2 there both fingerprints are the ones
+    // before).
     let held = [
-        (Arch::X86_64, 3384, 10_074_670_610_979_580_805),
-        (Arch::Aarch64, 3216, 17_860_211_359_695_669_158),
+        (Arch::X86_64, 3384, 12_780_552_042_829_526_800),
+        (Arch::Aarch64, 3216, 7_390_829_953_872_429_403),
     ];
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
+}
+
+// ----- typed entries the plan leaves out (decision 0008, "Typed entries") -----
+
+/// The section of `src` under `rule`, with its reports.
+fn section(src: &str, rule: cig_codegen::Rule) -> cig_codegen::ScriptSection {
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    cig_codegen::script_section(&lowered, Arch::X86_64, rule, cig_codegen::Mode::Promoted)
+        .expect("made")
+}
+
+/// The outcome of the one specialization of the function `name`: whether
+/// it has a typed entry, and why not.
+fn entry_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, String) {
+    let f = func(&module(src), name);
+    let of: Vec<_> = made.entries.iter().filter(|o| o.func == f).collect();
+    assert_eq!(of.len(), 1, "`{name}` has one specialization");
+    (of[0].compiled, of[0].why.clone())
+}
+
+/// The body's outcome of the function `name`.
+fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, String) {
+    let f = func(&module(src), name);
+    let at = made.index[&f];
+    let of = made
+        .bodies
+        .iter()
+        .find(|b| b.func == at)
+        .expect("an outcome");
+    (of.compiled, of.why.clone())
+}
+
+/// A script whose top level calls `work`, a function of `statements`
+/// adds on its argument, in a loop.
+fn straight(statements: usize) -> String {
+    let mut src = String::from("pull work(n) {\n  roll x = n\n");
+    for _ in 0..statements {
+        src.push_str("  x = x + n\n");
+    }
+    src.push_str("  snuff x\n}\nroll t = 0\nfor i in 0..10 {\n  t += work(i)\n}\nexhale t\n");
+    src
+}
+
+/// How many instructions the reason says one call runs.
+fn run_in(why: &str) -> u32 {
+    let rest = why
+        .strip_prefix("one call of it runs ")
+        .unwrap_or_else(|| panic!("not the entry rule's reason: {why}"));
+    rest.split(' ').next().unwrap().parse().expect("a count")
+}
+
+#[test]
+fn a_function_too_short_for_its_typed_entry_to_pay_gets_none_under_the_plans_rule() {
+    use cig_codegen::Rule;
+    // The VM's side of a call into a typed entry costs more than the
+    // entry saves until the callee runs nine instructions.
+    let mut runs = Vec::new();
+    let mut first_kept = None;
+    for statements in 0..8 {
+        let src = straight(statements);
+        let (compiled, why) = entry_of(&section(&src, Rule::Loops), &src, "work");
+        // Whatever the plan says, the rule the tests build with
+        // compiles everything that qualifies.
+        let (every, _) = entry_of(&section(&src, Rule::Every), &src, "work");
+        assert!(every, "{statements} statements, under the rule Every");
+        match compiled {
+            false => {
+                assert!(first_kept.is_none(), "longer, and left again: {why}");
+                assert!(why.ends_with("the entry saves under 9"), "{why}");
+                assert!(why.contains("nothing compiled calls it"), "{why}");
+                runs.push(run_in(&why));
+            }
+            true => {
+                first_kept.get_or_insert(statements);
+            }
+        }
+    }
+    // Both sides of the line: a call that runs 8 is left, the next
+    // longer function keeps its entry.
+    assert!(runs.windows(2).all(|w| w[0] < w[1]), "{runs:?}");
+    assert_eq!(runs.last(), Some(&8), "{runs:?}");
+    let kept = first_kept.expect("a function long enough keeps its entry");
+    assert_eq!(kept, runs.len());
+    // With no entry the call is the interpreter's, and the section has
+    // none for it.
+    let src = straight(0);
+    let made = section(&src, Rule::Loops);
+    assert!(made.section.entries.is_empty());
+}
+
+/// A short function with a loop, and a short function something
+/// compiled calls, keep their entries.
+#[test]
+fn a_short_function_with_a_loop_or_a_compiled_caller_keeps_its_typed_entry() {
+    use cig_codegen::Rule;
+    let looped = "\
+pull count(n) {
+  roll s = 0
+  for i in 0..n { s += i }
+  snuff s
+}
+exhale count(10)
+";
+    let (compiled, why) = entry_of(&section(looped, Rule::Loops), looped, "count");
+    assert!(compiled, "{why}");
+    // And the shortest functions with a loop: counted once an
+    // instruction they are under the line, and a loop's instructions
+    // count by its turns.
+    let spins = "\
+pull spin(n) {
+  for i in 0..n { }
+  snuff n
+}
+pull wind(n) {
+  roll i = n
+  while i > 0 { i -= 1 }
+  snuff i
+}
+exhale spin(10) + wind(10)
+";
+    let made = section(spins, Rule::Loops);
+    for name in ["spin", "wind"] {
+        let (compiled, why) = entry_of(&made, spins, name);
+        assert!(compiled, "{name}: {why}");
+    }
+    // `one` runs two instructions a call. Called from the top level
+    // alone it gets no entry; called from `sum`, which is compiled,
+    // it keeps it: that call is a machine call.
+    let alone = "\
+pull one(n) { snuff n }
+roll t = 0
+for i in 0..10 { t += one(i) }
+exhale t
+";
+    let (compiled, why) = entry_of(&section(alone, Rule::Loops), alone, "one");
+    assert!(!compiled);
+    assert_eq!(run_in(&why), 2, "{why}");
+    let called = "\
+pull one(n) { snuff n }
+pull sum(n) {
+  roll s = 0
+  for i in 0..n { s += one(i) }
+  snuff s
+}
+exhale sum(10)
+";
+    let made = section(called, Rule::Loops);
+    let (compiled, why) = entry_of(&made, called, "one");
+    assert!(compiled, "{why}");
+    let (compiled, why) = entry_of(&made, called, "sum");
+    assert!(compiled, "{why}");
+    // A short function that calls a compiled one is not left out
+    // either: what it calls runs under it, as machine code.
+    let through = "\
+pull one(n) { snuff n }
+pull two(n) { snuff one(n) }
+roll t = 0
+for i in 0..10 { t += two(i) }
+exhale t
+";
+    let made = section(through, Rule::Loops);
+    for name in ["one", "two"] {
+        let (compiled, why) = entry_of(&made, through, name);
+        assert!(compiled, "{name}: {why}");
+    }
+    // A function that calls itself is called by something compiled.
+    let own = "\
+pull down(n) {
+  if n < 1 { snuff 0 }
+  snuff down(n - 1)
+}
+exhale down(3)
+";
+    let (compiled, why) = entry_of(&section(own, Rule::Loops), own, "down");
+    assert!(compiled, "{why}");
+}
+
+/// A loop of arithmetic the plan gives a body, in a function with a
+/// typed entry.
+const SUMS: &str = "\
+pull sums(n) {
+  roll s = 0
+  for i in 0..n {
+    s = s + i * 2 - 1
+    s = s + i * 3 - 2
+  }
+  snuff s
+}
+";
+
+#[test]
+fn a_function_whose_every_call_goes_to_its_typed_entry_gets_no_body() {
+    use cig_codegen::Rule;
+    let reason = "every call of it in the module goes to its typed entry, so it gets no body";
+    // Called with an int, twice: both calls enter the entry.
+    let entered = format!("{SUMS}exhale sums(10)\nexhale sums(20)\n");
+    let made = section(&entered, Rule::Loops);
+    assert!(entry_of(&made, &entered, "sums").0);
+    assert_eq!(
+        body_of(&made, &entered, "sums"),
+        (false, reason.to_string())
+    );
+    assert!(made.section.bodies.is_empty());
+    // The rule the tests build with gives it both.
+    let every = section(&entered, Rule::Every);
+    assert!(entry_of(&every, &entered, "sums").0);
+    assert!(body_of(&every, &entered, "sums").0);
+    // One call with a value of no one type runs the bytecode: the body
+    // stays, beside the entry.
+    let mixed = format!("{SUMS}roll xs = [10, 2.5]\nexhale sums(10)\nexhale sums(xs[0])\n");
+    let made = section(&mixed, Rule::Loops);
+    let (compiled, why) = body_of(&made, &mixed, "sums");
+    assert!(compiled, "{why}");
+    // Read as a value, it can be called from anywhere with anything.
+    let valued = format!("{SUMS}roll f = sums\nexhale sums(10)\nexhale f(3)\n");
+    let made = section(&valued, Rule::Loops);
+    let (compiled, why) = body_of(&made, &valued, "sums");
+    assert!(compiled, "{why}");
+    // A function with no typed entry keeps its body.
+    let untyped = format!("{SUMS}roll xs = [10, 2.5]\nexhale sums(xs[0])\n");
+    let made = section(&untyped, Rule::Loops);
+    assert!(!entry_of(&made, &untyped, "sums").0);
+    let (compiled, why) = body_of(&made, &untyped, "sums");
+    assert!(compiled, "{why}");
 }

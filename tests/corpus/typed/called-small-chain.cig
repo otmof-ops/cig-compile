@@ -1,0 +1,20 @@
+# A chain of small functions: the top level calls the first, which
+# calls the second, which calls the third, with two ways out of each.
+# The first calls compiled code and the other two are called by it, so
+# all three keep their typed entries.
+pull third(n) {
+  if n > 100 { snuff 100 }
+  snuff n + 1
+}
+
+pull second(n) {
+  if n < 0 { snuff third(0 - n) }
+  snuff third(n * 2)
+}
+
+pull first(n) {
+  if n == 0 { snuff 0 }
+  snuff second(n - 1)
+}
+
+exhale first(0), first(1), first(2), first(40), first(60), first(-3), first(-200)

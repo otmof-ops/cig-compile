@@ -1,0 +1,18 @@
+# Arithmetic that touches i64's two ends and does not pass them, six
+# statements in one function.
+pull edge(a, b) {
+  roll x = a - b
+  roll y = x + b
+  roll z = y - 1
+  roll w = z + 1
+  roll v = w - a
+  roll u = v + y
+  snuff u
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+
+exhale edge(big, 1), edge(big, 0), edge(big - 1, -1)
+exhale edge(small + 1, 1), edge(small + 2, -1), edge(0, big)
+exhale edge(-1, small + 1)

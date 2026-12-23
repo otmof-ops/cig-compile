@@ -18,8 +18,8 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 //! ```
 //!
 //! **A profile** (`--profile <N>`, decision 0010): what earlier runs of
@@ -35,12 +35,40 @@
 //! it always was, to its end, and the answer is byte for byte what it
 //! was.
 //!
+//! A profile also says what the native code of earlier builds lost
+//! (its marks: decision 0010, section 5), and the bodies are made
+//! without it: no register held on a guess across a pc where one kept
+//! leaving, a closed resume point's region with no guess or left to
+//! the interpreter, and no guess, or no body, for a function whose
+//! builds keep losing. `--report` says what each mark took.
+//!
+//! **What pays** (`--auto`, with `--profile`; decision 0010, "What
+//! pays"): the profile of ordinary runs also holds how many samples
+//! fell at each `steps` instruction, and so how often each loop turns
+//! in a run. With `--auto` each function the plan would compile is
+//! weighed by that volume, and the answer holds only the functions
+//! whose machine code saves more a run than it costs to carry: a body
+//! with the bytes it has without `--auto`, and the typed entries
+//! linked again as the set that is kept. Where the whole does not pay
+//! for the warm it holds none. The answer is then always a section: one with
+//! no code where nothing pays, which names the module as any other
+//! does, with status 0. So "nothing pays" is an answer, and whatever
+//! could not be answered keeps its status and its line. `--report`
+//! adds a line for each function weighed and one for the script.
+//! `--auto` needs `--profile` and the plan's rule; a profile measured
+//! with a quantum of 0 (one `cig __feedback` wrote) has no volume, and
+//! nothing is compiled from it.
+//!
 //! The profile is read by `cig-native`'s reader and must be of the
 //! module: for `bodies` the module on standard input, for `entries`
 //! the module the text lowers to, the one whose hash the section's
 //! footer names. A count larger than standard input, bytes that do not
 //! read as a profile (no byte among them: `--profile 0`), and a
 //! profile of another module are refused, the last with both hashes.
+//! So is a profile of another format than the one `--versions` names,
+//! with both numbers, and one that is not as `cig` hands a profile
+//! over: with no judging and no maker's name, which are the bytes the
+//! hash in a kept entry is of.
 //!
 //! The answer is a function of standard input and the arguments alone:
 //! no file is opened, and no environment variable and no clock is read.
@@ -59,7 +87,7 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use cig_native::profile::Profile;
+use cig_native::profile::{self, Profile};
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
 use sha2::{Digest, Sha256};
@@ -72,6 +100,11 @@ const USAGE: u8 = 2;
 const REFUSED: u8 = 3;
 /// The generator failed on what it was given: a defect.
 const DEFECT: u8 = 4;
+
+/// The rule `--auto` answers by, as `--versions` names it. It moves
+/// when what an answer means does: an empty section for "nothing
+/// pays", the report's lines.
+const AUTO: u32 = 1;
 
 /// The machines it compiles for, by the names `--arch` takes.
 const ARCHES: [(&str, Arch); 2] = [("x86-64", Arch::X86_64), ("aarch64", Arch::Aarch64)];
@@ -86,14 +119,18 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 
 `--profile <N>`: the last N bytes of standard input are a profile of the module
 (what earlier runs saw, in cig-native's profile bytes), and the module or the
 text is what comes before them. The bodies are then compiled with guesses of the
 types it holds. A profile that does not read, or that is of another module, is
 refused with status 3.
+
+`--auto` (with `--profile`): only what pays is compiled, by how often the
+profile says each loop turns in a run. The answer is a section with no code
+where nothing pays, with status 0.
 ";
 
 /// What a command line asks for.
@@ -114,6 +151,8 @@ struct Compile {
     /// `--profile <N>`: how many of standard input's last bytes are a
     /// profile.
     profile: Option<usize>,
+    /// `--auto`: only what pays by the profile's volume is compiled.
+    auto: bool,
 }
 
 fn main() -> ExitCode {
@@ -166,6 +205,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         }
     };
     let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
+    let mut auto = false;
     while let Some(arg) = rest.next() {
         match arg {
             "--arch" => set(&mut arch, "--arch", rest.next(), &ARCHES)?,
@@ -177,15 +217,28 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                 }
             }
             "--report" => report = true,
+            "--auto" => auto = true,
             other => return Err(format!("`{command}` takes no `{other}`")),
         }
     }
     let arch = arch.ok_or_else(|| format!("`{command}` needs `--arch <x86-64|aarch64>`"))?;
+    if auto && profile.is_none() {
+        return Err(
+            "`--auto` needs `--profile <N>`: what pays is read from a profile's volume".to_string(),
+        );
+    }
+    if auto && rule.is_some_and(|rule| rule != Rule::Loops) {
+        return Err(
+            "`--auto` weighs the plan's rule, `--rule loops`: no other rule weighs anything"
+                .to_string(),
+        );
+    }
     let ask = Compile {
         arch,
         rule: rule.unwrap_or(Rule::Loops),
         report,
         profile,
+        auto,
     };
     Ok(match command {
         "entries" => Ask::Entries(ask),
@@ -240,7 +293,7 @@ fn image() -> Option<String> {
 /// the compiler behind it changes, that last line is what differs.
 fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
-    let lines: [(&str, String); 10] = [
+    let lines: [(&str, String); 11] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
         ("lowering", cigscript::lower::VERSION.to_string()),
@@ -248,7 +301,10 @@ fn versions() -> String {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
-        ("profile", cig_native::profile::FORMAT.to_string()),
+        // The format of the profile `--profile` reads: a profile of
+        // another format is refused, so whoever starts this can know
+        // before it hands one over.
+        ("profile", profile::FORMAT.to_string()),
         // This package's version comes first: it moves with every
         // release, and so with every change to what the plan picks.
         (
@@ -260,6 +316,9 @@ fn versions() -> String {
             ),
         ),
         ("arch", arches.join(" ")),
+        // The rule of `--auto`, by its number: whoever starts this
+        // unasked starts one that has the line.
+        ("auto", AUTO.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     if let Some(image) = image() {
@@ -288,16 +347,54 @@ fn cut(bytes: &[u8], profile: Option<usize>) -> Result<(&[u8], Option<&[u8]>), S
     }
 }
 
+/// The format a profile's bytes name, where they start as a profile
+/// does and name another than the one this reads ([`profile::FORMAT`]).
+/// A reader refuses such bytes at the format's two bytes, whatever
+/// follows them: this is so that the refusal can name both numbers.
+fn other_format(bytes: &[u8]) -> Option<u16> {
+    let (magic, rest) = bytes.split_first_chunk::<8>()?;
+    let (format, _) = rest.split_first_chunk::<2>()?;
+    let format = u16::from_le_bytes(*format);
+    (*magic == profile::MAGIC && format != profile::FORMAT).then_some(format)
+}
+
+/// What `profile` holds that a compiler is not handed, or `None`: the
+/// hash of what was last judged of it, or the name of the compiler its
+/// marks are of. `cig` hands a profile over without the two
+/// (`Profile::for_compiler`) and records the hash of the bytes it
+/// handed in the entry it keeps, so a profile with one of them is not
+/// what any entry's hash is of.
+fn not_handed(profile: &Profile) -> Option<&'static str> {
+    if profile.judged != profile::NOT_JUDGED {
+        return Some("it says what was last judged of it");
+    }
+    (profile.maker != profile::NO_MAKER).then_some("it names the compiler its marks are of")
+}
+
 /// The profile in `bytes`, read with `cig-native`'s reader and held to
 /// the module it is handed with: `module` is that module's hash, and
-/// `whose` says which module that is.
+/// `whose` says which module that is. It is held to what a compiler is
+/// handed too ([`not_handed`]): the bytes read here are the bytes an
+/// entry's recorded hash is of, and every one of them is of the module.
 fn profile_of(bytes: &[u8], module: [u8; 32], whose: &str) -> Result<Profile, String> {
+    if let Some(format) = other_format(bytes) {
+        return Err(format!(
+            "the last {} bytes of standard input are a profile of format {format}, and this compiler reads format {}",
+            bytes.len(),
+            profile::FORMAT
+        ));
+    }
     let profile = Profile::from_bytes(bytes).map_err(|refused| {
         format!(
             "the last {} bytes of standard input do not read as a profile: {refused}",
             bytes.len()
         )
     })?;
+    if let Some(what) = not_handed(&profile) {
+        return Err(format!(
+            "the profile is not as a compiler is handed one: {what}"
+        ));
+    }
     if profile.module != module {
         return Err(format!(
             "the profile is of another module: it names {}, and {whose} is {}",
@@ -356,17 +453,19 @@ fn bodies(ask: &Compile) -> ExitCode {
         Some(Ok(profile)) => Some(profile),
         Some(Err(what)) => return fail(REFUSED, &what),
     };
-    let made = match guarded(|| {
-        cig_codegen::body_section_from(&verified, hash, rule, arch, profile.as_ref())
+    let made = match guarded(|| match (ask.auto, profile.as_ref()) {
+        (true, Some(profile)) => cig_codegen::body_section_auto(&verified, hash, arch, profile)
+            .map(|(m, j)| (m, Some(j))),
+        _ => cig_codegen::body_section_from(&verified, hash, rule, arch, profile.as_ref())
+            .map(|made| (made, None)),
     }) {
         Ok(made) => made,
         Err(Failed::Said(e)) => return fail(DEFECT, &format!("the code generator failed: {e}")),
         // The hook has said where.
         Err(Failed::Panicked) => return ExitCode::from(DEFECT),
     };
-    if report {
-        let _ = std::io::stderr().lock().write_all(told(&made).as_bytes());
-    }
+    let (made, judged) = made;
+    say_judged(report, &told(&made), judged.as_ref());
     answer(&made.bytes)
 }
 
@@ -433,16 +532,23 @@ fn entries(ask: &Compile) -> ExitCode {
         _ => None,
     };
     let mode = cig_codegen::Mode::Promoted;
-    let made = match guarded(|| {
-        cig_codegen::script_section_from(&lowered, arch, rule, mode, profile.as_ref())
+    let made = match guarded(|| match (ask.auto, profile.as_ref()) {
+        (true, Some(profile)) => cig_codegen::script_section_auto(&lowered, arch, mode, profile)
+            .map(|(m, j)| (m, Some(j))),
+        _ => cig_codegen::script_section_from(&lowered, arch, rule, mode, profile.as_ref())
+            .map(|made| (made, None)),
     }) {
         Ok(made) => made,
         Err(Failed::Said(e)) => return fail(DEFECT, &format!("the code generator failed: {e}")),
         // The hook has said where.
         Err(Failed::Panicked) => return ExitCode::from(DEFECT),
     };
-    // Nothing compiled is no section, as for a compiled program.
-    let section = match made.section.entries.is_empty() && made.section.bodies.is_empty() {
+    let (made, judged) = made;
+    // Nothing compiled is no section, as for a compiled program. Under
+    // `--auto` it is a section with no code: "nothing pays" is an
+    // answer, and it names the module.
+    let nothing = made.section.entries.is_empty() && made.section.bodies.is_empty();
+    let section = match nothing && judged.is_none() {
         true => Vec::new(),
         false => match made.section.to_bytes() {
             Ok(bytes) => bytes,
@@ -454,11 +560,7 @@ fn entries(ask: &Compile) -> ExitCode {
             }
         },
     };
-    if report {
-        let _ = std::io::stderr()
-            .lock()
-            .write_all(told_script(&made).as_bytes());
-    }
+    say_judged(report, &told_script(&made), judged.as_ref());
     answer(&section)
 }
 
@@ -494,9 +596,19 @@ fn told(made: &cig_codegen::BodySection) -> String {
             true => {
                 with_body += 1;
                 code += u64::from(o.code_bytes);
-                text.push_str(&format!("fn{} body {}\n", o.func, o.code_bytes));
+                text.push_str(&format!(
+                    "fn{} body {}{}\n",
+                    o.func,
+                    o.code_bytes,
+                    marked(o)
+                ));
             }
-            false => text.push_str(&format!("fn{} none: {}\n", o.func, line(&o.why))),
+            false => text.push_str(&format!(
+                "fn{} none: {}{}\n",
+                o.func,
+                line(&o.why),
+                marked(o)
+            )),
         }
     }
     text.push_str(&format!(
@@ -504,6 +616,93 @@ fn told(made: &cig_codegen::BodySection) -> String {
         made.report.len()
     ));
     text
+}
+
+/// The report on standard error: `told` with `--report`, and after it
+/// what `--auto` made of the script ([`told_auto`]). A profile with no
+/// volume is said with `--report` and without it: nothing was weighed,
+/// and whoever asked for what pays is told why the answer is empty.
+fn say_judged(report: bool, told: &str, judged: Option<&cig_codegen::Judged>) {
+    let mut text = String::new();
+    let no_volume = judged.is_some_and(|judged| judged.no_volume);
+    // With no volume no function was looked at: there is no line of
+    // one to say.
+    if report && !no_volume {
+        text.push_str(told);
+    }
+    match judged {
+        Some(judged) if report || no_volume => text.push_str(&told_auto(judged)),
+        _ => {}
+    }
+    if !text.is_empty() {
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    }
+}
+
+/// What `--auto` made of a script: a line for each function weighed,
+/// what its machine code saves and carries a run in machine
+/// instructions and what came of it, then a line for the script with
+/// what is paid once.
+fn told_auto(judged: &cig_codegen::Judged) -> String {
+    if judged.no_volume {
+        let said = "auto: the profile was measured with a quantum of 0 and has no volume: \
+                    nothing is compiled\n";
+        return said.to_string();
+    }
+    if judged.nothing_planned {
+        return "auto: the plan names nothing to compile: nothing is weighed\n".to_string();
+    }
+    let mut text = String::new();
+    for w in &judged.functions {
+        let came = match w.compiled {
+            true => "compiled".to_string(),
+            false => format!("left out, {}", line(&w.why)),
+        };
+        text.push_str(&format!(
+            "fn{} auto saves {} carries {}: {came}\n",
+            w.func,
+            grouped(i128::from(w.saves)),
+            grouped(i128::from(w.carries)),
+        ));
+    }
+    text.push_str(&format!(
+        "auto saves {} carries {} costs {}: {}\n",
+        grouped(i128::from(judged.saves)),
+        grouped(i128::from(judged.carries)),
+        grouped(i128::from(judged.costs)),
+        match judged.pays {
+            true => "pays",
+            false => "does not pay",
+        }
+    ));
+    text
+}
+
+/// A count with a comma between each three digits: `12,300,000`.
+fn grouped(n: i128) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if n < 0 {
+        out.push('-');
+    }
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// What the profile's marks took from a function's build, as the end
+/// of its line: each clause after a semicolon, and nothing where no
+/// mark took anything. A function left with no body says them after
+/// its reason, and one that kept a body after its size.
+fn marked(o: &cig_codegen::BodyOutcome) -> String {
+    o.narrowed
+        .iter()
+        .map(|clause| format!("; {}", line(clause)))
+        .collect()
 }
 
 /// The report of `entries`, in the module's function order: a line for
@@ -529,14 +728,19 @@ fn told_script(made: &cig_codegen::ScriptSection) -> String {
         }
         if o.compiled {
             any = true;
-            text.push_str(&format!("fn{} body {}\n", o.func, o.code_bytes));
+            text.push_str(&format!(
+                "fn{} body {}{}\n",
+                o.func,
+                o.code_bytes,
+                marked(o)
+            ));
         }
         if any {
             continue;
         }
         // Why it has no body, and why each row of argument types it is
         // called with has no entry. The top level is called with none.
-        let mut why = line(&o.why);
+        let mut why = format!("{}{}", line(&o.why), marked(o));
         let rows = made
             .entries
             .iter()
@@ -611,7 +815,8 @@ mod tests {
                 arch: Arch::Aarch64,
                 rule: Rule::Loops,
                 report: false,
-                profile: None
+                profile: None,
+                auto: false
             }))
         );
         assert_eq!(
@@ -620,7 +825,8 @@ mod tests {
                 arch: Arch::X86_64,
                 rule: Rule::Every,
                 report: true,
-                profile: None
+                profile: None,
+                auto: false
             }))
         );
         for refused in [
@@ -643,7 +849,8 @@ mod tests {
                 arch: Arch::X86_64,
                 rule: Rule::Loops,
                 report: false,
-                profile: None
+                profile: None,
+                auto: false
             }))
         );
         assert_eq!(
@@ -652,7 +859,8 @@ mod tests {
                 arch: Arch::Aarch64,
                 rule: Rule::Every,
                 report: true,
-                profile: None
+                profile: None,
+                auto: false
             }))
         );
         for refused in [
@@ -684,6 +892,7 @@ mod tests {
             rule: Rule::Loops,
             report: false,
             profile,
+            auto: false,
         };
         assert_eq!(
             asked(&["bodies", "--arch", "x86-64", "--profile", "96"]),
@@ -746,6 +955,131 @@ mod tests {
         }
     }
 
+    /// `--auto` is taken with `--profile`, on either command and in any
+    /// place, under the plan's rule alone.
+    #[test]
+    fn auto_is_taken_with_a_profile_and_the_plans_rule() {
+        let with = |report| Compile {
+            arch: Arch::X86_64,
+            rule: Rule::Loops,
+            report,
+            profile: Some(96),
+            auto: true,
+        };
+        assert_eq!(
+            asked(&["entries", "--arch", "x86-64", "--profile", "96", "--auto"]),
+            Ok(Ask::Entries(with(false)))
+        );
+        assert_eq!(
+            asked(&[
+                "bodies",
+                "--auto",
+                "--report",
+                "--rule",
+                "loops",
+                "--profile",
+                "96",
+                "--arch",
+                "x86-64"
+            ]),
+            Ok(Ask::Bodies(with(true)))
+        );
+        assert_eq!(
+            asked(&["entries", "--arch", "x86-64", "--auto"]).unwrap_err(),
+            "`--auto` needs `--profile <N>`: what pays is read from a profile's volume"
+        );
+        assert_eq!(
+            asked(&[
+                "bodies",
+                "--arch",
+                "x86-64",
+                "--profile",
+                "1",
+                "--rule",
+                "every",
+                "--auto"
+            ])
+            .unwrap_err(),
+            "`--auto` weighs the plan's rule, `--rule loops`: no other rule weighs anything"
+        );
+    }
+
+    /// The report's counts have a comma between each three digits, and
+    /// a loss its sign.
+    #[test]
+    fn a_count_is_grouped_by_three_digits() {
+        for (n, said) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1,000"),
+            (8_620, "8,620"),
+            (12_300_000, "12,300,000"),
+            (123_456_789_012, "123,456,789,012"),
+            (-1, "-1"),
+            (-1_234_567, "-1,234,567"),
+        ] {
+            assert_eq!(grouped(n), said);
+        }
+    }
+
+    /// What `--auto` made of a script, in the report's words: a line a
+    /// function, a line for the script, and one line alone for a
+    /// profile with no volume.
+    #[test]
+    fn the_auto_lines_say_what_each_function_saves_and_carries() {
+        let w = |func, saves, carries, compiled: bool, why: &str| cig_codegen::Weighing {
+            func,
+            saves,
+            carries,
+            bytes: 0,
+            compiled,
+            why: why.to_string(),
+        };
+        let judged = cig_codegen::Judged {
+            functions: vec![
+                w(3, 12_300_000, 8_620, true, ""),
+                w(5, -1_200, 0, false, "by the profile it would lose"),
+            ],
+            saves: 12_300_000,
+            carries: 179_508,
+            costs: 24_976_088,
+            pays: true,
+            no_volume: false,
+            nothing_planned: false,
+        };
+        assert_eq!(
+            told_auto(&judged),
+            "fn3 auto saves 12,300,000 carries 8,620: compiled\n\
+             fn5 auto saves -1,200 carries 0: left out, by the profile it would lose\n\
+             auto saves 12,300,000 carries 179,508 costs 24,976,088: pays\n"
+        );
+        let not = cig_codegen::Judged {
+            pays: false,
+            functions: Vec::new(),
+            ..judged.clone()
+        };
+        assert_eq!(
+            told_auto(&not),
+            "auto saves 12,300,000 carries 179,508 costs 24,976,088: does not pay\n"
+        );
+        let nothing = cig_codegen::Judged {
+            nothing_planned: true,
+            ..not.clone()
+        };
+        assert_eq!(
+            told_auto(&nothing),
+            "auto: the plan names nothing to compile: nothing is weighed\n"
+        );
+        let none = cig_codegen::Judged {
+            no_volume: true,
+            ..not
+        };
+        assert_eq!(
+            told_auto(&none),
+            "auto: the profile was measured with a quantum of 0 and has no volume: nothing is compiled\n"
+        );
+    }
+
     /// Standard input is cut at the profile's first byte, counted from
     /// its end; without `--profile` nothing is cut.
     #[test]
@@ -770,13 +1104,7 @@ mod tests {
     /// module both hashes.
     #[test]
     fn a_profile_is_read_and_held_to_its_module() {
-        let of = |module: [u8; 32]| Profile {
-            module,
-            quantum: 0,
-            window: 0,
-            warm: 0,
-            functions: Vec::new(),
-        };
+        let of = |module: [u8; 32]| Profile::new(module, 0, 0, 0);
         let bytes = of([7; 32]).to_bytes().expect("a profile");
         assert_eq!(profile_of(&bytes, [7; 32], "the module"), Ok(of([7; 32])));
         let other = profile_of(&bytes, [8; 32], "the module").unwrap_err();
@@ -796,7 +1124,77 @@ mod tests {
         more.push(0);
         assert_eq!(
             profile_of(&more, [7; 32], "the module").unwrap_err(),
-            "the last 65 bytes of standard input do not read as a profile: bytes follow its last record, at byte 64"
+            "the last 129 bytes of standard input do not read as a profile: bytes follow its last record, at byte 128"
+        );
+    }
+
+    /// A profile of another format is refused with both numbers, by its
+    /// first ten bytes alone; bytes that do not start as a profile does
+    /// are the reader's to refuse.
+    #[test]
+    fn a_profile_of_another_format_is_refused_with_both_numbers() {
+        let bytes = Profile::new([7; 32], 0, 0, 0)
+            .to_bytes()
+            .expect("a profile");
+        assert_eq!(other_format(&bytes), None);
+        for format in [0u16, 1, 3, u16::MAX] {
+            let mut other = bytes.clone();
+            other[8..10].copy_from_slice(&format.to_le_bytes());
+            assert_eq!(other_format(&other), Some(format));
+            // Format 1's header was 64 bytes: the number is read
+            // before anything of the length is.
+            assert_eq!(other_format(&other[..10]), Some(format));
+            assert_eq!(
+                profile_of(&other[..64], [7; 32], "the module").unwrap_err(),
+                format!(
+                    "the last 64 bytes of standard input are a profile of format {format}, and this compiler reads format {}",
+                    profile::FORMAT
+                )
+            );
+        }
+        assert_eq!(other_format(&bytes[..9]), None);
+        assert_eq!(other_format(b"not a profile"), None);
+    }
+
+    /// A profile is taken as `cig` hands one over: with no judging and
+    /// no maker's name. The bytes read are then the bytes an entry's
+    /// recorded hash is of, marks and all.
+    #[test]
+    fn a_profile_is_held_to_what_a_compiler_is_handed() {
+        use cig_native::profile::{Bucket, Function, Left};
+        let marked = Profile {
+            judged: [3; 32],
+            maker: [9; 32],
+            functions: vec![Function {
+                lost: 1,
+                left: vec![Left { pc: 2, count: 1 }],
+                closed: vec![5],
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([7; 32], 0, 0, 0)
+        };
+        let handed = marked.for_compiler();
+        assert_eq!(not_handed(&handed), None);
+        let bytes = handed.to_bytes().expect("a profile");
+        // The marks stay in what is handed, under no name.
+        assert_eq!(
+            profile_of(&bytes, [7; 32], "the module"),
+            Ok(handed.clone())
+        );
+        let refused = |profile: Profile| {
+            let bytes = profile.to_bytes().expect("a profile");
+            profile_of(&bytes, [7; 32], "the module").unwrap_err()
+        };
+        assert_eq!(
+            refused(marked.clone()),
+            "the profile is not as a compiler is handed one: it says what was last judged of it"
+        );
+        assert_eq!(
+            refused(Profile {
+                judged: profile::NOT_JUDGED,
+                ..marked
+            }),
+            "the profile is not as a compiler is handed one: it names the compiler its marks are of"
         );
     }
 

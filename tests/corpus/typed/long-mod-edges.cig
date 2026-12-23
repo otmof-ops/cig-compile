@@ -1,0 +1,23 @@
+# `%` by zero (E502), by -1 (always 0) and with negative operands, at
+# three places in one function. Each error is caught around the call.
+pull rems(a, b) {
+  roll r = a % b
+  roll s = (a + 1) % b
+  roll t = (a - 1) % b
+  roll u = r + s
+  roll v = u + t
+  snuff v * 2 - r
+}
+
+for case in ["ok", "zero", "neg-one", "neg-left", "neg-right", "both-neg"] {
+  try {
+    if case == "ok"        { exhale rems(10, 3) }
+    if case == "zero"      { exhale rems(5, 0) }
+    if case == "neg-one"   { exhale rems(42, -1) }
+    if case == "neg-left"  { exhale rems(-7, 3) }
+    if case == "neg-right" { exhale rems(7, -3) }
+    if case == "both-neg"  { exhale rems(-7, -3) }
+  } ashtray e {
+    exhale case, e.kind, e.message
+  }
+}

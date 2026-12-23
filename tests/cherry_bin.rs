@@ -286,7 +286,7 @@ fn locked(package: &str) -> String {
     versions[0].to_string()
 }
 
-/// The versions answer: eleven names, once each, in the order the
+/// The versions answer: twelve names, once each, in the order the
 /// interface gives, each with the constant this test was built with, and
 /// last the sha256 of the executable that answered.
 #[test]
@@ -308,9 +308,10 @@ fn versions_are_this_builds_constants() {
         ("bytecode", bc::FORMAT_VERSION.to_string()),
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
-        ("profile", cig_native::profile::FORMAT.to_string()),
+        ("profile", profile::FORMAT.to_string()),
         ("generator", generator),
         ("arch", "x86-64 aarch64".to_string()),
+        ("auto", "1".to_string()),
         ("image", sha256_of(env!("CARGO_BIN_EXE_cig-cherry"))),
     ];
     let want: String = want.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
@@ -882,16 +883,22 @@ fn a_closed_standard_output_is_a_quiet_exit() {
 const FIB: &str = include_str!("../bench/fib.cig");
 
 /// The scripts `entries` is held to a compiled program on: typed
-/// entries alone, typed entries and bodies, several rows of argument
-/// types a function, typed functions that call one another, and bodies
-/// alone, of a script whose code is another at another level.
-const SCRIPTS: [(&str, &str); 5] = [
+/// entries alone, a typed function of three loops, a typed entry beside
+/// a body (the top level's loop: a function whose every call goes to
+/// its entry has no body of its own), several rows of argument types a
+/// function, typed functions that call one another, and bodies alone,
+/// of a script whose code is another at another level. Each typed
+/// function is one whose entry pays under the plan's rule: it has a
+/// loop, runs nine instructions or more a call, or is called by
+/// compiled code.
+const SCRIPTS: [(&str, &str); 6] = [
     ("fib", FIB),
     (
         "ranges",
         include_str!("corpus/typed/loop-for-three-ranges.cig"),
     ),
-    ("mixed", include_str!("corpus/typed/mixed-ops.cig")),
+    ("loops", LOOPS),
+    ("mixed", include_str!("corpus/typed/long-mixed-rows.cig")),
     ("mutual", include_str!("corpus/typed/recursion-mutual.cig")),
     ("mandel", include_str!("../bench/mandel.cig")),
 ];
@@ -1008,10 +1015,7 @@ fn entries_of_a_script_are_the_stage_c_section() {
 /// the test's own process.
 #[test]
 fn the_footer_names_the_module_cig_keeps() {
-    for (script, source) in SCRIPTS
-        .into_iter()
-        .chain([("loops", LOOPS), ("plain", PLAIN)])
-    {
+    for (script, source) in SCRIPTS.into_iter().chain([("plain", PLAIN)]) {
         let module = kept(source);
         let hash = bc::module_hash(&module).expect("a module");
         let r = entries(source.as_bytes(), host(), &[]);
@@ -1409,18 +1413,13 @@ fn profile_of(
             .filter_map(|d| seen(d.op).map(|seen| profile::Site { pc: d.pc, seen }))
             .collect();
         functions.push(profile::Function {
-            index,
-            bucket: profile::Bucket::Reached,
-            started: index == 0,
             sites,
+            ..profile::Function::new(index, profile::Bucket::Reached)
         });
     }
     Profile {
-        module: bc::module_hash(module).expect("the module's hash"),
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions,
+        ..Profile::new(bc::module_hash(module).expect("the module's hash"), 0, 0, 0)
     }
 }
 
@@ -1712,17 +1711,10 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
     longer.push(0);
     let mut flagged = bytes.clone();
     flagged[10] = 1;
-    let mut format = bytes.clone();
-    format[8] = 2;
     for (what, profile, says) in [
-        ("cut short", cut, "it ends inside a site record"),
+        ("cut short", cut, "it ends inside a record"),
         ("a byte more", &longer[..], "bytes follow its last record"),
         ("a flag", &flagged[..], "a reserved flag is set, at byte 10"),
-        (
-            "another format",
-            &format[..],
-            "its format is not the one this reads, at byte 8",
-        ),
         (
             "a module for a profile",
             &module[..],
@@ -1740,6 +1732,24 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
             )),
             "{what}: {:?}",
             r.err
+        );
+    }
+    // A profile of another format, the one before this and the one
+    // after: refused with both numbers, whatever follows the number.
+    for other in [profile::FORMAT - 1, profile::FORMAT + 1] {
+        let mut told = bytes.clone();
+        told[8..10].copy_from_slice(&other.to_le_bytes());
+        let mut input = module.clone();
+        input.extend_from_slice(&told);
+        refused(
+            &ask(&input, &told.len().to_string()),
+            3,
+            &format!(
+                "the last {} bytes of standard input are a profile of format {other}, and this compiler reads format {}",
+                told.len(),
+                profile::FORMAT
+            ),
+            "another format",
         );
     }
     // Another module's profile, however well it reads: refused, with
@@ -1803,7 +1813,7 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
     refused(
         &r,
         3,
-        "do not read as a profile: it ends inside a site record",
+        "do not read as a profile: it ends inside a record",
         "entries, cut short",
     );
     // A script that does not parse is refused as it was, before its
@@ -1994,4 +2004,689 @@ fn it_opens_no_file_for_a_profile() {
         return;
     };
     assert_eq!(paths, starting, "a profile opens what starting opens");
+}
+
+// ----- what earlier builds lost (decision 0010, section 5) -------------------
+
+/// [`GUESSED`]'s module under `name`, a profile of ints everywhere, and
+/// that profile with marks: a `left` where `add` (fn1) holds a register
+/// across, the resume point of `scale` (fn2) closed, and three lost
+/// builds of `at` (fn3).
+fn guessed_and_marked(name: &str) -> (Vec<u8>, Profile, Profile) {
+    let program = cigscript::syntax::parse(GUESSED).expect("the script parses");
+    let module = cigscript::lower::module_bytes(&program, name).expect("the script lowers");
+    let parsed = bc::parse_module(&module).expect("a module");
+    let seen = profile_of(&module, |_| true, ints_everywhere);
+    let built = cig_codegen::built_from(
+        &parsed,
+        Rule::Every,
+        cig_codegen::Mode::Promoted,
+        Some(&seen),
+    );
+    let across = built[1]
+        .held
+        .first()
+        .expect("`add` holds a register")
+        .across[0];
+    let mut marked = seen.clone();
+    for f in &mut marked.functions {
+        match f.index {
+            1 => f.left.push(profile::Left {
+                pc: across,
+                count: 1,
+            }),
+            2 => f.closed.push(0),
+            3 => f.lost = 3,
+            _ => {}
+        }
+    }
+    (module, seen, marked)
+}
+
+/// `--report` says of a function a mark narrowed, or left with no
+/// body, which mark and where: after the body's size, or after the
+/// reason, each clause behind a semicolon. They are the library's
+/// words (`BodyOutcome::narrowed`), and a function no mark touched
+/// says what it said.
+#[test]
+fn the_report_says_what_a_mark_took_and_where() {
+    let (module, seen, marked) = guessed_and_marked("script.cig");
+    let parsed = bc::parse_module(&module).expect("a module");
+    let report = |p: &Profile| {
+        let (input, n) = with_profile(&module, p);
+        let r = bodies(
+            &input,
+            host(),
+            &["--rule", "every", "--report", "--profile", &n],
+        );
+        assert_eq!(r.code, Some(0), "{}", r.err);
+        r.err.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    // The control: with no mark a line is a body and its size.
+    let plain = report(&seen);
+    for (i, line) in plain.iter().take(4).enumerate() {
+        let size = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
+        assert!(size.bytes().all(|b| b.is_ascii_digit()), "{line}");
+    }
+    let made = cig_codegen::bodies_from(
+        &parsed,
+        Rule::Every,
+        host(),
+        cig_codegen::Mode::Promoted,
+        Some(&marked),
+    )
+    .expect("the generator");
+    let said = report(&marked);
+    assert_eq!(said[0], plain[0], "the top level has no mark");
+    let o = &made.report[1];
+    assert_eq!(o.narrowed.len(), 1, "{o:?}");
+    assert!(
+        o.narrowed[0].contains("held on no guess: a guess left at pc "),
+        "{o:?}"
+    );
+    assert_eq!(
+        said[1],
+        format!("fn1 body {}; {}", o.code_bytes, o.narrowed[0])
+    );
+    let o = &made.report[2];
+    assert_eq!(
+        said[2],
+        format!(
+            "fn2 body {}; {}",
+            o.code_bytes,
+            o.narrowed.first().expect("a clause")
+        )
+    );
+    assert!(
+        said[2].ends_with("compiled with no guess: the resume point at pc 0 was closed"),
+        "{}",
+        said[2]
+    );
+    assert_eq!(said[3], "fn3 none: 3 builds of it lost, so it gets no body");
+    // `entries` says a body's line the same way. The profile is of the
+    // module the text lowers to.
+    let (_, _, marked) = guessed_and_marked("");
+    let (input, n) = with_profile(GUESSED.as_bytes(), &marked);
+    let r = entries(
+        &input,
+        host(),
+        &["--rule", "every", "--report", "--profile", &n],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let body = r
+        .err
+        .lines()
+        .find(|line| line.starts_with("fn1 body "))
+        .expect("`add` has a body");
+    assert!(
+        body.contains("; ") && body.contains("held on no guess: a guess left at pc "),
+        "{body}"
+    );
+}
+
+/// The bytes a compiler is handed are the bytes an entry's recorded
+/// hash is of: a profile with no judging and no maker's name, its marks
+/// with it. Those are taken, marks and all, and the answer is a function
+/// of them. A profile that says what was judged of it or names a maker is
+/// not what `cig` hands over, and is refused with status 3, whatever else
+/// it holds.
+#[test]
+fn a_profile_is_taken_as_a_compiler_is_handed_it_and_no_other_way() {
+    let (module, seen, marked) = guessed_and_marked("script.cig");
+    let ask = |p: &Profile| {
+        let (input, n) = with_profile(&module, p);
+        bodies(&input, host(), &["--rule", "every", "--profile", &n])
+    };
+    // Handed with its marks under no name: taken, the same every time,
+    // and not the answer of the profile without them.
+    assert_eq!(marked, marked.for_compiler());
+    let from_marked = answer(&ask(&marked)).to_vec();
+    assert_eq!(answer(&ask(&marked)), from_marked);
+    assert_ne!(answer(&ask(&seen)), from_marked);
+    // What a kept file holds beyond that is refused.
+    let judged = "it says what was last judged of it";
+    for (what, profile, says) in [
+        (
+            "a judging and a maker",
+            Profile {
+                judged: [2; 32],
+                maker: [7; 32],
+                ..marked.clone()
+            },
+            judged,
+        ),
+        (
+            "a judging alone",
+            Profile {
+                judged: [1; 32],
+                ..marked.clone()
+            },
+            judged,
+        ),
+        (
+            "a maker",
+            Profile {
+                maker: [7; 32],
+                ..marked.clone()
+            },
+            "it names the compiler its marks are of",
+        ),
+    ] {
+        assert!(
+            profile.to_bytes().is_ok(),
+            "{what}: a profile its reader takes"
+        );
+        refused(
+            &ask(&profile),
+            3,
+            &format!("the profile is not as a compiler is handed one: {says}"),
+            what,
+        );
+        // As `cig` hands it, it is the profile above, byte for byte.
+        assert_eq!(
+            profile.for_compiler().to_bytes().unwrap(),
+            marked.to_bytes().unwrap(),
+            "{what}"
+        );
+    }
+    // `entries` reads a profile the same way.
+    let (_, _, marked) = guessed_and_marked("");
+    let kept = Profile {
+        judged: [1; 32],
+        ..marked.clone()
+    };
+    let (input, n) = with_profile(GUESSED.as_bytes(), &kept);
+    refused(
+        &entries(&input, host(), &["--profile", &n]),
+        3,
+        "the profile is not as a compiler is handed one: it says what was last judged of it",
+        "entries",
+    );
+    let (input, n) = with_profile(GUESSED.as_bytes(), &marked);
+    let r = entries(&input, host(), &["--profile", &n]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+}
+
+// ----- `--auto`: only what pays by the profile's volume (decision 0010, "What pays") -----
+
+/// Three pulls that take a list, so none has a typed entry: `hot`
+/// (fn1) and `cold` (fn2) with a loop each, `both` (fn3) with two.
+const VOLUME: &str = "pull hot(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t + xs[0]\n}\npull cold(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 5\n  }\n  snuff t + xs[0]\n}\npull both(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 3\n  }\n  for j in 0..n {\n    t += j * j % 11\n  }\n  snuff t + xs[0]\n}\nexhale hot([1], 1000) + cold([1], 10) + both([1], 5)\n";
+
+/// The quantum of a `cig run`: the steps between two samples.
+const QUANTUM: u32 = 16_381;
+
+/// A profile of `module` as a sampled run keeps one, measured with
+/// `quantum`: for each function `bucket` gives one, that bucket of
+/// samples at a `steps` every turn of each of its loops runs.
+fn sampled(module: &[u8], quantum: u32, bucket: impl Fn(u32) -> Option<u8>) -> Profile {
+    let parsed = bc::parse_module(module).expect("a module");
+    let hash = bc::module_hash(module).expect("the module's hash");
+    let none = Profile::new(hash, quantum, 256, 4);
+    let mut functions: Vec<profile::Function> = Vec::new();
+    for row in cig_codegen::volumes(&parsed, &none) {
+        let (Some(_), Some(bucket)) = (row.span, bucket(row.func)) else {
+            continue;
+        };
+        let pc = *row.every.first().expect("a loop counts a step every turn");
+        if functions.last().map(|f| f.index) != Some(row.func) {
+            let samples = profile::Bucket::Samples(bucket);
+            functions.push(profile::Function::new(row.func, samples));
+        }
+        let f = functions.last_mut().expect("the function's record");
+        f.loops.push(profile::Loop { pc, bucket });
+        f.loops.sort_by_key(|l| l.pc);
+    }
+    Profile { functions, ..none }
+}
+
+/// A count as the report writes it: a comma between each three digits.
+fn grouped(n: i128) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = digits.as_str();
+    while rest.len() > 3 {
+        let (head, tail) = rest.split_at(rest.len() - 3);
+        out.insert(0, tail.to_string());
+        rest = head;
+    }
+    out.insert(0, rest.to_string());
+    format!("{}{}", if n < 0 { "-" } else { "" }, out.join(","))
+}
+
+/// `--auto` is of a profile and of the plan's rule: without `--profile`
+/// and with another rule it is a usage error, and nothing is compiled.
+#[test]
+fn auto_needs_a_profile_and_the_plans_rule() {
+    let module = kept(VOLUME);
+    let (input, count) = with_profile(VOLUME.as_bytes(), &sampled(&module, QUANTUM, |_| Some(20)));
+    let arch = name(host());
+    for command in ["entries", "bodies"] {
+        refused(
+            &cherry(&[command, "--arch", arch, "--auto"], VOLUME.as_bytes()),
+            2,
+            "`--auto` needs `--profile <N>`",
+            command,
+        );
+        let every = [
+            command,
+            "--arch",
+            arch,
+            "--rule",
+            "every",
+            "--profile",
+            &count,
+            "--auto",
+        ];
+        refused(
+            &cherry(&every, &input),
+            2,
+            "`--auto` weighs the plan's rule",
+            command,
+        );
+    }
+    // The plan's rule by its name is the same question.
+    let named = [
+        "entries",
+        "--arch",
+        arch,
+        "--auto",
+        "--rule",
+        "loops",
+        "--profile",
+        &count,
+    ];
+    let plain = ["entries", "--arch", arch, "--auto", "--profile", &count];
+    assert_eq!(
+        answer(&cherry(&named, &input)),
+        answer(&cherry(&plain, &input))
+    );
+}
+
+/// What `--auto` keeps has the bytes it has without `--auto`: every
+/// function where all of them pay, so the whole answer is the same,
+/// and each body that stays where one is left out. Both commands.
+#[test]
+fn auto_keeps_what_pays_with_the_bytes_it_has_without_it() {
+    let module = kept(VOLUME);
+    let all = sampled(&module, QUANTUM, |_| Some(20));
+    let two = sampled(&module, QUANTUM, |func| (func != 2).then_some(20));
+    for (command, before) in [
+        ("entries", VOLUME.as_bytes()),
+        ("bodies", module.as_slice()),
+    ] {
+        let ask = |profile: &Profile, more: &[&str]| {
+            let (input, count) = with_profile(before, profile);
+            let mut args = vec![command, "--arch", name(host()), "--profile", count.as_str()];
+            args.extend_from_slice(more);
+            cherry(&args, &input)
+        };
+        let (plain, auto) = (ask(&all, &[]), ask(&all, &["--auto"]));
+        let funcs = |bytes: &[u8]| -> Vec<u32> {
+            let s = Section::parse(bytes).expect("a section");
+            s.bodies.iter().map(|b| b.func).collect()
+        };
+        assert_eq!(
+            funcs(answer(&plain)),
+            [1, 2, 3],
+            "{command}: the plan's bodies"
+        );
+        assert_eq!(answer(&auto), answer(&plain), "{command}: all of them pay");
+        let (plain, auto) = (ask(&two, &[]), ask(&two, &["--auto"]));
+        let ours = Section::parse(answer(&auto)).expect("a section");
+        let theirs = Section::parse(answer(&plain)).expect("a section");
+        assert_eq!(
+            funcs(answer(&auto)),
+            [1, 3],
+            "{command}: `cold` is left out"
+        );
+        assert_eq!(funcs(answer(&plain)), [1, 2, 3], "{command}");
+        let kept: Vec<_> = body_codes(&theirs)
+            .into_iter()
+            .filter(|(func, _, _)| *func != 2)
+            .collect();
+        assert_eq!(body_codes(&ours), kept, "{command}: byte for byte");
+        assert_eq!((ours.module, ours.rule), (theirs.module, theirs.rule));
+        // The same answer every time.
+        assert_eq!(answer(&ask(&two, &["--auto"])), answer(&auto), "{command}");
+    }
+}
+
+/// `--report` under `--auto` adds a line for each function weighed
+/// (what its code saves and carries a run, and what came of it) and
+/// one for the script with what is paid once, after the lines it has
+/// without `--auto`; the numbers are the library's, and standard
+/// output is the same with the report and without.
+#[test]
+fn auto_reports_a_line_a_function_and_one_for_the_script() {
+    let module = kept(VOLUME);
+    let two = sampled(&module, QUANTUM, |func| (func != 2).then_some(20));
+    let (input, count) = with_profile(VOLUME.as_bytes(), &two);
+    let quiet = entries(&input, host(), &["--profile", &count, "--auto"]);
+    let said = entries(&input, host(), &["--profile", &count, "--auto", "--report"]);
+    assert_eq!(said.code, Some(0), "{}", said.err);
+    assert_eq!(
+        said.out,
+        answer(&quiet),
+        "the report changes no byte of the answer"
+    );
+    let (_, judged) = cig_codegen::script_section_auto(
+        &lowered(VOLUME),
+        host(),
+        cig_codegen::Mode::Promoted,
+        &two,
+    )
+    .expect("the generator");
+    assert!(judged.pays);
+    let mut want = String::new();
+    for w in &judged.functions {
+        let came = match w.compiled {
+            true => "compiled".to_string(),
+            false => format!("left out, {}", w.why),
+        };
+        want.push_str(&format!(
+            "fn{} auto saves {} carries {}: {came}\n",
+            w.func,
+            grouped(w.saves.into()),
+            grouped(w.carries.into())
+        ));
+    }
+    want.push_str(&format!(
+        "auto saves {} carries {} costs {}: pays\n",
+        grouped(judged.saves.into()),
+        grouped(judged.carries.into()),
+        grouped(judged.costs.into())
+    ));
+    let lines: Vec<&str> = said.err.lines().collect();
+    let auto: String = lines
+        .iter()
+        .filter(|l| l.starts_with("auto ") || l.contains(" auto saves "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(auto, want);
+    assert!(said.err.ends_with(&want), "they come last:\n{}", said.err);
+    // What they say, in the words of the interface.
+    assert!(lines
+        .iter()
+        .any(|l| l.starts_with("fn1 auto saves ") && l.ends_with(": compiled")));
+    assert!(lines.contains(
+        &"fn2 auto saves 0 carries 0: left out, the profile has no sample in what would be machine code"
+    ));
+    assert!(lines
+        .iter()
+        .any(|l| l.starts_with("fn3 auto saves ") && l.ends_with(": compiled")));
+    let hot = judged.functions.iter().find(|w| w.func == 1).expect("fn1");
+    assert!(
+        hot.saves >= 1_000_000 && grouped(hot.saves.into()).contains(','),
+        "{hot:?}"
+    );
+    // The lines it has without `--auto` are there before them, and the
+    // function left out says so where it said its body's size.
+    assert!(
+        lines.iter().any(|l| l.starts_with("fn1 body ")),
+        "{}",
+        said.err
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("fn2 none: by the profile's volume")),
+        "{}",
+        said.err
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("total entries 0 bodies 2 ")),
+        "{}",
+        said.err
+    );
+}
+
+/// Where nothing pays the answer is a section the runtime's reader
+/// takes, with no code, no entry and no body, that names the module:
+/// status 0 and nothing said. A script too short to pay for its warm,
+/// and a profile with no sample in any loop. What cannot be answered
+/// stays a refusal with its status and its line, and no byte.
+#[test]
+fn auto_answers_a_section_with_no_code_where_nothing_pays() {
+    let module = kept(VOLUME);
+    let hash = bc::module_hash(&module).expect("the module's hash");
+    let short = sampled(&module, QUANTUM, |func| (func == 1).then_some(0));
+    let unsampled = sampled(&module, QUANTUM, |_| None);
+    for (command, before) in [
+        ("entries", VOLUME.as_bytes()),
+        ("bodies", module.as_slice()),
+    ] {
+        for (case, profile) in [("too short", &short), ("no sample", &unsampled)] {
+            let (input, count) = with_profile(before, profile);
+            let args = [
+                command,
+                "--arch",
+                name(host()),
+                "--profile",
+                &count,
+                "--auto",
+            ];
+            let r = cherry(&args, &input);
+            let bytes = answer(&r);
+            assert!(
+                !bytes.is_empty(),
+                "{command}, {case}: a section, not no answer"
+            );
+            let s = Section::parse(bytes).expect("a section the reader takes");
+            let t = Tables::parse(bytes).expect("its tables, as a runtime reads them");
+            assert!(s.code.is_empty() && s.entries.is_empty() && s.sites.is_empty());
+            assert!(
+                s.bodies.is_empty() && t.bodies.is_empty(),
+                "{command}, {case}"
+            );
+            assert_eq!(
+                (s.module, s.arch, t.code_len),
+                (hash, host(), 0),
+                "{command}, {case}"
+            );
+            // Without `--auto` the same input is compiled as ever.
+            let plain = cherry(&args[..5], &input);
+            let theirs = Section::parse(answer(&plain)).expect("a section");
+            assert_eq!(theirs.bodies.len(), 3, "{command}, {case}");
+            // And the report says why.
+            let mut report = args.to_vec();
+            report.push("--report");
+            let said = cherry(&report, &input);
+            assert_eq!((said.code, said.out.as_slice()), (Some(0), bytes));
+            let last = said.err.lines().last().expect("a line");
+            assert!(
+                last.starts_with("auto saves ") && last.ends_with(": does not pay"),
+                "{command}, {case}: {last}"
+            );
+        }
+        let w = "the script's saving does not pay for the warm";
+        let (input, count) = with_profile(before, &short);
+        let args = [
+            command,
+            "--arch",
+            name(host()),
+            "--profile",
+            &count,
+            "--auto",
+            "--report",
+        ];
+        let said = cherry(&args, &input);
+        let line = said.err.lines().find(|l| l.starts_with("fn1 auto saves "));
+        assert!(
+            line.is_some_and(|l| l.ends_with(&format!(": left out, {w}"))),
+            "{}",
+            said.err
+        );
+        // A profile of another module is refused, with `--auto` as without.
+        let other = Profile::new([9; 32], QUANTUM, 256, 4);
+        let (input, count) = with_profile(before, &other);
+        let args = [
+            command,
+            "--arch",
+            name(host()),
+            "--profile",
+            &count,
+            "--auto",
+        ];
+        refused(&cherry(&args, &input), 3, "of another module", command);
+    }
+    // A script the plan compiles nothing of says that, and not that
+    // its code does not pay.
+    let hello = kept(HELLO);
+    let nothing = sampled(&hello, QUANTUM, |_| None);
+    let (input, count) = with_profile(HELLO.as_bytes(), &nothing);
+    let args = [
+        "entries",
+        "--arch",
+        name(host()),
+        "--profile",
+        &count,
+        "--auto",
+        "--report",
+    ];
+    let said = cherry(&args, &input);
+    assert_eq!(said.code, Some(0), "{}", said.err);
+    let s = Section::parse(&said.out).expect("a section the reader takes");
+    assert!(s.code.is_empty() && s.entries.is_empty() && s.bodies.is_empty());
+    assert_eq!(
+        said.err.lines().last(),
+        Some("auto: the plan names nothing to compile: nothing is weighed"),
+        "{}",
+        said.err
+    );
+    // A script that does not parse is refused, not answered with nothing.
+    let (input, count) = with_profile(b"roll = 1\n", &short);
+    let args = [
+        "entries",
+        "--arch",
+        name(host()),
+        "--profile",
+        &count,
+        "--auto",
+    ];
+    refused(
+        &cherry(&args, &input),
+        3,
+        "does not parse",
+        "a script that does not parse",
+    );
+}
+
+/// A profile's marks are read under `--auto` as without it: a function
+/// whose builds keep losing gets no body and is not weighed, and what
+/// is kept of a function a mark narrowed has the bytes it has without
+/// `--auto`, with the same words in the report.
+#[test]
+fn auto_reads_a_profiles_marks_as_the_plan_does() {
+    let module = kept(VOLUME);
+    let hot = sampled(&module, QUANTUM, |_| Some(20));
+    // Where `cold`'s body is entered, from the plan's own build.
+    let (input, count) = with_profile(VOLUME.as_bytes(), &hot);
+    let unmarked = entries(&input, host(), &["--profile", &count]);
+    let unmarked = Section::parse(answer(&unmarked)).expect("a section");
+    let cold = unmarked
+        .bodies
+        .iter()
+        .find(|b| b.func == 2)
+        .expect("`cold` has a body");
+    let mut marked = hot.clone();
+    for f in &mut marked.functions {
+        match f.index {
+            1 => f.left.push(profile::Left {
+                pc: *cold.resumes.last().expect("a resume point"),
+                count: 2,
+            }),
+            2 => {
+                f.closed.push(*cold.resumes.last().expect("a resume point"));
+                f.lost = 1;
+            }
+            3 => f.lost = profile::LOST_MOST,
+            _ => {}
+        }
+    }
+    assert!(marked.marked());
+    let (input, count) = with_profile(VOLUME.as_bytes(), &marked);
+    let plain = entries(&input, host(), &["--profile", &count, "--report"]);
+    let auto = entries(&input, host(), &["--profile", &count, "--auto", "--report"]);
+    assert_eq!(
+        (plain.code, auto.code),
+        (Some(0), Some(0)),
+        "{}{}",
+        plain.err,
+        auto.err
+    );
+    let theirs = Section::parse(&plain.out).expect("a section");
+    let ours = Section::parse(&auto.out).expect("a section");
+    // Three lost builds: no body with `--auto` or without, and no
+    // weighing of what the plan does not compile.
+    assert!(theirs.bodies.iter().all(|b| b.func != 3));
+    assert!(auto
+        .err
+        .contains("fn3 none: 3 builds of it lost, so it gets no body"));
+    assert!(!auto.err.contains("fn3 auto "), "{}", auto.err);
+    // What is kept is what the plan makes of the marked profile.
+    assert!(!ours.bodies.is_empty());
+    let kept: Vec<u32> = ours.bodies.iter().map(|b| b.func).collect();
+    let same: Vec<_> = body_codes(&theirs)
+        .into_iter()
+        .filter(|(func, _, _)| kept.contains(func))
+        .collect();
+    assert_eq!(body_codes(&ours), same);
+    // Each function's own line is the one it has without `--auto`.
+    for func in &kept {
+        let line = |text: &str| -> Option<String> {
+            let start = format!("fn{func} body ");
+            text.lines()
+                .find(|l| l.starts_with(&start))
+                .map(str::to_string)
+        };
+        assert!(line(&plain.err).is_some(), "{}", plain.err);
+        assert_eq!(line(&auto.err), line(&plain.err), "fn{func}");
+    }
+    assert!(
+        plain.err.contains("; "),
+        "a mark took something: {}",
+        plain.err
+    );
+}
+
+/// A profile measured with a quantum of 0 (one `cig __feedback` wrote)
+/// has no volume: `--auto` says so on standard error, with `--report`
+/// and without, and answers a section with nothing in it. Without
+/// `--auto` its sites are read as ever.
+#[test]
+fn auto_with_a_quantum_of_zero_says_so_and_compiles_nothing() {
+    let module = kept(VOLUME);
+    let hash = bc::module_hash(&module).expect("the module's hash");
+    let zero = sampled(&module, 0, |_| Some(20));
+    assert_eq!(zero.quantum, 0);
+    let line = "auto: the profile was measured with a quantum of 0 and has no volume: nothing is compiled\n";
+    for (command, before) in [
+        ("entries", VOLUME.as_bytes()),
+        ("bodies", module.as_slice()),
+    ] {
+        let (input, count) = with_profile(before, &zero);
+        for more in [&["--auto"][..], &["--auto", "--report"]] {
+            let mut args = vec![command, "--arch", name(host()), "--profile", count.as_str()];
+            args.extend_from_slice(more);
+            let r = cherry(&args, &input);
+            assert_eq!(r.code, Some(0), "{command}: {}", r.err);
+            assert_eq!(r.err, line, "{command} {more:?}");
+            let s = Section::parse(&r.out).expect("a section the reader takes");
+            assert!(s.code.is_empty() && s.entries.is_empty() && s.bodies.is_empty());
+            assert_eq!(s.module, hash);
+        }
+        let plain = cherry(
+            &[command, "--arch", name(host()), "--profile", &count],
+            &input,
+        );
+        let s = Section::parse(answer(&plain)).expect("a section");
+        assert_eq!(
+            s.bodies.len(),
+            3,
+            "{command}: without `--auto` it compiles the plan's"
+        );
+    }
 }

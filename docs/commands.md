@@ -247,8 +247,10 @@ it runs, read from the file's own bytes:
 x86_64-unknown-linux-musl        /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig  runs stages a, b and c
 ```
 
-`--json` carries them as `"stages": "abc"`. A runtime that does not run
-stage `c` makes stage `b` programs at best: see [stages](#stages).
+`--json` carries them as `"stages": "abc"`, and the bytecode it reads as
+`"bytecode": 3`. A runtime that does not run stage `c` makes stage `b`
+programs at best, and one that reads another bytecode than this
+cigcompile writes makes stage `a` programs: see [stages](#stages).
 
 ### `cigcompile bench`
 
@@ -276,7 +278,7 @@ Flags:
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
 | `--trend <dir>` | the nightly trend gate over a folder of dated `--json` files; exit `1` after five slower nights in a row. Nothing is run |
 | `--auto` | the auto gate (below): every way of running a program beside what a user gets without asking, on one cig. Takes `--only`, `--runs`, `--cig`, `--known`, `--against`, `--markdown` and `--json`, and none of the other flags above |
-| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed (default 3) |
+| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (default 5, the runs a script takes to have itself compiled and to run once on what was kept) |
 | `--cig <path>` | with `--auto`: the cig the paths run on (default: `cig-runtime` beside this cigcompile, reported as `main`). cig's release, as `cigcompile fetch` keeps it, is known by its pinned sha256 and reported as `release`; any other is `other` |
 | `--known <file>` | with `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it |
 | `--against <json>` | with `--auto`: an earlier `--auto --json`. A failing line then says what both of its sides were in that run |
@@ -311,21 +313,63 @@ and it has had three seconds a side.
 | `bytecode` | `cig run --engine vm P` with its module kept and `CIG_NATIVE=0` | a path |
 | `warmed` | `cig run P` after `cig cherry warm P` | a path, where there was something to warm |
 | `compiled` | the program of `cigcompile build --stage c --runtime <cig>` | a path |
-| `run` | `cig run P` after `--settle` runs of it and nothing else | what a user gets |
+| `run` | `cig run P` after `--settle` runs of it and nothing else, with `cig-cherry` installed | what a user gets |
 | `build` | the program of `cigcompile build P`: no flag, and whatever runtime cigcompile finds or fetches | what a user gets |
 
 `cig` is the `cig-runtime` built beside this cigcompile, or `--cig`;
 `cig-cherry` is the one beside it, put in the `warmed` side's own cig
-home. Every run's output is held to the `.expect` file, and a WRONG
-side fails the run.
+home and in the `run` side's (`<home>/.cigscript/bin`, where an
+installer puts it and where a run looks for a compiler it may start by
+itself). With no `cig-cherry` beside the compiler `warmed` is absent
+and `run` runs all the same. Every run's output is held to the
+`.expect` file, and a WRONG side fails the run.
+
+**`run` settles until the script has warmed itself.** A script's own
+runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339):
+the run that finds the kept profile settled, with a function sampled
+often enough for a question to pay (four times in a run for a script of
+up to 75 kB, more for a longer one), starts `cig cherry __warm` in the
+background, which asks `cig-cherry --auto` what pays. A user's runs are
+seconds apart; the harness's are not, so each settling run has
+`CIG_WARM=wait` and waits for the compiler it starts. Five settling
+runs, the default, are what a script longer than 4 KiB takes: the
+tree-walker; the tree-walker, which leaves the lowering behind; the
+VM's first sampled run; the run that agrees with the kept profile,
+asks and waits; and one run on what was kept. A shorter script, and
+every program of the set is one, is on the VM from its first run and
+asks in its second, so three of its five are on what was kept. Every
+timed run, of every side, has `CIG_WARM=off`: no timed run starts a
+compiler, and native code that is kept is loaded as it is without the
+setting. A cig from before the setting ignores the variable. With
+`--settle 1` no compiler is asked, and the report says what was timed.
+
+**Whether `run` warmed itself** is asked of cig, never read from a
+time, and said beside each program's `run` (the `warmed itself` column)
+and under the table:
+
+| word | what cig said of the side's home |
+|---|---|
+| `yes` | `cig --json tin` counts native code in the tin before the side's timed runs and after them: the side's home is that program's alone, so it is the script's own |
+| `nothing pays` | no native code is kept, and `cig __feedback --kept` says a compiler was handed the kept profile (`judged=`) |
+| `FAILED` | the same, and the tin keeps the failure of the process a run started (`native/last-failure`): the line says what failed |
+| `no` | no compiler was handed anything: no profile is kept, or one is and none has judged it, with the most samples a run took in one function |
+| `CHANGED` | the tin did not count the same before the timed runs and after them: the program is not counted as warmed |
+| `-` | this cig does not say (a cig whose `tin` counts no native code), or `run` was not timed |
+
+The conditions count the programs that were timed with native code
+their own runs had compiled, and those a compiler found nothing to
+compile for.
 
 **What a side runs with.** Its own home; on Unix a `PATH` of
 `/usr/bin:/bin`, so no `cig` of the caller's is there for a plain build
 to take; and none of the variables that choose an engine, a budget, a
-runtime or the code a build makes (`CIG_ENGINE`, `CIG_NATIVE`,
+runtime, the code a build makes, or whether a run samples and has its
+script compiled (`CIG_ENGINE`, `CIG_NATIVE`, `CIG_PROFILE`, `CIG_WARM`,
 `CIG_MAX_STEPS`, `CIG_MAX_ALLOC`, `CIG_AUTO_LOWER`, `CIG_VALIDATE`,
 `CIG_INTERNAL_FEEDBACK`, `CIG_KEYS_DIR`, `CIG_UPDATE_MANIFEST`,
-`CIGCOMPILE_RUNTIME`, `CIGCOMPILE_BODIES`, `CIGCOMPILE_OFFLINE`). So
+`CIGCOMPILE_RUNTIME`, `CIGCOMPILE_BODIES`, `CIGCOMPILE_OFFLINE`): the
+caller's `CIG_WARM` reaches no side, and the harness sets its own as
+above. So
 the user sides run as a user's shell runs them, with three things set
 that a user's shell does not have, the same on every side:
 `CIG_SEAL_KEY=file` (the tin's key in a file, never the keyring),
@@ -424,14 +468,19 @@ home a sample, is held to `first-vm`, the same with `--engine vm`, at
 
 The report is a row a program (each side's median and its ratio to
 the best path, the best path's name, the stage the plain build made,
-each user side's verdict), then the geometric means over the programs
-that have every side the run counted, the causes in full, what was not
-significant, noisy, no path, not judged or absent, what the rows came
-to, and the conditions: the machine, the cig the paths ran on and the
-one a plain build took with their versions and sha256, the stages
-built, the settle count, the variables, and the engine of `run`'s
-timed runs. `--markdown` is the table for a job's summary. `--json`
-has every sample of every side, with the report on standard error.
+each user side's verdict, whether `run` warmed itself), then the
+geometric means over the programs that have every side the run counted,
+the causes in full, what was not significant, noisy, no path, not
+judged or absent, what `run` was timed with, what the rows came to,
+and the conditions: the machine, the cig the paths ran on and the one a
+plain build took with their versions and sha256, the stages built, the
+settle count and what the settling and the timed runs were told, how
+many programs warmed themselves, the variables, and the engine of
+`run`'s timed runs. `--markdown` is the table for a job's summary.
+`--json` has every sample of every side, each program's `self_warmed`
+(`state`, `native`, the entries counted before and after, the
+sentence), the programs by state, and `settling_warm` and
+`timed_warm`, with the report on standard error.
 
 `.github/workflows/auto-gate.yml` runs it on x86-64 and aarch64, on a
 musl build of this tree: a fast subset on a pull request that changes
@@ -572,8 +621,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -586,10 +635,11 @@ lowering 2
 level 1
 bytecode 2
 section 2
-interface 2
-profile 1
-generator cigcompile-0.6.0+cig-codegen-0.2.0+cranelift-0.137.3
+interface 3
+profile 2
+generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64
+auto 1
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 
@@ -598,11 +648,12 @@ built against. `lowering`, `level` and `bytecode` are the lowering's
 version, its default level and the bytecode format a module must be
 of. `section` and `interface` are the `native` section's version and
 the version of what machine code and cig's VM share. `profile` is the
-format of the profiles `--profile` takes. `generator` is one word for
+format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's and
-Cranelift's), `arch` lists the machines `--arch` takes, and `image` is
-the sha256 of the executable that answers, by which cig tells two
-compilers apart behind one launcher.
+Cranelift's), `arch` lists the machines `--arch` takes, `auto` is the
+number of the rule `--auto` answers by (a compiler without the line
+has no `--auto`), and `image` is the sha256 of the executable that
+answers, by which cig tells two compilers apart behind one launcher.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the
 bytes cig keeps for a script, as a program's `bytecode` section holds
@@ -655,8 +706,10 @@ file's name and a script under `""`.
 
 **`--profile <N>`**, on either command, says that the last N bytes of
 standard input are a profile: what earlier runs of the module saw at
-its instructions, in the bytes of `cig_native::profile` (what
-`cig __feedback --profile` writes). The bytes before them are what the
+its instructions, and what the native code of earlier builds lost, in
+the bytes of `cig_native::profile` (what `cig __feedback --profile`
+writes, and what `cig cherry warm` hands over of the profile cig keeps
+for a script). The bytes before them are what the
 command reads without the option: the module for `bodies`, the
 script's text for `entries`. N is a count of bytes in decimal digits.
 
@@ -666,13 +719,92 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   fails the interpreter runs that instruction. An instruction that
   saw more than one type, or that the profile holds no record of, is
   compiled as it is without a profile.
-- The profile changes no typed entry and no site, and not which
-  functions get a body or where a body is entered.
+- **A profile also says what earlier builds lost,** and a build is
+  made without it (decision 0010, section 5):
+  - a pc at which a held guess kept leaving (`left`): no register is
+    held on a guess across that pc;
+  - a resume point the runtime closed (`closed`): its region is
+    compiled with no guess, and where the profile gives no guess
+    there to drop, the region is left to the interpreter, with no
+    machine code and no way in. The region is the innermost loop that
+    holds the pc, or from a pc outside every loop to the end of the
+    first loop after it;
+  - how many builds of a function lost (`lost`): at two it is compiled
+    with no guess and every closed region of it is the interpreter's,
+    and at three it gets no body.
+
+  Where that leaves nothing that would run faster as machine code, the
+  function gets no body. A mark at a pc that starts no instruction of
+  the function is nothing. A profile that says more never gives back a
+  guess, a held register or a region that one that says less took.
+- `--report` says what a mark took after the function's line, each
+  clause behind a semicolon: `fn2 body 412; R3 is held on no guess: a
+  guess left at pc 12`, `fn4 none: it would not run faster as machine
+  code; pcs 5 to 19 are the interpreter's: the resume point at pc 5
+  was closed with no guess to drop`, `fn5 none: 3 builds of it lost,
+  so it gets no body`.
+- The profile changes no typed entry and no site. With no mark in it,
+  it does not change which functions get a body, and adds a way in
+  only at the first instruction of a loop in a body that holds a
+  register on a guess.
+- The profile is format 2, and is as `cig` hands one over: it does not
+  say what was last judged of it, and names no compiler for its marks.
+  Those two are `cig`'s own and say nothing of the module, and the
+  bytes without them are what the hash in a kept entry is of. A profile
+  with one of them is refused, and so is one of another format, with
+  both formats in the line.
 - The profile must be of the module: for `bodies` the module on
   standard input, for `entries` the module the text lowers to, whose
   hash the footer names.
 - Without `--profile`, standard input is read to its end as the module
   or the text, and the answer is byte for byte what it is above.
+
+**`--auto`**, on either command and only with `--profile`, compiles
+what pays and nothing else. A profile kept from ordinary runs holds how
+many samples fell at each `steps` instruction, and so how often each
+loop turns in a run. With `--auto` each function the plan would compile
+is weighed by that (decision 0010, "What pays"):
+
+- A function is compiled when what its machine code saves a run is
+  more than 1.57 times what it costs every run to carry (1.6
+  instructions a byte). A function the profile has no sample in saves
+  nothing, and no code is made of it.
+- The script is warmed when sixteen runs' saving, less what is
+  carried, is more than 1.57 times what the warm costs once: this
+  process, the code made, and what cig pays to keep the answer.
+- What is kept is compiled as without `--auto`: a body is the same
+  bytes, and where every function pays the whole answer is. Typed
+  entries are linked to one another, so they are made again of the set
+  that is kept. An entry that compiled code calls is weighed with its
+  caller and goes when its last compiled caller does.
+- The answer is always a section. Where nothing pays it has no code,
+  no entry and no body, names the module in its footer as any other
+  does, and the status is `0`: "nothing pays" is an answer. Whatever
+  could not be answered keeps its status and its line below.
+- `--report` adds, after its other lines, a line for each function
+  weighed and one for the script, in machine instructions a run:
+  `fn3 auto saves 12,300,000 carries 8,620: compiled`, `fn5 auto saves
+  0 carries 0: left out, the profile has no sample in what would be
+  machine code`, `auto saves 12,300,000 carries 179,508 costs
+  24,976,088: pays` (or `does not pay`). A script the plan compiles
+  nothing of has `auto: the plan names nothing to compile: nothing is
+  weighed` in place of that last line. A function left out has `fn5
+  none: left out: its machine code does not pay by the profile's
+  volume` where its body's line was. The other reasons are `it does
+  not save 1.57 times what it carries`, `by the profile it would lose`,
+  `no sample can fall in it: it counts no step of its own`, `what calls
+  its typed entry is left out` and `the script's saving does not pay
+  for the warm`. The cost of an answer with no code has nothing for
+  keeping it.
+- It weighs the plan's rule: with `--rule every` it is a usage error,
+  as it is without `--profile`.
+- A profile measured with a quantum of 0 (one `cig __feedback` wrote)
+  has no volume. The answer is the section with nothing in it, and
+  standard error says `auto: the profile was measured with a quantum
+  of 0 and has no volume: nothing is compiled`, with `--report` and
+  without it.
+- A function that took fewer than four samples in every run has no
+  record in a profile, so it has no volume either.
 
 Either command's answer depends on standard input and the arguments
 alone. Neither opens a file (`--versions` reads one, the executable
@@ -685,7 +817,7 @@ in one line on standard error.
 
 | code | meaning |
 |---|---|
-| `0` | done: a section, or nothing where there is nothing to compile |
+| `0` | done: a section, or nothing where there is nothing to compile; with `--auto` always a section, with no code where nothing pays |
 | `1` | standard input could not be read, or standard output could not be written (a reader that has gone gets no line) |
 | `2` | a usage error. A `cig-cherry` from before `entries` answers that command with this, which is how cig tells an older compiler |
 | `3` | the input was not accepted. A module: standard input is empty, does not parse, has a hash that does not match or another format version, or does not verify. A script: it is not UTF-8, does not parse, does not check, or holds something the lowering does not take. A profile: `--profile` counts more bytes than standard input holds, the bytes do not read as a profile (`--profile 0` never does), or the profile is of another module, which the line says with both hashes |
@@ -713,12 +845,12 @@ A deeper fault (a panic the thread wrapper catches) exits `70`.
 ## Error codes
 
 All the codes cigcompile prints end in `cig explain E<code>`, which
-has the long version. Compiler-side codes live in `E1000`-`E1011`;
+has the long version. Compiler-side codes live in `E1000`-`E1012`;
 the runtime a compiled program carries meets `E1050`-`E1053` of its
 own. [Troubleshooting](troubleshooting.md) is keyed by the exact
 message.
 
-**The compiler** (`E1000`-`E1011`):
+**The compiler** (`E1000`-`E1012`):
 
 | code | when |
 |---|---|
@@ -734,6 +866,7 @@ message.
 | `E1009` | a script whose name is not printable: the name holds a control or an invisible character, and cig would refuse to run such a program (`E1050`) |
 | `E1010` | a script that cannot be a stage b (or c) program: `--stage b` or `--stage c`, and the script holds a construct the lowering to bytecode does not cover (today a `pack` root that runs a pull or a function), or needs an instruction the pinned runtime's VM does not run. The message names it and its line; without `--stage` the build makes stage a |
 | `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig's release has run stage c on Linux since 1.26.0). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
+| `E1012` | the runtime reads another bytecode: `--stage b` or `--stage c`, and the runtime, a cig of the pinned version, reads another bytecode than this cigcompile writes. It happens to a cigcompile built from its source between two releases of cig, on the release's own cig. Nothing is written; without `--stage` the program is a stage a one |
 
 **A compiled program at runtime** (`E1050`-`E1053`):
 
@@ -890,6 +1023,21 @@ note: tool.cig is a stage b program: its runtime, cig 1.26.0 at /opt/cig, runs s
 
 cig's release has run stage `c` on Linux since 1.26.0, so this is said
 of a cig of your own, given with `--runtime` or found on this machine.
+
+A cig reads one version of the bytecode, and says which in its own
+bytes. A released cigcompile and the cig it pins always agree. A
+cigcompile built from its source between two releases of cig may write
+bytecode that the release does not read: the version of cig does not
+tell, since cig's source has the version of the release before it. On
+such a runtime the program is a stage `a` one, which carries the script
+and no bytecode, and a note says why and which runtime gives more:
+
+```
+note: tool.cig is a stage a program: its runtime, cig 1.26.0 at /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig, reads bytecode 2, and this cigcompile writes 3; for a faster one, pass the cig this cigcompile was built with, with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is it)
+```
+
+`--stage b` and `--stage c` on such a runtime are refused (`E1012`), and
+nothing is written.
 
 `--stage b` asks for the bytecode: the script must lower whole
 (only a `pack` root that runs a pull or a function does not, today),

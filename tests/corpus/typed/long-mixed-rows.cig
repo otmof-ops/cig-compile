@@ -1,0 +1,29 @@
+# Two functions of several statements, each called with more than one
+# row of argument types: (int, int), (float, float) and (int, float)
+# for the first, (float, int) and (int, int) for the second. In a mixed
+# row the int is converted to a float at each operation.
+pull blend(a, b) {
+  roll s = a + b
+  roll d = a - b
+  roll p = s * d
+  roll q = p + a
+  roll r = q - b
+  roll t = r * 2
+  snuff t - s
+}
+
+pull other(a, b) {
+  roll s = a + b
+  roll d = a - b
+  roll p = s * d
+  roll q = p + a
+  roll r = q - b
+  roll t = r * 2
+  snuff t - s
+}
+
+exhale blend(3, 2), blend(-3, 2), blend(0, 0)
+exhale blend(1.5, 2.5), blend(-0.0, 0.0)
+exhale blend(3, 0.5), blend(9007199254740993, 1.0)
+exhale other(0.5, 3), other(1.0, 9007199254740993)
+exhale other(3, 2), other(7, -7)

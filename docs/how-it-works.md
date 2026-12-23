@@ -72,9 +72,12 @@ A build with no `--stage` makes the best of the three that can be had
 (`stage_of` in `src/build.rs` is the one place that choice is made):
 stage `c` where the target loads native code, its runtime runs stage
 `c` programs and something of the script compiles; else stage `b`
-where the script lowers; else stage `a`, with a note. Whether a
-runtime runs stage `c` is read from its own bytes, once a build
-(`native_for`). `--stage c` where the target loads no native code or
+where the script lowers; else stage `a`, with a note. Which stages a
+runtime runs and which bytecode it reads is read from its own bytes,
+once a build (`Runs::of`); one that reads another bytecode than this
+compiler writes gets a stage `a` program, with a note, and `--stage b`
+and `--stage c` are refused there with `E1012`. `--stage c` where the
+target loads no native code or
 the runtime runs none is refused with `E1011`, before anything is
 written and, for the target, before a runtime is fetched; `--stage b`
 or `--stage c` on a script that does not lower is refused with `E1010`.
@@ -263,7 +266,7 @@ same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
 
-**From a profile** (`DIFF_PROFILE=seen,lies,each,plan`). With a profile of a
+**From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or
 index instruction that saw one type an operand for that type alone,
 behind a test ([decision 0010](decisions/0010-guesses-in-the-generator.md)).
@@ -277,10 +280,11 @@ body leave, with the frame whole, and the interpreter goes on at that
 instruction. A body that holds a guess can be entered at the first
 instruction of each of its loops, so after a leave the body is entered
 again there, and runs the first turn that starts with every register
-it holds there of its type. Only what is read again is stored at a way
-out and compared at a way in: a register nobody reads before it is
-written is neither, so a guess held for one read costs a compare and a
-load. The plan weighs such a body as it runs (an instruction on held
+it holds there of its type. In every body, guess or none, only what is
+read again is stored at a way out and compared at a way in, and what
+the frame has already is not stored again: a guess held for one read
+costs a compare and a load, and a loop's limit is written to the frame
+once. The plan weighs such a body as it runs (an instruction on held
 registers as the proven form, each guarded result with its guard), so
 a profile can change which loops get machine code. No register is held
 on a guess in a function with a `try` or a burn.
@@ -340,6 +344,31 @@ says, and whose code is not the recorded profile's (a lie that only
 made it drop the guess is not counted). The suite's
 last lines print them, with how many held guesses the scripts had and
 how many got a build.
+
+`DIFF_PROFILE=some` is the build `cig-cherry --auto` makes when part
+of a script does not pay: the plan's own build from the recorded
+profile, typed entries and bodies, with a seeded half of what the rule
+of volume would weigh left out. The suite's profiles hold no volume
+(`cig __feedback` writes them with a quantum of 0), so the rule's
+answers are given and not weighed, through a way into the generator
+that only the suite reaches (`cig_codegen::script_section_leaving`).
+Everything else is the rule's own: a typed entry that compiled code
+calls stays with its caller, and a function whose entry went is
+planned again and may get a body. So a function with machine code
+calls one with none, and one with none calls one that has it. The
+seed is the first eight bytes of the sha256 of the script's name, and
+the choice is drawn again in each round of the generator's judging,
+so a run repeats; the log says the seed and what was left out
+(`left out   <script> (DIFF_PROFILE=some, seed 0x…): fn2 in round 0;
+in the build: [1, 3]`). A build that left something out must differ
+from the plan's, and one that left nothing out must be it byte for
+byte. A build with everything left out is the stage b program again
+and is not made; the scripts with a build in which something was left
+out and something kept have a floor (`some`).
+Before it builds any script so, the suite builds one of its own from
+64 seeds: the same seed twice gives the same bytes, and among them is
+a build with a function compiled where one it calls is not, and one
+the other way round.
 
 **Warmed** (`DIFF_WARMED`). `cig cherry warm` compiles a script's
 typed entries (a function compiled whole for a row of argument types)
@@ -407,7 +436,35 @@ that is called through a typed entry counts under `typed` and not
 under `ran`. `DIFF_WARMED=0` leaves the way out and `only` runs it
 alone. `off-native` gives the warmed runs `CIG_NATIVE=0`: every row
 passes and all three floors must fail, which is how the floors are
-seen to fail. Before it compares anything the suite warms a script of
+seen to fail.
+
+**Left to warm itself.** A script's own runs have it compiled
+(otmof-ops/cig-script#339): wherever the warmed way runs, each program
+of the checkout's `bench/compute` is also run five times in one home
+that starts empty, with nothing asked of it but `cig run`, each run
+waiting for what it leaves behind (`CIG_AUTO_LOWER=wait`,
+`CIG_WARM=wait`). Each of these scripts is under 4 KiB, so its first
+run keeps its module and is on the VM; its second asks this build's
+`cig-cherry --auto` what pays where a function was sampled four times or
+more; and the others run on what was kept. (A longer script has two
+runs on the tree-walker first, and asks in its fourth.) Each of the
+five is a row,
+held to one run on the tree-walker as a warmed run is: output, exit
+status, files, record and journal, and the engine its record names. A
+sixth row holds what the runs said of native code: none before a
+compiler was asked, the kept entry found by the fifth run with nothing
+refused, none where nothing was kept, and no compiler that failed.
+Those programs are in the suite for this alone (no program is built
+of them): they are the scripts long enough to be compiled unasked.
+Two counts have floors in `tests/differential.toml` (`[self_warmed]`):
+the programs that had themselves compiled, and those whose fifth run
+counted steps in native code or ran a typed entry. `DIFF_WARMED=self`
+runs these rows alone; `off-native` gives their runs `CIG_NATIVE=0`
+too, no run asks a compiler, and both floors must fail. Before it
+compares anything the suite leaves a hot script of its own to warm
+itself, once as it is and once made longer than 4 KiB with comments,
+and holds its own rows to made-up runs that differ in the
+fifth run alone. Before it compares anything the suite warms a script of
 its own, with a loop and a typed function, and reads its stats line,
 so a cig without the command, a compiler that is not found, or one
 with no typed entries stops the run at once.

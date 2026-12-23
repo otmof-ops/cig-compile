@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 # Write src/digests.rs from a CigScript release: its published checksums,
 # which are the runtimes cigcompile accepts, pinned in the compiler itself
-# (#10), and the stages of program its runtimes run.
+# (#10), the stages of program its runtimes run and the bytecode they read.
 #
 #   bash ci/digests.sh v1.15.0 > src/digests.rs
 #
@@ -34,14 +34,23 @@ if [ -z "$stages" ]; then
   echo "digests.sh: $asset names no stages, so it runs a and b (a cig from before stage c)" >&2
   stages=ab
 fi
+# The bytecode format version it reads, from the same bytes, as
+# cigscript::program::runtime_bytecode reads it. A cig from before that
+# mark is 1.26.0 or older, and reads 2.
+bytecode=$(LC_ALL=C tr '\n\0' ' \n' < "$tmp/asset/$asset" \
+  | LC_ALL=C grep -a -x -m1 'cig-runtime-bytecode=[0-9]\{1,9\}' | cut -d= -f2 || true)
+if [ -z "$bytecode" ]; then
+  echo "digests.sh: $asset names no bytecode, so it reads format 2 (cig 1.26.0 or older)" >&2
+  bytecode=2
+fi
 cat <<HEAD
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! The sha256 of every runtime this compiler accepts from a release, and
-//! the stages of program those runtimes run: cig ${tag}'s assets, as its
-//! release published them. Written by \`ci/digests.sh ${tag}\`; the version
-//! below must be the one Cargo.toml pins (a test holds it to
-//! \`cigscript::VERSION\`).
+//! The sha256 of every runtime this compiler accepts from a release, the
+//! stages of program those runtimes run and the bytecode they read: cig
+//! ${tag}'s assets, as its release published them. Written by
+//! \`ci/digests.sh ${tag}\`; the version below must be the one Cargo.toml
+//! pins (a test holds it to \`cigscript::VERSION\`).
 
 /// The cig version these are for.
 pub const VERSION: &str = "${version}";
@@ -51,8 +60,13 @@ pub const VERSION: &str = "${version}";
 /// (\`cigscript::program::runtime_stages\`; a cig that says nothing runs
 /// \`a\` and \`b\`). A build with no flag for another machine, whose
 /// runtime is the release's, makes a stage \`c\` program only when \`c\`
-/// is here.
+/// is here, and one with bytecode only where the release reads what this
+/// compiler writes ([\`stages\`]).
 pub const STAGES: &str = "${stages}";
+
+/// The bytecode format version that release's runtimes read, from the same
+/// asset's bytes (\`cigscript::program::runtime_bytecode\`).
+pub const BYTECODE: u32 = ${bytecode};
 
 /// Asset name and sha256, hex.
 pub const DIGESTS: &[(&str, &str)] = &[
@@ -64,6 +78,17 @@ for f in "$tmp"/*.sha256; do
 done
 cat <<'TAIL'
 ];
+
+/// The stages of this compiler's programs that release's runtimes run:
+/// [`STAGES`], and of them only `a` where they read another bytecode than
+/// this compiler writes. A compiler built between two releases of cig, from
+/// a pin of cig's source, may write bytecode that the release its version
+/// names does not read.
+pub fn stages() -> String {
+    let reads = BYTECODE == u32::from(cigscript::cig_bytecode::FORMAT_VERSION);
+    let runs = |stage: &char| reads || *stage == 'a';
+    STAGES.chars().filter(runs).collect()
+}
 
 /// The pinned sha256 of an asset, if this compiler knows it.
 pub fn of(asset: &str) -> Option<&'static str> {
@@ -114,6 +139,31 @@ mod tests {
             "{} says otherwise: run ci/digests.sh for the pinned tag",
             path.display()
         );
+        assert_eq!(
+            cigscript::program::runtime_bytecode(&bytes),
+            super::BYTECODE,
+            "{} says otherwise: run ci/digests.sh for the pinned tag",
+            path.display()
+        );
+        assert_eq!(cigscript::program::stages_made_for(&bytes), super::stages());
+    }
+
+    /// A pin of a release of cig writes the bytecode that release reads, so
+    /// a released cigcompile makes the best program there is everywhere. A
+    /// pin of cig's source between two releases may not.
+    #[test]
+    fn a_pinned_release_reads_what_this_compiler_writes() {
+        let manifest = include_str!("../Cargo.toml");
+        let pin = manifest
+            .lines()
+            .find(|l| l.starts_with("cigscript = "))
+            .expect("Cargo.toml pins cigscript");
+        let ours = u32::from(cigscript::cig_bytecode::FORMAT_VERSION);
+        if pin.contains("tag = \"v") {
+            assert_eq!(super::BYTECODE, ours, "run ci/digests.sh for {pin}");
+        }
+        let all = super::BYTECODE == ours;
+        assert_eq!(super::stages(), if all { super::STAGES } else { "a" });
     }
 }
 TAIL

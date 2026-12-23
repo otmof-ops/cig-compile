@@ -89,8 +89,9 @@ impl Bodies {
     /// `none`, `loops` or `every` for which functions, and
     /// `every-frame` or `every-checked` to give every function a body
     /// that keeps every register in the frame (the second also holds
-    /// each type the compiler proved to the register's real value). A
-    /// program records which functions were given one; `verify` reads
+    /// each type the compiler proved to the register's real value).
+    /// `every-audited` is `every` with each store it leaves out held to
+    /// the frame. A program records which functions were given one; `verify` reads
     /// the same variable for how.
     pub fn from_env() -> Bodies {
         use cig_codegen::Mode;
@@ -100,6 +101,7 @@ impl Bodies {
             Ok("every") => (Rule::Every, Mode::Promoted),
             Ok("every-frame") => (Rule::Every, Mode::Frame),
             Ok("every-checked") => (Rule::Every, Mode::Checked),
+            Ok("every-audited") => (Rule::Every, Mode::Audited),
             _ => (Rule::Loops, Mode::Promoted),
         };
         Bodies { rule, mode }
@@ -370,11 +372,82 @@ pub enum NoNative {
         version: String,
         stages: String,
     },
+    /// The runtime reads another bytecode than this compiler writes.
+    Bytecode(OtherBytecode),
     /// The runtime's bytes cannot be read.
     Unread {
         path: std::path::PathBuf,
         why: String,
     },
+}
+
+/// A runtime of the pinned version that reads another bytecode than this
+/// compiler writes, and so runs no program of its but a stage `a` one.
+///
+/// A released cigcompile pins a released cig, and the two agree. One built
+/// from its source between two releases of cig pins cig's source: that
+/// still has the version of the release before it, and may write bytecode
+/// the release's own binaries do not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBytecode {
+    pub path: std::path::PathBuf,
+    pub version: String,
+    /// The bytecode format version it reads.
+    pub reads: u32,
+}
+
+impl OtherBytecode {
+    /// The reason, as a build says it after the script's name.
+    pub fn said(&self) -> String {
+        format!(
+            "its runtime, cig {} at {}, reads bytecode {}, and this cigcompile writes {}",
+            self.version,
+            self.path.display(),
+            self.reads,
+            cigscript::cig_bytecode::FORMAT_VERSION
+        )
+    }
+
+    /// The runtime to pass instead.
+    pub fn way(&self, target: &Target) -> String {
+        format!(
+            "pass the cig this cigcompile was built with, with --runtime (cig-runtime, built for {} from cigcompile's source, is it)",
+            target.triple
+        )
+    }
+}
+
+/// What a build's runtime runs of the programs this compiler can make for
+/// a target: read from its bytes once a build.
+pub struct Runs {
+    /// The machine native code is compiled for, or why there is none.
+    pub native: Result<cig_native::Arch, NoNative>,
+    /// Set where it runs neither stage `b` nor stage `c` programs of this
+    /// compiler's.
+    pub other: Option<OtherBytecode>,
+}
+
+impl Runs {
+    pub fn of(target: &Target, runtime: &Runtime) -> Runs {
+        let other = other_bytecode(runtime);
+        let native = match (native_for(target, runtime), &other) {
+            (Err(NoNative::Target { triple }), _) => Err(NoNative::Target { triple }),
+            (_, Some(other)) => Err(NoNative::Bytecode(other.clone())),
+            (native, None) => native,
+        };
+        Runs { native, other }
+    }
+}
+
+/// `runtime`, where it reads another bytecode than this compiler writes.
+/// One that cannot be read is none: the build says that when it reads it.
+pub fn other_bytecode(runtime: &Runtime) -> Option<OtherBytecode> {
+    let reads = program::runtime_bytecode(runtime.bytes().ok()?);
+    (reads != u32::from(cigscript::cig_bytecode::FORMAT_VERSION)).then(|| OtherBytecode {
+        path: runtime.path.clone(),
+        version: runtime.version.clone(),
+        reads,
+    })
 }
 
 impl NoNative {
@@ -393,6 +466,7 @@ impl NoNative {
                 path.display(),
                 stages_said(stages)
             ),
+            NoNative::Bytecode(other) => other.said(),
             NoNative::Unread { path, why } => {
                 format!("its runtime {} cannot be read ({why})", path.display())
             }
@@ -401,7 +475,7 @@ impl NoNative {
 
     /// How to get native code for a program whose runtime runs none: a
     /// runtime that does. `pinned` is the stages cig's pinned release runs
-    /// ([`crate::digests::STAGES`]): `cigcompile fetch` is named only when
+    /// ([`crate::digests::stages`]): `cigcompile fetch` is named only when
     /// what it keeps runs stage `c`, and then as the path to pass, because
     /// a build that finds a cig on this machine never looks at the kept
     /// release. `None` where no runtime gives the target native code.
@@ -437,6 +511,10 @@ impl NoNative {
                 self.a_way_to_native(target, pinned)
                     .expect("a runtime has a way")
             ),
+            NoNative::Bytecode(other) => format!(
+                "{}, or leave out --stage c for a stage a program, the one this runtime runs",
+                other.way(target)
+            ),
             NoNative::Unread { .. } => "pass a cig binary you can read with --runtime".to_string(),
         }
     }
@@ -453,8 +531,10 @@ pub fn stages_said(letters: &str) -> String {
 }
 
 /// The machine a program for `target`, made from `runtime`, has native
-/// code compiled for; or why it carries none.
-pub fn native_for(target: &Target, runtime: &Runtime) -> Result<cig_native::Arch, NoNative> {
+/// code compiled for; or why it carries none, as the stages the runtime
+/// says it runs have it. [`Runs::of`] asks which bytecode it reads
+/// besides.
+fn native_for(target: &Target, runtime: &Runtime) -> Result<cig_native::Arch, NoNative> {
     let triple = crate::runtime::triple_of(target, runtime);
     let Some(arch) = native_arch(&triple) else {
         return Err(NoNative::Target { triple });
@@ -475,26 +555,59 @@ pub fn native_for(target: &Target, runtime: &Runtime) -> Result<cig_native::Arch
 }
 
 /// The best stage a build with no flag makes for `triple` on a runtime
-/// that runs `stages`, when its script lowers and has something to
-/// compile: `c` where the target loads native code and the runtime runs
-/// it, else `b`. What `cigcompile targets` prints.
+/// that runs `stages` of this compiler's programs
+/// ([`program::stages_made_for`]), when its script lowers and has
+/// something to compile: `c` where the target loads native code and the
+/// runtime runs it, else `b`, and `a` on a runtime that reads another
+/// bytecode. What `cigcompile targets` prints.
 pub fn best_stage(triple: &str, stages: &str) -> Stage {
-    match native_arch(triple).is_some() && stages.contains('c') {
-        true => Stage::C,
-        false => Stage::B,
+    if native_arch(triple).is_some() && stages.contains('c') {
+        Stage::C
+    } else if stages.contains('b') {
+        Stage::B
+    } else {
+        Stage::A
     }
 }
 
-/// Refuse `--stage c` where no script gets native code (`E1011`): the
-/// target loads none, or its runtime runs none. Said for `file`, and
+/// Refuse `--stage b` and `--stage c` where the runtime reads another
+/// bytecode than this compiler writes (`E1012`). Said for `file`, and
 /// nothing is written.
+pub fn no_bytecode(
+    ctx: &Ctx,
+    file: &str,
+    stage: Stage,
+    why: &OtherBytecode,
+    target: &Target,
+) -> i32 {
+    let stage = stage.as_str();
+    let d = usage(format!(
+        "{file} cannot be a stage {stage} program: {}",
+        why.said()
+    ))
+    .code("E1012")
+    .with_hint(format!(
+        "{}, or leave out --stage {stage} for a stage a program, the one this runtime runs",
+        why.way(target)
+    ));
+    cigscript::cli::report(ctx, &d, None, None);
+    exit::USAGE
+}
+
+/// Refuse `--stage c` where no script gets native code (`E1011`): the
+/// target loads none, or its runtime runs none (`E1012` where that is
+/// because it reads another bytecode). Said for `file`, and nothing is
+/// written.
 pub fn no_stage_c(ctx: &Ctx, file: &str, why: &NoNative, target: &Target) -> i32 {
+    if let NoNative::Bytecode(other) = why {
+        return no_bytecode(ctx, file, Stage::C, other, target);
+    }
     let d = usage(format!(
         "{file} cannot be a stage c program: {}",
         why.said()
     ))
     .code("E1011")
-    .with_hint(why.hint(target, crate::digests::STAGES));
+    .with_hint(why.hint(target, &crate::digests::stages()));
     cigscript::cli::report(ctx, &d, None, None);
     exit::USAGE
 }
@@ -523,8 +636,13 @@ pub struct Staged {
     pub note: Option<String>,
 }
 
-/// The stage of one script. `native` is [`native_for`]'s answer for the
-/// build's target and runtime.
+/// The stage of one script. `runs` is what the build's runtime runs for
+/// its target ([`Runs::of`]).
+///
+/// **On a runtime that reads another bytecode** than this compiler writes
+/// a build with no flag is a stage `a` program, with a note that says why
+/// and which runtime gives more, and `--stage b` and `--stage c` are
+/// refused (`E1012`). What follows is of every other runtime.
 ///
 /// **No flag** makes the best stage that can be had: stage `c` where the
 /// target loads native code, its runtime runs it, and something of the
@@ -550,16 +668,29 @@ pub fn stage_of(
     source: &str,
     opts: &Options,
     target: &Target,
-    native: &Result<cig_native::Arch, NoNative>,
+    runs: &Runs,
 ) -> Result<Staged, i32> {
+    let a = |note: Option<String>| Staged {
+        stage: Stage::A,
+        bytecode: None,
+        native: None,
+        note,
+    };
     if opts.stage == Some(Stage::A) {
-        return Ok(Staged {
-            stage: Stage::A,
-            bytecode: None,
-            native: None,
-            note: None,
-        });
+        return Ok(a(None));
     }
+    if let Some(other) = &runs.other {
+        return match opts.stage {
+            Some(stage) => Err(no_bytecode(ctx, &job.file, stage, other, target)),
+            None => Ok(a(Some(format!(
+                "note: {} is a stage a program: {}; for a faster one, {}\n",
+                job.file,
+                other.said(),
+                other.way(target)
+            )))),
+        };
+    }
+    let native = &runs.native;
     // The script does not lower: refused when the stage was asked for.
     let refused = |n: &NotB, stage: Stage| {
         let s = stage.as_str();
@@ -651,7 +782,7 @@ pub fn stage_of(
                     if !made.section.is_empty() =>
                 {
                     let way = why
-                        .a_way_to_native(target, crate::digests::STAGES)
+                        .a_way_to_native(target, &crate::digests::stages())
                         .expect("a runtime has a way");
                     Ok(b(
                         code,
@@ -677,16 +808,11 @@ pub fn stage_of(
                             _ => None,
                         },
                     )),
-                    Err(n) => Ok(Staged {
-                        stage: Stage::A,
-                        bytecode: None,
-                        native: None,
-                        note: Some(format!(
-                            "note: {} is a stage a program: {}\n",
-                            job.file,
-                            n.said(&job.file)
-                        )),
-                    }),
+                    Err(n) => Ok(a(Some(format!(
+                        "note: {} is a stage a program: {}\n",
+                        job.file,
+                        n.said(&job.file)
+                    )))),
                 },
             }
         }
@@ -913,10 +1039,10 @@ pub fn build(
         serde_json::json!({"event": "start", "scripts": jobs.len(), "check_only": runtime.is_none()}),
     );
     let sbom = opts.sbom;
-    // Whether this build's programs can carry native code ([`native_for`]),
-    // read from the runtime once, by the first script that is built: a
-    // build that changes nothing never reads its runtime.
-    let mut native: Option<Result<cig_native::Arch, NoNative>> = None;
+    // What this build's runtime runs of the programs made here ([`Runs`]),
+    // read from it once, by the first script that is built: a build that
+    // changes nothing never reads its runtime.
+    let mut runs: Option<Runs> = None;
     let mut asked: BTreeSet<std::path::PathBuf> = BTreeSet::new();
     let mut out = Vec::new();
     for (n, job) in jobs.iter().enumerate() {
@@ -1042,10 +1168,15 @@ pub fn build(
         }
         // `--stage c` is native code or an error (E1011): decided before
         // the script is looked at, and before any program of this build
-        // is written (every script before this one was up to date).
-        let native = &*native
-            .get_or_insert_with(|| phase(&job.file, "runtime", || native_for(target, runtime)));
-        if let (Some(Stage::C), Err(why)) = (opts.stage, native) {
+        // is written (every script before this one was up to date). So is
+        // `--stage b` on a runtime that reads another bytecode (E1012).
+        let runs =
+            &*runs.get_or_insert_with(|| phase(&job.file, "runtime", || Runs::of(target, runtime)));
+        if let (Some(Stage::B), Some(other)) = (opts.stage, &runs.other) {
+            progress(serde_json::json!({"event": "failed", "script": job.file}));
+            return Err(no_bytecode(ctx, &job.file, Stage::B, other, target));
+        }
+        if let (Some(Stage::C), Err(why)) = (opts.stage, &runs.native) {
             progress(serde_json::json!({"event": "failed", "script": job.file}));
             return Err(no_stage_c(ctx, &job.file, why, target));
         }
@@ -1060,7 +1191,7 @@ pub fn build(
             return Err(exit::USAGE);
         }
         let staged = phase(&job.file, "bytecode", || {
-            stage_of(ctx, job, &source, &opts, target, native)
+            stage_of(ctx, job, &source, &opts, target, runs)
         })
         .inspect_err(|_| {
             progress(serde_json::json!({"event": "failed", "script": job.file}));
@@ -1263,6 +1394,9 @@ mod tests {
             ("aarch64-apple-darwin", "abc", Stage::B),
             ("x86_64-pc-windows-msvc", "abc", Stage::B),
             ("x86_64-unknown-freebsd", "abc", Stage::B),
+            // A runtime that reads another bytecode runs stage a alone.
+            ("x86_64-unknown-linux-musl", "a", Stage::A),
+            ("aarch64-apple-darwin", "a", Stage::A),
         ] {
             assert_eq!(best_stage(triple, stages), best, "{triple} on {stages}");
         }

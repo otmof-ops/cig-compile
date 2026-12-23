@@ -21,8 +21,10 @@
 //!   inline form is one call `run(ctx, from, to)`. When the stop is
 //!   `to` the body goes on; when it is the last instruction's own jump
 //!   target the body goes there; anything else is returned as it is.
-//! - **A leave:** `call`, `tailcall` and `ret` return `At(pc)` at once:
-//!   the VM's own instruction makes and ends frames.
+//! - **A leave:** `call`, `callf`, `tailcall` and `ret` return `At(pc)`
+//!   at once: the VM's own instruction makes and ends frames. (A `call`
+//!   and a `callf` the plan carries are part of a stretch instead:
+//!   [`crate::plan`], "Calls".)
 //!
 //! ## Where a register's value is
 //!
@@ -32,9 +34,13 @@
 //! Cranelift variable) and the frame's copy is stale. Three rules keep
 //! that exact:
 //!
-//! 1. **Before anything else reads the frame, every held register is
-//!    written to it:** before a call of `run`, and before the body
-//!    returns.
+//! 1. **Before anything else reads the frame, it has every held
+//!    register that is read again:** before the runtime is asked for
+//!    anything that reads registers, and before the body returns. One
+//!    nobody reads before it is written ([`Emit::unread`]) is not
+//!    stored, and one whose place has its value from the last store or
+//!    the last read is not stored again ([`crate::unstored`]).
+//!    [`Mode::Audited`] looks at each place a store is left out for.
 //! 2. **A register is read back from the frame where its value comes
 //!    from there:** at a resume point, and after the interpreter ran
 //!    an instruction that wrote it. Its tag is compared with the type
@@ -95,8 +101,7 @@
 //! `again` counts a miss and `quick` does not, so a guess that has
 //! gone stale is seen by the runtime (decision 0010, section 1). The
 //! type pass is not told of an operand guess: the result goes where it
-//! goes with no profile. With no profile every body is byte for byte
-//! what it was.
+//! goes with no profile. A body made with no profile has none of this.
 //!
 //! ## Registers held on a guess
 //!
@@ -132,11 +137,10 @@
 //! And two more, which keep a held guess from costing more than the
 //! test it replaces:
 //!
-//! 4. **Only what is read again is stored and compared.** In a body
-//!    that holds a guess a register nobody reads before it is written
-//!    ([`Emit::unread`]) is not stored at a way out, and not compared
-//!    where the body takes the frame: a value that owns memory there
-//!    is freed, after every compare.
+//! 4. **Only what is read again is compared.** A register nobody reads
+//!    before it is written ([`Emit::unread`]) is not compared where the
+//!    body takes the frame, as it is not stored: a value that owns
+//!    memory there is freed, after every compare.
 //! 5. **The plan is made from the guessed types** ([`plan::Held`]): an
 //!    instruction on held registers is weighed as the proven form it
 //!    is compiled as, and each guarded result with its guard. So a
@@ -173,14 +177,17 @@ use cig_native::{value, Arch, Body, Rule, Stop};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
-use cigscript::cig_bytecode::Verified;
+use cigscript::cig_bytecode::{Operand, Verified};
 
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
 use crate::isa::target as target_isa;
 use crate::live::{self, Live};
+use crate::marks::{self, Marks};
+use crate::ops::{self, Answer};
 use crate::plan::{self, Class, How, Plan};
 use crate::types::{self as typed, Ty, Types};
+use crate::unstored::{Loop, Step, Unstored};
 use crate::Error;
 
 const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
@@ -198,6 +205,10 @@ const HLP_FIELDS: i32 = cig_native::layout::HELPERS_FIELDS as i32;
 const HLP_QUICK: i32 = cig_native::layout::HELPERS_QUICK as i32;
 const HLP_ELEM: i32 = cig_native::layout::HELPERS_ELEM as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
+/// In a field instruction's site cell: the shape, and the distance of the
+/// field's value from the map's first.
+const SITE_SHAPE: i32 = cig_native::layout::FIELD_SHAPE as i32;
+const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
 // The 64-bit layout, whatever the host: the code made here is x86-64 or
@@ -241,6 +252,21 @@ pub enum Mode {
     /// A register the type pass proves to be an int, a float or a bool
     /// is held in a machine register.
     Promoted,
+    /// As [`Mode::Promoted`], and wherever a held register is not
+    /// written to the frame because its place has its value already
+    /// ([`crate::unstored`]), the place is compared with the machine
+    /// register, returning `Defect(pc)` when they differ. It is how that
+    /// pass is held to a real frame. Before each store of a number, the
+    /// place is looked at too: one that holds a value which owns memory
+    /// is a `Defect(pc)`, since the store would leak it.
+    Audited,
+}
+
+impl Mode {
+    /// Whether registers of known type are held in machine registers.
+    pub(crate) fn holds(self) -> bool {
+        matches!(self, Mode::Promoted | Mode::Audited)
+    }
 }
 
 /// One function's outcome: whether it got a body, and how big that body
@@ -266,6 +292,12 @@ pub struct BodyOutcome {
     /// but the top level its straight code) and left all of it to the
     /// bytecode: none would run faster as machine code.
     pub weighed: bool,
+    /// What the profile's marks took from this build of the function
+    /// ([`crate::marks`]), a clause each: a register held on no guess
+    /// where one left, a closed point's region compiled with no guess
+    /// or left to the interpreter, every guess after two lost builds.
+    /// Empty with no profile, and where no mark took anything.
+    pub narrowed: Vec<String>,
 }
 
 /// What [`bodies`] gives back: the bodies' machine code, each body's
@@ -285,6 +317,13 @@ pub struct Bodies {
     pub rule: Rule,
     /// One outcome per function of the module, in pre-order.
     pub report: Vec<BodyOutcome>,
+    /// What the plan weighed of each function that has a body, by the
+    /// function's index: what a body's saving is read from
+    /// ([`crate::pays`]).
+    pub(crate) rings: BTreeMap<u32, Vec<plan::Ring>>,
+    /// The functions the plan gives a body that the rule of volume
+    /// turned away before any code was made ([`Worth`]).
+    pub(crate) unweighed: BTreeSet<u32>,
 }
 
 impl Bodies {
@@ -296,6 +335,66 @@ impl Bodies {
             bodies: Vec::new(),
             rule: Rule::None,
             report: Vec::new(),
+            rings: BTreeMap::new(),
+            unweighed: BTreeSet::new(),
+        }
+    }
+
+    /// The bodies of the functions `kept` holds and no other, each
+    /// one's bytes as they are here: a body's code names nothing
+    /// outside itself, so leaving one out changes no byte of another.
+    /// The outcome of a function that loses its body says `why(func)`.
+    pub(crate) fn only(self, kept: &BTreeSet<u32>, why: impl Fn(u32) -> String) -> Bodies {
+        let align = self.arch.code_align() as usize;
+        let mut code = Vec::with_capacity(self.code.len());
+        let mut bodies = Vec::with_capacity(self.bodies.len());
+        let bytes: BTreeMap<u32, u32> = self
+            .report
+            .iter()
+            .filter(|o| o.compiled)
+            .map(|o| (o.func, o.code_bytes))
+            .collect();
+        for body in self.bodies {
+            if !kept.contains(&body.func) {
+                continue;
+            }
+            let from = body.offset as usize;
+            let len = bytes.get(&body.func).copied().unwrap_or(0) as usize;
+            let own = self.code.get(from..from + len).unwrap_or(&[]);
+            while !code.len().is_multiple_of(align) {
+                code.push(0);
+            }
+            let offset = code.len() as u32;
+            code.extend_from_slice(own);
+            bodies.push(Body { offset, ..body });
+        }
+        while !code.len().is_multiple_of(align) {
+            code.push(0);
+        }
+        let report = self
+            .report
+            .into_iter()
+            .map(|o| match o.compiled && !kept.contains(&o.func) {
+                true => BodyOutcome {
+                    compiled: false,
+                    why: why(o.func),
+                    code_bytes: 0,
+                    inline: (0, 0),
+                    native: Vec::new(),
+                    weighed: false,
+                    ..o
+                },
+                false => o,
+            })
+            .collect();
+        Bodies {
+            arch: self.arch,
+            code,
+            bodies,
+            rule: self.rule,
+            report,
+            rings: self.rings,
+            unweighed: self.unweighed,
         }
     }
 
@@ -334,8 +433,9 @@ pub fn bodies(module: &BcModule, rule: Rule, arch: Arch) -> Result<Bodies, Error
 ///
 /// The functions are taken in pre-order from the top level (index 0).
 /// A function the rule covers gets a body unless its body's frame would
-/// be larger than [`cig_native::MAX_BODY_FRAME`]: then it has no row,
-/// and its outcome says so.
+/// be larger than [`cig_native::MAX_BODY_FRAME`], or it holds an
+/// instruction the generator has no answer for (`ops::answer`): then it
+/// has no row, and its outcome says so.
 pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Result<Bodies, Error> {
     bodies_from(module, rule, arch, mode, None)
 }
@@ -363,6 +463,122 @@ pub fn bodies_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
+    bodies_but(module, rule, arch, mode, profile, &BTreeSet::new())
+}
+
+/// [`bodies_from`], with no body for the functions of `entered` (by
+/// their index in the module): those whose every call in the module
+/// goes to a typed entry ([`crate::qualify::entered`]). Such a body is
+/// entered by nothing; its outcome says so.
+pub(crate) fn bodies_but(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+    entered: &BTreeSet<u32>,
+) -> Result<Bodies, Error> {
+    bodies_knowing(
+        module,
+        rule,
+        arch,
+        mode,
+        profile,
+        &ops::answer,
+        entered,
+        None,
+    )
+}
+
+/// [`bodies_but`], compiling only the bodies `worth` says are worth
+/// it ([`Worth`]). A function it turns away has no body, its outcome
+/// says so, and it is among [`Bodies::unweighed`] with what the plan
+/// weighed of it.
+pub(crate) fn bodies_worth(
+    module: &BcModule,
+    arch: Arch,
+    mode: Mode,
+    profile: &Profile,
+    entered: &BTreeSet<u32>,
+    worth: Worth<'_>,
+) -> Result<Bodies, Error> {
+    bodies_knowing(
+        module,
+        Rule::Loops,
+        arch,
+        mode,
+        Some(profile),
+        &ops::answer,
+        entered,
+        Some(worth),
+    )
+}
+
+/// The functions of `module` in the order the VM numbers them.
+pub(crate) fn functions(module: &BcModule) -> Vec<&BcFunction> {
+    enumerate_functions(module)
+}
+
+/// The instructions one call of each function of `module` runs
+/// ([`plan::run_of`]), by the function's index. A function that does
+/// not decode is not listed.
+pub(crate) fn runs(module: &BcModule) -> BTreeMap<u32, u32> {
+    enumerate_functions(module)
+        .iter()
+        .zip(0u32..)
+        .filter_map(|(f, func)| {
+            let (_, code) = decode_table(&f.instrs).ok()?;
+            Some((func, plan::run_of(&code)))
+        })
+        .collect()
+}
+
+/// [`bodies_as`], with every opcode of `declined` taken for one the
+/// generator has no answer for.
+///
+/// It is how the tests hold the decline to instructions the generator
+/// does compile: a function that holds one of them gets no body, its
+/// outcome names the first such instruction, and every other function
+/// gets the body [`bodies_as`] gives it. With `declined` empty it is
+/// [`bodies_as`].
+pub fn bodies_declining(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    declined: &[Op],
+) -> Result<Bodies, Error> {
+    let knows = |op: Op| match declined.contains(&op) {
+        true => Answer::Declined,
+        false => ops::answer(op),
+    };
+    bodies_knowing(
+        module,
+        rule,
+        arch,
+        mode,
+        None,
+        &knows,
+        &BTreeSet::new(),
+        None,
+    )
+}
+
+/// [`bodies_from`], with `knows` as the list of opcodes the generator
+/// has an answer for ([`ops::answer`], but in a test of the decline),
+/// and with `worth` asked of every planned body where there is one
+/// ([`Worth`]).
+#[allow(clippy::too_many_arguments)]
+fn bodies_knowing(
+    module: &BcModule,
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+    knows: &dyn Fn(Op) -> Answer,
+    entered: &BTreeSet<u32>,
+    worth: Option<Worth<'_>>,
+) -> Result<Bodies, Error> {
     let isa = target_isa(arch)?;
     let align = arch.code_align() as usize;
     let records = Records::of(profile);
@@ -371,6 +587,8 @@ pub fn bodies_from(
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
     let mut report = Vec::<BodyOutcome>::with_capacity(fns.len());
+    let mut rings = BTreeMap::new();
+    let mut unweighed = BTreeSet::new();
 
     for (idx, f) in fns.iter().enumerate() {
         let func = idx as u32;
@@ -382,6 +600,7 @@ pub fn bodies_from(
             inline: (0, 0),
             native: Vec::new(),
             weighed: false,
+            narrowed: Vec::new(),
         };
         let flow = match flow::flow(f) {
             Ok(fl) => fl,
@@ -394,6 +613,25 @@ pub fn bodies_from(
             report.push(left("the rule gives no function a body".to_string()));
             continue;
         }
+        if entered.contains(&func) {
+            report.push(left(
+                "every call of it in the module goes to its typed entry, so it gets no body"
+                    .to_string(),
+            ));
+            continue;
+        }
+        // An instruction the generator has no answer for: nothing of
+        // the function is typed, planned or emitted, and the VM runs
+        // its bytecode. Every pass below reads only opcodes the list
+        // has classed.
+        let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, knows));
+        if let Ok(Some((pc, op))) = known {
+            report.push(left(format!(
+                "it holds an instruction the generator does not know (`{}` at pc {pc})",
+                op.mnemonic()
+            )));
+            continue;
+        }
         // The top level runs once: only its loops are weighed.
         let top = idx == 0;
         if rule == Rule::Loops && top && flow.loop_heads.is_empty() {
@@ -401,16 +639,38 @@ pub fn bodies_from(
             continue;
         }
         let sites = records.sites(func);
-        let made = match compile_one(f, &flow, &*isa, mode, rule, top, &sites) {
-            Ok(Some(c)) => c,
+        // What the profile says earlier builds of the function lost
+        // (decision 0010, section 5). Three lost builds end it.
+        let marks = records.marks(func);
+        if marks.no_body() {
+            report.push(left(format!(
+                "{} builds of it lost, so it gets no body",
+                marks.lost
+            )));
+            continue;
+        }
+        let worth_it = |rings: &[plan::Ring]| worth.is_none_or(|worth| worth(func, rings));
+        let one = compile_one(f, &flow, &*isa, mode, rule, top, &sites, &marks, &worth_it);
+        let (made, narrowed) = match one {
+            Ok((Some(c), narrowed)) if c.unweighed => {
+                report.push(BodyOutcome {
+                    narrowed,
+                    ..left(UNWEIGHED.to_string())
+                });
+                rings.insert(func, c.rings);
+                unweighed.insert(func);
+                continue;
+            }
+            Ok((Some(c), narrowed)) => (c, narrowed),
             // The plan found nothing that machine code would run faster.
-            Ok(None) => {
+            Ok((None, narrowed)) => {
                 let why = match top {
                     true => "none of its loops would run faster as machine code",
                     false => "it would not run faster as machine code",
                 };
                 report.push(BodyOutcome {
                     weighed: true,
+                    narrowed,
                     ..left(why.to_string())
                 });
                 continue;
@@ -452,6 +712,7 @@ pub fn bodies_from(
             offset,
             resumes: made.resumes,
         });
+        rings.insert(func, made.rings);
         report.push(BodyOutcome {
             func,
             compiled: true,
@@ -460,6 +721,7 @@ pub fn bodies_from(
             inline: made.inline,
             native: made.native,
             weighed: false,
+            narrowed,
         });
     }
     while !code.len().is_multiple_of(align) {
@@ -471,7 +733,161 @@ pub fn bodies_from(
         bodies: rows,
         rule,
         report,
+        rings,
+        unweighed,
     })
+}
+
+/// Why a function the rule of volume turned away before any code was
+/// made has no body ([`Worth`]).
+pub(crate) const UNWEIGHED: &str =
+    "by the profile's volume its machine code would save nothing a run";
+
+/// What one function's build from a profile is made with, before any
+/// code is: what [`built_from`] says of it. It is what a test holds a
+/// build to that the code's bytes do not show (decision 0010, section
+/// 5: which guesses, held registers and regions a profile's marks
+/// took).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Built {
+    /// The function's index in the bytecode module (0 is the top level).
+    pub func: u32,
+    /// The plan is asked for the function. `false` where it gets no
+    /// body before that: three builds of it lost, the rule gives no
+    /// function a body, it has no loop (the top level), it does not
+    /// decode, or it holds an instruction the generator does not know.
+    /// Everything below is then empty.
+    pub asked: bool,
+    /// The registers held on a guess, each one value of a register.
+    pub held: Vec<HeldValue>,
+    /// The pcs whose instruction gets an operand guess.
+    pub guessed: Vec<u32>,
+    /// The pcs whose instruction reads a register of a type that is a
+    /// guess or rests on one (decision 0010, section 1): a held value,
+    /// or what the pass derived through one. Where the guess goes, the
+    /// instruction reads the register from the frame again, and may
+    /// test it there.
+    pub rests: Vec<u32>,
+    /// The pcs of the closed points' regions: no guess is made there.
+    pub closed: Vec<u32>,
+    /// Of those, the pcs that are the interpreter's: no machine code
+    /// and no resume point.
+    pub interp: Vec<u32>,
+    /// The pcs the plan gives machine code; none where it gives the
+    /// function no body.
+    pub native: Vec<u32>,
+    /// The body's resume points; none where the function has no body.
+    pub resumes: Vec<u32>,
+}
+
+/// One value of a register that a build holds on a guess
+/// ([`Built::held`]). A register holds values of other types in other
+/// statements, and each is held or not by itself; which instructions
+/// write one value is read from the bytecode's flow alone, so the same
+/// value is the same three fields whatever the profile says.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HeldValue {
+    /// The register.
+    pub reg: u32,
+    /// The call left the value there.
+    pub entry: bool,
+    /// The pcs of the instructions that write it, ascending.
+    pub defs: Vec<u32>,
+    /// The pcs it is held across: each instruction it reaches while it
+    /// is still to be read. Where the body lands at one, or comes to
+    /// one from the instruction that wrote the value, its guess is
+    /// compared.
+    pub across: Vec<u32>,
+}
+
+/// What each function of `module` is built from under `rule` and
+/// `mode` with `profile` ([`Built`]), in pre-order: what
+/// [`bodies_from`] decides before it makes code, with none made.
+pub fn built_from(
+    module: &BcModule,
+    rule: Rule,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Vec<Built> {
+    let records = Records::of(profile);
+    let mut out = Vec::new();
+    for (idx, f) in enumerate_functions(module).iter().enumerate() {
+        let func = idx as u32;
+        let mut built = Built {
+            func,
+            asked: false,
+            held: Vec::new(),
+            guessed: Vec::new(),
+            rests: Vec::new(),
+            closed: Vec::new(),
+            interp: Vec::new(),
+            native: Vec::new(),
+            resumes: Vec::new(),
+        };
+        let top = idx == 0;
+        let marks = records.marks(func);
+        let laid = flow::flow(f).ok().and_then(|flow| {
+            let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, &ops::answer));
+            let none = rule == Rule::None
+                || !matches!(known, Ok(None))
+                || (rule == Rule::Loops && top && flow.loop_heads.is_empty())
+                || marks.no_body();
+            match none {
+                true => None,
+                false => lay_out(f, &flow, mode, rule, top, &records.sites(func), &marks)
+                    .ok()
+                    .map(|laid| (flow, laid)),
+            }
+        });
+        if let Some((flow, laid)) = laid {
+            built.asked = true;
+            if laid.guessing {
+                built.held = laid
+                    .narrowed
+                    .webs
+                    .iter()
+                    .map(|web| HeldValue {
+                        reg: web.reg,
+                        entry: web.entry,
+                        defs: web.defs.clone(),
+                        across: web.across.clone(),
+                    })
+                    .collect();
+            }
+            let promoted = mode.holds();
+            for d in laid.code.iter().flatten() {
+                let seen = laid.narrowed.sites.at(d.pc);
+                if seen.is_some_and(|seen| guess::given(d, &laid.types, promoted, seen)) {
+                    built.guessed.push(d.pc);
+                }
+                let (typed, proven) = (laid.types.before(d.pc), laid.types.proven_before(d.pc));
+                if typed::reads(d, f)
+                    .into_iter()
+                    .any(|r| typed.get(r as usize) != proven.get(r as usize))
+                {
+                    built.rests.push(d.pc);
+                }
+                let regions = &laid.narrowed.regions;
+                if regions.iter().any(|r| (r.from..r.to).contains(&d.pc)) {
+                    built.closed.push(d.pc);
+                }
+                if laid.narrowed.interp(d.pc) {
+                    built.interp.push(d.pc);
+                }
+            }
+            if !laid.plan.resumes.is_empty() {
+                built.native = flow
+                    .pcs
+                    .iter()
+                    .copied()
+                    .filter(|pc| laid.plan.how(*pc) == How::Native)
+                    .collect();
+                built.resumes = laid.plan.resumes.clone();
+            }
+        }
+        out.push(built);
+    }
+    out
 }
 
 /// What [`body_section`] gives back.
@@ -519,7 +935,21 @@ pub fn body_section_from(
     arch: Arch,
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
-    let mut made = bodies_from(module.module(), rule, arch, Mode::Promoted, profile)?;
+    body_section_as(module, hash, rule, arch, Mode::Promoted, profile)
+}
+
+/// [`body_section_from`], with the registers kept as `mode` says: for
+/// the compiler's own tests, which run a build that is audited
+/// ([`Mode::Audited`]) beside the one that ships.
+pub fn body_section_as(
+    module: &Verified<'_>,
+    hash: [u8; 32],
+    rule: Rule,
+    arch: Arch,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Result<BodySection, Error> {
+    let mut made = bodies_from(module.module(), rule, arch, mode, profile)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -569,21 +999,49 @@ struct OneBody {
     native: Vec<u32>,
     /// Where the VM enters it: the plan's.
     resumes: Vec<u32>,
+    /// What the plan weighed of the function ([`Plan::rings`]).
+    rings: Vec<plan::Ring>,
+    /// No code was made: the caller's rule of volume said the plan's
+    /// body is not worth compiling to be weighed ([`Worth`]). The
+    /// plan's rings are all it holds.
+    unweighed: bool,
 }
 
-/// One function's body, or `None` when the plan has nothing of it
-/// native.
-fn compile_one(
+/// Whether a function's body is worth compiling, asked when its plan
+/// is made and before any code is: the function's index and what the
+/// plan weighed of it. The rule of volume asks it ([`crate::pays`]);
+/// nobody else does, and then every planned body is compiled.
+pub(crate) type Worth<'a> = &'a dyn Fn(u32, &[plan::Ring]) -> bool;
+
+/// What one function is built from, before anything is emitted: its
+/// decoded instructions, what the profile's marks took, the types the
+/// body is compiled from and the plan made from them.
+struct Laid {
+    code: Vec<Option<DecodedInstr>>,
+    /// The records and registers the marks left ([`marks::narrowed`]).
+    narrowed: marks::Narrowed,
+    /// The types: the guessed ones where a guess is held, the proven
+    /// ones otherwise.
+    types: Types,
+    /// A register is held on a guess.
+    guessing: bool,
+    /// The plan, with a resume point at each native loop's first pc
+    /// where a guess is held. No resume point: nothing of the function
+    /// is worth machine code.
+    plan: Plan,
+}
+
+/// Lay one function out ([`Laid`]): everything of its build that is
+/// decided before code is made.
+fn lay_out(
     f: &BcFunction,
     flow: &Flow,
-    isa: &dyn TargetIsa,
     mode: Mode,
     rule: Rule,
     top: bool,
     sites: &Sites,
-) -> Result<Option<OneBody>, String> {
-    let call_conv = isa.default_call_conv();
-    let ptr = isa.pointer_type();
+    marks: &Marks,
+) -> Result<Laid, String> {
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
     let proven = typed::infer(f, flow);
     let end = f.instrs.len() as u32;
@@ -593,10 +1051,12 @@ fn compile_one(
     // no guess taken, nothing here changes: the types are the proven
     // ones, and the plan and the body are what they are with no
     // profile.
-    let guessed = match mode {
-        Mode::Promoted if !sites.is_empty() => guess::held_webs(f, flow, &code, sites).1,
-        _ => None,
-    };
+    //
+    // What earlier builds lost is read first (section 5): a mark takes
+    // a held register, a site's guess or a region's machine code, and
+    // with no mark the records are read as they are.
+    let narrowed = marks::narrowed(f, flow, &code, sites, marks, mode.holds());
+    let guessed = narrowed.types.clone();
     let guessing = guessed.is_some();
     let types = guessed.unwrap_or(proven);
     // The plan weighs a body as it will run: an instruction on held
@@ -619,10 +1079,25 @@ fn compile_one(
         let mut after_interp = false;
         for d in code.iter().flatten() {
             let mut c = class_of(f, flow, types, &code, d);
+            // A form that tests its operands when it runs, at a site
+            // the profile's record says has operands the form does
+            // not cover: weighed as what it is told to be. The code is
+            // the same, and with no record nothing is told.
+            if matches!(c, Class::Guess(_) | Class::Index(_) | Class::Quick { .. }) {
+                if let Some(told) = guess::told(d, sites) {
+                    c = Class::Told(told);
+                }
+            }
             // A `nop` after an instruction the interpreter runs carries
             // a position for it: the interpreter goes on past it, so it
             // is the interpreter's too.
             if d.op == Op::NOP && after_interp {
+                c = Class::Interp;
+            }
+            // A closed point's region that is the interpreter's: no
+            // inline form there, whatever the instruction has one for.
+            // A call and a return are the VM's as they were.
+            if narrowed.interp(d.pc) && !matches!(c, Class::Call | Class::CallIndex | Class::Exit) {
                 c = Class::Interp;
             }
             after_interp = c == Class::Interp;
@@ -646,16 +1121,66 @@ fn compile_one(
         guards: &guards,
         unheld: &unheld,
     };
-    let plan = plan::plan(rule, flow, &code, &class, &held, end, asked);
-    if plan.resumes.is_empty() {
-        return Ok(None);
-    }
+    let plan = plan::plan(rule, flow, &code, &class, &held, end, asked)
+        .without_resumes(|pc| narrowed.interp(pc));
     // A body that holds a guess gets a resume point at each native
     // loop's first pc.
-    let plan = match guessing {
+    let plan = match guessing && !plan.resumes.is_empty() {
         true => plan.with_loop_resumes(flow),
         false => plan,
     };
+    Ok(Laid {
+        code,
+        narrowed,
+        types,
+        guessing,
+        plan,
+    })
+}
+
+/// One function's body, or `None` when the plan has nothing of it
+/// native; and what the profile's marks took from the build
+/// ([`marks::Narrowed::said`]).
+#[allow(clippy::too_many_arguments)]
+fn compile_one(
+    f: &BcFunction,
+    flow: &Flow,
+    isa: &dyn TargetIsa,
+    mode: Mode,
+    rule: Rule,
+    top: bool,
+    sites: &Sites,
+    marks: &Marks,
+    worth: &dyn Fn(&[plan::Ring]) -> bool,
+) -> Result<(Option<OneBody>, Vec<String>), String> {
+    let call_conv = isa.default_call_conv();
+    let ptr = isa.pointer_type();
+    let Laid {
+        code,
+        narrowed,
+        types,
+        guessing,
+        plan,
+    } = lay_out(f, flow, mode, rule, top, sites, marks)?;
+    if plan.resumes.is_empty() {
+        return Ok((None, narrowed.said));
+    }
+    if !worth(&plan.rings) {
+        let unweighed = OneBody {
+            code: Vec::new(),
+            frame_bytes: 0,
+            traps: Vec::new(),
+            stray_relocs: Vec::new(),
+            inline: (0, 0),
+            native: Vec::new(),
+            resumes: Vec::new(),
+            rings: plan.rings,
+            unweighed: true,
+        };
+        return Ok((Some(unweighed), narrowed.said));
+    }
+    let sites = &narrowed.sites;
+    let end = f.instrs.len() as u32;
     let live = live::live(f, flow);
     // The registers each loop can write with a plain store: a loop
     // counts where its first pc starts a block, which is where its
@@ -664,6 +1189,7 @@ fn compile_one(
         .into_iter()
         .filter(|l| plan.leaders.contains(&l.start))
         .collect();
+    let unstored = unstored_in(f, flow, &types, &code, &plan, &live, mode);
 
     // `fn(ctx: *mut Context, at: u32) -> u64`.
     let mut sig = Signature::new(call_conv);
@@ -760,13 +1286,11 @@ fn compile_one(
             known: b.declare_var(types::I8),
             first: b.declare_var(ptr),
             shape: b.declare_var(types::I64),
-            step: b.declare_var(types::I64),
         };
         let no = b.ins().iconst(types::I8, 0);
         b.def_var(view.known, no);
         b.def_var(view.first, null);
         b.def_var(view.shape, zero);
-        b.def_var(view.step, zero);
         maps.insert(map, view);
     }
 
@@ -805,6 +1329,7 @@ fn compile_one(
         fvar: BTreeMap::new(),
         blocks,
         live: &live,
+        unstored: &unstored,
         plain: &plain,
         heads,
         edges: BTreeMap::new(),
@@ -838,10 +1363,10 @@ fn compile_one(
         b.switch_to_block(*blk);
         e.filled = false;
         e.reload_context(&mut b);
-        // In a body that holds a guess, only the ones that are read
-        // again: a register nobody reads before it is written is not
-        // compared, so what the interpreter left in it (the value a
-        // guess failed on, in the turn it finished) is no leave here.
+        // Only the ones that are read again: a register nobody reads
+        // before it is written is not compared, so what the interpreter
+        // left in it (in a body that holds a guess, the value the guess
+        // failed on, in the turn it finished) is no leave here.
         let (held, unread): (Vec<u32>, Vec<u32>) = (0..flow.reg_count)
             .filter(|r| e.held(*pc, *r).is_some())
             .partition(|r| !e.unread(*pc, *r));
@@ -920,7 +1445,7 @@ fn compile_one(
         .ok_or("Cranelift gave no frame layout")?
         .frame_to_fp_offset as usize
         + 2 * isa.pointer_bytes() as usize;
-    Ok(Some(OneBody {
+    let made = OneBody {
         code: buffer.data().to_vec(),
         frame_bytes,
         traps,
@@ -928,7 +1453,10 @@ fn compile_one(
         inline,
         native,
         resumes: plan.resumes.clone(),
-    }))
+        rings: plan.rings.clone(),
+        unweighed: false,
+    };
+    Ok((Some(made), narrowed.said))
 }
 
 /// An operand of an inline form.
@@ -967,15 +1495,14 @@ struct View {
 }
 
 /// A map's values as machine code has them in view: the runtime said
-/// where the first lies, how far each is from the last, and which shape
-/// the map has. It holds as long as a list's view does.
+/// where the first lies and which shape the map has. It holds as long as
+/// a list's view does.
 #[derive(Clone, Copy)]
 struct MapView {
-    /// 1 while the three below hold.
+    /// 1 while the two below hold.
     known: Variable,
     first: Variable,
     shape: Variable,
-    step: Variable,
 }
 
 /// An operand guess while its instruction is emitted.
@@ -992,9 +1519,19 @@ struct Guessed {
     quick: bool,
 }
 
-/// An edge block: the block, the registers it writes to the frame
-/// (each with the type it is held as), and the block it goes on to.
-type EdgeBlock = (CbBlock, Vec<(u32, Ty)>, CbBlock);
+/// A block on the way between two others.
+struct EdgeBlock {
+    block: CbBlock,
+    /// The registers it writes to the frame, each with the type it is
+    /// held as.
+    spill: Vec<(u32, Ty)>,
+    /// In a body that is audited, the ones it would write if their place
+    /// did not have their value, and the pc of the instruction the way
+    /// comes from.
+    audit: (u32, Vec<(u32, Ty)>),
+    /// The block it goes on to.
+    target: CbBlock,
+}
 
 /// A loop and the registers that own no memory anywhere in it once it
 /// has been entered: its scratch registers.
@@ -1132,6 +1669,9 @@ struct Emit<'a> {
     blocks: BTreeMap<u32, CbBlock>,
     /// The registers that are read again, by pc.
     live: &'a Live,
+    /// The held registers whose place in the frame may not have their
+    /// value, by pc and by way.
+    unstored: &'a Unstored,
     /// The loops with scratch registers, an outer one before those
     /// inside it.
     plain: &'a [PlainLoop],
@@ -1185,7 +1725,7 @@ impl Emit<'_> {
     /// The type register `r` is held as before the instruction at `pc`:
     /// `None` when it is in the frame.
     fn held(&self, pc: u32, r: u32) -> Option<Ty> {
-        if self.mode != Mode::Promoted {
+        if !self.mode.holds() {
             return None;
         }
         self.types
@@ -1199,7 +1739,7 @@ impl Emit<'_> {
     /// on it: nothing in the modes that keep every register in the
     /// frame and read each with its tag.
     fn proven(&self, pc: u32, r: u32) -> Ty {
-        if self.mode != Mode::Promoted {
+        if !self.mode.holds() {
             return Ty::Any;
         }
         self.types
@@ -1212,7 +1752,7 @@ impl Emit<'_> {
     /// The type `r` is held as when `from` has run and the bytecode
     /// goes on at `to`.
     fn held_on(&mut self, from: u32, to: u32, r: u32) -> Option<Ty> {
-        if self.mode != Mode::Promoted {
+        if !self.mode.holds() {
             return None;
         }
         let types = self.types;
@@ -1533,14 +2073,14 @@ impl Emit<'_> {
     /// that has a shape, or the instruction has not found its field in
     /// a map of that shape yet.
     ///
-    /// The runtime says where the map's values lie, how far each is
-    /// from the last, and which shape the map has (`fields`, asked when
-    /// they are not in view). Maps of one shape have the same keys in
-    /// the same places, and the function keeps, for each field
-    /// instruction, the shape of the last map it found its field in
-    /// and the field's place there (`ctx.sites`, written by the runtime
-    /// when it runs the instruction). When that shape is this map's,
-    /// the value is at that place: one compare, with no key looked at.
+    /// The runtime says where the map's values lie and which shape the
+    /// map has (`fields`, asked when they are not in view). Maps of one
+    /// shape have the same keys in the same places, and the function
+    /// keeps, for each field instruction, the shape of the last map it
+    /// found its field in and how far the field's value lay from the
+    /// map's first (`ctx.sites`, written by the runtime when it runs the
+    /// instruction). When that shape is this map's, the value lies as
+    /// far from its first: one compare, with no key looked at.
     fn site(
         &mut self,
         b: &mut FunctionBuilder,
@@ -1569,32 +2109,26 @@ impl Emit<'_> {
         b.switch_to_block(yes);
         let ctx = b.use_var(self.ctx);
         let first = b.ins().load(self.ptr, flags(), ctx, CTX_LEFT);
-        let right = b.ins().load(types::I64, flags(), ctx, CTX_RIGHT);
-        let low = b.ins().ireduce(types::I32, right);
-        let shape = b.ins().uextend(types::I64, low);
-        let step = b.ins().ushr_imm_u(right, 32);
+        let shape = b.ins().load(types::I64, flags(), ctx, CTX_RIGHT);
         b.def_var(view.first, first);
         b.def_var(view.shape, shape);
-        b.def_var(view.step, step);
         let one = b.ins().iconst(types::I8, 1);
         b.def_var(view.known, one);
         b.ins().jump(have, &[]);
         b.switch_to_block(have);
-        // What the instruction last found: the shape in the high half,
-        // the place in the low. Zero, no shape, until it found one.
+        // What the instruction last found: a shape, zero (none) until it
+        // found one, and the field's distance.
         let ctx = b.use_var(self.ctx);
         let sites = b.ins().load(self.ptr, flags(), ctx, CTX_SITES);
-        let found = b.ins().load(types::I64, flags(), sites, cell);
-        let of = b.ins().ushr_imm_u(found, 32);
+        let of = b.ins().uload32(flags(), sites, cell + SITE_SHAPE);
         let shape = b.use_var(view.shape);
         let same = b.ins().icmp(IntCC::Equal, of, shape);
         let ok = b.create_block();
         b.ins().brif(same, ok, &[], fb, &[]);
         b.switch_to_block(ok);
-        let low = b.ins().ireduce(types::I32, found);
-        let place = b.ins().uextend(types::I64, low);
-        let step = b.use_var(view.step);
-        let offset = b.ins().imul(place, step);
+        let offset = b
+            .ins()
+            .uload16(types::I64, flags(), sites, cell + SITE_OFFSET);
         let first = b.use_var(view.first);
         Ok(b.ins().iadd(first, offset))
     }
@@ -1673,12 +2207,16 @@ impl Emit<'_> {
     /// that is not below zero: the machine's square root of it as a
     /// float, which is what the builtin gives. Anything else is the
     /// runtime's: a number below zero (the builtin's error), what is no
-    /// number.
+    /// number. A `callb.l` has the number where its list says.
     fn sqrt(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
-        let x = self.operand(b, pc, d.a + 1);
+        let x = match sqrt_of(self.f, d) {
+            Some(Operand::Reg(r)) => self.operand(b, pc, u32::from(r)),
+            Some(Operand::Const(k)) => self.konst(b, u32::from(k))?,
+            None => return Err("a square root with no argument".to_string()),
+        };
         match self.is_number(b, x) {
             Cond::Always => {}
             Cond::If(c) => {
@@ -1725,15 +2263,13 @@ impl Emit<'_> {
     }
 
     /// Whether nobody reads `r` again from `pc` on before something
-    /// writes it, in a body that holds a guess: such a register is not
-    /// stored at a way out, not compared where the body takes the
-    /// frame, and not written where two ways meet. Its place in the
-    /// frame keeps an older value, which nothing reads.
-    ///
-    /// Always `false` in a body that holds no guess: that body is byte
-    /// for byte what it is with no profile.
+    /// writes it: such a register is not stored at a way out, not
+    /// compared where the body takes the frame, and not written where
+    /// two ways meet. Its place in the frame keeps an older value, which
+    /// nothing reads: what a turn of a loop computed on its way is not
+    /// stored at the turn's end.
     fn unread(&self, pc: u32, r: u32) -> bool {
-        self.guessing && !self.live.before(pc, r)
+        !self.live.before(pc, r)
     }
 
     /// `r` is held as a type at `pc` and nobody reads it again
@@ -1741,8 +2277,8 @@ impl Emit<'_> {
     /// it is not compared. What its place holds is freed when it owns
     /// memory, since the body's next write to a register held as a
     /// number is a plain store ([`Emit::over`]). Nothing to do where
-    /// the pass proves the type with no guess: the interpreter left a
-    /// value of it.
+    /// the pass proves the type with no guess: its place has a value of
+    /// it, or an older number, and either owns nothing.
     fn free_unread(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
         let proven = self.types.proven_before(pc).get(r as usize).copied();
         if proven.is_some_and(|t| tag_of(t).is_some()) {
@@ -1751,20 +2287,80 @@ impl Emit<'_> {
         self.free_dead(b, pc, r);
     }
 
-    /// Write every register held before `pc` to the frame: in a body
-    /// that holds a guess, every one that is read again
-    /// ([`Emit::unread`]).
+    /// Have every register held before `pc` that is read again
+    /// ([`Emit::unread`]) in the frame. One whose place has its value already is not
+    /// written again ([`crate::unstored`]).
     fn sync(&mut self, b: &mut FunctionBuilder, pc: u32) {
         for r in 0..self.flow.reg_count {
             if self.unread(pc, r) {
                 continue;
             }
             if let Some(t) = self.held(pc, r) {
-                let var = self.var(b, r, t);
-                let v = b.use_var(var);
-                self.store(b, r, known(t, v));
+                match self.unstored.before(pc, r) {
+                    true => self.write_back(b, pc, r, t),
+                    false => self.audit(b, pc, r, t),
+                }
             }
         }
+    }
+
+    /// Write `r`, held as a `t`, to its place in the frame, at `pc` or
+    /// on a way from it.
+    fn write_back(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+        let var = self.var(b, r, t);
+        let v = b.use_var(var);
+        self.audit_plain(b, pc, r);
+        self.store(b, r, known(t, v));
+    }
+
+    /// `r`, held as a `t`, is not written to the frame because its place
+    /// has its value: in [`Mode::Audited`] that is looked at, and the
+    /// body stops with `Defect(pc)` where the place has another.
+    fn audit(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+        let (Mode::Audited, Some(tag)) = (self.mode, tag_of(t)) else {
+            return;
+        };
+        let var = self.var(b, r, t);
+        let v = b.use_var(var);
+        let (there, here) = match t {
+            Ty::Float => {
+                let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+                (self.bits(b, r), bits)
+            }
+            Ty::Bool => (self.boolean(b, r), v),
+            _ => (self.bits(b, r), v),
+        };
+        let is = self.tag_is(b, r, tag);
+        let same = b.ins().icmp(IntCC::Equal, there, here);
+        let ok = b.ins().band(is, same);
+        self.defect_unless(b, pc, ok);
+    }
+
+    /// The place of `r` is about to be written with a plain store: in
+    /// [`Mode::Audited`] the body stops with `Defect(pc)` where it holds
+    /// a value that owns memory, which that store would leak.
+    fn audit_plain(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+        if self.mode != Mode::Audited {
+            return;
+        }
+        let t = self.tag(b, r);
+        let plain = b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, t, i64::from(value::OWNS));
+        self.defect_unless(b, pc, plain);
+    }
+
+    /// Go on where `ok` holds, and stop with `Defect(pc)` where it does
+    /// not.
+    fn defect_unless(&mut self, b: &mut FunctionBuilder, pc: u32, ok: CbValue) {
+        let bad = b.create_block();
+        let good = b.create_block();
+        b.set_cold_block(bad);
+        b.ins().brif(ok, good, &[], bad, &[]);
+        b.switch_to_block(bad);
+        let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
+        b.ins().return_(&[bits]);
+        b.switch_to_block(good);
     }
 
     /// Read each of `regs` that is held before `pc` back from the
@@ -1836,9 +2432,7 @@ impl Emit<'_> {
     /// it, so it is never a `steps` whose mark the body counted.
     fn leave_on_a_guess(&mut self, b: &mut FunctionBuilder, pc: u32, back: &[(u32, Ty)]) {
         for (r, t) in back {
-            let var = self.var(b, *r, *t);
-            let v = b.use_var(var);
-            self.store(b, *r, known(*t, v));
+            self.write_back(b, pc, *r, *t);
         }
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
@@ -1924,7 +2518,8 @@ impl Emit<'_> {
     /// The block an inline instruction at `from` goes to on its way to
     /// `to`, which goes on in `target`: `target` itself, or a block
     /// that first writes to the frame each register held on the way
-    /// that `to` does not hold. The block is filled later
+    /// that `to` does not hold, and on the way into a loop each one the
+    /// loop has stored there for its turns ([`crate::unstored`]). The block is filled later
     /// ([`Emit::fill_edges`]): the one being filled is not closed yet.
     fn edge_into(
         &mut self,
@@ -1934,6 +2529,7 @@ impl Emit<'_> {
         target: CbBlock,
     ) -> CbBlock {
         let mut spill = Vec::new();
+        let mut audit = Vec::new();
         for r in 0..self.flow.reg_count {
             // A guarded register is in the frame until its guard has
             // run: the block's own way on writes it where it must.
@@ -1947,16 +2543,29 @@ impl Emit<'_> {
             }
             if let Some(t) = self.held_on(from, to, r) {
                 if self.held(to, r) != Some(t) {
+                    // One whose place has its value is not written.
+                    match self.unstored.on(from, to, r) {
+                        true => spill.push((r, t)),
+                        false if self.mode == Mode::Audited => audit.push((r, t)),
+                        false => {}
+                    }
+                } else if self.unstored.on_way_in(from, to, r) {
+                    // For a loop's turns, which only read it.
                     spill.push((r, t));
                 }
             }
         }
-        if spill.is_empty() {
+        if spill.is_empty() && audit.is_empty() {
             return target;
         }
-        let blk = b.create_block();
-        self.later.push((blk, spill, target));
-        blk
+        let block = b.create_block();
+        self.later.push(EdgeBlock {
+            block,
+            spill,
+            audit: (from, audit),
+            target,
+        });
+        block
     }
 
     /// [`Emit::edge_into`] the block of `to`.
@@ -1981,14 +2590,16 @@ impl Emit<'_> {
     /// Fill the edge blocks made so far. The block being filled is
     /// closed when this is called.
     fn fill_edges(&mut self, b: &mut FunctionBuilder) {
-        for (blk, spill, target) in std::mem::take(&mut self.later) {
-            b.switch_to_block(blk);
-            for (r, t) in spill {
-                let var = self.var(b, r, t);
-                let v = b.use_var(var);
-                self.store(b, r, known(t, v));
+        for edge in std::mem::take(&mut self.later) {
+            b.switch_to_block(edge.block);
+            let (from, stored) = edge.audit;
+            for (r, t) in stored {
+                self.audit(b, from, r, t);
             }
-            b.ins().jump(target, &[]);
+            for (r, t) in edge.spill {
+                self.write_back(b, from, r, t);
+            }
+            b.ins().jump(edge.target, &[]);
         }
     }
 
@@ -2187,7 +2798,7 @@ impl Emit<'_> {
         if self.mode != Mode::Checked {
             return;
         }
-        let mut regs: BTreeSet<u32> = typed::reads(d).into_iter().collect();
+        let mut regs: BTreeSet<u32> = typed::reads(d, self.f).into_iter().collect();
         regs.extend(typed::writes(d).regs.iter().map(|(r, _)| *r));
         for r in regs {
             let claim = self.types.before(d.pc).get(r as usize).copied();
@@ -2508,6 +3119,7 @@ impl Emit<'_> {
             };
             b.def_var(var, x);
         } else {
+            self.audit_plain(b, pc, r);
             self.store(b, r, v);
         }
     }
@@ -2627,7 +3239,7 @@ impl Emit<'_> {
         // cover (an overflow, a zero divisor) the runtime's fast path
         // does not either.
         let proven = class_of(self.f, self.flow, self.types, self.code, d) == Class::Sure;
-        if !names_a_cell(self.flow, d) && quick_runs(d.op) && !proven {
+        if !names_a_cell(self.f, self.flow, d) && quick_runs(d.op) && !proven {
             let none = b.create_block();
             self.quick(b, d, none, join)?;
             b.switch_to_block(none);
@@ -2802,9 +3414,10 @@ impl Emit<'_> {
         };
         let guarded = std::mem::take(&mut self.guarded);
         if !self.filled {
-            // What is in a machine register on the way to the next pc:
-            // every register held there but the guarded ones, which
-            // the form left in the frame.
+            // What is in a machine register alone on the way to the next
+            // pc: every register held there whose place may not have its
+            // value, but the guarded ones, which the form left in the
+            // frame.
             let mut back = Vec::new();
             for r in 0..self.flow.reg_count {
                 if guarded.iter().any(|(g, _)| *g == r) {
@@ -2815,7 +3428,9 @@ impl Emit<'_> {
                     continue;
                 }
                 if let Some(t) = self.held_on(d.pc, next, r) {
-                    back.push((r, t));
+                    if self.unstored.on(d.pc, next, r) {
+                        back.push((r, t));
+                    }
                 }
             }
             for (r, t) in &guarded {
@@ -2883,14 +3498,8 @@ impl Emit<'_> {
                 b.ins().store(flags(), nest, ctx, CTX_NEST);
                 Ok(())
             }
-            Op::LOADK
-                if !matches!(
-                    self.constant(d.b_u),
-                    Some(Constant::Bool(_) | Constant::Int(_) | Constant::Float(_))
-                ) =>
-            {
-                self.quick_form(b, d)
-            }
+            Op::CALLM if is_push(self.f, d) => self.push(b, d),
+            _ if asks(self.f, d) => self.quick_form(b, d),
             Op::LOADNULL | Op::LOADBOOL | Op::LOADINT | Op::LOADK => {
                 let v = match d.op {
                     Op::LOADNULL => Opd::Null,
@@ -3005,9 +3614,7 @@ impl Emit<'_> {
             Op::GETFIELD => self.getfield(b, d),
             Op::SETFIELD => self.setfield(b, d),
             Op::ITERNEXT => self.iternext(b, d),
-            Op::CALLM if is_push(self.f, d) => self.push(b, d),
-            Op::CALLB if is_sqrt(d) => self.sqrt(b, d),
-            _ if quick_runs(d.op) => self.quick_form(b, d),
+            Op::CALLB | Op::CALLB_L if sqrt_of(self.f, d).is_some() => self.sqrt(b, d),
             other => Err(format!("{other:?} has no inline form")),
         }
     }
@@ -3790,12 +4397,12 @@ impl Emit<'_> {
 }
 
 /// Whether `d` reads or writes a register that can carry a cell, as an
-/// operand or in a window it spans. The runtime's own list of what an
-/// instruction names decides it, the one its fast path stops by, so the
-/// two agree on every instruction.
-fn names_a_cell(flow: &Flow, d: &DecodedInstr) -> bool {
+/// operand, in a window it spans or in the list it names. The runtime's
+/// own list of what an instruction names decides it, the one its fast
+/// path stops by, so the two agree on every instruction.
+fn names_a_cell(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
     !flow.cells.is_empty()
-        && cigscript::cig_bytecode::names_register(d, |r| flow.cells.contains(&r))
+        && cigscript::cig_bytecode::names_register(d, &f.lists, |r| flow.cells.contains(&r))
 }
 
 /// Whether the runtime may be asked to run an instruction of this kind
@@ -3821,10 +4428,135 @@ fn quick_runs(op: Op) -> bool {
             | Op::ITERPREP
             | Op::ITERNEXT
             | Op::CALL
+            | Op::CALLF
             | Op::TAILCALL
             | Op::RET
             | Op::WIDE
     )
+}
+
+/// Whether the form of `d` asks the runtime on every way through it, so
+/// that every held register is in the frame when it is done: what a
+/// string, a list, a map, a call of a builtin or of a method, an upvalue
+/// and a constant in a frame's place is to machine code. The other forms
+/// ask only where their operands are not what they cover.
+fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
+    match d.op {
+        Op::LOADK => !matches!(
+            f.constants.get(d.b_u as usize),
+            Some(Constant::Bool(_) | Constant::Int(_) | Constant::Float(_))
+        ),
+        Op::CALLB | Op::CALLB_L => sqrt_of(f, d).is_none(),
+        Op::CALLM
+        | Op::CALLM_L
+        | Op::NEWLIST
+        | Op::NEWMAP
+        | Op::APPENDLIST
+        | Op::INSERTMAP
+        | Op::INTERP
+        | Op::INTERP_L
+        | Op::LISTOF
+        | Op::MAPOF
+        | Op::GETUP
+        | Op::CELLGET => true,
+        _ => false,
+    }
+}
+
+/// The registers of `f` whose place in the frame may not have their
+/// value, in the body `plan` lays out ([`crate::unstored`]).
+fn unstored_in(
+    f: &BcFunction,
+    flow: &Flow,
+    types: &Types,
+    code: &[Option<DecodedInstr>],
+    plan: &Plan,
+    live: &Live,
+    mode: Mode,
+) -> Unstored {
+    let step = |pc: u32| {
+        let Some(d) = code.get(pc as usize).copied().flatten() else {
+            return Step::default();
+        };
+        // The interpreter runs a stretch, and what the body leaves to
+        // the VM's own loop, on a frame that is whole.
+        let stores = plan.how(pc) != How::Native || asks(f, &d);
+        let skips = (0..flow.reg_count)
+            .filter(|r| !live.before(pc, *r))
+            .collect();
+        let ways = flow.succs.get(&pc).into_iter().flatten();
+        let writes = ways
+            .map(|to| {
+                let on = types.on_edge(pc, *to);
+                let guarded = types.guarded_on(pc, *to);
+                // What the interpreter or the runtime wrote is read from
+                // the frame, and so is a result with a guard; a form's
+                // own result is in a machine register where the way
+                // holds it, and in the frame where it does not.
+                let alone = |r: u32| {
+                    !stores
+                        && on.get(r as usize).is_some_and(|t| is_held(*t))
+                        && !guarded.iter().any(|(g, _)| *g == r)
+                };
+                let regs = typed::written_on(&d, *to);
+                (*to, regs.into_iter().map(|r| (r, alone(r))).collect())
+            })
+            .collect();
+        Step {
+            stores,
+            skips,
+            writes,
+        }
+    };
+    let held = |pc: u32, r: u32| {
+        let t = types.before(pc).get(r as usize).copied();
+        mode.holds() && t.is_some_and(is_held)
+    };
+    // The loops that ask at every turn.
+    let mut loops = Vec::new();
+    for (start, end) in plan::loop_spans(code) {
+        if !plan.leaders.contains(&start) || turns_unasked(flow, start, end, |pc| step(pc).stores) {
+            continue;
+        }
+        let mut written = BTreeSet::new();
+        let turn = code
+            .iter()
+            .flatten()
+            .filter(|d| (start..end).contains(&d.pc));
+        for d in turn {
+            let w = typed::writes(d);
+            written.extend(w.regs.iter().map(|(r, _)| *r));
+            written.extend(w.above.into_iter().flat_map(|a| a..flow.reg_count));
+        }
+        // One nobody reads again is not stored for the turns, as no
+        // question stores it.
+        let unwritten = (0..flow.reg_count)
+            .filter(|r| !written.contains(r) && live.before(start, *r))
+            .collect();
+        loops.push(Loop { start, unwritten });
+    }
+    Unstored::of(flow, step, held, &loops)
+}
+
+/// Whether some turn of the loop `start..end` comes back to `start`
+/// through no instruction `asks` names.
+fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut work = vec![start];
+    while let Some(pc) = work.pop() {
+        if asks(pc) || !seen.insert(pc) {
+            continue;
+        }
+        for to in flow.succs.get(&pc).into_iter().flatten() {
+            if *to == start {
+                return true;
+            }
+            if (start..end).contains(to) {
+                work.push(*to);
+            }
+        }
+    }
+    false
 }
 
 /// Whether an instruction the runtime runs may add to a list or a map
@@ -3834,7 +4566,13 @@ fn quick_runs(op: Op) -> bool {
 fn moves(op: Op) -> bool {
     matches!(
         op,
-        Op::CALLB | Op::CALLM | Op::APPENDLIST | Op::INSERTMAP | Op::SETINDEX
+        Op::CALLB
+            | Op::CALLM
+            | Op::CALLB_L
+            | Op::CALLM_L
+            | Op::APPENDLIST
+            | Op::INSERTMAP
+            | Op::SETINDEX
     )
 }
 
@@ -3844,14 +4582,21 @@ const CALLS_BACK: [&str; 8] = [
     "map", "filter", "reduce", "each", "any", "all", "find", "sort_by",
 ];
 
-/// Whether `d` calls `math.sqrt` with one argument: the one builtin
-/// machine code has a form for, a machine instruction.
-fn is_sqrt(d: &DecodedInstr) -> bool {
-    d.op == Op::CALLB
-        && d.c == 1
-        && cigscript::stdlib::builtin_catalogue()
-            .get(d.b_u as usize)
-            .is_some_and(|builtin| builtin.name == "math.sqrt")
+/// The argument of `d`, where `d` calls `math.sqrt` with one: the one
+/// builtin machine code has a form for, a machine instruction. It lies
+/// after the result in a `callb`'s window, and where its list says in a
+/// `callb.l`: a register, or a constant.
+fn sqrt_of(f: &BcFunction, d: &DecodedInstr) -> Option<Operand> {
+    let argument = match d.op {
+        Op::CALLB if d.c == 1 => u16::try_from(d.a + 1).ok().map(Operand::Reg)?,
+        Op::CALLB_L => match typed::operands(d, f) {
+            [only] => *only,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)?;
+    (builtin.name == "math.sqrt").then_some(argument)
 }
 
 /// Whether `d` is a method call machine code has a form for: a `push`
@@ -3872,8 +4617,10 @@ fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// read, up to the jump back: an item (or a register it was moved to)
 /// that is the object of a field or an index, or the receiver of a
 /// method, or called, owns memory for certain; one that is added,
-/// multiplied or ordered is most often a number.
-fn item_class(code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Class {
+/// multiplied or ordered is most often a number. (A `callf` calls no
+/// register: its `R(A)` is only written, which ends the item there. A
+/// `callm.l`'s receiver is the first operand of its list.)
+fn item_class(f: &BcFunction, code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Class {
     let mut names: BTreeSet<u32> = BTreeSet::from([d.a + 3]);
     let mut number = false;
     let mut pc = d.pc + d.width;
@@ -3885,6 +4632,14 @@ fn item_class(code: &[Option<DecodedInstr>], d: &DecodedInstr) -> Class {
         match i.op {
             Op::GETFIELD | Op::GETINDEX if is(i.b_u) => return Class::Index(0),
             Op::SETFIELD | Op::SETINDEX | Op::CALLM | Op::CALL | Op::TAILCALL if is(i.a) => {
+                return Class::Index(0)
+            }
+            Op::CALLM_L
+                if typed::operands(i, f)
+                    .first()
+                    .and_then(|o| o.reg())
+                    .is_some_and(is) =>
+            {
                 return Class::Index(0)
             }
             Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::LT | Op::LE if is(i.b_u) || is(i.c) => {
@@ -3937,13 +4692,33 @@ fn class_of(
     code: &[Option<DecodedInstr>],
     d: &DecodedInstr,
 ) -> Class {
-    match d.op {
-        Op::CALL => return Class::Call,
-        Op::RET | Op::TAILCALL => return Class::Exit,
-        _ => {}
+    // The generator's one list of opcodes first. A `callf` makes a
+    // frame as a `call` does, and is left or carried as one: which
+    // function it enters is the VM's to read from the instruction.
+    match ops::answer(d.op) {
+        // Reached only for the opcodes the list answers `Call` for.
+        Answer::Call => {
+            return match d.op {
+                Op::CALLF => Class::CallIndex,
+                _ => Class::Call,
+            }
+        }
+        Answer::Exit => return Class::Exit,
+        // No form, whatever its operands. (A declined instruction is
+        // never classed: its function gets no body.)
+        Answer::Interp | Answer::Prefix | Answer::Declined => return Class::Interp,
+        Answer::Inline => {}
     }
     // A register that can carry a cell is read and written through it.
-    if names_a_cell(flow, d) {
+    if names_a_cell(f, flow, d) {
+        return Class::Interp;
+    }
+    // Its two ways on are one (a `forprep` whose jump goes to the next
+    // pc, as a range value has it), and it writes on one of them alone:
+    // whether it wrote is then nothing a pc can be asked. The
+    // interpreter runs it, and what is held after it is read from the
+    // frame.
+    if flow::target_of(d) == Some(d.pc + d.width) && !typed::writes(d).regs.is_empty() {
         return Class::Interp;
     }
     let before = types.before(d.pc);
@@ -4097,7 +4872,7 @@ fn class_of(
             (_, _) => Class::Index(60),
         },
         // The next item of a `for` loop over a list.
-        Op::ITERNEXT => item_class(code, d),
+        Op::ITERNEXT => item_class(f, code, d),
         // A map's field: most often a number in a record a loop makes
         // or walks, at a site that sees one shape.
         Op::GETFIELD => Class::Field(85),
@@ -4112,21 +4887,33 @@ fn class_of(
         // calls no function of the script.
         Op::GETUP | Op::CELLGET => quick(false, true),
         Op::NEWLIST | Op::NEWMAP | Op::INTERP => quick(false, false),
+        Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),
         // The square root of a number: most often of one not below
-        // zero.
-        Op::CALLB if is_sqrt(d) => match ty(d.a + 1) {
-            Ty::Null | Ty::Bool => Class::Interp,
-            _ => Class::Guess(95),
-        },
-        Op::CALLB => match cigscript::stdlib::builtin_catalogue().get(d.b_u as usize) {
+        // zero. A constant that is no number is the builtin's error.
+        Op::CALLB | Op::CALLB_L if sqrt_of(f, d).is_some() => {
+            let argument = match sqrt_of(f, d) {
+                Some(Operand::Reg(r)) => Some(ty(u32::from(r))),
+                Some(Operand::Const(k)) => konst(u32::from(k)),
+                None => None,
+            };
+            match argument {
+                None | Some(Ty::Null | Ty::Bool) => Class::Interp,
+                Some(_) => Class::Guess(95),
+            }
+        }
+        Op::CALLB | Op::CALLB_L => match cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)
+        {
             Some(builtin) if !builtin.calls_back => quick(true, false),
             _ => Class::Interp,
         },
-        Op::CALLM => match f.constants.get(d.b_u as usize) {
+        Op::CALLM | Op::CALLM_L => match f.constants.get(d.b_u as usize) {
             Some(Constant::Str(name)) if !CALLS_BACK.contains(&name.as_str()) => quick(true, false),
             _ => Class::Interp,
         },
+        // Reached by no opcode today: each one the list gives a form
+        // has its arm above. One whose arm is taken out is the
+        // interpreter's.
         _ => Class::Interp,
     }
 }
@@ -4162,7 +4949,8 @@ fn both(b: &mut FunctionBuilder, x: Cond, y: Cond) -> Cond {
 #[cfg(test)]
 mod scratch {
     //! Which registers a loop can write with a plain store
-    //! ([`plain_loops`]).
+    //! ([`plain_loops`]), and which ones a body has yet to store
+    //! ([`unstored_in`]).
 
     use super::*;
     use cigscript::cig_bytecode::instr::Instr;
@@ -4178,6 +4966,8 @@ mod scratch {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -4264,6 +5054,67 @@ mod scratch {
         function(reg_count, instrs)
     }
 
+    /// [`unstored_in`] for a body that gives every instruction it has a
+    /// form for machine code, on the types with the guesses of `seeds`
+    /// taken.
+    fn unstored(f: &BcFunction, seeds: &typed::Seeds) -> Unstored {
+        let flow = flow::flow(f).expect("flows");
+        let (sites, marks) = (Sites::default(), Marks::default());
+        let mode = Mode::Promoted;
+        let laid = lay_out(f, &flow, mode, Rule::Every, false, &sites, &marks).expect("lays out");
+        let types = typed::infer_with(f, &flow, seeds);
+        let live = live::live(f, &flow);
+        unstored_in(f, &flow, &types, &laid.code, &laid.plan, &live, mode)
+    }
+
+    /// A loop that asks the runtime at each turn (a list made of its
+    /// variable) and adds to a sum. On the way into it the limit is
+    /// stored, for the turns that only read it. The sum is not: a turn
+    /// changes it, and the next one's question stores what it is then.
+    #[test]
+    fn a_loop_stores_ahead_what_it_reads_and_not_what_it_writes() {
+        // 5 newlist R5; 6 appendlist R5, R4; 7 add R0, R0, R2.
+        let f = counted(
+            6,
+            vec![
+                Instr::abc(Op::NEWLIST, 5, 0, 0),
+                Instr::abc(Op::APPENDLIST, 5, 4, 0),
+                Instr::abc(Op::ADD, 0, 0, 2),
+            ],
+        );
+        let u = unstored(&f, &typed::Seeds::default());
+        // Both came to the loop in a machine register alone.
+        assert!(u.on(4, 5, 0) && u.on(4, 5, 2));
+        assert!(u.on_way_in(4, 5, 2), "the limit");
+        assert!(!u.on_way_in(4, 5, 0), "the sum");
+        assert!(!u.before(5, 2) && u.before(5, 0));
+        // The loop's own turn is no way in.
+        assert!(!u.on_way_in(8, 5, 2));
+    }
+
+    /// A result with a guard is read back from the frame, which has it:
+    /// no later question stores it again. A sum's is in its machine
+    /// register alone.
+    #[test]
+    fn a_guarded_result_is_in_the_frame_already() {
+        // 5 getindex R5, R6, R4, guessed an int; 6 add R0, R0, R5;
+        // 7 newlist R7; 8 appendlist R7, R5.
+        let f = counted(
+            8,
+            vec![
+                Instr::abc(Op::GETINDEX, 5, 6, 4),
+                Instr::abc(Op::ADD, 0, 0, 5),
+                Instr::abc(Op::NEWLIST, 7, 0, 0),
+                Instr::abc(Op::APPENDLIST, 7, 5, 0),
+            ],
+        );
+        let mut seeds = typed::Seeds::default();
+        seeds.after.insert((5, 5), Ty::Int);
+        let u = unstored(&f, &seeds);
+        assert!(!u.on(5, 6, 5) && !u.before(7, 5), "the guarded one");
+        assert!(u.on(6, 7, 0) && u.before(7, 0), "the sum");
+    }
+
     #[test]
     fn a_register_a_loop_writes_before_it_reads_it_is_its_scratch() {
         // R5 = i - 1; total = total + R5.
@@ -4346,6 +5197,72 @@ mod scratch {
             ],
         );
         assert_eq!(found(&f), [(5, 9, vec![5])]);
+    }
+
+    #[test]
+    fn an_instruction_is_classed_as_the_list_of_opcodes_answers_for_it() {
+        for op in (0..=u8::MAX).filter_map(Op::from_byte) {
+            if op == Op::WIDE {
+                continue;
+            }
+            let f = function(
+                8,
+                vec![Instr::abc(op, 1, 2, 3), Instr::abc(Op::RET, 0, 0, 0)],
+            );
+            let flow = flow::flow(&f).expect("flows");
+            let types = typed::infer(&f, &flow);
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let d = code[0].expect("an instruction");
+            let class = class_of(&f, &flow, &types, &code, &d);
+            match ops::answer(op) {
+                Answer::Call => {
+                    let want = match op {
+                        Op::CALLF => Class::CallIndex,
+                        _ => Class::Call,
+                    };
+                    assert_eq!(class, want, "{op:?}")
+                }
+                Answer::Exit => assert_eq!(class, Class::Exit, "{op:?}"),
+                Answer::Interp => assert_eq!(class, Class::Interp, "{op:?}"),
+                Answer::Inline => {
+                    assert!(
+                        !matches!(class, Class::Call | Class::CallIndex | Class::Exit),
+                        "{op:?}"
+                    )
+                }
+                Answer::Prefix | Answer::Declined => panic!("{op:?} has no answer"),
+            }
+            // What the runtime's `quick` is never asked to run: a call
+            // and the frame's end among them.
+            if matches!(ops::answer(op), Answer::Call | Answer::Exit) {
+                assert!(!quick_runs(op), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_callf_in_the_loop_leaves_every_register_above_its_result_out() {
+        // The loop of the test above with a `callf` for its `call`: R6
+        // is the result (anything), and R7 is undefined after it, so
+        // neither is the loop's scratch. Its third operand names the
+        // callee and is no row of nulls.
+        let f = counted(
+            8,
+            vec![
+                Instr::abc(Op::SUB, 5, 4, 3),
+                Instr::abc(Op::CALLF, 6, 0, 1),
+                Instr::abc(Op::SUB, 7, 4, 3),
+            ],
+        );
+        assert_eq!(found(&f), [(5, 9, vec![5])]);
+        // Where the `callf` is the last thing to write below a register
+        // the loop only writes numbers to, that register is scratch: a
+        // `callf` at R6 undefines nothing under R7.
+        let f = counted(
+            8,
+            vec![Instr::abc(Op::CALLF, 6, 0, 1), Instr::abc(Op::SUB, 5, 4, 3)],
+        );
+        assert_eq!(found(&f), [(5, 8, vec![5])]);
     }
 
     #[test]

@@ -1,14 +1,27 @@
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
 #
-# The auto report (otmof-ops/cig-script#339, phase 1): is the way a user gets
-# without asking the fastest way cig has? `cigcompile bench --auto` runs each
-# program's three paths (the VM from a kept module, `cig run` after `cig cherry
-# warm`, a stage c program) and the two things a user gets (`cig run` after a
-# few runs, and a plain `cigcompile build`), all on one cig, run by run in
-# turn, and holds each user side to the best path: within 5%, or a gap that
-# `bench/auto.toml` names with its cause and the most it may be. The table goes
-# to the job's summary and the samples to an artifact.
+# The auto report (otmof-ops/cig-script#339, phases 1 and 3): is the way a user
+# gets without asking the fastest way cig has? `cigcompile bench --auto` runs
+# each program's three paths (the VM from a kept module, `cig run` after `cig
+# cherry warm`, a stage c program) and the two things a user gets (`cig run`
+# after the runs a script takes to have itself compiled, and a plain
+# `cigcompile build`), all on one cig, run by run in turn, and holds each user
+# side to the best path: within 5%, or a gap that `bench/auto.toml` names with
+# its cause and the most it may be. The table goes to the job's summary and the
+# samples to an artifact.
+#
+# `cig run` warms a script by itself: the second run of a short script (the
+# fourth of one over 4 KiB), where a function is hot enough for a question to
+# pay, starts `cig-cherry --auto` in the background. So the `run` side has
+# `cig-cherry` in its own home, its five settling runs wait
+# for the compiler they start (`CIG_WARM=wait`), and no timed run of any side
+# starts one (`CIG_WARM=off`). The table's `warmed itself` column and the
+# conditions say which programs were timed with native code their own runs had
+# compiled, as cig itself says (`cig --json tin`, `cig __feedback --kept`); the
+# artifact's JSON has it as `self_warmed`. On the released leg that holds only
+# from the release that warms by itself: an older cig ignores the variable, and
+# its column is a dash.
 #
 # IT IS A REPORT, NOT YET A GATE. The rows of `bench/auto.toml` were measured
 # on one developer machine, and a ratio between the tree-walker, the VM and
@@ -108,8 +121,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout 300 sudo apt-get -o Acquire::Retries=3 update
-          timeout 300 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools
+          bash ci/musl-tools.sh
           rustup target add "${{ matrix.target }}"
       - name: build cigcompile, cig-runtime and cig-cherry, as a release is built
         env:
@@ -132,6 +144,10 @@ jobs:
               if git diff --name-only HEAD^1 HEAD | grep -qx 'src/digests.rs'; then released=true; fi ;;
           esac
           echo "released=$released" | tee -a "$GITHUB_OUTPUT"
+      # Among them: `run` settles until a script has warmed itself and is timed
+      # with its own native code, no timed run starts a compiler, the count is of
+      # the state that was timed, and a cig that knows nothing of `warm` is driven
+      # without an error.
       - name: the end-to-end tests of the report, where a plain build finds a runtime beside the compiler
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
@@ -173,7 +189,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
         run: |
-          set -uo pipefail
+          # The runner's bash stops at the first failure (`-e`); here the
+          # table is printed whatever the answer was.
+          set +e -uo pipefail
           args=(bench --auto --runs "$RUNS" --markdown --json)
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ -s before/auto-main.json ]; then args+=(--against before/auto-main.json); fi
@@ -198,7 +216,9 @@ jobs:
           ALONE: ${{ runner.temp }}/alone
           ONLY: ${{ github.event_name == 'pull_request' && env.FAST || '' }}
         run: |
-          set -uo pipefail
+          # The runner's bash stops at the first failure (`-e`); here the
+          # table is printed whatever the answer was.
+          set +e -uo pipefail
           # The compiler with no runtime beside it, as a user who has
           # cigcompile alone: a plain build fetches cig's release.
           mkdir -p "$ALONE"

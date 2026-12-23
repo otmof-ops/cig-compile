@@ -46,7 +46,8 @@
 //! register holds (an int, a float, a bool). A method's record joins its
 //! receiver's set. A field's record and a call's hold no set, and what
 //! they read (a map, a callee) is never one of the three: their web is
-//! never held. A read with no record (a `mov`, an argument, a `ret`, a
+//! never held. A `callf` reads no callee (the instruction names it), so
+//! its record is of no web. A read with no record (a `mov`, an argument, a `ret`, a
 //! site no run reached) takes any value and joins nothing.
 //!
 //! And a web is held only where **each of its definitions that is
@@ -67,7 +68,7 @@
 //! runtime and nothing else. This module reads a [`Profile`] as plain
 //! data and allocates no more than the profile holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::profile::{Function, Profile, Seen};
 use cig_native::tagset::TagSet;
@@ -78,6 +79,8 @@ use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::{self, Flow};
 use crate::live::{self, Live};
+use crate::marks::{self, Marks};
+use crate::plan::Told;
 use crate::types::{self as typed, Seeds, Ty};
 
 /// A profile's function records, by the function's index in the
@@ -94,6 +97,14 @@ impl<'a> Records<'a> {
             by_index.entry(function.index).or_insert(function);
         }
         Records(by_index)
+    }
+
+    /// What the profile says the native code of earlier builds of
+    /// function `func` lost ([`Marks`]); nothing with no record.
+    pub(crate) fn marks(&self, func: u32) -> Marks {
+        self.0
+            .get(&func)
+            .map_or_else(Marks::default, |f| Marks::of(f))
     }
 
     /// The operand sites of function `func`, and what its other
@@ -140,9 +151,24 @@ impl Sites {
         self.operands.get(&pc).copied()
     }
 
+    /// The set of the receiver of the method call at `pc`; `None`
+    /// with no record there, and for a field's and a call's.
+    pub(crate) fn receiver(&self, pc: u32) -> Option<TagSet> {
+        self.objects.get(&pc).copied().flatten()
+    }
+
     /// No record of any kind.
     pub(crate) fn is_empty(&self) -> bool {
         self.operands.is_empty() && self.objects.is_empty()
+    }
+
+    /// The same records, less the operand record of every pc `barred`
+    /// says: no operand guess is compiled there. A method's, a field's
+    /// and a call's record give none anyway, and stay.
+    pub(crate) fn without(&self, barred: impl Fn(u32) -> bool) -> Sites {
+        let mut sites = self.clone();
+        sites.operands.retain(|pc, _| !barred(*pc));
+        sites
     }
 }
 
@@ -211,6 +237,40 @@ pub(crate) fn pair(
     has_form.then_some((left, right))
 }
 
+/// What the record of the instruction `d` tells the plan of its
+/// operands, where the instruction's inline form covers none of them
+/// ([`Told`]): two strings at an equality, an ordering or a `+`, two
+/// lists at a `+`, a map and a string at an index, a map as a
+/// method's receiver. Each set of the record holds exactly one tag,
+/// as for a guess: a site that saw two tells nothing, and neither does
+/// one with no record. No guess comes of it and no code changes: the
+/// plan weighs the site as what it is told to be.
+pub(crate) fn told(d: &DecodedInstr, sites: &Sites) -> Option<Told> {
+    let pair = || {
+        let (left, right) = sites.at(d.pc)?;
+        Some((one(left)?, one(right)?))
+    };
+    match d.op {
+        Op::EQ | Op::EQJ | Op::NEJ => (pair()? == (value::STR, value::STR)).then_some(Told::StrEq),
+        Op::LT | Op::LE | Op::LTJ | Op::LEJ => {
+            (pair()? == (value::STR, value::STR)).then_some(Told::StrOrd)
+        }
+        Op::ADD => match pair()? {
+            (value::STR, value::STR) => Some(Told::StrAdd),
+            (value::LIST, value::LIST) => Some(Told::ListAdd),
+            _ => None,
+        },
+        // The left set is the object's and the right the index's, for
+        // a read and a write alike.
+        Op::GETINDEX => (pair()? == (value::MAP, value::STR)).then_some(Told::KeyGet),
+        Op::SETINDEX => (pair()? == (value::MAP, value::STR)).then_some(Told::KeySet),
+        Op::CALLM | Op::CALLM_L => {
+            (one(sites.receiver(d.pc)?)? == value::MAP).then_some(Told::MapMethod)
+        }
+        _ => None,
+    }
+}
+
 /// The guess of a negation: the operand's tag, an int's or a float's,
 /// or `None`. The operand is in the frame (`known` is `None`), the
 /// record's left set holds exactly one tag, and its right set is empty,
@@ -234,6 +294,54 @@ pub(crate) fn indexed(index: Option<u8>, same: bool, seen: (TagSet, TagSet)) -> 
         && one(seen.0) == Some(value::LIST)
         && one(seen.1) == Some(value::INT)
         && index.is_none_or(|tag| tag == value::INT)
+}
+
+/// Whether the instruction `d` gets an operand guess from the record
+/// `seen` where its registers have the types `types` gives them: what
+/// the emitter asks ([`pair`], [`negated`], [`indexed`]) with what it
+/// knows of each operand, said without emitting anything. `promoted`
+/// says the body holds registers of known type in machine registers;
+/// in the other modes every register is in the frame, and only a
+/// constant is known.
+pub(crate) fn given(
+    d: &DecodedInstr,
+    types: &typed::Types,
+    promoted: bool,
+    seen: (TagSet, TagSet),
+) -> bool {
+    let tag = |t: Ty| match t {
+        Ty::Null => Some(value::NULL),
+        Ty::Bool => Some(value::BOOL),
+        Ty::Int => Some(value::INT),
+        Ty::Float => Some(value::FLOAT),
+        Ty::None | Ty::Any => None,
+    };
+    let reg = |r: u32| match promoted {
+        true => types.before(d.pc).get(r as usize).copied().and_then(tag),
+        false => None,
+    };
+    let two = |x: u32, y: u32| {
+        let known = (reg(x), reg(y));
+        let same = x == y && known.0.is_none();
+        pair(d.op, known, same, seen).is_some()
+    };
+    match d.op {
+        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::EQ | Op::LT | Op::LE => {
+            two(d.b_u, d.c)
+        }
+        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
+            match tag(types.konst(d.c)) {
+                Some(k) => pair(d.op, (reg(d.b_u), Some(k)), false, seen).is_some(),
+                // A constant with no inline form: the instruction has none.
+                None => false,
+            }
+        }
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => two(d.a, d.b_u),
+        Op::NEG => negated(reg(d.b_u), seen).is_some(),
+        Op::GETINDEX => indexed(reg(d.c), d.b_u == d.c, seen),
+        Op::SETINDEX => indexed(reg(d.b_u), d.a == d.b_u, seen),
+        _ => false,
+    }
 }
 
 // ----- held guesses ----------------------------------------------------------
@@ -296,11 +404,17 @@ fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) {
 }
 
 /// The register a method's, a field's and a call's record is of: the
-/// receiver, the map, the callee.
-fn object_register(d: &DecodedInstr) -> Option<u32> {
+/// receiver, the map, the callee. A `callf`'s record is of no register:
+/// its callee is in the instruction, and `R(A)` is only written there,
+/// so the record keeps no web from being held. A `callm.l`'s receiver is
+/// the first operand of its list, and of no register where that is a
+/// constant.
+fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
     match d.op {
         Op::GETFIELD => Some(d.b_u),
         Op::SETFIELD | Op::CALLM | Op::CALL | Op::TAILCALL => Some(d.a),
+        Op::CALLM_L => typed::operands(d, f).first().and_then(|o| o.reg()),
+        Op::CALLF => None,
         _ => None,
     }
 }
@@ -319,6 +433,46 @@ pub(crate) struct Web {
     /// The operand sites that read it: each one's pc, and whether the
     /// web is the site's right operand. Ascending.
     pub(crate) sites: Vec<(u32, bool)>,
+    /// The pcs it is held across: each instruction it reaches with its
+    /// value still to be read. Where the body lands at one of them, or
+    /// comes to one from the instruction that wrote it, the value is
+    /// compared, and that is where a guess leaves. Ascending.
+    pub(crate) across: Vec<u32>,
+}
+
+impl Web {
+    /// Whether the web is held across `pc`.
+    pub(crate) fn is_across(&self, pc: u32) -> bool {
+        self.across.binary_search(&pc).is_ok()
+    }
+
+    /// Whether the web is in the pcs `from..to`: held across one of
+    /// them, or written by an instruction there.
+    pub(crate) fn is_in(&self, from: u32, to: u32) -> bool {
+        let within = |pcs: &[u32]| {
+            let at = pcs.partition_point(|pc| *pc < from);
+            pcs.get(at).is_some_and(|pc| *pc < to)
+        };
+        within(&self.across) || within(&self.defs)
+    }
+}
+
+/// The webs a build holds on no guess, whatever the records say of
+/// them: what a profile's marks take ([`crate::marks`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Deny {
+    /// No web is held across one of these pcs.
+    pub(crate) across: BTreeSet<u32>,
+    /// No web is in one of these runs of pcs ([`Web::is_in`]).
+    pub(crate) within: Vec<(u32, u32)>,
+}
+
+impl Deny {
+    /// Whether `web` is one a build does not hold.
+    pub(crate) fn takes(&self, web: &Web) -> bool {
+        web.across.iter().any(|pc| self.across.contains(pc))
+            || self.within.iter().any(|(from, to)| web.is_in(*from, *to))
+    }
 }
 
 /// Which definition of each register reaches each pc, with the
@@ -466,7 +620,7 @@ pub(crate) fn webs(
                 note(d.pc, reg, Some(right), Some(true));
             }
         }
-        if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d)) {
+        if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d, f)) {
             note(d.pc, reg, *seen, None);
         }
     }
@@ -486,6 +640,7 @@ pub(crate) fn webs(
                     entry: false,
                     defs: Vec::new(),
                     sites: r.sites,
+                    across: Vec::new(),
                 },
             );
         }
@@ -500,6 +655,18 @@ pub(crate) fn webs(
         for (reg, _) in typed::writes(d).regs {
             if let Some(web) = out.get_mut(&(reg, reaching.web(reg, d.pc))) {
                 web.defs.push(d.pc);
+            }
+        }
+    }
+    // And the pcs each is held across: a row holds a definition only
+    // where the register is read again.
+    for (pc, row) in reaching.pcs.iter().zip(&reaching.rows) {
+        for (reg, def) in (0u32..).zip(row) {
+            if *def == UNSET {
+                continue;
+            }
+            if let Some(web) = out.get_mut(&(reg, reaching.web(reg, *def))) {
+                web.across.push(*pc);
             }
         }
     }
@@ -527,7 +694,7 @@ struct Reached {
 }
 
 impl Reached {
-    fn of(flow: &Flow, code: &[Option<DecodedInstr>], sites: &Sites) -> Reached {
+    fn of(f: &BcFunction, flow: &Flow, code: &[Option<DecodedInstr>], sites: &Sites) -> Reached {
         let regs = flow.reg_count as usize;
         let n = flow.pcs.len();
         let mut this = Reached {
@@ -551,7 +718,7 @@ impl Reached {
                 read(r, right);
             }
             if let Some(Some(receiver)) = sites.objects.get(pc) {
-                read(object_register(&d), *receiver);
+                read(object_register(&d, f), *receiver);
             }
         }
         loop {
@@ -677,17 +844,25 @@ impl Reached {
 /// from held operands is compared nowhere, so a sum kept in a loop is
 /// held with what it is made of. Dropping a web can leave another's
 /// definition untyped, so the pass is run again until none goes.
+///
+/// **A web `deny` takes is never held,** and goes before any other is
+/// asked: what a profile's marks say of earlier builds' guesses
+/// ([`crate::marks`]). The webs are cut by the bytecode's flow alone
+/// and a web only ever goes, so a `deny` that takes more holds no web
+/// that one that takes less did not.
 pub(crate) fn held_webs(
     f: &BcFunction,
     flow: &Flow,
     code: &[Option<DecodedInstr>],
     sites: &Sites,
+    deny: &Deny,
 ) -> (Vec<Web>, Option<typed::Types>) {
     let mut held = webs(f, flow, code, sites);
+    held.retain(|web| !deny.takes(web));
     if held.is_empty() {
         return (held, None);
     }
-    let reached = Reached::of(flow, code, sites);
+    let reached = Reached::of(f, flow, code, sites);
     loop {
         let seeds = seeds(&held);
         if seeds.is_empty() {
@@ -759,7 +934,9 @@ pub struct HeldGuess {
 /// The guesses a body of each function of `module` holds registers on
 /// when it is compiled from `profile` ([`crate::bodies_from`] with
 /// [`crate::Mode::Promoted`]), by function, register and first
-/// definition.
+/// definition. A register the profile's marks take is not among them
+/// ([`crate::marks`]): none where a guess left, none in a closed
+/// region, and none in a function two builds of which lost.
 ///
 /// It reads no plan and compiles nothing, so it answers for every
 /// function, with a body or without: with a body for every function
@@ -786,7 +963,12 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
         let Ok((_, code)) = decode_table(&f.instrs) else {
             continue;
         };
-        let (webs, types) = held_webs(f, &flow, &code, &sites);
+        let marks = records.marks(func);
+        if marks.no_body() {
+            continue;
+        }
+        let made = marks::narrowed(f, &flow, &code, &sites, &marks, true);
+        let (webs, types) = (made.webs, made.types);
         let Some(types) = types else {
             continue;
         };
@@ -976,20 +1158,15 @@ mod tests {
 
     fn function(index: u32, sites: Vec<Site>) -> Function {
         Function {
-            index,
-            bucket: Bucket::Reached,
-            started: false,
             sites,
+            ..Function::new(index, Bucket::Reached)
         }
     }
 
     fn profile(functions: Vec<Function>) -> Profile {
         Profile {
-            module: [0; 32],
-            quantum: 0,
-            window: 0,
-            warm: 0,
             functions,
+            ..Profile::new([0; 32], 0, 0, 0)
         }
     }
 
@@ -1047,7 +1224,7 @@ mod tests {
     // ----- held guesses ------------------------------------------------------
 
     use cigscript::cig_bytecode::instr::Instr;
-    use cigscript::cig_bytecode::module::{FuncKind, HandlerEntry, SpanBase};
+    use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, SpanBase};
 
     fn code_of(reg_count: u32, instrs: Vec<Instr>) -> BcFunction {
         BcFunction {
@@ -1059,6 +1236,8 @@ mod tests {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs,
@@ -1082,11 +1261,17 @@ mod tests {
         let p = profile(vec![function(0, sites)]);
         let flow = flow::flow(f).expect("a flow");
         let (_, code) = decode_table(&f.instrs).expect("code");
-        held_webs(f, &flow, &code, &Records::of(Some(&p)).sites(0))
-            .0
-            .into_iter()
-            .map(|w| (w.reg, w.tag, w.entry, w.defs))
-            .collect()
+        held_webs(
+            f,
+            &flow,
+            &code,
+            &Records::of(Some(&p)).sites(0),
+            &Deny::default(),
+        )
+        .0
+        .into_iter()
+        .map(|w| (w.reg, w.tag, w.entry, w.defs))
+        .collect()
     }
 
     /// `R2 = R0 + R1; return R2`.
@@ -1341,6 +1526,27 @@ mod tests {
             held(&f, vec![seen(0, INT, INT), method(STR)]),
             vec![(1, value::INT, true, vec![])]
         );
+        // The same call with its receiver where it lies: R3 = R0.m(),
+        // whose record is of the list's first operand and not of R3.
+        use cigscript::cig_bytecode::Operand::{Const, Reg};
+        let mut f = code_of(
+            4,
+            vec![
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::CALLM_L, 3, 0, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("m".into())];
+        f.lists = vec![vec![Reg(0)]];
+        assert_eq!(held(&f, vec![seen(0, INT, INT), method(INT)]).len(), 2);
+        assert_eq!(
+            held(&f, vec![seen(0, INT, INT), method(STR)]),
+            vec![(1, value::INT, true, vec![])]
+        );
+        // A constant's method says nothing of any register.
+        f.lists = vec![vec![Const(0)]];
+        assert_eq!(held(&f, vec![seen(0, INT, INT), method(STR)]).len(), 2);
     }
 
     /// What the type pass takes of a web: a guess where it has

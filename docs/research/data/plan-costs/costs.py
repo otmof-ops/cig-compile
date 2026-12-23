@@ -16,6 +16,13 @@ instructions that are not plain; what those cost as machine code beyond the inte
 which is what the plan's figures `quick`, `quick_call`, `stretch` and a failed guess stand for.
 Two tables: machine instructions (exact to about 0.1%) and cycles (the least of the runs; a second
 opinion, and the nearer one to time).
+
+costs.py --terms EVERY.tsv AS-BUILT.tsv CARRIED.tsv LEFT.tsv: the ways into a body and out of it, in
+machine instructions and in the plan's units (README, "Measured on 2026-12-22: the ways in and out").
+AS-BUILT is `begin`, `begin-long` and `line-stretch` as a build makes them (`--sides c,off`, no build
+environment). CARRIED and LEFT are `base`, `arith`, `move`, `enter` and `begin` with every instruction
+machine code and the callee left to the interpreter, the call carried in a stretch and left to the VM's
+own loop: two trial builds of the compiler, which the README describes.
 """
 import csv, sys
 
@@ -34,6 +41,13 @@ ADDS = {
     "field-get": (1, "getfield: inline, the map's values in view"),
     "push": (2, "mov of a list (fails, then quick), callm push (the runtime's own function)"),
     "stretch": (1, "mod of a float: a stretch of one instruction"),
+    "callf": (2, "callf of a pull that captures nothing: a stretch of one instruction, the call carried under the body"),
+    "call-value": (2, "mov of a function (fails, then quick), call through it: a stretch of one instruction, the call carried"),
+    "str-eq": (1, "eqj of two strings: a guess that fails every turn, then again"),
+    "str-lt": (1, "ltj of two strings: a guess that fails every turn, then again"),
+    "str-add": (1, "add of two strings: a guess that fails every turn, then quick"),
+    "list-add": (1, "add of two lists: a guess that fails every turn, quick declines, then again"),
+    "view": (3, "mod of a float (a stretch), then getindex of a list by a proven int: the list's elements are asked for again every turn"),
 }
 
 
@@ -72,7 +86,44 @@ def table(d, col, unit, title):
     print()
 
 
+def terms(every, built, carried, left):
+    """The ways in and out, from four files of rows."""
+    unit = 0
+    def turn(d, p, side):
+        return (d[(p, side)][0] - d[("base", side)][0]) / TURNS
+    def plain(d):
+        return turn(d, "arith", "off") / 9, turn(d, "arith", "c") / 9
+    def beyond(d, p, n):
+        pi, pn = plain(d)
+        return turn(d, p, "c") - turn(d, p, "off") + n * (pi - pn)
+    e = load(every)
+    pi, pn = plain(e)
+    unit = pi / 15
+    view = beyond(e, "view", 3) - beyond(e, "stretch", 1) - beyond(e, "list-get", 2)
+    b = load(built)
+    call = {p: (b[(p, "c")][0] - b[(p, "off")][0]) / TURNS for p in ("begin", "begin-long", "line-stretch")}
+    # `begin-long` has 40 operations and 5 `steps` more than `begin`; `begin` has 7 `steps` and a move
+    # beside its 40 operations, each taken at a plain instruction's saving.
+    op = (call["begin-long"] - call["begin"] + 5 * (pi - pn)) / 40
+    begin_out = call["begin"] - 40 * op + 8 * (pi - pn)
+    c, l = load(carried), load(left)
+    rows = [("`view`", view, "100", "`view` less `stretch` less `list-get`, every instruction machine code"),
+            ("`begin` + `out`", begin_out, "70 + 50", "`begin` as built, its 40 operations taken out by `begin-long`"),
+            ("a stretch in a function's own code", call["line-stretch"] - call["begin"], "120", "`line-stretch` less `begin`, as built")]
+    for p in ("enter", "begin"):
+        mv_c, mv_l = beyond(c, "move", 1), beyond(l, "move", 1)
+        rows.append(("a `callf` carried, in `%s`" % p, beyond(c, p, 2) - mv_c, "120 + 0", "the call in a stretch, the callee interpreted"))
+        rows.append(("`out` + `enter`, in `%s`" % p, beyond(l, p, 2) - mv_l, "50 + 250", "the call left to the VM's loop, the callee interpreted"))
+    print("One plain instruction: %.1f in the interpreter, %.1f as machine code; a unit is %.3f machine instructions.\n" % (pi, pn, unit))
+    print("| what | machine instructions | in units | in `COSTS` | how it was read |")
+    print("|---|---:|---:|---:|---|")
+    for what, v, has, how in rows:
+        print("| %s | %.1f | %.0f | %s | %s |" % (what, v, v / unit, has, how))
+
+
 def main():
+    if sys.argv[1] == "--terms":
+        return terms(*sys.argv[2:6])
     d = load(sys.argv[1])
     table(d, 0, "machine instructions", "Every instruction that has machine code")
     table(d, 1, "cycles", "Every instruction that has machine code")

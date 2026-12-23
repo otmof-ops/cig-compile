@@ -1,0 +1,16 @@
+# The same walk, and the last call overflows with nothing to catch it:
+# the program ends on the error.
+pull walk(a, b, c) {
+  roll x = a + b
+  roll y = x - c
+  roll z = y * 2
+  roll w = z - x
+  roll v = w + y
+  snuff v
+}
+
+stick big = 9223372036854775807
+
+exhale walk(1, 2, 3), walk(10, 20, 30)
+exhale walk(big, 0, 0)
+exhale "not reached"

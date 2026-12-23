@@ -1,0 +1,18 @@
+# Four ways out of one function, each before the work after it runs.
+pull grade(n) {
+  if n < 0 {
+    snuff -1
+  }
+  roll a = n * 2
+  if a > 100 {
+    snuff 100
+  }
+  roll b = a + 7
+  if b % 2 == 0 {
+    snuff b
+  }
+  roll c = b * 3
+  snuff c - a
+}
+
+exhale grade(-5), grade(0), grade(1), grade(3), grade(50), grade(51), grade(1000)

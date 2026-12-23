@@ -13,6 +13,9 @@
 //! - [`lying_about`]: a profile that says what was seen everywhere but
 //!   of one register a body holds on a guess, and [`sample`]: which of
 //!   a script's held guesses get such a build.
+//! - [`marking`]: a profile with marks, as a run on native code that
+//!   lost would leave them: closed resume points and pcs a guess left
+//!   at (decision 0010, section 5).
 //! - [`program_with`]: a stage b program made into a stage c program
 //!   around another module and a native section.
 //!
@@ -55,7 +58,52 @@ pub enum Side {
     /// builds in which a guess that keeps failing closes its resume
     /// point and the bytecode has the loop back.
     Plan,
+    /// From the recorded profile with marks ([`marking`]): every third
+    /// resume point closed and a `left` at every guess's pc, so that
+    /// the builds are made without the guesses, held registers and
+    /// regions the marks take (decision 0010, section 5). Three builds
+    /// a script ([`MARKS`]).
+    Marks,
+    /// From the recorded profile, as the plan builds the script (its
+    /// typed entries and its bodies), with a seeded half of what the
+    /// plan compiles left out ([`leaving_some_out`]), as `cig-cherry
+    /// --auto` leaves out what does not pay: a function compiled where
+    /// one it calls is not, and one that is not where what it calls is
+    /// ([`SOME`]).
+    SomeLeft,
 }
+
+/// The build of [`Side::SomeLeft`]: what it is called in a row, and the
+/// folder its program is written in, after `prog-`.
+pub const SOME: (&str, &str) = (
+    "c (the plan's build from a profile, some functions left out)",
+    "c-profile-some",
+);
+
+/// The builds of [`Side::Marks`]: what each is called in a row, the
+/// folder its program is written in, after `prog-`, the rule
+/// `cig-cherry` is asked for, and how many builds of every function
+/// the profile says lost.
+pub const MARKS: [(&str, &str, &str, u8); 3] = [
+    (
+        "c (from a profile with marks)",
+        "c-profile-marks",
+        "every",
+        0,
+    ),
+    (
+        "c (the plan's bodies, from a profile with marks)",
+        "c-profile-marks-plan",
+        "loops",
+        0,
+    ),
+    (
+        "c (from a profile with marks and two lost builds of every function)",
+        "c-profile-marks-lost",
+        "every",
+        2,
+    ),
+];
 
 /// The builds of [`Side::Plan`], one for each of [`EACH`]'s: what each
 /// is called in a row, and the folder its program is written in, after
@@ -111,6 +159,8 @@ impl Side {
             Side::Lies => "c (from a profile that lies)",
             Side::Each => EACH[0].0,
             Side::Plan => PLAN[0].0,
+            Side::Marks => MARKS[0].0,
+            Side::SomeLeft => SOME.0,
         }
     }
 
@@ -121,12 +171,14 @@ impl Side {
             Side::Lies => "c-profile-lies",
             Side::Each => EACH[0].1,
             Side::Plan => PLAN[0].1,
+            Side::Marks => MARKS[0].1,
+            Side::SomeLeft => SOME.1,
         }
     }
 }
 
-/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`, or
-/// several with commas between. Unset, none. A word it does not know stops the suite,
+/// The builds `DIFF_PROFILE` names: `seen`, `lies`, `each`, `plan`,
+/// `marks`, or several with commas between. Unset, none. A word it does not know stops the suite,
 /// and so does asking where the builds cannot be made: neither may pass
 /// for a run.
 pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
@@ -142,7 +194,9 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
             "lies" => Side::Lies,
             "each" => Side::Each,
             "plan" => Side::Plan,
-            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each or plan"),
+            "marks" => Side::Marks,
+            "some" => Side::SomeLeft,
+            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan, marks or some"),
         })
         .collect();
     if sides.is_empty() {
@@ -250,7 +304,196 @@ pub fn bodies_by(
             said.trim_end()
         ));
     }
-    Ok(section)
+    match audits() && !section.is_empty() {
+        true => audited(module, profile, rule),
+        false => Ok(section),
+    }
+}
+
+/// Whether the builds that hold registers are audited (`DIFF_AUDIT=1`):
+/// each store a build leaves out, because the frame has the value, is
+/// held to the frame. Any other word than `1` and `0` stops the suite.
+pub fn audits() -> bool {
+    match std::env::var("DIFF_AUDIT").as_deref() {
+        Err(_) | Ok("0") => false,
+        Ok("1") => true,
+        Ok(other) => panic!("DIFF_AUDIT is `{other}`: 1, or 0 as when it is unset"),
+    }
+}
+
+/// The mode of the suite's builds that hold registers.
+fn held() -> cig_codegen::Mode {
+    match audits() {
+        true => cig_codegen::Mode::Audited,
+        false => cig_codegen::Mode::Promoted,
+    }
+}
+
+/// The section [`bodies_by`] asks `cig-cherry` for, audited. No option
+/// of `cig-cherry` makes one: it comes from the generator this suite is
+/// linked with, which is the one `cig-cherry` has.
+fn audited(module: &[u8], profile: Option<&Profile>, rule: &str) -> Result<Vec<u8>, String> {
+    let arch = cig_native::Arch::host().ok_or("no machine like this one")?;
+    let rule = match rule {
+        "every" => cig_codegen::Rule::Every,
+        _ => cig_codegen::Rule::Loops,
+    };
+    let parsed = bc::parse_module(module).map_err(|e| format!("not a module: {e}"))?;
+    let hash = bc::module_hash(module).ok_or("a module with no header")?;
+    let verified = bc::verify_module(&parsed).map_err(|e| format!("not verified: {e}"))?;
+    cig_codegen::body_section_as(&verified, hash, rule, arch, held(), profile)
+        .map(|made| made.bytes)
+        .map_err(|e| format!("the audited build failed: {e}"))
+}
+
+/// The seed of a script's build with some functions left out: the first
+/// eight bytes of the sha256 of its name. A script has the same seed in
+/// every run, so a run repeats, and the suite prints it with what was
+/// left out.
+pub fn seed_of(script: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(script.as_bytes());
+    u64::from_le_bytes(hash[..8].try_into().expect("eight bytes"))
+}
+
+/// Whether the build of `seed` leaves `func` out in `round` of the
+/// generator's making and judging: one bit of the sha256 of the three,
+/// so half of what is asked about goes, and the answer is drawn again
+/// in each round, as the rule of volume weighs again what a round
+/// changed.
+pub fn left_out(seed: u64, round: u32, func: u32) -> bool {
+    use sha2::{Digest, Sha256};
+    let mut said = Sha256::new();
+    said.update(seed.to_le_bytes());
+    said.update(round.to_le_bytes());
+    said.update(func.to_le_bytes());
+    said.finalize()[0] & 1 == 1
+}
+
+/// The index of the function named `name` in a module's bytes, as the
+/// VM numbers its functions; `None` where the module does not read or
+/// has no such function.
+pub fn index_of(module: &[u8], name: &str) -> Option<u32> {
+    let parsed = bc::parse_module(module).ok()?;
+    in_order(&parsed)
+        .iter()
+        .zip(0u32..)
+        .find(|(f, _)| f.name == name)
+        .map(|(_, at)| at)
+}
+
+/// A script built as the plan builds it, with what `left_out` names
+/// left out ([`leaving_some_out`]).
+pub struct Partly {
+    /// The module the script lowers to, under the name `""`.
+    pub module: Vec<u8>,
+    /// The section's bytes; empty where it holds no entry and no body.
+    pub section: Vec<u8>,
+    /// The functions in the section, by their index in the module.
+    pub kept: Vec<u32>,
+    /// What was told to go: the round and the function, in the order
+    /// the generator asked.
+    pub told: Vec<(u32, u32)>,
+}
+
+/// The script lowered as `cig run` lowers it, for the generator.
+fn lowered(source: &str) -> Result<cigscript::lower::Lowered, String> {
+    let program = cigscript::syntax::parse(source)
+        .map_err(|d| format!("the script does not parse here: {}", d.message))?;
+    cigscript::lower::lowered_with_cir(&program, "", cigscript::lower::DEFAULT_LEVEL)
+        .map_err(|stop| format!("the script is not lowered here: {}", stop.what))
+}
+
+/// A section's bytes, or none where it holds no entry and no body: what
+/// a build with nothing compiled is.
+fn bytes_of(made: &cig_codegen::ScriptSection) -> Result<Vec<u8>, String> {
+    if made.section.entries.is_empty() && made.section.bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    made.section
+        .to_bytes()
+        .map_err(|e| format!("the section's writer refused: {e}"))
+}
+
+/// The generator's call, with a panic under it (Cranelift's) made an
+/// error of the row.
+fn generated<T>(
+    what: &str,
+    make: impl FnOnce() -> Result<T, cig_codegen::Error>,
+) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+        .map_err(|_| format!("the generator panicked {what}"))?
+        .map_err(|e| format!("the generator failed {what}: {e:?}"))
+}
+
+/// The section the plan makes of `source` from `profile`: its typed
+/// entries and the bodies its rule gives, what `cig-cherry entries
+/// --profile` answers. Empty where the plan compiles nothing.
+pub fn the_plans(source: &str, profile: &Profile) -> Result<Vec<u8>, String> {
+    let lowered = lowered(source)?;
+    let Some(arch) = cig_native::Arch::host() else {
+        return Err("the generator compiles for no machine like this one".to_string());
+    };
+    let made = generated("under the plan's rule", || {
+        cig_codegen::script_section_from(
+            &lowered,
+            arch,
+            cig_native::Rule::Loops,
+            held(),
+            Some(profile),
+        )
+    })?;
+    bytes_of(&made)
+}
+
+/// `source` built as the plan builds it from `profile`, with the
+/// functions `left_out(round, function)` names left out, as the rule of
+/// volume leaves out what does not pay: the generator is asked through
+/// the way in it keeps for this suite
+/// (`cig_codegen::script_section_leaving`), and says which functions it
+/// asked about. The profile has to be of the module the script lowers
+/// to.
+pub fn leaving_some_out(
+    source: &str,
+    profile: &Profile,
+    left_out: &dyn Fn(u32, u32) -> bool,
+) -> Result<Partly, String> {
+    let lowered = lowered(source)?;
+    if bc::module_hash(&lowered.bytes) != Some(profile.module) {
+        return Err(
+            "the profile is of another module than the one the script lowers to here".to_string(),
+        );
+    }
+    let Some(arch) = cig_native::Arch::host() else {
+        return Err("the generator compiles for no machine like this one".to_string());
+    };
+    let told = std::cell::RefCell::new(Vec::new());
+    let (made, judged) = generated("with some functions left out", || {
+        cig_codegen::script_section_leaving(&lowered, arch, held(), profile, &|round, func| {
+            let goes = left_out(round, func);
+            if goes {
+                told.borrow_mut().push((round, func));
+            }
+            goes
+        })
+    })?;
+    let section = bytes_of(&made)?;
+    let mut kept: Vec<u32> = match section.is_empty() {
+        true => Vec::new(),
+        false => judged
+            .functions
+            .iter()
+            .filter(|w| w.compiled)
+            .map(|w| w.func)
+            .collect(),
+    };
+    kept.sort_unstable();
+    Ok(Partly {
+        module: lowered.bytes,
+        section,
+        kept,
+        told: told.into_inner(),
+    })
 }
 
 /// Whether `section`, the build `cig-cherry` made under the plan's rule
@@ -260,10 +503,11 @@ pub fn bodies_by(
 /// compared where that code runs, and fails.
 ///
 /// The plan is not in a section, so the generator is asked for it here
-/// as `cig-cherry` asks it (the same module, rule and profile; its
-/// report names the pcs it gave machine code, `BodyOutcome::native`),
-/// and what it compiles is held to the section's code: a build this
-/// does not reproduce byte for byte counts for nothing.
+/// as `cig-cherry` asks it (the same module, rule and profile, and the
+/// suite's own mode, [`held`]; its report names the pcs it gave machine
+/// code, `BodyOutcome::native`), and what it compiles is held to the
+/// section's code: a build this does not reproduce byte for byte counts
+/// for nothing.
 pub fn runs_a_site_native(
     module: &bc::Module,
     lie: &Profile,
@@ -278,14 +522,8 @@ pub fn runs_a_site_native(
     let Some(arch) = cig_native::Arch::host() else {
         return Ok(false);
     };
-    let made = cig_codegen::bodies_from(
-        module,
-        cig_native::Rule::Loops,
-        arch,
-        cig_codegen::Mode::Promoted,
-        Some(lie),
-    )
-    .map_err(|e| format!("the generator made no bodies under the plan's rule: {e:?}"))?;
+    let made = cig_codegen::bodies_from(module, cig_native::Rule::Loops, arch, held(), Some(lie))
+        .map_err(|e| format!("the generator made no bodies under the plan's rule: {e:?}"))?;
     if made.code != read.code {
         return Ok(false);
     }
@@ -437,6 +675,67 @@ pub fn lying_about(seen: &Profile, guess: &cig_codegen::HeldGuess) -> Profile {
         }
     }
     lies
+}
+
+/// `seen` with marks, as runs on native code that lost would leave
+/// them, and how many it holds: **every third resume point is closed**
+/// (of the ways in a body has under either rule, counted through the
+/// module's functions in order, the first of them among the closed),
+/// and **every guess's pc has a `left`** (each site that reads a
+/// register the bodies hold on a guess, and each site with an operand
+/// guess). `lost` is what every function's record says of its lost
+/// builds. A function the profile has no record of gets one, as a run
+/// that reached it would have left.
+///
+/// The marks are under no maker's name, as a compiler is handed them.
+pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize) {
+    use cig_codegen::{built_from, Mode};
+    use cig_native::profile::{Bucket, Function, Left};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut closed: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut left: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut nth = 0usize;
+    let every = built_from(module, cig_native::Rule::Every, Mode::Promoted, Some(seen));
+    let plan = built_from(module, cig_native::Rule::Loops, Mode::Promoted, Some(seen));
+    for (every, plan) in every.iter().zip(&plan) {
+        let ways: BTreeSet<u32> = every.resumes.iter().chain(&plan.resumes).copied().collect();
+        for pc in ways {
+            if nth.is_multiple_of(3) {
+                closed.entry(every.func).or_default().insert(pc);
+            }
+            nth += 1;
+        }
+        left.entry(every.func)
+            .or_default()
+            .extend(every.guessed.iter().copied());
+    }
+    for guess in cig_codegen::held_guesses(module, seen) {
+        left.entry(guess.func)
+            .or_default()
+            .extend(guess.sites.iter().map(|(pc, _)| *pc));
+    }
+    let mut marked = seen.clone();
+    let mut count = 0;
+    for func in 0..every.len() as u32 {
+        let closed = closed.remove(&func).unwrap_or_default();
+        let left = left.remove(&func).unwrap_or_default();
+        if closed.is_empty() && left.is_empty() && lost == 0 {
+            continue;
+        }
+        let at = match marked.functions.iter().position(|f| f.index == func) {
+            Some(at) => at,
+            None => {
+                marked.functions.push(Function::new(func, Bucket::Reached));
+                marked.functions.len() - 1
+            }
+        };
+        let record = &mut marked.functions[at];
+        count += closed.len() + left.len();
+        record.closed = closed.into_iter().collect();
+        record.left = left.into_iter().map(|pc| Left { pc, count: 1 }).collect();
+        record.lost = lost;
+    }
+    (marked, count)
 }
 
 /// Whether the generator, handed `lie` (what [`lying_about`] made of a
@@ -618,6 +917,8 @@ pub fn knows_a_profile_that_lies() {
         upvalues: Vec::new(),
         constants: Vec::new(),
         children: Vec::new(),
+        callees: Vec::new(),
+        lists: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),
         instrs,
@@ -656,16 +957,10 @@ pub fn knows_a_profile_that_lies() {
         },
     };
     let record = |index: u32, sites: Vec<Site>| Function {
-        index,
-        bucket: Bucket::Reached,
-        started: index == 0,
         sites,
+        ..Function::new(index, Bucket::Reached)
     };
     let seen = Profile {
-        module: [3; 32],
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions: vec![
             record(
                 0,
@@ -681,6 +976,7 @@ pub fn knows_a_profile_that_lies() {
                 vec![operands(0, list, int), operands(1, int.join(float), text)],
             ),
         ],
+        ..Profile::new([3; 32], 0, 0, 0)
     };
     let want = Profile {
         functions: vec![
@@ -762,6 +1058,8 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
             upvalues: Vec::new(),
             constants: Vec::new(),
             children: Vec::new(),
+            callees: Vec::new(),
+            lists: Vec::new(),
             regions: Vec::new(),
             handlers: Vec::new(),
             instrs: vec![
@@ -780,16 +1078,11 @@ pub fn knows_a_profile_that_lies_about_one_held_guess() {
         seen: Seen::Operands { left, right },
     };
     let of = |sites: Vec<Site>| Profile {
-        module: [3; 32],
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions: vec![Function {
-            index: 0,
-            bucket: Bucket::Reached,
-            started: true,
             sites,
+            ..Function::new(0, Bucket::Reached)
         }],
+        ..Profile::new([3; 32], 0, 0, 0)
     };
     let seen = of(vec![operands(0, float, int), operands(1, float, float)]);
     let held = |p: &Profile| -> Vec<(u32, u8)> {

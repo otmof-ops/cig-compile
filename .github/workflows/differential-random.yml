@@ -91,6 +91,8 @@ jobs:
           # Each stage c program again with a body for every function,
           # and again with every proven type checked (decision 0008).
           DIFF_BODIES: every-checked,every
+          # Each store those builds leave out is held to the frame.
+          DIFF_AUDIT: "1"
           SEED: ${{ github.run_id }}
           COUNT: ${{ inputs.count || '1000' }}
           PART: ${{ matrix.part }}

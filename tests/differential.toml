@@ -27,10 +27,36 @@
 # without a filter. The suite prints the three counts in its last lines; each
 # floor is four fifths of the count when it was set (46, 6 and 38), and is
 # raised by hand as the compiler gives more scripts native code.
+#
+# On 2026-12-23 the plan stopped giving a typed entry to a function too short
+# to pay for the call into it (decision 0008, "Typed entries the plan leaves
+# out"), and 19 scripts whose only native code was such an entry have nothing
+# to warm. The floors stayed: `tests/corpus/typed` got 21 programs whose
+# functions pay (`long-*`: the same edges in functions of 10 to 25
+# instructions; `called-*`: small functions a compiled one calls). The small
+# programs are kept as they are: they hold the rule itself, and every entry
+# of theirs under `DIFF_BODIES=every`.
 [warmed]
 loaded = 36
 ran = 4
 typed = 30
+
+# The floors of the scripts left to warm themselves
+# (`scripts_left_alone_really_warmed_themselves`). Each program of the
+# checkout's `bench/compute` is run five times in one home with nothing
+# asked of it but `cig run`, and each run is held to the tree-walker. A
+# script that never had itself compiled passes those rows on its bytecode,
+# so two counts have floors: the programs a run of whose own started a
+# compiler that kept an entry (`warmed`), and the programs whose fifth run
+# says, in its stats line, that it counted steps in native code or ran a
+# typed entry (`ran`). The suite prints both in its last lines.
+# Twelve of the 25 programs do both (csv, fannkuch, fib, lists, loop,
+# mandel, nbody, regex-ish, richards, sieve, strings, words; seventeen ask a
+# compiler, and for five of them nothing pays): each floor is one under
+# that. Six did while a compiler was asked only from 16 samples in a run.
+[self_warmed]
+warmed = 11
+ran = 11
 
 # The floors of the builds from a profile (DIFF_PROFILE,
 # `builds_from_a_profile_really_compiled_guesses`). Each script is also
@@ -64,12 +90,22 @@ typed = 30
 # `CIG_INTERNAL_NATIVE_STATS` names a file (`closed=`). Two scripts did
 # when it was set (2 of the 8 builds): most of the suite's loops turn
 # too few times for the rule to look, which is at every 64th failure.
+# `some` is the fewest with a build in which part of what the plan
+# compiles was left out and part was kept (`DIFF_PROFILE=some`): the
+# plan's typed entries and bodies from the recorded profile, a seeded
+# half of what the rule of volume would weigh left out
+# (`cig_codegen::script_section_leaving`). A build with everything left
+# out is the stage b program again and is not made, so it is the builds
+# with something kept that run a function with machine code beside one
+# with none. Four fifths of the 10 counted when it was set (29 scripts
+# had something left out; for 19 of them that was all the plan compiles).
 [profiled]
 guessed = 42
 lied = 40
 held = 34
 planned = 4
 closing = 1
+some = 8
 
 [[case]]
 script = "examples/hello.cig"

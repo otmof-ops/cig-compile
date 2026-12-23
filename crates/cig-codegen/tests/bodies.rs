@@ -15,13 +15,14 @@
 //! suite's (`tests/differential.rs`, `DIFF_BODIES`): every script, held
 //! to the interpreter.
 
-use cig_codegen::{bodies, bodies_as, bodies_from, Mode, Profile, Rule};
+use cig_codegen::{bodies, bodies_as, bodies_declining, bodies_from, Mode, Profile, Rule};
 use cig_native::profile::{self, Seen};
 use cig_native::tagset::TagSet;
 use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, Module, SpanBase};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::Operand;
 
 fn function(reg_count: u32, arity: u16, instrs: Vec<Instr>) -> Function {
     Function {
@@ -33,6 +34,8 @@ fn function(reg_count: u32, arity: u16, instrs: Vec<Instr>) -> Function {
         upvalues: Vec::new(),
         constants: Vec::new(),
         children: Vec::new(),
+        callees: Vec::new(),
+        lists: Vec::new(),
         regions: Vec::new(),
         handlers: Vec::new(),
         instrs,
@@ -204,6 +207,203 @@ fn work_and_call() -> Module {
     module(function(7, 0, code))
 }
 
+/// `work_and_call`'s loop with a call by index for its call: the
+/// callee is the module's function 1 (`K = 0` of the top level's
+/// table), its argument is the loop's variable, and its result is
+/// added to the total. `before` is put just before the `callf`.
+///
+/// ```text
+/// 0 loadint R0, 0      total
+/// 1 loadint R1, 0      the window
+/// 2 loadint R2, 3
+/// 3 loadint R3, 1
+/// 4 forprep R1 -> the return
+/// 5 steps 1, 1         <- the loop
+/// 6 add R0, R0, R4     twenty of these: machine code
+/// 26 mov R6, R4        the argument, an int machine code holds
+///    (`before`)
+/// 27 callf R5, n=1, K=0   R5 = f(R6): the VM's
+/// 28 add R0, R0, R5    the result, read from the frame
+/// 29 forloop R1 -> 5
+/// 30 ret R0
+/// ```
+fn work_and_callf_after(before: Vec<Instr>) -> Module {
+    let more = before.len() as i16;
+    let mut code = vec![
+        Instr::asbx(Op::LOADINT, 0, 0),
+        Instr::asbx(Op::LOADINT, 1, 0),
+        Instr::asbx(Op::LOADINT, 2, 3),
+        Instr::asbx(Op::LOADINT, 3, 1),
+        Instr::asbx(Op::FORPREP, 1, 25 + more),
+        steps(1, 1),
+    ];
+    code.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 0, 0, 4), 20));
+    code.push(Instr::abc(Op::MOV, 6, 4, 0));
+    code.extend(before);
+    code.extend([
+        Instr::abc(Op::CALLF, 5, 1, 0),
+        Instr::abc(Op::ADD, 0, 0, 5),
+        Instr::asbx(Op::FORLOOP, 1, -25 - more),
+        Instr::abc(Op::RET, 0, 0, 0),
+    ]);
+    let mut main = function(7, 0, code);
+    // `fn(a) { r = a + a, forty times over; return r }`: enough
+    // straight code to get a body of its own.
+    let mut callee = vec![Instr::abc(Op::ADD, 1, 0, 0)];
+    callee.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 1), 40));
+    callee.push(Instr::abc(Op::RET, 1, 0, 0));
+    main.children.push(Function {
+        kind: FuncKind::Pull,
+        name: "f".to_string(),
+        ..function(2, 1, callee)
+    });
+    main.callees = vec![1];
+    module(main)
+}
+
+fn work_and_callf() -> Module {
+    work_and_callf_after(Vec::new())
+}
+
+#[test]
+fn a_callf_among_enough_native_work_is_carried_in_a_stretch() {
+    let m = work_and_callf();
+    let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+    assert_eq!(out.bodies.len(), 2, "the loop's function and the callee");
+    // The loop's start, and the instruction after the stretch that is
+    // the `callf`: where the bytecode comes back to machine code when
+    // the runtime could not carry the call.
+    assert_eq!(out.bodies[0].resumes, vec![5, 28]);
+    assert_eq!(
+        out.report[0].inline,
+        (24, 31),
+        "the step mark, the adds, the argument's move, the result's add and the `forloop`"
+    );
+    assert!(
+        !out.report[0].native.contains(&27),
+        "the `callf` is the VM's"
+    );
+    // Every way in the bytecode has: the pc after the `callf` is one.
+    let every = bodies(&m, Rule::Every, Arch::X86_64).expect("bodies");
+    assert_eq!(every.bodies[0].resumes, vec![0, 5, 28]);
+    // The checked build leaves every call to the VM's own loop: the
+    // body is left at the `callf` and entered again after it.
+    let checked = bodies_as(&m, Rule::Every, Arch::X86_64, Mode::Checked).expect("bodies");
+    assert_eq!(checked.bodies[0].resumes, vec![0, 5, 28]);
+    // A `call` in its place is planned the same.
+    let mut with_call = work_and_callf();
+    with_call.main.instrs[27] = Instr::abc(Op::CALL, 5, 1, 0);
+    let call = bodies(&with_call, Rule::Loops, Arch::X86_64).expect("bodies");
+    assert_eq!(call.bodies[0].resumes, out.bodies[0].resumes);
+    assert_eq!(call.report[0].native, out.report[0].native);
+}
+
+#[test]
+fn a_carried_callf_is_weighed_at_its_own_figure() {
+    // A loop of thirteen plain instructions and a call: the step mark,
+    // ten adds, the argument's move, the loop's own instruction.
+    //
+    // ```text
+    // 5 steps 1, 1
+    // 6 add R0, R0, R4     ten of these
+    // 16 mov R6, R4
+    // 17 the call          R5 = f(R6)
+    // 18 forloop R1 -> 5
+    // 19 ret R0
+    // ```
+    let tipped = |call: Instr| {
+        let mut code = vec![
+            Instr::asbx(Op::LOADINT, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 3),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 14),
+            steps(1, 1),
+        ];
+        code.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 0, 0, 4), 10));
+        code.extend([
+            Instr::abc(Op::MOV, 6, 4, 0),
+            call,
+            Instr::asbx(Op::FORLOOP, 1, -14),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ]);
+        module(function(7, 0, code))
+    };
+    // A `callf` carried in a stretch costs the stretch and nothing
+    // more: machine code for the thirteen pays for it.
+    let by_index = bodies(
+        &tipped(Instr::abc(Op::CALLF, 5, 1, 0)),
+        Rule::Loops,
+        Arch::X86_64,
+    )
+    .expect("bodies");
+    assert_eq!(by_index.bodies.len(), 1, "{:?}", by_index.report[0].why);
+    assert_eq!(by_index.bodies[0].resumes, vec![5, 18]);
+    assert_eq!(by_index.report[0].inline, (13, 20));
+    assert!(!by_index.report[0].native.contains(&17));
+    // A `call` there costs the stretch and the runtime's loop started
+    // once more, and thirteen instructions do not pay for both: the
+    // loop is the bytecode's.
+    let by_value = bodies(
+        &tipped(Instr::abc(Op::CALL, 5, 1, 0)),
+        Rule::Loops,
+        Arch::X86_64,
+    )
+    .expect("bodies");
+    assert!(by_value.bodies.is_empty());
+    assert!(by_value.report[0].weighed);
+    assert_eq!(
+        by_value.report[0].why,
+        "none of its loops would run faster as machine code"
+    );
+}
+
+#[test]
+fn a_function_that_holds_an_instruction_the_generator_declines_gets_no_body() {
+    let m = work_and_callf();
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let known = bodies_as(&m, Rule::Every, arch, Mode::Promoted).expect("bodies");
+        assert_eq!(known.bodies.len(), 2, "{arch:?}");
+        // Nothing declined: the bodies it always makes.
+        let none = bodies_declining(&m, Rule::Every, arch, Mode::Promoted, &[]).expect("bodies");
+        assert_eq!(none.code, known.code, "{arch:?}");
+        // With `callf` taken for an instruction the generator has no
+        // answer for, the function that holds one is the bytecode's:
+        // no row, no code, and the report names the instruction as it
+        // names any other reason.
+        let out =
+            bodies_declining(&m, Rule::Every, arch, Mode::Promoted, &[Op::CALLF]).expect("bodies");
+        assert!(!out.report[0].compiled, "{arch:?}");
+        assert_eq!(
+            out.report[0].why,
+            "it holds an instruction the generator does not know (`callf` at pc 27)"
+        );
+        assert_eq!(out.report[0].code_bytes, 0);
+        assert!(out.report[0].native.is_empty() && !out.report[0].weighed);
+        // The function it calls holds none and keeps its body.
+        assert_eq!(out.bodies.len(), 1, "{arch:?}");
+        assert_eq!(out.bodies[0].func, 1);
+        assert!(out.report[1].compiled);
+        assert_eq!(out.report[1].code_bytes, known.report[1].code_bytes);
+        // Under every rule that weighs anything, and in every mode.
+        for rule in [Rule::Loops, Rule::Every] {
+            for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+                let out = bodies_declining(&m, rule, arch, mode, &[Op::CALLF]).expect("bodies");
+                assert!(out.bodies.iter().all(|b| b.func != 0), "{rule:?} {mode:?}");
+                assert!(out.report[0].why.contains("`callf` at pc 27"));
+            }
+        }
+        // The rule that gives no function a body says that.
+        let out =
+            bodies_declining(&m, Rule::None, arch, Mode::Promoted, &[Op::CALLF]).expect("bodies");
+        assert_eq!(out.report[0].why, "the rule gives no function a body");
+        // An instruction the function does not hold declines nothing.
+        let out =
+            bodies_declining(&m, Rule::Every, arch, Mode::Promoted, &[Op::CALLM]).expect("bodies");
+        assert_eq!(out.code, known.code, "{arch:?}");
+    }
+}
+
 /// `fn(xs) { c = 0; for b in xs { if b { c = c + 1 } }; return c }`.
 ///
 /// ```text
@@ -284,6 +484,44 @@ fn a_loop_over_a_lists_items_and_a_loop_that_pushes_get_bodies() {
     let out = bodies(&push_all(), Rule::Loops, Arch::X86_64).expect("bodies");
     assert_eq!(out.bodies[0].resumes, vec![4]);
     assert_eq!(out.report[0].inline, (5, 10));
+}
+
+/// [`count_true`]'s loop with `call` in each turn and then `adds` more
+/// adds of two proven ints.
+fn walk_and_call(call: Vec<Instr>, adds: usize) -> Module {
+    let turn = 3 + (call.len() + adds) as i16;
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 1, 0),
+        Instr::asbx(Op::LOADINT, 6, 1),
+        Instr::abc(Op::MOV, 2, 0, 0),
+        Instr::abc(Op::ITERPREP, 2, 0, 0),
+        Instr::asbx(Op::ITERNEXT, 2, turn - 1),
+        steps(1, 1),
+    ];
+    instrs.extend(call);
+    instrs.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 6), adds));
+    instrs.push(Instr::asbx(Op::LOOP, 0, -turn));
+    instrs.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(9, 1, instrs);
+    f.constants = vec![Constant::Str("len".to_string())];
+    f.lists = vec![vec![Operand::Reg(5)], vec![Operand::Reg(0)]];
+    module(f)
+}
+
+/// An item whose method is called owns memory, which no inline
+/// `iternext` copies: the plan counts the item as the runtime's, every
+/// turn. A loop that calls a method of another value pays for its items
+/// where this one does not, by a window and by a list alike.
+#[test]
+fn a_loop_that_calls_a_method_of_its_items_is_weighed_as_one_of_values() {
+    let window = |r: u8| vec![Instr::abc(Op::MOV, 7, r, 0), Instr::abc(Op::CALLM, 7, 0, 0)];
+    let list = |l: u8| vec![Instr::abc(Op::CALLM_L, 7, 0, l)];
+    for (said, item, other) in [("window", window(5), window(0)), ("list", list(0), list(1))] {
+        assert!(!weighed(&walk_and_call(item.clone(), 10)).0, "{said}");
+        assert!(weighed(&walk_and_call(other, 10)).0, "{said}");
+        // With more of the machine's own work it pays all the same.
+        assert!(weighed(&walk_and_call(item, 14)).0, "{said}");
+    }
 }
 
 /// `fn(m) { t = 0; for i in 0..4 { t = t + m.x; m.y = t }; return t }`.
@@ -1142,19 +1380,14 @@ fn the_same_input_gives_the_same_bytes_for_either_machine_on_every_host() {
 /// A profile of one function's sites: `(pc, what it saw)`.
 fn profile_of(func: u32, sites: Vec<(u32, Seen)>) -> Profile {
     Profile {
-        module: [0; 32],
-        quantum: 0,
-        window: 0,
-        warm: 0,
         functions: vec![profile::Function {
-            index: func,
-            bucket: profile::Bucket::Reached,
-            started: true,
             sites: sites
                 .into_iter()
                 .map(|(pc, seen)| profile::Site { pc, seen })
                 .collect(),
+            ..profile::Function::new(func, profile::Bucket::Reached)
         }],
+        ..Profile::new([0; 32], 0, 0, 0)
     }
 }
 
@@ -1809,18 +2042,17 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.2.0";
+const GENERATOR: &str = "0.3.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint for x86-64 and
 /// for aarch64. Both arguments are held as ints from the landing on
 /// (decision 0010, section 1), and a way out stores the ones that are
-/// read again. No generator that reads a profile was
-/// released before it held a register on one, so the version is the
-/// one the operand guesses came with.
+/// read again and that the frame does not have. Both were just read
+/// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 2] = [
-    (709, 4_556_349_721_763_293_686),
-    (596, 837_221_452_070_155_021),
+    (591, 5_633_645_308_371_957_532),
+    (520, 17_834_458_465_115_840_446),
 ];
 
 #[test]
@@ -1850,8 +2082,8 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 }
 
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint.
-const X86_64_SUM_LOOP: (usize, u64) = (1479, 18_395_959_923_850_581_249);
-const AARCH64_SUM_LOOP: (usize, u64) = (1224, 17_820_732_550_131_740_509);
+const X86_64_SUM_LOOP: (usize, u64) = (1178, 8_486_039_898_475_004_195);
+const AARCH64_SUM_LOOP: (usize, u64) = (976, 7_354_651_981_099_289_376);
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
 /// frame, with a host that records what the body asks of the runtime.
@@ -1871,6 +2103,9 @@ mod runs {
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
         run_calls: Vec<(u32, u32)>,
+        /// The frame as each `run` found it, before it wrote anything:
+        /// every register as it prints.
+        run_frames: Vec<Vec<String>>,
         /// The registers `run` writes before it returns, and what it
         /// writes there, one list a call, in order; none when none is
         /// left.
@@ -1890,8 +2125,10 @@ mod runs {
         clear_calls: Vec<u32>,
         /// `push`, `copy` and `clear` say they cannot, and do nothing.
         refuses: bool,
-        /// The pcs `quick` was asked to run, in order.
+        /// The pcs `quick` was asked to run, in order, and the frame as
+        /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
+        quick_frames: Vec<Vec<String>>,
         /// What `quick` answers, one a call, in order, and the register
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
@@ -1923,6 +2160,8 @@ mod runs {
     impl Host for Recording {
         fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
             self.run_calls.push((from, to));
+            let found = self.regs().iter().map(Value::repr).collect();
+            self.run_frames.push(found);
             assert!(!self.run_returns.is_empty(), "run was not expected");
             if !self.run_writes.is_empty() {
                 for (reg, value) in self.run_writes.remove(0) {
@@ -2002,20 +2241,17 @@ mod runs {
             if shape == cigscript::shape::NONE {
                 return false;
             }
-            let mut values = entries.values_mut();
-            let Some(first) = values.next() else {
+            let Some(first) = entries.values_mut().next() else {
                 return false;
             };
-            let first = first as *mut Value as u64;
-            let step = values
-                .next()
-                .map_or(0, |second| second as *mut Value as u64 - first);
-            ctx.left = first;
-            ctx.right = u64::from(shape) | step << 32;
+            ctx.left = first as *mut Value as u64;
+            ctx.right = u64::from(shape);
             true
         }
         fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
             self.quick_calls.push(pc);
+            let found = self.regs().iter().map(Value::repr).collect();
+            self.quick_frames.push(found);
             if self.quick_returns.is_empty() {
                 return 0;
             }
@@ -2140,8 +2376,8 @@ mod runs {
     }
 
     #[test]
-    fn a_loop_runs_to_its_end_in_machine_code_and_the_frame_is_whole_after() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+    fn a_loop_runs_to_its_end_in_machine_code_and_the_frame_has_what_is_read_after() {
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&sum_loop(), Rule::Loops, mode);
             let mut frame = at_the_loop(0, 0);
             let mut host = Recording::default();
@@ -2157,11 +2393,13 @@ mod runs {
                 "{mode:?}: {}",
                 frame[0].repr()
             );
-            assert!(
-                matches!(frame[4], Value::Int(9)),
-                "{mode:?}: {}",
-                frame[4].repr()
-            );
+            // Nobody reads the loop's variable after it: a body that holds
+            // it in a machine register does not store it.
+            let last = match mode {
+                Mode::Promoted | Mode::Audited => "0",
+                Mode::Frame | Mode::Checked => "9",
+            };
+            assert_eq!(frame[4].repr(), last, "{mode:?}");
         }
     }
 
@@ -2383,6 +2621,234 @@ mod runs {
         assert_eq!(stop, Stop::Raised(27));
     }
 
+    /// The frame of `work_and_callf` at the loop's start, turn `i` with
+    /// `total` so far, and `r5` where the result goes.
+    fn calling(total: i64, i: i64, r5: Value) -> Vec<Value> {
+        let mut frame = ints(&[total, i, 3, 1, i]);
+        frame.extend([r5, Value::Null]);
+        frame
+    }
+
+    #[test]
+    fn a_callf_in_a_native_loop_is_carried_a_turn_and_left_at_where_the_runtime_cannot() {
+        let (code, rows) = load(&work_and_callf(), Rule::Loops, Mode::Promoted);
+        // What nobody reads before the `callf` writes it: a string, as
+        // an earlier statement left it.
+        let mut frame = calling(0, 0, Value::Str("old".into()));
+        let mut host = Recording {
+            // The runtime carried the call to its return three turns
+            // running, and the callee answered 100, 200 and 300.
+            run_returns: vec![Stop::At(28); 3],
+            run_writes: vec![
+                vec![(5, Value::Int(100))],
+                vec![(5, Value::Int(200))],
+                vec![(5, Value::Int(300))],
+            ],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(
+            host.run_calls,
+            vec![(27, 28); 3],
+            "the `callf` alone, one run a turn"
+        );
+        assert!(host.again_calls.is_empty() && host.clear_calls.is_empty());
+        assert_eq!(stop, Stop::At(30), "the return is the bytecode's");
+        assert_eq!(ctx.steps_left, 997);
+        // Twenty adds of 0, of 1 and of 2, and the three results.
+        assert!(matches!(frame[0], Value::Int(660)), "{}", frame[0].repr());
+        // When the callee runs, what machine code held is in the frame:
+        // the total so far below the result's register, and the
+        // argument above it. The result's register is what it was: the
+        // body neither reads it nor frees it, and the VM writes over it.
+        let saw = |turn: usize, reg: usize| host.run_frames[turn][reg].as_str();
+        assert_eq!((saw(0, 0), saw(0, 6)), ("0", "0"));
+        assert_eq!((saw(1, 0), saw(1, 6)), ("120", "1"));
+        assert_eq!((saw(2, 0), saw(2, 6)), ("360", "2"));
+        assert_eq!(saw(0, 5), Value::Str("old".into()).repr());
+        assert_eq!((saw(1, 5), saw(2, 5)), ("100", "200"));
+        // No room on the stack for the callee's frame: the runtime
+        // stands at the `callf` with nothing run. The body returns that
+        // stop with the frame whole (the turn's adds and the argument
+        // are in it), and the VM's own loop makes the call.
+        let mut frame = calling(5, 2, Value::Null);
+        host.run_calls.clear();
+        host.run_writes.clear();
+        host.run_returns = vec![Stop::At(27)];
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(27));
+        assert_eq!(host.run_calls, vec![(27, 28)]);
+        assert!(matches!(frame[0], Value::Int(45)), "{}", frame[0].repr());
+        assert!(matches!(frame[6], Value::Int(2)), "{}", frame[6].repr());
+        // The VM made the call and stands after it, the result in its
+        // register: the body is entered there and finishes the loop.
+        frame[5] = Value::Int(1_000);
+        frame[6] = Value::Str("the callee's".into());
+        host.run_calls.clear();
+        let (stop, _) = enter(&code, &rows, 28, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(30));
+        assert!(host.run_calls.is_empty(), "the last turn makes no call");
+        assert!(matches!(frame[0], Value::Int(1_045)), "{}", frame[0].repr());
+        // An error the callee raised and nobody under the body caught
+        // is returned as it is.
+        let mut frame = calling(0, 0, Value::Null);
+        host.run_returns = vec![Stop::Raised(27)];
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Raised(27));
+    }
+
+    #[test]
+    fn the_checked_build_leaves_a_callf_to_the_vm_and_the_others_carry_it() {
+        let (code, rows) = load(&work_and_callf(), Rule::Every, Mode::Checked);
+        assert!(rows[0].resumes.contains(&28), "{:?}", rows[0].resumes);
+        let mut frame = calling(0, 1, Value::Null);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert!(host.run_calls.is_empty(), "nothing is asked of the runtime");
+        assert_eq!(stop, Stop::At(27), "the body is left at the `callf`");
+        assert!(
+            matches!(frame[6], Value::Int(1)),
+            "the argument is in the frame"
+        );
+        for mode in [Mode::Promoted, Mode::Frame] {
+            let (code, rows) = load(&work_and_callf(), Rule::Every, mode);
+            let mut frame = calling(0, 1, Value::Null);
+            let mut host = Recording {
+                run_returns: vec![Stop::At(27)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(host.run_calls, vec![(27, 28)], "{mode:?}");
+            assert_eq!(stop, Stop::At(27), "{mode:?}");
+        }
+    }
+
+    /// What a run of `work_and_callf` saw: both operands of the add of
+    /// the result as ints, and the `callf`'s callee, the module's
+    /// function 1.
+    fn callf_seen(result_at: u32) -> Profile {
+        profile_of(
+            0,
+            vec![
+                (
+                    result_at - 1,
+                    Seen::Call {
+                        callee: Some(1),
+                        more: false,
+                    },
+                ),
+                (result_at, operands(TagSet::INT, TagSet::INT)),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_profile_that_saw_a_callfs_callee_holds_the_result_on_what_its_reader_saw() {
+        use cig_native::value;
+        let m = work_and_callf();
+        let seen = callf_seen(28);
+        // The record at the `callf` names its callee and is of no
+        // register: the result (R5), which the add after it read as an
+        // int, is held on that. (A `call`'s record keeps the web of the
+        // callee it read from being held; a `callf` reads none.)
+        let held: Vec<(u32, u32, u8)> = cig_codegen::held_guesses(&m, &seen)
+            .into_iter()
+            .map(|g| (g.func, g.reg, g.tag))
+            .collect();
+        assert_eq!(held, vec![(0, 5, value::INT)]);
+        // The call's record alone gives nothing a guess: the bytes are
+        // the ones made with no profile.
+        let arch = Arch::host().expect("a machine with a loader");
+        let alone = profile_of(
+            0,
+            vec![(
+                27,
+                Seen::Call {
+                    callee: Some(1),
+                    more: false,
+                },
+            )],
+        );
+        let plain = bodies_from(&m, Rule::Loops, arch, Mode::Promoted, None).expect("bodies");
+        let with =
+            bodies_from(&m, Rule::Loops, arch, Mode::Promoted, Some(&alone)).expect("bodies");
+        assert_eq!(with.code, plain.code);
+
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
+        assert_eq!(rows[0].resumes, vec![5, 28]);
+        let mut frame = calling(0, 0, Value::Null);
+        let mut host = Recording {
+            run_returns: vec![Stop::At(28); 3],
+            run_writes: vec![
+                vec![(5, Value::Int(100))],
+                vec![(5, Value::Int(200))],
+                vec![(5, Value::Int(300))],
+            ],
+            ..Recording::default()
+        };
+        // The callee answers ints: the result is read back from the
+        // frame after each run, its tag compared, and added.
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(30));
+        assert_eq!(host.run_calls, vec![(27, 28); 3]);
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS == 0);
+        assert!(matches!(frame[0], Value::Int(660)), "{}", frame[0].repr());
+        // The total is in the frame when the callee runs, and so is
+        // the argument.
+        assert_eq!(host.run_frames[1][0], "120");
+        assert_eq!(host.run_frames[1][6], "1");
+        // The callee answers a string: the guess's leave, at the pc
+        // after the `callf` with nothing run there, the total written
+        // back and the result as the callee left it.
+        let mut frame = calling(7, 1, Value::Null);
+        host.run_calls.clear();
+        host.run_returns = vec![Stop::At(28)];
+        host.run_writes = vec![vec![(5, Value::Str("text".into()))]];
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(28));
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS != 0);
+        assert!(matches!(frame[0], Value::Int(27)), "{}", frame[0].repr());
+        assert!(matches!(&frame[5], Value::Str(s) if &**s == "text"));
+    }
+
+    #[test]
+    fn a_value_in_a_callfs_result_register_that_nobody_reads_is_not_stored_for_it() {
+        // `R5 = i - step` just before the `callf` that writes R5: an
+        // int machine code holds, read by nobody.
+        let m = work_and_callf_after(vec![Instr::abc(Op::SUB, 5, 4, 3)]);
+        let run = |profile: Option<&Profile>| {
+            let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, profile);
+            let mut frame = calling(0, 0, Value::Str("old".into()));
+            let mut host = Recording {
+                run_returns: vec![Stop::At(29); 3],
+                run_writes: vec![
+                    vec![(5, Value::Int(100))],
+                    vec![(5, Value::Int(200))],
+                    vec![(5, Value::Int(300))],
+                ],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(31));
+            assert_eq!(host.run_calls, vec![(28, 29); 3]);
+            assert!(matches!(frame[0], Value::Int(660)), "{}", frame[0].repr());
+            let found: Vec<String> = host.run_frames.iter().map(|f| f[5].clone()).collect();
+            let args: Vec<String> = host.run_frames.iter().map(|f| f[6].clone()).collect();
+            assert_eq!(args, ["0", "1", "2"], "the argument is in the frame");
+            found
+        };
+        // A body stores only what is read again, and a `callf` does not
+        // read the register it writes: the difference never reaches the
+        // frame. Its place holds null in the first turn (the string
+        // found there was freed where the body took the frame: nobody
+        // reads it, and the body holds the register as a number), and
+        // then the result of the turn before. (A `call` reads its callee
+        // there, so nothing else could be in it.) A guess changes
+        // nothing about it.
+        assert_eq!(run(None), ["null", "100", "200"]);
+        assert_eq!(run(Some(&callf_seen(29))), ["null", "100", "200"]);
+    }
+
     #[test]
     fn the_checked_build_leaves_every_call_to_the_vm() {
         // So the tests' two builds of a script make its calls both
@@ -2522,11 +2988,13 @@ mod runs {
                 "{mode:?}: {}",
                 frame[1].repr()
             );
-            assert!(
-                matches!(frame[4], Value::Int(5)),
-                "{mode:?}: {}",
-                frame[4].repr()
-            );
+            // The walk's place is not read once the loop has run out of
+            // items: a body that holds it does not store it.
+            let place = match mode {
+                Mode::Promoted => "0",
+                _ => "5",
+            };
+            assert_eq!(frame[4].repr(), place, "{mode:?}");
             assert_eq!(frame[5].repr(), "0.5", "{mode:?}: the last item");
             assert_eq!(ctx.steps_left, 995, "{mode:?}: a step a turn");
         }
@@ -2836,6 +3304,515 @@ mod runs {
         );
     }
 
+    /// The place of the builtin called `name` in the catalogue: `B` of
+    /// a `callb` and of a `callb.l`.
+    fn builtin(name: &str) -> u8 {
+        let all = cigscript::stdlib::builtin_catalogue();
+        let at = all.iter().position(|b| b.name == name);
+        u8::try_from(at.expect("a builtin")).expect("a byte")
+    }
+
+    /// `total = 0; for i in 0..4 { total = total + i; FORM }; return total`
+    /// where FORM writes R5 and reads list 0: two strings, the loop's
+    /// variable and the running total, which a body holds in machine
+    /// registers.
+    ///
+    /// ```text
+    /// 0 loadint R0, 0      total
+    /// 1..3                 the window: 0, 4, 1
+    /// 4 forprep R1 -> 9
+    /// 5 steps 1, 1         <- the loop
+    /// 6 add R0, R0, R4
+    /// 7 FORM R5, "k", R4, "w", R0
+    /// 8 forloop R1 -> 5
+    /// 9 ret R0
+    /// ```
+    fn list_form_loop(form: Instr) -> Module {
+        let mut f = function(
+            6,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 4),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 4),
+                steps(1, 1),
+                Instr::abc(Op::ADD, 0, 0, 4),
+                form,
+                Instr::asbx(Op::FORLOOP, 1, -4),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        f.constants = ["k", "w", "has"].map(|s| Constant::Str(s.into())).into();
+        f.lists = vec![vec![
+            Operand::Const(0),
+            Operand::Reg(4),
+            Operand::Const(1),
+            Operand::Reg(0),
+        ]];
+        module(f)
+    }
+
+    /// The five instructions that name their operands in a list are one
+    /// question of the runtime each, and it finds every register of the
+    /// list as the bytecode would have left it: what a body holds in a
+    /// machine register is in the frame before it is asked.
+    #[test]
+    fn a_list_form_is_the_runtimes_and_finds_its_operands_in_the_frame() {
+        for form in [
+            Instr::abc(Op::CALLB_L, 5, builtin("range"), 0),
+            Instr::abc(Op::CALLM_L, 5, 2, 0),
+            Instr::abc(Op::INTERP_L, 5, 0, 0),
+            Instr::abc(Op::LISTOF, 5, 0, 0),
+            Instr::abc(Op::MAPOF, 5, 0, 0),
+        ] {
+            let said = form.op().expect("an opcode");
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
+                let mut frame = vec![Value::Null; 6];
+                let made = |n: i64| (1, Some((5, Value::Str(format!("made {n}").into()))));
+                let mut host = Recording {
+                    quick_returns: (0..4).map(made).collect(),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+                assert!(matches!(stop, Stop::At(9)), "{said:?} {mode:?}: {stop:?}");
+                assert_eq!(host.quick_calls, [7, 7, 7, 7], "{said:?} {mode:?}");
+                assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+                let mut total = 0;
+                for (i, found) in host.quick_frames.iter().enumerate() {
+                    total += i;
+                    assert_eq!(found[4], i.to_string(), "{said:?} {mode:?}: i");
+                    assert_eq!(found[0], total.to_string(), "{said:?} {mode:?}: total");
+                }
+                assert_eq!(frame[0].repr(), "6", "{said:?} {mode:?}");
+                assert_eq!(frame[5].repr(), "\"made 3\"", "{said:?} {mode:?}");
+            }
+        }
+    }
+
+    /// A held register is written to the frame once for each value it
+    /// has: the loop's limit in R2 is there from the first question on,
+    /// and no later one writes it again. The host shows it: it puts
+    /// another number in R2's place, which a runtime never does, and the
+    /// place still has that number at every question after it, while the
+    /// loop goes by its machine register. An audited body compares the
+    /// place where it leaves the store out, and stops at the first
+    /// question after the change.
+    #[test]
+    fn a_register_a_turn_does_not_change_is_stored_once() {
+        let form = Instr::abc(Op::INTERP_L, 5, 0, 0);
+        let scribbling = || Recording {
+            quick_returns: vec![
+                (1, Some((2, Value::Int(99)))),
+                (1, None),
+                (1, None),
+                (1, None),
+            ],
+            ..Recording::default()
+        };
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Promoted);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(9), "four turns, by the limit it holds");
+        let limits: Vec<&str> = host.quick_frames.iter().map(|f| f[2].as_str()).collect();
+        assert_eq!(limits, ["4", "99", "99", "99"]);
+        // What each turn changes is stored at each.
+        let totals: Vec<&str> = host.quick_frames.iter().map(|f| f[0].as_str()).collect();
+        assert_eq!(totals, ["0", "1", "3", "6"]);
+
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Audited);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+        assert_eq!(host.quick_calls, [7], "the second question is not asked");
+        // The limit's own bits under another tag are another value.
+        let mut frame = vec![Value::Null; 6];
+        let mut host = scribbling();
+        host.quick_returns[0] = (1, Some((2, Value::Float(f64::from_bits(4)))));
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+    }
+
+    /// A body never stores a number over a value that owns memory: what a
+    /// register held is freed when machine code first writes a number to
+    /// it. The host breaks that here, which a runtime never does: at the
+    /// first question it leaves a string in the place of the loop's sum.
+    /// An audited body looks before each store, and stops at the next.
+    #[test]
+    fn a_store_over_an_owner_of_memory_is_a_defect_of_an_audited_body() {
+        let form = Instr::abc(Op::INTERP_L, 5, 0, 0);
+        let (code, rows) = load(&list_form_loop(form), Rule::Every, Mode::Audited);
+        let mut frame = vec![Value::Null; 6];
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((0, Value::str("kept")))), (1, None)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(7));
+        assert_eq!(host.quick_calls, [7], "the second question is not asked");
+        assert!(matches!(&frame[0], Value::Str(s) if &**s == "kept"));
+    }
+
+    /// Where an instruction's jump goes to the pc after it, its two ways
+    /// on are one, and what it writes on one of them is written or not at
+    /// that pc. Machine code cannot say which, so the interpreter runs
+    /// it, on a whole frame, and what is held after it is read from
+    /// there. Nothing of cig's lowering reads such a register after such
+    /// an instruction; a module written by hand may.
+    #[test]
+    fn an_instruction_whose_two_ways_are_one_is_the_interpreters() {
+        let run = |instrs: Vec<Instr>, writes: Vec<(u32, Value)>, mode: Mode| {
+            let (pc, end) = (instrs.len() as u32 - 2, instrs.len() as u32 - 1);
+            let mut f = function(5, 0, instrs);
+            f.constants = vec![Constant::Str("s".into()), Constant::Float(2.5)];
+            let (code, rows) = load(&module(f), Rule::Every, mode);
+            let mut frame = vec![Value::Null; 5];
+            let mut host = Recording {
+                run_returns: vec![Stop::At(end)],
+                run_writes: vec![writes],
+                quick_returns: vec![(1, Some((4, Value::str("s"))))],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end));
+            assert_eq!(host.run_calls, [(pc, end)]);
+            (host.run_frames.remove(0), frame[3].repr())
+        };
+        let window = |from: i16| {
+            vec![
+                Instr::asbx(Op::LOADINT, 0, from),
+                Instr::asbx(Op::LOADINT, 1, 5),
+                Instr::asbx(Op::LOADINT, 2, 1),
+            ]
+        };
+        for mode in [Mode::Promoted, Mode::Audited] {
+            // A turn is taken: the loop's variable R3 is 0 after it, and
+            // its place had 99 from the question before.
+            let mut turn = window(0);
+            turn.extend([
+                Instr::asbx(Op::LOADINT, 3, 99),
+                Instr::abx(Op::LOADK, 4, 0),
+                Instr::asbx(Op::FORPREP, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ]);
+            let (_, after) = run(turn, vec![(3, Value::Int(0))], mode);
+            assert_eq!(after, "0");
+            // None is: R3 is the float it was, which no place had yet.
+            let mut none = window(5);
+            none.extend([
+                Instr::abx(Op::LOADK, 3, 1),
+                Instr::asbx(Op::FORPREP, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ]);
+            let (asked, after) = run(none, Vec::new(), mode);
+            assert_eq!((asked[3].as_str(), after.as_str()), ("2.5", "2.5"));
+            // And each of the others that write on one way alone.
+            for form in [
+                Instr::asbx(Op::FORLOOP, 0, 0),
+                Instr::abc(Op::TESTSET, 3, 0, 0),
+            ] {
+                let mut instrs = window(5);
+                instrs.extend([
+                    Instr::abx(Op::LOADK, 3, 1),
+                    form,
+                    Instr::abc(Op::RET, 3, 0, 0),
+                ]);
+                let (asked, after) = run(instrs, Vec::new(), mode);
+                assert_eq!((asked[3].as_str(), after.as_str()), ("2.5", "2.5"));
+            }
+        }
+    }
+
+    /// A register held on a guess and read by nothing but a list form is
+    /// in the frame when the runtime reads it. A body that holds a guess
+    /// stores only what is read again, so this rests on the list being
+    /// part of what the instruction reads.
+    #[test]
+    fn a_guessed_register_only_a_list_names_is_stored_for_it() {
+        // for i in 0..3 { t = x * i; made = "${t}" }; return made
+        // 0..2                 the window: 0, 3, 1
+        // 3 forprep R1 -> 8
+        // 4 steps 1, 1         <- the loop
+        // 5 mul R5, R0, R4
+        // 6 interp.l R6, R5
+        // 7 forloop R1 -> 4
+        // 8 ret R6
+        let mut f = function(
+            7,
+            1,
+            vec![
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 3),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 4),
+                steps(1, 1),
+                Instr::abc(Op::MUL, 5, 0, 4),
+                Instr::abc(Op::INTERP_L, 6, 0, 0),
+                Instr::asbx(Op::FORLOOP, 1, -4),
+                Instr::abc(Op::RET, 6, 0, 0),
+            ],
+        );
+        f.lists = vec![vec![Operand::Reg(5)]];
+        let p = profile_of(0, vec![(5, operands(TagSet::INT, TagSet::INT))]);
+        let (code, rows) = load_from(&module(f), Rule::Every, Mode::Promoted, Some(&p));
+        let mut frame = vec![Value::Null; 7];
+        frame[0] = Value::Int(7);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((6, Value::Null))); 3],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(8));
+        assert_eq!(host.quick_calls, [6, 6, 6]);
+        let products: Vec<&str> = host.quick_frames.iter().map(|f| f[5].as_str()).collect();
+        assert_eq!(products, ["0", "7", "14"]);
+    }
+
+    /// What a list form leaves in `R(A)` is what the runtime wrote
+    /// there, whatever the register held before: a number a body kept in
+    /// a machine register is that number no longer.
+    #[test]
+    fn a_list_forms_result_is_read_from_the_frame() {
+        // for i in 0..4 { n = 1; n = len(xs); total = total + n }
+        //  0 loadint R0, 0      total
+        //  1..3                 the window: 0, 4, 1
+        //  4 forprep R1 -> 10
+        //  5 steps 1, 1         <- the loop
+        //  6 loadint R5, 1
+        //  7 callb.l R5, len, R6
+        //  8 add R0, R0, R5
+        //  9 forloop R1 -> 5
+        // 10 ret R0
+        let mut f = function(
+            7,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 4),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 5),
+                steps(1, 1),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::abc(Op::CALLB_L, 5, builtin("len"), 0),
+                Instr::abc(Op::ADD, 0, 0, 5),
+                Instr::asbx(Op::FORLOOP, 1, -5),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        f.lists = vec![vec![Operand::Reg(6)]];
+        let m = module(f);
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let mut frame = vec![Value::Null; 7];
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((5, Value::Int(3)))); 4],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(10), "{mode:?}");
+            assert_eq!(host.quick_calls, [7, 7, 7, 7], "{mode:?}");
+            assert_eq!(frame[0].repr(), "12", "{mode:?}");
+        }
+    }
+
+    /// The square root of one number is a machine instruction, whether
+    /// the number lies after the result, in a register a list names or
+    /// in the constants; a number below zero and what is no number are
+    /// the runtime's.
+    #[test]
+    fn a_square_root_is_machine_code_wherever_its_number_lies() {
+        // 0 <the call> R1; 1 ret R1
+        let root = |call: Instr, list: Vec<Operand>| {
+            let code = vec![call, Instr::abc(Op::RET, 1, 0, 0)];
+            let mut f = function(4, 0, code);
+            f.constants = vec![Constant::Float(6.25), Constant::Str("x".into())];
+            f.lists = vec![list];
+            module(f)
+        };
+        let sqrt = builtin("math.sqrt");
+        let by_list = Instr::abc(Op::CALLB_L, 1, sqrt, 0);
+        let in_window = root(Instr::abc(Op::CALLB, 1, sqrt, 1), vec![Operand::Reg(0)]);
+        let named = root(by_list, vec![Operand::Reg(3)]);
+        let constant = root(by_list, vec![Operand::Const(0)]);
+        let host = || Recording {
+            again_returns: vec![Stop::At(1)],
+            ..Recording::default()
+        };
+        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            for (said, m, at) in [("window", &in_window, 2), ("list", &named, 3)] {
+                let (code, rows) = load(m, Rule::Every, mode);
+                for (x, want) in [(Value::Int(16), "4.0"), (Value::Float(2.25), "1.5")] {
+                    let mut frame = vec![Value::Null; 4];
+                    frame[at] = x;
+                    let mut asked = host();
+                    let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+                    assert_eq!(stop, Stop::At(1), "{said} {mode:?}");
+                    assert_eq!(frame[1].repr(), want, "{said} {mode:?}");
+                    assert!(asked.quick_calls.is_empty() && asked.again_calls.is_empty());
+                }
+                for x in [Value::Int(-1), Value::Str("4".into())] {
+                    let mut frame = vec![Value::Null; 4];
+                    frame[at] = x;
+                    let mut asked = host();
+                    enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+                    assert_eq!(
+                        (asked.quick_calls, asked.again_calls),
+                        (vec![0], vec![0]),
+                        "{said} {mode:?}"
+                    );
+                }
+            }
+            let (code, rows) = load(&constant, Rule::Every, mode);
+            let mut frame = vec![Value::Null; 4];
+            let mut asked = host();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+            assert_eq!(stop, Stop::At(1), "{mode:?}");
+            assert_eq!(frame[1].repr(), "2.5", "{mode:?}");
+            assert!(asked.quick_calls.is_empty() && asked.again_calls.is_empty());
+        }
+        // Another builtin of one number is no root, and a root of two
+        // numbers is the builtin's error: the runtime is asked for each.
+        let one = Instr::abc(Op::CALLB_L, 1, builtin("float"), 0);
+        let two = Instr::abc(Op::CALLB, 1, sqrt, 2);
+        for (said, call, list) in [
+            ("float", one, vec![Operand::Reg(3)]),
+            (
+                "two listed",
+                by_list,
+                vec![Operand::Reg(3), Operand::Reg(2)],
+            ),
+            ("two in a window", two, vec![Operand::Reg(3)]),
+        ] {
+            let (code, rows) = load(&root(call, list), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null, Value::Null, Value::Int(9), Value::Int(16)];
+            let mut asked = Recording {
+                quick_returns: vec![(1, Some((1, Value::Bool(true))))],
+                ..Recording::default()
+            };
+            enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+            assert_eq!(asked.quick_calls, [0], "{said}");
+        }
+        // The root of a constant string is the builtin's error, which
+        // the interpreter raises: no number to take it of.
+        let text = root(by_list, vec![Operand::Const(1)]);
+        let (code, rows) = load(&text, Rule::Every, Mode::Promoted);
+        let mut frame = vec![Value::Null; 4];
+        let mut asked = Recording {
+            run_returns: vec![Stop::At(1)],
+            ..Recording::default()
+        };
+        enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
+        assert_eq!(asked.run_calls.len(), 1);
+    }
+
+    /// A list form that names a register with a cell is the
+    /// interpreter's: the runtime does not follow a cell where the frame
+    /// stands. One that names none, beside it, is the runtime's.
+    #[test]
+    fn a_list_form_that_names_a_cell_is_the_interpreters() {
+        // 0 loadint R0, 1; 1 cellnew R0; 2 interp.l R1, L; 3 ret R1
+        let with = |list: Vec<Operand>| {
+            let code = vec![
+                Instr::asbx(Op::LOADINT, 0, 1),
+                Instr::abc(Op::CELLNEW, 0, 0, 0),
+                Instr::abc(Op::INTERP_L, 1, 0, 0),
+                Instr::abc(Op::RET, 1, 0, 0),
+            ];
+            let mut f = function(3, 0, code);
+            f.constants = vec![Constant::Str("k".into())];
+            f.lists = vec![list];
+            module(f)
+        };
+        // The pcs the interpreter's stretch covers, and what the
+        // runtime was asked to run where the frame stands.
+        let asked_of = |list: Vec<Operand>, stretch: (u32, u32)| {
+            let (code, rows) = load(&with(list), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null; 3];
+            let mut host = Recording {
+                run_returns: vec![Stop::At(stretch.1)],
+                quick_returns: vec![(1, None)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(3));
+            assert_eq!(host.run_calls, [stretch]);
+            host.quick_calls
+        };
+        let beside = vec![Operand::Const(0), Operand::Reg(2)];
+        assert_eq!(asked_of(beside, (0, 2)), [2]);
+        let none: [u32; 0] = [];
+        let named = vec![Operand::Reg(2), Operand::Reg(0)];
+        assert_eq!(asked_of(named, (0, 3)), none);
+    }
+
+    /// A builtin or a method that names its operands may add to the list
+    /// a loop reads or take from it, as a window form may: the list is
+    /// asked for again after it. What builds a string, a list or a map
+    /// of its operands moves nothing.
+    #[test]
+    fn a_list_in_view_is_asked_for_again_after_a_call_that_names_its_operands() {
+        // for i in 0..3 { total = total + xs[i]; FORM R7 }
+        //  0 loadint R1, 0      total
+        //  1..3                 the window: 0, 3, 1
+        //  4 forprep R2 -> 11
+        //  5 steps 1, 1         <- the loop
+        //  6 getindex R6, R0, R5
+        //  7 nop
+        //  8 add R1, R1, R6
+        //  9 FORM R7, R0
+        // 10 forloop R2 -> 5
+        // 11 ret R1
+        for (form, asked) in [
+            (Instr::abc(Op::CALLM_L, 7, 0, 0), 3),
+            (Instr::abc(Op::CALLB_L, 7, builtin("len"), 0), 3),
+            (Instr::abc(Op::INTERP_L, 7, 0, 0), 1),
+            (Instr::abc(Op::LISTOF, 7, 0, 0), 1),
+            (Instr::abc(Op::MAPOF, 7, 1, 0), 1),
+        ] {
+            let mut f = function(
+                8,
+                1,
+                vec![
+                    Instr::asbx(Op::LOADINT, 1, 0),
+                    Instr::asbx(Op::LOADINT, 2, 0),
+                    Instr::asbx(Op::LOADINT, 3, 3),
+                    Instr::asbx(Op::LOADINT, 4, 1),
+                    Instr::asbx(Op::FORPREP, 2, 6),
+                    steps(1, 1),
+                    Instr::abc(Op::GETINDEX, 6, 0, 5),
+                    Instr::abc(Op::NOP, 0, 0, 0),
+                    Instr::abc(Op::ADD, 1, 1, 6),
+                    form,
+                    Instr::asbx(Op::FORLOOP, 2, -6),
+                    Instr::abc(Op::RET, 1, 0, 0),
+                ],
+            );
+            f.constants = vec![Constant::Str("len".into())];
+            f.lists = vec![
+                vec![Operand::Reg(0)],
+                vec![Operand::Const(0), Operand::Reg(0)],
+            ];
+            let (code, rows) = load(&module(f), Rule::Every, Mode::Promoted);
+            let mut frame = vec![Value::Null; 8];
+            frame[0] = list_of(ints(&[5, 6, 7]));
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((7, Value::Int(3)))); 3],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            let said = form.op().expect("an opcode");
+            assert_eq!(stop, Stop::At(11), "{said:?}");
+            assert_eq!(host.quick_calls, [9, 9, 9], "{said:?}");
+            assert_eq!(host.list_calls, vec![0; asked], "{said:?}");
+            assert_eq!(frame[1].repr(), "18", "{said:?}");
+        }
+    }
+
     /// A map with these fields, in this order, as a script's literal
     /// makes it: it has their shape.
     fn record(fields: &[(&str, Value)]) -> Value {
@@ -2873,10 +3850,12 @@ mod runs {
         ]
     }
 
-    /// What the runtime keeps at a field instruction that found its
-    /// field at `place` of a map of shape `shape`.
-    fn found(shape: u32, place: u32) -> u64 {
-        u64::from(shape) << 32 | u64::from(place)
+    /// The cell of a field instruction that found its field at `place` of a
+    /// map of shape `shape`, as the runtime writes it: the field's value is
+    /// `place` entries, each a key and a value, from the map's first.
+    fn found(shape: u32, place: u16) -> u64 {
+        let entry = std::mem::size_of::<(std::rc::Rc<str>, Value)>() as u16;
+        cig_native::layout::field_cell(shape, place * entry, place)
     }
 
     #[test]
@@ -3146,8 +4125,13 @@ mod runs {
                     && host.quick_calls.is_empty(),
                 "{mode:?}"
             );
-            assert!(matches!(frame[5], Value::Int(1)), "{mode:?}");
-            assert!(matches!(frame[10], Value::Int(-1)), "{mode:?}");
+            // What the last turn left in them nobody reads: a body that
+            // holds them leaves the null they were freed to.
+            let left = [frame[5].repr(), frame[10].repr()];
+            match mode {
+                Mode::Promoted => assert_eq!(left, ["null", "null"]),
+                _ => assert_eq!(left, ["1", "-1"], "{mode:?}"),
+            }
         }
     }
 
@@ -4837,8 +5821,8 @@ mod runs {
             ["2.0", "12.0", "null", "null", "null", "null", "3.0", "null"],
             "the sum, and nothing nobody reads"
         );
-        // With no profile the same run stores what it stored: every
-        // register the body holds.
+        // With no profile the same: what is stored is what is read
+        // again, whatever the types rest on.
         let (code, rows) = load(&scale(), Rule::Every, Mode::Promoted);
         let mut frame = scaling(list_of(floats_of(&[1.0, 2.0, 3.0])), Value::Float(2.0));
         let mut host = Recording::default();
@@ -4846,8 +5830,8 @@ mod runs {
         assert_eq!(stop, Stop::At(11));
         assert_eq!(
             reprs(&frame)[2..=6],
-            ["12.0", "2", "3", "1", "2"],
-            "no profile: the window and the variable are written back"
+            ["12.0", "null", "null", "null", "null"],
+            "no profile: the sum alone"
         );
     }
 
@@ -5044,4 +6028,547 @@ mod runs {
         );
         assert!(host.clear_calls.is_empty());
     }
+}
+
+// ----- what earlier builds lost (decision 0010, section 5) -------------------
+
+/// [`scale_seen`] with marks on the one function: the pcs a guess left
+/// at, the closed resume points, and how many builds lost.
+fn scale_marked(left: &[u32], closed: &[u32], lost: u8) -> Profile {
+    marked(scale_seen(), left, closed, lost)
+}
+
+/// `profile` with marks on its first function.
+fn marked(mut profile: Profile, left: &[u32], closed: &[u32], lost: u8) -> Profile {
+    let f = &mut profile.functions[0];
+    f.left = left
+        .iter()
+        .map(|pc| profile::Left { pc: *pc, count: 1 })
+        .collect();
+    f.closed = closed.to_vec();
+    f.lost = lost;
+    profile
+}
+
+/// What [`cig_codegen::built_from`] says of [`scale`]'s one function
+/// under the plan's rule.
+fn scale_built(p: &Profile) -> cig_codegen::Built {
+    cig_codegen::built_from(&scale(), Rule::Loops, Mode::Promoted, Some(p)).remove(0)
+}
+
+/// The registers a build holds on a guess.
+fn held_regs(built: &cig_codegen::Built) -> Vec<u32> {
+    built.held.iter().map(|held| held.reg).collect()
+}
+
+/// [`scale`]'s bodies from `p` under `rule`.
+fn scale_from(rule: Rule, p: Option<&Profile>) -> cig_codegen::Bodies {
+    bodies_from(&scale(), rule, Arch::X86_64, Mode::Promoted, p).expect("bodies")
+}
+
+/// A `left` at a pc: no register is held on a guess across that pc.
+/// [`scale`] holds `k` (R1, what the call left), the sum (R2), the
+/// loop's variable (R6), the element (R7) and the product (R8).
+#[test]
+fn a_left_mark_takes_every_register_held_across_its_pc() {
+    let seen = scale_built(&scale_seen());
+    assert_eq!(held_regs(&seen), [1, 2, 6, 7, 8], "the control: no mark");
+    assert_eq!(seen.guessed, [6]);
+    // At pc 0 only `k` is held and read again: the landing there
+    // compares it, and nothing else.
+    let at_the_call = scale_built(&scale_marked(&[0], &[], 0));
+    assert_eq!(held_regs(&at_the_call), [2, 6, 7, 8]);
+    // The product then reads `k` from the frame, behind a test.
+    assert_eq!(at_the_call.guessed, [6, 8]);
+    // At pc 8, the pc after the read that is guarded: the element, `k`
+    // and the sum are held across it. The product is written there,
+    // and is held on what the sum saw of it.
+    let after_the_read = scale_built(&scale_marked(&[8], &[], 0));
+    assert_eq!(held_regs(&after_the_read), [6, 8]);
+    // The count is not read: one window is the threshold.
+    let mut often = scale_marked(&[8], &[], 0);
+    often.functions[0].left[0].count = u8::MAX;
+    assert_eq!(scale_built(&often), after_the_read);
+    // A mark takes nothing but guesses: the same machine code's pcs,
+    // and other bytes.
+    for built in [&at_the_call, &after_the_read] {
+        assert_eq!(built.native, seen.native);
+        assert_eq!(built.resumes, seen.resumes);
+        assert!(built.interp.is_empty() && built.closed.is_empty());
+    }
+    let code = |p: &Profile| scale_from(Rule::Loops, Some(p)).code;
+    assert_ne!(code(&scale_marked(&[8], &[], 0)), code(&scale_seen()));
+    // And `held_guesses` says the same of the build.
+    let held = cig_codegen::held_guesses(&scale(), &scale_marked(&[8], &[], 0));
+    assert!(held.iter().all(|g| g.reg == 8), "{held:?}");
+}
+
+/// A `closed` resume point whose region the records give a guess in:
+/// the region is compiled with no guess. [`scale`]'s loop is pcs 5 to
+/// 10, and its body under the plan's rule is that loop.
+#[test]
+fn a_closed_point_with_a_guess_in_its_region_is_compiled_without_it() {
+    let seen = scale_built(&scale_seen());
+    assert_eq!(
+        (seen.native.clone(), seen.resumes.clone()),
+        (vec![5, 6, 7, 8, 9, 10], vec![5])
+    );
+    let closed = scale_built(&scale_marked(&[], &[5], 0));
+    // No register is held in the region and no site of it is guessed.
+    assert_eq!(closed.held, []);
+    assert_eq!(closed.guessed, Vec::<u32>::new());
+    assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10]);
+    // It keeps its machine code and its way in.
+    assert_eq!(closed.interp, Vec::<u32>::new());
+    assert_eq!((closed.native, closed.resumes), (seen.native, seen.resumes));
+    // The loop is all of the body, so the body is the one a build
+    // from no profile makes, byte for byte, and not the profile's.
+    let made = scale_from(Rule::Loops, Some(&scale_marked(&[], &[5], 0)));
+    assert_eq!(made.code, scale_from(Rule::Loops, None).code);
+    assert_ne!(made.code, scale_from(Rule::Loops, Some(&scale_seen())).code);
+    // A guess that fails at every turn leaves a `left` and a `closed`
+    // in the same run. Here the records hold registers in the loop and
+    // guess no operand, and a `left` at pcs 8 and 9 takes every one of
+    // them. The region still had a guess to drop, by the records: it
+    // keeps its machine code for the one build without it, and is not
+    // the interpreter's as a region with no guess would be.
+    let floats = || operands(TagSet::FLOAT, TagSet::FLOAT);
+    let held_alone = || profile_of(0, vec![(8, floats()), (9, floats())]);
+    let alone = scale_built(&held_alone());
+    assert_eq!(held_regs(&alone), [1, 2, 7, 8], "the control");
+    assert_eq!(alone.guessed, Vec::<u32>::new(), "the control");
+    let both = scale_built(&marked(held_alone(), &[8, 9], &[5], 0));
+    assert_eq!(both.held, []);
+    assert_eq!(both.interp, Vec::<u32>::new());
+    assert_eq!(both.native, [5, 6, 7, 8, 9, 10]);
+    // A point inside the loop has the same region: the innermost loop
+    // that holds it, whole.
+    assert_eq!(
+        scale_built(&scale_marked(&[], &[9], 0)).closed,
+        [5, 6, 7, 8, 9, 10]
+    );
+    // One before the loop reaches through it.
+    let before = scale_built(&scale_marked(&[], &[3], 0));
+    assert_eq!(before.closed, [3, 4, 5, 6, 7, 8, 9, 10]);
+}
+
+/// A `closed` resume point with no guess in its region: the region is
+/// the interpreter's, with no machine code and no resume point, and
+/// where nothing else pays the plan's own rule gives no body.
+#[test]
+fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
+    let nothing_seen = || profile_of(0, Vec::new());
+    // The control: with no mark the loop is machine code.
+    let open = scale_built(&nothing_seen());
+    assert_eq!(
+        (open.native, open.resumes),
+        (vec![5, 6, 7, 8, 9, 10], vec![5])
+    );
+    let p = marked(nothing_seen(), &[], &[5], 0);
+    let closed = scale_built(&p);
+    assert_eq!(closed.interp, [5, 6, 7, 8, 9, 10]);
+    assert_eq!((closed.native, closed.resumes), (vec![], vec![]));
+    let made = scale_from(Rule::Loops, Some(&p));
+    assert!(made.bodies.is_empty() && made.code.is_empty());
+    let o = &made.report[0];
+    assert!(!o.compiled && o.weighed, "{o:?}");
+    assert_eq!(o.why, "none of its loops would run faster as machine code");
+    // With a body for every function the region is a stretch, the VM
+    // enters nowhere in it, and the rest is machine code as it was.
+    let every = cig_codegen::built_from(&scale(), Rule::Every, Mode::Promoted, Some(&p)).remove(0);
+    assert_eq!(
+        (every.native, every.resumes),
+        (vec![0, 1, 2, 3, 4], vec![0])
+    );
+    let made = scale_from(Rule::Every, Some(&p));
+    assert_eq!(made.bodies.len(), 1);
+    assert_eq!(made.bodies[0].resumes, [0]);
+    assert_eq!(made.report[0].native, [0, 1, 2, 3, 4]);
+    // A guess the records give elsewhere is no guess in the region:
+    // the sites of pc 0 to 4 are none of the loop's.
+    let elsewhere = marked(
+        profile_of(0, vec![(2, operands(TagSet::INT, TagSet::INT))]),
+        &[],
+        &[5],
+        0,
+    );
+    assert_eq!(scale_built(&elsewhere).interp, [5, 6, 7, 8, 9, 10]);
+}
+
+/// `lost` 2: no guess anywhere in the function, and every closed
+/// region is the interpreter's, a guess in it or none.
+#[test]
+fn two_lost_builds_take_every_guess_and_give_closed_regions_to_the_interpreter() {
+    // The control: one lost build takes nothing by itself.
+    assert_eq!(
+        scale_built(&scale_marked(&[], &[], 1)),
+        scale_built(&scale_seen())
+    );
+    let bare = scale_built(&scale_marked(&[], &[], 2));
+    assert_eq!(bare.held, []);
+    assert_eq!(bare.guessed, Vec::<u32>::new());
+    assert_eq!(bare.native, [5, 6, 7, 8, 9, 10]);
+    // The body is the one from no profile, byte for byte.
+    for rule in [Rule::Loops, Rule::Every] {
+        let made = scale_from(rule, Some(&scale_marked(&[], &[], 2)));
+        assert_eq!(made.code, scale_from(rule, None).code, "{rule:?}");
+        assert_ne!(
+            made.code,
+            scale_from(rule, Some(&scale_seen())).code,
+            "{rule:?}"
+        );
+    }
+    // The closed region had a guess, and one lost build leaves it its
+    // machine code; two do not.
+    assert_eq!(
+        scale_built(&scale_marked(&[], &[5], 1)).interp,
+        Vec::<u32>::new()
+    );
+    let both = scale_built(&scale_marked(&[], &[5], 2));
+    assert_eq!(both.interp, [5, 6, 7, 8, 9, 10]);
+    assert_eq!((both.native, both.resumes), (vec![], vec![]));
+}
+
+/// `lost` 3: no body, under either rule, and no guess to report.
+#[test]
+fn three_lost_builds_take_the_body() {
+    let p = scale_marked(&[], &[], 3);
+    for rule in [Rule::Loops, Rule::Every] {
+        // The control: two lost builds keep a body.
+        assert_eq!(
+            scale_from(rule, Some(&scale_marked(&[], &[], 2)))
+                .bodies
+                .len(),
+            1
+        );
+        let made = scale_from(rule, Some(&p));
+        assert!(made.bodies.is_empty() && made.code.is_empty(), "{rule:?}");
+        let o = &made.report[0];
+        assert!(!o.compiled && !o.weighed, "{o:?}");
+        assert_eq!(o.why, "3 builds of it lost, so it gets no body");
+        let built = cig_codegen::built_from(&scale(), rule, Mode::Promoted, Some(&p)).remove(0);
+        assert!(!built.asked && built.native.is_empty(), "{built:?}");
+    }
+    assert_eq!(cig_codegen::held_guesses(&scale(), &p), []);
+}
+
+/// [`scale`] with an instruction of two words in its loop: a `wide`
+/// at pc 8 before the `loadint` at pc 9, which writes a register
+/// nothing reads.
+fn scale_wide() -> Module {
+    use cigscript::cig_bytecode::instr::wide_prefix;
+    let mut f = function(
+        10,
+        2,
+        vec![
+            Instr::abx(Op::LOADK, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 0),
+            Instr::asbx(Op::LOADINT, 4, 3),
+            Instr::asbx(Op::LOADINT, 5, 1),
+            Instr::asbx(Op::FORPREP, 3, 8),
+            steps(1, 1),
+            Instr::abc(Op::GETINDEX, 7, 0, 6),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            wide_prefix(0, 0),
+            Instr::asbx(Op::LOADINT, 9, 0),
+            Instr::abc(Op::MUL, 8, 7, 1),
+            Instr::abc(Op::ADD, 2, 2, 8),
+            Instr::asbx(Op::FORLOOP, 3, -8),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Float(0.0)];
+    module(f)
+}
+
+/// A mark at a pc the function does not have, or that starts no
+/// instruction, is nothing: the build is the one with no mark.
+#[test]
+fn a_mark_at_no_instruction_is_nothing() {
+    let m = scale_wide();
+    let floats = || operands(TagSet::FLOAT, TagSet::FLOAT);
+    let seen = || {
+        profile_of(
+            0,
+            vec![
+                (6, operands(TagSet::LIST, TagSet::INT)),
+                (10, floats()),
+                (11, floats()),
+            ],
+        )
+    };
+    let built = |p: &Profile| cig_codegen::built_from(&m, Rule::Every, Mode::Promoted, Some(p));
+    let code = |p: &Profile| {
+        bodies_from(&m, Rule::Every, Arch::X86_64, Mode::Promoted, Some(p))
+            .expect("bodies")
+            .code
+    };
+    let plain = built(&seen());
+    assert!(!plain[0].held.is_empty(), "the control holds a guess");
+    // The control: a mark at the first word of the pair takes what a
+    // mark in the loop takes.
+    assert_ne!(built(&marked(seen(), &[], &[8], 0)), plain);
+    assert_ne!(built(&marked(seen(), &[8], &[], 0)), plain);
+    // At its second word, past the function's end, and at the largest
+    // pc there is: nothing, in what is laid out and in the bytes.
+    for pc in [9, 14, 900, u32::MAX] {
+        for p in [
+            marked(seen(), &[pc], &[], 0),
+            marked(seen(), &[], &[pc], 0),
+            marked(seen(), &[pc], &[pc], 1),
+        ] {
+            assert_eq!(built(&p), plain, "pc {pc}");
+            assert_eq!(code(&p), code(&seen()), "pc {pc}");
+            let made = bodies_from(&m, Rule::Every, Arch::X86_64, Mode::Promoted, Some(&p));
+            assert_eq!(made.unwrap().report[0].narrowed, Vec::<String>::new());
+        }
+    }
+}
+
+/// A function a mark narrowed, or left with no body, says which mark
+/// and where ([`BodyOutcome::narrowed`]), in the report's words.
+#[test]
+fn what_a_mark_took_is_said_with_the_mark_and_its_pc() {
+    let said = |p: &Profile| scale_from(Rule::Loops, Some(p)).report[0].narrowed.clone();
+    assert_eq!(
+        said(&scale_seen()),
+        Vec::<String>::new(),
+        "no mark, no word"
+    );
+    assert_eq!(
+        said(&scale_marked(&[0], &[], 0)),
+        ["R1 is held on no guess: a guess left at pc 0"]
+    );
+    assert_eq!(
+        said(&scale_marked(&[8], &[], 0)),
+        ["R1, R2 and R7 are held on no guess: a guess left at pc 8"]
+    );
+    // A `left` no held register is across took nothing, and says
+    // nothing.
+    let none_held = marked(profile_of(0, Vec::new()), &[8], &[], 0);
+    assert_eq!(said(&none_held), Vec::<String>::new());
+    assert_eq!(
+        said(&scale_marked(&[], &[5], 0)),
+        ["pcs 5 to 10 are compiled with no guess: the resume point at pc 5 was closed"]
+    );
+    assert_eq!(
+        said(&scale_marked(&[], &[11], 0)),
+        ["pc 11 is compiled with no guess: the resume point at pc 11 was closed"]
+    );
+    let nothing_seen = marked(profile_of(0, Vec::new()), &[], &[5], 0);
+    let made = scale_from(Rule::Loops, Some(&nothing_seen));
+    assert_eq!(
+        (made.report[0].why.as_str(), &made.report[0].narrowed[..]),
+        (
+            "none of its loops would run faster as machine code",
+            &["pcs 5 to 10 are the interpreter's: the resume point at pc 5 was closed with no guess to drop"
+                .to_string()][..]
+        )
+    );
+    assert_eq!(
+        said(&scale_marked(&[8], &[5], 2)),
+        [
+            "2 builds of it lost, so it is compiled with no guess",
+            "pcs 5 to 10 are the interpreter's: the resume point at pc 5 was closed",
+        ]
+    );
+}
+
+// ----- what a profile says a site's operands are (decision 0010, "Sites the plan is told of") -----
+
+/// `fn(a, b) { t = 0; for i in 0..3 { SITE; t = t + i }; return t }`:
+/// a loop of one site on the two arguments, whose types nothing
+/// proves, beside one add of proven ints.
+///
+/// ```text
+/// 0 loadint R2, 0
+/// 1 loadint R3, 0      the window: start,
+/// 2 loadint R4, 3        limit,
+/// 3 loadint R5, 1        step
+/// 4 forprep R3 -> the ret
+/// 5 steps 1, 1         <- the loop
+/// 6 SITE               its first instruction
+/// . add R2, R2, R6
+/// . forloop R3 -> 5
+/// . ret R2
+/// ```
+fn told_loop(site: Vec<Instr>) -> Module {
+    let turn = site.len() as i16 + 3;
+    let mut instrs = vec![
+        Instr::asbx(Op::LOADINT, 2, 0),
+        Instr::asbx(Op::LOADINT, 3, 0),
+        Instr::asbx(Op::LOADINT, 4, 3),
+        Instr::asbx(Op::LOADINT, 5, 1),
+        Instr::asbx(Op::FORPREP, 3, turn),
+        steps(1, 1),
+    ];
+    instrs.extend(site);
+    instrs.extend([
+        Instr::abc(Op::ADD, 2, 2, 6),
+        Instr::asbx(Op::FORLOOP, 3, -turn),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ]);
+    let mut f = function(10, 2, instrs);
+    f.constants = vec![Constant::Str("len".to_string())];
+    f.lists = vec![vec![Operand::Reg(0)]];
+    module(f)
+}
+
+/// Each form the plan can be told of: its name, the loop's site, the
+/// pc of the instruction the record is of, and the record that tells
+/// it.
+fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
+    let nop = || Instr::abc(Op::NOP, 0, 0, 0);
+    let strings = || operands(TagSet::STR, TagSet::STR);
+    vec![
+        (
+            "== on two strings",
+            vec![Instr::abc(Op::EQJ, 0, 1, 1)],
+            6,
+            strings(),
+        ),
+        (
+            "< on two strings",
+            vec![Instr::abc(Op::LTJ, 0, 1, 1)],
+            6,
+            strings(),
+        ),
+        (
+            "+ on two strings",
+            vec![Instr::abc(Op::ADD, 7, 0, 1)],
+            6,
+            strings(),
+        ),
+        (
+            "+ on two lists",
+            vec![Instr::abc(Op::ADD, 7, 0, 1)],
+            6,
+            operands(TagSet::LIST, TagSet::LIST),
+        ),
+        (
+            "a map read by a string",
+            vec![Instr::abc(Op::GETINDEX, 7, 0, 1), nop()],
+            6,
+            operands(TagSet::MAP, TagSet::STR),
+        ),
+        (
+            "a map written by a string",
+            vec![Instr::abc(Op::SETINDEX, 0, 1, 2), nop(), nop()],
+            6,
+            operands(TagSet::MAP, TagSet::STR),
+        ),
+        // The receiver moved to the call, the method, and an add of
+        // values of unknown type: with no profile the loop only just
+        // pays for the call of the runtime.
+        (
+            "a method of a map",
+            vec![
+                Instr::abc(Op::MOV, 7, 0, 0),
+                Instr::abc(Op::CALLM, 7, 0, 0),
+                Instr::abc(Op::ADD, 8, 1, 1),
+            ],
+            7,
+            Seen::Method {
+                receiver: TagSet::MAP,
+            },
+        ),
+        // The same call with the map where it lies: no move before it.
+        (
+            "a method of a map its list names",
+            vec![
+                Instr::abc(Op::CALLM_L, 7, 0, 0),
+                Instr::abc(Op::ADD, 8, 1, 1),
+            ],
+            6,
+            Seen::Method {
+                receiver: TagSet::MAP,
+            },
+        ),
+    ]
+}
+
+/// With no profile the plan takes a loop's inline forms on an estimate
+/// of how often they cover their operands. A profile that says a site's
+/// operands are ones its form never covers (two strings at a
+/// comparison or a `+`, two lists at a `+`, a map by a string, a map's
+/// method) gives the site its own figures, and a loop that would run
+/// slower than its bytecode is left: cig-compile #139's eight loops
+/// get no body in the first build made with their profile.
+#[test]
+fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
+    for (name, site, at, seen) in told_forms() {
+        let m = told_loop(site);
+        // With no profile: a body, entered at the loop, the site in it.
+        let plain =
+            bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, None).expect("bodies");
+        assert_eq!(plain.bodies.len(), 1, "{name}: {}", plain.report[0].why);
+        assert!(plain.report[0].native.contains(&at), "{name}");
+        // With the record: no body, and the report says the plan
+        // weighed it.
+        let told = profile_of(0, vec![(at, seen.clone())]);
+        let left = bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&told))
+            .expect("bodies");
+        assert!(left.bodies.is_empty(), "{name}");
+        assert!(left.report[0].weighed, "{name}");
+        assert_eq!(
+            left.report[0].why, "none of its loops would run faster as machine code",
+            "{name}"
+        );
+        // A record of two tags tells nothing: the plan with no profile.
+        // The second tag is one above the told one, so a reading that
+        // took a set's lowest tag would still be told.
+        let two = match &seen {
+            Seen::Operands { left, right } => operands(left.join(TagSet::CHAIN), *right),
+            Seen::Method { receiver } => Seen::Method {
+                receiver: receiver.join(TagSet::CHAIN),
+            },
+            other => other.clone(),
+        };
+        let mixed = profile_of(0, vec![(at, two)]);
+        assert_eq!(
+            planned_from(&m, Some(&mixed)),
+            planned_from(&m, None),
+            "{name}"
+        );
+        // A record of another pc, and of another function, tell
+        // nothing of this site.
+        let elsewhere = profile_of(0, vec![(at + 40, seen.clone())]);
+        assert_eq!(
+            planned_from(&m, Some(&elsewhere)),
+            planned_from(&m, None),
+            "{name}"
+        );
+        let other = profile_of(3, vec![(at, seen.clone())]);
+        assert_eq!(
+            planned_from(&m, Some(&other)),
+            planned_from(&m, None),
+            "{name}"
+        );
+        // The rule the tests build with weighs nothing: the same code
+        // with the record and without.
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            assert_eq!(
+                every(&m, arch, Some(&told)).code,
+                every(&m, arch, None).code,
+                "{name}"
+            );
+        }
+    }
+}
+
+/// A told site among enough proven work does not take the loop's
+/// machine code with it: the site is weighed, not barred.
+#[test]
+fn a_told_site_among_enough_native_work_stays_in_a_body() {
+    let mut site = vec![Instr::abc(Op::ADD, 7, 0, 1)];
+    site.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 2, 2, 6), 30));
+    let m = told_loop(site);
+    let told = profile_of(0, vec![(6, operands(TagSet::STR, TagSet::STR))]);
+    let out =
+        bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&told)).expect("bodies");
+    assert_eq!(out.bodies.len(), 1, "{}", out.report[0].why);
+    assert!(
+        out.report[0].native.contains(&7),
+        "the adds are machine code"
+    );
 }

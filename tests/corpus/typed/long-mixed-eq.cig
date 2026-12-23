@@ -1,0 +1,24 @@
+# `==` and `!=` across an int and a float in one function: the int is
+# converted first, so 1 == 1.0, and 2^53 + 1 equals the float 2^53 it
+# rounds to. The function counts what holds.
+pull agree(a, b) {
+  roll n = 0
+  if a == b {
+    n = n + 1
+  }
+  if a != b {
+    n = n + 2
+  }
+  if b == a {
+    n = n + 4
+  }
+  if a + 1 == b + 1 {
+    n = n + 8
+  }
+  snuff n
+}
+
+exhale agree(1, 1.0), agree(1, 2.0), agree(0, -0.0), agree(1, 1.5)
+exhale agree(9007199254740993, 9007199254740992.0)
+exhale agree(9007199254740992, 9007199254740992.0)
+exhale agree(2.0, 2), agree(2.5, 2)

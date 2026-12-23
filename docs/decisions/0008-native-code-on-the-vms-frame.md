@@ -57,7 +57,7 @@
 
 - **A type pass over the bytecode** gives, for each register at each instruction, the type it has on every path the bytecode can take: `int`, `float`, `bool`, `null`, or "anything". It is the lattice of [0005](0005-what-goes-native-first.md) and #34, read from the instructions' own rules (an `int` plus an `int` is an `int` or an error; a counted loop's variable is an `int`).
 - **A register proven to be a number or a bool is held in a machine register** while native code runs: no tag is tested, nothing is read from or written to the frame, and a loop of arithmetic is a loop of machine arithmetic.
-- **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it.
+- **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it. (Where somebody reads it again and the frame does not have it: "What is stored, and when", below.)
 - **Proven, never guessed.** #34 keeps speculation (types that a profile or the VM saw) apart from inference, and so does this: a body tests no guess. What is not proven is read with its tag (section 4).
 - **A proven type is still checked where it comes from the frame** (at a resume point, after a stretch the interpreter ran): one compare a register. A value of another type there is a defect in the type pass, and the run stops with an internal error naming the place: never a wrong answer ([0006](0006-native-code-in-a-program.md), section 5).
 - **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that.
@@ -171,6 +171,14 @@ Section 7 had a call go through the VM: the body returned at it, the VM's loop m
 
 **What this is not** is a call from native code to native code with no runtime between them. The callee still gets its frame from the VM's `call`, which costs about what it cost, so a loop whose work is a call of a small function gains what its arithmetic gains and no more. The next step runs a known small callee's instructions on the caller's own registers (a callee's frame starts at the caller's `R(A+1)`, so they are the same registers) and makes the callee's frame only where the interpreter is needed.
 
+**Amended with `callf` (2026-12-22, otmof-ops/cig-script#339).** Three statements above are no longer all of it, for a call of a `pull` that captures nothing, which the bytecode now writes as `callf A, B, K` (the callee by its index, no function value read):
+
+- **Section 2's "a call ... checks the arity and the depth".** At a `callf` the arity is checked when the function is verified (`callee-arity-mismatch`), not at the call; the depth and the stack's ceiling are still the call's (`E506`, `E514`). The pc after a `callf` is a resume point as the pc after a `call` is.
+- **Section 7's "where ... the lowering names the callee".** It does now: the callee of a `callf` is known when the body is compiled, always a `pull` with no upvalue and the right number of parameters. The direct call from a body to a typed entry, and the call from body to body without the VM, need no guess of the callee there. Neither is built; a `callf` still goes through the VM, left or carried.
+- **"A call is weighed": "the stretch, which the instruction that loads the callee usually shares".** A `callf` has no such instruction. Its stretch is the call alone unless a neighbor is the interpreter's too, and the ring of its loop has one item fewer. Carried, a `callf` is weighed at a figure of its own (`carry_index`, 0, where a `call`'s `carry` is 40): counted with the kit of `docs/research/data/plan-costs`, it costs no more than the stretch it is in, and the same call through a function value costs 64 units more.
+
+And one rule is new with it: **the generator has an answer for every opcode in one list, and declines a function that holds an instruction it has none for** (`ops::answer` in `cig-codegen`; the function gets no body and its reason names the instruction). Before, an opcode the bytecode gained fell through each pass's fallback and was compiled as an instruction that does nothing special, with no resume point after it and no register forgotten.
+
 ## What owns memory is asked for, and a loop over a list
 
 The section above ends on a limit: one guess that always fails takes its loop with it. The commonest such guess was not about a script's values at all. A `mov` of a list, or a number written over a register that still held a string from an earlier turn, is something machine code cannot do (the count such a value is shared and freed by is the runtime's), so the body had the interpreter run the instruction, and the runtime counted a failed guess (2026-11-25).
@@ -189,7 +197,7 @@ The section above ends on a limit: one guess that always fails takes its loop wi
 Two limits were left standing. A loop that reads a record's fields stayed bytecode (`nbody`, level with stage `b`), because a field read was a hash and a key compare only the interpreter did. And anything machine code had no form for cost a stretch, about 12 ns, or a failed guess, which is counted against the body.
 
 - **cig's runtime gives a map a shape.** Every map a script writes as a record has a number that every map has which got the same keys in the same order; maps of one shape have the same keys in the same places. The runtime keeps, for each field instruction, the shape of the last map it found the field in and the field's place there, in a cell a body can read (`ctx.sites`). It is a second layer over the entries, which are what they were: a map without a shape is looked up as before, and nothing a script can see changes.
-- **A field is one compare and a load.** The runtime's table gains `fields(reg)`: where a map's values lie, how far each is from the last, and its shape, held as a view like a list's. A `getfield` compares the shape with the one in its cell and copies the value at the cell's place; a `setfield` stores there. Both take a value that owns no memory. A map of another shape, of none, or a field that holds a string is the runtime's.
+- **A field is one compare and a load.** The runtime's table gains `fields(reg)`: where a map's values lie, how far each is from the last, and its shape, held as a view like a list's. A `getfield` compares the shape with the one in its cell and copies the value at the cell's place; a `setfield` stores there. Both take a value that owns no memory. A map of another shape, of none, or a field that holds a string is the runtime's. (Since cig-native's interface 3, 2026-12-23, the cell has how far the value lies from the map's first, where it had the place, and `fields` says the shape and the first value's address and no step: a map's values may lie as far apart as the runtime likes, and nothing is multiplied at an access.)
 - **`quick(pc)` is the runtime for one instruction.** It runs the instruction at `pc` where the frame stands, without the interpreter's loop: 1 when it ran, 0 when it did nothing, 2 when it raised. It never runs what jumps, counts a step or ends the frame. Two uses. The fall back of every form that tests its operands asks it before the interpreter, so a string where a number was guessed is a call, not a failed guess. And an instruction with no form at all (an upvalue, a string, a list or a map made, a builtin that calls no function of the script) is one such call, which the plan weighs against a stretch.
 - **`elem(dst, list, index)`** puts an item that owns memory in its register, so `for x in xs` is native whatever the items are. `iternext` keeps the loop's place in the loop's own registers, so it is the body's instruction, never `quick`'s.
 - **`math.sqrt`** of a number not below zero is a machine instruction: the one builtin with a form of its own.
@@ -222,3 +230,46 @@ A benchmark run the day after the list forms showed what one of them cost where 
 **Measured** (cycles of whole processes, pinned to one core, against this compiler before, on one runtime): `mandel` 0.66, `loop` 0.90, `fannkuch` 0.98, `richards` 0.98, and the 21 programs 0.976; instructions `mandel` 0.71 and `loop` 0.79, none more than 1.001.
 
 **What it leaves.** `nbody` barely moves (0.99): its temporaries are written by `+` and `*` on values read from fields, which may be strings for all the pass knows. That is the same missing fact as before, a type for what a field holds; with it those writes are plain too. A `mov` of a value that is not proven still carries its own call (`copy`), for the same reason and with the same cost to the loop around it.
+
+## What is stored, and when
+
+A held register is in the frame before anything else can read the frame (section 5). Until 2026-12-23 that was every held register, written at every such place. What it cost showed when the type pass learned what a few builtins give. `stick scale = int(args.get(0, "1"))`, the first line of many programs, then put an int in a machine register for the whole run, and each question the body asked the runtime stored it once more: `richards` went from 0.987 of its bytecode's instructions to 1.010, for knowing more.
+
+- **What nobody reads again is not stored.** A register that every way from here writes before it reads it (`src/live.rs`) stays in its machine register, and its place keeps an older value, which owns no memory and which nothing reads. A loop's turn no longer stores, on its way back to the loop's head, what it computed on the way. Decision [0010](0010-guesses-in-the-generator.md) (section 4) had this for a body that holds a guess; it is every body's now.
+- **What the frame has already is not stored again.** `src/unstored.rs` is a forward pass over the bytecode's flow. It says, for each instruction, which held registers may be in a machine register alone: the ones machine code has written since the last place that stored them. Where the runtime was asked, where the interpreter ran and where the body was entered, none is. Where two ways meet, one that either left unstored is unstored.
+- **A loop's limit is stored on the way in.** A turn is one piece of code for the first turn and for every other. A register the loop only reads, and that came to it unstored, would be stored by each turn's first question. So where every turn asks the runtime something, such registers are stored on the way into the loop. A loop that asks on some turns only stores nothing ahead: it may never ask.
+- **One list of what asks.** Whether an instruction's form asks the runtime on every way through it is one function's answer (`asks` in `body.rs`), which the emitter goes by and the pass reads. A form that asks only where its operands are not what it covers stores on that way alone.
+- **A build that looks.** A store that is wrongly left out leaves an old number in the frame, and a program shows that only if something reads it. `CIGCOMPILE_BODIES=every-audited` builds the same bodies with a compare at each place a store is left out, and stops with `Defect(pc)` where the frame has another value. `DIFF_AUDIT=1` makes the suite's test builds so, and CI runs them so on every script.
+
+**Measured** 2026-12-23: the 25 programs of cig-script's `bench/compute` under `cig run`, each with the native code `cig cherry warm` makes from the profile four of its own runs kept, by the generator before this section and after it, on one cig. User instructions, over those of the program's bytecode; the least of four runs.
+
+| program | before | after | after ÷ before |
+|---|---:|---:|---:|
+| `mandel` | 0.108 | 0.088 | 0.811 |
+| `loop` | 0.237 | 0.214 | 0.904 |
+| `richards` | 1.010 | 0.934 | 0.926 |
+| `nbody` | 0.383 | 0.361 | 0.941 |
+| `sieve` | 0.360 | 0.342 | 0.949 |
+| `fannkuch` | 0.296 | 0.285 | 0.962 |
+| `strings` | 0.912 | 0.885 | 0.970 |
+| `deltablue` | 0.406 | 0.395 | 0.974 |
+| `regex-ish` | 0.951 | 0.926 | 0.974 |
+| `lists` | 0.927 | 0.919 | 0.992 |
+| `csv` | 0.992 | 0.986 | 0.994 |
+| `words` | 0.958 | 0.953 | 0.995 |
+
+The other 13 are within 0.07% of what they were. Over the 25 the geometric mean goes from 0.657 to 0.640.
+
+**What it leaves.** Where a loop asks on some turns only, its limit is stored at each question.
+
+## Typed entries the plan leaves out, and a body nothing enters
+
+Until 2026-12-23 every specialization that qualified got a typed entry ([0005](0005-what-goes-native-first.md)), and a function could have an entry and a body. Counted on 2026-12-22 (`docs/research/data/plan-costs`, "Measured on 2026-12-23"), both cost where they do not pay.
+
+- **A call from the VM's loop into a typed entry costs more than the same call interpreted,** for a short callee: 247 machine instructions a call more for `pull one(n) { snuff n }`. The cost is the VM's side of the call (it finds the entry's row, reads the arguments, writes the result) and not the entry, which is 29 instructions. Over five straight callees the difference is 309.5 less 36.8 for each bytecode instruction of the callee, level at 8.4 instructions: in the plan's units, 113 less 13 an instruction (`entry` and `entry_instr` in `COSTS`).
+- **So under the plan's rule a specialization gets no typed entry when all of these hold** (`unpaying` in `qualify.rs`): one call of it runs 8 instructions or fewer (`13 x I <= 113`); nothing compiled calls it, itself included; and it calls nothing compiled. `I` is the function's length in bytecode instructions, with a loop's instructions counted as many times as a loop is taken to turn (`turns`), so no function with a loop is left out. A call from machine code into an entry is a machine call and pays at any length (three self calls of a 12-instruction function are 1,752 instructions ahead of the bytecode), so a short function that something compiled calls keeps its entry.
+- **A function whose every call in the module goes to its typed entry gets no body** (`entered` in `qualify.rs`). Such a body is entered by nothing: it costs 43 instructions a call beside the entry, and its bytes are loaded at every start. "Every call" is read from the IR: nothing reads the function as a value (its declaration's closure has one use, the slot it is declared into, and that slot is never loaded or stored), it is called at least once, and each call of it, in every specialization of the function the call is in, enters a specialization that is compiled. A call in code the inference did not reach counts as a call that enters none.
+- **Both are the plan's rule's.** Under `--rule every`, which the tests build with, everything that qualifies is compiled and every function gets a body, so every form and every way in still runs. `compile`, which has the IR alone, compiles every specialization that qualifies.
+- **Each says so in the report:** `one call of it runs 2 instructions and nothing compiled calls it: the call into a typed entry costs more than the entry saves under 9`, and `every call of it in the module goes to its typed entry, so it gets no body`.
+- **The suite holds both sides.** Its typed corpus keeps its small programs, which get no entry under the plan's rule and every entry under `--rule every`, and has 21 more whose functions pay (`tests/corpus/typed/long-*` and `called-*`: the same edges, in functions of 10 to 25 instructions or in small functions a compiled one calls), so that most typed programs still run native code as a build makes them.
+- **What it leaves.** A short function that something compiled calls is still entered from the bytecode too, at a loss there: not entering it from the VM is the runtime's choice, and needs the entry's size in its row. None of the 43 cases of the regret set has an entry or a body that either rule removes (the one entry among them is `fib`'s, which calls itself).

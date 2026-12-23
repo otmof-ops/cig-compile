@@ -1,0 +1,33 @@
+# Unary minus of i64::MIN overflows, in a function with other work
+# before and after it: at the first negation (the argument is the
+# least int), at the last statement (one above it), and at the second
+# negation (the greatest int, which the work between brings down to
+# the least).
+pull flip(x) {
+  roll a = x + 0
+  roll b = -a
+  roll c = b - 1
+  roll d = -c
+  roll e = d + b
+  snuff e - a
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+
+try {
+  exhale flip(small)
+} ashtray e {
+  exhale "caught", e.kind, e.message
+}
+try {
+  exhale flip(small + 1)
+} ashtray e {
+  exhale "caught", e.kind, e.message
+}
+try {
+  exhale flip(big)
+} ashtray e {
+  exhale "caught", e.kind, e.message
+}
+exhale flip(0), flip(1), flip(-1), flip(big - 1)

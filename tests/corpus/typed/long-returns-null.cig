@@ -1,0 +1,18 @@
+# A function that works and returns null on every way out.
+pull quiet(n) {
+  roll a = n + 1
+  roll b = a * 2
+  roll c = b - n
+  if c > 10 {
+    snuff
+  }
+  roll d = c + b
+  roll e = d - a
+  if e < 0 {
+    snuff
+  }
+  snuff
+}
+
+exhale quiet(0), quiet(1), quiet(20), quiet(-5)
+exhale quiet(3) == null

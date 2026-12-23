@@ -316,16 +316,17 @@ A map a script writes as a record has a **shape** in cig's runtime: a
 number every map has which got the same keys in the same order. Maps
 of one shape have the same keys in the same places, and the runtime
 keeps, for each field instruction, the shape of the last map it found
-its field in and the field's place there, in a cell machine code can
-read (`ctx.sites`, one cell a pc).
+its field in and how far the field's value lay from the map's first, in
+a cell machine code can read (`ctx.sites`, one cell a pc).
 
 - **It asks the runtime once** (`fields(ctx, reg)`) where the map's
-  values lie, how far each is from the last, and which shape the map
-  has, and keeps that (a view, as of a list) in machine registers.
+  first value lies and which shape the map has, and keeps that (a view,
+  as of a list) in machine registers.
 - **A read** compares the map's shape with the one in the
-  instruction's cell. When they are the same, the value is at the
-  cell's place: it copies the tag and the payload of a value that owns
-  no memory to the register. No hash, no key looked at.
+  instruction's cell. When they are the same, the value lies as far from
+  the map's first as the cell says: it copies the tag and the payload of
+  a value that owns no memory to the register. No hash, no key looked
+  at, nothing multiplied.
 - **A write** takes the same, a value that owns no memory, and a field
   that holds one that owns none, and stores where the field's value
   lies.

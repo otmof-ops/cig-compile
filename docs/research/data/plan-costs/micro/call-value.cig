@@ -1,0 +1,16 @@
+# The same call through a value (`call`): the function is moved into the call's window first, then the VM's call, carried.
+pull one(n) { snuff n }
+stick g = one
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  g(i)
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

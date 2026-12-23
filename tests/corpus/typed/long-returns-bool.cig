@@ -1,0 +1,14 @@
+# A function of several comparisons whose value is a bool on every way
+# out: orderings, an equality, `and`, `or` and `not`.
+pull inside(x, lo, hi) {
+  roll above = x >= lo
+  roll below = x <= hi
+  roll edge = x == lo or x == hi
+  roll both = above and below
+  roll strict = both and not edge
+  snuff strict or (lo > hi and x == lo)
+}
+
+exhale inside(5, 1, 9), inside(1, 1, 9), inside(9, 1, 9), inside(0, 1, 9)
+exhale inside(10, 1, 9), inside(3, 3, 3), inside(4, 5, 2), inside(5, 5, 2)
+exhale inside(0.5, 0, 1), inside(1.0, 0, 1)

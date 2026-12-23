@@ -171,6 +171,29 @@ A script with nothing that would run faster as native code is not
 this error: `--stage c` builds it as a stage `b` program and says why
 in a note.
 
+### `E1012 the runtime reads another bytecode`
+
+```
+error[E1012 usage]: tool.cig cannot be a stage b program: its runtime, cig
+  1.26.0 at /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig,
+  reads bytecode 2, and this cigcompile writes 3
+  = hint: pass the cig this cigcompile was built with, with --runtime
+    (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's
+    source, is it), or leave out --stage b for a stage a program, the one
+    this runtime runs
+```
+
+You built cigcompile from its source, and cig has changed its bytecode
+since its last release. The runtime is that release's: it has the version
+this cigcompile asks for, and it cannot read what this cigcompile writes.
+Nothing was written.
+
+`cargo build --release --target x86_64-unknown-linux-musl` makes
+`cig-runtime` beside `cigcompile`; pass that with `--runtime`, or leave it
+beside the compiler, where a build finds it. A released cigcompile never
+says this: it pins a released cig, and a test holds the two to one
+bytecode.
+
 ## While a program runs
 
 A compiled program is cig for its target, so its errors are cig's
