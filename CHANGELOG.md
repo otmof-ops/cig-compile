@@ -5,6 +5,32 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Making machine code costs what there is to compile** (#144, study B1).
+  Where the time of a compile goes was measured, and three things in it had
+  nothing to do with the code that came out:
+  - which registers a way out has to write was worked out for every pair of
+    instructions and registers. On a script of 13,000 lines that was half of
+    everything. It is worked out along the ways there are.
+  - Cranelift's verifier ran five times over each function in the compiler a
+    user has. It runs in every test build and in debug builds, and on typed
+    entries.
+  - `cig-cherry --versions` read its own file of 19 MB into memory to hash it.
+    It hashes it a piece at a time, with the hash `cig` takes of the file it
+    starts (BLAKE3), so that `cig` can see the two are one.
+
+  The machine code is the same, byte for byte. Over 26 programs making it
+  takes 0.76 of the cycles, on the long script 0.72, and `--versions` 0.36.
+- **The differential suite takes a list of back ends** (#144, P3):
+  `DIFF_BACKENDS=<name>,<name>` builds and warms every script with each,
+  holds each run to the interpreter and to the first back end's counts of
+  native code, and the bytes to each other where a name is given twice. There
+  is one to name today. `docs/what-a-back-end-emits.md` (P4) is the list of
+  everything a second one has to give before it can be the default.
+- **`and`, `or` and `not` in a condition are jumps in machine code too**, with
+  the cig-script this compiler is built from (otmof-ops/cig-script#376). A loop
+  that ends on `x * x + y * y > 4 or n == 50` made a truth value for each part
+  and tested it again. `mandel` takes 15% fewer machine instructions and 6%
+  fewer cycles.
 - **A call the runtime is seldom asked to make moves nothing out of a machine
   register any more** (#152; decision 0014). Behind nearly every instruction
   of native code lies a call for the case it does not cover. Those calls are

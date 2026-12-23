@@ -1,6 +1,6 @@
 # 0001. How CigCompile makes programs
 
-**Status:** accepted for stage A, which ships in 0.1.0. Stages B to D are the plan, decided again by measurement when each exists.
+**Status:** accepted for stage A, which ships in 0.1.0. Stages B to D are the plan, decided again by measurement when each exists. **Its choice of Cranelift for stage C is superseded by [0011](0011-our-own-back-end.md)** (2026-12-24): cig gets a back end of its own, and Cranelift stays beside it as the reference.
 **Issue:** #2 (design question 5 of CigarScript and CigCompile).
 
 ## The question
