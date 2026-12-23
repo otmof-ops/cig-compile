@@ -34,12 +34,12 @@
 #   in `src/digests.rs` moves, each of them fails until it has been
 #   looked at. A `build` row names the `stage` the build made.
 #
-# WHERE THEY WERE MEASURED. On 2026-12-23, on one x86-64 machine (Intel
+# WHERE THEY WERE MEASURED. On 2026-12-24, on one x86-64 machine (Intel
 # Core Ultra 7 255H, Linux 7.0), on a musl build of this tree and of the
 # cig it pins, three runs of the whole set one after another. Every
 # process was held to one performance core at nice -20, with
 # little else on the machine (load average 1 to 3 on 16 cores). The rows of
-# aarch64 are the nightly's of the same day, on GitHub's runner. A ratio
+# aarch64 are the nightly's of the day before, on GitHub's runner. A ratio
 # between the VM and native code is not the same on another CPU: the
 # nightly measures the whole set on GitHub's runners, on both machines, and
 # `.github/workflows/auto-gate.yml` is a report and not yet a gate until
@@ -47,14 +47,16 @@
 # alone has `arch = "aarch64"`).
 #
 # WHAT THE THREE RUNS SAID. Over the 25 programs, by the geometric mean of
-# the ratio to each one's best path, `cig run` was at 1.03, 1.04 and 1.03, a
-# plain build at 1.02, 1.01 and 1.02, and bytecode at 1.40. Twelve programs
-# were timed on native code their own runs had compiled (csv, fannkuch, fib,
-# lists, loop, mandel, nbody, regex-ish, richards, sieve, strings, words).
-# `richards` was on its bytecode until its fields of records in a list were
-# read where they lie (decision 0013): 1.05, 1.06 and 1.03 of its best path
-# now, whose bytecode is at 2.2 to 2.3. For five a compiler was asked and
-# nothing paid.
+# the ratio to each one's best path, `cig run` was at 1.04 in all three, a
+# plain build at 1.02, 1.02 and 1.03, and bytecode at 1.42 to 1.43. Twelve
+# programs were timed on native code their own runs had compiled (csv,
+# fannkuch, fib, lists, loop, mandel, nbody, regex-ish, richards, sieve,
+# strings, words), and for five a compiler was asked and nothing paid. The
+# third is a fourth: in the run before it `burn-big`, which writes to the
+# disk, took seven times its time on two sides.
+#
+# What is left of `cig run`'s gaps is its start, which programs of one
+# millisecond show: it is 0.12 to 0.15 ms longer than a compiled program's.
 #
 # WHAT WENT. `richards`' build on aarch64: the runtime's share and free of
 # each record was its cause. `orchestrate`'s run on aarch64: cig hashed the
@@ -70,7 +72,7 @@
 side = "run"
 program = "deltablue"
 cig = "main"
-most = 1.6  # measured 1.26
+most = 1.7  # measured 1.30
 cause = "no function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: 1.0 ms and 0.8. Asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). The start is 0.08 ms of it"
 
 [[gap]]
@@ -80,6 +82,20 @@ arch = "aarch64"
 cig = "main"
 most = 1.5  # measured 1.19, on GitHub's arm64 runner in one run
 cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, both on native code. `warmed` is where `run` is (2.8 ms)"
+
+[[gap]]
+side = "run"
+program = "loop"
+cig = "main"
+most = 1.4  # measured 1.09
+cause = "the start of `cig run` against a compiled program's, as `richards`: 1.2 ms and 1.1, both on native code"
+
+[[gap]]
+side = "run"
+program = "richards"
+cig = "main"
+most = 1.5  # measured 1.14
+cause = "the start of `cig run` against a compiled program's, about 0.15 ms and most of it in the kernel (60 system calls and 55 page faults more: version pins, the keys of the module and of its native code, the runs' history). `warmed` is where `run` is. Both run native code, in 1.1 ms and 1.0; the program was over 2 ms until decision 0013, and the start did not show"
 
 [[gap]]
 side = "run"

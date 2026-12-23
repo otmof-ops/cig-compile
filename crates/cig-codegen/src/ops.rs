@@ -115,6 +115,7 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::LISTOF
         | Op::MAPOF
         | Op::GETUP
+        | Op::SETUP
         | Op::CELLGET
         | Op::STEPS => Answer::Inline,
         Op::LOADG
@@ -122,7 +123,6 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::POWK
         | Op::ITERPREP
         | Op::CLOSURE
-        | Op::SETUP
         | Op::CELLNEW
         | Op::CELLSET
         | Op::TRY_ENTER
