@@ -205,6 +205,10 @@ const HLP_FIELDS: i32 = cig_native::layout::HELPERS_FIELDS as i32;
 const HLP_QUICK: i32 = cig_native::layout::HELPERS_QUICK as i32;
 const HLP_ELEM: i32 = cig_native::layout::HELPERS_ELEM as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
+/// In a field instruction's site cell: the shape, and the distance of the
+/// field's value from the map's first.
+const SITE_SHAPE: i32 = cig_native::layout::FIELD_SHAPE as i32;
+const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
 // The 64-bit layout, whatever the host: the code made here is x86-64 or
@@ -1282,13 +1286,11 @@ fn compile_one(
             known: b.declare_var(types::I8),
             first: b.declare_var(ptr),
             shape: b.declare_var(types::I64),
-            step: b.declare_var(types::I64),
         };
         let no = b.ins().iconst(types::I8, 0);
         b.def_var(view.known, no);
         b.def_var(view.first, null);
         b.def_var(view.shape, zero);
-        b.def_var(view.step, zero);
         maps.insert(map, view);
     }
 
@@ -1493,15 +1495,14 @@ struct View {
 }
 
 /// A map's values as machine code has them in view: the runtime said
-/// where the first lies, how far each is from the last, and which shape
-/// the map has. It holds as long as a list's view does.
+/// where the first lies and which shape the map has. It holds as long as
+/// a list's view does.
 #[derive(Clone, Copy)]
 struct MapView {
-    /// 1 while the three below hold.
+    /// 1 while the two below hold.
     known: Variable,
     first: Variable,
     shape: Variable,
-    step: Variable,
 }
 
 /// An operand guess while its instruction is emitted.
@@ -2072,14 +2073,14 @@ impl Emit<'_> {
     /// that has a shape, or the instruction has not found its field in
     /// a map of that shape yet.
     ///
-    /// The runtime says where the map's values lie, how far each is
-    /// from the last, and which shape the map has (`fields`, asked when
-    /// they are not in view). Maps of one shape have the same keys in
-    /// the same places, and the function keeps, for each field
-    /// instruction, the shape of the last map it found its field in
-    /// and the field's place there (`ctx.sites`, written by the runtime
-    /// when it runs the instruction). When that shape is this map's,
-    /// the value is at that place: one compare, with no key looked at.
+    /// The runtime says where the map's values lie and which shape the
+    /// map has (`fields`, asked when they are not in view). Maps of one
+    /// shape have the same keys in the same places, and the function
+    /// keeps, for each field instruction, the shape of the last map it
+    /// found its field in and how far the field's value lay from the
+    /// map's first (`ctx.sites`, written by the runtime when it runs the
+    /// instruction). When that shape is this map's, the value lies as
+    /// far from its first: one compare, with no key looked at.
     fn site(
         &mut self,
         b: &mut FunctionBuilder,
@@ -2108,32 +2109,26 @@ impl Emit<'_> {
         b.switch_to_block(yes);
         let ctx = b.use_var(self.ctx);
         let first = b.ins().load(self.ptr, flags(), ctx, CTX_LEFT);
-        let right = b.ins().load(types::I64, flags(), ctx, CTX_RIGHT);
-        let low = b.ins().ireduce(types::I32, right);
-        let shape = b.ins().uextend(types::I64, low);
-        let step = b.ins().ushr_imm_u(right, 32);
+        let shape = b.ins().load(types::I64, flags(), ctx, CTX_RIGHT);
         b.def_var(view.first, first);
         b.def_var(view.shape, shape);
-        b.def_var(view.step, step);
         let one = b.ins().iconst(types::I8, 1);
         b.def_var(view.known, one);
         b.ins().jump(have, &[]);
         b.switch_to_block(have);
-        // What the instruction last found: the shape in the high half,
-        // the place in the low. Zero, no shape, until it found one.
+        // What the instruction last found: a shape, zero (none) until it
+        // found one, and the field's distance.
         let ctx = b.use_var(self.ctx);
         let sites = b.ins().load(self.ptr, flags(), ctx, CTX_SITES);
-        let found = b.ins().load(types::I64, flags(), sites, cell);
-        let of = b.ins().ushr_imm_u(found, 32);
+        let of = b.ins().uload32(flags(), sites, cell + SITE_SHAPE);
         let shape = b.use_var(view.shape);
         let same = b.ins().icmp(IntCC::Equal, of, shape);
         let ok = b.create_block();
         b.ins().brif(same, ok, &[], fb, &[]);
         b.switch_to_block(ok);
-        let low = b.ins().ireduce(types::I32, found);
-        let place = b.ins().uextend(types::I64, low);
-        let step = b.use_var(view.step);
-        let offset = b.ins().imul(place, step);
+        let offset = b
+            .ins()
+            .uload16(types::I64, flags(), sites, cell + SITE_OFFSET);
         let first = b.use_var(view.first);
         Ok(b.ins().iadd(first, offset))
     }

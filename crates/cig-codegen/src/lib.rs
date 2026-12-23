@@ -668,13 +668,50 @@ pub fn script_section_auto(
     mode: Mode,
     profile: &Profile,
 ) -> Result<(ScriptSection, Judged), Error> {
+    script_section_kept(lowered, arch, mode, profile, None)
+}
+
+/// [`script_section_auto`] with the rule of volume's answers given and
+/// not weighed: `left_out(round, function)` says of each function the
+/// rule would set against its figures (a root, by its index in the
+/// module) whether it is left out, in each round of making and judging.
+/// Everything else is [`script_section_auto`]'s: what compiled code calls
+/// stays with its caller, a function whose entry is left out is planned
+/// again as one that has none, and what is kept is compiled as the plan
+/// compiles it. The profile gives the guesses and no volume: every body
+/// the plan gives is made, and the script always counts as paying.
+///
+/// For the differential suite alone, which builds a script with part of
+/// what the plan compiles left out, as the rule leaves out what does not
+/// pay, from profiles that hold no volume. Nothing a user can reach
+/// calls it.
+#[doc(hidden)]
+pub fn script_section_leaving(
+    lowered: &cigscript::lower::Lowered,
+    arch: Arch,
+    mode: Mode,
+    profile: &Profile,
+    left_out: &dyn Fn(u32, u32) -> bool,
+) -> Result<(ScriptSection, Judged), Error> {
+    script_section_kept(lowered, arch, mode, profile, Some(left_out))
+}
+
+/// [`script_section_auto`], and [`script_section_leaving`] where `told`
+/// says what is left out.
+fn script_section_kept(
+    lowered: &cigscript::lower::Lowered,
+    arch: Arch,
+    mode: Mode,
+    profile: &Profile,
+    told: Option<&dyn Fn(u32, u32) -> bool>,
+) -> Result<(ScriptSection, Judged), Error> {
     let Read {
         types,
         index,
         module,
         parsed,
     } = read(lowered)?;
-    if profile.quantum == 0 {
+    if profile.quantum == 0 && told.is_none() {
         let nothing = ScriptSection {
             section: empty_section(arch, module),
             entries: Vec::new(),
@@ -693,9 +730,13 @@ pub fn script_section_auto(
     let mut barred: BTreeSet<FuncId> = BTreeSet::new();
     let mut made = compile_knowing(cir, &types, &index, module, arch, Some(&runs), &barred)?;
     let mut called = entered(cir, &types, &index, &made);
-    let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
+    let worth = |func: u32, rings: &[plan::Ring]| {
+        told.is_some() || pays::Rule::worth_weighing(&volumes, func, rings)
+    };
     let mut bodied = body::bodies_worth(&parsed, arch, mode, profile, &called, &worth)?;
     let by_index: BTreeMap<u32, FuncId> = index.iter().map(|(func, at)| (*at, *func)).collect();
+    // The rounds of making and judging, counted for who is told.
+    let mut round = 0u32;
     // What was compiled to be weighed: the bodies, and the entries of
     // the first round.
     let compiled = (bodied.code.len() + made.section.code.len()) as u64;
@@ -715,7 +756,13 @@ pub fn script_section_auto(
         }
         let rule = pays::Rule::new(&volumes, &bodied.rings);
         let calls = entry_calls(&types, &index, &made);
-        let (judged, alone) = rule.judge(&parts, compiled, &calls);
+        let (judged, alone) = match told {
+            None => rule.judge(&parts, compiled, &calls),
+            Some(left_out) => {
+                rule.judge_told(&parts, compiled, &calls, &|func| left_out(round, func))
+            }
+        };
+        round += 1;
         // The entries of a function that is left out go. What they
         // called is then what the VM calls, and a function all of
         // whose calls went to its entry is one the plan may give a

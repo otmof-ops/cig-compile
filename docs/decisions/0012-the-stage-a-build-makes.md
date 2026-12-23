@@ -66,6 +66,17 @@ faster costs more than it protects.
    (`src/digests.rs`), so that it never sends a user to fetch a runtime
    that would not help, and `cigcompile targets` says the stage a build
    gets on each target.
+7. **No program carries bytecode its runtime cannot read** (2026-12-23).
+   This repository's `main` pins cig's source between two releases of
+   cig, and that source has the version of the release before it. When it
+   changed its bytecode (format 3), a plain build still took the release's
+   runtime, whose version matched, and the program ended at its start with
+   `E1050`. A cig now says which bytecode it reads beside its stages, and
+   a build asks. On a runtime that reads another one, the best stage that
+   can be had is `a`: the program works, and a note says why it is not
+   more and which runtime gives more (point 2). `--stage b` and `--stage
+   c` are `E1012`. In a release it cannot happen, and a test says so where
+   the pin is a tag.
 
 ## What stays exact
 

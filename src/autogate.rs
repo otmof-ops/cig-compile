@@ -112,6 +112,9 @@ pub struct Program {
     pub not_judged: Vec<(String, String)>,
     /// The stage the plain build made (`a`, `b` or `c`).
     pub stage: Option<String>,
+    /// What cig said of the native code `run` was timed with, where it
+    /// was asked: a word for the table, and the sentence under it.
+    pub warmed: Option<(String, String)>,
 }
 
 impl Program {
@@ -1008,6 +1011,9 @@ pub fn render(
                 best.map_or("-".to_string(), |b| b.0.to_string()),
                 cell(p, "run", ms),
                 verdict(&p.name, "run"),
+                p.warmed
+                    .as_ref()
+                    .map_or("-".to_string(), |(word, _)| word.clone()),
                 cell(p, "build", ms),
                 p.stage.clone().unwrap_or_else(|| "-".into()),
                 verdict(&p.name, "build"),
@@ -1023,6 +1029,7 @@ pub fn render(
             "best path",
             "run ms",
             "run",
+            "warmed itself",
             "build ms",
             "stage",
             "build",
@@ -1031,7 +1038,7 @@ pub fn render(
         markdown,
     ));
     out.push_str(
-        "\nEach cell is the median and, in brackets, its ratio to the program's best path. `stage` is the stage the plain build made.\n",
+        "\nEach cell is the median and, in brackets, its ratio to the program's best path. `warmed itself` is whether `run` was timed with native code its own runs had compiled, as cig says. `stage` is the stage the plain build made.\n",
     );
     if !run.first.is_empty() {
         let rows: Vec<Vec<String>> = run
@@ -1148,6 +1155,15 @@ pub fn render(
             })
             .collect::<Vec<_>>()
     };
+    by_reason(
+        &mut out,
+        "What `run` was timed with, as cig says of its home:",
+        run.programs.iter().filter_map(|p| {
+            let (_, said) = p.warmed.as_ref()?;
+            Some(("run".to_string(), said.clone(), p.name.clone()))
+        }),
+        &code,
+    );
     by_reason(
         &mut out,
         "Timed, and no path:",
@@ -1284,6 +1300,56 @@ mod tests {
     /// As noisy, and its fastest sample is 1.5 times the best: no overlap.
     fn noisy_and_apart() -> Timing {
         timed(&[150.0, 260.0, 200.0, 210.0, 190.0, 280.0, 205.0])
+    }
+
+    /// What cig said `run` was timed with is a column of the table, and
+    /// under it the programs by what was said; a program nothing was
+    /// asked about has a dash and no line.
+    #[test]
+    fn the_report_says_what_run_was_timed_with() {
+        let said = |word: &str, sentence: &str| Some((word.to_string(), sentence.to_string()));
+        let mut hot = with_users("hot", about(100.0), about(100.0));
+        hot.warmed = said("yes", "timed with native code of its own");
+        let mut also = with_users("also", about(100.0), about(100.0));
+        also.warmed = said("yes", "timed with native code of its own");
+        let mut cold = with_users("cold", about(100.0), about(100.0));
+        cold.warmed = said("no", "no compiler was asked: its runs kept no profile");
+        let unasked = with_users("unasked", about(100.0), about(100.0));
+        let run = a_run(vec![hot, also, cold, unasked]);
+        let r = decide(&run, &Gaps::default());
+        let text = render(&run, &r, &Gaps::default(), &[], true);
+        assert!(
+            text.contains("| run ms | run | warmed itself | build ms |"),
+            "{text}"
+        );
+        assert!(text.contains("| `hot` | "), "{text}");
+        let row = |name: &str| {
+            text.lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("no row for {name}:\n{text}"))
+                .to_string()
+        };
+        assert!(
+            row("hot").contains("| held | yes | 100.0 (1.00) |"),
+            "{text}"
+        );
+        assert!(
+            row("cold").contains("| held | no | 100.0 (1.00) |"),
+            "{text}"
+        );
+        assert!(
+            row("unasked").contains("| held | - | 100.0 (1.00) |"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nWhat `run` was timed with, as cig says of its home:\n\n- `run`: timed with native code of its own (`hot`, `also`)\n- `run`: no compiler was asked: its runs kept no profile (`cold`)\n"),
+            "{text}"
+        );
+        // Nothing asked of any program: no such list.
+        let run = a_run(vec![with_users("p", about(100.0), about(100.0))]);
+        let r = decide(&run, &Gaps::default());
+        let text = render(&run, &r, &Gaps::default(), &[], false);
+        assert!(!text.contains("What `run` was timed with"), "{text}");
     }
 
     #[test]
@@ -1550,7 +1616,7 @@ mod tests {
         let sides: Vec<&str> = means.iter().map(|m| m.0).collect();
         assert_eq!(sides, ["bytecode", "compiled", "run"]);
         let text = render(&run, &r, &Gaps::default(), &[], true);
-        assert!(text.contains("| `p` | 120.0 (1.09) | absent | 110.0 (1.00) | compiled | 112.0 (1.02) | held | absent | - | ABSENT |"), "{text}");
+        assert!(text.contains("| `p` | 120.0 (1.09) | absent | 110.0 (1.00) | compiled | 112.0 (1.02) | held | - | absent | - | ABSENT |"), "{text}");
         assert!(
             text.contains("- `warmed`: this cig has no `cherry` command (`p`)"),
             "{text}"
@@ -1596,7 +1662,7 @@ mod tests {
         assert_eq!(l.best, Some(("compiled".to_string(), 110.0)));
         assert_eq!(l.verdict, Verdict::Held);
         let text = render(&run, &r, &Gaps::default(), &[], true);
-        assert!(text.contains("| `p` | 120.0 (1.09) | 90.0 (no path) | 110.0 (1.00) | compiled | 112.0 (1.02) | held | 111.0 (1.01) | b | held |"), "{text}");
+        assert!(text.contains("| `p` | 120.0 (1.09) | 90.0 (no path) | 110.0 (1.00) | compiled | 112.0 (1.02) | held | - | 111.0 (1.01) | b | held |"), "{text}");
         assert!(
             text.contains("Timed, and no path:\n\n- `warmed`: nothing to warm (`p`)"),
             "{text}"

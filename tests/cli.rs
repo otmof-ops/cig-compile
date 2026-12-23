@@ -1216,15 +1216,55 @@ fn refused_here(o: &Output) {
     assert!(err.contains("leave out --stage c: a build for "), "{err}");
 }
 
-/// The stages cig's pinned release runs: `STAGES` in `src/digests.rs`.
+/// The stages of this compiler's programs that cig's pinned release runs:
+/// `STAGES` in `src/digests.rs`, and stage a alone where `BYTECODE` there
+/// is not the version this compiler writes.
 fn pinned_stages() -> String {
+    if pinned_bytecode() != BYTECODE {
+        return "a".to_string();
+    }
+    pinned("STAGES: &str")
+}
+
+/// The bytecode this compiler writes.
+const BYTECODE: u32 = cigscript::cig_bytecode::FORMAT_VERSION as u32;
+
+/// The bytecode cig's pinned release reads.
+fn pinned_bytecode() -> u32 {
+    pinned("BYTECODE: u32").parse().expect("a number")
+}
+
+/// The value of a constant of `src/digests.rs`.
+fn pinned(name: &str) -> String {
     let digests = repo_text("src/digests.rs");
+    let start = format!("pub const {name} = ");
     digests
         .lines()
-        .find_map(|l| l.strip_prefix("pub const STAGES: &str = \""))
-        .and_then(|rest| rest.strip_suffix("\";"))
-        .expect("src/digests.rs says the stages")
+        .find_map(|l| l.strip_prefix(&start))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .unwrap_or_else(|| panic!("src/digests.rs has no {name}"))
+        .trim_matches('"')
         .to_string()
+}
+
+/// A copy of this build's runtime that says it reads the bytecode before
+/// this one: a cig of the pinned version from another source.
+fn a_runtime_that_reads_another_bytecode(s: &Sandbox) -> PathBuf {
+    let mut runtime = fs::read(RT).unwrap();
+    let mark = format!("\0cig-runtime-bytecode={BYTECODE}\0");
+    let at = runtime
+        .windows(mark.len())
+        .position(|w| w == mark.as_bytes())
+        .expect("this build's runtime says the bytecode it reads");
+    runtime[at + mark.len() - 2] -= 1;
+    let other = s.exe("other-cig");
+    fs::write(&other, &runtime).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    other
 }
 
 /// A script with a function that compiles to native code (`fib`) and
@@ -1999,6 +2039,98 @@ fn stage_c_on_a_runtime_that_does_not_run_it_is_refused_and_nothing_is_written()
     assert!(!s.exe("new").exists());
 }
 
+/// A runtime of the pinned version that reads another bytecode than this
+/// compiler writes: cig's release, for a cigcompile built from its source
+/// between two releases of cig. It cannot run a program that carries
+/// bytecode, so with no flag the program is a stage a one that works, with
+/// one note that says why and names the runtime that gives more; `--stage
+/// b` and `--stage c` are refused (E1012), and nothing is written.
+#[test]
+fn a_runtime_that_reads_another_bytecode_gets_no_program_it_cannot_run() {
+    let s = Sandbox::new();
+    s.write("typed.cig", TYPED);
+    let other = a_runtime_that_reads_another_bytecode(&s);
+    let at = fs::canonicalize(&other).unwrap();
+    let other = other.to_str().unwrap();
+    let why = format!(
+        "its runtime, cig {} at {}, reads bytecode {}, and this cigcompile writes {BYTECODE}",
+        cigscript::VERSION,
+        at.display(),
+        BYTECODE - 1
+    );
+    let built = s.cc(&["build", "typed.cig", "--runtime", other]);
+    let (out, err) = (ok(&built), text(&built.stderr));
+    assert!(out.contains("stage a)") && !out.contains("native"), "{out}");
+    assert_eq!(
+        record_of(&s.exe("typed")).stage,
+        cigscript::program::Stage::A
+    );
+    assert_eq!(
+        text(&s.prog(&exe_name("typed"), &[]).stdout),
+        "fib = 6765\n"
+    );
+    let notes: Vec<&str> = err.lines().filter(|l| l.starts_with("note:")).collect();
+    assert_eq!(notes.len(), 1, "{err}");
+    assert!(
+        notes[0].starts_with(&format!(
+            "note: typed.cig is a stage a program: {why}; for a faster one, pass the cig this cigcompile was built with, with --runtime (cig-runtime, built for "
+        )),
+        "{err}"
+    );
+    // Asked for, a stage it cannot run is refused before anything is
+    // written, for a file and for a folder.
+    s.write("proj/a.cig", TYPED);
+    for stage in ["b", "c"] {
+        let refused = s.cc(&[
+            "build",
+            "typed.cig",
+            "--stage",
+            stage,
+            "--runtime",
+            other,
+            "-o",
+            &exe_name("new"),
+        ]);
+        let err = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(3), "{err}");
+        assert!(!s.exe("new").exists());
+        // A machine that loads no native code says that of stage c.
+        if stage == "b" || NATIVE {
+            assert!(
+                err.contains("E1012")
+                    && err.contains(&format!(
+                        "typed.cig cannot be a stage {stage} program: {why}\n"
+                    ))
+                    && err.contains(&format!(
+                        ", or leave out --stage {stage} for a stage a program, the one this runtime runs\n"
+                    )),
+                "{err}"
+            );
+        }
+        let folder = s.cc(&["build", "proj", "--stage", stage, "--runtime", other]);
+        assert_eq!(folder.status.code(), Some(3), "{}", text(&folder.stderr));
+        assert!(!s.path().join("proj/bin").exists());
+    }
+    // `--stage a` is what it is on every runtime: no note.
+    let asked = s.cc(&["build", "typed.cig", "--stage", "a", "--runtime", other]);
+    ok(&asked);
+    assert!(!text(&asked.stderr).contains("note:"));
+    // `targets` says so of this machine, where that is its runtime.
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cigcompile"));
+    s.env(&mut c);
+    let said = c
+        .env("CIGCOMPILE_RUNTIME", other)
+        .args(["--json", "targets"])
+        .output()
+        .unwrap();
+    for t in ok(&said).lines() {
+        let t: serde_json::Value = serde_json::from_str(t).unwrap();
+        if t["this_machine"] == true {
+            assert_eq!(t["stage"], "a", "{t}");
+        }
+    }
+}
+
 /// With no flag, a runtime that runs no stage c program gets the stage b
 /// program. Where this machine loads native code and the script has
 /// something to compile, one note says the runtime is why and names a
@@ -2404,8 +2536,12 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
             .unwrap_or_else(|| panic!("{triple}: {json:?}"));
         // This machine's runtime is this build's, which runs stage c;
         // another machine's is the pinned release.
-        let runs_c = j["this_machine"] == true || pinned.contains('c');
-        let stage = if native && runs_c { "c" } else { "b" };
+        let runs = |stage| j["this_machine"] == true || pinned.contains(stage);
+        let stage = match () {
+            _ if native && runs('c') => "c",
+            _ if runs('b') => "b",
+            _ => "a",
+        };
         assert_eq!(j["stage"], stage, "{j}");
         assert!(
             line(triple).contains(&format!(" stage {}  ", stage.to_uppercase())),
@@ -2460,9 +2596,13 @@ fn fetch_says_the_stages_the_kept_runtime_runs() {
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
     fs::copy(&asset, &kept).unwrap();
     let pinned = pinned_stages();
+    let reads = pinned_bytecode();
     let said = match pinned.as_str() {
-        "ab" => "runs stages a and b",
-        _ => "runs stages a, b and c",
+        "a" => format!(
+            "runs stage a (it reads bytecode {reads}, and this cigcompile writes {BYTECODE})"
+        ),
+        "ab" => "runs stages a and b".to_string(),
+        _ => "runs stages a, b and c".to_string(),
     };
     let out = ok(&s.cc(&["fetch", "--target", "x86_64-unknown-linux-musl"]));
     assert!(
@@ -2472,6 +2612,7 @@ fn fetch_says_the_stages_the_kept_runtime_runs() {
     let json = ok(&s.cc(&["--json", "fetch", "--target", "x86_64-unknown-linux-musl"]));
     let j: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
     assert_eq!(j["stages"], pinned.as_str(), "{j}");
+    assert_eq!(j["bytecode"], reads, "{j}");
     assert!(
         j["runtime"].as_str().is_some_and(|p| p.ends_with("cig")),
         "{j}"

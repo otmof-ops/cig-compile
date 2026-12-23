@@ -673,6 +673,33 @@ impl<'a> Rule<'a> {
         compiled: u64,
         calls: &BTreeMap<u32, BTreeSet<u32>>,
     ) -> (Judged, BTreeSet<u32>) {
+        self.judge_by(parts, compiled, calls, None)
+    }
+
+    /// [`Rule::judge`], with each root's answer given and not weighed:
+    /// `left_out` says of a root whether it goes. What compiled code
+    /// calls stays with a root that reaches it, the roots that go are
+    /// given back, and the whole counts as paying wherever any code is
+    /// kept. The figures are the profile's all the same, and say
+    /// nothing where it has no volume
+    /// ([`crate::script_section_leaving`]).
+    pub(crate) fn judge_told(
+        &self,
+        parts: &BTreeMap<u32, Parts>,
+        compiled: u64,
+        calls: &BTreeMap<u32, BTreeSet<u32>>,
+        left_out: &dyn Fn(u32) -> bool,
+    ) -> (Judged, BTreeSet<u32>) {
+        self.judge_by(parts, compiled, calls, Some(left_out))
+    }
+
+    fn judge_by(
+        &self,
+        parts: &BTreeMap<u32, Parts>,
+        compiled: u64,
+        calls: &BTreeMap<u32, BTreeSet<u32>>,
+        told: Option<&dyn Fn(u32) -> bool>,
+    ) -> (Judged, BTreeSet<u32>) {
         let byte = Milli::from(FIGURES.byte_milli);
         let with_entry: BTreeSet<u32> = parts
             .iter()
@@ -721,7 +748,13 @@ impl<'a> Rule<'a> {
                 l += lo;
                 bytes = bytes.saturating_add(bo);
             }
-            pays_by_root.insert(func, clears(s, l));
+            pays_by_root.insert(
+                func,
+                match told {
+                    Some(left_out) => !left_out(func),
+                    None => clears(s, l),
+                },
+            );
             whole_of.insert(func, (s, bytes));
         }
         let kept = |func: u32| match pays_by_root.get(&func) {
@@ -747,6 +780,7 @@ impl<'a> Rule<'a> {
             }
             let why = match (pays, whole_of.get(func)) {
                 (true, _) => String::new(),
+                (false, Some(_)) if told.is_some() => "it was told to be left out".to_string(),
                 (false, Some((whole, all))) => why_not(*whole, *all, self.volumes.counts(*func)),
                 (false, None) => "what calls its typed entry is left out".to_string(),
             };
@@ -774,10 +808,11 @@ impl<'a> Rule<'a> {
                 .saturating_add(f.keep_byte_milli.saturating_mul(code) / 1_000);
         }
         let pays = code > 0
-            && clears(
-                Milli::from(f.runs) * (saves - carries),
-                Milli::from(costs) * 1_000,
-            );
+            && (told.is_some()
+                || clears(
+                    Milli::from(f.runs) * (saves - carries),
+                    Milli::from(costs) * 1_000,
+                ));
         if !pays {
             for w in functions.iter_mut().filter(|w| w.compiled) {
                 w.compiled = false;

@@ -64,7 +64,21 @@ pub enum Side {
     /// regions the marks take (decision 0010, section 5). Three builds
     /// a script ([`MARKS`]).
     Marks,
+    /// From the recorded profile, as the plan builds the script (its
+    /// typed entries and its bodies), with a seeded half of what the
+    /// plan compiles left out ([`leaving_some_out`]), as `cig-cherry
+    /// --auto` leaves out what does not pay: a function compiled where
+    /// one it calls is not, and one that is not where what it calls is
+    /// ([`SOME`]).
+    SomeLeft,
 }
+
+/// The build of [`Side::SomeLeft`]: what it is called in a row, and the
+/// folder its program is written in, after `prog-`.
+pub const SOME: (&str, &str) = (
+    "c (the plan's build from a profile, some functions left out)",
+    "c-profile-some",
+);
 
 /// The builds of [`Side::Marks`]: what each is called in a row, the
 /// folder its program is written in, after `prog-`, the rule
@@ -146,6 +160,7 @@ impl Side {
             Side::Each => EACH[0].0,
             Side::Plan => PLAN[0].0,
             Side::Marks => MARKS[0].0,
+            Side::SomeLeft => SOME.0,
         }
     }
 
@@ -157,6 +172,7 @@ impl Side {
             Side::Each => EACH[0].1,
             Side::Plan => PLAN[0].1,
             Side::Marks => MARKS[0].1,
+            Side::SomeLeft => SOME.1,
         }
     }
 }
@@ -179,7 +195,8 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
             "each" => Side::Each,
             "plan" => Side::Plan,
             "marks" => Side::Marks,
-            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan or marks"),
+            "some" => Side::SomeLeft,
+            other => panic!("DIFF_PROFILE names `{other}`: seen, lies, each, plan, marks or some"),
         })
         .collect();
     if sides.is_empty() {
@@ -327,6 +344,156 @@ fn audited(module: &[u8], profile: Option<&Profile>, rule: &str) -> Result<Vec<u
     cig_codegen::body_section_as(&verified, hash, rule, arch, held(), profile)
         .map(|made| made.bytes)
         .map_err(|e| format!("the audited build failed: {e}"))
+}
+
+/// The seed of a script's build with some functions left out: the first
+/// eight bytes of the sha256 of its name. A script has the same seed in
+/// every run, so a run repeats, and the suite prints it with what was
+/// left out.
+pub fn seed_of(script: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(script.as_bytes());
+    u64::from_le_bytes(hash[..8].try_into().expect("eight bytes"))
+}
+
+/// Whether the build of `seed` leaves `func` out in `round` of the
+/// generator's making and judging: one bit of the sha256 of the three,
+/// so half of what is asked about goes, and the answer is drawn again
+/// in each round, as the rule of volume weighs again what a round
+/// changed.
+pub fn left_out(seed: u64, round: u32, func: u32) -> bool {
+    use sha2::{Digest, Sha256};
+    let mut said = Sha256::new();
+    said.update(seed.to_le_bytes());
+    said.update(round.to_le_bytes());
+    said.update(func.to_le_bytes());
+    said.finalize()[0] & 1 == 1
+}
+
+/// The index of the function named `name` in a module's bytes, as the
+/// VM numbers its functions; `None` where the module does not read or
+/// has no such function.
+pub fn index_of(module: &[u8], name: &str) -> Option<u32> {
+    let parsed = bc::parse_module(module).ok()?;
+    in_order(&parsed)
+        .iter()
+        .zip(0u32..)
+        .find(|(f, _)| f.name == name)
+        .map(|(_, at)| at)
+}
+
+/// A script built as the plan builds it, with what `left_out` names
+/// left out ([`leaving_some_out`]).
+pub struct Partly {
+    /// The module the script lowers to, under the name `""`.
+    pub module: Vec<u8>,
+    /// The section's bytes; empty where it holds no entry and no body.
+    pub section: Vec<u8>,
+    /// The functions in the section, by their index in the module.
+    pub kept: Vec<u32>,
+    /// What was told to go: the round and the function, in the order
+    /// the generator asked.
+    pub told: Vec<(u32, u32)>,
+}
+
+/// The script lowered as `cig run` lowers it, for the generator.
+fn lowered(source: &str) -> Result<cigscript::lower::Lowered, String> {
+    let program = cigscript::syntax::parse(source)
+        .map_err(|d| format!("the script does not parse here: {}", d.message))?;
+    cigscript::lower::lowered_with_cir(&program, "", cigscript::lower::DEFAULT_LEVEL)
+        .map_err(|stop| format!("the script is not lowered here: {}", stop.what))
+}
+
+/// A section's bytes, or none where it holds no entry and no body: what
+/// a build with nothing compiled is.
+fn bytes_of(made: &cig_codegen::ScriptSection) -> Result<Vec<u8>, String> {
+    if made.section.entries.is_empty() && made.section.bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    made.section
+        .to_bytes()
+        .map_err(|e| format!("the section's writer refused: {e}"))
+}
+
+/// The generator's call, with a panic under it (Cranelift's) made an
+/// error of the row.
+fn generated<T>(
+    what: &str,
+    make: impl FnOnce() -> Result<T, cig_codegen::Error>,
+) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+        .map_err(|_| format!("the generator panicked {what}"))?
+        .map_err(|e| format!("the generator failed {what}: {e:?}"))
+}
+
+/// The section the plan makes of `source` from `profile`: its typed
+/// entries and the bodies its rule gives, what `cig-cherry entries
+/// --profile` answers. Empty where the plan compiles nothing.
+pub fn the_plans(source: &str, profile: &Profile) -> Result<Vec<u8>, String> {
+    let lowered = lowered(source)?;
+    let Some(arch) = cig_native::Arch::host() else {
+        return Err("the generator compiles for no machine like this one".to_string());
+    };
+    let made = generated("under the plan's rule", || {
+        cig_codegen::script_section_from(
+            &lowered,
+            arch,
+            cig_native::Rule::Loops,
+            held(),
+            Some(profile),
+        )
+    })?;
+    bytes_of(&made)
+}
+
+/// `source` built as the plan builds it from `profile`, with the
+/// functions `left_out(round, function)` names left out, as the rule of
+/// volume leaves out what does not pay: the generator is asked through
+/// the way in it keeps for this suite
+/// (`cig_codegen::script_section_leaving`), and says which functions it
+/// asked about. The profile has to be of the module the script lowers
+/// to.
+pub fn leaving_some_out(
+    source: &str,
+    profile: &Profile,
+    left_out: &dyn Fn(u32, u32) -> bool,
+) -> Result<Partly, String> {
+    let lowered = lowered(source)?;
+    if bc::module_hash(&lowered.bytes) != Some(profile.module) {
+        return Err(
+            "the profile is of another module than the one the script lowers to here".to_string(),
+        );
+    }
+    let Some(arch) = cig_native::Arch::host() else {
+        return Err("the generator compiles for no machine like this one".to_string());
+    };
+    let told = std::cell::RefCell::new(Vec::new());
+    let (made, judged) = generated("with some functions left out", || {
+        cig_codegen::script_section_leaving(&lowered, arch, held(), profile, &|round, func| {
+            let goes = left_out(round, func);
+            if goes {
+                told.borrow_mut().push((round, func));
+            }
+            goes
+        })
+    })?;
+    let section = bytes_of(&made)?;
+    let mut kept: Vec<u32> = match section.is_empty() {
+        true => Vec::new(),
+        false => judged
+            .functions
+            .iter()
+            .filter(|w| w.compiled)
+            .map(|w| w.func)
+            .collect(),
+    };
+    kept.sort_unstable();
+    Ok(Partly {
+        module: lowered.bytes,
+        section,
+        kept,
+        told: told.into_inner(),
+    })
 }
 
 /// Whether `section`, the build `cig-cherry` made under the plan's rule

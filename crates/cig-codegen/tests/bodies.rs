@@ -2241,16 +2241,11 @@ mod runs {
             if shape == cigscript::shape::NONE {
                 return false;
             }
-            let mut values = entries.values_mut();
-            let Some(first) = values.next() else {
+            let Some(first) = entries.values_mut().next() else {
                 return false;
             };
-            let first = first as *mut Value as u64;
-            let step = values
-                .next()
-                .map_or(0, |second| second as *mut Value as u64 - first);
-            ctx.left = first;
-            ctx.right = u64::from(shape) | step << 32;
+            ctx.left = first as *mut Value as u64;
+            ctx.right = u64::from(shape);
             true
         }
         fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
@@ -3855,10 +3850,12 @@ mod runs {
         ]
     }
 
-    /// What the runtime keeps at a field instruction that found its
-    /// field at `place` of a map of shape `shape`.
-    fn found(shape: u32, place: u32) -> u64 {
-        u64::from(shape) << 32 | u64::from(place)
+    /// The cell of a field instruction that found its field at `place` of a
+    /// map of shape `shape`, as the runtime writes it: the field's value is
+    /// `place` entries, each a key and a value, from the map's first.
+    fn found(shape: u32, place: u16) -> u64 {
+        let entry = std::mem::size_of::<(std::rc::Rc<str>, Value)>() as u16;
+        cig_native::layout::field_cell(shape, place * entry, place)
     }
 
     #[test]

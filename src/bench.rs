@@ -2102,7 +2102,7 @@ fn print_syscalls(json: &str) {
     }
 }
 
-// ----- the auto gate (otmof-ops/cig-script#339, phase 1) -------------------------
+// ----- the auto gate (otmof-ops/cig-script#339, phases 1 and 3) ------------------
 
 /// The programs of the set that take no compute: each times a start, which
 /// every path shares. `bench --auto` leaves them out unless `--only` names
@@ -2123,11 +2123,15 @@ const RUN_ONCE: usize = 3;
 pub const UNDECIDED: i32 = 4;
 
 /// What a child of an `--auto` run must not inherit: each chooses an
-/// engine, a budget, a runtime or the code a build makes, where the run is
-/// to measure what a user gets.
+/// engine, a budget, a runtime, the code a build makes, or whether a run
+/// samples its functions and has the script compiled, where the run is to
+/// measure what a user gets. `CIG_WARM` is then set by the run itself
+/// ([`SETTLING_WARM`], [`TIMED_WARM`]).
 const NOT_INHERITED: &[&str] = &[
     "CIG_ENGINE",
     "CIG_NATIVE",
+    "CIG_PROFILE",
+    WARM,
     "CIG_MAX_STEPS",
     "CIG_MAX_ALLOC",
     "CIG_AUTO_LOWER",
@@ -2141,6 +2145,31 @@ const NOT_INHERITED: &[&str] = &[
     "CIG_TIMINGS_FD",
     "CIG_STATS_FD",
 ];
+
+/// cig's `warm` setting, as the environment has it: whether a run whose
+/// kept profile has settled starts `cig cherry __warm` (cig-script's
+/// decision 0009). A cig from before the setting ignores the variable.
+const WARM: &str = "CIG_WARM";
+
+/// What the `run` side's settling runs are told: the run that finds its
+/// profile settled starts the compiler and waits for it, so the entry it
+/// keeps is there when the next run starts. A user's runs are seconds
+/// apart and do not wait; the harness's are not.
+const SETTLING_WARM: &str = "wait";
+
+/// What every timed run is told: it starts no compiler. Native code that
+/// is kept is still loaded, so a timed run is the state its side was
+/// settled to, and no sample is taken beside a compile.
+const TIMED_WARM: &str = "off";
+
+/// The runs of `cig run` a script takes to have itself compiled and be
+/// run on what was kept, as many as a long one needs: the tree-walker;
+/// the tree-walker, which leaves the lowering behind; the VM's first
+/// sampled run; the run that agrees with the kept profile, asks a
+/// compiler and waits; and one run on what that kept. A script of up to
+/// 4 KiB, which every program of the set is, has the VM's first sampled
+/// run as its own first and asks in its second.
+pub const SETTLE: usize = 5;
 
 /// The `PATH` of every side, where the system has one to give: no `cig`
 /// of the caller's is on it for a plain build to take.
@@ -2184,6 +2213,222 @@ struct Lane {
     not_judged: Option<String>,
 }
 
+/// What cig says of the native code a script's own runs left in a home
+/// (the `run` side's). It is asked of cig and never read from a time:
+/// `cig --json tin` counts the native code the home's tin keeps, before
+/// the side's timed runs and after them, and `cig __feedback --kept`
+/// says whether a compiler was handed the profile the runs kept.
+#[derive(Clone, Debug, PartialEq)]
+enum Warmth {
+    /// Native code was kept before the timed runs and after them: this
+    /// many entries. The home is this side's and this program's alone,
+    /// so each is of this script.
+    Native(u64),
+    /// A compiler was handed the kept profile and nothing is kept:
+    /// nothing pays.
+    NothingPays,
+    /// A compiler was handed the kept profile and failed: what cig kept
+    /// of the failure.
+    Failed(String),
+    /// No compiler was handed anything: what cig says there is instead.
+    NotAsked(String),
+    /// What the tin kept before the timed runs is not what it kept after
+    /// them.
+    Changed { before: u64, after: u64 },
+    /// This cig does not say: why.
+    Unsaid(String),
+}
+
+/// What `cig __feedback --kept <script>` printed ([`kept_said`]).
+#[derive(Clone, Debug, PartialEq)]
+enum Kept {
+    /// `kept: none`.
+    NoProfile,
+    /// `kept: no module: <why>`.
+    NoModule(String),
+    /// A profile: whether a compiler was handed it (`judged=` is a
+    /// hash), and the most samples a run took in one function, as a
+    /// power of two (`samples=2^k`).
+    Profile { judged: bool, most: Option<u32> },
+}
+
+impl Warmth {
+    /// From what cig said: the native entries of the home's tin before
+    /// the timed runs and after them (`None` where its `tin` lists
+    /// none), the kept profile (`None` where the command gave no
+    /// answer), and the failure the tin keeps, where there is one.
+    fn of(
+        before: Option<u64>,
+        after: Option<u64>,
+        kept: Option<&Kept>,
+        failure: Option<String>,
+    ) -> Warmth {
+        let (before, after) = match (before, after) {
+            (Some(b), Some(a)) => (b, a),
+            _ => {
+                return Warmth::Unsaid(
+                    "its `cig --json tin` does not count the native code a home keeps".to_string(),
+                )
+            }
+        };
+        if before != after {
+            return Warmth::Changed { before, after };
+        }
+        if after > 0 {
+            return Warmth::Native(after);
+        }
+        match kept {
+            None => Warmth::Unsaid(
+                "no native code is kept, and `cig __feedback --kept` gave no answer".to_string(),
+            ),
+            Some(Kept::NoProfile) => Warmth::NotAsked("its runs kept no profile".to_string()),
+            Some(Kept::NoModule(why)) => {
+                Warmth::NotAsked(format!("the script has no module ({why})"))
+            }
+            Some(Kept::Profile {
+                judged: false,
+                most,
+            }) => Warmth::NotAsked(format!(
+                "its runs kept a profile that no compiler has judged{}",
+                most.map(|k| format!(
+                    ", in which the most samples a run took in one function is 2^{k}"
+                ))
+                .unwrap_or_default()
+            )),
+            Some(Kept::Profile { judged: true, .. }) => match failure {
+                Some(what) => Warmth::Failed(what),
+                None => Warmth::NothingPays,
+            },
+        }
+    }
+
+    /// Native code of its own was there for every timed run.
+    fn native(&self) -> bool {
+        matches!(self, Warmth::Native(_))
+    }
+
+    /// The state, as `--json` names it.
+    fn key(&self) -> &'static str {
+        match self {
+            Warmth::Native(_) => "native",
+            Warmth::NothingPays => "nothing-pays",
+            Warmth::Failed(_) => "failed",
+            Warmth::NotAsked(_) => "not-asked",
+            Warmth::Changed { .. } => "changed",
+            Warmth::Unsaid(_) => "unsaid",
+        }
+    }
+
+    /// The word in the table's `warmed itself` column.
+    fn word(&self) -> &'static str {
+        match self {
+            Warmth::Native(_) => "yes",
+            Warmth::NothingPays => "nothing pays",
+            Warmth::Failed(_) => "FAILED",
+            Warmth::NotAsked(_) => "no",
+            Warmth::Changed { .. } => "CHANGED",
+            Warmth::Unsaid(_) => "-",
+        }
+    }
+
+    /// The sentence under the table.
+    fn said(&self) -> String {
+        let entries = |n: u64| format!("{n} entr{}", if n == 1 { "y" } else { "ies" });
+        match self {
+            Warmth::Native(n) => format!(
+                "timed with native code of its own: its home's tin kept {} before its timed runs and after them",
+                entries(*n)
+            ),
+            Warmth::NothingPays => {
+                "a compiler was asked and found nothing that pays: the kept profile is judged, and no native code is kept"
+                    .to_string()
+            }
+            Warmth::Failed(what) => format!("a compiler was asked and FAILED: {what}"),
+            Warmth::NotAsked(why) => format!("no compiler was asked: {why}"),
+            Warmth::Changed { before, after } => format!(
+                "the native code its home's tin kept CHANGED while it was timed: {} before its timed runs, {} after them",
+                entries(*before),
+                entries(*after)
+            ),
+            Warmth::Unsaid(why) => format!("this cig does not say: {why}"),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let (before, after) = match self {
+            Warmth::Native(n) => (Some(*n), Some(*n)),
+            Warmth::Changed { before, after } => (Some(*before), Some(*after)),
+            Warmth::Unsaid(_) => (None, None),
+            _ => (Some(0), Some(0)),
+        };
+        serde_json::json!({
+            "state": self.key(), "native": self.native(),
+            "entries_before": before, "entries_after": after,
+            "said": self.said(),
+        })
+    }
+}
+
+/// What `cig __feedback --kept` printed, read: the first line says which
+/// of the three it is, and each function's line has the most samples a
+/// run took in it. `None` for anything else, an older cig's usage error
+/// among it.
+fn kept_said(stdout: &str) -> Option<Kept> {
+    let mut lines = stdout.lines();
+    let first = lines.next()?.strip_prefix("kept: ")?;
+    if first == "none" {
+        return Some(Kept::NoProfile);
+    }
+    if let Some(why) = first.strip_prefix("no module: ") {
+        return Some(Kept::NoModule(clip(why)));
+    }
+    let judged = first
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("judged="))?;
+    // A function's line starts at the margin (`fn3 name samples=2^4`); a
+    // record's is indented under it.
+    let most = lines
+        .filter(|l| l.starts_with("fn"))
+        .flat_map(str::split_whitespace)
+        .filter_map(|word| word.strip_prefix("samples=2^")?.parse::<u32>().ok())
+        .max();
+    Some(Kept::Profile {
+        judged: judged != "-",
+        most,
+    })
+}
+
+/// What a home's tin keeps of native code, as `cig --json tin` counts it
+/// (`native`), and the tin's folder (`dir`). `None` where the command
+/// gives no such answer: a cig from before the native cache.
+fn tin_said(cig: &Path, env: &dyn Fn(&mut Command, &Path), home: &Path) -> Option<(u64, PathBuf)> {
+    let mut c = Command::new(cig);
+    env(&mut c, home);
+    c.current_dir(home).args(["--json", "tin"]);
+    let out = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some((
+        said["native"].as_u64()?,
+        PathBuf::from(said["dir"].as_str()?),
+    ))
+}
+
+/// What the process a run started to warm a script last failed on, where
+/// the tin keeps such a note (`native/last-failure`, which cig writes for
+/// `cig doctor` and removes when the same compiler next answers): its
+/// last line, which is what failed.
+fn warm_failure(tin: &Path) -> Option<String> {
+    use cigscript::burn::nativecache::{DIR, LAST_FAILURE};
+    let text = std::fs::read_to_string(tin.join(DIR).join(LAST_FAILURE)).ok()?;
+    text.lines()
+        .rfind(|l| !l.trim().is_empty())
+        .map(|what| clip(what.trim()))
+}
+
 /// How a side runs.
 enum How {
     /// `cig run <script>`, with these arguments before the script and this
@@ -2221,6 +2466,9 @@ struct AutoRow {
     not_judged: Vec<(String, String)>,
     /// The stage the plain build made.
     stage: Option<String>,
+    /// What cig said of the native code `run` was timed with, where
+    /// `run` was timed.
+    warmed: Option<Warmth>,
 }
 
 impl AutoRow {
@@ -2281,6 +2529,10 @@ impl AutoRow {
             no_path: self.no_path.clone(),
             not_judged: self.not_judged.clone(),
             stage: self.stage.clone(),
+            warmed: self
+                .warmed
+                .as_ref()
+                .map(|w| (w.word().to_string(), w.said())),
         }
     }
 
@@ -2296,6 +2548,7 @@ impl AutoRow {
             "notes": self.notes.iter().map(|(n, s)| (n.to_string(), serde_json::Value::from(s.as_str()))).collect::<serde_json::Map<_, _>>(),
             "no_path": pairs(&self.no_path), "not_judged": pairs(&self.not_judged),
             "stage": self.stage,
+            "self_warmed": self.warmed.as_ref().map(Warmth::json),
             "best": self.decided().best().map(|b| b.0),
         })
     }
@@ -2597,6 +2850,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
     let mut user_runtime: Option<(PathBuf, String, String)> = None;
     // The engine, or engines, of each program's timed `run`s.
     let mut run_engines: Vec<String> = Vec::new();
+    // Why no `cig-cherry` was put in the `run` side's home, where none was.
+    let mut no_cherry_for_run: Option<String> = None;
     let mut work_n = 0usize;
     let mut rows: Vec<AutoRow> = Vec::new();
     for b in &set {
@@ -2693,6 +2948,33 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             base.join("bin")
                 .join(format!("{name}-{side}{}", std::env::consts::EXE_SUFFIX))
         };
+        // `cig-cherry` in a side's own cig home. `cig cherry warm` looks
+        // for it on `PATH` and then there, and a run that has its script
+        // compiled starts only one in cig's own places, of which that
+        // folder is one: the one built beside this cigcompile is put
+        // there.
+        let put_cherry = |home: &Path| -> Result<(), String> {
+            if !cherry.is_file() {
+                return Err(format!(
+                    "no cig-cherry beside this cigcompile ({})",
+                    cherry.display()
+                ));
+            }
+            let bin = home.join(".cigscript").join("bin");
+            let placed = bin.join(format!("cig-cherry{}", std::env::consts::EXE_SUFFIX));
+            std::fs::create_dir_all(&bin)
+                .and_then(|()| {
+                    #[cfg(unix)]
+                    {
+                        std::os::unix::fs::symlink(&cherry, &placed)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        std::fs::copy(&cherry, &placed).map(|_| ())
+                    }
+                })
+                .map_err(|e| format!("cig-cherry could not be put in the side's home: {e}"))
+        };
 
         // bytecode: the module kept by one run on the VM, then `cig run
         // --engine vm` with native code off. The flag is what makes it this
@@ -2710,9 +2992,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         let kept = cig_cmd(&bytecode.home, &["run", "--engine", "vm"], &fresh(), true);
         bytecode.ended = check(kept, "the run that keeps the module").err();
 
-        // warmed: the module kept, `cig cherry warm`, then `cig run`. cig
-        // looks for `cig-cherry` on `PATH` and then in its own home's
-        // `bin`: the one built beside this cigcompile is put there.
+        // warmed: the module kept, `cig cherry warm`, then `cig run`,
+        // with `cig-cherry` in the side's home ([`put_cherry`]).
         let mut warmed = Lane::new(
             "warmed",
             home("warmed"),
@@ -2721,30 +3002,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 set: None,
             },
         );
-        if !cherry.is_file() {
-            warmed.ended = Some(Side::Absent(format!(
-                "no cig-cherry beside this cigcompile ({})",
-                cherry.display()
-            )));
-        } else {
-            let bin = warmed.home.join(".cigscript").join("bin");
-            let placed = bin.join(format!("cig-cherry{}", std::env::consts::EXE_SUFFIX));
-            let put = std::fs::create_dir_all(&bin).and_then(|()| {
-                #[cfg(unix)]
-                {
-                    std::os::unix::fs::symlink(&cherry, &placed)
-                }
-                #[cfg(not(unix))]
-                {
-                    std::fs::copy(&cherry, &placed).map(|_| ())
-                }
-            });
-            if let Err(e) = put {
-                warmed.ended = Some(Side::Absent(format!(
-                    "cig-cherry could not be put in the side's home: {e}"
-                )));
-            }
-        }
+        warmed.ended = put_cherry(&warmed.home).err().map(Side::Absent);
         if warmed.ended.is_none() {
             let kept = cig_cmd(&warmed.home, &["run", "--engine", "vm"], &fresh(), true);
             warmed.ended = check(kept, "the run that keeps the module").err();
@@ -2802,8 +3060,13 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         }
 
         // run: what a user gets from `cig run`, after `settle` runs of it
-        // and nothing else. From the second on, each waits for the lowering
-        // it left behind.
+        // and nothing else, with `cig-cherry` where an installer puts it.
+        // Without one the side runs all the same, and nothing warms it.
+        // From the second run on, each waits for the lowering it left
+        // behind, and each is told to wait for the compiler it starts
+        // ([`SETTLING_WARM`]): with [`SETTLE`] of them a script that is
+        // worth compiling has had itself compiled, and has run once on
+        // what was kept.
         let mut run = Lane::new(
             "run",
             home("run"),
@@ -2812,8 +3075,15 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 set: None,
             },
         );
+        if let Err(why) = put_cherry(&run.home) {
+            no_cherry_for_run.get_or_insert(why);
+        }
+        // The home is there to be asked about, whatever was put in it and
+        // however few runs settle it.
+        let _ = std::fs::create_dir_all(&run.home);
         for i in 1..=o.settle {
-            let c = cig_cmd(&run.home, &["run"], &fresh(), true);
+            let mut c = cig_cmd(&run.home, &["run"], &fresh(), true);
+            c.env(WARM, SETTLING_WARM);
             if let Err(wrong) = check(c, &format!("settling run {i}")) {
                 run.ended = Some(wrong);
                 break;
@@ -2822,6 +3092,12 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 settled(&run.home);
             }
         }
+        // What the side's tin keeps of native code now, before anything
+        // is timed ([`Warmth`]).
+        let native_before = run
+            .ended
+            .is_none()
+            .then(|| tin_said(&cig_path, &env, &run.home).map(|(native, _)| native));
 
         // build: what a user gets from `cigcompile build`, no flag, and
         // whatever runtime it finds or fetches. It is judged only when
@@ -2881,9 +3157,36 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                     c
                 }
             };
-            c.stdin(Stdio::null());
+            // No timed run starts a compiler, on any side.
+            c.env(WARM, TIMED_WARM).stdin(Stdio::null());
             (c, Some(work))
         });
+        // What `run` was timed with, asked of cig when its last timed run
+        // is over: what its tin keeps of native code now, held to what it
+        // kept before the first; and, where it keeps none, whether a
+        // compiler was handed the profile its runs kept.
+        let warmth = match native_before {
+            Some(before) if lanes.iter().any(|l| l.name == "run" && l.ended.is_none()) => {
+                let run_home = home("run");
+                let after = tin_said(&cig_path, &env, &run_home);
+                let mut c = cig_cmd(&run_home, &["__feedback", "--kept"], &fresh(), false);
+                let kept = c
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .and_then(|out| kept_said(&String::from_utf8_lossy(&out.stdout)));
+                let failure = after.as_ref().and_then(|(_, tin)| warm_failure(tin));
+                Some(Warmth::of(
+                    before,
+                    after.map(|(native, _)| native),
+                    kept.as_ref(),
+                    failure,
+                ))
+            }
+            _ => None,
+        };
         // Which engine a user's timed runs were on, as cig's own records
         // say: the newest as many as were timed.
         if let Some(run) = lanes
@@ -2915,7 +3218,9 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 ));
             }
         }
-        rows.push(AutoRow::of(name, lanes, stage));
+        let mut row = AutoRow::of(name, lanes, stage);
+        row.warmed = warmth;
+        rows.push(row);
         // The homes and the programs of this benchmark are done with; the
         // script stays for the runs once, below.
         for dir in ["home", "bin", "work"] {
@@ -2970,6 +3275,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             if !b.args.is_empty() {
                 c.arg("--").args(&b.args);
             }
+            c.env(WARM, TIMED_WARM);
             (c, Some(scratch))
         });
         once.push(AutoRow::of(&b.name, lanes, None));
@@ -3050,13 +3356,21 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             }
         ),
         format!(
-            "settle: {} run{} of `cig run` before `run` is timed; up to {} samples a side, after a round that is thrown away, a program's sides run by run in turn, the order turned by one each round and backwards every other round",
+            "settle: {} run{} of `cig run` before `run` is timed, each with {WARM}={SETTLING_WARM} (a run that has its script compiled waits for the compiler), and {}; up to {} samples a side, after a round that is thrown away, a program's sides run by run in turn, the order turned by one each round and backwards every other round",
             o.settle,
             if o.settle == 1 { "" } else { "s" },
+            match &no_cherry_for_run {
+                None => "cig-cherry in that side's home, as in `warmed`'s".to_string(),
+                Some(why) => format!("no cig-cherry put in that side's home: {why}"),
+            },
             o.runs.max(1)
         ),
         format!(
-            "every side runs in a home of its own{}, without {}, and with CIG_SEAL_KEY=file, CIG_REPORTS=never and CIG_DOCTOR=0, which a user's shell does not set; `bytecode` alone sets CIG_NATIVE=0 and passes `--engine vm`",
+            "every timed run, of every side, has {WARM}={TIMED_WARM}: none starts a compiler, and native code that is kept is loaded as it is without it"
+        ),
+        warmed_line(&rows),
+        format!(
+            "every side runs in a home of its own{}, without the caller's {}, and with CIG_SEAL_KEY=file, CIG_REPORTS=never and CIG_DOCTOR=0, which a user's shell does not set; `bytecode` alone sets CIG_NATIVE=0 and passes `--engine vm`",
             SIDE_PATH.map(|p| format!(" with PATH={p}")).unwrap_or_default(),
             NOT_INHERITED.join(", ")
         ),
@@ -3076,6 +3390,12 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             mixed.join(", ")
         ));
     }
+    if o.settle < 2 {
+        said.push(
+            "with fewer than two settling runs a script's second run is one of `run`'s timed runs: where the script is longer than 4 KiB it leaves cig's lowering of the script behind as a process of its own, as a user's second run does"
+                .to_string(),
+        );
+    }
     if let Some(p) = o.against {
         said.push(format!("the run before: {}", p.display()));
     }
@@ -3087,6 +3407,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             "{}",
             serde_json::json!({
                 "auto": true, "runs": o.runs.max(1), "settle": o.settle,
+                "settling_warm": SETTLING_WARM, "timed_warm": TIMED_WARM,
+                "self_warmed": warmed_json(&rows),
                 "arch": run.arch, "whole": run.whole,
                 "cigcompile": env!("CARGO_PKG_VERSION"),
                 "cig": {"which": which, "path": cig_path.to_string_lossy(), "version": cig_version,
@@ -3119,6 +3441,67 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
     auto_exit(wrong || !failures.is_empty(), report.undecided())
 }
 
+/// The programs whose `run` is in each state ([`Warmth::key`]), in the
+/// set's order. The count of the ones that warmed themselves is of the
+/// state that was timed, as each row holds it, and of nothing else.
+fn warmed_by_state(rows: &[AutoRow]) -> Vec<(&'static str, Vec<&str>)> {
+    let mut states: Vec<(&'static str, Vec<&str>)> = Vec::new();
+    for r in rows {
+        let Some(w) = &r.warmed else { continue };
+        match states.iter_mut().find(|(k, _)| *k == w.key()) {
+            Some((_, names)) => names.push(&r.name),
+            None => states.push((w.key(), vec![&r.name])),
+        }
+    }
+    states
+}
+
+/// The line of the conditions that counts them.
+fn warmed_line(rows: &[AutoRow]) -> String {
+    let states = warmed_by_state(rows);
+    let of = |key: &str| {
+        states
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, names)| names.clone())
+            .unwrap_or_default()
+    };
+    let asked: usize = rows.iter().filter(|r| r.warmed.is_some()).count();
+    let list = |names: &[&str]| match names.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", names.join(", ")),
+    };
+    let (native, nothing) = (of("native"), of("nothing-pays"));
+    let mut line = format!(
+        "`run` was timed with native code its own runs had compiled on {} of {asked} program{}{}, as `cig --json tin` counts what each home keeps before its timed runs and after them; a compiler was asked and found nothing that pays on {}{}",
+        native.len(),
+        if asked == 1 { "" } else { "s" },
+        list(&native),
+        nothing.len(),
+        list(&nothing)
+    );
+    for (key, what) in [
+        ("failed", "a compiler FAILED on"),
+        ("changed", "what was kept CHANGED while it was timed on"),
+        ("unsaid", "this cig does not say on"),
+    ] {
+        let names = of(key);
+        if !names.is_empty() {
+            line.push_str(&format!("; {what} {}{}", names.len(), list(&names)));
+        }
+    }
+    line
+}
+
+/// The same for `--json`: the names in each state.
+fn warmed_json(rows: &[AutoRow]) -> serde_json::Value {
+    warmed_by_state(rows)
+        .into_iter()
+        .map(|(key, names)| (key.to_string(), serde_json::json!(names)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 /// What an `--auto` run exits with: a failure is a failure whatever the
 /// noise; a run that failed nothing and decided nothing says so with a
 /// code of its own.
@@ -3135,6 +3518,200 @@ fn auto_exit(failed: bool, undecided: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `cig __feedback --kept` prints, read: no profile, no module,
+    /// a profile no compiler was handed, one a compiler judged, and
+    /// anything else, which is no answer.
+    #[test]
+    fn auto_reads_what_cig_says_of_a_kept_profile() {
+        assert_eq!(kept_said("kept: none\n"), Some(Kept::NoProfile));
+        assert_eq!(
+            kept_said("kept: no module: the lowering does not take it yet: a burn\n"),
+            Some(Kept::NoModule(
+                "the lowering does not take it yet: a burn".to_string()
+            ))
+        );
+        let head = |judged: &str| {
+            format!("kept: module={} judged={judged} maker=- quantum=16381 window=256 warm=4 bytes=212\n", "1".repeat(64))
+        };
+        assert_eq!(
+            kept_said(&format!(
+                "{}fn0 - reached\nfn1 fib samples=2^3\n  0 steps loop 2^3\nfn2 go samples=2^5 settled\n  7 add operands int int\n",
+                head("-")
+            )),
+            Some(Kept::Profile {
+                judged: false,
+                most: Some(5)
+            })
+        );
+        // A record's line is no function's: what it holds is not a count
+        // of samples in a function.
+        assert_eq!(
+            kept_said(&format!(
+                "{}fn0 - reached\n  3 call samples=2^9\n",
+                head(&"c".repeat(64))
+            )),
+            Some(Kept::Profile {
+                judged: true,
+                most: None
+            })
+        );
+        for other in [
+            "",
+            "error: unrecognized subcommand '__feedback'\n",
+            "kept: module=11 quantum=1\n",
+        ] {
+            assert_eq!(kept_said(other), None, "{other:?}");
+        }
+    }
+
+    /// What `run` was timed with, from what cig said. Native code counts
+    /// only where the tin kept it before the timed runs and after them.
+    #[test]
+    fn auto_says_what_run_was_timed_with_from_what_cig_said() {
+        let judged = Kept::Profile {
+            judged: true,
+            most: Some(4),
+        };
+        let not_judged = Kept::Profile {
+            judged: false,
+            most: Some(2),
+        };
+        assert_eq!(
+            Warmth::of(Some(1), Some(1), Some(&judged), None),
+            Warmth::Native(1)
+        );
+        // Kept by the settling runs and gone when the timed runs were
+        // over, or the other way round: not the state that was timed.
+        for (before, after) in [(1, 0), (0, 1), (1, 2)] {
+            let w = Warmth::of(Some(before), Some(after), Some(&judged), None);
+            assert_eq!(w, Warmth::Changed { before, after });
+            assert!(!w.native(), "{w:?}");
+        }
+        assert_eq!(
+            Warmth::of(Some(0), Some(0), Some(&judged), None),
+            Warmth::NothingPays
+        );
+        assert_eq!(
+            Warmth::of(
+                Some(0),
+                Some(0),
+                Some(&judged),
+                Some("no answer in time".into())
+            ),
+            Warmth::Failed("no answer in time".into())
+        );
+        // A failure the tin keeps says nothing of a profile no compiler
+        // was handed.
+        let w = Warmth::of(Some(0), Some(0), Some(&not_judged), Some("old".into()));
+        assert_eq!(
+            w.said(),
+            "no compiler was asked: its runs kept a profile that no compiler has judged, in which the most samples a run took in one function is 2^2"
+        );
+        assert_eq!(
+            Warmth::of(Some(0), Some(0), Some(&Kept::NoProfile), None).said(),
+            "no compiler was asked: its runs kept no profile"
+        );
+        // A cig whose `tin` counts no native code, before or after.
+        for (before, after) in [(None, None), (Some(0), None), (None, Some(1))] {
+            let w = Warmth::of(before, after, Some(&judged), None);
+            assert_eq!(w.key(), "unsaid", "{before:?} {after:?}");
+            assert!(!w.native());
+        }
+        assert_eq!(Warmth::of(Some(0), Some(0), None, None).key(), "unsaid");
+        // Only one state is native code that was there.
+        let states = [
+            Warmth::Native(2),
+            Warmth::NothingPays,
+            Warmth::Failed("x".into()),
+            Warmth::NotAsked("x".into()),
+            Warmth::Changed {
+                before: 1,
+                after: 0,
+            },
+            Warmth::Unsaid("x".into()),
+        ];
+        let native: Vec<&str> = states
+            .iter()
+            .filter(|w| w.native())
+            .map(Warmth::key)
+            .collect();
+        assert_eq!(native, ["native"]);
+        assert_eq!(
+            states.iter().map(Warmth::word).collect::<Vec<_>>(),
+            ["yes", "nothing pays", "FAILED", "no", "CHANGED", "-"]
+        );
+        assert_eq!(states[0].json()["entries_after"], 2);
+        assert_eq!(states[4].json()["entries_before"], 1);
+        assert_eq!(states[4].json()["native"], false);
+        assert!(states[5].json()["entries_after"].is_null());
+    }
+
+    /// The conditions count the programs by the state each row holds.
+    #[test]
+    fn auto_counts_the_programs_that_warmed_themselves() {
+        let row = |name: &str, warmed: Option<Warmth>| AutoRow {
+            name: name.to_string(),
+            warmed,
+            ..AutoRow::default()
+        };
+        let rows = [
+            row("fib", Some(Warmth::Native(1))),
+            row(
+                "hello",
+                Some(Warmth::NotAsked("its runs kept no profile".into())),
+            ),
+            row("trees", Some(Warmth::NothingPays)),
+            row("loop", Some(Warmth::Native(1))),
+            row("wrong", None),
+            row(
+                "sieve",
+                Some(Warmth::Changed {
+                    before: 1,
+                    after: 0,
+                }),
+            ),
+            row("old", Some(Warmth::Unsaid("x".into()))),
+        ];
+        let line = warmed_line(&rows);
+        assert!(
+            line.starts_with(
+                "`run` was timed with native code its own runs had compiled on 2 of 6 programs (fib, loop), "
+            ),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(
+                "a compiler was asked and found nothing that pays on 1 (trees); what was kept CHANGED while it was timed on 1 (sieve); this cig does not say on 1 (old)"
+            ),
+            "{line}"
+        );
+        assert_eq!(
+            warmed_json(&rows),
+            serde_json::json!({"native": ["fib", "loop"], "not-asked": ["hello"], "nothing-pays": ["trees"], "changed": ["sieve"], "unsaid": ["old"]})
+        );
+        let none = warmed_line(&[row("hello", None)]);
+        assert!(none.contains("on 0 of 0 programs, as"), "{none}");
+    }
+
+    /// The failure cig keeps for `cig doctor` is read from the tin's own
+    /// folder: its last line is what failed.
+    #[test]
+    fn auto_reads_the_failure_a_tin_keeps() {
+        use cigscript::burn::nativecache::{DIR, LAST_FAILURE};
+        let tin = tempfile::tempdir().unwrap();
+        assert_eq!(warm_failure(tin.path()), None);
+        std::fs::create_dir_all(tin.path().join(DIR)).unwrap();
+        std::fs::write(
+            tin.path().join(DIR).join(LAST_FAILURE),
+            "cig last failure 1\n1766400000\n/bin/cig-cherry\n/w/loop.cig\ncig-cherry gave no answer in 30 seconds\n",
+        )
+        .unwrap();
+        assert_eq!(
+            warm_failure(tin.path()).as_deref(),
+            Some("cig-cherry gave no answer in 30 seconds")
+        );
+    }
 
     #[test]
     fn auto_rounds_turn_by_one_and_run_backwards_every_other_round() {

@@ -5,6 +5,78 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **No program carries bytecode its runtime cannot read** (`E1012`,
+  decision 0012). A cigcompile built from this repository between two
+  releases of cig writes the bytecode of cig's source, and cig 1.26.0's
+  release reads the one before it. The two have one version, so a plain
+  build took the release's runtime and made a program that ended at its
+  start (`E1050`). A cig now says in its own bytes which bytecode it
+  reads, beside the stages it runs, and a build asks. On a runtime that
+  reads another one a build with no `--stage` is a stage `a` program,
+  which works, with a note that says why and which runtime gives more;
+  `--stage b` and `--stage c` are refused with nothing written. `fetch`
+  and `targets` say it too, and `src/digests.rs` carries the bytecode of
+  the release it pins. In a release the two agree, and a test holds that
+  wherever the pin is a tag. CI builds the pinned cig's static runtime
+  for the Linux budgets where no release has it.
+
+- **`cigcompile bench --auto` times a script that has warmed itself, and
+  the differential suite runs one** (otmof-ops/cig-script#339, phase 3).
+  A cig that has its scripts compiled by their own runs is measured as
+  a user meets it.
+  - **`run` settles until the script has warmed itself.** `cig-cherry`
+    is put in the `run` side's home as in `warmed`'s, its settling runs
+    have `CIG_WARM=wait`, and `--settle` defaults to 5 where it was 3,
+    which is what a script longer than 4 KiB takes: the tree-walker, the
+    lowering, the VM's first sampled run, the run that asks a compiler
+    and waits, and one run on what was kept. (A shorter one asks in its
+    second run.) Every
+    timed run of every side has `CIG_WARM=off`, so none starts a
+    compiler. The caller's `CIG_WARM` and `CIG_PROFILE` reach no side.
+    With no `cig-cherry` beside the compiler `run` runs all the same.
+  - **The report says which programs warmed themselves,** as cig says
+    it (`cig --json tin` before the timed runs and after them, `cig
+    __feedback --kept`): a `warmed itself` column beside `run` (`yes`,
+    `nothing pays`, `no`, `FAILED`, `CHANGED`, or a dash for a cig that
+    does not say), the programs by what was said, and a count in the
+    conditions. `--json` has `self_warmed` for each program and for
+    the run, and `settling_warm` and `timed_warm`.
+  - **The differential suite leaves scripts to warm themselves.**
+    Wherever the warmed way runs, each program of cig's `bench/compute`
+    is run five times with nothing asked of it but `cig run`, and each
+    run is held to the tree-walker: output, exit status, files, record
+    and engine. The programs that had themselves compiled, and those
+    whose fifth run ran native code, have floors
+    (`[self_warmed]` in `tests/differential.toml`). `DIFF_WARMED=self`
+    runs these rows alone.
+  - **`DIFF_PROFILE=some`:** one more build from each script's recorded
+    profile, the plan's typed entries and bodies with a seeded half of
+    what the rule of volume would weigh left out, as `--auto` leaves
+    out what does not pay: a function with machine code calls one with
+    none, and the other way round. The seed is the script's name's;
+    the log says it with what was left out. Counted, with a floor, in
+    CI's suite leg.
+  - **`bench/auto.toml`** was measured again, three runs of the whole set
+    on the pair this repository pins. Over the 25 programs `cig run` is at
+    1.05 to 1.06 of the best path and a plain build at 1.01 to 1.02, where
+    bytecode is at 1.42 to 1.46. Eight rows of `run` went and all five of
+    `first`. Of the six there are, five are the 0.2 to 0.5 ms by which
+    `cig run` starts slower than a compiled program (`deltablue` is too
+    short to be sampled besides), and one is a plain build of `nbody`,
+    which has no profile.
+  - `cig_codegen::script_section_leaving` is new and hidden from the
+    documentation: the way in the suite builds that through.
+
+- **A record's field is read and written with no multiply** (decision
+  0008; interface 3 of cig-script's `cig-native`). The cell the runtime
+  keeps for a field instruction says how far the field's value lies from
+  the map's first; it said the field's place, which machine code multiplied
+  by a step it asked for with each map. `richards`, warmed, runs 0.888 of
+  its bytecode's instructions where it ran 1.004 on the same cig, `nbody`
+  0.341 where it ran 0.366. `cig-cherry --versions` says `interface 3`: a
+  cig of interface 2 does not take this compiler's code, nor a cig of 3
+  the code of an older one.
+
 - **A body stores a register where the frame lacks it and somebody reads
   it again, and nowhere else** (decision 0008, "What is stored, and
   when"; otmof-ops/cig-script#339). Machine code keeps numbers in machine

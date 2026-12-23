@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
 
-# The known gaps of the auto gate (otmof-ops/cig-script#339, phase 1):
+# The known gaps of the auto gate (otmof-ops/cig-script#339, phases 1 and 3):
 # where what a user gets without asking is behind the best path cig has,
 # why, and the most it may be. `cigcompile bench --auto` reads this file
 # strictly (docs/commands.md has the keys and what each verdict means). A
@@ -12,7 +12,8 @@
 # than 1.5 times what it covered as wider than needed.
 # When a phase of #339 closes a gap, its row goes.
 #
-# `side` is `run` (`cig run` after three runs of it), `build` (the program
+# `side` is `run` (`cig run` after five runs of its own, each waiting for
+# the compiler it may start), `build` (the program
 # of a plain `cigcompile build`) or `first` (a script's first run ever,
 # held to the same with `--engine vm`). `cig` is the cig every side ran
 # on: `main` (the one built beside the compiler, from this tree) or
@@ -33,125 +34,66 @@
 #   in `src/digests.rs` moves, each of them fails until it has been
 #   looked at. A `build` row names the `stage` the build made.
 #
-# WHERE THEY WERE MEASURED. On 2026-12-22, on one x86-64 machine (Intel
-# Core Ultra 7 255H, Linux 7.0, every process held to one CPU with
-# `taskset -c 2`), on a musl build of this tree as it stood before it
-# pinned cig 1.26.0, five runs of the whole set and four of the pull
-# request's subset. The machine was busy throughout (load
-# average 5 to 33 on 16 cores), so its times are rough and many real
-# gaps were excused as noise in one run or the other: a row here is the
-# union of what either run found. A row that says so was measured on
-# GitHub's own runner, by the pull request that brought it. The nightly
-# measures the whole set there, on both machines;
+# WHERE THEY WERE MEASURED. On 2026-12-23, on one x86-64 machine (Intel
+# Core Ultra 7 255H, Linux 7.0), on a musl build of this tree and of the
+# cig it pins, three runs of the whole set one after another. Every
+# process was held to one performance core at nice -20, with
+# little else on the machine (load average 2 to 5 on 16 cores). A ratio
+# between the VM and native code is not the same on another CPU: the
+# nightly measures the whole set on GitHub's runners, on both machines, and
 # `.github/workflows/auto-gate.yml` is a report and not yet a gate until
-# its rows come from those runs, by the rule above (a row of aarch64
+# these rows come from those runs, by the rule above (a row of aarch64
 # alone has `arch = "aarch64"`).
 #
-# WHAT IS NOT HERE, AND WHY. `build` has no row: since a
-# build with no flag makes the best stage it can (decision 0012), its
-# program was within 1.05 of the best path, or not significantly over,
-# on every program. cig 1.25.0's rows went with its pin: that release
-# ran a script on the tree-walker unless asked, and no stage `c` program.
+# WHAT THE THREE RUNS SAID. Over the 25 programs, by the geometric mean of
+# the ratio to each one's best path, `cig run` was at 1.05 to 1.06 and a
+# plain build at 1.01 to 1.02, where bytecode was at 1.42 to 1.46. Twelve
+# programs were timed on native code their own runs had compiled (csv,
+# fannkuch, fib, lists, loop, mandel, nbody, regex-ish, richards, sieve,
+# strings, words), and for five a compiler was asked and nothing paid. The
+# `run` rows of fannkuch, fib, lists, mandel, nbody, richards, sieve and
+# strings went since the table of 2026-12-22, and so did every row of
+# `first`: a script of up to 4 KiB is on the VM from its first run, and was
+# within 1.02 of the same with `--engine vm`.
+#
+# MOST OF WHAT IS LEFT IS ONE THING. `cig run` starts 0.2 ms slower than
+# a compiled program does: it reads the script, finds its module and its
+# profile, and keeps a record of the run. That is over 5% of a program that
+# runs for 1 to 4 ms, and of no other.
 
 [[gap]]
 side = "run"
 program = "deltablue"
-most = 2.3  # measured 1.77
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "fannkuch"
-most = 3.6  # measured 2.85
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "fib"
-most = 6.4  # measured 5.05
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
+most = 1.9  # measured 1.52
+cause = "two things. No function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). And `cig run` starts 0.2 ms slower than a compiled program, which is a quarter of this one"
 
 [[gap]]
 side = "run"
 program = "json-deep"
-most = 1.6  # measured 1.24
-cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "lists"
-most = 1.4  # measured 1.06
-cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
+most = 1.5  # measured 1.16
+cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2 on a script that runs for 1.2, with nothing in it to compile"
 
 [[gap]]
 side = "run"
 program = "loop"
-most = 3.8  # measured 3.00
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "mandel"
-most = 9.2  # measured 7.33
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "nbody"
-most = 2.3  # measured 1.84
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
+most = 1.5  # measured 1.17
+cause = "the start of `cig run` against a compiled program's: 1.4 ms and 1.2, both on native code. `warmed` is where `run` is (1.4 ms)"
 
 [[gap]]
 side = "run"
 program = "orchestrate"
-most = 1.6  # measured 1.23
-cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
+most = 1.4  # measured 1.10
+cause = "the start of `cig run` against a compiled program's: 4.9 ms and 4.5. The script is 13,248 lines, 612 kB that every start reads and hashes to find the module kept for them (`--timings`: 0.46 ms), and a compiled program carries its own"
 
 [[gap]]
 side = "run"
-program = "richards"
-most = 1.9  # measured 1.49
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
+program = "strbuild"
+most = 1.5  # measured 1.13
+cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.5 on a script that runs for 1.5, with nothing in it to compile"
 
 [[gap]]
-side = "run"
-program = "sieve"
-most = 2.0  # measured 1.56
-cause = "nothing warms a script by itself yet: `cig run` runs the VM's bytecode where `cig cherry warm` or a stage c program runs native code (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "run"
-program = "strings"
-arch = "aarch64"
-most = 1.4  # measured 1.11, on the hosted runner
-cause = "a stage c program is ahead of `cig run` here and warming is not: no path is chosen for a script yet (otmof-ops/cig-script#339, phases 2 and 3)"
-
-[[gap]]
-side = "first"
-program = "deltablue"
-most = 2.0  # measured 1.55
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "fib"
-most = 4.9  # measured 3.86
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "loop"
-most = 8.3  # measured 6.56
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "richards"
-most = 2.5  # measured 1.92
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
-
-[[gap]]
-side = "first"
-program = "strings"
-most = 1.6  # measured 1.27
-cause = "a script's first run is the tree-walker's whatever it computes: one-off scripts wait for the cost model (otmof-ops/cig-script#339, phase 3)"
+side = "build"
+program = "nbody"
+stage = "c"
+most = 1.8  # measured 1.37
+cause = "a build has no profile: with the one its runs kept (`--profile`) its loop is compiled for what it saw (19 ms), and without it from what can be proven (26 ms). Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-script#339): its program would then depend on the machine's history"

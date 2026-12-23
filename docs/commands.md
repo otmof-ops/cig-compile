@@ -247,8 +247,10 @@ it runs, read from the file's own bytes:
 x86_64-unknown-linux-musl        /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig  runs stages a, b and c
 ```
 
-`--json` carries them as `"stages": "abc"`. A runtime that does not run
-stage `c` makes stage `b` programs at best: see [stages](#stages).
+`--json` carries them as `"stages": "abc"`, and the bytecode it reads as
+`"bytecode": 3`. A runtime that does not run stage `c` makes stage `b`
+programs at best, and one that reads another bytecode than this
+cigcompile writes makes stage `a` programs: see [stages](#stages).
 
 ### `cigcompile bench`
 
@@ -276,7 +278,7 @@ Flags:
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
 | `--trend <dir>` | the nightly trend gate over a folder of dated `--json` files; exit `1` after five slower nights in a row. Nothing is run |
 | `--auto` | the auto gate (below): every way of running a program beside what a user gets without asking, on one cig. Takes `--only`, `--runs`, `--cig`, `--known`, `--against`, `--markdown` and `--json`, and none of the other flags above |
-| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed (default 3) |
+| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (default 5, the runs a script takes to have itself compiled and to run once on what was kept) |
 | `--cig <path>` | with `--auto`: the cig the paths run on (default: `cig-runtime` beside this cigcompile, reported as `main`). cig's release, as `cigcompile fetch` keeps it, is known by its pinned sha256 and reported as `release`; any other is `other` |
 | `--known <file>` | with `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it |
 | `--against <json>` | with `--auto`: an earlier `--auto --json`. A failing line then says what both of its sides were in that run |
@@ -311,21 +313,63 @@ and it has had three seconds a side.
 | `bytecode` | `cig run --engine vm P` with its module kept and `CIG_NATIVE=0` | a path |
 | `warmed` | `cig run P` after `cig cherry warm P` | a path, where there was something to warm |
 | `compiled` | the program of `cigcompile build --stage c --runtime <cig>` | a path |
-| `run` | `cig run P` after `--settle` runs of it and nothing else | what a user gets |
+| `run` | `cig run P` after `--settle` runs of it and nothing else, with `cig-cherry` installed | what a user gets |
 | `build` | the program of `cigcompile build P`: no flag, and whatever runtime cigcompile finds or fetches | what a user gets |
 
 `cig` is the `cig-runtime` built beside this cigcompile, or `--cig`;
 `cig-cherry` is the one beside it, put in the `warmed` side's own cig
-home. Every run's output is held to the `.expect` file, and a WRONG
-side fails the run.
+home and in the `run` side's (`<home>/.cigscript/bin`, where an
+installer puts it and where a run looks for a compiler it may start by
+itself). With no `cig-cherry` beside the compiler `warmed` is absent
+and `run` runs all the same. Every run's output is held to the
+`.expect` file, and a WRONG side fails the run.
+
+**`run` settles until the script has warmed itself.** A script's own
+runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339):
+the run that finds the kept profile settled, with a function sampled
+often enough for a question to pay (four times in a run for a script of
+up to 75 kB, more for a longer one), starts `cig cherry __warm` in the
+background, which asks `cig-cherry --auto` what pays. A user's runs are
+seconds apart; the harness's are not, so each settling run has
+`CIG_WARM=wait` and waits for the compiler it starts. Five settling
+runs, the default, are what a script longer than 4 KiB takes: the
+tree-walker; the tree-walker, which leaves the lowering behind; the
+VM's first sampled run; the run that agrees with the kept profile,
+asks and waits; and one run on what was kept. A shorter script, and
+every program of the set is one, is on the VM from its first run and
+asks in its second, so three of its five are on what was kept. Every
+timed run, of every side, has `CIG_WARM=off`: no timed run starts a
+compiler, and native code that is kept is loaded as it is without the
+setting. A cig from before the setting ignores the variable. With
+`--settle 1` no compiler is asked, and the report says what was timed.
+
+**Whether `run` warmed itself** is asked of cig, never read from a
+time, and said beside each program's `run` (the `warmed itself` column)
+and under the table:
+
+| word | what cig said of the side's home |
+|---|---|
+| `yes` | `cig --json tin` counts native code in the tin before the side's timed runs and after them: the side's home is that program's alone, so it is the script's own |
+| `nothing pays` | no native code is kept, and `cig __feedback --kept` says a compiler was handed the kept profile (`judged=`) |
+| `FAILED` | the same, and the tin keeps the failure of the process a run started (`native/last-failure`): the line says what failed |
+| `no` | no compiler was handed anything: no profile is kept, or one is and none has judged it, with the most samples a run took in one function |
+| `CHANGED` | the tin did not count the same before the timed runs and after them: the program is not counted as warmed |
+| `-` | this cig does not say (a cig whose `tin` counts no native code), or `run` was not timed |
+
+The conditions count the programs that were timed with native code
+their own runs had compiled, and those a compiler found nothing to
+compile for.
 
 **What a side runs with.** Its own home; on Unix a `PATH` of
 `/usr/bin:/bin`, so no `cig` of the caller's is there for a plain build
 to take; and none of the variables that choose an engine, a budget, a
-runtime or the code a build makes (`CIG_ENGINE`, `CIG_NATIVE`,
+runtime, the code a build makes, or whether a run samples and has its
+script compiled (`CIG_ENGINE`, `CIG_NATIVE`, `CIG_PROFILE`, `CIG_WARM`,
 `CIG_MAX_STEPS`, `CIG_MAX_ALLOC`, `CIG_AUTO_LOWER`, `CIG_VALIDATE`,
 `CIG_INTERNAL_FEEDBACK`, `CIG_KEYS_DIR`, `CIG_UPDATE_MANIFEST`,
-`CIGCOMPILE_RUNTIME`, `CIGCOMPILE_BODIES`, `CIGCOMPILE_OFFLINE`). So
+`CIGCOMPILE_RUNTIME`, `CIGCOMPILE_BODIES`, `CIGCOMPILE_OFFLINE`): the
+caller's `CIG_WARM` reaches no side, and the harness sets its own as
+above. So
 the user sides run as a user's shell runs them, with three things set
 that a user's shell does not have, the same on every side:
 `CIG_SEAL_KEY=file` (the tin's key in a file, never the keyring),
@@ -424,14 +468,19 @@ home a sample, is held to `first-vm`, the same with `--engine vm`, at
 
 The report is a row a program (each side's median and its ratio to
 the best path, the best path's name, the stage the plain build made,
-each user side's verdict), then the geometric means over the programs
-that have every side the run counted, the causes in full, what was not
-significant, noisy, no path, not judged or absent, what the rows came
-to, and the conditions: the machine, the cig the paths ran on and the
-one a plain build took with their versions and sha256, the stages
-built, the settle count, the variables, and the engine of `run`'s
-timed runs. `--markdown` is the table for a job's summary. `--json`
-has every sample of every side, with the report on standard error.
+each user side's verdict, whether `run` warmed itself), then the
+geometric means over the programs that have every side the run counted,
+the causes in full, what was not significant, noisy, no path, not
+judged or absent, what `run` was timed with, what the rows came to,
+and the conditions: the machine, the cig the paths ran on and the one a
+plain build took with their versions and sha256, the stages built, the
+settle count and what the settling and the timed runs were told, how
+many programs warmed themselves, the variables, and the engine of
+`run`'s timed runs. `--markdown` is the table for a job's summary.
+`--json` has every sample of every side, each program's `self_warmed`
+(`state`, `native`, the entries counted before and after, the
+sentence), the programs by state, and `settling_warm` and
+`timed_warm`, with the report on standard error.
 
 `.github/workflows/auto-gate.yml` runs it on x86-64 and aarch64, on a
 musl build of this tree: a fast subset on a pull request that changes
@@ -586,7 +635,7 @@ lowering 2
 level 1
 bytecode 2
 section 2
-interface 2
+interface 3
 profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64
@@ -796,12 +845,12 @@ A deeper fault (a panic the thread wrapper catches) exits `70`.
 ## Error codes
 
 All the codes cigcompile prints end in `cig explain E<code>`, which
-has the long version. Compiler-side codes live in `E1000`-`E1011`;
+has the long version. Compiler-side codes live in `E1000`-`E1012`;
 the runtime a compiled program carries meets `E1050`-`E1053` of its
 own. [Troubleshooting](troubleshooting.md) is keyed by the exact
 message.
 
-**The compiler** (`E1000`-`E1011`):
+**The compiler** (`E1000`-`E1012`):
 
 | code | when |
 |---|---|
@@ -817,6 +866,7 @@ message.
 | `E1009` | a script whose name is not printable: the name holds a control or an invisible character, and cig would refuse to run such a program (`E1050`) |
 | `E1010` | a script that cannot be a stage b (or c) program: `--stage b` or `--stage c`, and the script holds a construct the lowering to bytecode does not cover (today a `pack` root that runs a pull or a function), or needs an instruction the pinned runtime's VM does not run. The message names it and its line; without `--stage` the build makes stage a |
 | `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig's release has run stage c on Linux since 1.26.0). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
+| `E1012` | the runtime reads another bytecode: `--stage b` or `--stage c`, and the runtime, a cig of the pinned version, reads another bytecode than this cigcompile writes. It happens to a cigcompile built from its source between two releases of cig, on the release's own cig. Nothing is written; without `--stage` the program is a stage a one |
 
 **A compiled program at runtime** (`E1050`-`E1053`):
 
@@ -973,6 +1023,21 @@ note: tool.cig is a stage b program: its runtime, cig 1.26.0 at /opt/cig, runs s
 
 cig's release has run stage `c` on Linux since 1.26.0, so this is said
 of a cig of your own, given with `--runtime` or found on this machine.
+
+A cig reads one version of the bytecode, and says which in its own
+bytes. A released cigcompile and the cig it pins always agree. A
+cigcompile built from its source between two releases of cig may write
+bytecode that the release does not read: the version of cig does not
+tell, since cig's source has the version of the release before it. On
+such a runtime the program is a stage `a` one, which carries the script
+and no bytecode, and a note says why and which runtime gives more:
+
+```
+note: tool.cig is a stage a program: its runtime, cig 1.26.0 at /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig, reads bytecode 2, and this cigcompile writes 3; for a faster one, pass the cig this cigcompile was built with, with --runtime (cig-runtime, built for x86_64-unknown-linux-musl from cigcompile's source, is it)
+```
+
+`--stage b` and `--stage c` on such a runtime are refused (`E1012`), and
+nothing is written.
 
 `--stage b` asks for the bytecode: the script must lower whole
 (only a `pack` root that runs a pull or a function does not, today),

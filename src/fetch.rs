@@ -42,14 +42,15 @@ fn no(why: String, hint: String) -> Diagnostic {
     usage(why).code("E1001").with_hint(hint)
 }
 
-/// The stages of program the runtime at `path` runs, as their letters
-/// (`ab`), from its own bytes; `None` when it cannot be read. For a
+/// The stages of this compiler's programs that the runtime at `path`
+/// runs, as their letters (`ab`), and the bytecode format version it
+/// reads, from its own bytes; `None` when it cannot be read. For a
 /// runtime made of parts it is the first part's, and the parts are one
 /// release's.
-pub fn stages_at(path: &Path) -> Option<String> {
-    std::fs::read(path)
-        .ok()
-        .map(|b| cigscript::program::runtime_stages(&b))
+pub fn runs_at(path: &Path) -> Option<(String, u32)> {
+    use cigscript::program::{runtime_bytecode, stages_made_for};
+    let bytes = std::fs::read(path).ok()?;
+    Some((stages_made_for(&bytes), runtime_bytecode(&bytes)))
 }
 
 /// The kept copy of `t`'s runtime, when its sha256 is the pinned one.

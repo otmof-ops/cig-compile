@@ -694,13 +694,14 @@ fn the_bytes_are_the_same_on_every_host() {
             (arch, bytes.len(), fingerprint(&bytes))
         })
         .collect();
-    // Updated for interface 2: the footer carries new fields (body
-    // count, resume count, rule) and the version and interface bytes
-    // moved from 1 to 2. `Rule::None` keeps the code and the entry
-    // and site tables the same byte for byte; only the footer differs.
+    // Updated for interface 3, which is about a record's fields: this
+    // script reads none, so its code and tables are byte for byte what
+    // they were, and one byte of the footer, the interface's number,
+    // went from 2 to 3 (with a 2 there both fingerprints are the ones
+    // before).
     let held = [
-        (Arch::X86_64, 3384, 10_074_670_610_979_580_805),
-        (Arch::Aarch64, 3216, 17_860_211_359_695_669_158),
+        (Arch::X86_64, 3384, 12_780_552_042_829_526_800),
+        (Arch::Aarch64, 3216, 7_390_829_953_872_429_403),
     ];
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
 }
