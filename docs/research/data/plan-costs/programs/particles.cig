@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# 200 particles as records in a list, 200 turns: fields read, added to and stored.
+roll ps = []
+for i in 0..200 {
+  ps.push({x: i * 1.5, y: i * 0.5, vx: 0.1 * (i % 7), vy: 0.2 * (i % 5), name: "p"})
+}
+for t in 0..200 {
+  for i in 0..ps.len() {
+    ps[i].x += ps[i].vx
+    ps[i].y += ps[i].vy
+    if ps[i].x > 100.0 { ps[i].vx = 0.0 - ps[i].vx }
+    if ps[i].y > 100.0 { ps[i].vy = 0.0 - ps[i].vy }
+  }
+}
+roll sx = 0.0
+for p in ps { sx += p.x + p.y }
+exhale sx

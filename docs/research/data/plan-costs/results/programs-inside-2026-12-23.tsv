@@ -1,0 +1,13 @@
+set	program	bytecode_instr_m	bytecode_cycles_m	before_instr_m	before_cycles_m	now_instr_m	now_cycles_m
+compute	richards	43.9	9.15	48.73	10.00	11.41	3.35
+compute	nbody	907.8	158.20	574.58	112.27	553.73	110.74
+compute	fannkuch	509.3	96.16	164.04	31.84	165.02	31.83
+compute	sieve	320.1	56.26	123.14	27.43	121.64	27.40
+compute	deltablue	8.6	2.69	3.26	1.88	3.27	1.91
+compute	lists	144.9	25.95	134.15	24.58	134.15	24.47
+compute	strings	63.1	14.03	57.04	12.47	57.04	12.50
+compute	csv	137.6	33.57	139.83	33.61	139.83	33.67
+programs	matmul	119.2	22.3	138.9	27.0	37.6	7.2
+programs	life	159.2	33.1	100.3	22.6	49.3	11.3
+programs	lcs	156.8	28.9	130.1	23.9	49.6	10.1
+programs	particles	114.7	22.0	144.8	28.1	110.3	21.0

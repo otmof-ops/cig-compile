@@ -694,11 +694,11 @@ fn the_bytes_are_the_same_on_every_host() {
             (arch, bytes.len(), fingerprint(&bytes))
         })
         .collect();
-    // Updated for interface 4: the frame's registers are 16 bytes apart
-    // where they were 24, so the code is as long and names other offsets.
+    // Updated for interface 5, whose number the section's footer has: the
+    // code is the bytes it was at interface 4.
     let held = [
-        (Arch::X86_64, 3384, 412_505_885_759_567_639),
-        (Arch::Aarch64, 3216, 644_074_904_515_380_604),
+        (Arch::X86_64, 3384, 4_917_671_129_631_578_770),
+        (Arch::Aarch64, 3216, 7_760_785_638_755_078_417),
     ];
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
 }

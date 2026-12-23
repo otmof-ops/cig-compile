@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# The product of two 60 x 60 matrices, as lists of lists: `a[i][k] * b[k][j]`.
+stick n = 60
+roll a = []
+roll b = []
+roll c = []
+for i in 0..n {
+  roll ra = []
+  roll rb = []
+  roll rc = []
+  for j in 0..n {
+    ra.push(i + j)
+    rb.push(i - j)
+    rc.push(0)
+  }
+  a.push(ra)
+  b.push(rb)
+  c.push(rc)
+}
+for i in 0..n {
+  for j in 0..n {
+    roll s = 0
+    for k in 0..n {
+      s += a[i][k] * b[k][j]
+    }
+    c[i][j] = s
+  }
+}
+exhale c[3][5], c[59][59]

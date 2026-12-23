@@ -777,11 +777,11 @@ loop turns in a run. With `--auto` each function the plan would compile
 is weighed by that (decision 0010, "What pays"):
 
 - A function is compiled when what its machine code saves a run is
-  more than 1.57 times what it costs every run to carry (1.6
+  more than 1.19 times what it costs every run to carry (1.6
   instructions a byte). A function the profile has no sample in saves
   nothing, and no code is made of it.
 - The script is warmed when sixteen runs' saving, less what is
-  carried, is more than 1.57 times what the warm costs once: this
+  carried, is more than 1.19 times what the warm costs once: this
   process, the code made, and what cig pays to keep the answer.
 - What is kept is compiled as without `--auto`: a body is the same
   bytes, and where every function pays the whole answer is. Typed
@@ -802,7 +802,7 @@ is weighed by that (decision 0010, "What pays"):
   weighed` in place of that last line. A function left out has `fn5
   none: left out: its machine code does not pay by the profile's
   volume` where its body's line was. The other reasons are `it does
-  not save 1.57 times what it carries`, `by the profile it would lose`,
+  not save 1.19 times what it carries`, `by the profile it would lose`,
   `no sample can fall in it: it counts no step of its own`, `what calls
   its typed entry is left out` and `the script's saving does not pay
   for the warm`. The cost of an answer with no code has nothing for

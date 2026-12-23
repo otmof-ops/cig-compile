@@ -1944,7 +1944,10 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 /// for x86-64 and for aarch64, taken from the generator as it was
 /// before it read a profile (`cig-codegen` 0.1.0). With no profile
 /// every body is byte for byte what it was (decision 0010, section 6),
-/// and these are the sites a profile can change.
+/// and these are the sites a profile can change. The last two were taken
+/// again when a value that owns memory came to be shared by its address
+/// and an object's tag to be tested before its elements are asked for
+/// (decision 0013): with a profile or without one.
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
@@ -1988,13 +1991,13 @@ const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     ),
     (
         "read",
-        (464, 12_918_573_706_037_414_903),
-        (396, 406_545_801_408_258_447),
+        (526, 4_644_368_019_433_925_282),
+        (452, 14_316_363_973_266_083_448),
     ),
     (
         "write",
-        (439, 15_028_452_791_504_424_185),
-        (380, 504_824_839_152_871_952),
+        (468, 8_213_605_423_126_426_063),
+        (404, 6_971_991_040_693_578_760),
     ),
 ];
 
@@ -2021,19 +2024,17 @@ fn unknown_operands(name: &str) -> Module {
 
 #[test]
 fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
-    for (name, x86_64, aarch64) in WITH_NO_PROFILE {
+    let made = WITH_NO_PROFILE.map(|(name, _, _)| {
         let m = unknown_operands(name);
-        for (arch, want) in [(Arch::X86_64, x86_64), (Arch::Aarch64, aarch64)] {
+        let [x86_64, aarch64] = [Arch::X86_64, Arch::Aarch64].map(|arch| {
             let none = every(&m, arch, None).code;
-            assert_eq!(
-                (none.len(), fingerprint(&none)),
-                want,
-                "{name} for {arch:?}: with no profile the body changed"
-            );
             let plain = bodies_as(&m, Rule::Every, arch, Mode::Promoted).expect("bodies");
             assert_eq!(plain.code, none, "{name} for {arch:?}");
-        }
-    }
+            (none.len(), fingerprint(&none))
+        });
+        (name, x86_64, aarch64)
+    });
+    assert_eq!(made, WITH_NO_PROFILE, "with no profile a body changed");
 }
 
 /// The generator's version when a profile's guesses compile to
@@ -2093,7 +2094,7 @@ const AARCH64_SUM_LOOP: (usize, u64) = (976, 8_902_451_972_584_656_476);
 ))]
 mod runs {
     use super::*;
-    use cig_native::{Context, Host, Mapped, Section, Stop, Tables};
+    use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::io::Write;
 
@@ -2136,9 +2137,16 @@ mod runs {
         /// The registers `fields` was asked for, in order. It answers
         /// as the runtime does, from the map on the frame.
         fields_calls: Vec<u32>,
-        /// What `elem` was asked for, in order. It does what the
-        /// runtime's does, on the frame.
-        elem_calls: Vec<(u32, u32, u32)>,
+        /// What `take` was asked for, in order: the register it writes and
+        /// the value as it prints. It does what the runtime's does, on the
+        /// frame.
+        take_calls: Vec<(u32, String)>,
+        /// What `look` was asked to look at, in order, as it prints. It
+        /// answers as the runtime does.
+        look_calls: Vec<String>,
+        /// `look` answers with an address that is not the value's from this
+        /// call on (counted from zero), as if what lies there had moved.
+        moves_at: Option<usize>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2158,6 +2166,7 @@ mod runs {
     }
 
     impl Host for Recording {
+        type Value = Value;
         fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
             self.run_calls.push((from, to));
             let found = self.regs().iter().map(Value::repr).collect();
@@ -2261,21 +2270,36 @@ mod runs {
             }
             answer
         }
-        fn elem(&mut self, _ctx: &mut Context, dst: u32, list: u32, index: u32) -> bool {
-            self.elem_calls.push((dst, list, index));
-            let regs = self.regs();
-            let (Value::List(items), Value::Int(n)) = (&regs[list as usize], &regs[index as usize])
-            else {
+        fn take(&mut self, _ctx: &mut Context, dst: u32, value: Value) -> bool {
+            self.take_calls.push((dst, value.repr()));
+            if self.refuses {
                 return false;
-            };
-            let Some(v) = usize::try_from(*n)
-                .ok()
-                .and_then(|n| items.borrow().get(n).cloned())
-            else {
-                return false;
-            };
-            regs[dst as usize] = v;
+            }
+            self.regs()[dst as usize] = value;
             true
+        }
+        fn look(&mut self, ctx: &mut Context, value: &Value) -> Item {
+            let moved = self.moves_at.is_some_and(|n| self.look_calls.len() >= n);
+            self.look_calls.push(value.repr());
+            let (left, right, found) = match value {
+                Value::Map(map) => {
+                    let mut entries = map.borrow_mut();
+                    let shape = entries.shape();
+                    let first = entries.values_mut().next();
+                    match first.filter(|_| shape != cigscript::shape::NONE) {
+                        Some(first) => (first as *mut Value as u64, u64::from(shape), Item::Map),
+                        None => return Item::Neither,
+                    }
+                }
+                Value::List(row) => {
+                    let mut row = row.borrow_mut();
+                    (row.as_mut_ptr() as u64, row.len() as u64, Item::List)
+                }
+                _ => return Item::Neither,
+            };
+            ctx.left = left + if moved { 16 } else { 0 };
+            ctx.right = right;
+            found
         }
     }
 
@@ -3014,7 +3038,7 @@ mod runs {
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
-        assert_eq!(host.elem_calls, vec![(5, 3, 4)], "the string, by `elem`");
+        assert_eq!(host.take_calls, [(5, "\"s\"".into())], "the string");
         assert_eq!(host.again_calls, vec![6], "the `testn`, at the string");
         assert_eq!(stop, Stop::At(9));
         assert!(matches!(frame[1], Value::Int(1)), "{}", frame[1].repr());
@@ -3199,10 +3223,11 @@ mod runs {
     }
 
     #[test]
-    fn an_element_machine_code_may_not_copy_is_the_interpreters() {
+    fn an_element_that_owns_memory_is_shared_by_the_runtime() {
         let (code, rows) = load(&sum_list(), Rule::Loops, Mode::Promoted);
-        // The third element is a string: it is shared, and only the
-        // interpreter counts shares.
+        // The third element is a string: the runtime counts its shares, and
+        // puts it in the read's register. The add of it is the
+        // interpreter's (scripted to write nothing and go on after it).
         let xs = list_of(vec![
             Value::Int(1),
             Value::Int(2),
@@ -3211,20 +3236,29 @@ mod runs {
         ]);
         let mut frame = summing(xs, 0, 0);
         let mut host = Recording {
-            // The interpreter ran the read and stands past its `nop`.
-            again_returns: vec![Stop::At(8)],
+            again_returns: vec![Stop::At(9)],
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
-        assert_eq!(host.again_calls, vec![6], "the read of the string");
-        // The body went on from past the `nop`, to the loop's end. (The
-        // scripted interpreter wrote nothing, so the add saw the second
-        // element again: 1 + 2 + 2 + 4.)
+        assert_eq!(host.take_calls.len(), 1);
+        assert_eq!(host.take_calls[0].1, "\"three\"");
+        assert_eq!(host.again_calls, vec![8], "the add of the string");
         assert_eq!(stop, Stop::At(10));
-        assert!(matches!(frame[1], Value::Int(9)), "{}", frame[1].repr());
+        assert!(matches!(frame[1], Value::Int(7)), "{}", frame[1].repr());
         // No list is in view once the interpreter has run: the fourth
         // read asked for it again.
         assert_eq!(host.list_calls, vec![0, 0]);
+        // Where the runtime cannot write the register, the instruction is
+        // its to run, and then the interpreter's.
+        let mut frame = summing(list_of(vec![text("one")]), 0, 0);
+        let mut host = Recording {
+            refuses: true,
+            again_returns: vec![Stop::At(10)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(10));
+        assert_eq!((host.quick_calls, host.again_calls), (vec![6], vec![6]));
     }
 
     #[test]
@@ -3435,6 +3469,30 @@ mod runs {
         host.quick_returns[0] = (1, Some((2, Value::float(f64::from_bits(4)))));
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::Defect(7));
+    }
+
+    /// The same in a checked body, for a register the instruction only
+    /// writes: `x = 1`, something the runtime runs, `x = 5`. The loop puts a
+    /// field in it too, so it is no scratch register, which has a look of
+    /// its own.
+    #[test]
+    fn a_store_over_an_owner_of_memory_is_a_defect_of_a_checked_body() {
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 8, 1),
+            Instr::abc(Op::GETFIELD, 9, 1, 0),
+            Instr::asbx(Op::LOADINT, 8, 5),
+            Instr::abc(Op::GETFIELD, 8, 1, 0),
+        ];
+        let (m, _) = over_rows(work, names(&["x"]));
+        let (code, bodies) = load(&m, Rule::Every, Mode::Checked);
+        let mut frame = at_rows(&Value::Null, 0, 0);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((8, Value::str("kept"))))],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::Defect(8));
+        assert_eq!(frame[8].repr(), "\"kept\"");
     }
 
     /// A body never stores a number over a value that owns memory: what a
@@ -3951,9 +4009,9 @@ mod runs {
             cells[8] = found(shape, 1);
             cells
         };
-        // A string in the field: shared by a count only the runtime
-        // keeps. It is asked; scripted to do nothing, so the
-        // interpreter runs the read, and is scripted to leave the loop.
+        // A string in the field: the runtime shares it, by a count it
+        // keeps. The add of it is the interpreter's, scripted to leave the
+        // loop.
         let m = record(&[("x", Value::Str("s".into())), ("y", Value::Int(0))]);
         let mut frame = summing_fields(m.clone(), Value::Int(0), 3);
         let mut host = Recording {
@@ -3963,7 +4021,8 @@ mod runs {
         };
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(10));
-        assert_eq!((host.quick_calls, host.again_calls), (vec![6], vec![6]));
+        assert_eq!(host.take_calls, [(6, "\"s\"".into())]);
+        assert_eq!((host.quick_calls, host.again_calls), (vec![7], vec![7]));
         // A string where the write goes: the runtime frees it.
         let m = record(&[("x", Value::float(1.0)), ("y", Value::Str("old".into()))]);
         let mut frame = summing_fields(m.clone(), Value::Int(0), 3);
@@ -4010,6 +4069,710 @@ mod runs {
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::Raised(6));
         assert_eq!((host.quick_calls, host.again_calls), (vec![6], vec![6]));
+    }
+
+    /// `for i in 0..4 { work }` over a function's registers: `R0` holds
+    /// rows, `R1` a number, `R2` what the work leaves, and `R6` is `i`;
+    /// `R7` to `R9` are the work's own. The work starts at pc 6, and the
+    /// loop goes on at the return, whose pc comes with it.
+    fn over_rows(work: Vec<Instr>, constants: Vec<Constant>) -> (Module, u32) {
+        let mut code = vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::asbx(Op::LOADINT, 3, 0),
+            Instr::asbx(Op::LOADINT, 4, 4),
+            Instr::asbx(Op::LOADINT, 5, 1),
+        ];
+        let n = work.len() as i16;
+        code.push(Instr::asbx(Op::FORPREP, 3, n + 2));
+        code.push(steps(1, 1));
+        code.extend(work);
+        code.push(Instr::asbx(Op::FORLOOP, 3, -(n + 2)));
+        let end = code.len() as u32;
+        code.push(Instr::abc(Op::RET, 2, 0, 0));
+        let mut f = function(10, 2, code);
+        f.constants = constants;
+        (module(f), end)
+    }
+
+    fn names(names: &[&str]) -> Vec<Constant> {
+        let name = |n: &&str| Constant::Str(n.to_string());
+        names.iter().map(name).collect()
+    }
+
+    /// `R(a) = R(b)[R(c)]`, and the `nop` that carries a position.
+    fn index(a: u8, b: u8, c: u8) -> [Instr; 2] {
+        [
+            Instr::abc(Op::GETINDEX, a, b, c),
+            Instr::abc(Op::NOP, 0, 0, 0),
+        ]
+    }
+
+    /// The frame of [`over_rows`] at the loop's start, turn `i`, with a
+    /// mark in each register that is the work's own.
+    fn at_rows(rows: &Value, k: i64, i: i64) -> Vec<Value> {
+        let mut frame = vec![rows.clone(), Value::Int(k), Value::Int(0)];
+        frame.extend(ints(&[i, 4, 1, i, 77, 88, 99]));
+        frame
+    }
+
+    /// Site cells, with each field instruction in `at` having found its
+    /// field at that place of `map`'s shape.
+    fn knowing(map: &Value, at: &[(usize, u16)]) -> Vec<u64> {
+        let mut cells = vec![0; 256];
+        for (pc, place) in at {
+            cells[*pc] = found(shape_of(map), *place);
+        }
+        cells
+    }
+
+    /// The runtime was asked for views alone: how often for a list's, a
+    /// map's, and one inside another's.
+    fn views_asked(host: &Recording, said: &str) -> (usize, usize, usize) {
+        assert!(host.take_calls.is_empty(), "{said}: {:?}", host.take_calls);
+        assert!(
+            host.quick_calls.is_empty(),
+            "{said}: {:?}",
+            host.quick_calls
+        );
+        assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+        (
+            host.list_calls.len(),
+            host.fields_calls.len(),
+            host.look_calls.len(),
+        )
+    }
+
+    const EACH: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+
+    #[test]
+    fn a_row_is_read_and_written_where_it_lies_and_asked_for_once() {
+        // `total = total + rows[k].x; rows[k].y = total`.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 8, 7, 0));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        work.extend(index(7, 0, 1));
+        work.push(Instr::abc(Op::SETFIELD, 7, 1, 2));
+        let (m, end) = over_rows(work, names(&["x", "y"]));
+        for mode in EACH {
+            let said = format!("{mode:?}");
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let row = record(&[("x", Value::Int(3)), ("y", Value::Null)]);
+            let rows = list_of(vec![Value::Int(1), row.clone()]);
+            let mut frame = at_rows(&rows, 1, 0);
+            let mut host = Recording {
+                sites: knowing(&row, &[(8, 0), (12, 1)]),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{said}");
+            assert_eq!(frame[2].repr(), "12", "{said}");
+            assert_eq!(field(&row, "y"), "12", "{said}: written in the list");
+            // One question for eight uses; an audited body asks at each.
+            let n = if mode == Mode::Audited { 8 } else { 1 };
+            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            // No register took the row, so nobody holds it but the list
+            // and this test.
+            assert_eq!(frame[7].repr(), "77", "{said}");
+            let Value::Map(held) = &row else {
+                panic!("a map");
+            };
+            assert_eq!(std::rc::Rc::strong_count(held), 2, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_row_of_another_index_or_after_a_list_moved_is_asked_for_again() {
+        // `total = total + rows[i].x`: each turn another row.
+        let sum = |at: u8| {
+            let mut work = index(7, 0, at).to_vec();
+            work.push(Instr::abc(Op::GETFIELD, 8, 7, 0));
+            work.push(Instr::abc(Op::ADD, 2, 2, 8));
+            work
+        };
+        let rows = || -> Vec<Value> { (1..5).map(|x| record(&[("x", Value::Int(x))])).collect() };
+        let (m, end) = over_rows(sum(6), names(&["x"]));
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows = rows();
+            let mut host = Recording {
+                sites: knowing(&rows[0], &[(8, 0)]),
+                ..Recording::default()
+            };
+            let mut frame = at_rows(&list_of(rows), 0, 0);
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "10"));
+            let lists = if mode == Mode::Audited { 4 } else { 1 };
+            assert_eq!(views_asked(&host, "each"), (lists, 0, 4), "{mode:?}");
+            assert_eq!(host.look_calls, ["{x: 1}", "{x: 2}", "{x: 3}", "{x: 4}"]);
+        }
+        // `rows[k].x`, and `rows.push(total)` in each turn: the runtime
+        // adds to the list, after which nothing is where it was.
+        let mut work = sum(1);
+        work.push(Instr::abc(Op::MOV, 8, 0, 0));
+        work.push(Instr::abc(Op::MOV, 9, 2, 0));
+        work.push(Instr::abc(Op::CALLM, 8, 1, 1));
+        let (m, end) = over_rows(work, names(&["x", "push"]));
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows = rows();
+            let mut host = Recording {
+                sites: knowing(&rows[0], &[(8, 0)]),
+                ..Recording::default()
+            };
+            let list = list_of(rows);
+            let mut frame = at_rows(&list, 2, 0);
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "12"));
+            assert_eq!(host.push_calls.len(), 4);
+            assert_eq!(views_asked(&host, "pushed"), (4, 0, 4), "{mode:?}");
+            assert_eq!(elements(&list)[4..], ["3", "6", "9", "12"]);
+        }
+    }
+
+    #[test]
+    fn a_walk_from_row_to_row_asks_for_each_by_what_the_last_one_said() {
+        // `k = rows[k].next`: the index's register is the one written.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 1, 7, 0));
+        let (m, end) = over_rows(work, names(&["next"]));
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows: Vec<Value> = [2, 3, 1, 0]
+                .map(|n| record(&[("next", Value::Int(n))]))
+                .to_vec();
+            let mut host = Recording {
+                sites: knowing(&rows[0], &[(8, 0)]),
+                ..Recording::default()
+            };
+            let mut frame = at_rows(&list_of(rows), 0, 0);
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[1].repr().as_str()), (Stop::At(end), "0"));
+            views_asked(&host, "a walk");
+            let went = ["{next: 2}", "{next: 1}", "{next: 3}", "{next: 0}"];
+            assert_eq!(host.look_calls, went, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_in_a_list_is_read_and_written_where_it_lies() {
+        // `total = total + grid[k][i]; grid[k][i] = total`.
+        let mut work = index(7, 0, 1).to_vec();
+        work.extend(index(8, 7, 6));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        work.extend(index(7, 0, 1));
+        work.extend([
+            Instr::abc(Op::SETINDEX, 7, 6, 2),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::NOP, 0, 0, 0),
+        ]);
+        let (m, end) = over_rows(work, vec![]);
+        for mode in EACH {
+            let said = format!("{mode:?}");
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let row = list_of(ints(&[1, 2, 3, 4]));
+            let grid = list_of(vec![list_of(ints(&[9])), row.clone()]);
+            let mut frame = at_rows(&grid, 1, 0);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{said}");
+            assert_eq!(frame[2].repr(), "10", "{said}");
+            assert_eq!(elements(&row), ["1", "3", "6", "10"], "{said}");
+            let n = if mode == Mode::Audited { 8 } else { 1 };
+            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            // An index the row has no element at: the row is found, and the
+            // two instructions run by themselves. The first gives the row
+            // to a register (shared by the runtime), and the second's
+            // error is the interpreter's.
+            let short = list_of(vec![Value::Null, list_of(ints(&[1, 2, 3]))]);
+            let mut frame = at_rows(&short, 1, 3);
+            let mut host = Recording {
+                again_returns: vec![Stop::Raised(8)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::Raised(8), "{said}");
+            assert_eq!(host.look_calls, ["[1, 2, 3]"], "{said}");
+            assert_eq!(host.take_calls, [(7, "[1, 2, 3]".into())], "{said}");
+            assert_eq!((host.quick_calls, host.again_calls), (vec![8], vec![8]));
+        }
+    }
+
+    #[test]
+    fn a_value_of_a_row_that_owns_memory_is_shared_by_the_runtime() {
+        // `last = rows[i].name`, then `last = grid[i][k]`.
+        let mut named = index(7, 0, 6).to_vec();
+        named.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
+        let mut celled = index(7, 0, 6).to_vec();
+        celled.extend(index(2, 7, 1));
+        let texts = ["a", "b", "c", "d"].map(text);
+        let maps = texts
+            .clone()
+            .map(|t| record(&[("n", Value::Int(0)), ("name", t)]));
+        let lists = texts.map(|t| list_of(vec![Value::Null, t]));
+        let cells = knowing(&maps[0], &[(8, 1)]);
+        for (work, rows) in [(named, maps.to_vec()), (celled, lists.to_vec())] {
+            let (m, end) = over_rows(work, names(&["name"]));
+            for mode in EACH {
+                let (code, bodies) = load(&m, Rule::Every, mode);
+                let mut frame = at_rows(&list_of(rows.clone()), 1, 0);
+                let mut host = Recording {
+                    sites: cells.clone(),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+                assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "\"d\""));
+                let each = ["\"a\"", "\"b\"", "\"c\"", "\"d\""];
+                let each: Vec<(u32, String)> = each.map(|t| (2, t.to_string())).to_vec();
+                assert_eq!(std::mem::take(&mut host.take_calls), each, "{mode:?}");
+                assert_eq!(views_asked(&host, "shared").2, 4, "{mode:?}");
+                assert_eq!(frame[7].repr(), "77", "{mode:?}: no register took the row");
+            }
+        }
+        // Into the list's own register: the value is shared before the list
+        // goes, and the row with it.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 0, 7, 0));
+        let (m, end) = over_rows(work, names(&["name"]));
+        let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
+        let mut frame = at_rows(&list_of(maps.to_vec()), 1, 3);
+        drop(maps);
+        let mut host = Recording {
+            sites: cells,
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, frame[0].repr().as_str()), (Stop::At(end), "\"b\""));
+        assert_eq!(host.take_calls, [(0, "\"b\"".into())]);
+    }
+
+    #[test]
+    fn what_an_access_does_not_cover_runs_as_the_instructions_by_themselves() {
+        // `total = rows[k].x`, and `rows[k].x = total`.
+        let mut read = index(7, 0, 1).to_vec();
+        read.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
+        let mut write = index(7, 0, 1).to_vec();
+        write.push(Instr::abc(Op::SETFIELD, 7, 0, 2));
+        let row = |x: Value| record(&[("x", x), ("y", Value::Int(0))]);
+        let other = record(&[("y", Value::Int(0)), ("x", Value::Int(5))]);
+        let known = knowing(&row(Value::Int(1)), &[(8, 0)]);
+        // As long as the number of the shape the site knows.
+        let list = list_of(ints(&vec![7; shape_of(&row(Value::Null)) as usize]));
+        for (why, work, rows, looks, takes, at) in [
+            // The site knows another shape: the row goes to its register,
+            // and the field is the runtime's to find.
+            ("a shape", &read, vec![other], 1, 1, 8),
+            // No row there, and what is there is no map.
+            ("no row", &read, vec![], 0, 0, 6),
+            ("a number", &read, vec![Value::Int(5)], 1, 0, 8),
+            ("a list", &read, vec![list], 1, 1, 8),
+            // The runtime frees what a write goes over.
+            ("a text", &write, vec![row(text("old"))], 1, 1, 8),
+        ] {
+            let (m, end) = over_rows(work.clone(), names(&["x"]));
+            let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
+            let mut frame = at_rows(&list_of(rows), 0, 3);
+            // What the runtime is left with it leaves to the interpreter,
+            // which is scripted to end the loop.
+            let mut host = Recording {
+                sites: known.clone(),
+                again_returns: vec![Stop::At(end)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{why}");
+            assert_eq!(host.look_calls.len(), looks, "{why}");
+            assert_eq!(host.take_calls.len(), takes, "{why}");
+            assert_eq!(
+                (host.quick_calls, host.again_calls),
+                (vec![at], vec![at]),
+                "{why}"
+            );
+        }
+        // `total = rows[k][at[k]]`, with `at` in `R9`: a map where a list is
+        // looked for, and an index on the way that is no int but has the
+        // bits of one.
+        let mut read_by = index(7, 0, 1).to_vec();
+        read_by.extend(index(8, 9, 1));
+        read_by.extend(index(2, 7, 8));
+        for (why, what, at, looks) in [
+            ("a map", row(Value::Int(1)), Value::Int(0), 1),
+            ("a float", list_of(ints(&[5])), Value::float(0.0), 0),
+        ] {
+            let (m, end) = over_rows(read_by.clone(), vec![]);
+            let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
+            let mut frame = at_rows(&list_of(vec![what.clone()]), 0, 3);
+            frame[9] = list_of(vec![at]);
+            let mut host = Recording {
+                again_returns: vec![Stop::At(end)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{why}");
+            assert_eq!(host.look_calls.len(), looks, "{why}");
+            assert_eq!(host.take_calls, [(7, what.repr())], "{why}");
+            assert_eq!((host.quick_calls, host.again_calls), (vec![10], vec![10]));
+        }
+        // An index that is no int asks for nothing.
+        let (m, end) = over_rows(read, names(&["x"]));
+        let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
+        let mut frame = at_rows(&list_of(vec![row(Value::Int(1))]), 0, 3);
+        frame[1] = text("x");
+        let mut host = Recording {
+            again_returns: vec![Stop::At(end)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, &host.quick_calls[..]), (Stop::At(end), &[6][..]));
+        assert!(host.look_calls.is_empty(), "{:?}", host.look_calls);
+    }
+
+    #[test]
+    fn a_row_that_is_read_again_is_the_registers() {
+        // `r = rows[k]; total = r.x; last = r.y`: the second read finds the
+        // row in its register, so the first instruction has to put it
+        // there.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
+        work.push(Instr::abc(Op::GETFIELD, 8, 7, 1));
+        let (m, end) = over_rows(work, names(&["x", "y"]));
+        let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
+        let row = record(&[("x", Value::Int(3)), ("y", Value::Int(4))]);
+        let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 3);
+        let mut host = Recording {
+            sites: knowing(&row, &[(8, 0), (9, 1)]),
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(end));
+        assert_eq!(std::mem::take(&mut host.take_calls), [(7, row.repr())]);
+        assert_eq!(views_asked(&host, "a register"), (1, 1, 0));
+        assert_eq!((frame[2].repr(), frame[7].repr()), ("3".into(), row.repr()));
+    }
+
+    #[test]
+    fn an_index_computed_on_the_way_names_the_same_row_in_every_turn() {
+        // `total = total + grid[k - 1][i % 2 + 1]`: the difference is put in
+        // a register in each turn, and so are the two parts of the second
+        // index, after the row was named.
+        let mut work = vec![Instr::abc(Op::SUBK, 8, 1, 0)];
+        work.extend(index(7, 0, 8));
+        work.push(Instr::abc(Op::MODK, 8, 6, 1));
+        work.push(Instr::abc(Op::ADDK, 9, 8, 0));
+        work.extend(index(8, 7, 9));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        let (m, end) = over_rows(work, vec![Constant::Int(1), Constant::Int(2)]);
+        for mode in EACH {
+            let said = format!("{mode:?}");
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let grid = list_of(vec![Value::Null, list_of(ints(&[100, 20, 3]))]);
+            let mut frame = at_rows(&grid, 2, 0);
+            // What the registers of the work held owns memory: an inline
+            // write to one it leaves a number in counts on that being freed.
+            frame[9] = text("old");
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{said}");
+            assert_eq!(frame[2].repr(), "46", "{said}: 20 + 3 + 20 + 3");
+            let n = if mode == Mode::Audited { 4 } else { 1 };
+            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            assert_ne!(frame[9].repr(), "\"old\"", "{said}");
+        }
+        // An index computed from what a register holds that the loop writes:
+        // `k = k - 1; total = total + grid[k][0]`, another row each turn.
+        let mut work = vec![Instr::abc(Op::SUBK, 1, 1, 0)];
+        work.extend(index(7, 0, 1));
+        work.push(Instr::asbx(Op::LOADINT, 8, 0));
+        work.extend(index(8, 7, 8));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        let (m, end) = over_rows(work, vec![Constant::Int(1)]);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let grid = list_of([1, 20, 300, 4000].map(|n| list_of(ints(&[n]))).to_vec());
+            let mut frame = at_rows(&grid, 4, 0);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "4321"));
+            assert_eq!(
+                host.look_calls,
+                ["[4000]", "[300]", "[20]", "[1]"],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_index_computed_on_the_way_from_another_is_the_one_of_this_turn() {
+        // `total = total + m.rows[(i + k) % 3].a`: both parts of the index
+        // are computed after `m.rows` was read, so the access writes neither
+        // register, and the sum's is what the index was computed from. A
+        // view kept by that register's name was the first turn's row in
+        // every turn.
+        let work = vec![
+            Instr::abc(Op::GETFIELD, 7, 0, 0),
+            Instr::abc(Op::ADD, 8, 6, 1),
+            Instr::abc(Op::MODK, 9, 8, 1),
+            Instr::abc(Op::GETINDEX, 8, 7, 9),
+            Instr::abc(Op::NOP, 0, 0, 0),
+            Instr::abc(Op::GETFIELD, 7, 8, 2),
+            Instr::abc(Op::ADD, 2, 2, 7),
+        ];
+        let constants = vec![
+            Constant::Str("rows".to_string()),
+            Constant::Int(3),
+            Constant::Str("a".to_string()),
+        ];
+        let (m, end) = over_rows(work, constants);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows = [1, 20, 300].map(|n| record(&[("a", Value::Int(n))]));
+            let whole = record(&[("rows", list_of(rows.to_vec()))]);
+            let mut sites = knowing(&whole, &[(6, 0)]);
+            sites[11] = found(shape_of(&rows[0]), 0);
+            let mut frame = at_rows(&whole, 1, 0);
+            let mut host = Recording {
+                sites,
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            // 20, 300, 1 and 20 again.
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "341"));
+            let rows: Vec<&String> = host
+                .look_calls
+                .iter()
+                .filter(|seen| seen.starts_with('{'))
+                .collect();
+            assert_eq!(
+                rows,
+                ["{a: 20}", "{a: 300}", "{a: 1}", "{a: 20}"],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_index_read_on_the_way_is_the_one_of_this_turn() {
+        // `total = total + grid[k][cols[i]][0]`, with `cols` in `R9`: the
+        // cell is named by the register its index was read into, which the
+        // access leaves as it was.
+        let mut work = index(7, 0, 1).to_vec();
+        work.extend(index(8, 9, 6));
+        work.extend(index(7, 7, 8));
+        work.push(Instr::asbx(Op::LOADINT, 8, 0));
+        work.extend(index(7, 7, 8));
+        work.push(Instr::abc(Op::ADD, 2, 2, 7));
+        let (m, end) = over_rows(work, vec![]);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let cells = [1, 20, 300].map(|n| list_of(ints(&[n])));
+            let grid = list_of(vec![Value::Null, list_of(cells.to_vec())]);
+            let mut frame = at_rows(&grid, 1, 0);
+            frame[9] = list_of(ints(&[1, 2, 0, 1]));
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            let total = frame[2].repr();
+            assert_eq!((stop, &*total), (Stop::At(end), "341"), "{mode:?}");
+            views_asked(&host, "read on the way");
+        }
+    }
+
+    #[test]
+    fn what_a_register_left_out_held_is_freed_before_a_number_goes_over_it() {
+        // `total = total + rows[k][i % 2]`, with the remainder in `R8`. That
+        // takes a number then, which is stored with no look at what is there:
+        // the pass proved it a number since the remainder. After it, it takes
+        // a row, which the next turn finds in it.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::MODK, 8, 6, 0));
+        work.extend(index(9, 7, 8));
+        work.push(Instr::asbx(Op::LOADINT, 8, 5));
+        work.push(Instr::abc(Op::ADD, 2, 2, 9));
+        work.extend(index(8, 0, 6));
+        let (m, end) = over_rows(work, vec![Constant::Int(2)]);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows: Vec<Value> = (0..4).map(|n| list_of(ints(&[n, 10 * n]))).collect();
+            let mut frame = at_rows(&list_of(rows.clone()), 1, 0);
+            // A number of another type than the remainder's owns nothing, and
+            // is no defect where the register is only written.
+            frame[8] = Value::float(1.5);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            let total = frame[2].repr();
+            assert_eq!((stop, &*total), (Stop::At(end), "22"), "{mode:?}");
+            drop(frame);
+            for row in &rows {
+                let Value::List(held) = row else {
+                    panic!("a list");
+                };
+                assert_eq!(std::rc::Rc::strong_count(held), 1, "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_put_in_a_register_is_looked_into_anew() {
+        // `r = rows[i]; total = total + r[0]; total = total + r[1]`.
+        let mut work = index(7, 0, 6).to_vec();
+        for at in 0..2 {
+            work.push(Instr::asbx(Op::LOADINT, 9, at));
+            work.extend(index(8, 7, 9));
+            work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        }
+        let (m, end) = over_rows(work, vec![]);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let rows = (1..5).map(|n| list_of(ints(&[n, 10 * n]))).collect();
+            let mut frame = at_rows(&list_of(rows), 0, 0);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            let total = frame[2].repr();
+            assert_eq!((stop, &*total), (Stop::At(end), "110"), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_is_viewed_as_what_each_instruction_looks_for() {
+        // `total = total + rows[k].x`, and then `rows[k][0]`, which a map
+        // has not: what was seen of the map says nothing of a list.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 8, 7, 0));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        work.extend(index(7, 0, 1));
+        work.push(Instr::asbx(Op::LOADINT, 8, 0));
+        work.extend(index(8, 7, 8));
+        let (m, end) = over_rows(work, names(&["x"]));
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let row = record(&[("x", Value::Int(3))]);
+            let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 0);
+            let mut host = Recording {
+                sites: knowing(&row, &[(8, 0)]),
+                again_returns: vec![Stop::At(end)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(end), "{mode:?}");
+            assert_eq!(host.look_calls.len(), 2, "{mode:?}: once for each");
+            assert_eq!((host.quick_calls, host.again_calls), (vec![13], vec![13]));
+        }
+    }
+
+    #[test]
+    fn a_site_that_has_not_run_says_nothing_of_a_view_another_made() {
+        // `total = m.p.x` in every turn, and `last = m.p.y` from the third
+        // on, by instructions that have not found their fields yet: they go
+        // the same way as the first two, whose view holds. An audited body
+        // cannot go that way again by their sites, and is no defect for it.
+        let work = vec![
+            Instr::abc(Op::GETFIELD, 7, 0, 0),
+            Instr::abc(Op::GETFIELD, 2, 7, 1),
+            Instr::asbx(Op::LOADINT, 8, 2),
+            Instr::abc(Op::LTJ, 6, 8, 2),
+            Instr::abc(Op::GETFIELD, 7, 0, 0),
+            Instr::abc(Op::GETFIELD, 9, 7, 2),
+        ];
+        let (m, end) = over_rows(work, names(&["p", "x", "y"]));
+        let p = record(&[("x", Value::Int(3)), ("y", Value::Int(4))]);
+        let whole = record(&[("p", p.clone())]);
+        let mut sites = knowing(&whole, &[(6, 0)]);
+        sites[7] = found(shape_of(&p), 0);
+        sites[11] = found(shape_of(&p), 1);
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let mut frame = at_rows(&whole, 0, 0);
+            let mut host = Recording {
+                sites: sites.clone(),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "3"));
+            assert_eq!(frame[9].repr(), "4", "{mode:?}");
+            assert!(host.take_calls.is_empty() && host.quick_calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_list_in_a_map_is_looked_into_at_any_depth() {
+        // `total = total + m.grid[k][p.x]`, with `p` in `R9`.
+        let mut work = vec![Instr::abc(Op::GETFIELD, 7, 0, 0)];
+        work.extend(index(7, 7, 1));
+        work.push(Instr::abc(Op::GETFIELD, 8, 9, 1));
+        work.extend(index(8, 7, 8));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        let (m, end) = over_rows(work, names(&["grid", "x"]));
+        for mode in EACH {
+            let said = format!("{mode:?}");
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let grid = list_of(vec![list_of(ints(&[5, 6])), list_of(ints(&[7, 8]))]);
+            let whole = record(&[("n", Value::Int(0)), ("grid", grid)]);
+            let p = record(&[("x", Value::Int(1))]);
+            let mut frame = at_rows(&whole, 1, 0);
+            frame[9] = p.clone();
+            let mut sites = knowing(&whole, &[(6, 1)]);
+            sites[9] = found(shape_of(&p), 0);
+            let mut host = Recording {
+                sites,
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "32"));
+            let asked = views_asked(&host, &said);
+            if mode != Mode::Audited {
+                assert_eq!(asked, (0, 2, 2), "{said}: both maps, the grid, the row");
+            }
+            assert_eq!(host.look_calls[..2], ["[[5, 6], [7, 8]]", "[7, 8]"]);
+        }
+    }
+
+    #[test]
+    fn a_list_put_in_the_place_of_another_is_asked_for_again() {
+        // `total = total + m.xs[k]; m.xs = other`, with `other` in `R9`: the
+        // runtime stores it, and frees the list that was in view with it.
+        let mut work = vec![Instr::abc(Op::GETFIELD, 7, 0, 0)];
+        work.extend(index(8, 7, 1));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        work.push(Instr::abc(Op::SETFIELD, 0, 0, 9));
+        let (m, end) = over_rows(work, names(&["xs"]));
+        for mode in EACH {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let whole = record(&[("xs", list_of(ints(&[1, 2])))]);
+            let mut frame = at_rows(&whole, 1, 0);
+            frame[9] = list_of(ints(&[10, 20]));
+            let mut host = Recording {
+                sites: knowing(&whole, &[(6, 0), (10, 0)]),
+                quick_returns: (0..4).map(|_| (1, None)).collect(),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "8"));
+            assert_eq!(host.quick_calls, [10; 4], "{mode:?}: the store of a list");
+            assert_eq!(host.look_calls.len(), 4, "{mode:?}: looked at after each");
+        }
+    }
+
+    #[test]
+    fn a_view_that_does_not_hold_is_a_defect_of_an_audited_body() {
+        // `total = rows[k].x`, with a runtime that says the row lies
+        // somewhere else when it is asked again: what machine code would
+        // have gone on with.
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
+        let (m, end) = over_rows(work, names(&["x"]));
+        let row = record(&[("x", Value::Int(3)), ("y", Value::Int(4))]);
+        for (mode, want) in [
+            (Mode::Audited, Stop::Defect(8)),
+            (Mode::Promoted, Stop::At(end)),
+        ] {
+            let (code, bodies) = load(&m, Rule::Every, mode);
+            let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 0);
+            let mut host = Recording {
+                sites: knowing(&row, &[(8, 0)]),
+                moves_at: Some(1),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, want, "{mode:?}");
+        }
     }
 
     #[test]
@@ -4614,9 +5377,9 @@ mod runs {
     /// An index site that saw a list and an int. The index's test and
     /// the object's are the guess: either miss is the interpreter's at
     /// once, and the object's tag is tested before the runtime is asked
-    /// for its elements. What else the form does not cover is no failed
-    /// guess, and keeps `quick` first: an element that owns memory, an
-    /// index past the end.
+    /// for its elements. An element that owns memory is no failed guess:
+    /// the runtime shares it. Nor is what else the form does not cover, an
+    /// index past the end, which keeps `quick` first.
     #[test]
     fn a_guessed_index_misses_on_its_tags_alone() {
         let m = read_at();
@@ -4655,29 +5418,31 @@ mod runs {
                 host.quick_calls.is_empty() && host.list_calls.is_empty(),
                 "{mode:?}"
             );
-            // An element that owns memory, and an index past the end:
-            // `quick` is asked first, as with no profile.
+            // An element that owns memory is shared by the runtime.
             let strings = list_of(vec![text("a"), text("b")]);
-            for (xs, i) in [(strings, 1), (numbers(), 9)] {
-                let (_, _, host) = once(&m, mode, Some(&p), reading(xs, Value::Int(i)), 2);
-                assert_eq!(host.list_calls, vec![0], "{mode:?}");
-                assert_eq!(
-                    (host.quick_calls.as_slice(), host.again_calls.as_slice()),
-                    ([0].as_slice(), [0].as_slice()),
-                    "{mode:?}"
-                );
-            }
+            let (stop, frame, host) = once(&m, mode, Some(&p), reading(strings, Value::Int(1)), 2);
+            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(2), "\"b\""));
+            assert_eq!(host.take_calls, [(2, "\"b\"".into())], "{mode:?}");
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            // An index past the end: `quick` is asked first, as with no
+            // profile.
+            let (_, _, host) = once(&m, mode, Some(&p), reading(numbers(), Value::Int(9)), 2);
+            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            assert_eq!(
+                (host.quick_calls.as_slice(), host.again_calls.as_slice()),
+                ([0].as_slice(), [0].as_slice()),
+                "{mode:?}"
+            );
         }
-        // With no profile every one of them asks `quick` first, and an
-        // object that is no list is found by asking for its elements.
+        // With no profile every one of them asks `quick` first. An object
+        // that is no list is found by its tag there too.
         for (xs, i) in [(numbers(), text("k")), (text("abc"), Value::Int(1))] {
-            let asked = matches!(i, Value::Int(_));
             let (_, _, host) = once(&m, Mode::Promoted, None, reading(xs, i), 2);
             assert_eq!(
                 (host.quick_calls.as_slice(), host.again_calls.as_slice()),
                 ([0].as_slice(), [0].as_slice())
             );
-            assert_eq!(host.list_calls.len(), usize::from(asked));
+            assert!(host.list_calls.is_empty(), "{:?}", host.list_calls);
         }
         // A write: the same two tests, and a value that owns memory is
         // no failed guess.
@@ -5675,11 +6440,11 @@ mod runs {
             1,
             "nothing holds the list the interpreter left: it is not leaked"
         );
-        assert_eq!(host.list_calls, vec![5, 5], "asked again: no view is kept");
+        assert_eq!(host.list_calls, vec![5], "by its tag it is no list now");
         assert_eq!(
             host.again_calls,
             vec![44],
-            "the second read is the interpreter's"
+            "no view of the list it held is kept: the second read is the interpreter's"
         );
         assert_eq!(stop, Stop::Raised(44), "which raises, as the bytecode does");
         assert_eq!(frame[7].repr(), "10", "the first turn's read, and no other");

@@ -254,6 +254,16 @@ bounded by a counter, constants drawn from the edges of `i64` and
 function with several rows of argument types inside a `try`. A program
 that differs is shrunk as `DIFF_RANDOM`'s is.
 
+A **nested random mode** (`DIFF_NESTED_RANDOM=<seed>:<count>`) makes
+programs that do nothing but read and write inside lists and records that
+lie in one another, `grid[y][x]` and `m.rows[i].l[k]`, in short loops.
+Among every few statements is one after which something is not where it
+was, or has another name: a row replaced, grown, shrunk or given a field,
+a list put in the place of another, one row in two places, a row in a
+variable, a call that does any of it. Machine code keeps what it learned
+of a row from one statement to the next, and this is what would show it
+kept something too long.
+
 **Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the

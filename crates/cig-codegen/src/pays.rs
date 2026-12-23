@@ -36,8 +36,9 @@
 //! - **`L`, what it carries every run:** [`Figures::byte_milli`] for
 //!   each byte of its machine code, entered or not.
 //!
-//! A function is compiled when `S > (1 + E) x L` (`E` is the model's
-//! measured error: a decision inside it is not taken), and the script is
+//! A function is compiled when `S > (1 + E) x L` (`E` is how far a
+//! prediction is over what is counted, measured: a saving inside it is not
+//! believed), and the script is
 //! warmed when `runs x (sum of S - sum of L - the section) >
 //! (1 + E) x C`, with `C` what is paid once ([`Figures`]): the process
 //! by the module's size, the machine code made to be weighed by its
@@ -78,12 +79,14 @@ pub struct Figures {
     /// What having a section costs a run, in instructions (2026-12-22:
     /// a section with one body that is not entered, 170,888).
     pub section: u64,
-    /// `E`, the model's error, in a hundred: the 90th percentile of
-    /// |predicted - counted| / counted over the programs that save 3%
-    /// of their run (2026-12-23, with the turns a kept profile gives:
-    /// 0.573 over 14 programs, median 0.17. On exact turns it was 0.39
-    /// over 15, on 2026-12-22: a bucket's lower edge is 0.54 to 0.95
-    /// of the count, and that is in the error now).
+    /// `E`, how far a predicted saving is over the counted one, in a
+    /// hundred: nine predictions in ten are at most `1 + E` times the
+    /// count. Over the 15 programs that save 3% of their run
+    /// (2026-12-23) they are 0.43 to 1.32 of it, the ninth tenth 1.187.
+    ///
+    /// Too low a prediction is no reason to hold back. `E` was the error
+    /// either way at first, 0.57, and the two programs that set it
+    /// (`fib` and `nbody`) save about twice what is predicted of them.
     pub error: u64,
     /// The runs to come a warm is set against: a choice, not a
     /// measurement. A warm is made once for a script's text, in the
@@ -92,9 +95,10 @@ pub struct Figures {
     /// to 1.4 billion (2026-12-23), so it is set against more runs
     /// than the few a script has been seen to make. At 16 a
     /// loop that gains a twentieth of its run is warmed (2026-12-23:
-    /// `strings`, `regex-ish` and `words` pay from 6, 7 and 13 runs),
-    /// and what is predicted to save little against a large warm is
-    /// not (`richards` from 18, cigo from over 1,200).
+    /// `strings`, `regex-ish` and `words` pay from 3, 3 and 9 runs),
+    /// one with much code beside a short run is too (`richards` from
+    /// 14), and what is predicted to save little against a large warm
+    /// is not (cigo's hooks from over 600).
     pub runs: u64,
     /// A `cig-cherry` process that reads a script and answers with
     /// nothing compiled: its start, in instructions (2026-12-23: 20
@@ -128,7 +132,7 @@ pub const FIGURES: Figures = Figures {
     unit_milli: 2_741,
     byte_milli: 1_600,
     section: 170_888,
-    error: 57,
+    error: 19,
     runs: 16,
     process: 1_251_656,
     process_instr: 77_639,
@@ -1027,13 +1031,13 @@ mod tests {
     }
 
     /// The error is on the side of what is carried: a saving has to
-    /// be more than 1.57 times it.
+    /// be more than 1.19 times it.
     #[test]
     fn a_saving_clears_what_is_carried_only_beyond_the_models_error() {
-        assert_eq!(FIGURES.error, 57);
+        assert_eq!(FIGURES.error, 19);
         assert!(!clears(100, 100));
-        assert!(!clears(157, 100));
-        assert!(clears(158, 100));
+        assert!(!clears(119, 100));
+        assert!(clears(120, 100));
         assert!(!clears(0, 0), "nothing saved clears nothing");
         assert!(!clears(-5, 0));
         assert!(clears(1, 0));
@@ -1112,7 +1116,7 @@ mod tests {
             i128::from(left.saves) * 100 <= i128::from(left.carries) * 157,
             "{left:?}"
         );
-        assert_eq!(left.why, "it does not save 1.57 times what it carries");
+        assert_eq!(left.why, "it does not save 1.19 times what it carries");
         assert!(judged.pays);
         let bodies: Vec<u32> = made.section.bodies.iter().map(|b| b.func).collect();
         assert_eq!(bodies, [HOT]);
@@ -1337,7 +1341,7 @@ mod tests {
             !of(SUM).compiled && !of(SQ).compiled && !judged.pays,
             "{judged:?}"
         );
-        assert_eq!(of(SUM).why, "it does not save 1.57 times what it carries");
+        assert_eq!(of(SUM).why, "it does not save 1.19 times what it carries");
         assert_eq!(of(SQ).why, "by the profile it would lose");
         assert!(of(SQ).saves < 0, "{:?}", of(SQ));
         let s = &made.section;

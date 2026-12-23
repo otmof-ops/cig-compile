@@ -80,6 +80,7 @@ pub mod live;
 mod lower;
 mod marks;
 mod ops;
+mod paths;
 mod pays;
 mod plan;
 mod qualify;
