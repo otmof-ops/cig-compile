@@ -2171,6 +2171,11 @@ const TIMED_WARM: &str = "off";
 /// run as its own first and asks in its second.
 pub const SETTLE: usize = 5;
 
+/// The most runs after those that are waited for until a script's own
+/// runs have decided between its native code and its bytecode: cig draws
+/// at most 83 (cig-script's decision 0012).
+const DECIDING: usize = 100;
+
 /// The `PATH` of every side, where the system has one to give: no `cig`
 /// of the caller's is on it for a plain build to take.
 #[cfg(unix)]
@@ -2205,6 +2210,9 @@ struct Lane {
     samples: Vec<f64>,
     /// Why it has no time: WRONG, or it cannot be had.
     ended: Option<Side>,
+    /// How many runs it took, after the settling ones, until the script's
+    /// own runs had decided between its two paths (`run`).
+    deciding: usize,
     /// What is worth knowing about it (what `warm` said, the stage built).
     note: Option<String>,
     /// Why it is timed and is no path (`warmed` with nothing to warm).
@@ -2225,6 +2233,9 @@ enum Warmth {
     /// many entries. The home is this side's and this program's alone,
     /// so each is of this script.
     Native(u64),
+    /// So many entries were kept, and the script's runs were slower with
+    /// them, so it was timed on its bytecode.
+    Slower(u64),
     /// A compiler was handed the kept profile and nothing is kept:
     /// nothing pays.
     NothingPays,
@@ -2260,12 +2271,13 @@ impl Warmth {
     /// answer), and the failure the tin keeps, where there is one.
     fn of(
         before: Option<u64>,
-        after: Option<u64>,
+        after: Option<&Tin>,
         kept: Option<&Kept>,
         failure: Option<String>,
     ) -> Warmth {
+        let slower = after.is_some_and(|tin| tin.slower > 0);
         let (before, after) = match (before, after) {
-            (Some(b), Some(a)) => (b, a),
+            (Some(b), Some(tin)) => (b, tin.native),
             _ => {
                 return Warmth::Unsaid(
                     "its `cig --json tin` does not count the native code a home keeps".to_string(),
@@ -2276,7 +2288,10 @@ impl Warmth {
             return Warmth::Changed { before, after };
         }
         if after > 0 {
-            return Warmth::Native(after);
+            return match slower {
+                true => Warmth::Slower(after),
+                false => Warmth::Native(after),
+            };
         }
         match kept {
             None => Warmth::Unsaid(
@@ -2312,6 +2327,7 @@ impl Warmth {
     fn key(&self) -> &'static str {
         match self {
             Warmth::Native(_) => "native",
+            Warmth::Slower(_) => "slower",
             Warmth::NothingPays => "nothing-pays",
             Warmth::Failed(_) => "failed",
             Warmth::NotAsked(_) => "not-asked",
@@ -2324,6 +2340,7 @@ impl Warmth {
     fn word(&self) -> &'static str {
         match self {
             Warmth::Native(_) => "yes",
+            Warmth::Slower(_) => "and back",
             Warmth::NothingPays => "nothing pays",
             Warmth::Failed(_) => "FAILED",
             Warmth::NotAsked(_) => "no",
@@ -2338,6 +2355,10 @@ impl Warmth {
         match self {
             Warmth::Native(n) => format!(
                 "timed with native code of its own: its home's tin kept {} before its timed runs and after them",
+                entries(*n)
+            ),
+            Warmth::Slower(n) => format!(
+                "timed on its bytecode: its own runs had it compiled ({} kept) and were slower with that, so cig runs it without",
                 entries(*n)
             ),
             Warmth::NothingPays => {
@@ -2357,7 +2378,7 @@ impl Warmth {
 
     fn json(&self) -> serde_json::Value {
         let (before, after) = match self {
-            Warmth::Native(n) => (Some(*n), Some(*n)),
+            Warmth::Native(n) | Warmth::Slower(n) => (Some(*n), Some(*n)),
             Warmth::Changed { before, after } => (Some(*before), Some(*after)),
             Warmth::Unsaid(_) => (None, None),
             _ => (Some(0), Some(0)),
@@ -2399,10 +2420,25 @@ fn kept_said(stdout: &str) -> Option<Kept> {
     })
 }
 
-/// What a home's tin keeps of native code, as `cig --json tin` counts it
-/// (`native`), and the tin's folder (`dir`). `None` where the command
-/// gives no such answer: a cig from before the native cache.
-fn tin_said(cig: &Path, env: &dyn Fn(&mut Command, &Path), home: &Path) -> Option<(u64, PathBuf)> {
+/// What a home's tin says of itself (`cig --json tin`).
+#[derive(Clone, Debug, PartialEq)]
+struct Tin {
+    /// The native code it keeps, in entries (`native`).
+    native: u64,
+    /// The scripts whose runs with their native code have begun and have
+    /// not decided whether it is the faster (`timings_open`), and those
+    /// that were slower with it and run on their bytecode
+    /// (`timings_slower`; cig-script's decision 0012). None of either in a
+    /// cig that does not time its runs.
+    open: u64,
+    slower: u64,
+    /// Its folder (`dir`).
+    dir: PathBuf,
+}
+
+/// [`Tin`], as cig says it. `None` where the command gives no such answer:
+/// a cig from before the native cache.
+fn tin_said(cig: &Path, env: &dyn Fn(&mut Command, &Path), home: &Path) -> Option<Tin> {
     let mut c = Command::new(cig);
     env(&mut c, home);
     c.current_dir(home).args(["--json", "tin"]);
@@ -2412,10 +2448,13 @@ fn tin_said(cig: &Path, env: &dyn Fn(&mut Command, &Path), home: &Path) -> Optio
         .output()
         .ok()?;
     let said: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some((
-        said["native"].as_u64()?,
-        PathBuf::from(said["dir"].as_str()?),
-    ))
+    let count = |key: &str| said[key].as_u64().unwrap_or(0);
+    Some(Tin {
+        native: said["native"].as_u64()?,
+        open: count("timings_open"),
+        slower: count("timings_slower"),
+        dir: PathBuf::from(said["dir"].as_str()?),
+    })
 }
 
 /// What the process a run started to warm a script last failed on, where
@@ -2450,6 +2489,7 @@ impl Lane {
             how,
             samples: Vec::new(),
             ended: None,
+            deciding: 0,
             note: None,
             no_path: None,
             not_judged: None,
@@ -2467,6 +2507,9 @@ struct AutoRow {
     not_judged: Vec<(String, String)>,
     /// The stage the plain build made.
     stage: Option<String>,
+    /// The runs `run` took, after its settling ones, to decide between its
+    /// two paths.
+    deciding: usize,
     /// What cig said of the native code `run` was timed with, where
     /// `run` was timed.
     warmed: Option<Warmth>,
@@ -2481,6 +2524,7 @@ impl AutoRow {
         };
         for lane in lanes {
             let timed = lane.ended.is_none();
+            row.deciding += lane.deciding;
             let side = lane
                 .ended
                 .unwrap_or_else(|| Side::Timed(Stats::of(&lane.samples, None)));
@@ -2550,6 +2594,7 @@ impl AutoRow {
             "no_path": pairs(&self.no_path), "not_judged": pairs(&self.not_judged),
             "stage": self.stage,
             "self_warmed": self.warmed.as_ref().map(Warmth::json),
+            "deciding_runs": self.deciding,
             "best": self.decided().best().map(|b| b.0),
         })
     }
@@ -3106,12 +3151,28 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 settled(&run.home);
             }
         }
+        // And then until its runs have decided between the native code
+        // they had made and the bytecode: a run that draws its path is
+        // neither of the two, and a user has seen the last of them after
+        // a script's first runs.
+        while run.ended.is_none() && run.deciding < DECIDING {
+            let open = tin_said(&cig_path, &env, &run.home).is_some_and(|tin| tin.open > 0);
+            if !open {
+                break;
+            }
+            run.deciding += 1;
+            let mut c = cig_cmd(&run.home, &["run"], &fresh(), true);
+            c.env(WARM, SETTLING_WARM);
+            if let Err(wrong) = check(c, &format!("deciding run {}", run.deciding)) {
+                run.ended = Some(wrong);
+            }
+        }
         // What the side's tin keeps of native code now, before anything
         // is timed ([`Warmth`]).
         let native_before = run
             .ended
             .is_none()
-            .then(|| tin_said(&cig_path, &env, &run.home).map(|(native, _)| native));
+            .then(|| tin_said(&cig_path, &env, &run.home).map(|tin| tin.native));
 
         // build: what a user gets from `cigcompile build`, no flag, and
         // whatever runtime it finds or fetches. It is judged only when
@@ -3196,13 +3257,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                     .ok()
                     .filter(|out| out.status.success())
                     .and_then(|out| kept_said(&String::from_utf8_lossy(&out.stdout)));
-                let failure = after.as_ref().and_then(|(_, tin)| warm_failure(tin));
-                Some(Warmth::of(
-                    before,
-                    after.map(|(native, _)| native),
-                    kept.as_ref(),
-                    failure,
-                ))
+                let failure = after.as_ref().and_then(|tin| warm_failure(&tin.dir));
+                Some(Warmth::of(before, after.as_ref(), kept.as_ref(), failure))
             }
             _ => None,
         };
@@ -3384,8 +3440,9 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             },
             o.runs.max(1)
         ),
+        deciding_line(&rows),
         format!(
-            "every timed run, of every side, has {WARM}={TIMED_WARM}: none starts a compiler, and native code that is kept is loaded as it is without it"
+            "every timed run, of every side, has {WARM}={TIMED_WARM}: none starts a compiler and none is timed by cig itself; native code that is kept is used, unless the script's own runs were slower with it"
         ),
         warmed_line(&rows),
         format!(
@@ -3500,6 +3557,10 @@ fn warmed_line(rows: &[AutoRow]) -> String {
         list(&nothing)
     );
     for (key, what) in [
+        (
+            "slower",
+            "its runs had it compiled, were slower with that and went back to the bytecode on",
+        ),
         ("failed", "a compiler FAILED on"),
         ("changed", "what was kept CHANGED while it was timed on"),
         ("unsaid", "this cig does not say on"),
@@ -3510,6 +3571,35 @@ fn warmed_line(rows: &[AutoRow]) -> String {
         }
     }
     line
+}
+
+/// The line that says how many more runs the scripts took to decide
+/// between the native code they had made and their bytecode.
+fn deciding_line(rows: &[AutoRow]) -> String {
+    let mut took: Vec<(usize, &str)> = rows
+        .iter()
+        .filter(|r| r.deciding > 0)
+        .map(|r| (r.deciding, r.name.as_str()))
+        .collect();
+    took.sort_by(|a, b| b.cmp(a));
+    let each: Vec<String> = took
+        .iter()
+        .map(|(runs, name)| format!("{name} {runs}"))
+        .collect();
+    match took.iter().find(|(runs, _)| *runs >= DECIDING) {
+        _ if took.is_empty() => {
+            "after those, no script had still to decide between native code and its bytecode"
+                .to_string()
+        }
+        None => format!(
+            "after those, `run` ran on until the script's own runs had decided between its native code and its bytecode, {DECIDING} times at the most: {}",
+            each.join(", ")
+        ),
+        Some((_, name)) => format!(
+            "after those, `run` ran on until the script's own runs had decided between its native code and its bytecode, and {name} had NOT DECIDED after {DECIDING}: {}",
+            each.join(", ")
+        ),
+    }
 }
 
 /// The same for `--json`: the names in each state.
@@ -3596,25 +3686,39 @@ mod tests {
             judged: false,
             most: Some(2),
         };
+        let tin = |native: u64| Tin {
+            native,
+            open: 0,
+            slower: 0,
+            dir: PathBuf::from("tin"),
+        };
         assert_eq!(
-            Warmth::of(Some(1), Some(1), Some(&judged), None),
+            Warmth::of(Some(1), Some(&tin(1)), Some(&judged), None),
             Warmth::Native(1)
         );
+        // It is there, and the script runs without it.
+        let back = Tin {
+            slower: 1,
+            ..tin(1)
+        };
+        let w = Warmth::of(Some(1), Some(&back), Some(&judged), None);
+        assert_eq!(w, Warmth::Slower(1));
+        assert_eq!(w.said(), "timed on its bytecode: its own runs had it compiled (1 entry kept) and were slower with that, so cig runs it without");
         // Kept by the settling runs and gone when the timed runs were
         // over, or the other way round: not the state that was timed.
         for (before, after) in [(1, 0), (0, 1), (1, 2)] {
-            let w = Warmth::of(Some(before), Some(after), Some(&judged), None);
+            let w = Warmth::of(Some(before), Some(&tin(after)), Some(&judged), None);
             assert_eq!(w, Warmth::Changed { before, after });
             assert!(!w.native(), "{w:?}");
         }
         assert_eq!(
-            Warmth::of(Some(0), Some(0), Some(&judged), None),
+            Warmth::of(Some(0), Some(&tin(0)), Some(&judged), None),
             Warmth::NothingPays
         );
         assert_eq!(
             Warmth::of(
                 Some(0),
-                Some(0),
+                Some(&tin(0)),
                 Some(&judged),
                 Some("no answer in time".into())
             ),
@@ -3622,25 +3726,34 @@ mod tests {
         );
         // A failure the tin keeps says nothing of a profile no compiler
         // was handed.
-        let w = Warmth::of(Some(0), Some(0), Some(&not_judged), Some("old".into()));
+        let w = Warmth::of(
+            Some(0),
+            Some(&tin(0)),
+            Some(&not_judged),
+            Some("old".into()),
+        );
         assert_eq!(
             w.said(),
             "no compiler was asked: its runs kept a profile that no compiler has judged, in which the most samples a run took in one function is 2^2"
         );
         assert_eq!(
-            Warmth::of(Some(0), Some(0), Some(&Kept::NoProfile), None).said(),
+            Warmth::of(Some(0), Some(&tin(0)), Some(&Kept::NoProfile), None).said(),
             "no compiler was asked: its runs kept no profile"
         );
         // A cig whose `tin` counts no native code, before or after.
         for (before, after) in [(None, None), (Some(0), None), (None, Some(1))] {
-            let w = Warmth::of(before, after, Some(&judged), None);
+            let w = Warmth::of(before, after.map(tin).as_ref(), Some(&judged), None);
             assert_eq!(w.key(), "unsaid", "{before:?} {after:?}");
             assert!(!w.native());
         }
-        assert_eq!(Warmth::of(Some(0), Some(0), None, None).key(), "unsaid");
+        assert_eq!(
+            Warmth::of(Some(0), Some(&tin(0)), None, None).key(),
+            "unsaid"
+        );
         // Only one state is native code that was there.
         let states = [
             Warmth::Native(2),
+            Warmth::Slower(1),
             Warmth::NothingPays,
             Warmth::Failed("x".into()),
             Warmth::NotAsked("x".into()),
@@ -3658,12 +3771,20 @@ mod tests {
         assert_eq!(native, ["native"]);
         assert_eq!(
             states.iter().map(Warmth::word).collect::<Vec<_>>(),
-            ["yes", "nothing pays", "FAILED", "no", "CHANGED", "-"]
+            [
+                "yes",
+                "and back",
+                "nothing pays",
+                "FAILED",
+                "no",
+                "CHANGED",
+                "-"
+            ]
         );
         assert_eq!(states[0].json()["entries_after"], 2);
-        assert_eq!(states[4].json()["entries_before"], 1);
-        assert_eq!(states[4].json()["native"], false);
-        assert!(states[5].json()["entries_after"].is_null());
+        assert_eq!(states[5].json()["entries_before"], 1);
+        assert_eq!(states[5].json()["native"], false);
+        assert!(states[6].json()["entries_after"].is_null());
     }
 
     /// The conditions count the programs by the state each row holds.
@@ -3691,24 +3812,35 @@ mod tests {
                 }),
             ),
             row("old", Some(Warmth::Unsaid("x".into()))),
+            AutoRow {
+                deciding: 41,
+                ..row("richards", Some(Warmth::Slower(1)))
+            },
         ];
         let line = warmed_line(&rows);
         assert!(
             line.starts_with(
-                "`run` was timed with native code its own runs had compiled on 2 of 6 programs (fib, loop), "
+                "`run` was timed with native code its own runs had compiled on 2 of 7 programs (fib, loop), "
             ),
             "{line}"
         );
         assert!(
             line.ends_with(
-                "a compiler was asked and found nothing that pays on 1 (trees); what was kept CHANGED while it was timed on 1 (sieve); this cig does not say on 1 (old)"
+                "a compiler was asked and found nothing that pays on 1 (trees); its runs had it compiled, were slower with that and went back to the bytecode on 1 (richards); what was kept CHANGED while it was timed on 1 (sieve); this cig does not say on 1 (old)"
             ),
             "{line}"
         );
         assert_eq!(
             warmed_json(&rows),
-            serde_json::json!({"native": ["fib", "loop"], "not-asked": ["hello"], "nothing-pays": ["trees"], "changed": ["sieve"], "unsaid": ["old"]})
+            serde_json::json!({"native": ["fib", "loop"], "not-asked": ["hello"], "nothing-pays": ["trees"], "changed": ["sieve"], "unsaid": ["old"], "slower": ["richards"]})
         );
+        assert_eq!(deciding_line(&rows), "after those, `run` ran on until the script's own runs had decided between its native code and its bytecode, 100 times at the most: richards 41");
+        let most = AutoRow {
+            deciding: DECIDING,
+            ..row("csv", None)
+        };
+        assert!(deciding_line(&[most]).contains("csv had NOT DECIDED after 100"));
+        assert!(deciding_line(&[row("hello", None)]).contains("no script had still to decide"));
         let none = warmed_line(&[row("hello", None)]);
         assert!(none.contains("on 0 of 0 programs, as"), "{none}");
     }

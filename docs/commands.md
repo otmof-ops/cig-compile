@@ -278,7 +278,7 @@ Flags:
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
 | `--trend <dir>` | the nightly trend gate over a folder of dated `--json` files; exit `1` after five slower nights in a row. Nothing is run |
 | `--auto` | the auto gate (below): every way of running a program beside what a user gets without asking, on one cig. Takes `--only`, `--runs`, `--cig`, `--known`, `--against`, `--markdown` and `--json`, and none of the other flags above |
-| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (default 5, the runs a script takes to have itself compiled and to run once on what was kept) |
+| `--settle N` | with `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (default 5, the runs a script takes to have itself compiled and to run once on what was kept). After them come as many as the script's runs take to decide between its native code and its bytecode, 100 at the most |
 | `--cig <path>` | with `--auto`: the cig the paths run on (default: `cig-runtime` beside this cigcompile, reported as `main`). cig's release, as `cigcompile fetch` keeps it, is known by its pinned sha256 and reported as `release`; any other is `other` |
 | `--known <file>` | with `--auto`: the known gaps, instead of `bench/auto.toml` as this cigcompile was built with it |
 | `--against <json>` | with `--auto`: an earlier `--auto --json`. A failing line then says what both of its sides were in that run |
@@ -339,9 +339,19 @@ asks and waits; and one run on what was kept. A shorter script, and
 every program of the set is one, is on the VM from its first run and
 asks in its second, so three of its five are on what was kept. Every
 timed run, of every side, has `CIG_WARM=off`: no timed run starts a
-compiler, and native code that is kept is loaded as it is without the
-setting. A cig from before the setting ignores the variable. With
-`--settle 1` no compiler is asked, and the report says what was timed.
+compiler or is timed by cig itself, and native code that is kept is used,
+unless the script's own runs were slower with it. A cig from before the
+setting ignores the variable. With `--settle 1` no compiler is asked, and
+the report says what was timed.
+
+**And then until its runs have decided.** cig times a script's runs with
+and without the native code they had made, and goes with the faster
+(cig-script's decision 0012). A clear winner takes four runs. Otherwise
+each run draws which of the two it uses, for 83 runs at the most, and
+such a run is neither path. So after the settling runs the side is run on,
+the same way, while `cig --json tin` says that its script has not decided
+(`timings_open`). The conditions say how many runs each program took. A
+script that went back to its bytecode is timed on it, as a user has it.
 
 **Whether `run` warmed itself** is asked of cig, never read from a
 time, and said beside each program's `run` (the `warmed itself` column)
@@ -350,6 +360,7 @@ and under the table:
 | word | what cig said of the side's home |
 |---|---|
 | `yes` | `cig --json tin` counts native code in the tin before the side's timed runs and after them: the side's home is that program's alone, so it is the script's own |
+| `and back` | the same, and `timings_slower` counts the script: its runs were slower with that code, so it was timed on its bytecode |
 | `nothing pays` | no native code is kept, and `cig __feedback --kept` says a compiler was handed the kept profile (`judged=`) |
 | `FAILED` | the same, and the tin keeps the failure of the process a run started (`native/last-failure`): the line says what failed |
 | `no` | no compiler was handed anything: no profile is kept, or one is and none has judged it, with the most samples a run took in one function |
@@ -479,7 +490,7 @@ many programs warmed themselves, the variables, and the engine of
 `run`'s timed runs. `--markdown` is the table for a job's summary.
 `--json` has every sample of every side, each program's `self_warmed`
 (`state`, `native`, the entries counted before and after, the
-sentence), the programs by state, and `settling_warm` and
+sentence) and `deciding_runs`, the programs by state, and `settling_warm` and
 `timed_warm`, with the report on standard error.
 
 `.github/workflows/auto-gate.yml` runs it on x86-64 and aarch64, on a
