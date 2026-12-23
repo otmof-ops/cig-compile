@@ -98,6 +98,19 @@
 //! said; the suite's own scripts are held to three
 //! floors in tests/differential.toml, so that a build from a profile
 //! that compiled no guess cannot pass for one that did.
+//! `DIFF_BACKENDS=<name>[,<name>]` names what makes the machine code
+//! (`cig_codegen::BACK_ENDS`; unset, `cranelift`). Every stage c program of
+//! a row is built once with each: the plain one, those of `DIFF_BODIES` and
+//! those of `DIFF_PROFILE`; and the warmed way is run once with each. So a
+//! program of each back end is held to the interpreter in every mode and at
+//! every step budget. **And the back ends are held to one another:** a
+//! program loads native code and says at its end what it did with it
+//! (`CIG_INTERNAL_NATIVE_STATS`: its bodies, the functions entered, the
+//! steps counted in machine code, what was refused, the points closed). The
+//! plan is one for all of them, so the same run of the same build says the
+//! same whichever made it. What a back end left to the interpreter shows
+//! there, where the output is right. A name can be given twice
+//! (`cranelift,cranelift`): the two programs are then the same bytes too.
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
@@ -318,6 +331,171 @@ impl Tools {
         let rest = std::env::var_os("PATH").unwrap_or_default();
         std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)))
             .expect("a PATH with the folder of cig-cherry first")
+    }
+}
+
+/// A back end the suite is told to build with (`DIFF_BACKENDS`), and its
+/// place in the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct BackEnd {
+    name: &'static str,
+    nth: usize,
+}
+
+impl BackEnd {
+    /// What its build of `build` is called in a row. The first's keep the
+    /// names they have where there is one back end.
+    fn stage(&self, build: &str) -> String {
+        match self.nth {
+            0 => build.to_string(),
+            nth => format!("{build} by {} ({})", self.name, nth + 1),
+        }
+    }
+
+    /// What the names of its files end in.
+    fn after(&self) -> String {
+        match self.nth {
+            0 => String::new(),
+            nth => format!("-{}", nth + 1),
+        }
+    }
+
+    /// A `PATH` on which `cig cherry warm` finds a `cig-cherry` that makes
+    /// its machine code with this back end: this build's own, started with
+    /// the back end's name by a file in `folder`. `cig` starts a compiler
+    /// with an empty environment, so its arguments are the only way.
+    #[cfg(unix)]
+    fn path_with_cherry(&self, tools: &Tools, folder: &Path) -> OsString {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(folder).expect("the launcher's folder");
+        let at = folder.join("cig-cherry");
+        let real = tools.cherry.display();
+        let text = format!(
+            "#!/bin/sh\ncase \"$1\" in\n--versions) exec '{real}' \"$@\" ;;\n*) exec '{real}' \"$@\" --backend {} ;;\nesac\n",
+            self.name
+        );
+        std::fs::write(&at, text).expect("the launcher");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        std::env::join_paths(
+            std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&rest)),
+        )
+        .expect("a PATH with the launcher's folder first")
+    }
+
+    /// Native code is loaded on Linux alone, and no script is warmed
+    /// anywhere else.
+    #[cfg(not(unix))]
+    fn path_with_cherry(&self, tools: &Tools, _: &Path) -> OsString {
+        tools.path_with_cherry()
+    }
+}
+
+/// The back ends `DIFF_BACKENDS` names, read once: the first of the
+/// compiler's where it names none. A name the compiler does not have stops
+/// the suite, as a typo in `DIFF_BODIES` does.
+fn back_ends() -> Vec<BackEnd> {
+    static ASKED: std::sync::OnceLock<Vec<BackEnd>> = std::sync::OnceLock::new();
+    let read = || {
+        let known = cig_codegen::BACK_ENDS;
+        let asked = std::env::var("DIFF_BACKENDS").unwrap_or_else(|_| known[0].to_string());
+        let names = asked.split(',').map(str::trim).filter(|n| !n.is_empty());
+        let found: Vec<BackEnd> = names
+            .enumerate()
+            .map(|(nth, name)| {
+                let name = known.into_iter().find(|k| *k == name);
+                let name = name
+                    .unwrap_or_else(|| panic!("DIFF_BACKENDS is `{asked}`: {}", known.join(", ")));
+                BackEnd { name, nth }
+            })
+            .collect();
+        assert!(
+            !found.is_empty(),
+            "DIFF_BACKENDS is `{asked}`: it names none"
+        );
+        found
+    };
+    ASKED.get_or_init(read).clone()
+}
+
+/// One stage c program of a row: the build it is of (`c`, a build of
+/// `DIFF_BODIES`, one of `DIFF_PROFILE`), and the back end that made it.
+struct MadeBy {
+    build: &'static str,
+    back_end: BackEnd,
+    at: PathBuf,
+}
+
+/// Every back end made the same builds of a case, and one that is named
+/// twice made the same program twice.
+fn the_back_ends_made_the_same_builds(tally: &mut Tally, case: &Case, made: &[MadeBy]) {
+    for back_end in back_ends().into_iter().skip(1) {
+        let of = |nth: usize| -> Vec<(&str, &Path)> {
+            let its = made.iter().filter(|m| m.back_end.nth == nth);
+            its.map(|m| (m.build, m.at.as_path())).collect()
+        };
+        let first = back_ends()[0];
+        let (one, other) = (of(0), of(back_end.nth));
+        let builds =
+            |of: &[(&str, &Path)]| of.iter().map(|(b, _)| b.to_string()).collect::<Vec<_>>();
+        let mut why = String::new();
+        if builds(&one) != builds(&other) {
+            why = format!("{:?} and {:?}", builds(&one), builds(&other));
+        } else if first.name == back_end.name {
+            let apart = one
+                .iter()
+                .zip(&other)
+                .find(|((_, a), (_, b))| std::fs::read(a).ok() != std::fs::read(b).ok());
+            if let Some(((build, _), _)) = apart {
+                why = format!(
+                    "`{build}` is not the same bytes, made twice by {}",
+                    first.name
+                );
+            }
+        }
+        report(
+            tally,
+            &format!(
+                "{} {}: the builds of {}",
+                case.script,
+                back_end.stage("stage c"),
+                first.name
+            ),
+            why.is_empty(),
+            || why.clone(),
+        );
+    }
+}
+
+/// A run of one build says the same of its native code whichever back end
+/// made it: `said` is what each program's runs left in the file
+/// `CIG_INTERNAL_NATIVE_STATS` names.
+fn the_back_ends_ran_the_same(
+    tally: &mut Tally,
+    run: &str,
+    made: &[MadeBy],
+    said: &BTreeMap<PathBuf, Vec<String>>,
+) {
+    for later in made.iter().filter(|m| m.back_end.nth > 0) {
+        let first = |m: &&MadeBy| m.back_end.nth == 0 && m.build == later.build;
+        let Some(first) = made.iter().find(first) else {
+            continue;
+        };
+        let (one, other) = (said.get(&first.at), said.get(&later.at));
+        report(
+            tally,
+            &format!(
+                "{run} stage {}: as much native code",
+                later.back_end.stage(later.build)
+            ),
+            one == other,
+            || {
+                format!(
+                    "{}: {one:?}\n{}: {other:?}",
+                    first.back_end.name, later.back_end.name
+                )
+            },
+        );
     }
 }
 
@@ -1422,19 +1600,30 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     // file. `lay_out_warmed` lays the work tree out afresh and puts the
     // home back as `warm` left it, so every run of the way starts where
     // the first run after a `warm` starts, as every run of a program
-    // starts in a home of its own.
+    // starts in a home of its own. Each back end has a home and a list of
+    // runs of its own, by its place in the list.
     let way = warmed_way();
+    let back_ends = back_ends();
     let stats = sb.path().join("native-stats");
-    let kept_home = sb.path().join("warmed-home");
-    let seen: RefCell<Vec<WarmedRun>> = RefCell::new(Vec::new());
-    let warm = || -> Outcome {
+    let kept_home = |by: usize| sb.path().join(format!("warmed-home-{by}"));
+    let seen: Vec<RefCell<Vec<WarmedRun>>> = back_ends.iter().map(|_| RefCell::default()).collect();
+    let warm = |by: usize| -> Outcome {
         let mut c = Command::new(&tools.cig);
         env(&mut c);
         as_a_user_runs_it(&mut c, case);
-        c.env("PATH", tools.path_with_cherry());
+        c.env(
+            "PATH",
+            match back_ends.len() {
+                1 => tools.path_with_cherry(),
+                _ => {
+                    let folder = sb.path().join(format!("cherry-{by}"));
+                    back_ends[by].path_with_cherry(tools, &folder)
+                }
+            },
+        );
         run(c.args(["cherry", "warm", "--verbose", &script_name]))
     };
-    let start_warmed = |c: &mut Command| -> Outcome {
+    let start_warmed = |by: usize, c: &mut Command| -> Outcome {
         let _ = std::fs::remove_file(&stats);
         as_a_user_runs_it(c, case);
         c.env("CIG_INTERNAL_NATIVE_STATS", &stats);
@@ -1451,7 +1640,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         let lines = std::fs::read_to_string(&stats)
             .map(|t| t.lines().map(str::to_string).collect())
             .unwrap_or_default();
-        seen.borrow_mut().push(WarmedRun {
+        seen[by].borrow_mut().push(WarmedRun {
             plain: !args
                 .iter()
                 .take_while(|a| *a != "--")
@@ -1461,10 +1650,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         });
         out
     };
-    let lay_out_warmed = || {
+    let lay_out_warmed = |by: usize| {
         lay_out();
-        if kept_home.is_dir() {
-            copy_tree(&kept_home, &sb.path().join("home")).expect("put the warmed home back");
+        if kept_home(by).is_dir() {
+            copy_tree(&kept_home(by), &sb.path().join("home")).expect("put the warmed home back");
         }
     };
     // A fence that is a fragment is shown, not a program: the reference's
@@ -1515,11 +1704,15 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         // the reference does, having found no native code.
         if way != WarmedWay::Out {
             lay_out();
-            let warm = warm();
+            let warm = warm(0);
             let mut r = Command::new(&tools.cig);
             env(&mut r);
-            let after = start_warmed(r.args(["run", &script_name]));
-            let found: Vec<String> = seen.borrow().iter().flat_map(|r| r.lines.clone()).collect();
+            let after = start_warmed(0, r.args(["run", &script_name]));
+            let found: Vec<String> = seen[0]
+                .borrow()
+                .iter()
+                .flat_map(|r| r.lines.clone())
+                .collect();
             let same = !warm.stdout.starts_with("warmed ")
                 && found.is_empty()
                 && canon(std::slice::from_ref(&reference), false, false)
@@ -1537,7 +1730,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         }
         return;
     }
-    let mut programs = vec![("a", prog.clone())];
+    let mut programs = vec![("a".to_string(), prog.clone())];
     let mut c = Command::new(&tools.cc);
     env(&mut c);
     let prog_b = prog_at("b");
@@ -1548,7 +1741,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         return;
     }
     match built_b.code {
-        Some(0) => programs.push(("b", prog_b.clone())),
+        Some(0) => programs.push(("b".to_string(), prog_b.clone())),
         _ if built_b.stderr.contains("E1010") => tally.skipped.push(format!(
             "{} at stage b ({})",
             case.script,
@@ -1570,11 +1763,15 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     // code, and refuses (E1011) for a machine that does not load it. The
     // stage b program is the one just compared, so it is not compared
     // twice.
+    // Each stage c program by the back end that made it, and the build it is
+    // of: what the back ends are held to one another by.
+    let mut made_by: Vec<MadeBy> = Vec::new();
     if programs.len() == 2 {
         let mut c = Command::new(&tools.cc);
         env(&mut c);
         let prog_c = prog_at("c");
         let built_c = run(c
+            .env("CIGCOMPILE_BACKEND", back_ends[0].name)
             .args(["build", &build_name, "--stage", "c", "-o"])
             .arg(&prog_c));
         if unwritten(tally, case, &built_c) {
@@ -1590,7 +1787,12 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             Some(0) => {
                 tally.native += 1;
                 tally.typed_native += usize::from(typed);
-                programs.push(("c", prog_c));
+                made_by.push(MadeBy {
+                    build: "c",
+                    back_end: back_ends[0],
+                    at: prog_c.clone(),
+                });
+                programs.push(("c".to_string(), prog_c));
             }
             _ => report(
                 tally,
@@ -1620,14 +1822,26 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         );
     }
     // The compiler's test builds of the same stage c program
-    // (DIFF_BODIES), each one more program held to the reference.
+    // (DIFF_BODIES), each one more program held to the reference; and the
+    // plain one again, by each back end after the first.
     if programs.len() >= 2 {
-        for (mode, stage) in bodies_builds() {
+        let plain = back_ends[1..].iter().map(|back_end| ("", "c", back_end));
+        let builds = bodies_builds();
+        let tests = back_ends.iter().flat_map(|back_end| {
+            builds
+                .iter()
+                .map(move |(mode, stage)| (*mode, *stage, back_end))
+        });
+        for (mode, build, back_end) in plain.chain(tests) {
+            let stage = back_end.stage(build);
             let mut c = Command::new(&tools.cc);
             env(&mut c);
-            let prog_m = prog_at(&format!("c-{mode}"));
+            let prog_m = prog_at(&format!("c-{mode}{}", back_end.nth));
+            if !mode.is_empty() {
+                c.env("CIGCOMPILE_BODIES", mode);
+            }
             let built = run(c
-                .env("CIGCOMPILE_BODIES", mode)
+                .env("CIGCOMPILE_BACKEND", back_end.name)
                 .args(["build", &build_name, "--stage", "c", "-o"])
                 .arg(&prog_m));
             if unwritten(tally, case, &built) {
@@ -1636,7 +1850,14 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             match built.code {
                 Some(0) if built.stderr.contains("is a stage b program") => {}
                 Some(3) if !NATIVE_HERE && built.stderr.contains("E1011") => {}
-                Some(0) => programs.push((stage, prog_m)),
+                Some(0) => {
+                    made_by.push(MadeBy {
+                        build,
+                        back_end: *back_end,
+                        at: prog_m.clone(),
+                    });
+                    programs.push((stage, prog_m));
+                }
                 _ => report(
                     tally,
                     &format!("{} (built at stage {stage})", case.script),
@@ -1651,12 +1872,17 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     // and that profile made to lie. They are made of the stage b program,
     // so of a script the lowering takes.
     let from_profiles = profiled_sides();
-    if programs.len() >= 2 && !from_profiles.is_empty() {
+    for back_end in &back_ends {
+        if programs.len() < 2 || from_profiles.is_empty() {
+            break;
+        }
         let made = the_builds_from_a_profile(
-            tools,
+            (tools, back_end),
             case,
             (&script_name, &source),
-            (&prog_b, &prog_at),
+            (&prog_b, &|folder| {
+                prog_at(&format!("{folder}{}", back_end.after()))
+            }),
             &sb.path().join("recorded.cigprof"),
             &Sandbox {
                 lay_out: &lay_out,
@@ -1670,14 +1896,25 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 programs: built,
                 said,
             })) => {
-                for line in &said {
-                    tally.say(line);
+                // What the profiles did to the code is counted once, of the
+                // first back end's: the plan is one for all of them.
+                if back_end.nth == 0 {
+                    for line in &said {
+                        tally.say(line);
+                    }
+                    tally.profiled.add(counts);
+                    if !generated(case) {
+                        tally.profiled_own.add(counts);
+                    }
                 }
-                tally.profiled.add(counts);
-                if !generated(case) {
-                    tally.profiled_own.add(counts);
+                for (build, at) in built {
+                    programs.push((back_end.stage(build), at.clone()));
+                    made_by.push(MadeBy {
+                        build,
+                        back_end: *back_end,
+                        at,
+                    });
                 }
-                programs.extend(built);
             }
             // No run of the case can be recorded: it has no such build.
             Ok(None) => {}
@@ -1694,48 +1931,62 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     // stage b built (cig's own lowering, on both roads), so that is when
     // `warm` kept a module and the warmed runs are on the VM.
     let lowered = programs.len() >= 2;
-    let said = if way == WarmedWay::Out {
-        None
-    } else {
+    let mut said: Vec<Option<Said>> = Vec::new();
+    for by in back_ends.iter().filter(|_| way != WarmedWay::Out) {
         lay_out();
-        let out = warm();
-        match what_warm_said(&script_name, &out) {
+        let out = warm(by.nth);
+        said.push(match what_warm_said(&script_name, &out) {
             Ok(said) => {
-                let _ = std::fs::rename(sb.path().join("home"), &kept_home);
+                let _ = std::fs::rename(sb.path().join("home"), kept_home(by.nth));
                 no_warmed_script_fell_back_to_its_loops_alone(tally, case, &said, &out);
                 Some(said)
             }
             Err(why) => {
                 report(
                     tally,
-                    &format!("{} (warmed by cig cherry warm)", case.script),
+                    &format!(
+                        "{} ({} by cig cherry warm)",
+                        case.script,
+                        by.stage("warmed")
+                    ),
                     false,
                     || format!("cig cherry warm {why}: {out:?}"),
                 );
                 None
             }
-        }
-    };
+        });
+    }
+    the_back_ends_made_the_same_builds(tally, case, &made_by);
     // The builds the plan made from a profile that lies about one held
-    // guess (`DIFF_PROFILE=plan`). Their runs name a stats file, and a
-    // build whose run says it closed a resume point is kept in
-    // `closing`; no other program's run names one.
+    // guess (`DIFF_PROFILE=plan`), by the first back end. Their runs name a
+    // stats file, and a build whose run says it closed a resume point is kept
+    // in `closing`. With more than one back end every stage c program's run
+    // names one, and what they say is kept in `native` until the row is over
+    // ([`the_back_ends_ran_the_same`]); no other program's run does.
     let planned: Vec<PathBuf> = programs
         .iter()
         .filter(|(stage, _)| profiled::PLAN.iter().any(|(name, _)| name == stage))
         .map(|(_, at)| at.clone())
         .collect();
-    let plan_stats = sb.path().join("plan-stats");
+    let program_stats = sb.path().join("program-stats");
     let closing: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
-    let run_planned = |c: &mut Command, at: &Path| -> Outcome {
-        let _ = std::fs::remove_file(&plan_stats);
-        c.env("CIG_INTERNAL_NATIVE_STATS", &plan_stats);
+    let native: RefCell<BTreeMap<PathBuf, Vec<String>>> = RefCell::default();
+    let asked = |at: &Path| {
+        planned.iter().any(|p| p == at) || back_ends.len() > 1 && made_by.iter().any(|m| m.at == at)
+    };
+    let run_asked = |c: &mut Command, at: &Path| -> Outcome {
+        let _ = std::fs::remove_file(&program_stats);
+        c.env("CIG_INTERNAL_NATIVE_STATS", &program_stats);
         let out = run(c);
-        let lines = std::fs::read_to_string(&plan_stats).unwrap_or_default();
+        let lines = std::fs::read_to_string(&program_stats).unwrap_or_default();
         let closed = lines.lines().filter_map(closed_in).any(|n| n > 0);
-        if closed && !closing.borrow().iter().any(|q| q == at) {
+        let planned = planned.iter().any(|p| p == at);
+        if planned && closed && !closing.borrow().iter().any(|q| q == at) {
             closing.borrow_mut().push(at.to_path_buf());
         }
+        let mut native = native.borrow_mut();
+        let said = native.entry(at.to_path_buf()).or_default();
+        said.extend(lines.lines().map(str::to_string));
         out
     };
     // What is held to the reference: each program, then the warmed way.
@@ -1745,18 +1996,25 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         ways.extend(
             programs
                 .iter()
-                .map(|(stage, at)| (*stage, Way::Program(at.as_path()))),
+                .map(|(stage, at)| (stage.as_str(), Way::Program(at.as_path()))),
         );
     }
-    if said.is_some() {
-        ways.push((
-            "warmed",
+    let warmed: Vec<(String, usize)> = back_ends
+        .iter()
+        .zip(&said)
+        .filter(|(_, said)| said.is_some())
+        .map(|(by, _)| (by.stage("warmed"), by.nth))
+        .collect();
+    ways.extend(warmed.iter().map(|(stage, by)| {
+        (
+            stage.as_str(),
             Way::Warmed {
+                by: *by,
                 fresh: &lay_out_warmed,
                 start: &start_warmed,
             },
-        ));
-    }
+        )
+    }));
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -1766,7 +2024,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             let json = mode.split_whitespace().any(|w| w == "json");
             let side = |other: Option<&Way>| -> (Vec<Outcome>, String, String, Vec<String>) {
                 match other {
-                    Some(Way::Warmed { fresh, .. }) => fresh(),
+                    Some(Way::Warmed { by, fresh, .. }) => fresh(*by),
                     _ => lay_out(),
                 }
                 let home = sb.path().join("home");
@@ -1797,10 +2055,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     }
                     c.arg("--").args(&step.args);
                     outs.push(match other {
-                        Some(Way::Warmed { start, .. }) => start(&mut c),
-                        Some(Way::Program(at)) if planned.iter().any(|p| p == at) => {
-                            run_planned(&mut c, at)
-                        }
+                        Some(Way::Warmed { by, start, .. }) => start(*by, &mut c),
+                        Some(Way::Program(at)) if asked(at) => run_asked(&mut c, at),
                         _ => run(&mut c),
                     });
                     // The runs this step made, after the earlier steps':
@@ -1839,7 +2095,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 let warmed = matches!(other, Way::Warmed { .. });
                 let name = match *stage {
                     "a" => name.clone(),
-                    "warmed" => format!("{name} warmed"),
+                    _ if warmed => format!("{name} {stage}"),
                     _ => format!("{name} stage {stage}"),
                 };
                 let (b, tb, jb, eb) = side(Some(other));
@@ -1858,7 +2114,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 // the one field that differs by design.)
                 let want = match *stage {
                     "a" => "tree",
-                    "warmed" if !lowered => "tree",
+                    _ if warmed && !lowered => "tree",
                     _ => "vm",
                 };
                 let who = if warmed {
@@ -1904,6 +2160,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     s
                 });
             }
+            the_back_ends_ran_the_same(tally, &name, &made_by, &native.borrow());
+            native.borrow_mut().clear();
         }
     }
     if !planned.is_empty() {
@@ -1931,15 +2189,40 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         // script the lowering does not take: neither has a sweep.
         for (stage, other) in ways
             .iter()
-            .filter(|(stage, _)| *stage != "a" && (*stage != "warmed" || lowered))
+            .filter(|(stage, way)| *stage != "a" && (!matches!(way, Way::Warmed { .. }) || lowered))
         {
             the_step_budget_stops_on_the_same_line(
                 tools, case, stage, other, &lay_out, &env, tally,
             );
         }
     }
-    if let Some(said) = &said {
-        the_warmed_runs_ran_native_code(tally, case, said, &seen.borrow(), way);
+    for (by, said) in back_ends.iter().zip(&said) {
+        let Some(said) = said else { continue };
+        let runs = seen[by.nth].borrow();
+        the_warmed_runs_ran_native_code(tally, case, said, &runs, way, by);
+        if by.nth > 0 {
+            let first = seen[0].borrow();
+            let apart = first
+                .iter()
+                .zip(runs.iter())
+                .find(|(a, b)| (&a.what, &a.lines) != (&b.what, &b.lines));
+            report(
+                tally,
+                &format!(
+                    "{} {}: as much native code",
+                    case.script,
+                    by.stage("warmed")
+                ),
+                apart.is_none() && first.len() == runs.len(),
+                || match apart {
+                    Some((a, b)) => format!(
+                        "cig {}: {:?}\ncig {}: {:?}",
+                        a.what, a.lines, b.what, b.lines
+                    ),
+                    None => format!("{} runs and {}", first.len(), runs.len()),
+                },
+            );
+        }
     }
 }
 
@@ -1952,8 +2235,10 @@ enum Way<'a> {
     /// back, `start` runs a command there and keeps what it wrote to the
     /// stats file.
     Warmed {
-        fresh: &'a dyn Fn(),
-        start: &'a dyn Fn(&mut Command) -> Outcome,
+        /// The back end it was warmed with, by its place in the list.
+        by: usize,
+        fresh: &'a dyn Fn(usize),
+        start: &'a dyn Fn(usize, &mut Command) -> Outcome,
     },
 }
 
@@ -2085,10 +2370,10 @@ fn the_profile_of(
     Ok(whole)
 }
 
-/// The programs `DIFF_PROFILE` asks for, of one case: for each side, the
-/// stage c program whose bodies `cig-cherry` compiled from that side's
-/// profile, with what the profiles did to the code. `None` when no run of
-/// the case can be recorded.
+/// The programs `DIFF_PROFILE` asks for, of one case and by one back end: for
+/// each side, the stage c program whose bodies `cig-cherry` compiled from that
+/// side's profile, with what the profiles did to the code. `None` when no run
+/// of the case can be recorded.
 ///
 /// 1. The case's runs record a profile ([`the_profile_of`]).
 /// 2. The script is lowered here as `cig run` lowers it (under the name
@@ -2106,7 +2391,7 @@ fn the_profile_of(
 /// ([`profiled::sample`]) gets a build from the profile made to lie
 /// about that one ([`profiled::lying_about`]).
 fn the_builds_from_a_profile(
-    tools: &Tools,
+    (tools, back_end): (&Tools, &BackEnd),
     case: &Case,
     (script_name, source): (&str, &str),
     (prog_b, prog_at): (&Path, &dyn Fn(&str) -> PathBuf),
@@ -2114,6 +2399,10 @@ fn the_builds_from_a_profile(
     sandbox: &Sandbox,
     sides: &[profiled::Side],
 ) -> Result<Option<FromProfiles>, String> {
+    let cherry = profiled::Compiler {
+        cherry: &tools.cherry,
+        back_end: back_end.name,
+    };
     let Some(seen) = the_profile_of(tools, case, script_name, profile_at, sandbox)? else {
         return Ok(None);
     };
@@ -2123,7 +2412,7 @@ fn the_builds_from_a_profile(
         .map_err(|why| format!("the script is not lowered here: {why}"))?;
     let parsed = cigscript::cig_bytecode::parse_module(&module)
         .map_err(|e| format!("the module lowered here does not read: {e}"))?;
-    let plain = profiled::bodies(&tools.cherry, &module, None)?;
+    let plain = profiled::bodies(&cherry, &module, None)?;
     let mut counts = Profiled {
         recorded: 1,
         ..Profiled::default()
@@ -2134,7 +2423,7 @@ fn the_builds_from_a_profile(
     let mut from_seen: Option<Vec<u8>> = None;
     let truthful = |from_seen: &mut Option<Vec<u8>>| -> Result<Vec<u8>, String> {
         if from_seen.is_none() {
-            *from_seen = Some(profiled::bodies(&tools.cherry, &module, Some(&seen))?);
+            *from_seen = Some(profiled::bodies(&cherry, &module, Some(&seen))?);
         }
         Ok(from_seen.clone().unwrap_or_default())
     };
@@ -2199,7 +2488,7 @@ fn the_builds_from_a_profile(
             let mut differs = false;
             for (nth, at) in profiled::sample(guesses.len()).into_iter().enumerate() {
                 let lie = profiled::lying_about(&seen, &guesses[at]);
-                let section = profiled::bodies(&tools.cherry, &module, Some(&lie))?;
+                let section = profiled::bodies(&cherry, &module, Some(&lie))?;
                 // The same bodies and resume points as from no profile.
                 profiled::changed_code_alone(&plain, &section)?;
                 // Counted only where the generator holds the register
@@ -2225,7 +2514,7 @@ fn the_builds_from_a_profile(
             let recorded = truthful(&mut from_seen)?;
             for (nth, (stage, folder, rule, lost)) in profiled::MARKS.into_iter().enumerate() {
                 let (marked, marks) = profiled::marking(&seen, &parsed, lost);
-                let section = profiled::bodies_by(&tools.cherry, &module, Some(&marked), rule)?;
+                let section = profiled::bodies_by(&cherry, &module, Some(&marked), rule)?;
                 if nth == 0 {
                     counts.marks += marks;
                     counts.marked += usize::from(section != recorded);
@@ -2245,11 +2534,11 @@ fn the_builds_from_a_profile(
             // where the plan gives no function a body is the stage b
             // program again, and is not made.
             let guesses = cig_codegen::held_guesses(&parsed, &seen);
-            let recorded = profiled::bodies_by(&tools.cherry, &module, Some(&seen), "loops")?;
+            let recorded = profiled::bodies_by(&cherry, &module, Some(&seen), "loops")?;
             let mut holds = false;
             for (nth, at) in profiled::sample(guesses.len()).into_iter().enumerate() {
                 let lie = profiled::lying_about(&seen, &guesses[at]);
-                let section = profiled::bodies_by(&tools.cherry, &module, Some(&lie), "loops")?;
+                let section = profiled::bodies_by(&cherry, &module, Some(&lie), "loops")?;
                 if section.is_empty() {
                     continue;
                 }
@@ -2269,7 +2558,7 @@ fn the_builds_from_a_profile(
             profiled::Side::Seen => truthful(&mut from_seen)?,
             _ => {
                 let profile = profiled::lying(&seen, &parsed);
-                profiled::bodies(&tools.cherry, &module, Some(&profile))?
+                profiled::bodies(&cherry, &module, Some(&profile))?
             }
         };
         let changed = usize::from(profiled::changed_code_alone(&plain, &section)?);
@@ -2327,11 +2616,11 @@ fn the_step_budget_stops_on_the_same_line(
             _ => None,
         };
         let warmed = match other {
-            Way::Warmed { fresh, start } if others => Some((fresh, start)),
+            Way::Warmed { by, fresh, start } if others => Some((*by, fresh, start)),
             _ => None,
         };
         match warmed {
-            Some((fresh, _)) => fresh(),
+            Some((by, fresh, _)) => fresh(by),
             None => lay_out(),
         }
         let mut c = match program {
@@ -2348,7 +2637,7 @@ fn the_step_budget_stops_on_the_same_line(
         }
         c.arg("--").args(&step.args);
         match warmed {
-            Some((_, start)) => start(&mut c),
+            Some((by, _, start)) => start(by, &mut c),
             None => run(&mut c),
         }
     };
@@ -2400,7 +2689,7 @@ fn the_step_budget_stops_on_the_same_line(
             case.script,
             match stage {
                 "b" => String::new(),
-                "warmed" => " warmed".to_string(),
+                _ if matches!(other, Way::Warmed { .. }) => format!(" {stage}"),
                 _ => format!(" stage {stage}"),
             },
             budgets.len()
@@ -3471,7 +3760,12 @@ fn the_warmed_runs_ran_native_code(
     said: &Said,
     runs: &[WarmedRun],
     way: WarmedWay,
+    by: &BackEnd,
 ) {
+    let whose = match by.nth {
+        0 => case.script.clone(),
+        _ => format!("{} {}:", case.script, by.stage("warmed")),
+    };
     let listed = |runs: &[&WarmedRun]| -> String {
         let mut lines: Vec<String> = runs
             .iter()
@@ -3492,8 +3786,7 @@ fn the_warmed_runs_ran_native_code(
             report(
                 tally,
                 &format!(
-                    "{} a_script_with_nothing_to_warm_runs_as_before ({} runs)",
-                    case.script,
+                    "{whose} a_script_with_nothing_to_warm_runs_as_before ({} runs)",
                     runs.len()
                 ),
                 found.is_empty(),
@@ -3518,9 +3811,12 @@ fn the_warmed_runs_ran_native_code(
                 ran: usize::from(first.is_some_and(|l| l.steps > 0)),
                 typed: usize::from(ran_a_typed_entry),
             };
-            tally.cherry.add(counts);
-            if !generated(case) {
-                tally.cherry_own.add(counts);
+            // A script counts once, for the first back end's runs.
+            if by.nth == 0 {
+                tally.cherry.add(counts);
+                if !generated(case) {
+                    tally.cherry_own.add(counts);
+                }
             }
             if runs.is_empty() || way == WarmedWay::OffNative {
                 return;
@@ -3532,8 +3828,7 @@ fn the_warmed_runs_ran_native_code(
             report(
                 tally,
                 &format!(
-                    "{} warmed_runs_really_ran_native_code ({functions} function{}, {bytes} bytes of native code, {} runs)",
-                    case.script,
+                    "{whose} warmed_runs_really_ran_native_code ({functions} function{}, {bytes} bytes of native code, {} runs)",
                     if *functions == 1 { "" } else { "s" },
                     runs.len()
                 ),

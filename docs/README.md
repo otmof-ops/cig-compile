@@ -32,6 +32,8 @@ or an error code.
   contributors.
 - [The backend decision](decisions/0001-backend.md): why stage A exists,
   and what stages B to D are for.
+- [What a back end emits](what-a-back-end-emits.md): the one list a code
+  generator is held to before it can be a target's default.
 - [Payload format 2](decisions/0004-payload-format-2.md): the container a
   program's bytecode, archives, own flags and provenance go in, and the
   order they land in.

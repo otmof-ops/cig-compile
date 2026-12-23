@@ -620,7 +620,8 @@ fn bodies_knowing(
     entered: &BTreeSet<u32>,
     worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
-    let isa = target_isa(arch)?;
+    let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
+    let isa = target_isa(arch, verified)?;
     let align = arch.code_align() as usize;
     let keeper = Keeper::new(&*isa).map_err(Error::Keeper)?;
     let target = Target {
@@ -5677,19 +5678,30 @@ fn unstored_in(
     live: &Live,
     mode: Mode,
 ) -> Unstored {
+    // The interpreter runs a stretch, and what the body leaves to the
+    // VM's own loop, on a frame that is whole.
+    let stores = |pc: u32| {
+        let d = code.get(pc as usize).copied().flatten();
+        d.is_some_and(|d| plan.how(pc) != How::Native || asks(f, &d))
+    };
     let step = |pc: u32| {
         let Some(d) = code.get(pc as usize).copied().flatten() else {
             return Step::default();
         };
-        // The interpreter runs a stretch, and what the body leaves to
-        // the VM's own loop, on a frame that is whole.
-        let stores = plan.how(pc) != How::Native || asks(f, &d);
-        let skips = (0..flow.reg_count)
-            .filter(|r| !live.before(pc, *r))
-            .collect();
+        let stores = stores(pc);
+        let skips = match stores {
+            true => live.dead(pc),
+            false => Vec::new(),
+        };
         let ways = flow.succs.get(&pc).into_iter().flatten();
         let writes = ways
             .map(|to| {
+                let regs = typed::written_on(&d, *to);
+                // The types on a way are a row of every register: asked
+                // for where a register's is needed.
+                if stores || regs.is_empty() {
+                    return (*to, regs.into_iter().map(|r| (r, false)).collect());
+                }
                 let on = types.on_edge(pc, *to);
                 let guarded = types.guarded_on(pc, *to);
                 // What the interpreter or the runtime wrote is read from
@@ -5697,11 +5709,9 @@ fn unstored_in(
                 // own result is in a machine register where the way
                 // holds it, and in the frame where it does not.
                 let alone = |r: u32| {
-                    !stores
-                        && on.get(r as usize).is_some_and(|t| is_held(*t))
+                    on.get(r as usize).is_some_and(|t| is_held(*t))
                         && !guarded.iter().any(|(g, _)| *g == r)
                 };
-                let regs = typed::written_on(&d, *to);
                 (*to, regs.into_iter().map(|r| (r, alone(r))).collect())
             })
             .collect();
@@ -5711,22 +5721,19 @@ fn unstored_in(
             writes,
         }
     };
-    let held = |pc: u32, r: u32| {
-        let t = types.before(pc).get(r as usize).copied();
-        mode.holds() && t.is_some_and(is_held)
+    let held = |pc: u32| {
+        let row = types.before(pc);
+        move |r: u32| mode.holds() && row.get(r as usize).copied().is_some_and(is_held)
     };
     // The loops that ask at every turn.
     let mut loops = Vec::new();
     for (start, end) in plan::loop_spans(code) {
-        if !plan.leaders.contains(&start) || turns_unasked(flow, start, end, |pc| step(pc).stores) {
+        if !plan.leaders.contains(&start) || turns_unasked(flow, start, end, stores) {
             continue;
         }
         let mut written = BTreeSet::new();
-        let turn = code
-            .iter()
-            .flatten()
-            .filter(|d| (start..end).contains(&d.pc));
-        for d in turn {
+        let turn = code.get(start as usize..end as usize);
+        for d in turn.into_iter().flatten().flatten() {
             let w = typed::writes(d);
             written.extend(w.regs.iter().map(|(r, _)| *r));
             written.extend(w.above.into_iter().flat_map(|a| a..flow.reg_count));

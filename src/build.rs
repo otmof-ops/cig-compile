@@ -117,6 +117,26 @@ impl Bodies {
     }
 }
 
+/// `CIGCOMPILE_BACKEND` names what makes a build's machine code, for the
+/// compiler's own tests: the differential suite builds each script with every
+/// back end it is told to. There is one, so its name changes nothing, and
+/// another name is refused: a build must not pass for one it is not.
+fn a_back_end_there_is(ctx: &Ctx) -> Result<(), i32> {
+    let known = cig_codegen::BACK_ENDS;
+    match std::env::var("CIGCOMPILE_BACKEND") {
+        Ok(asked) if !known.contains(&asked.as_str()) => {
+            let d = usage(format!(
+                "CIGCOMPILE_BACKEND is `{}`, and this cigcompile has {}",
+                asked.escape_debug(),
+                known.join(", ")
+            ));
+            cigscript::cli::report(ctx, &d, None, None);
+            Err(exit::USAGE)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The stage of the program at `path`, from its record.
 pub fn stage_at(path: &Path) -> Option<Stage> {
     let mut f = std::fs::File::open(path).ok()?;
@@ -1034,6 +1054,7 @@ pub fn build(
     if let Some(s) = stage_to {
         assert_eq!(s.len(), jobs.len(), "stage_to must be parallel to jobs");
     }
+    a_back_end_there_is(ctx)?;
     use crate::timings::{phase, progress};
     progress(
         serde_json::json!({"event": "start", "scripts": jobs.len(), "check_only": runtime.is_none()}),

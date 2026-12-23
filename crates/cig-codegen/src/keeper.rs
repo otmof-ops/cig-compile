@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn a_body_calls_the_keeper_that_lies_behind_it() {
         for arch in [Arch::X86_64, Arch::Aarch64] {
-            let isa = target(arch).expect("a target");
+            let isa = target(arch, true).expect("a target");
             let keeper = Keeper::new(&*isa).expect("a keeper");
             let (body, calls) = calling(&*isa, NAME);
             assert_eq!(calls.len(), 1, "{arch:?}");
@@ -279,7 +279,7 @@ mod tests {
             (Arch::X86_64, 16 * 16 + 9 * 8),
             (Arch::Aarch64, 32 * 16 + 18 * 8),
         ] {
-            let isa = target(arch).expect("a target");
+            let isa = target(arch, true).expect("a target");
             let keeper = Keeper::new(&*isa).expect("a keeper");
             assert!(
                 keeper.frame_bytes >= least,

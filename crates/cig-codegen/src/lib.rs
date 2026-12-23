@@ -112,6 +112,11 @@ pub fn generator() -> String {
     )
 }
 
+/// What can turn a plan into machine code, by name. There is one today; the
+/// differential suite asks for each it is told to by these names, and holds
+/// what they make to one another (`DIFF_BACKENDS`).
+pub const BACK_ENDS: [&str; 1] = ["cranelift"];
+
 /// What [`compile`] gives back.
 pub struct Output {
     /// The section, ready for [`Section::to_bytes`].
@@ -314,7 +319,7 @@ fn compile_knowing(
     runs: Option<&BTreeMap<u32, u32>>,
     barred: &BTreeSet<FuncId>,
 ) -> Result<Output, Error> {
-    let isa = isa::target(arch)?;
+    let isa = isa::target(arch, true)?;
     // The qualifying set, and why each of the others is not in it.
     let (mut set, mut outcomes) = qualify::fixed_point(m, inf, index);
     // The entries that would cost more than they save.

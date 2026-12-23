@@ -74,7 +74,7 @@
 //! no file is opened, and no environment variable and no clock is read.
 //! The profile is input like the rest. Nothing is written to standard
 //! output before the whole answer exists. `--versions` reads one file,
-//! this executable's own, and its last line is that file's sha256.
+//! this executable's own, and its last line is that file's BLAKE3.
 //!
 //! Exit status: 0 done; 2 usage; 3 the input was not accepted (a module
 //! that does not parse, whose hash does not match, of another format
@@ -90,7 +90,6 @@ use std::process::ExitCode;
 use cig_native::profile::{self, Profile};
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
-use sha2::{Digest, Sha256};
 
 /// Standard input or standard output failed.
 const IO: u8 = 1;
@@ -121,6 +120,7 @@ stage c program carries for it on standard output: typed entries and bodies.
 usage: cig-cherry --versions
        cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
        cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+       (either, for the compiler's own tests: [--backend cranelift])
 
 `--profile <N>`: the last N bytes of standard input are a profile of the module
 (what earlier runs saw, in cig-native's profile bytes), and the module or the
@@ -206,8 +206,14 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     };
     let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
     let mut auto = false;
+    let mut back_end = None;
     while let Some(arg) = rest.next() {
         match arg {
+            // There is one: what is asked for is what makes the code.
+            "--backend" => {
+                let known = cig_codegen::BACK_ENDS.map(|name| (name, ()));
+                set(&mut back_end, "--backend", rest.next(), &known)?;
+            }
             "--arch" => set(&mut arch, "--arch", rest.next(), &ARCHES)?,
             "--rule" => set(&mut rule, "--rule", rest.next(), &RULES)?,
             "--profile" => {
@@ -275,15 +281,19 @@ fn set<T: Copy>(
     }
 }
 
-/// The sha256 of this executable's own file, or `None` where it cannot be
+/// The BLAKE3 of this executable's own file, or `None` where it cannot be
 /// read. On Linux the file that runs is read, whatever lies at its path by
-/// now.
+/// now. It is the hash `cig` takes of the file it starts, so `cig` can see
+/// that the two are one file. A piece at a time: a buffer for the whole
+/// file, 19 MB, costs as much as the hash.
 fn image() -> Option<String> {
     #[cfg(target_os = "linux")]
     let file = std::path::PathBuf::from("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
     let file = std::env::current_exe().ok()?;
-    Some(hex::encode(Sha256::digest(std::fs::read(file).ok()?)))
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(std::fs::File::open(file).ok()?).ok()?;
+    Some(hasher.finalize().to_hex().to_string())
 }
 
 /// The versions answer: what this executable was built from, a name and
@@ -836,9 +846,16 @@ mod tests {
             &["bodies", "--arch", "x86-64", "--rule", "none"],
             &["bodies", "--arch=x86-64"],
             &["--versions", "--report"],
+            &["bodies", "--arch", "x86-64", "--backend", "llvm"],
+            &["bodies", "--arch", "x86-64", "--backend"],
         ] {
             assert!(asked(refused).is_err(), "{refused:?}");
         }
+        // The one back end, by its name: what is asked for without it.
+        assert_eq!(
+            asked(&["entries", "--backend", "cranelift", "--arch", "x86-64"]),
+            asked(&["entries", "--arch", "x86-64"])
+        );
     }
 
     #[test]
