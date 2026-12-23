@@ -371,13 +371,7 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: |
-          if grep -qE '^cigscript = \{ git = "[^"]+", tag = "v' Cargo.toml; then exit 0; fi
-          bash ci/musl-tools.sh
-          target="$(uname -m)-unknown-linux-musl"
-          rustup target add "$target"
-          cargo build --release --target "$target" --bin cig-runtime
-          echo "PINNED_RUNTIME=$PWD/target/$target/release/cig-runtime" >> "$GITHUB_ENV"
+        run: bash ci/pinned-runtime.sh
       # The build above is this command's own, so it starts the bench at once.
       - name: the budgets (#14)
         shell: bash
