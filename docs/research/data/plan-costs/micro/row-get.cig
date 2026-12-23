@@ -1,0 +1,15 @@
+# A field of a record in a list: the item owns memory, so the index form does not cover it.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+roll rows = [{x: 1, y: 2}, {x: 3, y: 4}, {x: 5, y: 6}, {x: 7, y: 8}]
+for i in 0..100000 {
+  t += 1
+  a = rows[i % 4].x
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

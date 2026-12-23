@@ -33,6 +33,8 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/micro-every-2026-12-23.tsv` | the micro programs counted on the runtime of cig-script's tree of 2026-12-23, the four above among them |
 | `results/trial-sets-2026-12-23.tsv` | 202 trial sets of `enter`, `turns`, `view`, `begin` and the index forms' estimates: which of 36 programs each builds differently, and which of those run slower or faster |
 | `results/trial-cigo-2026-12-23.tsv` | cigo's 13 cases under the 50 sets that were followed: its bodies, their bytes, and each case's count beside stage `b` and today's build |
+| `micro/row-get.cig`, `micro/row-set.cig`, `micro/grid-get.cig` | a field of a record in a list, read and written, and a number of a list in a list: the first item owns memory, which no index form covers |
+| `results/micro-every-2026-12-23-values-of-16-bytes.tsv`, `micro-rows-2026-12-23.tsv` | the micro programs, and the three above beside their parts, on cig's values of 16 bytes (cig-script `a38ebc3`) |
 | `results/volumes-2026-12-23.tsv` | the turns a run that a kept profile gives each loop of 23 cases, beside how often R9's instrumented runtime counted it: as the rule reads them, and as the greatest single `steps` gives them |
 | `results/warm-costs-2026-12-23.tsv` | what a warm costs once, counted on `cig-cherry` and on `cig`: a process that compiles nothing, the plan's compile, `--auto`, and `cig cherry warm`, for the same 23 cases |
 | `results/auto-choice-2026-12-23.tsv` | 42 cases, one `cig run` each on its bytecode, with the plan's entry and with `--auto`'s, and what `--auto` said, with 16 runs to come in its rule |
@@ -441,3 +443,22 @@ One `cig run`, over the same run on its bytecode. The plan's entry is `cig cherr
 - **The rule sets a warm against 16 runs to come.** `strings`, `regex-ish` and `words` each save about 6.2 M a run by prediction against a warm of 21.6 M, 27.3 M and 49.1 M: they pay from 6, 7 and 13 runs and are warmed. At 4 runs all three were refused, and ran 11.7%, 5.1% and 5.4% over their best path. `richards` pays from 18 and is refused, 1.3% over its best; cigo pays from more than 1,200.
 - **A typed entry pays the VM's way in only for the calls the VM makes.** A one-line pull called from a pull with a loop (`pull sq(x) { snuff x * x }`, summed 3,000,000 times) runs at 0.0728 of its bytecode with the plan's two entries. Charged the way in at every call, the short entry was predicted to lose 425 M a run and took its caller's entry with it, and `--auto` answered nothing. Weighed with its caller it is kept, with the plan's bytes. `fib`'s prediction went from 20.1 M to 60.7 M of a counted 144.4 M by the same change.
 - **The other programs** have no loop the plan compiles (`closures`, `csv`, `dispatch`, `maps`: the plan names nothing, and the report says so) or keep no profile, because no function of theirs takes four samples in a run: `deltablue`, which runs at 0.405 warmed by hand, the `startup` programs, `hello`, `json`, `json-deep`, `strbuild`, and eleven of cigo's thirteen commands.
+
+## Measured on 2026-12-23: on values of 16 bytes, and records in a list
+
+The same laptop, core and kit; this compiler on cig-script `a38ebc3`, whose value is two words (its decision 0010) and whose `for` and forms are cheaper (otmof-ops/cig-script#368).
+
+**The figures stand.** A turn of the base loop is 126.0 machine instructions in the interpreter and 25.0 as machine code (127.0 and 29.0 before), one plain instruction 41.3 and 7.4 (41.1 and 7.9). What moved by more than a tenth of an interpreter's instruction, in what a form costs beyond the interpreter: a string moved (0.6 to 1.1 of a plain instruction), a method of a map (3.8 to 4.5), two lists joined (10.0 to 4.4), and three that the interpreter does for less now, so machine code saves less on them: a list's element (1.4 to 1.1 saved), a map's field (1.3 to 0.6) and a `push` (2.6 to 1.8).
+
+**A record in a list is a case the plan does not have** (`results/micro-rows-2026-12-23.tsv`, cig-compile#150).
+
+| the statement | interpreter, instructions a turn | machine code |
+|---|---:|---:|
+| `a = i % 4` | 81.1 | 18.0 |
+| `a = xs[i % 4]` | 156.1 | 44.2 |
+| `a = b.x` | 94.1 | 35.1 |
+| `a = rows[i % 4].x` | 246.2 | 259.4 |
+| `rows[i % 4].x = t` | 248.2 | 256.4 |
+| `a = grid[i % 4][1]` | 255.3 | 262.5 |
+
+The plan weighs both halves as inline reads, 18 units against 54 left to the VM. They are two calls of the runtime. `richards` is little else, and its body, 24 million instructions a run ahead by prediction, is 4.5 million behind by count.

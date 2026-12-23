@@ -1438,22 +1438,22 @@ mod tests {
         use cigscript::interp::Interp;
         use cigscript::syntax::span::Span;
         use cigscript::value::Value;
-        let list = || Value::list(vec![Value::Int(1), Value::Float(0.5)]);
+        let list = || Value::list(vec![Value::Int(1), Value::float(0.5)]);
         let given = [
             Value::Null,
-            Value::Bool(true),
-            Value::Bool(false),
+            Value::bool(true),
+            Value::bool(false),
             Value::Int(0),
             Value::Int(-7),
             Value::Int(i64::MAX),
             Value::Int(i64::MIN),
-            Value::Float(0.0),
-            Value::Float(-0.0),
-            Value::Float(2.5),
-            Value::Float(-2.5),
-            Value::Float(1e300),
-            Value::Float(f64::NAN),
-            Value::Float(f64::INFINITY),
+            Value::float(0.0),
+            Value::float(-0.0),
+            Value::float(2.5),
+            Value::float(-2.5),
+            Value::float(1e300),
+            Value::float(f64::NAN),
+            Value::float(f64::INFINITY),
             Value::Str("".into()),
             Value::Str("12".into()),
             Value::Str("1.5".into()),

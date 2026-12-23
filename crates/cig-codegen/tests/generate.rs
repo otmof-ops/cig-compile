@@ -694,14 +694,11 @@ fn the_bytes_are_the_same_on_every_host() {
             (arch, bytes.len(), fingerprint(&bytes))
         })
         .collect();
-    // Updated for interface 3, which is about a record's fields: this
-    // script reads none, so its code and tables are byte for byte what
-    // they were, and one byte of the footer, the interface's number,
-    // went from 2 to 3 (with a 2 there both fingerprints are the ones
-    // before).
+    // Updated for interface 4: the frame's registers are 16 bytes apart
+    // where they were 24, so the code is as long and names other offsets.
     let held = [
-        (Arch::X86_64, 3384, 12_780_552_042_829_526_800),
-        (Arch::Aarch64, 3216, 7_390_829_953_872_429_403),
+        (Arch::X86_64, 3384, 412_505_885_759_567_639),
+        (Arch::Aarch64, 3216, 644_074_904_515_380_604),
     ];
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
 }
