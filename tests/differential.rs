@@ -155,12 +155,16 @@
 //! started writes where `CIG_INTERNAL_WARM_LOG` names a file): no run
 //! found any before a compiler was asked; where an entry was kept, the
 //! fifth run found it with nothing refused; where none was, no run found
-//! one; and no compiler that was asked failed. The scripts that warmed
-//! themselves, and those whose fifth run counted steps in native code or
-//! ran a typed entry, have two floors in tests/differential.toml
-//! (`[self_warmed]`). `DIFF_WARMED=self` runs these rows alone, and
+//! one; and no compiler that was asked failed. Where the five have not
+//! decided whether that code or the bytecode is faster (cig times each run,
+//! cig-script's decision 0012), the script runs on until they have, or
+//! twelve times more: each run then draws the way it goes, and one row
+//! holds every one of them to the tree-walker. The scripts that warmed
+//! themselves, those whose fifth run counted steps in native code or ran
+//! a typed entry, and those that went on and ran both ways have three
+//! floors in tests/differential.toml (`[self_warmed]`). `DIFF_WARMED=self` runs these rows alone, and
 //! `off-native` gives their runs `CIG_NATIVE=0` too: no run asks, and
-//! both floors must fail.
+//! all three floors must fail.
 
 #[path = "differential/gen.rs"]
 mod gen;
@@ -193,12 +197,14 @@ struct Manifest {
 
 /// The floors of the scripts left to warm themselves: the fewest of the
 /// checkout's `bench/compute` programs that may have had themselves
-/// compiled by one of their first four runs, and the fewest whose fifth
-/// run may say it counted steps in native code or ran a typed entry.
+/// compiled by one of their first four runs, the fewest whose fifth run
+/// may say it counted steps in native code or ran a typed entry, and the
+/// fewest that may go on to be timed with that code and without it.
 #[derive(Deserialize, Clone, Copy)]
 struct SelfFloors {
     warmed: usize,
     ran: usize,
+    both: usize,
 }
 
 /// The floors of the builds from a profile (`DIFF_PROFILE`): the fewest
@@ -346,9 +352,14 @@ struct SelfWarmed {
     asked: usize,
     /// Of those, the ones an entry was kept for.
     warmed: usize,
-    /// The scripts whose last run counted steps in native code or ran a
+    /// The scripts whose fifth run counted steps in native code or ran a
     /// typed entry.
     ran: usize,
+    /// The scripts whose runs had not decided between that code and their
+    /// bytecode, and ran on ([`TRIAL_RUNS`]).
+    tried: usize,
+    /// Of those, the ones that then ran both ways.
+    both: usize,
 }
 
 impl SelfWarmed {
@@ -358,6 +369,8 @@ impl SelfWarmed {
         self.asked += later.asked;
         self.warmed += later.warmed;
         self.ran += later.ran;
+        self.tried += later.tried;
+        self.both += later.both;
     }
 }
 
@@ -706,7 +719,12 @@ fn main() {
             (
                 left.ran,
                 self_floors.ran,
-                "counted steps in native code or ran a typed entry in their last run",
+                "counted steps in native code or ran a typed entry in their fifth run",
+            ),
+            (
+                left.both,
+                self_floors.both,
+                "then ran with their native code and without it, to be timed both ways",
             ),
         ] {
             if count < floor {
@@ -816,7 +834,7 @@ fn main() {
     );
     if left.scripts > 0 {
         println!(
-            "  left to warm themselves: {} programs of bench/compute, {} runs held to the tree-walker; {} asked a compiler, {} warmed themselves{}, {} ran native code in their last run{}",
+            "  left to warm themselves: {} programs of bench/compute, {} runs held to the tree-walker; {} asked a compiler, {} warmed themselves{}, {} ran native code in their fifth run{}; {} had not decided by then, and {} of them went on both ways{}",
             left.scripts,
             left.compared,
             left.asked,
@@ -829,6 +847,13 @@ fn main() {
             left.ran,
             if self_floored {
                 format!(" (the floor is {})", self_floors.ran)
+            } else {
+                String::new()
+            },
+            left.tried,
+            left.both,
+            if self_floored {
+                format!(" (the floor is {})", self_floors.both)
             } else {
                 String::new()
             }
@@ -3520,6 +3545,14 @@ fn the_warmed_runs_ran_native_code(
 /// second, and has three runs on what was kept.
 const SELF_RUNS: usize = 5;
 
+/// How many runs more a script is given whose runs have not decided
+/// whether its native code or its bytecode is faster (cig-script's decision
+/// 0012): from its seventh run on, or a long script's ninth, each run draws
+/// the way it goes, never more than three apart, so in twelve it goes both.
+/// A trial itself may take eighty; what is held here is that whichever way a
+/// run goes it says what the tree-walker says.
+const TRIAL_RUNS: usize = 12;
+
 /// The longest script cig lowers in its first run (cig-script's decision
 /// 0002, `src/cli/run.rs`). [`knows_a_script_that_warms_itself`] runs a
 /// script on either side of it, so a cig that draws the line elsewhere
@@ -3569,6 +3602,95 @@ struct RunSeen {
     warm_log: Vec<String>,
 }
 
+/// How run `k` of a script left to warm itself, `seen`, differs from
+/// `reference`, one run on the tree-walker: in its outcome, the files it
+/// left, its record and journal, and what the `.expect` file has, where
+/// there is one. And its record has to name the engine `want`. Empty when
+/// it does not differ.
+fn differs_from_the_tree_walker(
+    reference: &RunSeen,
+    seen: &RunSeen,
+    k: usize,
+    want: &str,
+    expect: Option<&str>,
+) -> String {
+    let canon_of = |seen: &RunSeen| {
+        seen.out
+            .as_ref()
+            .map(|o| canon(std::slice::from_ref(o), false, false))
+    };
+    let mut why = String::new();
+    if canon_of(seen) != canon_of(reference) {
+        why += &format!(
+            "the tree-walker: {:#?}\nrun {k}:         {:#?}\n",
+            reference.out, seen.out
+        );
+    }
+    if seen.files != reference.files {
+        why += &format!(
+            "files differ:\nthe tree-walker: {}\nrun {k}: {}\n",
+            reference.files, seen.files
+        );
+    }
+    if seen.journal != reference.journal {
+        why += &format!(
+            "journals differ:\nthe tree-walker:\n{}\nrun {k}:\n{}\n",
+            reference.journal, seen.journal
+        );
+    }
+    if seen.engines != [want] {
+        why += &format!(
+            "its record names {:?}, and {want} is right for run {k}\n",
+            seen.engines
+        );
+    }
+    if let Some(want) = expect.filter(|_| cfg!(unix)) {
+        if seen.out.as_ref().is_none_or(|o| o.stdout != want) {
+            why += "stdout differs from the .expect file\n";
+        }
+    }
+    why
+}
+
+/// The row of the runs a script went on for because its first ones had not
+/// decided ([`TRIAL_RUNS`]), where it did: each is held to `reference` as
+/// those are, on the VM, and one that found native code found it with
+/// nothing refused.
+fn row_of_a_trial(
+    script: &str,
+    reference: &RunSeen,
+    trial: &[RunSeen],
+    expect: Option<&str>,
+) -> Option<(String, bool, String)> {
+    if trial.is_empty() {
+        return None;
+    }
+    let mut wrong = Vec::new();
+    for (k, seen) in trial.iter().enumerate() {
+        let k = SELF_RUNS + k + 1;
+        let why = differs_from_the_tree_walker(reference, seen, k, "vm", expect);
+        if !why.is_empty() {
+            wrong.push(why);
+        }
+        if seen.stats.is_empty() {
+            continue;
+        }
+        if let Some(what) = wrong_with_a_warmed_run(&seen.stats) {
+            wrong.push(format!("run {k}: {what}: {:?}", seen.stats));
+        }
+    }
+    let native = trial.iter().filter(|r| !r.stats.is_empty()).count();
+    Some((
+        format!("{script} timed with its native code and without it runs as before"),
+        wrong.is_empty(),
+        format!(
+            "{} runs more, {native} of them with native code:\n{}",
+            trial.len(),
+            wrong.join("\n")
+        ),
+    ))
+}
+
 /// The rows of a script left to warm itself: a name, whether it holds,
 /// and what differs. One row for each of `runs`, held to `reference`
 /// (one run on the tree-walker): the outcome, the files, the record and
@@ -3585,11 +3707,6 @@ fn rows_of_a_script_left_alone(
     expect: Option<&str>,
     off_native: bool,
 ) -> Vec<(String, bool, String)> {
-    let canon_of = |seen: &RunSeen| {
-        seen.out
-            .as_ref()
-            .map(|o| canon(std::slice::from_ref(o), false, false))
-    };
     let mut rows = Vec::new();
     for (k, seen) in runs.iter().enumerate() {
         let want = if k < on_tree || !lowered {
@@ -3597,43 +3714,7 @@ fn rows_of_a_script_left_alone(
         } else {
             "vm"
         };
-        let mut why = String::new();
-        if canon_of(seen) != canon_of(reference) {
-            why += &format!(
-                "the tree-walker: {:#?}\nrun {}:         {:#?}\n",
-                reference.out,
-                k + 1,
-                seen.out
-            );
-        }
-        if seen.files != reference.files {
-            why += &format!(
-                "files differ:\nthe tree-walker: {}\nrun {}: {}\n",
-                reference.files,
-                k + 1,
-                seen.files
-            );
-        }
-        if seen.journal != reference.journal {
-            why += &format!(
-                "journals differ:\nthe tree-walker:\n{}\nrun {}:\n{}\n",
-                reference.journal,
-                k + 1,
-                seen.journal
-            );
-        }
-        if seen.engines != [want] {
-            why += &format!(
-                "its record names {:?}, and {want} is right for run {}\n",
-                seen.engines,
-                k + 1
-            );
-        }
-        if let Some(want) = expect.filter(|_| cfg!(unix)) {
-            if seen.out.as_ref().is_none_or(|o| o.stdout != want) {
-                why += "stdout differs from the .expect file\n";
-            }
-        }
+        let why = differs_from_the_tree_walker(reference, seen, k + 1, want, expect);
         rows.push((
             format!(
                 "{script} left to warm itself, run {} of {}",
@@ -3695,7 +3776,7 @@ fn rows_of_a_script_left_alone(
 
 /// What the runs of a script left to warm itself count as
 /// ([`SelfWarmed`]).
-fn counts_of_a_script_left_alone(runs: &[RunSeen]) -> SelfWarmed {
+fn counts_of_a_script_left_alone(runs: &[RunSeen], trial: &[RunSeen]) -> SelfWarmed {
     let said = |what: &str| runs.iter().any(|r| r.warm_log.iter().any(|l| l == what));
     let last = runs.last().and_then(|r| match r.stats.as_slice() {
         [one] => native_line(one),
@@ -3707,6 +3788,10 @@ fn counts_of_a_script_left_alone(runs: &[RunSeen]) -> SelfWarmed {
         asked: usize::from(said("started")),
         warmed: usize::from(said("ended Kept")),
         ran: usize::from(last.is_some_and(|l| l.steps > 0 || l.unit == Unit::Ran)),
+        tried: usize::from(!trial.is_empty()),
+        both: usize::from(
+            trial.iter().any(|r| r.stats.is_empty()) && trial.iter().any(|r| !r.stats.is_empty()),
+        ),
     }
 }
 
@@ -3716,14 +3801,17 @@ fn counts_of_a_script_left_alone(runs: &[RunSeen]) -> SelfWarmed {
 /// waiting for the lowering and the compiler it starts. This build's
 /// `cig-cherry` lies beside its `cig`, which is where a run looks first;
 /// it is put in the home's `bin` too, the other place a run looks.
-/// Returns the reference, the runs, and whether the tin kept a module.
+/// Where the runs have not decided between the native code that was kept
+/// and the bytecode, up to [`TRIAL_RUNS`] more, until they have.
+/// Returns the reference, the runs, the trial's, and whether the tin kept
+/// a module.
 fn runs_left_alone(
     tools: &Tools,
     sb: &Path,
     script_name: &str,
     source: &str,
     off_native: bool,
-) -> (RunSeen, Vec<RunSeen>, bool) {
+) -> (RunSeen, Vec<RunSeen>, Vec<RunSeen>, bool) {
     let work = sb.join("work");
     let (stats, warm_log) = (sb.join("native-stats"), sb.join("warm-log"));
     let lay_out = || {
@@ -3786,8 +3874,7 @@ fn runs_left_alone(
     std::os::unix::fs::symlink(&tools.cherry, &placed).expect("cig-cherry in the home's bin");
     #[cfg(not(unix))]
     std::fs::copy(&tools.cherry, &placed).expect("cig-cherry in the home's bin");
-    let mut runs = Vec::new();
-    for _ in 0..SELF_RUNS {
+    let left_alone = || {
         lay_out();
         let before = run_folders(&home);
         let mut c = command(&home);
@@ -3798,16 +3885,24 @@ fn runs_left_alone(
         if off_native {
             c.env("CIG_NATIVE", "0");
         }
-        runs.push(one(&mut c, &home, &before));
+        one(&mut c, &home, &before)
+    };
+    // How many of a kind the tin keeps, as cig counts them.
+    let kept = |what: &str| {
+        let tin = run(command(&home).args(["--json", "tin"]));
+        serde_json::from_str::<serde_json::Value>(tin.stdout.trim())
+            .ok()
+            .and_then(|v| v[what].as_u64())
+            .is_some_and(|n| n > 0)
+    };
+    let runs: Vec<RunSeen> = (0..SELF_RUNS).map(|_| left_alone()).collect();
+    let mut trial = Vec::new();
+    while trial.len() < TRIAL_RUNS && kept("timings_open") {
+        trial.push(left_alone());
     }
-    // Whether the tin kept a module for the script, as cig counts it: the
-    // runs its length does not leave to the tree-walker are then the VM's.
-    let tin = run(command(&home).args(["--json", "tin"]));
-    let lowered = serde_json::from_str::<serde_json::Value>(tin.stdout.trim())
-        .ok()
-        .and_then(|v| v["modules"].as_u64())
-        .is_some_and(|n| n > 0);
-    (reference, runs, lowered)
+    // Where the tin kept a module for the script, the runs its length does
+    // not leave to the tree-walker are the VM's.
+    (reference, runs, trial, kept("modules"))
 }
 
 /// A program of `bench/compute`, left to warm itself: its rows
@@ -3817,9 +3912,9 @@ fn left_to_warm_itself(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally
     let script_name = case.script.rsplit('/').next().expect("a file name");
     let source = std::fs::read_to_string(src.join(&case.script)).expect("the script");
     let off_native = warmed_way() == WarmedWay::OffNative;
-    let (reference, runs, lowered) =
+    let (reference, runs, trial, lowered) =
         runs_left_alone(tools, sb.path(), script_name, &source, off_native);
-    let rows = rows_of_a_script_left_alone(
+    let mut rows = rows_of_a_script_left_alone(
         &case.script,
         &reference,
         &runs,
@@ -3827,10 +3922,14 @@ fn left_to_warm_itself(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally
         case.expect_stdout.as_deref(),
         off_native,
     );
+    let expect = case.expect_stdout.as_deref();
+    rows.extend(row_of_a_trial(&case.script, &reference, &trial, expect));
     for (name, same, why) in rows {
         report(tally, &name, same, || why);
     }
-    tally.left_alone.add(counts_of_a_script_left_alone(&runs));
+    tally
+        .left_alone
+        .add(counts_of_a_script_left_alone(&runs, &trial));
 }
 
 /// The suite's own check that a row of a script left to warm itself
@@ -3901,7 +4000,7 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
         [1, LOWERED_AT_ONCE, LOWERED_AT_ONCE + 1].map(runs_before_the_vm),
         [0, 0, 2]
     );
-    let counts = counts_of_a_script_left_alone(&good());
+    let counts = counts_of_a_script_left_alone(&good(), &[]);
     assert_eq!(
         (
             counts.scripts,
@@ -3978,7 +4077,7 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
     cold[3].warm_log = vec!["started".to_string(), "ended Nothing".to_string()];
     cold[4].stats.clear();
     assert_eq!(held(&cold, true), [true; 6]);
-    let counts = counts_of_a_script_left_alone(&cold);
+    let counts = counts_of_a_script_left_alone(&cold, &[]);
     assert_eq!((counts.asked, counts.warmed, counts.ran), (1, 0, 0));
     let rows = rows_of_a_script_left_alone("t.cig", &reference, &cold, (true, 2), None, false);
     assert_eq!(
@@ -3986,6 +4085,43 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
         "t.cig a_script_that_did_not_warm_itself_runs_as_before"
     );
     assert_eq!(rows[4].0, "t.cig left to warm itself, run 5 of 5");
+    // The runs after those five, some with native code and some without:
+    // one row, which any of them fails.
+    let row = |trial: &[RunSeen]| row_of_a_trial("t.cig", &reference, trial, Some("7\n"));
+    assert!(row(&[]).is_none(), "the runs had decided");
+    let native = RunSeen {
+        stats: vec![line.to_string()],
+        ..on_vm(said("7\n"))
+    };
+    let trial = vec![native.clone(), on_vm(said("7\n")), native.clone()];
+    let (name, same, why) = row(&trial).expect("a row");
+    assert_eq!(
+        (name.as_str(), same),
+        (
+            "t.cig timed with its native code and without it runs as before",
+            true
+        )
+    );
+    assert_eq!(why, "3 runs more, 2 of them with native code:\n");
+    let counts = counts_of_a_script_left_alone(&good(), &trial);
+    assert_eq!((counts.tried, counts.both), (1, 1));
+    let counts = counts_of_a_script_left_alone(&good(), &trial[..1]);
+    assert_eq!((counts.tried, counts.both), (1, 0));
+    for (k, seen) in [
+        (1, on_vm(said("8\n"))),
+        (1, said("7\n")),
+        (
+            0,
+            RunSeen {
+                stats: vec![line.replace("refused=0", "refused=1")],
+                ..on_vm(said("7\n"))
+            },
+        ),
+    ] {
+        let mut trial = trial.clone();
+        trial[k] = seen;
+        assert!(!row(&trial).expect("a row").1, "run {} differs", k + 6);
+    }
 }
 
 /// The bench set's tight loop, which a run samples far past the four times
@@ -4018,7 +4154,7 @@ fn knows_a_script_that_warms_itself(tools: &Tools, way: WarmedWay) {
             source.len()
         );
         let off_native = way == WarmedWay::OffNative;
-        let (reference, runs, lowered) =
+        let (reference, runs, _, lowered) =
             runs_left_alone(tools, sb.path(), "hot.cig", source, off_native);
         let log: Vec<&Vec<String>> = runs.iter().map(|r| &r.warm_log).collect();
         let stats: Vec<&Vec<String>> = runs.iter().map(|r| &r.stats).collect();
@@ -4038,7 +4174,7 @@ fn knows_a_script_that_warms_itself(tools: &Tools, way: WarmedWay) {
             lowered && differ.is_empty(),
             "{what}, does not run as the tree-walker runs it (a module kept: {lowered}): {differ:#?}"
         );
-        let counts = counts_of_a_script_left_alone(&runs);
+        let counts = counts_of_a_script_left_alone(&runs, &[]);
         if off_native {
             assert!(
                 counts.asked == 0 && counts.warmed == 0 && counts.ran == 0,

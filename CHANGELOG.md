@@ -5,6 +5,27 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`cigcompile bench --auto` waits until a script's own runs have decided
+  which way it goes** (otmof-ops/cig-script#372, its decision 0012). A cig
+  times its runs with the native code they had compiled and without it, and
+  keeps to the faster. The `run` side is timed after that.
+  - **After its settling runs, `run` goes on while cig says a timing is
+    open** (`timings_open` in `cig --json tin`), 100 runs at the most, and
+    the report says how many each program took: `deciding_runs` in the JSON
+    and a line under the table. The `warmed itself` column has one answer
+    more, `and back`: the runs had the script compiled, were slower with it,
+    and cig runs its bytecode.
+  - **`bench/auto.toml` was measured again.** `cig run` is at 1.03, 1.05 and
+    1.04 of the best path over the 25 programs in three runs, and `richards`
+    is at 0.96 to 1.00 of its own, where its native code is at 1.09 to 1.11.
+    The row of `regex-ish` went. Three rows of aarch64 alone came, from the
+    nightly on GitHub's runner: `orchestrate` under `run`, and `fannkuch` and
+    `richards` as a build.
+  - **The differential suite takes scripts through a trial.** A program of
+    `bench/compute` whose first five runs have not decided runs on, up to
+    twelve times, each run drawing the way it goes, and each is held to the
+    tree-walker (`tests/differential.toml`, `both`).
+
 - **Registers of 16 bytes** (otmof-ops/cig-script#369; interface 4 of
   cig-script's `cig-native`). A value in cig is two words where it was
   three, so what a body reads and writes lies 16 bytes apart. The generator
