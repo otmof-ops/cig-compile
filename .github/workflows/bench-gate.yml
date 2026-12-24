@@ -20,6 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Both sides' functions begin on a cache line. A change anywhere in the binary moves every function
+  # behind it, and one that is the same to the last byte then lies otherwise within its lines: the
+  # tree-walker's `closures` was 5% slower twice (#161), by the same instructions.
+  RUSTFLAGS: "-C llvm-args=-align-all-functions=6"
   # The fast set: each runs in well under half a second interpreted.
   FAST: "hello,loop,fib,strings,maps,lists,json,csv,closures,dispatch,words,regex-ish,json-deep,strbuild,startup-0,startup-1,startup-10"
   ROUNDS: "3"
