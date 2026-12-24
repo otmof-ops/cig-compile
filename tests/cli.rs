@@ -1671,6 +1671,79 @@ fn verify_compiles_a_program_again_by_the_rule_it_records() {
     );
 }
 
+/// `--backend` says what makes the machine code, and `CIG_BACKEND` where
+/// it is not given. The program's record names it, `verify` compiles again
+/// with it, and the program of each runs as the script does. A name there is
+/// none of, and a back end that makes no code for the target, are refused
+/// before a runtime is looked for.
+#[test]
+fn a_back_end_is_chosen_and_the_program_names_it() {
+    let s = Sandbox::new();
+    s.write("typed.cig", TYPED);
+    let run = |args: &[&str], by: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cigcompile"));
+        s.env(&mut c);
+        let c = c.args(["build", "typed.cig"]).args(args);
+        c.env("CIG_BACKEND", by).output().expect("run cigcompile")
+    };
+    let arm = "aarch64-unknown-linux-musl";
+    for (args, by, why) in [
+        (
+            &["-o", "other"][..],
+            "llvm",
+            "CIG_BACKEND is `llvm`, and this cigcompile has cranelift and own",
+        ),
+        (
+            &["-o", "other", "--target", arm, "--backend", "own"],
+            "",
+            "the back end `own` makes no machine code for aarch64-unknown-linux-musl: that has cranelift",
+        ),
+    ] {
+        let refused = run(args, by);
+        let err = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(3), "{err}");
+        assert!(err.contains(why) && !err.contains("E1001"), "{err}");
+        assert!(!s.path().join("other").exists());
+    }
+    let Some(here) = cig_native::Arch::host().filter(|_| NATIVE) else {
+        // A program with no machine code names nothing that made some.
+        ok(&run(&["--backend", "cranelift"], ""));
+        assert_eq!(record_of(&s.exe("typed")).backend, None);
+        return;
+    };
+    let taken = cig_codegen::BackEnd::auto(here).name();
+    let all = cig_codegen::BackEnd::ALL;
+    for by in all.into_iter().filter(|by| by.makes(here)) {
+        let (name, program) = (by.name(), exe_name(&format!("by-{}", by.name())));
+        let json = ok(&run(&["--backend", name, "-o", &program, "--json"], ""));
+        let j: serde_json::Value = serde_json::from_str(json.trim()).unwrap();
+        assert_eq!(j["backend"], name, "{j}");
+        let recorded = |p: &str| record_of(&s.path().join(p)).backend;
+        assert_eq!(recorded(&program).as_deref(), Some(name));
+        assert_eq!(text(&s.prog(&program, &[]).stdout), "fib = 6765\n");
+        let checked = s.cc(&["verify", &program, "--runtime", RT, "--json"]);
+        assert_eq!(differing(&checked), Vec::<String>::new());
+        let (_, said) = part_of(&checked, "record");
+        assert!(
+            said.contains(&format!(", machine code by {name}")),
+            "{said}"
+        );
+        let (verdict, said) = part_of(&checked, "section native");
+        assert_eq!(verdict, "ok", "{said}");
+        // The environment says it too, the flag goes before it, and a
+        // program at the same place is made anew by another back end.
+        let one = exe_name("one");
+        ok(&run(&["-o", &one], name));
+        let bytes = |p: &str| fs::read(s.path().join(p)).unwrap();
+        assert!(
+            bytes(&one) == bytes(&program),
+            "{name} from the environment"
+        );
+        ok(&run(&["-o", &one, "--backend", "auto"], name));
+        assert_eq!(recorded(&one).as_deref(), Some(taken));
+    }
+}
+
 /// No memory of a running stage c program is both writable and
 /// executable: its native code is mapped from its own file, read and
 /// execute, and never changed (#32, #40).
@@ -2548,6 +2621,15 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
             "{}",
             line(triple)
         );
+        // The back ends there are for it, the one that is taken first.
+        let made_by = match triple {
+            "x86_64-unknown-linux-musl" => vec!["cranelift", "own"],
+            _ if native => vec!["cranelift"],
+            _ => Vec::new(),
+        };
+        assert_eq!(j["backends"], serde_json::json!(made_by), "{j}");
+        assert_eq!(j["backend"].as_str(), made_by.first().copied(), "{j}");
+        assert!(line(triple).contains(&made_by.join(" or ")));
     }
     let freebsd = json
         .iter()

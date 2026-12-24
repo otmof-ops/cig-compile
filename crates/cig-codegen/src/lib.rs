@@ -120,16 +120,6 @@ pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
 /// This crate's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What makes the code, as one word with no space in it: this crate's
-/// version and Cranelift's. Code kept from one build of the generator
-/// is named by it, so that another build's is told apart.
-pub fn generator() -> String {
-    format!(
-        "cig-codegen-{VERSION}+cranelift-{}",
-        cranelift_codegen::VERSION
-    )
-}
-
 /// What can turn a plan into machine code, by name ([`BackEnd`]), the one that
 /// is taken where nothing is said first. The differential suite asks for each
 /// it is told to by these names, and holds what they make to one another

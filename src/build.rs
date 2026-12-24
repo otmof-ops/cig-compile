@@ -7,6 +7,7 @@
 
 use crate::project::Job;
 use crate::runtime::{Runtime, Target};
+use cig_codegen::BackEnd;
 use cigscript::cli::Ctx;
 use cigscript::diagnostics::{usage, Diagnostic};
 use cigscript::program::{self, Section, Stage};
@@ -37,6 +38,8 @@ pub struct Built {
     /// For a stage `c` program this build wrote: what of it has native
     /// code.
     pub native: Option<Counted>,
+    /// What made its machine code, where it has some, by name.
+    pub backend: Option<String>,
     /// What the build said besides, each as it is printed: the check's
     /// warnings and the build's notes (a program that is another stage
     /// than was asked for, and why). `--json` carries them, where
@@ -73,14 +76,15 @@ pub struct Counted {
     pub top_weighed: bool,
 }
 
-/// Which functions a build gives a body, and how a body keeps its
-/// registers.
+/// Which functions a build gives a body, how a body keeps its registers,
+/// and what makes the machine code.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Bodies {
     pub rule: cig_native::Rule,
     pub mode: cig_codegen::Mode,
-    /// What makes the machine code.
-    pub by: cig_codegen::BackEnd,
+    /// The back end that was asked for. Without one it is the one that is
+    /// taken for the machine the code is for ([`BackEnd::auto`]).
+    pub by: Option<BackEnd>,
 }
 
 impl Bodies {
@@ -94,11 +98,9 @@ impl Bodies {
     /// each type the compiler proved to the register's real value).
     /// `every-audited` is `every` with each store it leaves out held to
     /// the frame. A program records which functions were given one; `verify` reads
-    /// the same variable for how. `CIGCOMPILE_BACKEND` names what makes the
-    /// machine code, and [`a_back_end_there_is`] has seen to it that there is
-    /// one of that name.
-    pub fn from_env() -> Bodies {
-        use cig_codegen::{BackEnd, Mode};
+    /// the same variable for how.
+    pub fn made_by(by: Option<BackEnd>) -> Bodies {
+        use cig_codegen::Mode;
         use cig_native::Rule;
         let (rule, mode) = match std::env::var("CIGCOMPILE_BODIES").as_deref() {
             Ok("none") => (Rule::None, Mode::Promoted),
@@ -108,36 +110,74 @@ impl Bodies {
             Ok("every-audited") => (Rule::Every, Mode::Audited),
             _ => (Rule::Loops, Mode::Promoted),
         };
-        let by = std::env::var("CIGCOMPILE_BACKEND").ok();
-        let by = by
-            .and_then(|name| BackEnd::named(&name))
-            .unwrap_or_default();
         Bodies { rule, mode, by }
     }
 
-    /// The rule a section was built with, and the mode
-    /// `CIGCOMPILE_BODIES` names: what `verify` compiles again with.
-    pub fn for_rule(rule: cig_native::Rule) -> Bodies {
+    /// The rule a section was built with, the back end its program's record
+    /// names, and the mode `CIGCOMPILE_BODIES` names: what `verify` compiles
+    /// again with.
+    pub fn as_recorded(rule: cig_native::Rule, by: BackEnd) -> Bodies {
         Bodies {
             rule,
-            ..Bodies::from_env()
+            ..Bodies::made_by(Some(by))
         }
     }
 }
 
-/// `CIGCOMPILE_BACKEND` names what makes a build's machine code, for the
-/// compiler's own tests: the differential suite builds each script with every
-/// back end it is told to. A name that none has is refused: a build must not
-/// pass for one it is not.
-fn a_back_end_there_is(ctx: &Ctx) -> Result<(), i32> {
+/// The back end `--backend` names, or `CIG_BACKEND` for one that is not
+/// given: `None` for `auto`, and for nothing. A name that none has is
+/// refused: a build must not pass for one it is not.
+pub fn back_end_asked(flag: Option<&str>) -> Result<Option<BackEnd>, Diagnostic> {
+    let (from, name) = match flag {
+        Some(name) => ("--backend", name.to_string()),
+        None => (
+            "CIG_BACKEND",
+            std::env::var("CIG_BACKEND").unwrap_or_default(),
+        ),
+    };
+    if matches!(name.as_str(), "" | "auto") {
+        return Ok(None);
+    }
     let known = cig_codegen::BACK_ENDS;
-    match std::env::var("CIGCOMPILE_BACKEND") {
-        Ok(asked) if !known.contains(&asked.as_str()) => {
+    BackEnd::named(&name).map(Some).ok_or_else(|| {
+        usage(format!(
+            "{from} is `{}`, and this cigcompile has {}",
+            name.escape_debug(),
+            known.join(" and ")
+        ))
+        .with_hint(
+            "`cigcompile targets` says which back ends each machine has; auto takes the first",
+        )
+    })
+}
+
+/// The back ends that make machine code for `triple`, the one that is taken
+/// where nothing is said first: none for a target that loads no native code.
+pub fn back_ends_for(triple: &str) -> Vec<BackEnd> {
+    let Some(arch) = native_arch(triple) else {
+        return Vec::new();
+    };
+    let first = BackEnd::auto(arch);
+    let mut all: Vec<BackEnd> = BackEnd::ALL.into_iter().filter(|b| b.makes(arch)).collect();
+    all.sort_by_key(|by| *by != first);
+    all
+}
+
+/// A back end that is asked for makes code for the target, where a program
+/// for it loads any: one that does not is refused before a runtime is looked
+/// for.
+pub fn it_makes_code_for(ctx: &Ctx, by: Option<BackEnd>, target: &Target) -> Result<(), i32> {
+    let has = back_ends_for(target.triple);
+    match by {
+        Some(by) if !has.is_empty() && !has.contains(&by) => {
+            let names: Vec<&str> = has.iter().map(|by| by.name()).collect();
             let d = usage(format!(
-                "CIGCOMPILE_BACKEND is `{}`, and this cigcompile has {}",
-                asked.escape_debug(),
-                known.join(", ")
-            ));
+                "the back end `{}` makes no machine code for {}: that has {}",
+                by.name(),
+                target.triple,
+                names.join(" and ")
+            ))
+            .with_hint("build with --backend auto, which takes the first of them");
             cigscript::cli::report(ctx, &d, None, None);
             Err(exit::USAGE)
         }
@@ -147,8 +187,16 @@ fn a_back_end_there_is(ctx: &Ctx) -> Result<(), i32> {
 
 /// The stage of the program at `path`, from its record.
 pub fn stage_at(path: &Path) -> Option<Stage> {
+    recorded_at(path).map(|(stage, _)| stage)
+}
+
+/// The stage of the program at `path`, and what made its machine code
+/// where it has some, from its record.
+fn recorded_at(path: &Path) -> Option<(Stage, Option<String>)> {
     let mut f = std::fs::File::open(path).ok()?;
-    program::read(&mut f).ok().flatten().map(|l| l.stage())
+    let program = program::read(&mut f).ok().flatten()?;
+    let by = program.summary()["backend"].as_str().map(str::to_string);
+    Some((program.stage(), by))
 }
 
 pub fn read_script(ctx: &Ctx, job: &Job) -> Result<String, i32> {
@@ -177,8 +225,8 @@ pub fn read_script(ctx: &Ctx, job: &Job) -> Result<String, i32> {
 
 /// What a build does besides compile: the SBOM, the strength a `.cigar`
 /// script is held to (`--strength`; a `.cig` script is always mild), the
-/// stage asked for, the level the program is lowered at, and whether every
-/// argument is the program's.
+/// stage asked for, the level the program is lowered at, whether every
+/// argument is the program's, and what makes its machine code.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub sbom: bool,
@@ -191,6 +239,9 @@ pub struct Options {
     /// `--args direct`: every argument is the program's, as a script's
     /// `pack { own_flags: true }` says.
     pub args_direct: bool,
+    /// `--backend` or `CIG_BACKEND`: what makes the machine code. `None`
+    /// takes the target's own ([`BackEnd::auto`]).
+    pub backend: Option<BackEnd>,
 }
 
 impl Default for Options {
@@ -201,6 +252,7 @@ impl Default for Options {
             stage: None,
             opt: cigscript::lower::DEFAULT_LEVEL,
             args_direct: false,
+            backend: None,
         }
     }
 }
@@ -268,6 +320,8 @@ pub struct Native {
     pub section: Vec<u8>,
     /// What of the script it is code for.
     pub counted: Counted,
+    /// What made it.
+    pub by: BackEnd,
 }
 
 /// The bytecode and the native code of a stage `c` program: the script
@@ -315,11 +369,9 @@ pub fn native_of(
     })?;
     // The generator's own defects are errors it returns; a panic under it
     // (Cranelift's) is one too, and is said as one.
+    let by = bodies.by.unwrap_or(BackEnd::auto(arch));
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let to = cig_codegen::For {
-            arch,
-            by: bodies.by,
-        };
+        let to = cig_codegen::For { arch, by };
         cig_codegen::script_section(&lowered, to, bodies.rule, bodies.mode)
     }))
     .map_err(|_| bug("the code generator panicked".to_string()))?
@@ -384,7 +436,12 @@ pub fn native_of(
             .to_bytes()
             .map_err(|e| bug(format!("the native section is not one: {e}")))?,
     };
-    Ok((lowered.bytes, Native { section, counted }))
+    let native = Native {
+        section,
+        counted,
+        by,
+    };
+    Ok((lowered.bytes, native))
 }
 
 /// The machine native code is compiled for, when a program for `triple`
@@ -709,6 +766,7 @@ pub fn stage_of(
     target: &Target,
     runs: &Runs,
 ) -> Result<Staged, i32> {
+    let bodies = Bodies::made_by(opts.backend);
     let a = |note: Option<String>| Staged {
         stage: Stage::A,
         bytecode: None,
@@ -769,7 +827,7 @@ pub fn stage_of(
             let arch = native
                 .as_ref()
                 .map_err(|why| no_stage_c(ctx, &job.file, why, target))?;
-            match native_of(source, &file, opts.opt, *arch, Bodies::from_env()) {
+            match native_of(source, &file, opts.opt, *arch, bodies) {
                 Err(n) => Err(refused(&n, Stage::C)),
                 Ok((code, native)) if native.section.is_empty() => {
                     // No loop of the top level got native code (there
@@ -811,8 +869,7 @@ pub fn stage_of(
                 Ok(arch) => Some(*arch),
                 Err(_) => native_arch(target.triple),
             };
-            let compiled =
-                arch.map(|arch| native_of(source, &file, opts.opt, arch, Bodies::from_env()));
+            let compiled = arch.map(|arch| native_of(source, &file, opts.opt, arch, bodies));
             match (compiled, native) {
                 // Native code, on a runtime that runs it.
                 (Some(Ok((code, made))), Ok(_)) if !made.section.is_empty() => Ok(c(code, made)),
@@ -1012,7 +1069,8 @@ pub struct Made<'a> {
 /// The program's bytes: the runtime with the checked script appended in
 /// format 2, its record's `stage`, `opt`, `target` and `own_flags` filled,
 /// at stage `b` and `c` the `bytecode` section beside `source`, and at
-/// stage `c` the `native` section after it.
+/// stage `c` the `native` section after it, with `backend`, the name of
+/// what made that.
 pub fn program_bytes(
     job: &Job,
     source: &str,
@@ -1029,6 +1087,11 @@ pub fn program_bytes(
     b.stage = made.staged.stage;
     b.opt = made.opt.to_string();
     b.own_flags = made.own_flags;
+    b.backend = made
+        .staged
+        .native
+        .as_ref()
+        .map(|native| native.by.name().to_string());
     if let Some(code) = &made.staged.bytecode {
         b.sections.push(Section {
             id: "bytecode".to_string(),
@@ -1073,7 +1136,6 @@ pub fn build(
     if let Some(s) = stage_to {
         assert_eq!(s.len(), jobs.len(), "stage_to must be parallel to jobs");
     }
-    a_back_end_there_is(ctx)?;
     use crate::timings::{phase, progress};
     progress(
         serde_json::json!({"event": "start", "scripts": jobs.len(), "check_only": runtime.is_none()}),
@@ -1149,8 +1211,9 @@ pub fn build(
             // and `--stage c` could make a stage `b` program with a note.
             opts.stage.map_or("best", Stage::as_str),
             "stage 2",
-            // The compiler's own tests ask for other bodies this way.
-            &format!("{:?}", Bodies::from_env()),
+            // Which bodies (the compiler's own tests ask for others), and
+            // what makes them.
+            &format!("{:?}", Bodies::made_by(opts.backend)),
             &opts.opt.to_string(),
             if opts.args_direct {
                 "args-direct"
@@ -1176,6 +1239,7 @@ pub fn build(
                     cigscript::cli::report(ctx, &d, None, None);
                     return Err(exit::USAGE);
                 }
+                let recorded = recorded_at(&job.out);
                 let built = Built {
                     job: job.clone(),
                     sha256,
@@ -1183,8 +1247,9 @@ pub fn build(
                         .map(|i| i.len)
                         .unwrap_or(0),
                     written: false,
-                    stage: stage_at(&job.out),
+                    stage: recorded.as_ref().map(|(stage, _)| *stage),
                     native: None,
+                    backend: recorded.and_then(|(_, by)| by),
                     warnings,
                 };
                 if sbom {
@@ -1287,6 +1352,7 @@ pub fn build(
             written,
             stage: Some(staged.stage),
             native: staged.native.as_ref().map(|n| n.counted.clone()),
+            backend: staged.native.as_ref().map(|n| n.by.name().to_string()),
             warnings,
         };
         say(ctx, &built, target, runtime);
@@ -1312,6 +1378,7 @@ fn say(ctx: &Ctx, b: &Built, target: &Target, runtime: &Runtime) {
                 "written": b.written,
                 "stage": b.stage.map(Stage::as_str),
                 "native": b.native.as_ref().map(|n| serde_json::json!({"compiled": n.compiled, "left": n.left, "why": n.why, "top": n.top, "bodies": n.bodies, "typed": n.typed, "bytes": n.bytes, "weighed": n.weighed})),
+                "backend": b.backend,
                 "warnings": b.warnings.iter().map(|w| w.trim_end()).collect::<Vec<_>>(),
             })
         );

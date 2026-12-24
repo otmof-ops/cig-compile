@@ -121,19 +121,20 @@ machine. `cigcompile targets` lists them:
 
 ```
 $ cigcompile targets
-x86_64-unknown-linux-musl        linux-x86_64     stage C  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage C  run on its own runner
-armv7-unknown-linux-musleabihf   linux-arm        stage B  built, not run
-aarch64-apple-darwin             macos-aarch64    stage B  run on its own runner  no box (E777, E763)
-x86_64-apple-darwin              macos-x86_64     stage B  run on its own runner  no box (E777, E763)
-universal2-apple-darwin          macos-universal  stage B  run on both Macs       no box (E777, E763)
-x86_64-pc-windows-msvc           windows-x86_64   stage B  run on its own runner  no box (E777, E763)
-aarch64-pc-windows-msvc          windows-aarch64  stage B  run on its own runner  no box (E777, E763)
-x86_64-unknown-freebsd           freebsd-x86_64   stage B  built, not run         no box (E777, E763)
+x86_64-unknown-linux-musl        linux-x86_64     stage C  cranelift or own  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift         run on its own runner
+armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
+aarch64-apple-darwin             macos-aarch64    stage B                    run on its own runner  no box (E777, E763)
+x86_64-apple-darwin              macos-x86_64     stage B                    run on its own runner  no box (E777, E763)
+universal2-apple-darwin          macos-universal  stage B                    run on both Macs       no box (E777, E763)
+x86_64-pc-windows-msvc           windows-x86_64   stage B                    run on its own runner  no box (E777, E763)
+aarch64-pc-windows-msvc          windows-aarch64  stage B                    run on its own runner  no box (E777, E763)
+x86_64-unknown-freebsd           freebsd-x86_64   stage B                    built, not run         no box (E777, E763)
 ```
 
 Each row says the best stage a build with no `--stage` makes there,
-how CI proves its programs, and what a program there lacks (the box is
+what can make its machine code (`--backend`; the first is taken), how CI
+proves its programs, and what a program there lacks (the box is
 Linux's). To build a hello for Apple Silicon:
 
 ```

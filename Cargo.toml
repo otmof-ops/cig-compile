@@ -13,10 +13,10 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "4c297a5fd9f329fde6ddcd4472e4d256ae3445a0" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "e1b15927a3f4c364eb7fada061a79861f4e281e0" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "4c297a5fd9f329fde6ddcd4472e4d256ae3445a0" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "e1b15927a3f4c364eb7fada061a79861f4e281e0" }
 
 [package]
 name = "cigcompile"
@@ -104,6 +104,11 @@ harness = false
 # the test suites pay on every program they build. Optimised, a fraction
 # of a second; nothing else in a debug build changes.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# `cig-cherry --versions` hashes its own file, 74 MB in a debug build: 2.8
+# seconds, of the ten that `cig` waits for the answer.
+[profile.dev.package.blake3]
 opt-level = 3
 
 [profile.release]

@@ -160,7 +160,8 @@ does not check that it is cig's release build.
 
 `<cig home>/cache/compile/index.json` remembers what each program
 was built from: its script's size, mtime and inode; the runtime's
-file id; the pass settings; the sha256 of what was written. A build
+file id; the pass settings and the back end; the sha256 of what was
+written. A build
 that would write the same bytes reads neither the runtime nor the
 program, runs no check, and touches nothing — not even the file's
 mtime. A no-op rebuild of hello takes about a millisecond.

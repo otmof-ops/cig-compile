@@ -109,7 +109,7 @@ It builds SSA from it (Braun et al.) and allocates by linear scan. What a marked
 |---|---|---|
 | **O2a** | the IR, and Cranelift behind it | the same bytes over the corpus, for both machines |
 | **O2b** | the checker, the interpreter, random functions | planted faults in Cranelift's side are found |
-| **O2c** | `--backend`, `CIG_BACKEND`, the back end's name in cache keys, programs and run records | |
+| **O2c** | `--backend`, `CIG_BACKEND`, the back end's name in cache keys, programs and run records | each chosen by its name, and the program of each verified by it |
 | **O3a** | the x86-64 encoder | complete against its tables |
 | **O3b** | every operation, with everything at home | the suites with both back ends, zero differences |
 | **O3c** | registers by loop | #144's speed gate |
@@ -142,7 +142,8 @@ One machine is finished before the next is begun. That is what the studies of ot
   | registers over every join whose ways come from one place | -9.8% | -6.2% |
   | O3d: slots known to be zero, short jumps, innermost loops on a round address | -10.4% | -6.6% |
 
-  A compile takes 0.66 of the cycles, everything from the script's text to the section counted, 0.59 with a body for every function, and 0.64 on cigo's 20,664 lines. So O3c is faster than Cranelift's on the compute set.
+  A compile takes 0.66 of the cycles, everything from the script's text to the section counted, and 0.59 with a body for every function. For cigo's 20,664 lines that is 0.91 and 0.64: with the bodies the plan picks, most of its compile is reading and planning. So O3c is faster than Cranelift's on the compute set.
+- **O2c** (2026-12-24): `cigcompile build --backend`, `cig cherry warm --backend`, `CIG_BACKEND` for one run and cig's setting `backend` for every script. A kept entry, a program's record and a run's record each name what made the machine code. The maker of an entry is still the compiler's file, whichever of its back ends made it: a defect that is fixed is another file, and that is what takes the entries with it. `cigcompile targets` lists what each target has, the one that is taken first. One place says which that is (`BackEnd::auto`), a machine at a time. A project has no settings of its own yet, so a default for one waits until it has.
 - **O3d** (2026-12-24, x86-64): 0.43 of Cranelift's size with every function compiled, which is how section 5's estimate was counted. The last pass alone took it from 0.74 to 0.50. Where a plan picks the bodies it is 0.57, because more of that code runs. The pass has a test of its own: random code is walked in both forms, with the same answers at every branch, and has to pass the same pieces in the same order.
 
   Two things were tried with it and are not there. To keep what is known of memory and variables over every join made the code larger and 3% slower, since what is kept takes a register all the way; with loads alone it changed nothing. Neither did variables that stay in hand over a join.

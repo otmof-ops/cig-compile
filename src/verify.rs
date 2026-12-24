@@ -1002,8 +1002,20 @@ mod format2 {
                         "it reads; there is no script to compile it again from".to_string(),
                     );
                 };
+                // By the back end its record names, and by Cranelift for a
+                // program from before a record did, when there was no other.
+                let by = r.backend.as_deref().unwrap_or("cranelift");
+                let Some(by) = cig_codegen::BackEnd::named(by) else {
+                    break 'native (
+                        "unchecked",
+                        format!(
+                            "it reads; it was made by the back end `{}`, which this cigcompile does not have",
+                            by.escape_debug()
+                        ),
+                    );
+                };
                 // With the rule the section says it was built with.
-                let bodies = crate::build::Bodies::for_rule(t.rule);
+                let bodies = crate::build::Bodies::as_recorded(t.rule, by);
                 match crate::build::native_of(&s, &r.file, level, arch, bodies) {
                     Ok((_, fresh)) if fresh.section == *code => (
                         "ok",
@@ -1108,6 +1120,7 @@ mod format2 {
             b.stage = r.stage;
             b.opt = r.opt.clone();
             b.own_flags = r.own_flags;
+            b.backend = r.backend.clone();
             for (e, body) in entries.iter().zip(&bodies).skip(1) {
                 b.sections.push(program::Section {
                     id: e.id().to_string(),
@@ -1158,7 +1171,7 @@ mod format2 {
             }
         }
         let said = format!(
-            "{}: {} for cig {}, built by {}, stage {}, -O{}, {}{}",
+            "{}: {} for cig {}, built by {}, stage {}, -O{}, {}{}{}",
             r.name,
             r.file,
             r.cig,
@@ -1166,6 +1179,10 @@ mod format2 {
             r.stage.as_str(),
             r.opt,
             r.target,
+            match &r.backend {
+                Some(by) => format!(", machine code by {}", by.escape_debug()),
+                None => String::new(),
+            },
             if r.own_flags { ", own flags" } else { "" }
         );
         parts.mark("record", "ok", said);
