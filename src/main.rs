@@ -277,6 +277,9 @@ struct BuildArgs {
     /// Without it a build makes the fastest program it can: stage c where the target loads native code (Linux on x86-64 and aarch64), its runtime runs it and something of the script compiles to it, else stage b, else stage a for a script that does not lower. `c`: native code, or an error: refused where the target loads none or the runtime runs none (E1011); a script with nothing that would run faster as native code is the stage b program, with a note. `b`: the program runs its bytecode on cig's VM, and a script that does not lower is refused (E1010). `a`: it runs its script on the tree-walker.
     #[arg(long, value_name = "a|b|c", value_parser = ["a", "b", "c"])]
     stage: Option<String>,
+    /// What makes a stage c program's machine code: `auto` (the one that is taken for the target; `cigcompile targets` lists it first), `cranelift`, or `own` (cig's own, for x86-64). The program's record names it. Without the flag CIG_BACKEND says it.
+    #[arg(long, value_name = "NAME", value_parser = ["auto", "cranelift", "own"])]
+    backend: Option<String>,
     /// `direct`: every argument on the program's command line is its script's, flags included, and the program takes no run flags (as a script's `pack { own_flags: true }` says).
     #[arg(long, value_name = "direct", value_parser = ["direct"])]
     args: Option<String>,
@@ -649,6 +652,7 @@ fn build_cmd(
     };
     let target = runtime::target(a.target.as_deref()).map_err(fail)?;
     let strength = strength_of(a).map_err(fail)?;
+    let backend = build::back_end_asked(a.backend.as_deref()).map_err(fail)?;
     let jobs = project::jobs(a.path.as_deref(), a.out.as_deref(), target).map_err(fail)?;
     let passes = passes_of(a).map_err(fail)?;
     // `cir` and `cir-opt` print the same IR at stage A: both are shaped by
@@ -694,6 +698,8 @@ fn build_cmd(
     if a.stage.as_deref() == Some("c") {
         build::stage_c_needs_native(ctx, &jobs, target)?;
     }
+    // And a back end that makes no code for the target, likewise.
+    build::it_makes_code_for(ctx, backend, target)?;
     timings::enable(a.timings.is_some(), a.json_progress);
     let started = std::time::Instant::now();
     let finish = |built: &Result<_, i32>| {
@@ -721,7 +727,7 @@ fn build_cmd(
             &mut index,
             build::Options {
                 sbom: false,
-                ..options_of(a, strength)
+                ..options_of(a, strength, backend)
             },
             None,
         )
@@ -781,7 +787,7 @@ fn build_cmd(
         &mut index,
         build::Options {
             sbom: a.sbom,
-            ..options_of(a, strength)
+            ..options_of(a, strength, backend)
         },
         stage_to,
     );
@@ -1302,9 +1308,15 @@ fn strength_of(
     }
 }
 
-/// What a build is told: its strength, stage, level and `--args`.
-fn options_of(a: &BuildArgs, strength: Option<cigarscript::features::Strength>) -> build::Options {
+/// What a build is told: its strength, stage, level, `--args` and what
+/// makes its machine code.
+fn options_of(
+    a: &BuildArgs,
+    strength: Option<cigarscript::features::Strength>,
+    backend: Option<cig_codegen::BackEnd>,
+) -> build::Options {
     build::Options {
+        backend,
         sbom: a.sbom,
         strength,
         stage: match a.stage.as_deref() {
@@ -1720,6 +1732,10 @@ fn targets(ctx: &Ctx) -> i32 {
     for t in runtime::TARGETS {
         let this = t.triple == host.triple;
         let stage = best(t, this).as_str();
+        let made_by: Vec<&str> = build::back_ends_for(t.triple)
+            .iter()
+            .map(|by| by.name())
+            .collect();
         if ctx.json {
             println!(
                 "{}",
@@ -1727,6 +1743,8 @@ fn targets(ctx: &Ctx) -> i32 {
                     "triple": t.triple,
                     "asset": t.asset,
                     "stage": stage,
+                    "backend": made_by.first(),
+                    "backends": made_by,
                     "ci": t.ci(),
                     "missing": t.missing(),
                     "this_machine": this,
@@ -1746,10 +1764,11 @@ fn targets(ctx: &Ctx) -> i32 {
                 _ => String::new(),
             };
             let line = format!(
-                "{:<32} {:<16} stage {}  {:<22} {:<20}{note}",
+                "{:<32} {:<16} stage {}  {:<17} {:<22} {:<20}{note}",
                 t.triple,
                 t.asset,
                 stage.to_uppercase(),
+                made_by.join(" or "),
                 t.ci(),
                 t.missing()
             );

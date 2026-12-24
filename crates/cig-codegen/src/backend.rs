@@ -20,18 +20,26 @@ use crate::own::Own;
 use crate::Error;
 
 /// Which back end.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackEnd {
     /// Cranelift's, for both machines.
-    #[default]
     Cranelift,
     /// cig's own (decision 0011), for x86-64.
     Own,
 }
 
 impl BackEnd {
-    /// Every one, the one that is taken where nothing is said first.
+    /// Every one.
     pub const ALL: [BackEnd; 2] = [BackEnd::Cranelift, BackEnd::Own];
+
+    /// The one that is taken for a machine where nothing is said, or `auto`.
+    /// cig's own takes a machine over once it has passed decision 0011's
+    /// gates there.
+    pub const fn auto(arch: Arch) -> BackEnd {
+        match arch {
+            Arch::X86_64 | Arch::Aarch64 => BackEnd::Cranelift,
+        }
+    }
 
     /// The name a person gives it.
     pub const fn name(self) -> &'static str {
@@ -50,10 +58,26 @@ impl BackEnd {
     pub fn makes(self, arch: Arch) -> bool {
         self == BackEnd::Cranelift || Own::new(arch).is_some()
     }
+
+    /// What makes the code, as one word with no space in it: this crate's
+    /// version, and which back end, with its own version where it has one.
+    /// Code kept from one build of the generator is named by it, so that
+    /// another's is told apart.
+    pub fn generator(self) -> String {
+        let this = crate::VERSION;
+        match self {
+            BackEnd::Cranelift => {
+                let cranelift = cranelift_codegen::VERSION;
+                format!("cig-codegen-{this}+cranelift-{cranelift}")
+            }
+            BackEnd::Own => format!("cig-codegen-{this}+own"),
+        }
+    }
 }
 
 /// What machine code is made for, and by what. A machine by itself is for it
-/// by the back end that is taken where nothing is said.
+/// by the back end that is taken there where nothing is said
+/// ([`BackEnd::auto`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct For {
     /// The machine.
@@ -64,7 +88,7 @@ pub struct For {
 
 impl From<Arch> for For {
     fn from(arch: Arch) -> For {
-        let by = BackEnd::default();
+        let by = BackEnd::auto(arch);
         For { arch, by }
     }
 }

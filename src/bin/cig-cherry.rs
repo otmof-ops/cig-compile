@@ -18,9 +18,15 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 //! ```
+//!
+//! **What makes the machine code** (`--backend`, decision 0011):
+//! Cranelift, or the back end of cig's own. Without it the one that is
+//! taken for that machine makes it. `--versions` has a line `backend
+//! <name> <generator>` for each that makes code for the machine this
+//! runs on, and its `generator` line is of the one that is taken there.
 //!
 //! **A profile** (`--profile <N>`, decision 0010): what earlier runs of
 //! the module saw at its instructions, in `cig_native::profile`'s
@@ -119,9 +125,11 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-       (either, for the compiler's own tests: [--backend <cranelift|own>])
+       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+
+`--backend`: what makes the machine code, Cranelift or the back end of cig's
+own; without it, the one that is taken for that machine.
 
 `--profile <N>`: the last N bytes of standard input are a profile of the module
 (what earlier runs saw, in cig-native's profile bytes), and the module or the
@@ -147,7 +155,8 @@ enum Ask {
 #[derive(Debug, PartialEq, Eq)]
 struct Compile {
     arch: Arch,
-    /// `--backend <name>`: what makes the machine code.
+    /// What makes the machine code: `--backend <name>`, or the one that
+    /// is taken for `arch`.
     by: BackEnd,
     rule: Rule,
     report: bool,
@@ -230,6 +239,15 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         }
     }
     let arch = arch.ok_or_else(|| format!("`{command}` needs `--arch <x86-64|aarch64>`"))?;
+    let by: BackEnd = by.unwrap_or(BackEnd::auto(arch));
+    if !by.makes(arch) {
+        let at = ARCHES.iter().find(|(_, known)| *known == arch);
+        return Err(format!(
+            "`--backend {}` makes no code for {}",
+            by.name(),
+            at.map_or("that machine", |(name, _)| name)
+        ));
+    }
     if auto && profile.is_none() {
         return Err(
             "`--auto` needs `--profile <N>`: what pays is read from a profile's volume".to_string(),
@@ -243,7 +261,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     }
     let ask = Compile {
         arch,
-        by: by.unwrap_or_default(),
+        by,
         rule: rule.unwrap_or(Rule::Loops),
         report,
         profile,
@@ -299,6 +317,14 @@ fn image() -> Option<String> {
     Some(hasher.finalize().to_hex().to_string())
 }
 
+/// What an entry names as what made it, where `by` does. This package's
+/// version comes first: it moves with every release, and so with every
+/// change to what the plan picks.
+fn generator(by: BackEnd) -> String {
+    let this = env!("CARGO_PKG_VERSION");
+    format!("cigcompile-{this}+{}", by.generator())
+}
+
 /// The versions answer: what this executable was built from, a name and
 /// a value a line, and last which executable it is ([`image`]). `cig
 /// cherry warm` knows a compiler by its file's bytes and by this answer.
@@ -306,6 +332,8 @@ fn image() -> Option<String> {
 /// the compiler behind it changes, that last line is what differs.
 fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
+    // The machine this runs on, which is the one `cig` asks for.
+    let here = Arch::host().unwrap_or(Arch::X86_64);
     let lines: [(&str, String); 11] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
@@ -318,22 +346,16 @@ fn versions() -> String {
         // another format is refused, so whoever starts this can know
         // before it hands one over.
         ("profile", profile::FORMAT.to_string()),
-        // This package's version comes first: it moves with every
-        // release, and so with every change to what the plan picks.
-        (
-            "generator",
-            format!(
-                "cigcompile-{}+{}",
-                env!("CARGO_PKG_VERSION"),
-                cig_codegen::generator()
-            ),
-        ),
+        ("generator", generator(BackEnd::auto(here))),
         ("arch", arches.join(" ")),
         // The rule of `--auto`, by its number: whoever starts this
         // unasked starts one that has the line.
         ("auto", AUTO.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    for by in BackEnd::ALL.into_iter().filter(|by| by.makes(here)) {
+        said.push_str(&format!("backend {} {}\n", by.name(), generator(by)));
+    }
     if let Some(image) = image() {
         said.push_str(&format!("image {image}\n"));
     }
@@ -836,7 +858,7 @@ mod tests {
             asked(&["bodies", "--arch", "aarch64"]),
             Ok(Ask::Bodies(Compile {
                 arch: Arch::Aarch64,
-                by: BackEnd::Cranelift,
+                by: BackEnd::auto(Arch::Aarch64),
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
@@ -847,7 +869,7 @@ mod tests {
             asked(&["bodies", "--report", "--rule", "every", "--arch", "x86-64"]),
             Ok(Ask::Bodies(Compile {
                 arch: Arch::X86_64,
-                by: BackEnd::Cranelift,
+                by: BackEnd::auto(Arch::X86_64),
                 rule: Rule::Every,
                 report: true,
                 profile: None,
@@ -866,10 +888,18 @@ mod tests {
         ] {
             assert!(asked(refused).is_err(), "{refused:?}");
         }
-        // The one back end, by its name: what is asked for without it.
+        // The back end that is taken, by its name: what is asked for
+        // without it.
+        let taken = BackEnd::auto(Arch::X86_64).name();
         assert_eq!(
-            asked(&["entries", "--backend", "cranelift", "--arch", "x86-64"]),
+            asked(&["entries", "--backend", taken, "--arch", "x86-64"]),
             asked(&["entries", "--arch", "x86-64"])
+        );
+        // One that makes no code for the machine is a command line of no
+        // use, and says so.
+        assert_eq!(
+            asked(&["entries", "--backend", "own", "--arch", "aarch64"]).unwrap_err(),
+            "`--backend own` makes no code for aarch64"
         );
     }
 
@@ -879,7 +909,7 @@ mod tests {
             asked(&["entries", "--arch", "x86-64"]),
             Ok(Ask::Entries(Compile {
                 arch: Arch::X86_64,
-                by: BackEnd::Cranelift,
+                by: BackEnd::auto(Arch::X86_64),
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
@@ -890,7 +920,7 @@ mod tests {
             asked(&["entries", "--rule", "every", "--report", "--arch", "aarch64"]),
             Ok(Ask::Entries(Compile {
                 arch: Arch::Aarch64,
-                by: BackEnd::Cranelift,
+                by: BackEnd::auto(Arch::Aarch64),
                 rule: Rule::Every,
                 report: true,
                 profile: None,
@@ -923,7 +953,7 @@ mod tests {
     fn a_profile_is_asked_for_by_its_count_of_bytes() {
         let with = |profile| Compile {
             arch: Arch::X86_64,
-            by: BackEnd::Cranelift,
+            by: BackEnd::auto(Arch::X86_64),
             rule: Rule::Loops,
             report: false,
             profile,
@@ -996,7 +1026,7 @@ mod tests {
     fn auto_is_taken_with_a_profile_and_the_plans_rule() {
         let with = |report| Compile {
             arch: Arch::X86_64,
-            by: BackEnd::Cranelift,
+            by: BackEnd::auto(Arch::X86_64),
             rule: Rule::Loops,
             report,
             profile: Some(96),

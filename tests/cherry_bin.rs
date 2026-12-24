@@ -286,20 +286,30 @@ fn locked(package: &str) -> String {
     versions[0].to_string()
 }
 
-/// The versions answer: twelve names, once each, in the order the
-/// interface gives, each with the constant this test was built with, and
+/// The versions answer: eleven names, once each, in the order the
+/// interface gives, each with the constant this test was built with, a
+/// `backend` line for each back end that makes code for this machine, and
 /// last the BLAKE3 of the executable that answered.
 #[test]
 fn versions_are_this_builds_constants() {
     let r = cherry(&["--versions"], b"");
     let said = String::from_utf8(answer(&r).to_vec()).expect("text");
-    let generator = format!(
-        "cigcompile-{}+cig-codegen-{}+cranelift-{}",
+    let this = format!(
+        "cigcompile-{}+cig-codegen-{}",
         env!("CARGO_PKG_VERSION"),
-        locked("cig-codegen"),
-        locked("cranelift-codegen")
+        locked("cig-codegen")
     );
-    assert!(!generator.contains(char::is_whitespace), "{generator:?}");
+    let cranelift = format!("{this}+cranelift-{}", locked("cranelift-codegen"));
+    let own = format!("{this}+own");
+    // An entry's header holds a generator of up to 64 bytes, with no space.
+    for name in [&cranelift, &own] {
+        assert!(!name.contains(char::is_whitespace), "{name:?}");
+        assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
+    }
+    let mut made_by = vec![("backend", format!("cranelift {cranelift}"))];
+    if cfg!(target_arch = "x86_64") {
+        made_by.push(("backend", format!("own {own}")));
+    }
     let want = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
@@ -309,12 +319,13 @@ fn versions_are_this_builds_constants() {
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
         ("profile", profile::FORMAT.to_string()),
-        ("generator", generator),
+        ("generator", cranelift),
         ("arch", "x86-64 aarch64".to_string()),
         ("auto", "1".to_string()),
-        ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry"))),
     ];
-    let want: String = want.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
+    let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
+    let want = want.into_iter().chain(made_by).chain([image]);
+    let want: String = want.map(|(n, v)| format!("{n} {v}\n")).collect();
     assert_eq!(said, want);
     // Every machine it names is one `bodies` takes, and this machine is
     // among them where a section has a code for it.

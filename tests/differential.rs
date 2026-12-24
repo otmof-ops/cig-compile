@@ -359,46 +359,18 @@ impl BackEnd {
             nth => format!("-{}", nth + 1),
         }
     }
-
-    /// A `PATH` on which `cig cherry warm` finds a `cig-cherry` that makes
-    /// its machine code with this back end: this build's own, started with
-    /// the back end's name by a file in `folder`. `cig` starts a compiler
-    /// with an empty environment, so its arguments are the only way.
-    #[cfg(unix)]
-    fn path_with_cherry(&self, tools: &Tools, folder: &Path) -> OsString {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(folder).expect("the launcher's folder");
-        let at = folder.join("cig-cherry");
-        let real = tools.cherry.display();
-        let text = format!(
-            "#!/bin/sh\ncase \"$1\" in\n--versions) exec '{real}' \"$@\" ;;\n*) exec '{real}' \"$@\" --backend {} ;;\nesac\n",
-            self.name
-        );
-        std::fs::write(&at, text).expect("the launcher");
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).expect("its mode");
-        let rest = std::env::var_os("PATH").unwrap_or_default();
-        std::env::join_paths(
-            std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&rest)),
-        )
-        .expect("a PATH with the launcher's folder first")
-    }
-
-    /// Native code is loaded on Linux alone, and no script is warmed
-    /// anywhere else.
-    #[cfg(not(unix))]
-    fn path_with_cherry(&self, tools: &Tools, _: &Path) -> OsString {
-        tools.path_with_cherry()
-    }
 }
 
-/// The back ends `DIFF_BACKENDS` names, read once: the first of the
-/// compiler's where it names none. A name the compiler does not have stops
-/// the suite, as a typo in `DIFF_BODIES` does.
+/// The back ends `DIFF_BACKENDS` names, read once: the one that is taken
+/// for this machine where it names none. A name the compiler does not have
+/// stops the suite, as a typo in `DIFF_BODIES` does.
 fn back_ends() -> Vec<BackEnd> {
     static ASKED: std::sync::OnceLock<Vec<BackEnd>> = std::sync::OnceLock::new();
     let read = || {
         let known = cig_codegen::BACK_ENDS;
-        let asked = std::env::var("DIFF_BACKENDS").unwrap_or_else(|_| known[0].to_string());
+        let here = cig_native::Arch::host().unwrap_or(cig_native::Arch::X86_64);
+        let taken = cig_codegen::BackEnd::auto(here).name();
+        let asked = std::env::var("DIFF_BACKENDS").unwrap_or_else(|_| taken.to_string());
         let names = asked.split(',').map(str::trim).filter(|n| !n.is_empty());
         let found: Vec<BackEnd> = names
             .enumerate()
@@ -1608,27 +1580,14 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let back_ends = back_ends();
     let stats = sb.path().join("native-stats");
     let kept_home = |by: usize| sb.path().join(format!("warmed-home-{by}"));
-    // The key the native code in a home is sealed with lies beside the home,
-    // and `cig` makes another one when the compiler is another. Two back ends
-    // are two compilers to it, so each home keeps the key it was made with.
-    let keys = sb.path().join(".cigscript-keys");
-    let kept_keys = |by: usize| sb.path().join(format!("warmed-keys-{by}"));
     let seen: Vec<RefCell<Vec<WarmedRun>>> = back_ends.iter().map(|_| RefCell::default()).collect();
     let warm = |by: usize| -> Outcome {
         let mut c = Command::new(&tools.cig);
         env(&mut c);
         as_a_user_runs_it(&mut c, case);
-        c.env(
-            "PATH",
-            match back_ends.len() {
-                1 => tools.path_with_cherry(),
-                _ => {
-                    let folder = sb.path().join(format!("cherry-{by}"));
-                    back_ends[by].path_with_cherry(tools, &folder)
-                }
-            },
-        );
-        run(c.args(["cherry", "warm", "--verbose", &script_name]))
+        c.env("PATH", tools.path_with_cherry());
+        c.args(["cherry", "warm", "--verbose"]);
+        run(c.args(["--backend", back_ends[by].name, &script_name]))
     };
     let start_warmed = |by: usize, c: &mut Command| -> Outcome {
         let _ = std::fs::remove_file(&stats);
@@ -1661,10 +1620,6 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         lay_out();
         if kept_home(by).is_dir() {
             copy_tree(&kept_home(by), &sb.path().join("home")).expect("put the warmed home back");
-            if kept_keys(by).is_dir() {
-                let _ = std::fs::remove_dir_all(&keys);
-                copy_tree(&kept_keys(by), &keys).expect("put its keys back");
-            }
         }
     };
     // A fence that is a fragment is shown, not a program: the reference's
@@ -1782,8 +1737,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         env(&mut c);
         let prog_c = prog_at("c");
         let built_c = run(c
-            .env("CIGCOMPILE_BACKEND", back_ends[0].name)
-            .args(["build", &build_name, "--stage", "c", "-o"])
+            .args(["build", &build_name, "--stage", "c"])
+            .args(["--backend", back_ends[0].name, "-o"])
             .arg(&prog_c));
         if unwritten(tally, case, &built_c) {
             return;
@@ -1819,8 +1774,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         let mut c = Command::new(&tools.cc);
         env(&mut c);
         let prog_best = prog_at("best");
-        c.env("CIGCOMPILE_BACKEND", back_ends[0].name);
-        let built = run(c.args(["build", &build_name, "-o"]).arg(&prog_best));
+        let named = ["build", &build_name, "--backend", back_ends[0].name, "-o"];
+        let built = run(c.args(named).arg(&prog_best));
         if unwritten(tally, case, &built) {
             return;
         }
@@ -1853,8 +1808,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 c.env("CIGCOMPILE_BODIES", mode);
             }
             let built = run(c
-                .env("CIGCOMPILE_BACKEND", back_end.name)
-                .args(["build", &build_name, "--stage", "c", "-o"])
+                .args(["build", &build_name, "--stage", "c"])
+                .args(["--backend", back_end.name, "-o"])
                 .arg(&prog_m));
             if unwritten(tally, case, &built) {
                 return;
@@ -1950,7 +1905,6 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         said.push(match what_warm_said(&script_name, &out) {
             Ok(said) => {
                 let _ = std::fs::rename(sb.path().join("home"), kept_home(by.nth));
-                let _ = copy_tree(&keys, &kept_keys(by.nth));
                 no_warmed_script_fell_back_to_its_loops_alone(tally, case, &said, &out);
                 Some(said)
             }

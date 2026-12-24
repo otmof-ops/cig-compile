@@ -16,7 +16,7 @@ The whole of what a code generator for stage c has to give on a target before it
 | M1 | One native section for a module: the code, the entry, site, body and resume tables, the footer with the module's hash. One encoding, every reserved byte zero | `cig-native`, `format` | yes | yes | the section's reader and writer share one check; `cherry_bin` |
 | M2 | The same bytes for the same input on every host, for either target | decision 0006 | yes | yes | `the_same_input_gives_the_same_bytes_for_either_machine_on_every_host`, `determinism` |
 | M3 | Position-independent code with no relocation left in it: a body calls the runtime through its context, an entry calls entries of the same section | decision 0006 | yes | yes | the generator refuses any other relocation |
-| M4 | Its name and version in what identifies the code: the cache entry's maker, a program's provenance, the run's record | cig-script's decision 0007, #144 | the compiler's bytes | the compiler's bytes | `versions_are_this_builds_constants`; a line for the back end is step O2's |
+| M4 | Its name and version in what identifies the code: the cache entry's maker, a program's provenance, the run's record | cig-script's decision 0007, #144 | the compiler's bytes, and the back end by name in the entry, the program's record and the run's | the same | `versions_are_this_builds_constants`, `a_back_end_is_chosen_and_the_program_names_it`; in cig `a_back_end_is_chosen_and_the_entry_names_it` |
 
 ## 2. A typed entry (a function compiled whole for a row of argument types)
 

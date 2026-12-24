@@ -7,8 +7,12 @@ project follows semantic versioning.
 
 - **cig has a back end of its own for x86-64** (#144; decision 0011, steps O3a
   to O3c). Nobody gets it who does not ask: Cranelift still makes the code of
-  every build and every warmed script. `cig-cherry --backend own` asks, and
-  the tests do.
+  every build and every warmed script.
+  - **You choose with `--backend auto|cranelift|own`**, on `cigcompile build`
+    and on `cig cherry warm`, or with `CIG_BACKEND` for one run. `auto` is the
+    default. The program's record names what made its machine code, `cigcompile
+    verify` compiles again with it, `cigcompile targets` lists what each
+    target has, and `cig-cherry --versions` has a line for each.
   - Over 43 programs its code takes 6.6% fewer cycles than Cranelift's and
     10.4% fewer instructions, in 0.57 of the bytes, and in 0.43 with a body
     for every function. Compiling a script takes 0.66 of the cycles,

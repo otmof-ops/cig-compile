@@ -2107,11 +2107,13 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
         GENERATOR,
         "the generator's version is the one its guesses were compiled at"
     );
+    let made_by = cig_codegen::BackEnd::ALL.map(cig_codegen::BackEnd::generator);
+    let this = format!("cig-codegen-{GENERATOR}+");
     assert!(
-        cig_codegen::generator().starts_with(&format!("cig-codegen-{GENERATOR}+cranelift-")),
-        "{}",
-        cig_codegen::generator()
+        made_by[0].starts_with(&format!("{this}cranelift-")),
+        "{made_by:?}"
     );
+    assert_eq!(made_by[1], format!("{this}own"));
     // The version before the generator read a profile names other code.
     assert_ne!(GENERATOR, "0.1.0");
     let m = two_args(Op::ADD);

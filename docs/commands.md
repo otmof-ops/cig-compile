@@ -110,6 +110,7 @@ Flags:
 | `--check` | parse and check; write nothing, need no runtime |
 | `--emit cir \| cir-opt` | the verified IR instead of a program; see [IR and passes](#ir-and-passes) |
 | `--stage a \| b \| c` | Without the flag a build makes the fastest program it can: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a` for a script that does not lower. `c`: native code, or an error. It is refused (`E1011`) where the target loads no native code or the runtime runs none; a script with nothing that would run faster as native code is the stage `b` program, with a note. `b`: the program runs the bytecode its script lowers to on cig's VM, and a script that does not lower is refused (`E1010`) naming the construct and its line. `a`: it runs its script on the tree-walker. See [stages](#stages) |
+| `--backend auto \| cranelift \| own` | what makes a stage `c` program's machine code: Cranelift, or the back end of cig's own ([decision 0011](decisions/0011-our-own-back-end.md)), which makes it for x86-64. `auto`, the default, takes the one `cigcompile targets` lists first for the target. The program's record names it, and [`verify`](#cigcompile-verify) compiles again with it. One that makes no code for the target is refused (exit 3) before a runtime is looked for. Without the flag `CIG_BACKEND` says it, for one run |
 | `--args direct` | every argument on the program's command line is its script's, flags included (`tool --version`), and the program takes no run flags: the build's name for what a script says with `pack { ".", own_flags: true }`. A script that says it needs no flag |
 | `--emit bc` | the bytecode the IR lowers to, verified and disassembled: what a stage `b` program carries; see [IR and passes](#ir-and-passes) |
 | `--emit oci` | the program, and beside it an OCI image of it; Linux targets only |
@@ -204,15 +205,18 @@ Every machine cig is released for, and the runtime cigcompile found for
 this one:
 
 ```
-x86_64-unknown-linux-musl        linux-x86_64     stage C  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage C  run on its own runner
-armv7-unknown-linux-musleabihf   linux-arm        stage B  built, not run
-aarch64-apple-darwin             macos-aarch64    stage B  run on its own runner  no box (E777, E763)
+x86_64-unknown-linux-musl        linux-x86_64     stage C  cranelift or own  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift         run on its own runner
+armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
+aarch64-apple-darwin             macos-aarch64    stage B                    run on its own runner  no box (E777, E763)
 ...
 ```
 
 The columns: the target triple, the release-asset short name, the
-best stage a build with no `--stage` makes there, how CI proves its
+best stage a build with no `--stage` makes there, what can make the
+machine code of a stage `c` program (`--backend`; the first is the one
+that is taken, and there is none where a program loads no native code),
+how CI proves its
 programs (run on its own runner, run on both Macs for universal2, or
 built and not run where there is no runner), and what a program there
 lacks (`no box` on every target that isn't Linux; see [how it
@@ -227,7 +231,8 @@ release runs stage `c`; a runtime found here that does not makes this
 machine's row say `B`.
 
 `--json` prints the same as objects, with the stage as a build's own
-`--json` says it (`"stage": "b"`).
+`--json` says it (`"stage": "b"`), the back ends as `backends` and the
+one that is taken as `backend`.
 
 ### `cigcompile fetch`
 
@@ -539,9 +544,9 @@ read part by part as its file lays them out
   A program another cigcompile or cig built is read and verified, and
   its lowering is `unchecked`.
 - **section native** (stage `c`) — its bytes against the table, then
-  read, and compared with a fresh compile, at the recorded `opt` and for
-  the recorded target, of `--script`'s text or, without it, of the
-  `source` section. Machine code cannot be read as a script can: this is
+  read, and compared with a fresh compile, at the recorded `opt`, for
+  the recorded target and by the recorded `backend`, of `--script`'s text
+  or, without it, of the `source` section. Machine code cannot be read as a script can: this is
   the check that a program's native code is what this compiler makes of
   its script, on any system that runs the compiler. A program another
   cigcompile or cig built is read, and its compile is `unchecked`.
@@ -632,8 +637,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -651,6 +656,8 @@ profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64
 auto 1
+backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
+backend own cigcompile-0.6.0+cig-codegen-0.3.0+own
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 
@@ -663,7 +670,10 @@ format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's and
 Cranelift's), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
-has no `--auto`), and `image` is the BLAKE3 hash of the executable that
+has no `--auto`). There is a `backend` line for each back end that
+makes code for the machine this runs on: its name, as `--backend` takes
+it, and the `generator` of what it makes; the `generator` line above
+them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
 answers, by which cig tells two compilers apart behind one launcher.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the
@@ -676,6 +686,10 @@ function gets a body it writes nothing at all.
 
 - `--arch` names the machine the code is for. Either is compiled on
   any machine.
+- `--backend` names what makes the machine code: Cranelift, or the back
+  end of cig's own, which makes it for x86-64. One that makes none for
+  `--arch` is a usage error. `cig cherry warm --backend` hands its name
+  over, and so do cig's setting `backend` and `CIG_BACKEND`.
 - `--rule loops`, the default, is what a stage `c` build uses: a
   function gets a body when one of its loops is faster as machine
   code. `--rule every` gives every function a body, for tests and
@@ -896,6 +910,11 @@ message.
 - `CIGCOMPILE_OFFLINE` — when set and not `0`, no release is ever
   fetched: a runtime not kept here already exits `E1001`, and the
   message says `CIGCOMPILE_OFFLINE forbids fetching it`.
+- `CIG_BACKEND` — what makes the machine code of a stage `c` build, for
+  one run: `auto`, `cranelift` or `own`, as `--backend`, which goes
+  before it. cig takes the same variable for what `cig cherry warm`
+  compiles. A build does not read cig's own `backend` setting: what a
+  program is made with is said where it is built.
 - `CIGCOMPILE_BODIES` — for the compiler's own tests: which functions
   a stage `c` build gives a body. `loops` (what a build makes without
   it): the loops that pay. `none`: entries alone. `every`: a body for
