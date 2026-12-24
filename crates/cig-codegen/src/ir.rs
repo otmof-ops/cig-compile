@@ -532,6 +532,21 @@ impl Function {
         Value(self.values.len() as u32 - 1)
     }
 
+    /// The function begins with this operation, which makes a value of that
+    /// type.
+    pub(crate) fn begin_with(&mut self, op: Op, ty: Type) -> Value {
+        let v = self.add_value(ty);
+        let first = self.filled().next().expect("a block is filled");
+        let at = self.steps_of(first).start;
+        self.steps.insert(at, (Step::Op(op), v.0..v.0 + 1));
+        for (n, block) in self.blocks.iter_mut().enumerate() {
+            let its = n == first.index();
+            block.steps.start += usize::from(!its && block.steps.start >= at);
+            block.steps.end += usize::from(its || block.steps.end > at);
+        }
+        v
+    }
+
     /// Fill the blocks anew: these ones, in the order they lie in, each with
     /// its steps and its end. The others are filled no more, and no way may
     /// lead to one. What a block takes stays as it is.

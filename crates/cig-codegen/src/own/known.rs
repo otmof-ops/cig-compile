@@ -56,8 +56,6 @@ pub(super) struct Known {
     pub idle: Vec<bool>,
     /// The variables that may be read before they are written.
     pub zero: Vec<Variable>,
-    /// How often each variable is read and written where it is not cold.
-    pub touched: Vec<u32>,
     /// For each block its place in [`Known::order`].
     pub place: Vec<usize>,
     /// The variables that are written once, before all else.
@@ -156,7 +154,6 @@ impl Known {
         // Each block comes after all that its values are used in.
         let mut uses = vec![0u32; f.values()];
         let mut idle = vec![false; f.len()];
-        let mut touched = vec![0u32; writes.len()];
         for block in &after {
             live.at_the_end(*block, each_way, &mut now);
             for at in f.steps_of(*block).rev() {
@@ -177,9 +174,6 @@ impl Known {
                 }
                 if idle[at] {
                     continue;
-                }
-                if let (Step::Read(var) | Step::Write(var, _), false) = (step, f.is_cold(*block)) {
-                    touched[var.index()] += 1;
                 }
                 // A constant is known without the step that makes it.
                 step.each_use(|v| {
@@ -203,7 +197,6 @@ impl Known {
             same,
             idle,
             zero,
-            touched,
             place: place(&order, blocks),
             steady,
             live,

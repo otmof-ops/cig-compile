@@ -970,7 +970,60 @@ fn by_hand() -> Vec<Vec<Function>> {
         let both = b.ins().iadd(word, so_far);
         b.ins().return_(&[both]);
     }
-    vec![vec![held.0.finish()], vec![twice.0.finish()]]
+    // A block that asks whether a variable is below zero lies right behind the
+    // step that wrote it, and the flags of that step would say so. Who comes
+    // by the other way has other flags.
+    let mut flags = takes(3);
+    {
+        let (b, params) = (&mut flags.0, &flags.1);
+        let vars = [b.declare_var(I64), b.declare_var(I64), b.declare_var(I64)];
+        let [var, turns, sum] = vars;
+        let (turn, cold, on) = (b.create_block(), b.create_block(), b.create_block());
+        let (join, zero, last) = (b.create_block(), b.create_block(), b.create_block());
+        let end = b.create_block();
+        b.set_cold_block(cold);
+        b.def_var(var, params[1]);
+        b.def_var(sum, params[2]);
+        let few = b.ins().iconst(I64, 9);
+        b.def_var(turns, few);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let left = b.use_var(turns);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, left, 7);
+        b.ins().brif(c, cold, on);
+        b.switch_to_block(cold);
+        let nothing = b.ins().iconst(I64, 0);
+        b.def_var(var, nothing);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd_imm_s(so_far, 3);
+        b.def_var(sum, more);
+        b.ins().jump(join, &[]);
+        b.switch_to_block(on);
+        let word = b.use_var(var);
+        let word = b.ins().bxor_imm_s(word, -5);
+        b.def_var(var, word);
+        b.ins().jump(join, &[]);
+        b.switch_to_block(join);
+        let word = b.use_var(var);
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, word, 0);
+        b.ins().brif(c, zero, last);
+        b.switch_to_block(zero);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd_imm_s(so_far, 1000);
+        b.def_var(sum, more);
+        b.ins().jump(last, &[]);
+        b.switch_to_block(last);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(more, turn, end);
+        b.switch_to_block(end);
+        let so_far = b.use_var(sum);
+        b.ins().return_(&[so_far]);
+    }
+    let all = [held, twice, flags];
+    all.map(|(b, _)| vec![b.finish()]).into()
 }
 
 #[test]
@@ -997,53 +1050,104 @@ fn our_own_does_what_the_ir_says() {
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
 /// what our own back end makes of each function, in a file to take apart:
-/// `objdump -D -b binary -m i386:x86-64 -M intel FILE`.
+/// `objdump -D -b binary -m i386:x86-64 -M intel FILE`. With `CIG_IR_HAND`
+/// it is the one of [`by_hand`] with that number.
 #[test]
 #[cfg(target_arch = "x86_64")]
 #[ignore = "shows one unit"]
 fn a_unit_is_shown() {
     let number = number("CIG_IR_FROM", 0);
-    show(number, &random::unit(number));
+    match std::env::var_os("CIG_IR_HAND") {
+        Some(_) => show(number, &by_hand()[number as usize]),
+        None => show(number, &random::unit(number)),
+    }
+}
+
+/// What is taken from a unit, for the process of [`a_unit_is_made_small`]
+/// that tries whether what is left still differs.
+#[cfg(target_arch = "x86_64")]
+const LESS: &str = "CIG_IR_LESS";
+
+/// The unit with less: of which function, at which step, and which of the
+/// ways [`with_less`] has, one after another.
+#[cfg(target_arch = "x86_64")]
+fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
+    let mut unit = random::unit(number);
+    for one in less.split(',').filter(|one| !one.is_empty()) {
+        let mut parts = one.split(':').map(|n| n.parse::<usize>().ok());
+        let (n, at, way) = (parts.next()??, parts.next()??, parts.next()??);
+        unit[n] = with_less(&unit[n], at).into_iter().nth(way)?;
+    }
+    unit.iter().all(|f| f.check().is_ok()).then_some(unit)
 }
 
 /// The same of a unit that our own back end gets wrong, made as small as it
-/// can be with the difference still there.
+/// can be with the difference still there. Wrong code may do anything, so
+/// each try is a process of its own.
 #[test]
 #[cfg(target_arch = "x86_64")]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
     let number = number("CIG_IR_FROM", 0);
     let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
-    let differs = |unit: &[Function]| {
-        let fine = unit.iter().all(|f| f.check().is_ok());
-        let held = || hold_these(&own, [(number, unit.to_vec())].into_iter());
-        fine && held().is_err_and(|what| !what.contains("is none"))
+    if let Ok(less) = std::env::var(LESS) {
+        let Some(unit) = unit_with(number, &less) else {
+            return println!("NONE");
+        };
+        match hold_these(&own, [(number, unit)].into_iter()) {
+            Err(what) if !what.contains("is none") => println!("DIFFERS"),
+            _ => println!("NONE"),
+        }
+        return;
+    }
+    let test = concat!(module_path!(), "::a_unit_is_made_small");
+    let test = test.split_once("::").expect("a crate and a path").1;
+    let differs = |less: &str| {
+        let mut child = Command::new(std::env::current_exe().expect("this binary"))
+            .args(["--exact", test, "--nocapture", "--ignored"])
+            .env(LESS, less)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("started");
+        let start = Instant::now();
+        while child.try_wait().expect("waited for").is_none() {
+            // It goes round for ever: wrong too, and of no use here.
+            if start.elapsed() > Duration::from_secs(2) {
+                child.kill().expect("stopped");
+                child.wait().expect("waited for");
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let ended = child.wait_with_output().expect("waited for");
+        // One that crashed was wrong as well.
+        !ended.status.success() || String::from_utf8_lossy(&ended.stdout).contains("DIFFERS")
     };
-    let mut unit = random::unit(number);
-    assert!(differs(&unit), "it does what the IR says");
+    let mut less = String::new();
+    assert!(differs(&less), "it does what the IR says");
     loop {
-        let before: usize = unit.iter().map(Function::len).sum();
-        for n in 0..unit.len() {
+        let before = less.len();
+        let mut unit = unit_with(number, &less).expect("a unit");
+        for (n, own) in unit.iter_mut().enumerate() {
             // From the last step on: what uses a value goes before it does.
-            for at in (0..unit[n].len()).rev() {
-                for less in with_less(&unit[n], at) {
-                    let was = std::mem::replace(&mut unit[n], less);
-                    if differs(&unit) {
+            for at in (0..own.len()).rev() {
+                for (way, f) in with_less(own, at).into_iter().enumerate() {
+                    let more = format!("{less}{n}:{at}:{way},");
+                    if f.check().is_ok() && differs(&more) {
+                        (*own, less) = (f, more);
                         break;
                     }
-                    unit[n] = was;
                 }
             }
         }
-        if unit.iter().map(Function::len).sum::<usize>() == before {
+        if less.len() == before {
             break;
         }
     }
-    show(number, &unit);
-    println!(
-        "{}",
-        hold_these(&own, [(number, unit)].into_iter()).unwrap_err()
-    );
+    show(number, &unit_with(number, &less).expect("a unit"));
+    println!("{LESS}={less}");
 }
 
 /// The function with less at one of its steps: without it, with a constant

@@ -341,6 +341,8 @@ pub struct BodyOutcome {
 pub struct Bodies {
     /// The machine the code is for.
     pub arch: Arch,
+    /// What divides each body's offset.
+    align: usize,
     /// Every body one after another, each starting on an instruction
     /// boundary.
     pub code: Vec<u8>,
@@ -365,6 +367,7 @@ impl Bodies {
     pub fn none(arch: Arch) -> Bodies {
         Bodies {
             arch,
+            align: arch.code_align() as usize,
             code: Vec::new(),
             bodies: Vec::new(),
             rule: Rule::None,
@@ -379,7 +382,7 @@ impl Bodies {
     /// outside itself, so leaving one out changes no byte of another.
     /// The outcome of a function that loses its body says `why(func)`.
     pub(crate) fn only(self, kept: &BTreeSet<u32>, why: impl Fn(u32) -> String) -> Bodies {
-        let align = self.arch.code_align() as usize;
+        let align = self.align;
         let mut code = Vec::with_capacity(self.code.len());
         let mut bodies = Vec::with_capacity(self.bodies.len());
         let bytes: BTreeMap<u32, u32> = self
@@ -423,6 +426,7 @@ impl Bodies {
             .collect();
         Bodies {
             arch: self.arch,
+            align,
             code,
             bodies,
             rule: self.rule,
@@ -436,7 +440,7 @@ impl Bodies {
     /// body's offset is moved by that code's length, and the section's
     /// rule becomes this one's.
     pub fn join(self, section: &mut cig_native::Section) -> Result<(), Error> {
-        let align = self.arch.code_align() as usize;
+        let align = self.align;
         while !section.code.len().is_multiple_of(align) {
             section.code.push(0);
         }
@@ -612,7 +616,7 @@ fn bodies_knowing(
     let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
-    let align = arch.code_align() as usize;
+    let align = back_end.round().max(arch.code_align() as usize);
     let keeper = Keeper::new(&*back_end).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
@@ -775,6 +779,7 @@ fn bodies_knowing(
     }
     Ok(Bodies {
         arch,
+        align,
         code,
         bodies: rows,
         rule,

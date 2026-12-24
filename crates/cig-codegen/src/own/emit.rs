@@ -41,16 +41,18 @@
 //! have are the ones a call may use too. (A function that keeps every register
 //! saves them all first.)
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use super::fold::folded;
 use super::known::{Known, Same};
 use super::loops::{Any, Regions, KEPT_BY_CALLS};
+use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
 use crate::ir::{
     value, Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
-    Signature, Step, Type, Value, Variable,
+    Signature, Slot, Step, Type, Value, Variable,
 };
 
 /// The general registers values live in, but for those a region gave to
@@ -172,6 +174,8 @@ enum To {
     Across(usize, Block),
     /// By way of [`Making::back`]'s one of that number.
     Back(usize),
+    /// Out of the function, by the one way out for all.
+    Out,
 }
 
 /// What cannot be: a function the checker would not pass, or a defect here.
@@ -193,8 +197,8 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         fixed: vec![None; blocks],
         back: Vec::new(),
         homes: vec![0; f.values()],
-        variables: vec![0; f.variables().len()],
-        slots: Vec::new(),
+        variables: vec![Cell::new(0); f.variables().len()],
+        slots: vec![Cell::new(0); f.slots().len()],
         starts: vec![usize::MAX; blocks],
         there: vec![None; blocks],
         known,
@@ -207,21 +211,27 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         told: None,
         held: 0,
         turn: 0,
-        words: 0,
+        words: Cell::new(0),
         freed: Vec::new(),
         saved: Vec::new(),
         aside: 0,
         out: 0,
         jumps: Vec::new(),
         left_at: None,
+        cold: None,
+        cuts: Vec::new(),
+        may: May::Run,
+        stops: Vec::new(),
+        below: 0,
         tables: Vec::new(),
         calls: Vec::new(),
         faults: Vec::new(),
     };
     making.function()?;
     Ok(Made {
-        // The return address and `RBP` lie above the frame.
-        frame_bytes: making.frame() + 16,
+        // The return address and `RBP` lie above the frame, and what a run
+        // goes back to below it.
+        frame_bytes: making.frame() + 16 + making.below,
         code: making.asm.code,
         calls: making.calls,
         stray: Vec::new(),
@@ -262,7 +272,8 @@ struct Making<'a> {
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
     /// The register whose word the flags tell of, all eight bytes, and how
-    /// long the code was when they did.
+    /// long the code was when they did. In this block: one that comes by
+    /// another way has other flags.
     told: Option<(Reg, usize)>,
     /// The registers the instruction in hand has, a bit each.
     held: u32,
@@ -271,10 +282,13 @@ struct Making<'a> {
     /// The homes of the values that are far, and of arguments that came on the
     /// stack, from `RBP`; zero for none.
     homes: Vec<i32>,
-    variables: Vec<i32>,
-    slots: Vec<i32>,
+    /// The homes of the variables and the slots that were used so far, zero
+    /// for the others. The first ones are nearest, where to say so takes the
+    /// least, and the code that runs comes first.
+    variables: Vec<Cell<i32>>,
+    slots: Vec<Cell<i32>>,
     /// The frame's words so far.
-    words: i32,
+    words: Cell<i32>,
     /// What falls free in a step is free from the next one on: the step may
     /// still read it.
     freed: Vec<i32>,
@@ -290,6 +304,15 @@ struct Making<'a> {
     tables: Vec<(usize, Vec<To>)>,
     /// Where the way out of the function lies, once there is one.
     left_at: Option<usize>,
+    /// Where the code begins that hardly ever runs. For [`super::tight`]:
+    /// where in it something begins, whether that may be in a run that is
+    /// called, and where it does not go on.
+    cold: Option<usize>,
+    cuts: Vec<(usize, May)>,
+    may: May,
+    stops: Vec<usize>,
+    /// The bytes that runs which are called take below the frame.
+    below: usize,
     calls: Vec<Call>,
     faults: Vec<Fault>,
 }
@@ -349,13 +372,30 @@ impl Making<'_> {
     // ----- the frame -------------------------------------------------------------
 
     fn frame(&self) -> usize {
-        ((8 * self.words + self.out) as usize).next_multiple_of(16)
+        ((8 * self.words.get() + self.out) as usize).next_multiple_of(16)
     }
 
     /// So many words of the frame, the first one's place.
-    fn room(&mut self, words: i32) -> i32 {
-        self.words += words;
-        -8 * self.words
+    fn room(&self, words: i32) -> i32 {
+        self.words.set(self.words.get() + words);
+        -8 * self.words.get()
+    }
+
+    fn home_of_variable(&self, var: Variable) -> Mem {
+        let own = &self.variables[var.index()];
+        if own.get() == 0 {
+            own.set(self.room(1));
+        }
+        home(own.get())
+    }
+
+    /// The word of a slot that begins so many bytes on.
+    fn in_slot(&self, slot: Slot, on: i32) -> Mem {
+        let own = &self.slots[slot.index()];
+        if own.get() == 0 {
+            own.set(self.room(self.f.slots()[slot.index()] as i32 / 8));
+        }
+        home(own.get() + on)
     }
 
     fn home_of(&mut self, v: Value) -> i32 {
@@ -373,17 +413,6 @@ impl Making<'_> {
         let table = |at: &usize| matches!(self.f.step(*at).0, Step::End(End::Table(..)));
         if (0..self.f.len()).any(|at| table(&at)) {
             self.aside = self.room(1);
-        }
-        for bytes in self.f.slots() {
-            let at = self.room(*bytes as i32 / 8);
-            self.slots.push(at);
-        }
-        // The variables that are used most are the nearest, where saying so
-        // takes the least.
-        let mut all: Vec<usize> = (0..self.variables.len()).collect();
-        all.sort_by_key(|n| std::cmp::Reverse(self.known.touched[*n]));
-        for n in all {
-            self.variables[n] = self.room(1);
         }
         // A value that is used where its making is not known may be used by
         // code that lies before it.
@@ -414,7 +443,7 @@ impl Making<'_> {
             }
         }
         for var in self.known.zero.clone() {
-            let at = home(self.variables[var.index()]);
+            let at = self.home_of_variable(var);
             self.asm.store_i(Size::Q, at, 0);
         }
         self.count_uses(self.known.order[0]);
@@ -474,8 +503,9 @@ impl Making<'_> {
     }
 
     /// The ways from one region to another, one for all that lead from the
-    /// same to the same block, and how far away everything is.
+    /// same to the same block, and all of the code where it stays.
     fn finish(&mut self) -> Result<(), Defect> {
+        self.cold.get_or_insert(self.asm.code.len());
         let mut across: Vec<(To, usize)> = Vec::new();
         let all = self.jumps.iter().map(|(_, to)| *to);
         let all = all.chain(self.tables.iter().flat_map(|(_, to)| to.iter().copied()));
@@ -487,6 +517,7 @@ impl Making<'_> {
                 continue;
             }
             across.push((to, self.asm.code.len()));
+            self.cut(May::Run);
             self.state = State::default();
             self.region = region;
             self.held = 0;
@@ -495,6 +526,7 @@ impl Making<'_> {
         }
         for (n, (state, region, block)) in std::mem::take(&mut self.back).into_iter().enumerate() {
             across.push((To::Back(n), self.asm.code.len()));
+            self.cut(May::Run);
             (self.state, self.region) = (state, region);
             self.stamp += 1;
             for v in &self.known.needs[block.index()] {
@@ -504,29 +536,59 @@ impl Making<'_> {
             self.meet(block)?;
             self.jump(To::Block(block));
         }
-        let start = |to: To, starts: &[usize]| match to {
-            To::Block(block) => starts[block.index()],
-            to => across
-                .iter()
-                .find(|(known, _)| *known == to)
-                .map_or(usize::MAX, |(_, at)| *at),
+        across.extend(self.left_at.map(|at| (To::Out, at)));
+        // Every place has a number: the blocks theirs, and the others behind.
+        let blocks = self.starts.len();
+        let label = |to: &To| match to {
+            To::Block(block) => Ok(block.index()),
+            to => {
+                let n = across.iter().position(|(known, _)| known == to);
+                n.map(|n| blocks + n).ok_or("a way that was not made")
+            }
         };
-        for (at, blocks) in std::mem::take(&mut self.tables) {
-            while !self.asm.code.len().is_multiple_of(4) {
-                self.asm.trap_byte();
-            }
-            let table = self.asm.code.len();
-            self.tell(at, table)?;
-            for to in blocks {
-                let away = i32::try_from(start(to, &self.starts) as i64 - table as i64);
-                let away = away.map_err(|_| "a table's block is too far away")?;
-                self.asm.code.extend(away.to_le_bytes());
-            }
+        let mut jumps = Vec::with_capacity(self.jumps.len());
+        for (at, to) in &self.jumps {
+            jumps.push((*at, label(to)?));
         }
-        for (at, to) in std::mem::take(&mut self.jumps) {
-            self.tell(at, start(to, &self.starts))?;
+        let mut tables = Vec::with_capacity(self.tables.len());
+        for (at, to) in &self.tables {
+            tables.push((*at, to.iter().map(label).collect::<Result<_, _>>()?));
         }
+        let mut labels = std::mem::take(&mut self.starts);
+        labels.extend(across.iter().map(|(_, at)| *at));
+        let loose = Loose {
+            code: std::mem::take(&mut self.asm.code),
+            labels,
+            jumps,
+            tables,
+            calls: std::mem::take(&mut self.calls),
+            cold: self.cold.unwrap_or_default(),
+            cuts: std::mem::take(&mut self.cuts),
+            stops: std::mem::take(&mut self.stops),
+            loops: self.regions.inner.iter().map(|b| b.index()).collect(),
+        };
+        (self.asm.code, self.calls, self.below) = laid(&loose)?;
         Ok(())
+    }
+
+    /// Something begins here, that may be in a run that is called or not.
+    fn cut(&mut self, may: May) {
+        if self.cold.is_some() {
+            self.may = may;
+            self.cuts.push((self.asm.code.len(), may));
+        }
+    }
+
+    /// The next of several things that belong together.
+    fn part(&mut self) {
+        self.cut(self.may);
+    }
+
+    /// The code does not go on here.
+    fn stop(&mut self) {
+        if self.cold.is_some() {
+            self.stops.push(self.asm.code.len());
+        }
     }
 
     fn tell(&mut self, at: usize, to: usize) -> Result<(), Defect> {
@@ -556,7 +618,7 @@ impl Making<'_> {
         }
         match self.state.variables.iter().find(|(x, _)| *x == var) {
             Some((_, r)) => register(*r),
-            None => Place::Mem(home(self.variables[var.index()])),
+            None => Place::Mem(self.home_of_variable(var)),
         }
     }
 
@@ -661,7 +723,9 @@ impl Making<'_> {
             let v = entry.v;
             if entry.home == 0 && self.homes[v.index()] == 0 && self.left(v) > 0 {
                 let at = self.state.free.pop().unwrap_or_else(|| self.room(1));
+                self.part();
                 self.store_any(home(at), r);
+                self.part();
                 self.state.values[n].home = at;
                 self.state.values[n].since = self.now;
             }
@@ -924,7 +988,13 @@ impl Making<'_> {
 
     fn block(&mut self, block: Block, next: Option<Block>) -> Result<(), Defect> {
         self.starts[block.index()] = self.asm.code.len();
+        if self.f.is_cold(block) {
+            self.cold.get_or_insert(self.asm.code.len());
+        }
+        self.cut(May::Run);
         self.held = 0;
+        // Whoever comes here by another way has other flags.
+        self.told = None;
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
@@ -950,6 +1020,7 @@ impl Making<'_> {
             if self.known.idle[at] {
                 continue;
             }
+            self.cut(May::Run);
             self.held = 0;
             self.state.free.append(&mut self.freed);
             let (step, makes) = self.f.step(at);
@@ -1018,7 +1089,7 @@ impl Making<'_> {
         };
         for (var, r) in &old.kept {
             if new.register(*var).is_none() && old.stale.contains(var) && needed(self, *var) {
-                self.store_any(home(self.variables[var.index()]), *r);
+                self.store_any(self.home_of_variable(*var), *r);
             }
         }
         let mut moves = Vec::new();
@@ -1390,6 +1461,7 @@ impl Making<'_> {
         self.asm.alu(Alu::Add, Size::Q, SPARE, Reg::RAX);
         self.asm.load(Size::Q, Reg::RAX, home(self.aside));
         self.asm.jmp_to(SPARE);
+        self.stop();
         self.tables.push((table, ways));
     }
 
@@ -1404,20 +1476,32 @@ impl Making<'_> {
             };
             moves.push((to.ok_or("more results than two")?, self.place(*v)?));
         }
-        // Nobody asks for the flags any more, and a zero is shorter so.
-        let (zeros, moves) = moves
+        // Nobody asks for the flags any more. A zero is shorter so, and a
+        // number with one bit in its upper half has a part of its own for
+        // that, which others may have too.
+        let (known, moves): (Vec<_>, Vec<_>) = moves
             .into_iter()
-            .partition(|(_, from)| matches!(from, Place::Int(0)));
+            .partition(|(_, from)| matches!(from, Place::Int(_)));
         self.moves(moves)?;
-        for (r, _) in zeros {
-            self.asm.zero(Reg(r));
+        for (r, from) in known {
+            self.part();
+            match from {
+                Place::Int(n) if n >> 32 > 0 && (n >> 32).count_ones() == 1 => {
+                    self.constant(Reg(r), i64::from(n as u32));
+                    self.part();
+                    self.asm.set_bit(Reg(r), n.ilog2() as u8);
+                }
+                Place::Int(n) => self.constant(Reg(r), n),
+                _ => {}
+            }
         }
         // One way out for all, where it is long.
-        if let Some(at) = self.left_at.filter(|_| self.saved.len() > 1) {
-            let from = self.asm.jmp(0);
-            return self.tell(from, at);
+        self.part();
+        if self.left_at.is_some() && self.saved.len() > 1 {
+            self.jump(To::Out);
+            return Ok(());
         }
-        self.left_at = Some(self.asm.code.len());
+        self.left_at.get_or_insert(self.asm.code.len());
         for (r, at) in self.saved.clone() {
             match register(r) {
                 Place::Xmm(x) => self.asm.fload(x, home(at)),
@@ -1426,6 +1510,7 @@ impl Making<'_> {
         }
         self.asm.leave();
         self.asm.ret();
+        self.stop();
         Ok(())
     }
 
@@ -1447,6 +1532,7 @@ impl Making<'_> {
             match one {
                 Some(n) => {
                     let (to, place) = moves.swap_remove(n);
+                    self.part();
                     self.move_any(to, place)?;
                 }
                 // They wait for each other: one of them steps aside.
@@ -1466,6 +1552,7 @@ impl Making<'_> {
             }
         }
         for (to, place) in moves {
+            self.part();
             self.move_any(to, place)?;
         }
         Ok(())
@@ -1551,7 +1638,7 @@ impl Making<'_> {
             Place::Mem(_) => Place::Reg(self.reg(v)?),
             from => from,
         };
-        self.put(home(self.variables[var.index()]), Size::Q, from)?;
+        self.put(self.home_of_variable(var), Size::Q, from)?;
         // The register has it too, for as long as that is not another
         // variable's own, which may be written to.
         match from {
@@ -1580,6 +1667,7 @@ impl Making<'_> {
                         self.asm.mov_i(SPARE, n);
                         self.asm.test(size, SPARE, SPARE);
                     }
+                    Place::Reg(r) if size == Size::Q && self.is_told(r) => {}
                     Place::Reg(r) => self.asm.test(size, r, r),
                     _ => return Err("a float asked whether it is zero".to_string()),
                 }
@@ -1655,8 +1743,7 @@ impl Making<'_> {
                     IntCC::SignedGreaterThanOrEqual => Some(Cc::Ns),
                     _ => None,
                 };
-                let told = self.told == Some((a, self.asm.code.len()));
-                if let (Some(known), Size::Q, true) = (known, size, told) {
+                if let (Some(known), Size::Q, true) = (known, size, self.is_told(a)) {
                     self.used(x);
                     return Ok(Flags::One(known));
                 }
@@ -2007,13 +2094,12 @@ impl Making<'_> {
             }
             Op::SlotLoad(slot, on) => {
                 let to = self.target()?;
-                self.asm
-                    .load(Size::Q, to, home(self.slots[slot.index()] + on));
+                self.asm.load(Size::Q, to, self.in_slot(*slot, *on));
                 self.make(v, to.0);
             }
             Op::SlotStore(x, slot, on) => {
                 let from = self.in_hand(*x)?;
-                self.put(home(self.slots[slot.index()] + on), Size::Q, from)?;
+                self.put(self.in_slot(*slot, *on), Size::Q, from)?;
                 self.used(*x);
             }
             Op::Call(func, with) => {
@@ -2111,6 +2197,12 @@ impl Making<'_> {
         }
         self.tells(to, size);
         Ok(to)
+    }
+
+    /// Whether the flags tell of what is in the register, as a test of it
+    /// would.
+    fn is_told(&self, r: Reg) -> bool {
+        self.told == Some((r, self.asm.code.len()))
     }
 
     /// The flags tell of what was just made in a register, and do until the
@@ -2397,6 +2489,11 @@ impl Making<'_> {
         if let Target::At(at) = target {
             moves.push((Reg::RAX.0, self.place(at)?));
         }
+        // What is said by the stack's top is said where the call is.
+        let by_top = !pushed.is_empty();
+        if by_top {
+            self.cut(May::Stay);
+        }
         for (to, from) in pushed {
             let from = match from {
                 Place::Mem(at) => {
@@ -2430,7 +2527,7 @@ impl Making<'_> {
                 if KEPT_BY_CALLS.contains(&Reg(r)) || !self.needed_after(after, block, var) {
                     continue;
                 }
-                let at = home(self.variables[var.index()]);
+                let at = self.home_of_variable(var);
                 if self.regions.all[self.region].stale.contains(&var) {
                     self.store_any(at, r);
                 }
@@ -2438,6 +2535,7 @@ impl Making<'_> {
             }
         }
         self.moves(moves)?;
+        self.cut(if by_top { May::Stay } else { May::Call });
         match target {
             Target::At(_) => self.asm.call_to(Reg::RAX),
             Target::Function(to) => {
@@ -2445,6 +2543,7 @@ impl Making<'_> {
                 self.calls.push(Call { offset, to });
             }
         }
+        self.cut(May::Run);
         for (r, from) in back {
             self.move_any(r, from)?;
         }

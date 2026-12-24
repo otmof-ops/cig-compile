@@ -64,6 +64,8 @@ pub(super) struct Regions {
     /// For each block its region.
     pub of: Vec<usize>,
     pub all: Vec<Region>,
+    /// The blocks laid out first of the loops that have none inside.
+    pub inner: Vec<Block>,
 }
 
 /// A loop: the region its own blocks are.
@@ -101,9 +103,17 @@ impl Regions {
                 });
             }
         }
+        let around: Vec<usize> = loops.iter().map(|one| one.around).collect();
+        let inner = loops.iter().enumerate().skip(1);
+        let inner = inner.filter(|(n, _)| !around.contains(n));
+        let inner = inner.filter_map(|(_, one)| {
+            let warm = one.blocks.iter().filter(|block| !f.is_cold(**block));
+            warm.min_by_key(|block| known.place[block.index()]).copied()
+        });
         let mut this = Regions {
             all: vec![Region::default(); loops.len()],
             of,
+            inner: inner.collect(),
         };
         if loops.len() > 1 {
             this.give_out(f, known, &loops);

@@ -16,12 +16,14 @@
 //! the value it was before; a place in memory, a variable or a slot is what was
 //! last read or put there, until something may have written to it; and behind
 //! a branch its question is answered. To put there what lies there is nothing
-//! to do.
+//! to do. Of the slots' words it is known over every way whether they are zero
+//! ([`super::blank`]).
 //!
 //! The function that comes out does what the one that went in does. A step
 //! that nobody uses any more is still in it: whoever makes code of it leaves
 //! that out ([`super::known`]).
 
+use super::blank::Blank;
 use super::late::late;
 use super::parts::parted;
 use super::ways::Ways;
@@ -70,6 +72,10 @@ struct Seen {
 
 struct Folding<'a> {
     f: &'a Function,
+    zero: Option<Value>,
+    /// Which words of the slots are zero, and which ones at the step in hand.
+    slots: Blank,
+    blank: Vec<u64>,
     /// What is known at the step in hand, and at the end of each block, for
     /// as many blocks as ask for it.
     seen: Seen,
@@ -97,24 +103,38 @@ fn narrow(ty: Type, n: i64) -> i64 {
 /// `f` with what is known of it said in its place, its questions asked part by
 /// part, and each value made where it is needed.
 pub(super) fn folded(f: &Function) -> Folded {
-    let (folded, idle) = known(&parted(f.clone()));
+    let mut f = parted(f.clone());
+    let zero = match f.slots() {
+        [] => None,
+        _ => Some(f.begin_with(Op::Int(Type::I64, 0), Type::I64)),
+    };
+    let (folded, idle) = known(&f, zero);
     late(folded, &idle)
 }
 
 /// The function with what is known said in it, and the steps of it that put
-/// somewhere what lies there.
-fn known(f: &Function) -> (Folded, Vec<bool>) {
+/// somewhere what lies there. `zero` is a zero that is made before all else,
+/// where there are slots.
+fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
     let mut out = f.clone();
     let mut from = vec![0; f.values()];
     for (at, (_, makes)) in f.steps().enumerate() {
         makes.for_each(|v| from[v as usize] = at as u32);
     }
+    let ways = Ways::of(f);
+    let is_zero = |v: Value| {
+        let op = f.step(from[v.index()] as usize);
+        matches!(op, (Step::Op(Op::Int(_, 0)), _))
+    };
     let mut this = Folding {
         f,
+        zero,
+        slots: Blank::of(f, &ways, is_zero),
+        blank: Vec::new(),
         seen: Seen::default(),
         ends: vec![Seen::default(); f.blocks()],
         heirs: vec![0; f.blocks()],
-        ways: Ways::of(f),
+        ways,
         from,
         constants: vec![None; f.values()],
         idle: vec![false; f.len()],
@@ -154,6 +174,7 @@ impl Folding<'_> {
 
     /// What is known at a block's start.
     fn enter(&mut self, block: Block, out: &Function) {
+        self.blank = self.slots.at(block);
         self.seen = Seen::default();
         let [from] = self.ways.into[block.index()][..] else {
             return;
@@ -226,6 +247,9 @@ impl Folding<'_> {
                 seen.memory.push((*ty, *at, *on, makes));
             }
             Step::Op(Op::SlotLoad(slot, on)) => {
+                if self.slots.has(&self.blank, *slot, *on) {
+                    return self.zero;
+                }
                 let is = |e: &&(Slot, i32, Value)| (e.0, e.1) == (*slot, *on);
                 if let Some(found) = seen.slots.iter().find(is) {
                     return Some(found.2);
@@ -265,7 +289,8 @@ impl Folding<'_> {
             }
             Step::Op(Op::SlotStore(v, slot, on)) => {
                 let is = |e: &(Slot, i32, Value)| (e.0, e.1) == (*slot, *on) && same(e.2, *v);
-                seen.slots.iter().any(is)
+                let zero = self.int(*v) == Some(0) && self.slots.has(&self.blank, *slot, *on);
+                zero || seen.slots.iter().any(is)
             }
             _ => false,
         }
@@ -273,6 +298,10 @@ impl Folding<'_> {
 
     /// What is no longer so behind a step, and what it put somewhere.
     fn writes(&mut self, step: &Step) {
+        if let Step::Op(Op::SlotStore(v, slot, on)) = step {
+            let zero = self.int(*v) == Some(0);
+            self.slots.put(&mut self.blank, *slot, *on, zero);
+        }
         let seen = &mut self.seen;
         match step {
             Step::Write(var, v) => {
@@ -460,14 +489,23 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut parts, mut before, mut after) = (0, 0, 0, 0);
+        let (mut slots, mut left) = (0, 0);
+        let stores = |f: &Function| {
+            let is = |at: &usize| matches!(f.step(*at).0, Step::Op(Op::SlotStore(..)));
+            (0..f.len()).filter(is).count()
+        };
         for f in (0..400).flat_map(random::unit) {
             let folded = folded(&f);
             early += folded.early;
             parts += parted(f.clone()).blocks() - f.blocks();
             before += f.len();
             after += folded.f.len();
+            slots += stores(&f);
+            left += stores(&folded.f);
         }
         println!("{early} writes early, {parts} parts more, {before} steps are {after}");
+        println!("{slots} stores to slots are {left}");
+        assert!(4 * left < 3 * slots, "{left} of {slots}");
         assert!(early > 200, "{early}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
