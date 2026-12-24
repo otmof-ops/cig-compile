@@ -15,6 +15,10 @@
 //!   and every place that is read or written lies in the [`arena`] its
 //!   first argument points at.
 //!
+//! In a block's middle they do what cig does behind nearly every instruction:
+//! ask something, and step aside for the answer that hardly ever comes, into
+//! a cold block that goes on behind it, or leaves.
+//!
 //! What a function did shows: every variable is written to the arena where
 //! it ends, and the functions it calls by address are the caller's own.
 //!
@@ -206,6 +210,8 @@ struct Making<'a> {
     kinds: Vec<Type>,
     slots: Vec<(Slot, u32)>,
     arena: Variable,
+    /// Where the function ends.
+    out: Block,
     addressed: Vec<(usize, Sig)>,
     units: Vec<(super::Func, Signature)>,
 }
@@ -325,6 +331,7 @@ impl Making<'_> {
             kinds,
             slots,
             arena,
+            out,
             addressed,
             units,
         };
@@ -382,7 +389,10 @@ impl Making<'_> {
             this.b.switch_to_block(bodies[n]);
             let older = this.there.len();
             for _ in 0..this.random.below(if deep { 5 } else { 9 }) {
-                this.step();
+                match this.random.percent(12) {
+                    true => this.aside(2),
+                    false => this.step(),
+                }
             }
             this.end(&ways[n], &heads, &given, out);
             let own = this.there.split_off(older);
@@ -529,17 +539,23 @@ impl Making<'_> {
     }
 
     /// Two ints for a division that does not stop the machine.
-    fn divided(&mut self, whole: bool) -> (Value, Value) {
+    fn divided(&mut self) -> (Value, Value) {
         let (x, y) = (self.value(I64), self.value(I64));
-        if self.random.percent(30) {
-            let by = self.random.of(&[1, 2, 3, 8, 10, 1000, 1 << 40, -2, -7]);
-            return (x, self.ins().iconst(I64, by));
-        }
-        let y = self.ins().bor_imm_s(y, 1);
-        // A quotient by -1 has no result for the least int alone.
-        match whole {
-            true => (self.ins().ushr_imm_u(x, 1), y),
-            false => (x, y),
+        match self.random.below(10) {
+            0..=2 => {
+                let by = self.random.of(&[1, 2, 3, 8, 10, 1000, 1 << 40, -2, -7]);
+                (x, self.ins().iconst(I64, by))
+            }
+            // By any but zero, of any that is not the least.
+            3..=7 => {
+                let y = self.ins().bor_imm_s(y, 1);
+                (self.ins().ushr_imm_u(x, 1), y)
+            }
+            // Of any, by any that is greater than zero.
+            _ => {
+                let y = self.ins().ushr_imm_u(y, 1);
+                (x, self.ins().bor_imm_s(y, 1))
+            }
         }
     }
 
@@ -562,11 +578,11 @@ impl Making<'_> {
                 }
             }
             15..=17 => {
-                let (x, y) = self.divided(true);
+                let (x, y) = self.divided();
                 self.ins().sdiv(x, y)
             }
             18..=20 => {
-                let (x, y) = self.divided(false);
+                let (x, y) = self.divided();
                 self.ins().srem(x, y)
             }
             21..=28 => {
@@ -703,6 +719,63 @@ impl Making<'_> {
             if let Some(n) = (0..self.kinds.len()).find(|n| self.kinds[*n] == ty) {
                 self.b.def_var(self.variables[n], made);
             }
+        }
+    }
+
+    /// A question, and a cold block for one of its answers, that mostly goes
+    /// on behind it. What was made before is there on both ways.
+    fn aside(&mut self, deep: usize) {
+        let out = self.out;
+        let c = self.holds();
+        let (cold, on) = (self.b.create_block(), self.b.create_block());
+        if self.random.percent(90) {
+            self.b.set_cold_block(cold);
+        }
+        // Mostly there are two ways to what lies behind it. A value may come
+        // by either, and then each has a block of its own to say so.
+        let takes = self.random.percent(25);
+        let warm = if takes { self.b.create_block() } else { on };
+        match self.random.percent(50) {
+            true => self.ins().brif(c, cold, warm),
+            false => self.ins().brif(c, warm, cold),
+        }
+        let known = self.there.len();
+        self.b.switch_to_block(cold);
+        for _ in 0..1 + self.random.below(4) {
+            match self.random.below(10) {
+                0 if deep > 0 => self.aside(deep - 1),
+                1..=3 => self.call(),
+                _ => self.step(),
+            }
+        }
+        let with = |this: &mut Self| match takes {
+            true => vec![this.value(I64)],
+            false => Vec::new(),
+        };
+        match self.random.below(10) {
+            0 => self.ins().jump(out, &[]),
+            1 if !takes => {
+                let c = self.holds();
+                self.ins().brif(c, on, out);
+            }
+            _ => {
+                let with = with(self);
+                self.ins().jump(on, &with);
+            }
+        }
+        self.there.truncate(known);
+        let given = takes.then(|| self.b.append_block_param(on, I64));
+        if takes {
+            self.b.switch_to_block(warm);
+            let with = with(self);
+            self.ins().jump(on, &with);
+            self.there.truncate(known);
+        }
+        self.b.switch_to_block(on);
+        self.there.extend(given);
+        // What was there before is asked for again.
+        for _ in 0..self.random.below(3) {
+            self.step();
         }
     }
 

@@ -1,0 +1,2436 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! x86-64's code for a function, in one pass from its first block to its
+//! last (decision 0011, section 4).
+//!
+//! **Where things are.** A variable has a home, a word of the frame, and
+//! what is written to it is written there. A value lives in a register for
+//! as long as what the registers hold is known: from its making on along
+//! every block that has one way in ([`Known::from`]). Behind a block that
+//! two ways lead to nothing is known, and a value used there has a home too
+//! ([`Known::far`]). A register that holds what a variable does is known as
+//! well, so that a variable is not loaded twice.
+//!
+//! **A way aside costs the way that runs nothing.** Most of what cig does is
+//! a question and a cold block for the answer that hardly ever comes, which
+//! goes on behind it. There the warm way says where the values are, and the
+//! cold one, before it goes on, brings them there ([`Known::rejoined`]).
+//!
+//! **A loop's variables.** Before all that, each loop has given registers of
+//! its own to the variables it uses most ([`super::loops`]). There a variable
+//! is its register, and its home may be behind. On a way from one region to
+//! another the variables that are still asked for go to where they are
+//! there: at the end of the block it leaves, at the start of the one it leads
+//! to, or, where neither is that way's alone, in a few instructions of its
+//! own that lie aside.
+//!
+//! **What is not done.** A constant is part of the instruction that uses it.
+//! A comparison is made where it is asked about, when that is the next thing
+//! that is done, so that its answer stays in the flags. What nobody uses is
+//! not made.
+//!
+//! **The frame.** `RBP` holds the address between what the caller left and
+//! what is this function's own: homes and slots below it, arguments that
+//! came on the stack above. A call finds `RSP` on an address that sixteen
+//! divides, with its arguments from there on up.
+//!
+//! No value lives over a call in a register, because the registers values
+//! have are the ones a call may use too. (A function that keeps every register
+//! saves them all first.)
+
+use std::ops::Range;
+
+use super::fold::folded;
+use super::known::{Known, Same};
+use super::loops::{Any, Regions, KEPT_BY_CALLS};
+use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
+use crate::backend::{Call, Fault, Made};
+use crate::ir::{
+    value, Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
+    Signature, Step, Type, Value, Variable,
+};
+
+/// The general registers values live in, but for those a region gave to
+/// variables, which are among the last ones. A call may use each of them.
+const GENERAL: [Reg; 8] = [
+    Reg::RAX,
+    Reg::RCX,
+    Reg::RDX,
+    Reg::RSI,
+    Reg::RDI,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+];
+
+/// How many float registers values live in, from the first on.
+const FLOATS: u8 = 15;
+
+/// The least a stack has behind its end that nothing may touch.
+const PAGE: i32 = 4096;
+
+/// What one instruction needs for itself.
+const SPARE: Reg = Reg::R11;
+const SPARE_FLOAT: Xmm = Xmm(15);
+
+/// Where arguments come in registers.
+const ARGUMENTS: [Reg; 6] = [Reg::RDI, Reg::RSI, Reg::RDX, Reg::RCX, Reg::R8, Reg::R9];
+const FLOAT_ARGUMENTS: u8 = 8;
+
+fn any(x: Xmm) -> Any {
+    16 + x.0
+}
+
+/// Where a value is that has no register.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum At {
+    Register(Any),
+    /// In its own home.
+    Home,
+    /// It is what the variable holds.
+    Variable(Variable),
+}
+
+/// A value whose place is known.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    v: Value,
+    at: At,
+    /// The home it was given here because the registers ran out, or zero.
+    /// Once it has one, the home has it too. One that is far has its own for
+    /// the whole function, and none here.
+    home: i32,
+}
+
+/// What is known where code is being made.
+#[derive(Clone, Default, Debug)]
+struct State {
+    values: Vec<Entry>,
+    /// The variables whose home a register has the word of.
+    variables: Vec<(Variable, Any)>,
+    /// How many of the values each register has.
+    count: [u8; 32],
+    /// The words of the frame that nothing has here. On another way they may
+    /// be some value's: the two do not run one after the other but past a
+    /// block that knows of neither.
+    free: Vec<i32>,
+}
+
+/// A place as an instruction takes it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Reg(Reg),
+    Xmm(Xmm),
+    Mem(Mem),
+    Int(i64),
+    Float(u64),
+}
+
+/// What the flags say of a question.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Flags {
+    One(Cc),
+    /// Two floats are equal: `E`, and not `P`.
+    Equal,
+    /// They are not: `Ne`, or `P`.
+    NotEqual,
+}
+
+/// A question that is asked where it is answered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Asked {
+    Ints(IntCC, Value, Value),
+    IntAndConstant(IntCC, Value, i64),
+    Floats(FloatCC, Value, Value),
+    /// The flags have it.
+    Answered(Cc),
+}
+
+/// What is called.
+enum Target {
+    Function(Callee),
+    At(Value),
+}
+
+/// Where a jump goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum To {
+    Block(Block),
+    /// To the block, from that region, with what lies between the two.
+    Across(usize, Block),
+    /// By way of [`Making::back`]'s one of that number.
+    Back(usize),
+}
+
+/// What cannot be: a function the checker would not pass, or a defect here.
+type Defect = String;
+
+pub(super) fn made(f: &Function) -> Result<Made, Defect> {
+    let folded = folded(f);
+    let f = &folded.f;
+    let mut known = Known::of(f, &folded.constants)?;
+    let regions = Regions::of(f, &known);
+    known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
+    let blocks = f.blocks();
+    let mut making = Making {
+        f,
+        here: vec![0; f.values()],
+        beyond: vec![0; f.values()],
+        stamp: 0,
+        fixed: vec![None; blocks],
+        back: Vec::new(),
+        homes: vec![0; f.values()],
+        variables: vec![0; f.variables().len()],
+        slots: Vec::new(),
+        starts: vec![usize::MAX; blocks],
+        there: vec![None; blocks],
+        known,
+        regions,
+        region: 0,
+        wanted: None,
+        asm: Asm::default(),
+        state: State::default(),
+        asked: None,
+        held: 0,
+        turn: 0,
+        words: 0,
+        freed: Vec::new(),
+        saved: Vec::new(),
+        aside: 0,
+        out: 0,
+        jumps: Vec::new(),
+        left_at: None,
+        tables: Vec::new(),
+        calls: Vec::new(),
+        faults: Vec::new(),
+    };
+    making.function()?;
+    Ok(Made {
+        // The return address and `RBP` lie above the frame.
+        frame_bytes: making.frame() + 16,
+        code: making.asm.code,
+        calls: making.calls,
+        stray: Vec::new(),
+        faults: making.faults,
+    })
+}
+
+struct Making<'a> {
+    f: &'a Function,
+    known: Known,
+    asm: Asm,
+    /// How often each value is still used by the block that is being made,
+    /// and whether what comes behind it on some way needs it: that is the
+    /// block's number, `stamp`. (By how often it is used at all goes
+    /// [`Known::uses`]: a block's code may lie before the code that makes what
+    /// it uses.)
+    here: Vec<u32>,
+    beyond: Vec<u32>,
+    stamp: u32,
+    state: State,
+    /// Which variables have which registers, and the region of the block
+    /// that is being made.
+    regions: Regions,
+    region: usize,
+    /// The register the next step puts what this one makes in, if it may be
+    /// written to at once.
+    wanted: Option<Any>,
+    /// What is known where a block begins that is made later, and the region
+    /// it is known in.
+    there: Vec<Option<(State, usize)>>,
+    /// For each block that is rejoined, where the warm way in has things.
+    fixed: Vec<Option<State>>,
+    /// Ways back to such a block that a branch takes: from what is known in
+    /// that region.
+    back: Vec<(State, usize, Block)>,
+    /// The question the next step asks, with the value it would be.
+    asked: Option<(Value, Asked)>,
+    /// The registers the instruction in hand has, a bit each.
+    held: u32,
+    /// Which register is given up next.
+    turn: usize,
+    /// The homes of the values that are far, and of arguments that came on the
+    /// stack, from `RBP`; zero for none.
+    homes: Vec<i32>,
+    variables: Vec<i32>,
+    slots: Vec<i32>,
+    /// The frame's words so far.
+    words: i32,
+    /// What falls free in a step is free from the next one on: the step may
+    /// still read it.
+    freed: Vec<i32>,
+    /// A word for one instruction's own use.
+    aside: i32,
+    /// Where the caller's registers lie, in a function that keeps them.
+    saved: Vec<(Any, i32)>,
+    /// The most bytes of arguments a call has on the stack.
+    out: i32,
+    starts: Vec<usize>,
+    /// Where four bytes lie that say how far away a block is.
+    jumps: Vec<(usize, To)>,
+    tables: Vec<(usize, Vec<To>)>,
+    /// Where the way out of the function lies, once there is one.
+    left_at: Option<usize>,
+    calls: Vec<Call>,
+    faults: Vec<Fault>,
+}
+
+fn home(at: i32) -> Mem {
+    Mem::at(Reg::RBP, at)
+}
+
+fn size(ty: Type) -> Size {
+    match ty {
+        Type::I8 => Size::B,
+        Type::I32 => Size::D,
+        Type::I64 | Type::F64 => Size::Q,
+    }
+}
+
+/// The int as wide as its type, with its sign above it.
+fn narrow(ty: Type, n: i64) -> i64 {
+    match ty {
+        Type::I8 => i64::from(n as i8),
+        Type::I32 => i64::from(n as i32),
+        Type::I64 | Type::F64 => n,
+    }
+}
+
+fn cc(cc: IntCC) -> Cc {
+    match cc {
+        IntCC::Equal => Cc::E,
+        IntCC::NotEqual => Cc::Ne,
+        IntCC::SignedLessThan => Cc::L,
+        IntCC::SignedLessThanOrEqual => Cc::Le,
+        IntCC::SignedGreaterThan => Cc::G,
+        IntCC::SignedGreaterThanOrEqual => Cc::Ge,
+        IntCC::UnsignedLessThan => Cc::B,
+        IntCC::UnsignedLessThanOrEqual => Cc::Be,
+        IntCC::UnsignedGreaterThan => Cc::A,
+        IntCC::UnsignedGreaterThanOrEqual => Cc::Ae,
+    }
+}
+
+/// The same question with the two the other way round.
+fn turned(cc: IntCC) -> IntCC {
+    match cc {
+        IntCC::Equal | IntCC::NotEqual => cc,
+        IntCC::SignedLessThan => IntCC::SignedGreaterThan,
+        IntCC::SignedLessThanOrEqual => IntCC::SignedGreaterThanOrEqual,
+        IntCC::SignedGreaterThan => IntCC::SignedLessThan,
+        IntCC::SignedGreaterThanOrEqual => IntCC::SignedLessThanOrEqual,
+        IntCC::UnsignedLessThan => IntCC::UnsignedGreaterThan,
+        IntCC::UnsignedLessThanOrEqual => IntCC::UnsignedGreaterThanOrEqual,
+        IntCC::UnsignedGreaterThan => IntCC::UnsignedLessThan,
+        IntCC::UnsignedGreaterThanOrEqual => IntCC::UnsignedLessThanOrEqual,
+    }
+}
+
+impl Making<'_> {
+    // ----- the frame -------------------------------------------------------------
+
+    fn frame(&self) -> usize {
+        ((8 * self.words + self.out) as usize).next_multiple_of(16)
+    }
+
+    /// So many words of the frame, the first one's place.
+    fn room(&mut self, words: i32) -> i32 {
+        self.words += words;
+        -8 * self.words
+    }
+
+    fn home_of(&mut self, v: Value) -> i32 {
+        if self.homes[v.index()] == 0 {
+            self.homes[v.index()] = self.room(1);
+        }
+        self.homes[v.index()]
+    }
+
+    fn function(&mut self) -> Result<(), Defect> {
+        self.asm.push(Reg::RBP);
+        self.asm.mov(Reg::RBP, Reg::RSP);
+        self.asm.alu_i(Alu::Sub, Size::Q, Reg::RSP, i32::MAX);
+        let frame = self.asm.code.len() - 4;
+        let table = |at: &usize| matches!(self.f.step(*at).0, Step::End(End::Table(..)));
+        if (0..self.f.len()).any(|at| table(&at)) {
+            self.aside = self.room(1);
+        }
+        for bytes in self.f.slots() {
+            let at = self.room(*bytes as i32 / 8);
+            self.slots.push(at);
+        }
+        // The variables that are used most are the nearest, where saying so
+        // takes the least.
+        let mut all: Vec<usize> = (0..self.variables.len()).collect();
+        all.sort_by_key(|n| std::cmp::Reverse(self.known.touched[*n]));
+        for n in all {
+            self.variables[n] = self.room(1);
+        }
+        // A value that is used where its making is not known may be used by
+        // code that lies before it.
+        for v in 0..self.f.values() as u32 {
+            let (v, n) = (value(v), v as usize);
+            if self.known.far[n] && self.known.same[n].is_none() && self.known.uses[n] > 0 {
+                self.home_of(v);
+            }
+        }
+        if self.f.signature.keeps_registers {
+            let floats = (0..=SPARE_FLOAT.0).map(|n| any(Xmm(n)));
+            for r in GENERAL
+                .map(|r| r.0)
+                .into_iter()
+                .chain([SPARE.0])
+                .chain(floats)
+            {
+                let at = self.room(1);
+                self.saved.push((r, at));
+                self.store_any(home(at), r);
+            }
+        }
+        for r in KEPT_BY_CALLS.map(|r| r.0) {
+            if self.regions.all.iter().any(|region| region.has(r)) {
+                let at = self.room(1);
+                self.saved.push((r, at));
+                self.store_any(home(at), r);
+            }
+        }
+        for var in self.known.zero.clone() {
+            let at = home(self.variables[var.index()]);
+            self.asm.store_i(Size::Q, at, 0);
+        }
+        self.count_uses(self.known.order[0]);
+        self.arguments();
+        for n in 0..self.known.order.len() {
+            let block = self.known.order[n];
+            let next = self.known.order.get(n + 1).copied();
+            self.block(block, next)?;
+        }
+        self.finish()?;
+        let bytes = self.frame() as i32;
+        self.asm.code[frame..frame + 4].copy_from_slice(&bytes.to_le_bytes());
+        if bytes > PAGE {
+            self.touch_the_pages(frame, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// A frame of more than a page is touched page by page from the top on,
+    /// before it is taken: the page behind a stack's end is met and not
+    /// stepped over. That is done behind the function's code, and costs a
+    /// function with a smaller frame nothing. It writes to no register: a
+    /// function that keeps them all has not saved one yet.
+    fn touch_the_pages(&mut self, frame: usize, bytes: i32) -> Result<(), Defect> {
+        let there = self.asm.code.len();
+        for n in 1..=bytes / PAGE {
+            let at = Mem::at(Reg::RSP, -PAGE * n);
+            self.asm.test_m(Size::D, at, Reg::RAX);
+        }
+        self.asm.alu_i(Alu::Sub, Size::Q, Reg::RSP, bytes);
+        let back = self.asm.jmp(0);
+        self.tell(back, frame + 4)?;
+        // In place of the seven bytes of the subtraction.
+        self.asm.code[frame - 3] = 0xe9;
+        self.asm.code[frame + 2..frame + 4].copy_from_slice(&[0x66, 0x90]);
+        self.tell(frame - 2, there)
+    }
+
+    /// What the function is given, where the caller put it.
+    fn arguments(&mut self) {
+        let first = self.known.order[0];
+        let (mut ints, mut floats, mut above) = (ARGUMENTS.iter(), 0..FLOAT_ARGUMENTS, 16);
+        for v in self.f.takes(first).to_vec() {
+            let register = match self.f.type_of(v) {
+                Type::F64 => floats.next().map(|n| any(Xmm(n))),
+                _ => ints.next().map(|r| r.0),
+            };
+            match register {
+                Some(r) => self.make(v, r),
+                None => {
+                    self.homes[v.index()] = above;
+                    above += 8;
+                }
+            }
+        }
+    }
+
+    /// The ways from one region to another, one for all that lead from the
+    /// same to the same block, and how far away everything is.
+    fn finish(&mut self) -> Result<(), Defect> {
+        let mut across: Vec<(To, usize)> = Vec::new();
+        let all = self.jumps.iter().map(|(_, to)| *to);
+        let all = all.chain(self.tables.iter().flat_map(|(_, to)| to.iter().copied()));
+        for to in all.collect::<Vec<_>>() {
+            let To::Across(region, block) = to else {
+                continue;
+            };
+            if across.iter().any(|(known, _)| *known == to) {
+                continue;
+            }
+            across.push((to, self.asm.code.len()));
+            self.state = State::default();
+            self.region = region;
+            self.held = 0;
+            self.cross(block)?;
+            self.jump(To::Block(block));
+        }
+        for (n, (state, region, block)) in std::mem::take(&mut self.back).into_iter().enumerate() {
+            across.push((To::Back(n), self.asm.code.len()));
+            (self.state, self.region) = (state, region);
+            self.stamp += 1;
+            for v in &self.known.needs[block.index()] {
+                self.beyond[v.index()] = self.stamp;
+            }
+            self.cross(block)?;
+            self.meet(block)?;
+            self.jump(To::Block(block));
+        }
+        let start = |to: To, starts: &[usize]| match to {
+            To::Block(block) => starts[block.index()],
+            to => across
+                .iter()
+                .find(|(known, _)| *known == to)
+                .map_or(usize::MAX, |(_, at)| *at),
+        };
+        for (at, blocks) in std::mem::take(&mut self.tables) {
+            while !self.asm.code.len().is_multiple_of(4) {
+                self.asm.trap_byte();
+            }
+            let table = self.asm.code.len();
+            self.tell(at, table)?;
+            for to in blocks {
+                let away = i32::try_from(start(to, &self.starts) as i64 - table as i64);
+                let away = away.map_err(|_| "a table's block is too far away")?;
+                self.asm.code.extend(away.to_le_bytes());
+            }
+        }
+        for (at, to) in std::mem::take(&mut self.jumps) {
+            self.tell(at, start(to, &self.starts))?;
+        }
+        Ok(())
+    }
+
+    fn tell(&mut self, at: usize, to: usize) -> Result<(), Defect> {
+        if to == usize::MAX {
+            return Err("a way to a block that was not made".to_string());
+        }
+        let away = i32::try_from(to as i64 - (at + 4) as i64);
+        let away = away.map_err(|_| "a block is too far away")?;
+        self.asm.code[at..at + 4].copy_from_slice(&away.to_le_bytes());
+        Ok(())
+    }
+
+    // ----- where things are ------------------------------------------------------
+
+    fn entry(&self, v: Value) -> Option<usize> {
+        self.state.values.iter().position(|e| e.v == v)
+    }
+
+    /// The register a variable has in this region.
+    fn kept(&self, var: Variable) -> Option<Any> {
+        self.regions.all[self.region].register(var)
+    }
+
+    fn variable(&self, var: Variable) -> Place {
+        if let Some(r) = self.kept(var) {
+            return register(r);
+        }
+        match self.state.variables.iter().find(|(x, _)| *x == var) {
+            Some((_, r)) => register(*r),
+            None => Place::Mem(home(self.variables[var.index()])),
+        }
+    }
+
+    fn place(&self, v: Value) -> Result<Place, Defect> {
+        match self.known.same[v.index()] {
+            Some(Same::Int(n)) => return Ok(Place::Int(narrow(self.f.type_of(v), n))),
+            Some(Same::Float(n)) => return Ok(Place::Float(n)),
+            Some(Same::Var(var)) => return Ok(self.variable(var)),
+            None => {}
+        }
+        let entry = self.entry(v).map(|n| self.state.values[n]);
+        let own = match entry.map(|e| (e.at, e.home)) {
+            Some((At::Register(r), _)) => return Ok(register(r)),
+            Some((At::Variable(var), _)) => return Ok(self.variable(var)),
+            Some((At::Home, at)) if at != 0 => at,
+            _ => self.homes[v.index()],
+        };
+        match own {
+            0 => Err(format!("{v:?} is nowhere")),
+            at => Ok(Place::Mem(home(at))),
+        }
+    }
+
+    /// How often `v` is still used from here on, all that lies behind this
+    /// block counted as once.
+    fn left(&self, v: Value) -> u32 {
+        let beyond = self.beyond[v.index()] == self.stamp;
+        self.here[v.index()] + u32::from(beyond)
+    }
+
+    /// The variable that a value is the word of, here.
+    fn variable_of(&self, v: Value) -> Option<Variable> {
+        if let Some(Same::Var(var)) = self.known.same[v.index()] {
+            return Some(var);
+        }
+        match self.state.values[self.entry(v)?].at {
+            At::Variable(var) => Some(var),
+            _ => None,
+        }
+    }
+
+    fn holds_variable(&self, r: Any) -> bool {
+        self.state.variables.iter().any(|(_, x)| *x == r) || self.is_kept(r)
+    }
+
+    /// Whether the register is a variable's for the whole region.
+    fn is_kept(&self, r: Any) -> bool {
+        self.regions.all[self.region].has(r)
+    }
+
+    fn hold(&mut self, r: Any) {
+        self.held |= 1 << r;
+    }
+
+    fn held(&self, r: Any) -> bool {
+        self.held >> r & 1 != 0
+    }
+
+    /// Whether nobody needs what `v` is after this use, and the register it
+    /// is in has nothing else.
+    fn is_last(&self, v: Value) -> bool {
+        let Some(n) = self.entry(v) else {
+            return false;
+        };
+        match self.state.values[n].at {
+            At::Register(r) => {
+                self.left(v) == 1
+                    && self.state.count[r as usize] == 1
+                    && !self.held(r)
+                    && !self.holds_variable(r)
+            }
+            _ => false,
+        }
+    }
+
+    /// One use of `v` is done.
+    fn used(&mut self, v: Value) {
+        self.here[v.index()] -= 1;
+        if self.left(v) > 0 {
+            return;
+        }
+        if let Some(n) = self.entry(v) {
+            let entry = self.state.values.swap_remove(n);
+            if let At::Register(r) = entry.at {
+                self.state.count[r as usize] -= 1;
+            }
+            if entry.home != 0 {
+                self.freed.push(entry.home);
+            }
+        }
+    }
+
+    /// Nothing is known any more to be in the register. A value that is
+    /// still needed goes home.
+    fn give_up(&mut self, r: Any) {
+        self.state.variables.retain(|(_, x)| *x != r);
+        for n in 0..self.state.values.len() {
+            let entry = self.state.values[n];
+            if entry.at != At::Register(r) {
+                continue;
+            }
+            let v = entry.v;
+            if entry.home == 0 && self.homes[v.index()] == 0 && self.left(v) > 0 {
+                let at = self.state.free.pop().unwrap_or_else(|| self.room(1));
+                self.store_any(home(at), r);
+                self.state.values[n].home = at;
+            }
+            self.state.values[n].at = At::Home;
+        }
+        self.state.count[r as usize] = 0;
+    }
+
+    /// A register to write to, that the instruction in hand has not.
+    fn free(&mut self, float: bool) -> Result<Any, Defect> {
+        let own = |n: usize| match float {
+            true => any(Xmm(n as u8)),
+            false => GENERAL[n].0,
+        };
+        let many = if float {
+            FLOATS as usize
+        } else {
+            GENERAL.len()
+        };
+        let may = |this: &Self, r: Any| !this.held(r) && !this.is_kept(r);
+        let open = |this: &Self, r: Any| may(this, r) && this.state.count[r as usize] == 0;
+        let found = (0..many)
+            .map(own)
+            .find(|r| open(self, *r) && !self.holds_variable(*r));
+        let found = found.or_else(|| (0..many).map(own).find(|r| open(self, *r)));
+        let r = match found {
+            Some(r) => r,
+            None => {
+                let mut turns = (0..many).map(|n| own((self.turn + n) % many));
+                let r = turns.find(|r| may(self, *r));
+                let r = r.ok_or("an instruction has every register")?;
+                self.turn += 1;
+                r
+            }
+        };
+        self.give_up(r);
+        self.hold(r);
+        Ok(r)
+    }
+
+    fn free_reg(&mut self) -> Result<Reg, Defect> {
+        self.free(false).map(Reg)
+    }
+
+    fn free_xmm(&mut self) -> Result<Xmm, Defect> {
+        self.free(true).map(|r| Xmm(r - 16))
+    }
+
+    /// The register for what the one instruction that is left makes: it reads
+    /// all it reads before it writes.
+    fn target(&mut self) -> Result<Reg, Defect> {
+        match self.wanted.take_if(|r| *r < 16) {
+            Some(r) => {
+                self.hold(r);
+                Ok(Reg(r))
+            }
+            None => self.free_reg(),
+        }
+    }
+
+    fn target_xmm(&mut self) -> Result<Xmm, Defect> {
+        match self.wanted.take_if(|r| *r >= 16) {
+            Some(r) => {
+                self.hold(r);
+                Ok(Xmm(r - 16))
+            }
+            None => self.free_xmm(),
+        }
+    }
+
+    /// Whether what this step makes of `x` and what else it holds may be made
+    /// in the register it is wanted in: that is `x`'s own, or nobody's here.
+    fn wanted_for(&mut self, x: Place) -> Option<Any> {
+        let own = match x {
+            Place::Reg(r) => Some(r.0),
+            Place::Xmm(x) => Some(any(x)),
+            _ => None,
+        };
+        let held = self.held;
+        self.wanted
+            .take_if(|r| own == Some(*r) || held >> *r & 1 == 0)
+    }
+
+    /// `v` was just loaded to a register.
+    fn learn(&mut self, v: Value, r: Any) {
+        if let Some(var) = self.variable_of(v) {
+            return self.state.variables.push((var, r));
+        }
+        self.state.count[r as usize] += 1;
+        let at = At::Register(r);
+        match self.entry(v) {
+            Some(n) => self.state.values[n].at = at,
+            None => self.state.values.push(Entry { v, at, home: 0 }),
+        }
+    }
+
+    /// The register `v` is in, or is loaded to. It is not written to.
+    fn reg(&mut self, v: Value) -> Result<Reg, Defect> {
+        let r = match self.place(v)? {
+            Place::Reg(r) => r,
+            Place::Mem(at) => {
+                let r = self.free_reg()?;
+                self.asm.load(Size::Q, r, at);
+                self.learn(v, r.0);
+                r
+            }
+            Place::Int(n) => {
+                let r = self.free_reg()?;
+                self.constant(r, n);
+                r
+            }
+            place => return Err(format!("{v:?} is no int: {place:?}")),
+        };
+        self.hold(r.0);
+        Ok(r)
+    }
+
+    fn xmm(&mut self, v: Value) -> Result<Xmm, Defect> {
+        let x = match self.place(v)? {
+            Place::Xmm(x) => x,
+            Place::Mem(at) => {
+                let x = self.free_xmm()?;
+                self.asm.fload(x, at);
+                self.learn(v, any(x));
+                x
+            }
+            Place::Float(n) => {
+                let x = self.free_xmm()?;
+                self.float(x, n);
+                x
+            }
+            place => return Err(format!("{v:?} is no float: {place:?}")),
+        };
+        self.hold(any(x));
+        Ok(x)
+    }
+
+    fn constant(&mut self, to: Reg, n: i64) {
+        match n {
+            0 => self.asm.zero(to),
+            n => self.asm.mov_i(to, n),
+        }
+    }
+
+    fn float(&mut self, to: Xmm, bits: u64) {
+        match bits {
+            0 => self.asm.fzero(to),
+            bits => {
+                self.asm.mov_i(SPARE, bits as i64);
+                self.asm.fbits(to, SPARE);
+            }
+        }
+    }
+
+    /// `v` as the second of two: where it is, if an instruction can take it
+    /// from there and nobody asks for it again soon.
+    fn operand(&mut self, v: Value) -> Result<Place, Defect> {
+        match self.place(v)? {
+            Place::Int(n) if i32::try_from(n).is_err() => {
+                self.asm.mov_i(SPARE, n);
+                Ok(Place::Reg(SPARE))
+            }
+            Place::Int(n) => Ok(Place::Int(n)),
+            Place::Mem(at) if self.left(v) == 1 => Ok(Place::Mem(at)),
+            _ if self.f.type_of(v) == Type::F64 => self.xmm(v).map(Place::Xmm),
+            _ => self.reg(v).map(Place::Reg),
+        }
+    }
+
+    /// A register that has what `v` is, and may be written to.
+    fn take(&mut self, v: Value) -> Result<Reg, Defect> {
+        let from = self.place(v)?;
+        if let Some(r) = self.wanted_for(from) {
+            self.move_to(Reg(r), from)?;
+            self.used(v);
+            self.hold(r);
+            return Ok(Reg(r));
+        }
+        if let (Place::Reg(r), true) = (from, self.is_last(v)) {
+            self.used(v);
+            self.hold(r.0);
+            return Ok(r);
+        }
+        if let Place::Reg(r) = from {
+            self.hold(r.0);
+        }
+        let to = self.free_reg()?;
+        self.move_to(to, from)?;
+        self.used(v);
+        Ok(to)
+    }
+
+    fn take_xmm(&mut self, v: Value) -> Result<Xmm, Defect> {
+        let from = self.place(v)?;
+        if let Some(r) = self.wanted_for(from) {
+            self.move_to_float(Xmm(r - 16), from)?;
+            self.used(v);
+            self.hold(r);
+            return Ok(Xmm(r - 16));
+        }
+        if let (Place::Xmm(x), true) = (from, self.is_last(v)) {
+            self.used(v);
+            self.hold(any(x));
+            return Ok(x);
+        }
+        if let Place::Xmm(x) = from {
+            self.hold(any(x));
+        }
+        let to = self.free_xmm()?;
+        self.move_to_float(to, from)?;
+        self.used(v);
+        Ok(to)
+    }
+
+    fn move_to(&mut self, to: Reg, from: Place) -> Result<(), Defect> {
+        match from {
+            Place::Reg(r) if r == to => {}
+            Place::Reg(r) => self.asm.mov(to, r),
+            Place::Mem(at) => self.asm.load(Size::Q, to, at),
+            Place::Int(n) => self.asm.mov_i(to, n),
+            Place::Xmm(_) | Place::Float(_) => return Err("a float for an int".to_string()),
+        }
+        Ok(())
+    }
+
+    fn move_to_float(&mut self, to: Xmm, from: Place) -> Result<(), Defect> {
+        match from {
+            Place::Xmm(x) if x == to => {}
+            Place::Xmm(x) => self.asm.fmov(to, x),
+            Place::Mem(at) => self.asm.fload(to, at),
+            Place::Float(n) => self.float(to, n),
+            Place::Reg(_) | Place::Int(_) => return Err("an int for a float".to_string()),
+        }
+        Ok(())
+    }
+
+    fn store_any(&mut self, to: Mem, r: Any) {
+        match register(r) {
+            Place::Xmm(x) => self.asm.fstore(to, x),
+            _ => self.asm.store(Size::Q, to, Reg(r)),
+        }
+    }
+
+    /// A value was made, in a register.
+    fn make(&mut self, v: Value, r: Any) {
+        let far = self.known.far[v.index()] && self.known.uses[v.index()] > 0;
+        if far {
+            let at = self.home_of(v);
+            self.store_any(home(at), r);
+        }
+        // Where it is used may be behind a block that knows nothing.
+        if self.left(v) == 0 {
+            return;
+        }
+        self.state.count[r as usize] += 1;
+        let at = At::Register(r);
+        self.state.values.push(Entry { v, at, home: 0 });
+    }
+
+    // ----- blocks ----------------------------------------------------------------
+
+    fn block(&mut self, block: Block, next: Option<Block>) -> Result<(), Defect> {
+        self.starts[block.index()] = self.asm.code.len();
+        self.held = 0;
+        if block != self.known.order[0] {
+            let own = self.regions.of[block.index()];
+            let there = self.there[block.index()].take();
+            (self.state, self.region) = there.unwrap_or_else(|| (State::default(), own));
+            // What was needed on another way than this.
+            for n in (0..self.state.values.len()).rev() {
+                let entry = self.state.values[n];
+                if !self.known.needs[block.index()].contains(&entry.v) {
+                    self.state.values.swap_remove(n);
+                    if let At::Register(r) = entry.at {
+                        self.state.count[r as usize] -= 1;
+                    }
+                    if entry.home != 0 {
+                        self.state.free.push(entry.home);
+                    }
+                }
+            }
+            self.count_uses(block);
+            self.cross(block)?;
+        }
+        let steps = self.f.steps_of(block);
+        for at in steps.clone() {
+            if self.known.idle[at] {
+                continue;
+            }
+            self.held = 0;
+            self.state.free.append(&mut self.freed);
+            let (step, makes) = self.f.step(at);
+            let after = (at + 1..steps.end).find(|at| !self.known.idle[*at]);
+            self.wanted = self.wanted_by(step, &makes, after);
+            let done = match step {
+                Step::Read(var) => self.read(*var, value(makes.start)),
+                Step::Write(var, v) => self.write(*var, *v),
+                Step::Op(op) => self.op(op, makes, (block, after)),
+                Step::End(end) => self.end(block, end, next),
+                Step::Params(_) | Step::Param(..) | Step::To(_) => Ok(()),
+            };
+            done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
+        }
+        Ok(())
+    }
+
+    /// How often the block uses each value, and which ones what comes behind
+    /// it needs.
+    fn count_uses(&mut self, block: Block) {
+        self.stamp += 1;
+        for at in self.f.steps_of(block).filter(|at| !self.known.idle[*at]) {
+            self.f.step(at).0.each_use(|v| self.here[v.index()] += 1);
+        }
+        let (known, beyond, stamp) = (&self.known, &mut self.beyond, self.stamp);
+        known.each_way(self.f, block, |to| {
+            if known.from[to.index()] == Some(block) || known.rejoined[to.index()] {
+                for v in &known.needs[to.index()] {
+                    beyond[v.index()] = stamp;
+                }
+            }
+        });
+    }
+
+    /// The register of the variable the next step writes what `step` makes
+    /// to, where nobody needs what the variable was once `step` is done.
+    fn wanted_by(&self, step: &Step, makes: &Range<u32>, after: Option<usize>) -> Option<Any> {
+        let (Step::Op(_), Some(Step::Write(var, v))) = (step, after.map(|at| self.f.step(at).0))
+        else {
+            return None;
+        };
+        if v.index() != makes.start as usize {
+            return None;
+        }
+        let r = self.kept(*var)?;
+        let mut here = Vec::new();
+        step.each_use(|v| here.push(v));
+        let needed = |e: &Entry| {
+            let own = here.iter().filter(|v| **v == e.v).count();
+            e.at == At::Variable(*var) && self.left(e.v) as usize > own
+        };
+        (!self.state.values.iter().any(needed)).then_some(r)
+    }
+
+    /// From here on the registers are those of `to`'s region, and what is
+    /// asked for from there on is where it is there.
+    fn cross(&mut self, to: Block) -> Result<(), Defect> {
+        let (old, new) = (self.region, self.regions.of[to.index()]);
+        if old == new {
+            return Ok(());
+        }
+        let (old, new) = (self.regions.all[old].clone(), self.regions.all[new].clone());
+        let needed = |this: &Self, var: Variable| {
+            let is = |e: &Entry| e.at == At::Variable(var) && this.left(e.v) > 0;
+            this.known.is_live(to, var) || this.state.values.iter().any(is)
+        };
+        for (var, r) in &old.kept {
+            if new.register(*var).is_none() && old.stale.contains(var) && needed(self, *var) {
+                self.store_any(home(self.variables[var.index()]), *r);
+            }
+        }
+        let mut moves = Vec::new();
+        for (var, r) in &new.kept {
+            if needed(self, *var) {
+                moves.push((*r, self.variable(*var)));
+            }
+        }
+        // A value in a register that is a variable's from here on goes home.
+        for (_, r) in &new.kept {
+            self.give_up(*r);
+        }
+        self.moves(moves)?;
+        self.state
+            .variables
+            .retain(|(var, _)| new.register(*var).is_none());
+        self.region = self.regions.of[to.index()];
+        Ok(())
+    }
+
+    fn jump(&mut self, to: To) {
+        let at = self.asm.jmp(0);
+        self.jumps.push((at, to));
+    }
+
+    fn jump_if(&mut self, cc: Cc, to: To) {
+        let at = self.asm.jcc(cc, 0);
+        self.jumps.push((at, to));
+    }
+
+    /// Where a jump from here, the end of `block`, to a block goes: past what
+    /// lies between the two, where that block cannot do it itself.
+    fn way(&mut self, block: Block, to: Block) -> To {
+        if self.known.from[to.index()] == Some(block) {
+            return To::Block(to);
+        }
+        if self.known.rejoined[to.index()] {
+            self.back.push((self.state.clone(), self.region, to));
+            return To::Back(self.back.len() - 1);
+        }
+        match self.regions.of[to.index()] == self.region {
+            true => To::Block(to),
+            false => To::Across(self.region, to),
+        }
+    }
+
+    /// Say where a block that is rejoined finds what it needs: where it is
+    /// now, at the end of the warm way in. What only a cold way could leave
+    /// elsewhere, or a home of this way's own has, comes to a register.
+    fn settle(&mut self, to: Block) -> Result<State, Defect> {
+        let needs = self.known.needs[to.index()].clone();
+        for v in &needs {
+            if let Some(At::Register(r)) = self.entry(*v).map(|n| self.state.values[n].at) {
+                self.hold(r);
+            }
+        }
+        let mut state = State {
+            free: self.state.free.clone(),
+            ..State::default()
+        };
+        for v in needs {
+            let Some(n) = self.entry(v) else {
+                // An argument that came on the stack lies there all along.
+                match self.homes[v.index()] {
+                    0 => return Err(format!("{v:?} is not known")),
+                    _ => continue,
+                }
+            };
+            let at = match self.state.values[n].at {
+                At::Register(r) => At::Register(r),
+                At::Variable(var)
+                    if self.known.steady[var.index()] || !self.known.written_aside[var.index()] =>
+                {
+                    At::Variable(var)
+                }
+                _ => {
+                    let from = self.place(v)?;
+                    let r = self.free(self.f.type_of(v) == Type::F64)?;
+                    self.move_any(r, from)?;
+                    let n = self.entry(v).ok_or("a value that got lost")?;
+                    self.state.values[n].at = At::Register(r);
+                    self.state.count[r as usize] += 1;
+                    At::Register(r)
+                }
+            };
+            if let At::Register(r) = at {
+                state.count[r as usize] += 1;
+            }
+            state.values.push(Entry { v, at, home: 0 });
+        }
+        Ok(state)
+    }
+
+    /// Bring what a block that is rejoined needs to where it finds it.
+    fn meet(&mut self, to: Block) -> Result<(), Defect> {
+        let fixed = self.fixed[to.index()].clone();
+        let fixed = fixed.ok_or("a way back to a block that was not made")?;
+        let mut moves = Vec::new();
+        for entry in &fixed.values {
+            if let At::Register(r) = entry.at {
+                moves.push((r, self.place(entry.v)?));
+            }
+        }
+        self.moves(moves)
+    }
+
+    fn end(&mut self, block: Block, end: &End, next: Option<Block>) -> Result<(), Defect> {
+        let end = self.going(end);
+        let mut flags = None;
+        match &end {
+            End::Jump(to, with) => self.pass(*to, with)?,
+            End::Branch(c, ..) => flags = Some(self.flags(*c)?),
+            End::Return(with) => return self.leave(with),
+            End::Table(n, ..) => self.table(*n)?,
+        }
+        // Moves from here on touch no flags.
+        self.held = 0;
+        self.state.free.append(&mut self.freed);
+        let mut on = Vec::new();
+        end.each_way(|to| {
+            if self.known.from[to.index()] == Some(block) {
+                on.push(to);
+            }
+        });
+        for to in &on {
+            if self.known.rejoined[to.index()] {
+                let state = self.settle(*to)?;
+                self.fixed[to.index()] = Some(state.clone());
+                self.there[to.index()] = Some((state, self.region));
+            }
+        }
+        for to in on {
+            if !self.known.rejoined[to.index()] {
+                self.there[to.index()] = Some((self.state.clone(), self.region));
+            }
+        }
+        let last = match (&end, flags) {
+            (End::Jump(to, _), _) => Some(*to),
+            (End::Branch(_, then, other), Some(flags)) => {
+                self.branch(flags, block, *then, *other, next)
+            }
+            (End::Table(_, default, to), _) => {
+                self.by_table(block, *default, to);
+                None
+            }
+            _ => None,
+        };
+        if let Some(to) = last {
+            if self.known.from[to.index()] != Some(block) {
+                self.held = 0;
+                self.cross(to)?;
+                if self.known.rejoined[to.index()] {
+                    self.meet(to)?;
+                }
+            }
+            if Some(to) != next {
+                self.jump(To::Block(to));
+            }
+        }
+        Ok(())
+    }
+
+    /// An end whose ways go past the blocks that only go on.
+    fn going(&self, end: &End) -> End {
+        let on = |to: &Block| self.known.goes(*to);
+        match end {
+            End::Jump(to, with) => End::Jump(on(to), with.clone()),
+            End::Branch(c, then, other) => End::Branch(*c, on(then), on(other)),
+            End::Table(n, default, to) => End::Table(*n, on(default), to.iter().map(on).collect()),
+            End::Return(with) => End::Return(with.clone()),
+        }
+    }
+
+    /// Jumps where the flags say so; the block that is left, which is gone on
+    /// in from here.
+    fn branch(
+        &mut self,
+        flags: Flags,
+        block: Block,
+        then: Block,
+        other: Block,
+        next: Option<Block>,
+    ) -> Option<Block> {
+        let (yes, no) = match flags {
+            Flags::One(cc) => (cc, cc.otherwise()),
+            Flags::Equal => {
+                let to = self.way(block, other);
+                self.jump_if(Cc::P, to);
+                (Cc::E, Cc::Ne)
+            }
+            Flags::NotEqual => {
+                let to = self.way(block, then);
+                self.jump_if(Cc::P, to);
+                (Cc::Ne, Cc::E)
+            }
+        };
+        if Some(then) == next {
+            let to = self.way(block, other);
+            self.jump_if(no, to);
+            return Some(then);
+        }
+        let to = self.way(block, then);
+        self.jump_if(yes, to);
+        Some(other)
+    }
+
+    /// What a block takes goes to the homes of its parameters.
+    fn pass(&mut self, to: Block, with: &[Value]) -> Result<(), Defect> {
+        let takes = self.f.takes(to).to_vec();
+        let mut moves = Vec::new();
+        for (param, v) in takes.into_iter().zip(with) {
+            if self.known.uses[param.index()] == 0 {
+                self.used(*v);
+                continue;
+            }
+            // Each is in hand before any is written: it may be one of them.
+            let from = match self.place(*v)? {
+                Place::Mem(_) if self.f.type_of(*v) == Type::F64 => Place::Xmm(self.xmm(*v)?),
+                Place::Mem(_) => Place::Reg(self.reg(*v)?),
+                Place::Reg(r) => {
+                    self.hold(r.0);
+                    Place::Reg(r)
+                }
+                Place::Xmm(x) => {
+                    self.hold(any(x));
+                    Place::Xmm(x)
+                }
+                constant => constant,
+            };
+            moves.push((param, from, *v));
+        }
+        for (param, from, _) in &moves {
+            let at = home(self.home_of(*param));
+            self.put(at, Size::Q, *from)?;
+        }
+        for (.., v) in moves {
+            self.used(v);
+        }
+        Ok(())
+    }
+
+    /// Write to memory what is in a register or a constant.
+    fn put(&mut self, to: Mem, size: Size, from: Place) -> Result<(), Defect> {
+        let n = match from {
+            Place::Reg(r) => {
+                self.asm.store(size, to, r);
+                return Ok(());
+            }
+            Place::Xmm(x) => {
+                self.asm.fstore(to, x);
+                return Ok(());
+            }
+            Place::Int(n) => n,
+            Place::Float(bits) => bits as i64,
+            Place::Mem(_) => return Err("from memory to memory".to_string()),
+        };
+        match (size, i32::try_from(n)) {
+            (Size::Q, Err(_)) => {
+                self.asm.mov_i(SPARE, n);
+                self.asm.store(Size::Q, to, SPARE);
+            }
+            _ => self.asm.store_i(size, to, n as i32),
+        }
+        Ok(())
+    }
+
+    /// Which way of a table is meant, in a register of its own.
+    fn table(&mut self, n: Value) -> Result<(), Defect> {
+        // It is gone before anything else is moved: `R11` has it.
+        match self.place(n)? {
+            Place::Reg(r) => self.asm.widen_d(SPARE, r),
+            Place::Mem(at) => self.asm.load(Size::D, SPARE, at),
+            Place::Int(n) => self.asm.mov_i(SPARE, i64::from(n as u32)),
+            _ => return Err("a table by a float".to_string()),
+        }
+        self.used(n);
+        Ok(())
+    }
+
+    fn by_table(&mut self, block: Block, default: Block, to: &[Block]) {
+        self.asm.alu_i(Alu::Cmp, Size::D, SPARE, to.len() as i32);
+        let default = self.way(block, default);
+        self.jump_if(Cc::Ae, default);
+        // `RAX` makes room for the table's address, and has its own back
+        // where it goes on.
+        let ways: Vec<To> = to.iter().map(|to| self.way(block, *to)).collect();
+        self.asm.store(Size::Q, home(self.aside), Reg::RAX);
+        let table = self.asm.lea_here(Reg::RAX, 0);
+        self.asm.load_signed(
+            SPARE,
+            Mem {
+                base: Reg::RAX,
+                index: Some((SPARE, 2)),
+                disp: 0,
+            },
+        );
+        self.asm.alu(Alu::Add, Size::Q, SPARE, Reg::RAX);
+        self.asm.load(Size::Q, Reg::RAX, home(self.aside));
+        self.asm.jmp_to(SPARE);
+        self.tables.push((table, ways));
+    }
+
+    fn leave(&mut self, with: &[Value]) -> Result<(), Defect> {
+        let mut moves = Vec::new();
+        let mut ints = [Reg::RAX, Reg::RDX].into_iter();
+        let mut floats = [Xmm(0), Xmm(1)].into_iter();
+        for v in with {
+            let to = match self.f.type_of(*v) {
+                Type::F64 => floats.next().map(any),
+                _ => ints.next().map(|r| r.0),
+            };
+            moves.push((to.ok_or("more results than two")?, self.place(*v)?));
+        }
+        self.moves(moves)?;
+        // One way out for all, where it is long.
+        if let Some(at) = self.left_at.filter(|_| self.saved.len() > 1) {
+            let from = self.asm.jmp(0);
+            return self.tell(from, at);
+        }
+        self.left_at = Some(self.asm.code.len());
+        for (r, at) in self.saved.clone() {
+            match register(r) {
+                Place::Xmm(x) => self.asm.fload(x, home(at)),
+                _ => self.asm.load(Size::Q, Reg(r), home(at)),
+            }
+        }
+        self.asm.leave();
+        self.asm.ret();
+        Ok(())
+    }
+
+    /// All of these at once: what one is moved from may be what another is
+    /// moved to.
+    fn moves(&mut self, mut moves: Vec<(Any, Place)>) -> Result<(), Defect> {
+        let from = |place: &Place| match place {
+            Place::Reg(r) => Some(r.0),
+            Place::Xmm(x) => Some(any(*x)),
+            _ => None,
+        };
+        moves.retain(|(to, place)| from(place) != Some(*to));
+        loop {
+            // One whose register nobody waits for.
+            let waited = |to: Any| moves.iter().any(|(_, place)| from(place) == Some(to));
+            let one = moves
+                .iter()
+                .position(|(to, place)| from(place).is_some() && !waited(*to));
+            match one {
+                Some(n) => {
+                    let (to, place) = moves.swap_remove(n);
+                    self.move_any(to, place)?;
+                }
+                // They wait for each other: one of them steps aside.
+                None => match moves.iter().find(|(_, place)| from(place).is_some()) {
+                    Some((to, _)) => {
+                        let (to, float) = (*to, *to >= 16);
+                        let aside = if float { any(SPARE_FLOAT) } else { SPARE.0 };
+                        self.move_any(aside, register(to))?;
+                        for (_, place) in &mut moves {
+                            if from(place) == Some(to) {
+                                *place = register(aside);
+                            }
+                        }
+                    }
+                    None => break,
+                },
+            }
+        }
+        for (to, place) in moves {
+            self.move_any(to, place)?;
+        }
+        Ok(())
+    }
+
+    fn move_any(&mut self, to: Any, from: Place) -> Result<(), Defect> {
+        match register(to) {
+            Place::Xmm(x) => self.move_to_float(x, from),
+            _ => self.move_to(Reg(to), from),
+        }
+    }
+
+    // ----- variables -------------------------------------------------------------
+
+    fn read(&mut self, var: Variable, v: Value) -> Result<(), Defect> {
+        if self.known.same[v.index()].is_some() {
+            return Ok(());
+        }
+        let far = self.known.far[v.index()];
+        self.state.values.push(Entry {
+            v,
+            at: At::Variable(var),
+            home: 0,
+        });
+        if far {
+            let r = match self.f.type_of(v) {
+                Type::F64 => any(self.xmm(v)?),
+                _ => self.reg(v)?.0,
+            };
+            let at = self.home_of(v);
+            self.store_any(home(at), r);
+        }
+        if self.left(v) == 0 {
+            self.state.values.pop();
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, var: Variable, v: Value) -> Result<(), Defect> {
+        if self.variable_of(v) == Some(var) {
+            self.used(v);
+            return Ok(());
+        }
+        // What was read of it before and is still needed.
+        let is = At::Variable(var);
+        let older = |e: &Entry| e.at == is && self.left(e.v) > 0;
+        let kept = self.kept(var);
+        if self.state.values.iter().any(older) {
+            let r = match self.variable(var) {
+                Place::Reg(r) if kept.is_none() => r.0,
+                Place::Xmm(x) if kept.is_none() => any(x),
+                from => {
+                    // Not over what is written.
+                    match self.place(v)? {
+                        Place::Reg(r) => self.hold(r.0),
+                        Place::Xmm(x) => self.hold(any(x)),
+                        _ => {}
+                    }
+                    let r = self.free(self.f.variables()[var.index()] == Type::F64)?;
+                    self.move_any(r, from)?;
+                    r
+                }
+            };
+            self.hold(r);
+            for entry in &mut self.state.values {
+                if entry.at == is {
+                    entry.at = At::Register(r);
+                    self.state.count[r as usize] += 1;
+                }
+            }
+        }
+        if let Some(r) = kept {
+            let from = self.place(v)?;
+            if from != register(r) {
+                self.move_any(r, from)?;
+            } else if let Some(n) = self.entry(v).filter(|_| self.left(v) > 1) {
+                // It was made there, and is the variable's word from here on.
+                self.state.values[n].at = At::Variable(var);
+                self.state.count[r as usize] -= 1;
+            }
+            self.used(v);
+            return Ok(());
+        }
+        self.state.variables.retain(|(x, _)| *x != var);
+        let from = match self.place(v)? {
+            Place::Mem(_) if self.f.type_of(v) == Type::F64 => Place::Xmm(self.xmm(v)?),
+            Place::Mem(_) => Place::Reg(self.reg(v)?),
+            from => from,
+        };
+        self.put(home(self.variables[var.index()]), Size::Q, from)?;
+        // The register has it too, for as long as that is not another
+        // variable's own, which may be written to.
+        match from {
+            Place::Reg(r) if !self.is_kept(r.0) => self.state.variables.push((var, r.0)),
+            Place::Xmm(x) if !self.is_kept(any(x)) => self.state.variables.push((var, any(x))),
+            _ => {}
+        }
+        self.used(v);
+        Ok(())
+    }
+
+    // ----- questions ---------------------------------------------------------------
+
+    /// The flags say whether `c` is not zero.
+    fn flags(&mut self, c: Value) -> Result<Flags, Defect> {
+        match self.asked.take() {
+            Some((v, asked)) if v == c => {
+                self.used(c);
+                self.ask(asked)
+            }
+            _ => {
+                let size = size(self.f.type_of(c));
+                match self.operand(c)? {
+                    Place::Mem(at) => self.asm.alu_i_to_m(Alu::Cmp, size, at, 0),
+                    Place::Int(n) => {
+                        self.asm.mov_i(SPARE, n);
+                        self.asm.test(size, SPARE, SPARE);
+                    }
+                    Place::Reg(r) => self.asm.test(size, r, r),
+                    _ => return Err("a float asked whether it is zero".to_string()),
+                }
+                self.used(c);
+                Ok(Flags::One(Cc::Ne))
+            }
+        }
+    }
+
+    fn ask(&mut self, asked: Asked) -> Result<Flags, Defect> {
+        match asked {
+            Asked::Answered(cc) => Ok(Flags::One(cc)),
+            Asked::IntAndConstant(how, x, n) => self.compare(how, x, n),
+            Asked::Ints(how, x, y) => {
+                if let Place::Int(n) = self.place(y)? {
+                    self.used(y);
+                    return self.compare(how, x, n);
+                }
+                if let Place::Int(n) = self.place(x)? {
+                    self.used(x);
+                    return self.compare(turned(how), y, n);
+                }
+                let size = size(self.f.type_of(x));
+                let a = self.reg(x)?;
+                match self.operand(y)? {
+                    Place::Mem(at) => self.asm.alu_m(Alu::Cmp, size, a, at),
+                    Place::Reg(b) => self.asm.alu(Alu::Cmp, size, a, b),
+                    _ => return Err("an int compared with a float".to_string()),
+                }
+                self.used(x);
+                self.used(y);
+                Ok(Flags::One(cc(how)))
+            }
+            Asked::Floats(how, x, y) => {
+                // Less is said as greater, so that no order says no.
+                let (x, y, flags) = match how {
+                    FloatCC::Equal => (x, y, Flags::Equal),
+                    FloatCC::NotEqual => (x, y, Flags::NotEqual),
+                    FloatCC::LessThan => (y, x, Flags::One(Cc::A)),
+                    FloatCC::LessThanOrEqual => (y, x, Flags::One(Cc::Ae)),
+                    FloatCC::GreaterThan => (x, y, Flags::One(Cc::A)),
+                    FloatCC::GreaterThanOrEqual => (x, y, Flags::One(Cc::Ae)),
+                    FloatCC::Unordered => (x, y, Flags::One(Cc::P)),
+                };
+                let a = self.xmm(x)?;
+                match self.float_operand(y)? {
+                    Place::Mem(at) => self.asm.fcmp_m(a, at),
+                    Place::Xmm(b) => self.asm.fcmp(a, b),
+                    _ => return Err("a float compared with an int".to_string()),
+                }
+                self.used(x);
+                self.used(y);
+                Ok(flags)
+            }
+        }
+    }
+
+    /// The flags of an int and a constant.
+    fn compare(&mut self, how: IntCC, x: Value, n: i64) -> Result<Flags, Defect> {
+        let ty = self.f.type_of(x);
+        let (size, n) = (size(ty), narrow(ty, n));
+        match (self.place(x)?, i32::try_from(n)) {
+            (Place::Mem(at), Ok(n)) if self.left(x) == 1 => {
+                self.asm.alu_i_to_m(Alu::Cmp, size, at, n);
+            }
+            (_, Ok(0)) => {
+                let a = self.reg(x)?;
+                self.asm.test(size, a, a);
+            }
+            (_, Ok(n)) => {
+                let a = self.reg(x)?;
+                self.asm.alu_i(Alu::Cmp, size, a, n);
+            }
+            (_, Err(_)) => {
+                let a = self.reg(x)?;
+                self.asm.mov_i(SPARE, n);
+                self.asm.alu(Alu::Cmp, size, a, SPARE);
+            }
+        }
+        self.used(x);
+        Ok(Flags::One(cc(how)))
+    }
+
+    /// The second of two floats, from memory where it is there and nobody
+    /// asks for it again soon.
+    fn float_operand(&mut self, v: Value) -> Result<Place, Defect> {
+        match self.place(v)? {
+            Place::Mem(at) if self.left(v) == 1 => Ok(Place::Mem(at)),
+            _ => self.xmm(v).map(Place::Xmm),
+        }
+    }
+
+    /// A question: left for the step that asks it, where that is the next
+    /// one, or a value of its own.
+    fn question(&mut self, v: Value, asked: Asked, after: Option<usize>) -> Result<(), Defect> {
+        let next = after.map(|at| self.f.step(at).0);
+        let is_next = match next {
+            Some(Step::End(End::Branch(c, ..))) => *c == v,
+            Some(Step::Op(Op::Select(c, ..))) => *c == v,
+            _ => false,
+        };
+        if is_next && self.known.uses[v.index()] == 1 {
+            self.asked = Some((v, asked));
+            return Ok(());
+        }
+        let flags = self.ask(asked)?;
+        // Nothing from here on touches the flags.
+        let to = self.target()?;
+        match flags {
+            Flags::One(cc) => self.asm.set(cc, to),
+            Flags::Equal | Flags::NotEqual => {
+                let (a, b, both) = match flags {
+                    Flags::Equal => (Cc::E, Cc::Np, Alu::And),
+                    _ => (Cc::Ne, Cc::P, Alu::Or),
+                };
+                self.asm.set(a, to);
+                self.asm.set(b, SPARE);
+                self.asm.alu(both, Size::D, to, SPARE);
+            }
+        }
+        self.make(v, to.0);
+        Ok(())
+    }
+
+    // ----- operations ----------------------------------------------------------------
+
+    fn alu(&mut self, op: Alu, size: Size, to: Reg, with: Place) -> Result<(), Defect> {
+        match with {
+            Place::Reg(r) => self.asm.alu(op, size, to, r),
+            Place::Mem(at) => self.asm.alu_m(op, size, to, at),
+            Place::Int(n) => self.asm.alu_i(op, size, to, n as i32),
+            _ => return Err("an int put together with a float".to_string()),
+        }
+        Ok(())
+    }
+
+    /// Which of two goes first, where it does not matter to the result: one
+    /// that is lost anyway, and a constant last.
+    fn in_order(&self, x: Value, y: Value) -> (Value, Value) {
+        let constant = |v: Value| matches!(self.known.same[v.index()], Some(Same::Int(_)));
+        let turn = match (constant(x), constant(y)) {
+            (true, false) => true,
+            (false, false) => !self.is_last(x) && self.is_last(y),
+            _ => false,
+        };
+        if turn {
+            (y, x)
+        } else {
+            (x, y)
+        }
+    }
+
+    fn op(
+        &mut self,
+        op: &Op,
+        makes: Range<u32>,
+        (block, after): (Block, Option<usize>),
+    ) -> Result<(), Defect> {
+        let v = value(makes.start);
+        match op {
+            Op::Int(..) | Op::Float(_) => {}
+            Op::IntOp(IntOp::Div | IntOp::Rem, x, y) => {
+                let to = self.divide(*x, *y, matches!(op, Op::IntOp(IntOp::Div, ..)))?;
+                self.make(v, to.0);
+            }
+            Op::IntOp(op, x, y) => {
+                let size = match self.f.type_of(*x) {
+                    Type::I64 => Size::Q,
+                    _ => Size::D,
+                };
+                let (op, turns) = match op {
+                    IntOp::Add => (Alu::Add, true),
+                    IntOp::And => (Alu::And, true),
+                    IntOp::Or => (Alu::Or, true),
+                    _ => (Alu::Sub, false),
+                };
+                let (x, y) = if turns {
+                    self.in_order(*x, *y)
+                } else {
+                    (*x, *y)
+                };
+                let with = self.operand(y)?;
+                let to = match (op, self.place(x)?, with) {
+                    // The sum in a third register.
+                    (Alu::Add, Place::Reg(base), Place::Reg(index))
+                        if !self.is_last(x) && self.wanted != Some(base.0) =>
+                    {
+                        self.hold(base.0);
+                        let to = self.target()?;
+                        let index = Some((index, 0));
+                        self.asm.lea(
+                            to,
+                            Mem {
+                                base,
+                                index,
+                                disp: 0,
+                            },
+                        );
+                        self.used(x);
+                        to
+                    }
+                    _ => {
+                        let to = self.take(x)?;
+                        self.alu(op, size, to, with)?;
+                        to
+                    }
+                };
+                self.used(y);
+                self.make(v, to.0);
+            }
+            Op::IntImmOp(op, x, n) => {
+                let to = self.with_constant(*op, *x, *n)?;
+                self.make(v, to.0);
+            }
+            Op::IntNeg(x) => {
+                let to = self.take(*x)?;
+                self.asm.neg(to);
+                self.make(v, to.0);
+            }
+            Op::Checked(op, x, y) => {
+                let (x, y) = match op {
+                    CheckedOp::Sub => (*x, *y),
+                    _ => self.in_order(*x, *y),
+                };
+                let with = self.operand(y)?;
+                let to = match (op, with) {
+                    (CheckedOp::Mul, Place::Int(n)) => {
+                        let from = self.reg(x)?;
+                        self.used(x);
+                        let to = self.target()?;
+                        self.asm.imul_i(to, from, n as i32);
+                        to
+                    }
+                    (CheckedOp::Mul, with) => {
+                        let to = self.take(x)?;
+                        match with {
+                            Place::Mem(at) => self.asm.imul_m(to, at),
+                            Place::Reg(r) => self.asm.imul(to, r),
+                            _ => return Err("an int times a float".to_string()),
+                        }
+                        to
+                    }
+                    (op, with) => {
+                        let to = self.take(x)?;
+                        let is = if *op == CheckedOp::Add {
+                            Alu::Add
+                        } else {
+                            Alu::Sub
+                        };
+                        self.alu(is, Size::Q, to, with)?;
+                        to
+                    }
+                };
+                self.used(y);
+                self.make(v, to.0);
+                // The register that was wanted was for the result.
+                self.wanted = None;
+                let over = value(makes.start + 1);
+                if self.known.uses[over.index()] > 0 {
+                    self.question(over, Asked::Answered(Cc::O), after)?;
+                }
+            }
+            Op::FloatOp(op, x, y) => {
+                let (op, turns) = match op {
+                    FloatOp::Add => (Sse::Add, true),
+                    FloatOp::Mul => (Sse::Mul, true),
+                    FloatOp::Sub => (Sse::Sub, false),
+                    FloatOp::Div => (Sse::Div, false),
+                };
+                let (x, y) = if turns {
+                    self.in_order(*x, *y)
+                } else {
+                    (*x, *y)
+                };
+                let with = self.float_operand(y)?;
+                let to = self.take_xmm(x)?;
+                self.sse(op, to, with)?;
+                self.used(y);
+                self.make(v, any(to));
+            }
+            Op::Sqrt(x) => {
+                let with = self.float_operand(*x)?;
+                let to = self.target_xmm()?;
+                self.sse(Sse::Sqrt, to, with)?;
+                self.used(*x);
+                self.make(v, any(to));
+            }
+            Op::FloatNeg(x) => {
+                let to = self.take_xmm(*x)?;
+                self.asm.mov_i(SPARE, i64::MIN);
+                self.asm.fbits(SPARE_FLOAT, SPARE);
+                self.asm.fxor(to, SPARE_FLOAT);
+                self.make(v, any(to));
+            }
+            Op::IntCmp(how, x, y) => self.question(v, Asked::Ints(*how, *x, *y), after)?,
+            Op::IntCmpImm(how, x, n) => {
+                self.question(v, Asked::IntAndConstant(*how, *x, *n), after)?;
+            }
+            Op::FloatCmp(how, x, y) => self.question(v, Asked::Floats(*how, *x, *y), after)?,
+            Op::ToFloat(x) => {
+                let from = self.reg(*x)?;
+                let to = self.target_xmm()?;
+                self.asm.fzero(to);
+                self.asm.float_of(to, from);
+                self.used(*x);
+                self.make(v, any(to));
+            }
+            Op::Bits(Type::F64, x) => {
+                let from = self.operand(*x)?;
+                let to = self.target_xmm()?;
+                match from {
+                    Place::Mem(at) => self.asm.fload(to, at),
+                    Place::Reg(r) => self.asm.fbits(to, r),
+                    Place::Int(n) => self.float(to, n as u64),
+                    _ => return Err("the bits of a float as a float".to_string()),
+                }
+                self.used(*x);
+                self.make(v, any(to));
+            }
+            Op::Bits(_, x) => {
+                let from = self.place(*x)?;
+                if let Place::Xmm(x) = from {
+                    self.hold(any(x));
+                }
+                let to = self.target()?;
+                match from {
+                    Place::Xmm(x) => self.asm.bits(to, x),
+                    Place::Mem(at) => self.asm.load(Size::Q, to, at),
+                    Place::Float(n) => self.asm.mov_i(to, n as i64),
+                    _ => return Err("the bits of an int as an int".to_string()),
+                }
+                self.used(*x);
+                self.make(v, to.0);
+            }
+            Op::Widen(_, x) => {
+                let from = self.place(*x)?;
+                let narrow = size(self.f.type_of(*x));
+                let to = match self.is_last(*x) && self.wanted.is_none() {
+                    true => self.take(*x)?,
+                    false => {
+                        if let Place::Reg(r) = from {
+                            self.hold(r.0);
+                        }
+                        let to = self.target()?;
+                        self.used(*x);
+                        to
+                    }
+                };
+                match (from, narrow) {
+                    (Place::Reg(r), Size::B) => self.asm.widen_b(to, r),
+                    (Place::Reg(r), _) => self.asm.widen_d(to, r),
+                    (Place::Mem(at), Size::B) => self.asm.load_b(to, at),
+                    (Place::Mem(at), _) => self.asm.load(Size::D, to, at),
+                    (Place::Int(n), Size::B) => self.asm.mov_i(to, i64::from(n as u8)),
+                    (Place::Int(n), _) => self.asm.mov_i(to, i64::from(n as u32)),
+                    _ => return Err("a float made wider".to_string()),
+                }
+                self.make(v, to.0);
+            }
+            Op::Narrow(_, x) => {
+                // The same word: what lies above a narrow int says nothing.
+                match self.variable_of(*x) {
+                    Some(var) => self.read(var, v)?,
+                    None => {
+                        let from = self.reg(*x)?;
+                        self.make(v, from.0);
+                    }
+                }
+                self.used(*x);
+            }
+            Op::Select(c, x, y) => self.select(v, *c, *x, *y)?,
+            Op::Load(ty, at, on) => {
+                let from = Mem::at(self.reg(*at)?, *on);
+                self.used(*at);
+                if *ty == Type::F64 {
+                    let to = self.target_xmm()?;
+                    self.asm.fload(to, from);
+                    self.make(v, any(to));
+                    return Ok(());
+                }
+                let to = self.target()?;
+                match ty {
+                    Type::I8 => self.asm.load_b(to, from),
+                    ty => self.asm.load(size(*ty), to, from),
+                }
+                self.make(v, to.0);
+            }
+            Op::Load16(at, on) | Op::Load32(at, on) => {
+                let from = Mem::at(self.reg(*at)?, *on);
+                self.used(*at);
+                let to = self.target()?;
+                match op {
+                    Op::Load16(..) => self.asm.load_w(to, from),
+                    _ => self.asm.load(Size::D, to, from),
+                }
+                self.make(v, to.0);
+            }
+            Op::Store(x, at, on) => {
+                let to = Mem::at(self.reg(*at)?, *on);
+                let from = self.in_hand(*x)?;
+                self.put(to, size(self.f.type_of(*x)), from)?;
+                self.used(*x);
+                self.used(*at);
+            }
+            Op::SlotLoad(slot, on) => {
+                let to = self.target()?;
+                self.asm
+                    .load(Size::Q, to, home(self.slots[slot.index()] + on));
+                self.make(v, to.0);
+            }
+            Op::SlotStore(x, slot, on) => {
+                let from = self.in_hand(*x)?;
+                self.put(home(self.slots[slot.index()] + on), Size::Q, from)?;
+                self.used(*x);
+            }
+            Op::Call(func, with) => {
+                let (callee, sig) = self.f.callees()[func.index()];
+                let sig = self.f.signatures()[sig.index()].clone();
+                self.call(Target::Function(callee), &sig, with, makes, (block, after))?;
+            }
+            Op::CallAt(sig, at, with) => {
+                let sig = self.f.signatures()[sig.index()].clone();
+                self.call(Target::At(*at), &sig, with, makes, (block, after))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a value is that is written to memory: a register or a constant.
+    fn in_hand(&mut self, v: Value) -> Result<Place, Defect> {
+        match self.place(v)? {
+            Place::Int(n) => Ok(Place::Int(n)),
+            Place::Float(n) => Ok(Place::Float(n)),
+            _ if self.f.type_of(v) == Type::F64 => self.xmm(v).map(Place::Xmm),
+            _ => self.reg(v).map(Place::Reg),
+        }
+    }
+
+    fn sse(&mut self, op: Sse, to: Xmm, with: Place) -> Result<(), Defect> {
+        match with {
+            Place::Xmm(x) => self.asm.sse(op, to, x),
+            Place::Mem(at) => self.asm.sse_m(op, to, at),
+            _ => return Err("a float put together with an int".to_string()),
+        }
+        Ok(())
+    }
+
+    /// An int and a constant: the register the result is in.
+    fn with_constant(&mut self, op: IntImmOp, x: Value, n: i64) -> Result<Reg, Defect> {
+        let ty = self.f.type_of(x);
+        let n = narrow(ty, n);
+        let size = if ty == Type::I64 { Size::Q } else { Size::D };
+        let short = i32::try_from(n).ok();
+        match op {
+            IntImmOp::Add => {
+                let own = self.place(x)? == self.wanted.map_or(Place::Int(0), register);
+                if let (Place::Reg(base), Some(disp), false) =
+                    (self.place(x)?, short, self.is_last(x) || own)
+                {
+                    self.hold(base.0);
+                    let to = self.target()?;
+                    self.asm.lea(to, Mem::at(base, disp));
+                    self.used(x);
+                    return Ok(to);
+                }
+            }
+            IntImmOp::Mul => {
+                if n > 0 && n.count_ones() == 1 {
+                    let to = self.take(x)?;
+                    if n > 1 {
+                        self.asm.shl(to, n.trailing_zeros() as u8);
+                    }
+                    return Ok(to);
+                }
+                if let Some(n) = short {
+                    let from = self.reg(x)?;
+                    self.used(x);
+                    let to = self.target()?;
+                    self.asm.imul_i(to, from, n);
+                    return Ok(to);
+                }
+                let to = self.take(x)?;
+                self.asm.mov_i(SPARE, n);
+                self.asm.imul(to, SPARE);
+                return Ok(to);
+            }
+            IntImmOp::ShiftDown => {
+                let to = self.take(x)?;
+                if n > 0 {
+                    self.asm.shr(to, n as u8);
+                }
+                return Ok(to);
+            }
+            IntImmOp::Or | IntImmOp::Xor => {}
+        }
+        let to = self.take(x)?;
+        let op = match op {
+            IntImmOp::Add => Alu::Add,
+            IntImmOp::Or => Alu::Or,
+            _ => Alu::Xor,
+        };
+        match short {
+            Some(n) => self.asm.alu_i(op, size, to, n),
+            None => {
+                self.asm.mov_i(SPARE, n);
+                self.asm.alu(op, size, to, SPARE);
+            }
+        }
+        Ok(to)
+    }
+
+    /// Nothing that is still needed is in the register: it goes to another
+    /// one where there is one, and home where there is none.
+    fn clear(&mut self, r: Reg) {
+        let open = |x: &Reg| {
+            let n = x.0 as usize;
+            !self.held(x.0) && self.state.count[n] == 0 && !self.holds_variable(x.0)
+        };
+        let is = |e: &Entry| e.at == At::Register(r.0) && self.left(e.v) > 0;
+        if self.state.values.iter().any(is) {
+            if let Some(to) = GENERAL.into_iter().filter(|x| *x != r).find(open) {
+                self.asm.mov(to, r);
+                for entry in &mut self.state.values {
+                    if entry.at == At::Register(r.0) {
+                        entry.at = At::Register(to.0);
+                    }
+                }
+                self.state.count[to.0 as usize] = self.state.count[r.0 as usize];
+                self.state.count[r.0 as usize] = 0;
+            }
+        }
+        self.give_up(r.0);
+    }
+
+    /// By a constant: a product's upper half says how often it goes, and a
+    /// division takes three times as long (Granlund and Montgomery; the number
+    /// is found as Warren does).
+    fn divide_by(&mut self, x: Value, by: i64, whole: bool) -> Result<Reg, Defect> {
+        let from = self.reg(x)?;
+        let size = by.unsigned_abs();
+        if size.is_power_of_two() {
+            let power = size.trailing_zeros() as u8;
+            let to = self.free_reg()?;
+            match (power, whole) {
+                (0, true) => self.asm.mov(to, from),
+                (0, false) => self.asm.zero(to),
+                _ => {
+                    // One below zero is moved up first, so that what is cut
+                    // off is towards zero.
+                    self.asm.mov(to, from);
+                    self.asm.sar(to, 63);
+                    self.asm.shr(to, 64 - power);
+                    self.asm.alu(Alu::Add, Size::Q, to, from);
+                    if whole {
+                        self.asm.sar(to, power);
+                    } else {
+                        let mask = (size as i64).wrapping_neg();
+                        self.alu_constant(Alu::And, to, mask);
+                        self.asm.neg(to);
+                        self.asm.alu(Alu::Add, Size::Q, to, from);
+                    }
+                }
+            }
+            if whole && by < 0 {
+                self.asm.neg(to);
+            }
+            self.used(x);
+            return Ok(to);
+        }
+        // `x` stands by, out of the two registers of the product.
+        self.hold(Reg::RAX.0);
+        self.hold(Reg::RDX.0);
+        let aside = match from == Reg::RAX || from == Reg::RDX {
+            true => {
+                let to = self.free_reg()?;
+                self.asm.mov(to, from);
+                to
+            }
+            false => from,
+        };
+        self.hold(aside.0);
+        self.used(x);
+        self.clear(Reg::RAX);
+        self.clear(Reg::RDX);
+        let (times, shift) = reciprocal(by);
+        self.asm.mov_i(Reg::RAX, times);
+        self.asm.imul_whole(aside);
+        if by > 0 && times < 0 {
+            self.asm.alu(Alu::Add, Size::Q, Reg::RDX, aside);
+        } else if by < 0 && times > 0 {
+            self.asm.alu(Alu::Sub, Size::Q, Reg::RDX, aside);
+        }
+        if shift > 0 {
+            self.asm.sar(Reg::RDX, shift);
+        }
+        // Towards zero: one more where it is below.
+        self.asm.mov(SPARE, Reg::RDX);
+        self.asm.shr(SPARE, 63);
+        self.asm.alu(Alu::Add, Size::Q, Reg::RDX, SPARE);
+        if whole {
+            return Ok(Reg::RDX);
+        }
+        match i32::try_from(by) {
+            Ok(by) => self.asm.imul_i(Reg::RDX, Reg::RDX, by),
+            Err(_) => {
+                self.asm.mov_i(SPARE, by);
+                self.asm.imul(Reg::RDX, SPARE);
+            }
+        }
+        self.asm.mov(Reg::RAX, aside);
+        self.asm.alu(Alu::Sub, Size::Q, Reg::RAX, Reg::RDX);
+        Ok(Reg::RAX)
+    }
+
+    /// `to = to op n`, by way of the spare register where it has to be.
+    fn alu_constant(&mut self, op: Alu, to: Reg, n: i64) {
+        match i32::try_from(n) {
+            Ok(n) => self.asm.alu_i(op, Size::Q, to, n),
+            Err(_) => {
+                self.asm.mov_i(SPARE, n);
+                self.asm.alu(op, Size::Q, to, SPARE);
+            }
+        }
+    }
+
+    /// The machine divides `RDX:RAX`, and leaves both results there.
+    fn divide(&mut self, x: Value, y: Value, whole: bool) -> Result<Reg, Defect> {
+        if let Place::Int(by) = self.place(y)? {
+            if by != 0 && !matches!(self.place(x)?, Place::Int(_)) {
+                self.used(y);
+                return self.divide_by(x, by, whole);
+            }
+        }
+        let of = self.place(x)?;
+        if let Place::Reg(r) = of {
+            self.hold(r.0);
+        }
+        // The divisor is in neither of the two.
+        let by = match self.place(y)? {
+            Place::Reg(r) if r != Reg::RAX && r != Reg::RDX => r,
+            from => {
+                self.move_to(SPARE, from)?;
+                SPARE
+            }
+        };
+        for r in [by, Reg::RAX, Reg::RDX] {
+            self.hold(r.0);
+        }
+        self.used(x);
+        self.used(y);
+        self.clear(Reg::RAX);
+        self.clear(Reg::RDX);
+        self.move_to(Reg::RAX, of)?;
+        self.asm.cqo();
+        self.asm.idiv(by);
+        self.faults
+            .extend([Fault::DivisionByZero, Fault::DivisionOverflow]);
+        Ok(if whole { Reg::RAX } else { Reg::RDX })
+    }
+
+    /// One of two, by what the flags say.
+    fn select(&mut self, v: Value, c: Value, x: Value, y: Value) -> Result<(), Defect> {
+        // Equal floats take two flags to say so and one of two to say no, so
+        // the second value is the one that is put over the first.
+        let equal = matches!(self.asked, Some((q, Asked::Floats(FloatCC::Equal, ..))) if q == c);
+        let (over, under) = if equal { (y, x) } else { (x, y) };
+        // The question is read after the first of the two is where the result
+        // goes to.
+        let asks = match self.asked {
+            Some((q, Asked::Ints(_, a, b) | Asked::Floats(_, a, b))) if q == c => vec![a, b],
+            Some((q, Asked::IntAndConstant(_, a, _))) if q == c => vec![a],
+            _ => vec![c],
+        };
+        for v in asks {
+            if self
+                .wanted
+                .is_some_and(|r| self.place(v) == Ok(register(r)))
+            {
+                self.wanted = None;
+            }
+        }
+        if self.f.type_of(v) == Type::F64 {
+            let from = self.xmm(over)?;
+            let to = self.take_xmm(under)?;
+            let flags = self.flags(c)?;
+            let mut to_end = Vec::new();
+            match flags {
+                Flags::One(cc) => to_end.push(self.asm.jcc_near(cc.otherwise(), 0)),
+                Flags::Equal | Flags::NotEqual => {
+                    let there = self.asm.jcc_near(Cc::P, 0);
+                    to_end.push(self.asm.jcc_near(Cc::E, 0));
+                    self.near(there);
+                }
+            }
+            self.asm.fmov(to, from);
+            for at in to_end {
+                self.near(at);
+            }
+            self.used(over);
+            self.make(v, any(to));
+            return Ok(());
+        }
+        let from = match self.operand(over)? {
+            Place::Int(n) => {
+                let r = self.free_reg()?;
+                self.asm.mov_i(r, n);
+                Place::Reg(r)
+            }
+            // The flags may need the spare one.
+            Place::Reg(SPARE) => {
+                let r = self.free_reg()?;
+                self.asm.mov(r, SPARE);
+                Place::Reg(r)
+            }
+            from => from,
+        };
+        let to = self.take(under)?;
+        let ccs: &[Cc] = match self.flags(c)? {
+            Flags::One(cc) => &[cc],
+            Flags::Equal | Flags::NotEqual => &[Cc::Ne, Cc::P],
+        };
+        for cc in ccs {
+            match from {
+                Place::Reg(r) => self.asm.cmov(*cc, to, r),
+                Place::Mem(at) => self.asm.cmov_m(*cc, to, at),
+                _ => return Err("an int or a float".to_string()),
+            }
+        }
+        self.used(over);
+        self.make(v, to.0);
+        Ok(())
+    }
+
+    /// The near jump at `at` goes here.
+    fn near(&mut self, at: usize) {
+        self.asm.code[at] = (self.asm.code.len() - at - 1) as u8;
+    }
+
+    // ----- calls ---------------------------------------------------------------------
+
+    /// Whether what the variable holds is asked for by the block's steps from
+    /// `after` on, or behind the block.
+    fn needed_after(&self, after: Option<usize>, block: Block, var: Variable) -> bool {
+        let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
+        if self.known.steady[var.index()] || self.state.values.iter().any(is) {
+            return true;
+        }
+        let rest = after.map_or(0..0, |at| at..self.f.steps_of(block).end);
+        for at in rest.filter(|at| !self.known.idle[*at]) {
+            match self.f.step(at).0 {
+                Step::Read(x) if *x == var => return true,
+                Step::Write(x, _) if *x == var => return false,
+                _ => {}
+            }
+        }
+        let mut behind = false;
+        self.known
+            .each_way(self.f, block, |to| behind |= self.known.is_live(to, var));
+        behind
+    }
+
+    fn call(
+        &mut self,
+        target: Target,
+        sig: &Signature,
+        with: &[Value],
+        makes: Range<u32>,
+        (block, after): (Block, Option<usize>),
+    ) -> Result<(), Defect> {
+        // Where each argument goes: a register, or a word of the stack.
+        let (mut ints, mut floats, mut above) = (ARGUMENTS.iter(), 0..FLOAT_ARGUMENTS, 0);
+        let (mut moves, mut pushed) = (Vec::new(), Vec::new());
+        for v in with {
+            let register = match self.f.type_of(*v) {
+                Type::F64 => floats.next().map(|n| any(Xmm(n))),
+                _ => ints.next().map(|r| r.0),
+            };
+            let from = self.place(*v)?;
+            match register {
+                Some(r) => moves.push((r, from)),
+                None => {
+                    pushed.push((Mem::at(Reg::RSP, above), from));
+                    above += 8;
+                }
+            }
+        }
+        if let Target::At(at) = target {
+            moves.push((Reg::RAX.0, self.place(at)?));
+        }
+        for (to, from) in pushed {
+            let from = match from {
+                Place::Mem(at) => {
+                    self.asm.load(Size::Q, SPARE, at);
+                    Place::Reg(SPARE)
+                }
+                from => from,
+            };
+            self.put(to, Size::Q, from)?;
+        }
+        self.out = self.out.max(above);
+
+        // What is needed after it goes home before anything is moved.
+        with.iter().for_each(|v| self.used(*v));
+        if let Target::At(at) = target {
+            self.used(at);
+        }
+        match sig.keeps_registers {
+            true => moves.iter().for_each(|(to, _)| self.give_up(*to)),
+            false => {
+                let floats = (0..FLOATS).map(|n| any(Xmm(n)));
+                let all = GENERAL.map(|r| r.0).into_iter().chain(floats);
+                all.for_each(|r| self.give_up(r));
+            }
+        }
+        // A variable whose register the call may use goes home for it.
+        let mut back = Vec::new();
+        if !sig.keeps_registers {
+            let region = &self.regions.all[self.region];
+            for (var, r) in region.kept.clone() {
+                if KEPT_BY_CALLS.contains(&Reg(r)) || !self.needed_after(after, block, var) {
+                    continue;
+                }
+                let at = home(self.variables[var.index()]);
+                if self.regions.all[self.region].stale.contains(&var) {
+                    self.store_any(at, r);
+                }
+                back.push((r, Place::Mem(at)));
+            }
+        }
+        self.moves(moves)?;
+        match target {
+            Target::At(_) => self.asm.call_to(Reg::RAX),
+            Target::Function(to) => {
+                let offset = self.asm.call(0) as u32;
+                self.calls.push(Call { offset, to });
+            }
+        }
+        for (r, from) in back {
+            self.move_any(r, from)?;
+        }
+        let mut ints = [Reg::RAX, Reg::RDX].into_iter();
+        let mut floats = [Xmm(0), Xmm(1)].into_iter();
+        for (n, ty) in makes.zip(&sig.returns) {
+            let r = match ty {
+                Type::F64 => floats.next().map(any),
+                _ => ints.next().map(|r| r.0),
+            };
+            self.make(value(n), r.ok_or("more results than two")?);
+        }
+        Ok(())
+    }
+}
+
+fn register(r: Any) -> Place {
+    match r {
+        0..=15 => Place::Reg(Reg(r)),
+        _ => Place::Xmm(Xmm(r - 16)),
+    }
+}
+
+/// What to multiply an int by, and how far to move the product's upper half
+/// down, for its quotient by `by`: 2 and more, or -2 and less, and no power of
+/// two (Warren, Hacker's Delight, 10-4).
+fn reciprocal(by: i64) -> (i64, u8) {
+    const TWO_63: u64 = 1 << 63;
+    let size = by.unsigned_abs();
+    let t = TWO_63 + (by as u64 >> 63);
+    let limit = t - 1 - t % size;
+    let mut p = 63;
+    let (mut q1, mut r1) = (TWO_63 / limit, TWO_63 % limit);
+    let (mut q2, mut r2) = (TWO_63 / size, TWO_63 % size);
+    loop {
+        p += 1;
+        (q1, r1) = (q1 * 2, r1 * 2);
+        if r1 >= limit {
+            (q1, r1) = (q1 + 1, r1 - limit);
+        }
+        (q2, r2) = (q2 * 2, r2 * 2);
+        if r2 >= size {
+            (q2, r2) = (q2 + 1, r2 - size);
+        }
+        let left = size - r2;
+        if q1 >= left && (q1 != left || r1 != 0) {
+            break;
+        }
+    }
+    let times = (q2 + 1) as i64;
+    let times = if by < 0 { times.wrapping_neg() } else { times };
+    (times, (p - 64) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quotient as the code reckons it.
+    fn by_product(x: i64, by: i64) -> i64 {
+        let (times, shift) = reciprocal(by);
+        let mut q = ((i128::from(x) * i128::from(times)) >> 64) as i64;
+        if by > 0 && times < 0 {
+            q = q.wrapping_add(x);
+        } else if by < 0 && times > 0 {
+            q = q.wrapping_sub(x);
+        }
+        q >>= shift;
+        q + (q as u64 >> 63) as i64
+    }
+
+    #[test]
+    fn a_product_says_how_often_it_goes() {
+        let edges = [
+            0,
+            1,
+            -1,
+            2,
+            6,
+            99,
+            100,
+            101,
+            -100,
+            i64::MAX,
+            i64::MIN,
+            i64::MAX - 1,
+            1 << 40,
+        ];
+        let more = (0..200i64).map(|n| n.wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as i64));
+        let all: Vec<i64> = edges.into_iter().chain(more).collect();
+        let known = (reciprocal(3), reciprocal(7), reciprocal(-5));
+        // From the book's table for 64 bits.
+        assert_eq!(known.0, (0x5555_5555_5555_5556, 0));
+        assert_eq!(known.1, (0x4924_9249_2492_4925, 1));
+        assert_eq!(known.2, (0x9999_9999_9999_9999_u64 as i64, 1));
+        for by in all
+            .iter()
+            .copied()
+            .filter(|by| !by.unsigned_abs().is_power_of_two() && *by != 0)
+        {
+            for x in &all {
+                assert_eq!(by_product(*x, by), x / by, "{x} / {by}");
+                // Next to where the quotient changes.
+                for near in [-1, 0, 1] {
+                    let x = (x / by).wrapping_mul(by).wrapping_add(near);
+                    assert_eq!(by_product(x, by), x / by, "{x} / {by}");
+                }
+            }
+        }
+    }
+}

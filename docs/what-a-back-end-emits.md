@@ -7,6 +7,8 @@ The whole of what a code generator for stage c has to give on a target before it
 
 **How to read it.** "x86-64" and "aarch64" are Linux, and say what the Cranelift back end gives today: **yes**, **no**, or **n/a**. A back end that says **no** where Cranelift says **yes** is not complete there. A row that is **no** for both is owed by both, and holds no default back until it is made. The last column is what fails when the row is wrong.
 
+**cig's own back end** ([decision 0011](decisions/0011-our-own-back-end.md)) gives on x86-64 what this list says Cranelift gives there: the differential suite and the tests named here pass with it as the default. It has no code for aarch64 yet. It becomes the default nowhere before the gates of #144 are met.
+
 ## 1. What it makes
 
 | | what | defined in | x86-64 | aarch64 | held by |
@@ -72,7 +74,7 @@ The whole of what a code generator for stage c has to give on a target before it
 | | what | defined in | x86-64 | aarch64 | held by |
 |---|---|---|---|---|---|
 | H1 | No memory that is ever writable and executable: the code is bytes, and the loader maps them read and execute from a sealed file | cig-script's decision 0007, #40 | yes | yes | the loader's tests |
-| H2 | A stack probe for a frame larger than a guard page | #40 | yes, inline | yes, inline | Cranelift's setting; **owed:** a test that reads the code |
+| H2 | A stack probe for a frame larger than a guard page | #40 | yes, inline | yes, inline | `a_large_frame_touches_every_page`, for each back end |
 | H3 | A landing pad at every address reached by an indirect jump or call: `endbr64`, `bti` | #40 | **no** | **no** | **owed:** a scan of the section, and the program's property note |
 | H4 | Return addresses signed where the system asks for it (PAC-RET) | #40 | n/a | **no** | **owed** |
 | H5 | Nothing beyond the baseline instruction set unless it is tested for when the program runs | `isa.rs` | yes | yes | no ISA flag is set |

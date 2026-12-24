@@ -32,7 +32,7 @@ impl Function {
 }
 
 /// How many bytes a value of the type has in memory.
-pub(super) fn bytes(ty: Type) -> u32 {
+pub(crate) fn bytes(ty: Type) -> u32 {
     match ty {
         I8 => 1,
         I32 => 4,
@@ -119,7 +119,9 @@ impl<'a> Check<'a> {
 
     fn step(&self, here: Block, at: usize, step: &Step) -> Result<(), String> {
         // What it uses is made before it, on every way here.
-        for v in used(step) {
+        let mut used = Vec::new();
+        step.each_use(|v| used.push(v));
+        for v in used {
             let (block, made) = *self
                 .made
                 .get(v.index())
@@ -282,53 +284,12 @@ impl<'a> Check<'a> {
 
 /// The blocks that `block` goes on in.
 fn on(f: &Function, block: usize) -> Vec<usize> {
+    let mut to = Vec::new();
     let last = f.blocks[block].steps.end.wrapping_sub(1);
-    let to: Vec<Block> = match f.steps.get(last) {
-        Some((Step::End(End::Jump(to, _)), _)) => vec![*to],
-        Some((Step::End(End::Branch(_, then, other)), _)) => vec![*then, *other],
-        Some((Step::End(End::Table(_, default, to)), _)) => {
-            to.iter().chain([default]).copied().collect()
-        }
-        _ => Vec::new(),
-    };
-    to.into_iter().map(Block::index).collect()
-}
-
-/// The values a step uses.
-fn used(step: &Step) -> Vec<Value> {
-    match step {
-        Step::Params(_) | Step::Param(..) | Step::To(_) | Step::Read(_) => Vec::new(),
-        Step::Write(_, v) => vec![*v],
-        Step::End(end) => match end {
-            End::Jump(_, with) | End::Return(with) => with.clone(),
-            End::Branch(v, ..) | End::Table(v, ..) => vec![*v],
-        },
-        Step::Op(op) => match op {
-            Op::Int(..) | Op::Float(_) | Op::SlotLoad(..) => Vec::new(),
-            Op::IntImmOp(_, x, _)
-            | Op::IntNeg(x)
-            | Op::FloatNeg(x)
-            | Op::Sqrt(x)
-            | Op::IntCmpImm(_, x, _)
-            | Op::ToFloat(x)
-            | Op::Bits(_, x)
-            | Op::Widen(_, x)
-            | Op::Narrow(_, x)
-            | Op::Load(_, x, _)
-            | Op::Load16(x, _)
-            | Op::Load32(x, _)
-            | Op::SlotStore(x, ..) => vec![*x],
-            Op::IntOp(_, x, y)
-            | Op::Checked(_, x, y)
-            | Op::FloatOp(_, x, y)
-            | Op::IntCmp(_, x, y)
-            | Op::FloatCmp(_, x, y)
-            | Op::Store(x, y, _) => vec![*x, *y],
-            Op::Select(c, x, y) => vec![*c, *x, *y],
-            Op::Call(_, args) => args.clone(),
-            Op::CallAt(_, at, args) => args.iter().chain([at]).copied().collect(),
-        },
+    if let Some((Step::End(end), _)) = f.steps.get(last) {
+        end.each_way(|way| to.push(way.index()));
     }
+    to
 }
 
 /// For each block the one that every way from `first` to it passes last

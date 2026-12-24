@@ -8,12 +8,80 @@
 //! code by itself; which functions lie together, and where, is the callers'
 //! ([`join`]), so nothing about a section is a back end's to know.
 //!
-//! There is one today, [`crate::cranelift`]. Which there are is
-//! [`crate::BACK_ENDS`].
+//! There are two: [`crate::cranelift`], for both machines, and cig's own,
+//! [`crate::own`], for x86-64. Which of them makes the code is said where the
+//! machine is ([`For`]).
 
 use cig_native::Arch;
 
+use crate::cranelift::Cranelift;
 use crate::ir::{Callee, Function};
+use crate::own::Own;
+use crate::Error;
+
+/// Which back end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BackEnd {
+    /// Cranelift's, for both machines.
+    #[default]
+    Cranelift,
+    /// cig's own (decision 0011), for x86-64.
+    Own,
+}
+
+impl BackEnd {
+    /// Every one, the one that is taken where nothing is said first.
+    pub const ALL: [BackEnd; 2] = [BackEnd::Cranelift, BackEnd::Own];
+
+    /// The name a person gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            BackEnd::Cranelift => "cranelift",
+            BackEnd::Own => "own",
+        }
+    }
+
+    /// The one with that name.
+    pub fn named(name: &str) -> Option<BackEnd> {
+        BackEnd::ALL.into_iter().find(|one| one.name() == name)
+    }
+
+    /// Whether it makes code for that machine.
+    pub fn makes(self, arch: Arch) -> bool {
+        self == BackEnd::Cranelift || Own::new(arch).is_some()
+    }
+}
+
+/// What machine code is made for, and by what. A machine by itself is for it
+/// by the back end that is taken where nothing is said.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct For {
+    /// The machine.
+    pub arch: Arch,
+    /// The back end.
+    pub by: BackEnd,
+}
+
+impl From<Arch> for For {
+    fn from(arch: Arch) -> For {
+        let by = BackEnd::default();
+        For { arch, by }
+    }
+}
+
+impl For {
+    /// The back end itself. Cranelift's looks its own work over
+    /// (`isa::target`) where `verified`.
+    pub(crate) fn back_end(self, verified: bool) -> Result<Box<dyn Backend>, Error> {
+        match self.by {
+            BackEnd::Cranelift => Ok(Box::new(Cranelift::new(self.arch, verified)?)),
+            BackEnd::Own => match Own::new(self.arch) {
+                Some(own) => Ok(Box::new(own)),
+                None => Err(Error::NoCode(self)),
+            },
+        }
+    }
+}
 
 /// Turns the IR into machine code for one machine.
 pub trait Backend {

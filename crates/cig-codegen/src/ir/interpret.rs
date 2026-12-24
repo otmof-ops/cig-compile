@@ -16,7 +16,7 @@
 use super::check::bytes;
 use super::{
     Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op, Step,
-    Value,
+    Type, Value,
 };
 use crate::backend::Fault;
 
@@ -173,35 +173,11 @@ impl State<'_> {
             Op::Int(_, n) => *n as u64,
             Op::Float(bits) => *bits,
             Op::IntOp(op, x, y) => {
-                let n = self.size(*x);
+                let (n, ty) = (self.size(*x), self.f.type_of(*x));
                 let (x, y) = (signed(self.of(*x), n), signed(self.of(*y), n));
-                let made = match op {
-                    IntOp::Add => x.wrapping_add(y),
-                    IntOp::Sub => x.wrapping_sub(y),
-                    IntOp::And => x & y,
-                    IntOp::Or => x | y,
-                    IntOp::Div | IntOp::Rem if y == 0 => {
-                        return Err(Stopped::Fault(Fault::DivisionByZero))
-                    }
-                    IntOp::Div if y == -1 && x == signed(1 << (8 * n - 1), n) => {
-                        return Err(Stopped::Fault(Fault::DivisionOverflow))
-                    }
-                    IntOp::Div => x.wrapping_div(y),
-                    IntOp::Rem => x.wrapping_rem(y),
-                };
-                made as u64
+                of_two_ints(*op, x, y, ty).map_err(Stopped::Fault)? as u64
             }
-            Op::IntImmOp(op, x, imm) => {
-                let x = self.of(*x);
-                let imm = *imm as u64;
-                match op {
-                    IntImmOp::Add => x.wrapping_add(imm),
-                    IntImmOp::Mul => x.wrapping_mul(imm),
-                    IntImmOp::Or => x | imm,
-                    IntImmOp::Xor => x ^ imm,
-                    IntImmOp::ShiftDown => x >> (imm & 63),
-                }
-            }
+            Op::IntImmOp(op, x, imm) => with_a_constant(*op, self.of(*x), *imm),
             Op::IntNeg(x) => self.of(*x).wrapping_neg(),
             Op::Checked(op, x, y) => {
                 let (x, y) = (self.of(*x) as i64, self.of(*y) as i64);
@@ -289,6 +265,41 @@ impl State<'_> {
     }
 }
 
+/// What an operation on two ints of a type gives, each with its sign above
+/// it. The result's low bits are it.
+pub(crate) fn of_two_ints(op: IntOp, x: i64, y: i64, ty: Type) -> Result<i64, Fault> {
+    let least = signed(1 << (8 * bytes(ty) - 1), bytes(ty));
+    match op {
+        IntOp::Add => Ok(x.wrapping_add(y)),
+        IntOp::Sub => Ok(x.wrapping_sub(y)),
+        IntOp::And => Ok(x & y),
+        IntOp::Or => Ok(x | y),
+        IntOp::Div | IntOp::Rem if y == 0 => Err(Fault::DivisionByZero),
+        IntOp::Div | IntOp::Rem if y == -1 && x == least => Err(Fault::DivisionOverflow),
+        IntOp::Div => Ok(x.wrapping_div(y)),
+        IntOp::Rem => Ok(x.wrapping_rem(y)),
+    }
+}
+
+/// What an operation on an int and a constant gives. The result's low bits
+/// are it.
+pub(crate) fn with_a_constant(op: IntImmOp, x: u64, imm: i64) -> u64 {
+    let imm = imm as u64;
+    match op {
+        IntImmOp::Add => x.wrapping_add(imm),
+        IntImmOp::Mul => x.wrapping_mul(imm),
+        IntImmOp::Or => x | imm,
+        IntImmOp::Xor => x ^ imm,
+        IntImmOp::ShiftDown => x >> (imm & 63),
+    }
+}
+
+/// Whether `cc` holds of two ints of a type.
+pub(crate) fn whether(cc: IntCC, x: i64, y: i64, ty: Type) -> bool {
+    let n = bytes(ty);
+    holds(cc, low(x as u64, n), low(y as u64, n), n)
+}
+
 /// Whether `cc` holds of two ints of `n` bytes.
 fn holds(cc: IntCC, x: u64, y: u64, n: u32) -> bool {
     let (sx, sy) = (signed(x, n), signed(y, n));
@@ -327,7 +338,7 @@ impl World for () {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{types, Builder, Signature, Type, ADDRESS};
+    use super::super::{types, Builder, Signature, ADDRESS};
     use super::*;
     use types::{F64, I32, I64, I8};
 
@@ -397,7 +408,8 @@ mod tests {
         let zero = Err(Stopped::Fault(Fault::DivisionByZero));
         assert_eq!((div(1, 0), rem(1, 0)), (zero.clone(), zero));
         let over = Err(Stopped::Fault(Fault::DivisionOverflow));
-        assert_eq!((div(i64::MIN, -1), rem(i64::MIN, -1)), (over, Ok(0)));
+        assert_eq!((div(i64::MIN, -1), rem(i64::MIN, -1)), (over.clone(), over));
+        assert_eq!((div(7, -1), rem(7, -1)), (Ok(-7), Ok(0)));
     }
 
     #[test]

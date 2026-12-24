@@ -97,6 +97,7 @@ pub mod live;
 mod lower;
 mod marks;
 mod ops;
+pub mod own;
 mod paths;
 mod pays;
 mod plan;
@@ -104,6 +105,7 @@ mod qualify;
 pub mod types;
 mod unstored;
 
+pub use backend::{BackEnd, For};
 pub use body::{
     bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_as,
     body_section_from, built_from, Bodies, BodyOutcome, BodySection, Built, HeldValue, Mode,
@@ -128,10 +130,11 @@ pub fn generator() -> String {
     )
 }
 
-/// What can turn a plan into machine code, by name. There is one today; the
-/// differential suite asks for each it is told to by these names, and holds
-/// what they make to one another (`DIFF_BACKENDS`).
-pub const BACK_ENDS: [&str; 1] = ["cranelift"];
+/// What can turn a plan into machine code, by name ([`BackEnd`]), the one that
+/// is taken where nothing is said first. The differential suite asks for each
+/// it is told to by these names, and holds what they make to one another
+/// (`DIFF_BACKENDS`).
+pub const BACK_ENDS: [&str; 2] = [BackEnd::Cranelift.name(), BackEnd::Own.name()];
 
 /// What [`compile`] gives back.
 pub struct Output {
@@ -166,6 +169,8 @@ pub struct Outcome {
 pub enum Error {
     /// Cranelift's ISA could not be built for `arch`.
     Isa(IsaError),
+    /// The back end that was asked for makes no code for that machine.
+    NoCode(For),
     /// Cranelift refused to compile what the generator fed it: a
     /// verifier failure, an unsupported construction, or regalloc gave
     /// up. The `at` names the specialization.
@@ -234,6 +239,15 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::Isa(e) => write!(f, "cannot build Cranelift ISA: {e}"),
+            Error::NoCode(to) => write!(
+                f,
+                "the back end `{}` makes no code for {} yet",
+                to.by.name(),
+                match to.arch {
+                    Arch::X86_64 => "x86-64",
+                    Arch::Aarch64 => "aarch64",
+                }
+            ),
             Error::Codegen { at, message } => {
                 write!(
                     f,
@@ -315,9 +329,9 @@ pub fn compile(
     inf: &Inference,
     index: &BTreeMap<FuncId, u32>,
     module: [u8; 32],
-    arch: Arch,
+    arch: impl Into<For>,
 ) -> Result<Output, Error> {
-    compile_knowing(m, inf, index, module, arch, None, &BTreeSet::new())
+    compile_knowing(m, inf, index, module, arch.into(), None, &BTreeSet::new())
 }
 
 /// [`compile`], with the instructions one call of each function runs
@@ -331,11 +345,11 @@ fn compile_knowing(
     inf: &Inference,
     index: &BTreeMap<FuncId, u32>,
     module: [u8; 32],
-    arch: Arch,
+    to: For,
     runs: Option<&BTreeMap<u32, u32>>,
     barred: &BTreeSet<FuncId>,
 ) -> Result<Output, Error> {
-    let back_end = cranelift::Cranelift::new(arch, true)?;
+    let back_end = to.back_end(true)?;
     // The qualifying set, and why each of the others is not in it.
     let (mut set, mut outcomes) = qualify::fixed_point(m, inf, index);
     // The entries that would cost more than they save.
@@ -386,7 +400,7 @@ fn compile_knowing(
                 Some(s) => s,
                 None => continue,
             };
-            let out = lower::body(m, inf, &set, s, &back_end, site_base);
+            let out = lower::body(m, inf, &set, s, &*back_end, site_base);
             let out = out.map_err(|e| Error::Codegen {
                 at: key.clone(),
                 message: e,
@@ -438,7 +452,7 @@ fn compile_knowing(
         .map(|(key, out)| (index.get(&key.0).copied(), out.made.code.len() as u32))
         .collect();
     // Build the section.
-    let (section, compiled_keys) = link::assemble(index, module, &back_end, compiled)?;
+    let (section, compiled_keys) = link::assemble(index, module, &*back_end, compiled)?;
     let beside = (section.code.len() as u32).saturating_sub(own.iter().map(|(_, n)| n).sum());
     let share = beside / (own.len() as u32).max(1);
     let mut bytes = BTreeMap::new();
@@ -525,7 +539,7 @@ pub struct ScriptSection {
 /// caller that must outlive one catches it.
 pub fn script_section(
     lowered: &cigscript::lower::Lowered,
-    arch: Arch,
+    arch: impl Into<For>,
     rule: Rule,
     mode: Mode,
 ) -> Result<ScriptSection, Error> {
@@ -540,7 +554,7 @@ pub fn script_section(
 /// own, byte for byte.
 pub fn script_section_from(
     lowered: &cigscript::lower::Lowered,
-    arch: Arch,
+    arch: impl Into<For>,
     rule: Rule,
     mode: Mode,
     profile: Option<&Profile>,
@@ -558,13 +572,14 @@ pub fn script_section_from(
     let weighs = rule == Rule::Loops;
     let runs = weighs.then(|| body::runs(&parsed));
     let none = BTreeSet::new();
+    let to: For = arch.into();
     let (cir, runs) = (&lowered.cir, runs.as_ref());
-    let made = compile_knowing(cir, &types, &index, module, arch, runs, &none)?;
+    let made = compile_knowing(cir, &types, &index, module, to, runs, &none)?;
     let entered: BTreeSet<u32> = match weighs {
         true => entered(cir, &types, &index, &made),
         false => BTreeSet::new(),
     };
-    let mut bodied = body::bodies_but(&parsed, rule, arch, mode, profile, &entered)?;
+    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, &entered)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;
@@ -693,11 +708,11 @@ fn left_out(judged: &Judged, func: u32) -> String {
 /// is compiled, and [`Judged::no_volume`] says so.
 pub fn script_section_auto(
     lowered: &cigscript::lower::Lowered,
-    arch: Arch,
+    arch: impl Into<For>,
     mode: Mode,
     profile: &Profile,
 ) -> Result<(ScriptSection, Judged), Error> {
-    script_section_kept(lowered, arch, mode, profile, None)
+    script_section_kept(lowered, arch.into(), mode, profile, None)
 }
 
 /// [`script_section_auto`] with the rule of volume's answers given and
@@ -717,19 +732,19 @@ pub fn script_section_auto(
 #[doc(hidden)]
 pub fn script_section_leaving(
     lowered: &cigscript::lower::Lowered,
-    arch: Arch,
+    arch: impl Into<For>,
     mode: Mode,
     profile: &Profile,
     left_out: &dyn Fn(u32, u32) -> bool,
 ) -> Result<(ScriptSection, Judged), Error> {
-    script_section_kept(lowered, arch, mode, profile, Some(left_out))
+    script_section_kept(lowered, arch.into(), mode, profile, Some(left_out))
 }
 
 /// [`script_section_auto`], and [`script_section_leaving`] where `told`
 /// says what is left out.
 fn script_section_kept(
     lowered: &cigscript::lower::Lowered,
-    arch: Arch,
+    to: For,
     mode: Mode,
     profile: &Profile,
     told: Option<&dyn Fn(u32, u32) -> bool>,
@@ -742,7 +757,7 @@ fn script_section_kept(
     } = read(lowered)?;
     if profile.quantum == 0 && told.is_none() {
         let nothing = ScriptSection {
-            section: empty_section(arch, module),
+            section: empty_section(to.arch, module),
             entries: Vec::new(),
             bodies: Vec::new(),
             index,
@@ -757,12 +772,12 @@ fn script_section_kept(
     // body that saves nothing by the volume is not compiled to be
     // weighed.
     let mut barred: BTreeSet<FuncId> = BTreeSet::new();
-    let mut made = compile_knowing(cir, &types, &index, module, arch, Some(&runs), &barred)?;
+    let mut made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
     let mut called = entered(cir, &types, &index, &made);
     let worth = |func: u32, rings: &[plan::Ring]| {
         told.is_some() || pays::Rule::worth_weighing(&volumes, func, rings)
     };
-    let mut bodied = body::bodies_worth(&parsed, arch, mode, profile, &called, &worth)?;
+    let mut bodied = body::bodies_worth(&parsed, to, mode, profile, &called, &worth)?;
     let by_index: BTreeMap<u32, FuncId> = index.iter().map(|(func, at)| (*at, *func)).collect();
     // The rounds of making and judging, counted for who is told.
     let mut round = 0u32;
@@ -811,11 +826,11 @@ fn script_section_kept(
             }
         }
         barred.extend(dropped);
-        made = compile_knowing(cir, &types, &index, module, arch, Some(&runs), &barred)?;
+        made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
         let now = entered(cir, &types, &index, &made);
         if now != called {
             called = now;
-            bodied = body::bodies_worth(&parsed, arch, mode, profile, &called, &worth)?;
+            bodied = body::bodies_worth(&parsed, to, mode, profile, &called, &worth)?;
         }
     };
     let mut judged = judged;
@@ -840,12 +855,12 @@ fn script_section_kept(
                     .get(&outcome.func)
                     .map_or_else(|| LEFT_OUT.to_string(), |func| left_out(&judged, *func));
             }
-            empty_section(arch, module)
+            empty_section(to.arch, module)
         }
     };
     bodied.join(&mut section)?;
     if section.entries.is_empty() && section.bodies.is_empty() {
-        section = empty_section(arch, module);
+        section = empty_section(to.arch, module);
     }
     Ok((
         ScriptSection {
@@ -865,12 +880,13 @@ fn script_section_kept(
 pub fn body_section_auto(
     module: &cigscript::cig_bytecode::Verified<'_>,
     hash: [u8; 32],
-    arch: Arch,
+    arch: impl Into<For>,
     profile: &Profile,
 ) -> Result<(BodySection, Judged), Error> {
+    let to: For = arch.into();
     if profile.quantum == 0 {
         let nothing = BodySection {
-            bytes: empty_section(arch, hash).to_bytes()?,
+            bytes: empty_section(to.arch, hash).to_bytes()?,
             report: Vec::new(),
         };
         return Ok((nothing, Judged::no_volume()));
@@ -879,14 +895,7 @@ pub fn body_section_auto(
     let volumes = pays::Volumes::of(&functions, profile);
     let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
     let none = BTreeSet::new();
-    let bodied = body::bodies_worth(
-        module.module(),
-        arch,
-        Mode::Promoted,
-        profile,
-        &none,
-        &worth,
-    )?;
+    let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, &none, &worth)?;
     let rule = pays::Rule::new(&volumes, &bodied.rings);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {
@@ -899,7 +908,7 @@ pub fn body_section_auto(
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
     let report = std::mem::take(&mut bodied.report);
-    let mut section = empty_section(arch, hash);
+    let mut section = empty_section(to.arch, hash);
     bodied.join(&mut section)?;
     Ok((
         BodySection {

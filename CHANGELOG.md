@@ -5,6 +5,25 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig has a back end of its own for x86-64** (#144; decision 0011, steps O3a
+  to O3c). Nobody gets it who does not ask: Cranelift still makes the code of
+  every build and every warmed script. `cig-cherry --backend own` asks, and
+  the tests do.
+  - It is one pass over the IR, with an encoder of its own. A loop's most used
+    variables have a register for the whole loop, a value has one for as long
+    as what the registers hold is known, and the block for an answer that
+    hardly ever comes costs the way that runs nothing.
+  - It does what the interpreter does over the whole differential suite, with
+    a body for every function, from profiles that tell the truth and from ones
+    that lie, and warmed: 10,359 comparisons, none different. Neither are
+    600,000 units of random functions, which now step aside into cold blocks
+    and come back as cig's own code does.
+  - Over 43 programs its code takes 1.1% more cycles than Cranelift's, in 0.76
+    of the bytes. Compiling a script takes 0.48 of the cycles, everything
+    counted. It becomes the default where it is at least as fast, and not
+    before.
+  - A frame larger than a page is touched page by page, and a test says so of
+    both back ends.
 - **Between what knows cig and what makes machine code lies an IR of our own**
   (#144; decision 0011, steps O2a and O2b). It is the first step to a back
   end of cig's own, and nothing a user has changes: over 214 scripts, for both
@@ -36,8 +55,8 @@ project follows semantic versioning.
 - **The differential suite takes a list of back ends** (#144, P3):
   `DIFF_BACKENDS=<name>,<name>` builds and warms every script with each,
   holds each run to the interpreter and to the first back end's counts of
-  native code, and the bytes to each other where a name is given twice. There
-  is one to name today. `docs/what-a-back-end-emits.md` (P4) is the list of
+  native code, and the bytes to each other where a name is given twice.
+  `docs/what-a-back-end-emits.md` (P4) is the list of
   everything a second one has to give before it can be the default.
 - **`and`, `or` and `not` in a condition are jumps in machine code too**, with
   the cig-script this compiler is built from (otmof-ops/cig-script#376). A loop

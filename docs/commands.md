@@ -642,11 +642,11 @@ a value a line with one space between them, and exits `0`:
 ```
 cig-cherry 0.6.0
 cigscript 1.26.0
-lowering 5
+lowering 7
 level 1
 bytecode 3
 section 2
-interface 4
+interface 6
 profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 arch x86-64 aarch64
@@ -663,7 +663,7 @@ format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's and
 Cranelift's), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
-has no `--auto`), and `image` is the sha256 of the executable that
+has no `--auto`), and `image` is the BLAKE3 hash of the executable that
 answers, by which cig tells two compilers apart behind one launcher.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the

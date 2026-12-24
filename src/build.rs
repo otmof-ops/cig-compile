@@ -79,6 +79,8 @@ pub struct Counted {
 pub struct Bodies {
     pub rule: cig_native::Rule,
     pub mode: cig_codegen::Mode,
+    /// What makes the machine code.
+    pub by: cig_codegen::BackEnd,
 }
 
 impl Bodies {
@@ -92,9 +94,11 @@ impl Bodies {
     /// each type the compiler proved to the register's real value).
     /// `every-audited` is `every` with each store it leaves out held to
     /// the frame. A program records which functions were given one; `verify` reads
-    /// the same variable for how.
+    /// the same variable for how. `CIGCOMPILE_BACKEND` names what makes the
+    /// machine code, and [`a_back_end_there_is`] has seen to it that there is
+    /// one of that name.
     pub fn from_env() -> Bodies {
-        use cig_codegen::Mode;
+        use cig_codegen::{BackEnd, Mode};
         use cig_native::Rule;
         let (rule, mode) = match std::env::var("CIGCOMPILE_BODIES").as_deref() {
             Ok("none") => (Rule::None, Mode::Promoted),
@@ -104,7 +108,11 @@ impl Bodies {
             Ok("every-audited") => (Rule::Every, Mode::Audited),
             _ => (Rule::Loops, Mode::Promoted),
         };
-        Bodies { rule, mode }
+        let by = std::env::var("CIGCOMPILE_BACKEND").ok();
+        let by = by
+            .and_then(|name| BackEnd::named(&name))
+            .unwrap_or_default();
+        Bodies { rule, mode, by }
     }
 
     /// The rule a section was built with, and the mode
@@ -112,15 +120,15 @@ impl Bodies {
     pub fn for_rule(rule: cig_native::Rule) -> Bodies {
         Bodies {
             rule,
-            mode: Bodies::from_env().mode,
+            ..Bodies::from_env()
         }
     }
 }
 
 /// `CIGCOMPILE_BACKEND` names what makes a build's machine code, for the
 /// compiler's own tests: the differential suite builds each script with every
-/// back end it is told to. There is one, so its name changes nothing, and
-/// another name is refused: a build must not pass for one it is not.
+/// back end it is told to. A name that none has is refused: a build must not
+/// pass for one it is not.
 fn a_back_end_there_is(ctx: &Ctx) -> Result<(), i32> {
     let known = cig_codegen::BACK_ENDS;
     match std::env::var("CIGCOMPILE_BACKEND") {
@@ -308,10 +316,21 @@ pub fn native_of(
     // The generator's own defects are errors it returns; a panic under it
     // (Cranelift's) is one too, and is said as one.
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cig_codegen::script_section(&lowered, arch, bodies.rule, bodies.mode)
+        let to = cig_codegen::For {
+            arch,
+            by: bodies.by,
+        };
+        cig_codegen::script_section(&lowered, to, bodies.rule, bodies.mode)
     }))
     .map_err(|_| bug("the code generator panicked".to_string()))?
-    .map_err(|e| bug(e.to_string()))?;
+    .map_err(|e| match e {
+        cig_codegen::Error::NoCode(_) => NotB {
+            what: e.to_string(),
+            span: None,
+            bug: false,
+        },
+        e => bug(e.to_string()),
+    })?;
     let index = &made.index;
     // The functions with a body, by their index in the module.
     let with_body: BTreeSet<u32> = made.section.bodies.iter().map(|b| b.func).collect();

@@ -121,11 +121,12 @@ pub fn body(
     };
     lower.emit(&mut b, f)?;
     let made = back_end.compile(&b.finish())?;
-    // The one fault is the division inside a `srem`, which no run reaches
-    // with a zero divisor: `%` tests its divisor first and leaves. Any other
-    // is an instruction that can stop the machine, which this generator does
-    // not emit.
-    let traps = made.faults.iter().filter(|f| **f != Fault::DivisionByZero);
+    // The faults are those of the division inside a `srem`, which no run
+    // reaches: `%` leaves with a zero divisor, and gives 0 for -1 without
+    // dividing. Any other is an instruction that can stop the machine, which
+    // this generator does not emit.
+    let divisions = [Fault::DivisionByZero, Fault::DivisionOverflow];
+    let traps = made.faults.iter().filter(|f| !divisions.contains(f));
     Ok(LowerOutput {
         traps: traps.map(|fault| format!("{fault:?}")).collect(),
         made,
