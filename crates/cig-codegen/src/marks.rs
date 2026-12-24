@@ -40,7 +40,8 @@
 //!
 //! Asked of the profile's records with no mark read: a register they
 //! hold on a guess that is in the region ([`Web::is_in`]), or an
-//! operand guess at one of its pcs ([`guess::given`]). A point that
+//! operand guess at one of its pcs ([`guess::given`]), or a call written in
+//! place there ([`crate::calls`]). A point that
 //! closed under a guess is given one build without it. A point that
 //! closed with no guess to drop has no narrower build: a form compiled
 //! with no profile that closes its point is not put right by compiling
@@ -182,6 +183,11 @@ pub(crate) struct Narrowed {
     pub(crate) types: Option<Types>,
     /// The closed points' regions, by the closed pc.
     pub(crate) regions: Vec<Region>,
+    /// The calls at which the callee's own records are believed
+    /// ([`guess::believed`]).
+    pub(crate) calls: BTreeSet<u32>,
+    /// No guess is made anywhere: two builds lost.
+    bare: bool,
     /// What the marks took, a clause each: the report's words.
     pub(crate) said: Vec<String>,
 }
@@ -193,6 +199,14 @@ impl Narrowed {
         self.regions
             .iter()
             .any(|r| r.interp && (r.from..r.to).contains(&pc))
+    }
+
+    /// Whether the call at `pc` may be written in place ([`crate::calls`]).
+    /// That is a guess as an operand's is: the values the function meets may
+    /// be ones its machine code leaves to the runtime at every call. So none
+    /// is in a closed point's region, and none after two lost builds.
+    pub(crate) fn in_place(&self, pc: u32) -> bool {
+        !self.bare && !self.regions.iter().any(|r| (r.from..r.to).contains(&pc))
     }
 }
 
@@ -234,9 +248,14 @@ pub(crate) fn narrowed(
     promoted: bool,
 ) -> Narrowed {
     let marks = marks.within(flow);
-    let held = |sites: &Sites, deny: &Deny| match promoted && !sites.is_empty() {
+    let known = !sites.is_empty() || !flow.small.is_empty();
+    let held = |sites: &Sites, deny: &Deny| match promoted && known {
         true => guess::held_webs(f, flow, code, sites, deny),
         false => (Vec::new(), None),
+    };
+    let believed = |deny: &Deny| match promoted {
+        true => guess::believed(f, flow, code, deny),
+        false => BTreeSet::new(),
     };
     if marks == Marks::default() {
         let (webs, types) = held(sites, &Deny::default());
@@ -245,6 +264,8 @@ pub(crate) fn narrowed(
             webs,
             types,
             regions: Vec::new(),
+            calls: believed(&Deny::default()),
+            bare: false,
             said: Vec::new(),
         };
     }
@@ -263,7 +284,11 @@ pub(crate) fn narrowed(
     };
     // What the records give with no mark read: what a mark is said to
     // take, and what "a guess in its region" is asked of.
-    let (unmarked, unmarked_types) = held(records, &Deny::default());
+    let mut deny = Deny {
+        calls: bare,
+        ..Deny::default()
+    };
+    let (unmarked, unmarked_types) = held(records, &deny);
     let end = f.instrs.len() as u32;
     let spans = plan::loop_spans(code);
     let mut regions = Vec::with_capacity(marks.closed.len());
@@ -276,6 +301,7 @@ pub(crate) fn narrowed(
             records
                 .at(d.pc)
                 .is_some_and(|seen| guess::given(d, &types, promoted, seen))
+                || (!bare && types.call(d.pc).is_some())
         };
         for closed in &marks.closed {
             let (from, to) = region(&spans, end, *closed);
@@ -323,16 +349,16 @@ pub(crate) fn narrowed(
             ));
         }
     }
-    let deny = Deny {
-        across: marks.left.clone(),
-        within: regions.iter().map(|r| (r.from, r.to)).collect(),
-    };
+    deny.across.clone_from(&marks.left);
+    deny.within = regions.iter().map(|r| (r.from, r.to)).collect();
     let (webs, types) = held(records, &deny);
     let barred = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
     Narrowed {
         sites: records.without(barred),
         webs,
         types,
+        calls: believed(&deny),
+        bare,
         regions,
         said,
     }

@@ -196,8 +196,8 @@ jobs:
         run: |
           case "$PART" in
             scripts) ;;
-            generated) export DIFF_FILTER=random/ DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 ;;
-            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 ;;
+            generated) export DIFF_FILTER=random/ DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
+            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
           esac
           # Built first, so that only the suite's cases make their folders in SUITE_TMP (the step

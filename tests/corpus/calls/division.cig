@@ -1,0 +1,50 @@
+# An int by an int is an int where it divides exactly and a float otherwise.
+# A function whose runs saw one of the two is made for that one, and meets the
+# other here: after many turns, and at every other turn.
+pull halves(n) { snuff n / 2 }
+pull triangle(n) { snuff n * (n + 1) / 2 }
+pull weight(i, j) { snuff 1.0 / ((i + j) * (i + j + 1) / 2 + i + 1) }
+pull mean(a, b, c) { snuff (a + b + c) / 3 }
+
+pull run(xs, by) {
+  roll t = 0
+  roll w = 0.0
+  roll seen = []
+  for i in 0..xs.len() {
+    stick x = xs[i]
+    t += triangle(i)
+    w += weight(i, x)
+    seen.push(halves(x * by))
+    if i % 7 == 0 { seen.push(mean(x, i, by)) }
+  }
+  snuff [t, w, seen]
+}
+
+stick xs = (0..40).map(pack(i) => i * 2)
+exhale run(xs, 1)
+exhale run(xs, 2)
+stick odd = (0..40).map(pack(i) => i)
+exhale run(odd, 1)
+exhale run([3, 3, 3], 3)
+pull by_what(xs, n) {
+  roll t = 0
+  for x in xs { t += n / x }
+  snuff t
+}
+pull over(n, by) { snuff n / by }
+pull attempt(xs, n) {
+  try {
+    roll t = 0
+    exhale by_what(xs, n), weights(xs, n)
+  } ashtray e {
+    exhale n, e.kind, e.message, e.line
+  }
+}
+pull weights(xs, n) {
+  roll t = 0
+  for x in xs { t += over(n, x) }
+  snuff t
+}
+attempt([1, 2, 3, 4, 6], 12)
+attempt([1, -1], -9223372036854775807 - 1)
+attempt([1, 2, 0], 12)

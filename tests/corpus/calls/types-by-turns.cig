@@ -1,0 +1,14 @@
+# One small function that is given ints, floats and texts by turns: no type is
+# the one it has, and it is called as it always was.
+pull add(a, b) { snuff a + b }
+pull double(x) { snuff x * 2 }
+pull run(xs) {
+  roll out = []
+  for x in xs {
+    out.push(add(x, x))
+    out.push(double(x))
+  }
+  snuff out
+}
+exhale run([1, 0.5, "a", 2, 1.5, "b"])
+exhale run([1, 2, 3, 0.5])

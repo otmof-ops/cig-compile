@@ -47,8 +47,10 @@
 //! receiver's set. A field's record and a call's hold no set, and what
 //! they read (a map, a callee) is never one of the three: their web is
 //! never held. A `callf` reads no callee (the instruction names it), so
-//! its record is of no web. A read with no record (a `mov`, an argument, a `ret`, a
-//! site no run reached) takes any value and joins nothing.
+//! its record is of no web. **A `mov` reads for whoever reads its copy**: what
+//! they saw joins the set of the web it copies, through as many as lie one
+//! behind another. A read with no record (an argument, a `ret`, a site no run
+//! reached) takes any value and joins nothing.
 //!
 //! And a web is held only where **each of its definitions that is
 //! guarded reaches a recorded read on every way** ([`held_webs`]): a
@@ -77,6 +79,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::calls::Smalls;
 use crate::flow::{self, Flow};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
@@ -465,6 +468,8 @@ pub(crate) struct Deny {
     pub(crate) across: BTreeSet<u32>,
     /// No web is in one of these runs of pcs ([`Web::is_in`]).
     pub(crate) within: Vec<(u32, u32)>,
+    /// No guess is taken from the records of what the function calls.
+    pub(crate) calls: bool,
 }
 
 impl Deny {
@@ -473,6 +478,30 @@ impl Deny {
         web.across.iter().any(|pc| self.across.contains(pc))
             || self.within.iter().any(|(from, to)| web.is_in(*from, *to))
     }
+
+    /// Whether the call `d` is one at which a build does not believe the
+    /// callee's records: what it gives is a guess where the call is and where
+    /// the bytecode goes on.
+    fn takes_call(&self, d: &DecodedInstr) -> bool {
+        self.calls
+            || self.across.contains(&(d.pc + d.width))
+            || self
+                .within
+                .iter()
+                .any(|(from, to)| (*from..*to).contains(&d.pc))
+    }
+}
+
+/// The arguments of `d` that the records of the function it calls say the
+/// type of, where that is a small one ([`crate::calls`]): each register with
+/// the one tag the function reads it as. A call reads its arguments, and the
+/// record of what it read is the callee's.
+fn arguments<'a>(d: &DecodedInstr, flow: &'a Flow) -> impl Iterator<Item = (u32, TagSet)> + 'a {
+    let small = (d.op == Op::CALLF).then(|| flow.small.get(&d.c)).flatten();
+    let read_as = small.map_or(&[][..], |small| small.read_as());
+    (d.a + 1..)
+        .zip(read_as)
+        .filter_map(|(reg, set)| Some((reg, (*set)?)))
 }
 
 /// Which definition of each register reaches each pc, with the
@@ -578,7 +607,9 @@ pub(crate) fn webs(
     code: &[Option<DecodedInstr>],
     sites: &Sites,
 ) -> Vec<Web> {
-    if sites.operands.is_empty() || tries_or_burns(f, flow, code) {
+    let read = |d: &DecodedInstr| arguments(d, flow).next().is_some();
+    let none = sites.operands.is_empty() && !code.iter().flatten().any(read);
+    if none || tries_or_burns(f, flow, code) {
         return Vec::new();
     }
     // Read again, way by way: the item a loop takes at each turn is
@@ -622,6 +653,34 @@ pub(crate) fn webs(
         }
         if let (Some(seen), Some(reg)) = (sites.objects.get(&d.pc), object_register(d, f)) {
             note(d.pc, reg, *seen, None);
+        }
+        for (reg, set) in arguments(d, flow) {
+            note(d.pc, reg, Some(set), None);
+        }
+    }
+    // What is copied is read by who reads the copy. One copy may be of
+    // another, so until nothing new is known.
+    let copies: Vec<&DecodedInstr> = code.iter().flatten().filter(|d| d.op == Op::MOV).collect();
+    loop {
+        let mut more = false;
+        for d in &copies {
+            let to = (d.a, reaching.web(d.a, d.pc));
+            let of = reaching.read(d.pc, d.b_u).map(|web| (d.b_u, web));
+            let (Some(of), Some((set, never))) = (of, read.get(&to).map(|r| (r.set, r.never)))
+            else {
+                continue;
+            };
+            let entry = read.entry(of).or_insert(Read {
+                set: TagSet::NONE,
+                never: false,
+                sites: Vec::new(),
+            });
+            let known = (entry.set.join(set), entry.never || never);
+            more |= known != (entry.set, entry.never);
+            (entry.set, entry.never) = known;
+        }
+        if !more {
+            break;
         }
     }
     let mut out: BTreeMap<(u32, u32), Web> = BTreeMap::new();
@@ -675,7 +734,8 @@ pub(crate) fn webs(
 
 /// For each pc, the registers a recorded read reaches on every way
 /// from there before anything writes them: an operand site with a
-/// record, or a method call's receiver.
+/// record, or a method call's receiver. One that is copied is reached
+/// where its copy is.
 ///
 /// A backward pass to the greatest fixed point over the bytecode's own
 /// flow. A register is reached before an instruction that has a record
@@ -720,6 +780,9 @@ impl Reached {
             if let Some(Some(receiver)) = sites.objects.get(pc) {
                 read(object_register(&d, f), *receiver);
             }
+            for (reg, set) in arguments(&d, flow) {
+                read(Some(reg), set);
+            }
         }
         loop {
             let mut changed = false;
@@ -733,6 +796,8 @@ impl Reached {
                                 continue;
                             }
                             let mut way = this.coming_to(code, *pc, to);
+                            // A copy is read for what it is of.
+                            let copied = d.op == Op::MOV && way.get(d.a as usize) == Some(&true);
                             for r in typed::written_on(&d, to) {
                                 if let Some(slot) = way.get_mut(r as usize) {
                                     *slot = false;
@@ -743,6 +808,9 @@ impl Reached {
                                 .and_then(|a| way.get_mut(a as usize..))
                             {
                                 tail.fill(false);
+                            }
+                            if let Some(slot) = way.get_mut(d.b_u as usize).filter(|_| copied) {
+                                *slot = true;
                             }
                             after = Some(match after {
                                 Some(met) => met.iter().zip(&way).map(|(a, b)| *a && *b).collect(),
@@ -850,6 +918,10 @@ impl Reached {
 /// ([`crate::marks`]). The webs are cut by the bytecode's flow alone
 /// and a web only ever goes, so a `deny` that takes more holds no web
 /// that one that takes less did not.
+///
+/// What a small function gives may rest on its own records
+/// ([`crate::calls`]). They are believed at every call `deny` does not take,
+/// and a type that rests on them is a guess as a held web's is.
 pub(crate) fn held_webs(
     f: &BcFunction,
     flow: &Flow,
@@ -859,12 +931,14 @@ pub(crate) fn held_webs(
 ) -> (Vec<Web>, Option<typed::Types>) {
     let mut held = webs(f, flow, code, sites);
     held.retain(|web| !deny.takes(web));
-    if held.is_empty() {
+    let calls = believed(f, flow, code, deny);
+    if held.is_empty() && calls.is_empty() {
         return (held, None);
     }
     let reached = Reached::of(f, flow, code, sites);
     loop {
-        let seeds = seeds(&held);
+        let mut seeds = seeds(&held);
+        seeds.calls.clone_from(&calls);
         if seeds.is_empty() {
             return (held, None);
         }
@@ -886,6 +960,29 @@ pub(crate) fn held_webs(
         let mut keep = keep.into_iter();
         held.retain(|_| keep.next().unwrap_or(false));
     }
+}
+
+/// The calls at which a build believes the records of the small function that
+/// is called ([`Seeds::calls`]): those whose callee has any that say more than
+/// its types, less the ones `deny` takes. None in a function in which nothing
+/// is held on a guess.
+pub(crate) fn believed(
+    f: &BcFunction,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+    deny: &Deny,
+) -> BTreeSet<u32> {
+    if flow.small.is_empty() || tries_or_burns(f, flow, code) {
+        return BTreeSet::new();
+    }
+    let says = |d: &&DecodedInstr| {
+        d.op == Op::CALLF && flow.small.get(&d.c).is_some_and(|small| small.guesses())
+    };
+    let calls = code.iter().flatten().filter(says);
+    calls
+        .filter(|d| !deny.takes_call(d))
+        .map(|d| d.pc)
+        .collect()
 }
 
 /// The type a held web's tag is.
@@ -953,6 +1050,7 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
     let mut functions = Vec::new();
     walk(&module.main, &mut functions);
     let records = Records::of(Some(profile));
+    let smalls = Smalls::of(&functions, &records);
     let mut out = Vec::new();
     for (index, f) in functions.iter().enumerate() {
         let func = index as u32;
@@ -960,6 +1058,7 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
         let Ok(flow) = flow::flow(f) else {
             continue;
         };
+        let flow = smalls.known_to(f, flow);
         let Ok((_, code)) = decode_table(&f.instrs) else {
             continue;
         };

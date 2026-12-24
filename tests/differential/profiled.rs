@@ -721,6 +721,12 @@ pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize
         left.entry(every.func)
             .or_default()
             .extend(every.guessed.iter().copied());
+        // Where a call written in place goes on: what it gave may rest on a
+        // guess of the callee's.
+        let after = |pc: &u32| every.resumes.iter().find(|at| *at > pc).copied();
+        left.entry(every.func)
+            .or_default()
+            .extend(every.in_place.iter().filter_map(after));
     }
     for guess in cig_codegen::held_guesses(module, seen) {
         left.entry(guess.func)
@@ -749,6 +755,13 @@ pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize
         record.lost = lost;
     }
     (marked, count)
+}
+
+/// How many calls the bodies made of `module` under `rule` from `seen` have
+/// in place: a small function's machine code where the call was.
+pub fn in_place(module: &bc::Module, seen: &Profile, rule: cig_native::Rule) -> usize {
+    let built = cig_codegen::built_from(module, rule, cig_codegen::Mode::Promoted, Some(seen));
+    built.iter().map(|function| function.in_place.len()).sum()
 }
 
 /// Whether the generator, handed `lie` (what [`lying_about`] made of a

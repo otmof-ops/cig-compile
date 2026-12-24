@@ -1,0 +1,23 @@
+# Functions as short as the others that come back to themselves, alone and by
+# way of another: they are called as they always were.
+pull gcd(a, b) {
+  if b == 0 { snuff a }
+  snuff gcd(b, a % b)
+}
+pull odd(n) {
+  if n == 0 { snuff false }
+  snuff even(n - 1)
+}
+pull even(n) {
+  if n == 0 { snuff true }
+  snuff odd(n - 1)
+}
+pull run(xs) {
+  roll t = 0
+  for x in xs {
+    t += gcd(x, 84)
+    if even(x) { t += 1 }
+  }
+  snuff t
+}
+exhale run([12, 18, 35, 7, 100])

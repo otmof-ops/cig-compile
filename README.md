@@ -139,6 +139,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [A call that is seldom made](docs/decisions/0014-a-seldom-call-keeps-the-registers.md) | see why native code keeps its values in registers over the calls it hardly ever makes, and which calls those are |
 | [cig's own back end](docs/decisions/0011-our-own-back-end.md) | see how cig came to make its own machine code, what each step of it showed, and what was tried and is not there |
 | [cig's own back end on x86-64](docs/decisions/0016-our-own-on-x86-64.md) | see the gates it passed against Cranelift before it became the default there, with their measurements |
+| [A small function where it is called](docs/decisions/0017-a-small-function-is-written-where-it-is-called.md) | see which calls native code writes out where they are made, what that gives a loop, and who makes the call when it cannot go on |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in

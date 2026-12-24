@@ -244,11 +244,11 @@ struct Volume {
     /// The calls as the greatest single `steps` gives them
     /// ([`Turns::greatest`]).
     greatest: Option<u64>,
-    /// Its calls by index (`callf`): the function each one calls, by
-    /// its index in the module, and how often a run makes the call
+    /// Its calls by index (`callf`), by pc: the function each one calls,
+    /// by its index in the module, and how often a run makes the call
     /// (the turns of the loop it is in, or the function's own calls);
     /// `None` where that has no sample.
-    sites: Vec<(u32, Option<u64>)>,
+    sites: Vec<(u32, u32, Option<u64>)>,
     /// It has a `steps` that counts a step: a sample can fall in it.
     counts: bool,
 }
@@ -335,23 +335,31 @@ impl Volumes {
         units * unit
     }
 
-    /// The calls of `func` a run that the VM makes: those from the
-    /// functions that have no typed entry themselves (`with_entry`
-    /// holds the ones that have), each call site as often as the
-    /// profile says its loop turns, and one with no sample not at all.
-    /// No more than the function is called, where that is known.
-    fn vm_calls(&self, func: u32, with_entry: &BTreeSet<u32>) -> u64 {
+    /// The calls of `func` a run at the sites `which` names by the
+    /// caller and the pc: each site as often as the profile says its
+    /// loop turns, and one with no sample not at all.
+    fn calls_at(&self, func: u32, which: impl Fn(u32, u32) -> bool) -> u64 {
         let mut calls = 0u64;
         for (volume, caller) in self.by_function.iter().zip(0u32..) {
-            if with_entry.contains(&caller) {
-                continue;
-            }
-            for (callee, times) in &volume.sites {
-                if *callee == func {
+            for (pc, callee, times) in &volume.sites {
+                if *callee == func && which(caller, *pc) {
                     calls = calls.saturating_add(times.unwrap_or(0));
                 }
             }
         }
+        calls
+    }
+
+    /// The calls of `func` a run that the VM makes: those from the
+    /// functions that have no typed entry themselves
+    /// ([`Compiled::with_entry`] holds the ones that have) that no body
+    /// has in place. No more than the function is called, where that is
+    /// known.
+    fn vm_calls(&self, func: u32, compiled: &Compiled) -> u64 {
+        let by_the_vm = |caller: u32, pc: u32| {
+            !compiled.with_entry.contains(&caller) && !compiled.is_in_place(caller, pc)
+        };
+        let calls = self.calls_at(func, by_the_vm);
         match self.at(func).and_then(|v| v.calls) {
             Some(all) => calls.min(all),
             None => calls,
@@ -360,13 +368,19 @@ impl Volumes {
 
     /// What the typed entries of `func` save a run: for each
     /// instruction it runs what an entry saves, less the VM's side of
-    /// each call the VM makes of it ([`Volumes::vm_calls`]).
-    fn entry_saves(&self, func: u32, with_entry: &BTreeSet<u32>) -> Milli {
+    /// each call the VM makes of it ([`Volumes::vm_calls`]). What it runs
+    /// in the place of a call is no entry's: that part of its calls and of
+    /// its instructions is the caller's.
+    fn entry_saves(&self, func: u32, compiled: &Compiled) -> Milli {
         let Some(volume) = self.at(func) else {
             return 0;
         };
-        let saved = Milli::from(volume.run) * Milli::from(COSTS.entry_instr);
-        let calls = Milli::from(self.vm_calls(func, with_entry)) * Milli::from(COSTS.entry);
+        let there = self.calls_at(func, |caller, pc| compiled.is_in_place(caller, pc));
+        let every = self.calls_at(func, |_, _| true).max(1);
+        let run = u128::from(volume.run) * u128::from(every - there.min(every));
+        let run = Milli::try_from(run / u128::from(every)).unwrap_or(Milli::MAX);
+        let saved = run.saturating_mul(Milli::from(COSTS.entry_instr));
+        let calls = Milli::from(self.vm_calls(func, compiled)) * Milli::from(COSTS.entry);
         (saved - calls) * Milli::from(FIGURES.unit_milli)
     }
 
@@ -480,7 +494,7 @@ fn volume(
         run = run.saturating_add(ran.unwrap_or(0));
         if d.op == Op::CALLF {
             if let Some(callee) = callees.get(d.c as usize) {
-                sites.push((*callee, ran));
+                sites.push((d.pc, *callee, ran));
             }
         }
     }
@@ -627,29 +641,61 @@ fn whole(milli: Milli) -> i64 {
     })
 }
 
+/// Where a call goes in what was compiled: what an entry's saving is told
+/// from.
+struct Compiled<'a> {
+    /// The functions that have a typed entry.
+    with_entry: BTreeSet<u32>,
+    /// The calls that bodies have in place, by the caller and their pcs.
+    in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
+}
+
+impl Compiled<'_> {
+    fn is_in_place(&self, caller: u32, pc: u32) -> bool {
+        self.in_place
+            .get(&caller)
+            .is_some_and(|pcs| pcs.contains(&pc))
+    }
+
+    /// Whether a body has each call of `func` a run makes in place.
+    fn are_in_place(&self, volumes: &Volumes, func: u32) -> bool {
+        let there = volumes.calls_at(func, |caller, pc| self.is_in_place(caller, pc));
+        there > 0 && there == volumes.calls_at(func, |_, _| true)
+    }
+}
+
 /// The rule over a module's functions.
 pub(crate) struct Rule<'a> {
     volumes: &'a Volumes,
     /// What the plan weighed of each function it gives a body.
     rings: &'a BTreeMap<u32, Vec<Ring>>,
+    /// The calls those bodies have in place ([`crate::calls`]).
+    in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
 }
 
 impl<'a> Rule<'a> {
-    pub(crate) fn new(volumes: &'a Volumes, rings: &'a BTreeMap<u32, Vec<Ring>>) -> Rule<'a> {
-        Rule { volumes, rings }
+    pub(crate) fn new(
+        volumes: &'a Volumes,
+        rings: &'a BTreeMap<u32, Vec<Ring>>,
+        in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
+    ) -> Rule<'a> {
+        Rule {
+            volumes,
+            rings,
+            in_place,
+        }
     }
 
     /// What `func` saves a run with `parts` compiled: a turn runs in
     /// its body or in its entry and not in both, so the greater.
-    /// `with_entry` is the functions that have a typed entry.
-    fn saves(&self, func: u32, parts: Parts, with_entry: &BTreeSet<u32>) -> Milli {
+    fn saves(&self, func: u32, parts: Parts, compiled: &Compiled) -> Milli {
         let body = parts.body.map(|_| {
             let rings = self.rings.get(&func).map_or(&[][..], Vec::as_slice);
             self.volumes.body_saves(func, rings)
         });
         let entries = parts
             .entries
-            .map(|_| self.volumes.entry_saves(func, with_entry));
+            .map(|_| self.volumes.entry_saves(func, compiled));
         body.into_iter().chain(entries).max().unwrap_or(0)
     }
 
@@ -705,11 +751,14 @@ impl<'a> Rule<'a> {
         told: Option<&dyn Fn(u32) -> bool>,
     ) -> (Judged, BTreeSet<u32>) {
         let byte = Milli::from(FIGURES.byte_milli);
-        let with_entry: BTreeSet<u32> = parts
-            .iter()
-            .filter(|(_, part)| part.entries.is_some())
-            .map(|(func, _)| *func)
-            .collect();
+        let where_calls_go = Compiled {
+            with_entry: parts
+                .iter()
+                .filter(|(_, part)| part.entries.is_some())
+                .map(|(func, _)| *func)
+                .collect(),
+            in_place: self.in_place,
+        };
         // Each function's own saving, carrying and bytes.
         let own: BTreeMap<u32, (Milli, Milli, u32)> = parts
             .iter()
@@ -718,7 +767,7 @@ impl<'a> Rule<'a> {
                     .body
                     .unwrap_or(0)
                     .saturating_add(part.entries.unwrap_or(0));
-                let s = self.saves(*func, *part, &with_entry);
+                let s = self.saves(*func, *part, &where_calls_go);
                 (*func, (s, Milli::from(bytes) * byte, bytes))
             })
             .collect();
@@ -726,7 +775,7 @@ impl<'a> Rule<'a> {
         // not among them unless it is all there is.
         let reach: BTreeMap<u32, BTreeSet<u32>> = parts
             .keys()
-            .map(|func| (*func, reached(*func, calls, &with_entry)))
+            .map(|func| (*func, reached(*func, calls, &where_calls_go.with_entry)))
             .collect();
         // A root: every compiled caller of it is one it reaches
         // itself (none, or the others of its own ring of calls).
@@ -785,6 +834,9 @@ impl<'a> Rule<'a> {
             let why = match (pays, whole_of.get(func)) {
                 (true, _) => String::new(),
                 (false, Some(_)) if told.is_some() => "it was told to be left out".to_string(),
+                (false, Some((0, _))) if where_calls_go.are_in_place(self.volumes, *func) => {
+                    "every call of it is written in place".to_string()
+                }
                 (false, Some((whole, all))) => why_not(*whole, *all, self.volumes.counts(*func)),
                 (false, None) => "what calls its typed entry is left out".to_string(),
             };
@@ -1334,13 +1386,14 @@ mod tests {
         let functions = crate::body::functions(&parsed);
         let v = Volumes::of(&functions, &p);
         let calls = v.calls(SQ).expect("a sample at its `steps`");
-        let with_entry: BTreeSet<u32> = [SQ, SUM].into();
-        assert_eq!(v.vm_calls(SQ, &with_entry), 0);
-        assert_eq!(
-            v.vm_calls(SUM, &with_entry),
-            1,
-            "the top level calls it once"
-        );
+        let none = BTreeMap::new();
+        let compiled = |with_entry: &[u32]| Compiled {
+            with_entry: with_entry.iter().copied().collect(),
+            in_place: &none,
+        };
+        let both = compiled(&[SQ, SUM]);
+        assert_eq!(v.vm_calls(SQ, &both), 0);
+        assert_eq!(v.vm_calls(SUM, &both), 1, "the top level calls it once");
         let unit = i128::from(FIGURES.unit_milli);
         let want = i128::from(calls) * 3 * i128::from(COSTS.entry_instr) * unit / 1_000;
         assert_eq!(i128::from(of(SQ).saves), want);
@@ -1351,17 +1404,28 @@ mod tests {
         assert_eq!(made.section.to_bytes().ok(), plain.section.to_bytes().ok());
         // With `sum` run by the VM, every call of `sq` would be the
         // VM's, and a call of three instructions loses by it.
-        let alone: BTreeSet<u32> = [SQ].into();
+        let alone = compiled(&[SQ]);
         let ((start, end), _) = head(&parsed, SUM, 0);
         let turns = v.turns(SUM, start, end).expect("the loop turns");
         assert_eq!(v.vm_calls(SQ, &alone), turns.min(calls));
         assert!(turns > 0);
         assert!(v.entry_saves(SQ, &alone) < 0);
+        // And with the call in place in a body of `sum`, its entry is never
+        // entered: it saves nothing and pays for nothing.
+        let pc = v.by_function[SUM as usize].sites[0].0;
+        let there = BTreeMap::from([(SUM, BTreeSet::from([pc]))]);
+        let in_place = Compiled {
+            in_place: &there,
+            ..compiled(&[SQ])
+        };
+        assert_eq!(v.vm_calls(SQ, &in_place), 0);
+        assert_eq!(v.entry_saves(SQ, &in_place), 0);
     }
 
     /// When the caller does not clear the rule with what it calls, its
-    /// entry goes, and the entry only it called goes after it: what
-    /// was a machine call is the VM's now, and loses.
+    /// entry goes, and the entry only it called goes after it: the caller
+    /// is planned again as one that has a body, with the call in place, so
+    /// nothing would enter that entry.
     #[test]
     fn a_short_entry_goes_when_its_last_compiled_caller_goes() {
         let lowered = lowered_of(CALLS);
@@ -1381,8 +1445,8 @@ mod tests {
             "{judged:?}"
         );
         assert_eq!(of(SUM).why, "it does not save 1.19 times what it carries");
-        assert_eq!(of(SQ).why, "by the profile it would lose");
-        assert!(of(SQ).saves < 0, "{:?}", of(SQ));
+        assert_eq!(of(SQ).why, "every call of it is written in place");
+        assert_eq!(of(SQ).saves, 0, "{:?}", of(SQ));
         let s = &made.section;
         assert!(s.entries.is_empty() && s.bodies.is_empty() && s.code.is_empty());
         assert!(made.entries.iter().all(|o| !o.compiled));

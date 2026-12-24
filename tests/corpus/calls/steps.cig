@@ -1,0 +1,38 @@
+# Small functions of several statements, each a step: where a budget ends is
+# the statement it ends at, inside a call too.
+pull walk1(z) {
+  roll d = z % 5
+  if d == 0 { snuff 1 }
+  snuff d
+}
+pull walk(x, y) {
+  roll a = x + 1
+  roll b = y + 2
+  if a > b {
+    a = a - b
+    snuff a
+  }
+  b = b - a
+  roll c = b * 2
+  snuff c + walk1(c)
+}
+pull either(x) {
+  roll y = 0
+  if x % 3 == 0 {
+    y = x * 2
+    y = y + 1
+  } else {
+    y = 1 - x
+  }
+  snuff y
+}
+pull run(xs) {
+  roll t = 0
+  for x in xs {
+    t += walk(x, t % 9)
+    t += walk1(x)
+    t += either(x)
+  }
+  snuff t
+}
+exhale run([3, 1, 4, 1, 5, 9, 2, 6])

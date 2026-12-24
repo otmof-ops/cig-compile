@@ -1,0 +1,27 @@
+# Arguments of a type the loop did not have before: a text and a list, which
+# `+` joins, a null and a bool, which it refuses, each after many numbers.
+pull add(a, b) { snuff a + b }
+pull twice(x) { snuff x * 2 }
+pull same(a, b) { snuff a == b }
+
+pull run(xs, y) {
+  roll last = 0
+  roll out = []
+  for x in xs {
+    last = add(x, y)
+    if same(last, x) { out.push("same") }
+    out.push(twice(last))
+  }
+  snuff [last, out]
+}
+stick many = (0..60).map(pack(i) => i)
+for last in ["text", [1, 2], null, true, 2.5] {
+  try {
+    exhale run(many + [last], 1)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
+exhale run(["a", "b"], "c")
+try { exhale run([[1], [2]], [3]) } ashtray e { exhale e.kind, e.message, e.line }
+exhale run(many, 0)

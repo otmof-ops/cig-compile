@@ -204,6 +204,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{Operand, Verified};
 
 use crate::backend::{Backend, Fault, For, Made};
+use crate::calls::Smalls;
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
 use crate::ir::{
@@ -220,7 +221,10 @@ use crate::types::{self as typed, Ty, Types};
 use crate::unstored::{Loop, Step, Unstored};
 use crate::Error;
 
+mod in_place;
+
 const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
+const CTX_DEPTH_LEFT: i32 = cig_native::layout::CONTEXT_DEPTH_LEFT as i32;
 const CTX_FLAGS: i32 = cig_native::layout::CONTEXT_FLAGS as i32;
 const CTX_FRAME: i32 = cig_native::layout::CONTEXT_FRAME as i32;
 const CTX_HELPERS: i32 = cig_native::layout::CONTEXT_HELPERS as i32;
@@ -249,6 +253,7 @@ const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
 // armv7, where such a constant fails here.
 const _: () = {
     assert!(CTX_STEPS_LEFT == 0);
+    assert!(CTX_DEPTH_LEFT == 8);
     assert!(CTX_FLAGS == 20);
     assert!(CTX_FRAME == 40);
     assert!(CTX_HELPERS == 48);
@@ -332,6 +337,10 @@ pub struct BodyOutcome {
     /// or left to the interpreter, every guess after two lost builds.
     /// Empty with no profile, and where no mark took anything.
     pub narrowed: Vec<String>,
+    /// The pcs of the calls that are written in place in the body, ascending:
+    /// a small function's machine code where its `callf` was
+    /// ([`crate::calls`]). Empty when nothing was compiled.
+    pub in_place: Vec<u32>,
 }
 
 /// What [`bodies`] gives back: the bodies' machine code, each body's
@@ -363,6 +372,14 @@ pub struct Bodies {
 }
 
 impl Bodies {
+    /// The calls each body has in place, by its function and their pcs.
+    pub(crate) fn in_place(&self) -> BTreeMap<u32, BTreeSet<u32>> {
+        let bodies = self.report.iter().filter(|o| !o.in_place.is_empty());
+        bodies
+            .map(|o| (o.func, o.in_place.iter().copied().collect()))
+            .collect()
+    }
+
     /// No body: what a section without bodies is made with.
     pub fn none(arch: Arch) -> Bodies {
         Bodies {
@@ -419,6 +436,7 @@ impl Bodies {
                     inline: (0, 0),
                     native: Vec::new(),
                     weighed: false,
+                    in_place: Vec::new(),
                     ..o
                 },
                 false => o,
@@ -633,6 +651,7 @@ fn bodies_knowing(
     let records = Records::of(profile);
 
     let fns = enumerate_functions(module);
+    let smalls = Smalls::of(&fns, &records);
     let captured_twice = captured_twice(module);
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
@@ -651,9 +670,10 @@ fn bodies_knowing(
             native: Vec::new(),
             weighed: false,
             narrowed: Vec::new(),
+            in_place: Vec::new(),
         };
         let flow = match flow::flow(f) {
-            Ok(fl) => fl,
+            Ok(fl) => smalls.known_to(f, fl),
             Err(e) => {
                 report.push(left(format!("the function does not decode: {e}")));
                 continue;
@@ -789,6 +809,7 @@ fn bodies_knowing(
             native: made.native,
             weighed: false,
             narrowed,
+            in_place: made.in_place,
         });
     }
     while !code.len().is_multiple_of(align) {
@@ -846,6 +867,8 @@ pub struct Built {
     pub native: Vec<u32>,
     /// The body's resume points; none where the function has no body.
     pub resumes: Vec<u32>,
+    /// Of `native`, the pcs of the calls that are written in place.
+    pub in_place: Vec<u32>,
 }
 
 /// One value of a register that a build holds on a guess
@@ -880,7 +903,9 @@ pub fn built_from(
     let records = Records::of(profile);
     let captured_twice = captured_twice(module);
     let mut out = Vec::new();
-    for (idx, f) in enumerate_functions(module).iter().enumerate() {
+    let fns = enumerate_functions(module);
+    let smalls = Smalls::of(&fns, &records);
+    for (idx, f) in fns.iter().enumerate() {
         let func = idx as u32;
         let mut built = Built {
             func,
@@ -892,10 +917,12 @@ pub fn built_from(
             interp: Vec::new(),
             native: Vec::new(),
             resumes: Vec::new(),
+            in_place: Vec::new(),
         };
         let top = idx == 0;
         let marks = records.marks(func);
         let laid = flow::flow(f).ok().and_then(|flow| {
+            let flow = smalls.known_to(f, flow);
             let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, &ops::answer));
             let none = rule == Rule::None
                 || !matches!(known, Ok(None))
@@ -955,6 +982,8 @@ pub fn built_from(
                     .copied()
                     .filter(|pc| laid.plan.how(*pc) == How::Native)
                     .collect();
+                let called = |pc: &u32| laid.types.call(*pc).is_some();
+                built.in_place = built.native.iter().copied().filter(called).collect();
                 built.resumes = laid.plan.resumes.clone();
             }
         }
@@ -1108,6 +1137,8 @@ struct OneBody {
     inline: (u32, u32),
     /// The pcs of the instructions that are machine code in it.
     native: Vec<u32>,
+    /// The pcs of the calls that are written in place.
+    in_place: Vec<u32>,
     /// Where the VM enters it: the plan's.
     resumes: Vec<u32>,
     /// What the plan weighed of the function ([`Plan::rings`]).
@@ -1203,6 +1234,12 @@ fn lay_out(
         let mut after_interp = false;
         for d in code.iter().flatten() {
             let mut c = class_of(f, flow, types, &code, d);
+            // The checked build leaves every call to the VM, and so does a
+            // region where a mark takes the guesses.
+            let small = matches!(c, Class::Small(_));
+            if small && (mode == Mode::Checked || !narrowed.in_place(d.pc)) {
+                c = Class::CallIndex;
+            }
             // A form that tests its operands when it runs, at a site
             // the profile's record says has operands the form does
             // not cover: weighed as what it is told to be. The code is
@@ -1308,6 +1345,7 @@ fn compile_one(
             stray_relocs: Vec::new(),
             inline: (0, 0),
             native: Vec::new(),
+            in_place: Vec::new(),
             resumes: Vec::new(),
             rings: plan.rings,
             unweighed: true,
@@ -1320,7 +1358,8 @@ fn compile_one(
     // The registers each loop can write with a plain store: a loop
     // counts where its first pc starts a block, which is where its
     // registers are made ready.
-    let plain: Vec<PlainLoop> = plain_loops(f, flow, &types, &code, &live)
+    let in_place = |pc: u32| types.call(pc).is_some() && plan.how(pc) == How::Native;
+    let plain: Vec<PlainLoop> = plain_loops(f, flow, &types, &code, &live, &in_place)
         .into_iter()
         .filter(|l| plan.leaders.contains(&l.start))
         .collect();
@@ -1607,6 +1646,7 @@ fn compile_one(
         .filter(|pc| plan.how(*pc) == How::Native)
         .collect();
     let inline = (native.len() as u32, flow.pcs.len() as u32);
+    let in_place = native.iter().copied().filter(|pc| in_place(*pc)).collect();
 
     // A body calls nothing but its keeper and the runtime's functions,
     // those through the context: anything else in it that has to be told
@@ -1632,6 +1672,7 @@ fn compile_one(
         stray_relocs: stray,
         inline,
         native,
+        in_place,
         resumes: plan.resumes.clone(),
         rings: plan.rings.clone(),
         unweighed: false,
@@ -1911,6 +1952,11 @@ struct PlainLoop {
 ///   none;
 /// - it carries no cell.
 ///
+/// A call written in place (`in_place`, by its pc) leaves a number in its
+/// result and nothing undefined: a small function makes nothing else
+/// ([`crate::calls`]), and that is so where the runtime makes the call, for
+/// arguments whose types machine code has seen.
+///
 /// A loop counts only when its first pc is the one way into it: no
 /// instruction outside it goes on to another of its instructions. None
 /// counts in a function with a handler or a burn: an error and a
@@ -1921,6 +1967,7 @@ fn plain_loops(
     types: &Types,
     code: &[Option<DecodedInstr>],
     live: &Live,
+    in_place: &dyn Fn(u32) -> bool,
 ) -> Vec<PlainLoop> {
     if guess::tries_or_burns(f, flow, code) {
         return Vec::new();
@@ -1942,6 +1989,10 @@ fn plain_loops(
         let mut undefined = u32::MAX;
         for d in code.iter().flatten().filter(|d| inside(d.pc)) {
             let w = typed::writes(d);
+            if in_place(d.pc) {
+                written.entry(d.a).or_insert(true);
+                continue;
+            }
             for (r, _) in &w.regs {
                 // From what the pass proves alone: the interpreter may
                 // run this write, and it compares no guessed tag.
@@ -3290,6 +3341,16 @@ impl Emit<'_> {
                 b.switch_to_block(dead);
             }
         }
+        let root = self.root_of(b, x, fb);
+        self.put(b, pc, next, d.a, fb, root);
+        b.ins().jump(join, &[]);
+        self.fall_back(b, d, fb, join)?;
+        b.switch_to_block(join);
+        Ok(())
+    }
+
+    /// The square root of `x`, a number: to `fb` where it is below zero.
+    fn root_of(&mut self, b: &mut Builder, x: Opd, fb: Block) -> Opd {
         let v = self.float_of(b, x);
         let zero = b.ins().f64const(0.0);
         // Not a number (NaN) is not below zero: the builtin gives its
@@ -3298,12 +3359,7 @@ impl Emit<'_> {
         let ok = b.create_block();
         b.ins().brif(below, fb, ok);
         b.switch_to_block(ok);
-        let root = b.ins().sqrt(v);
-        self.put(b, pc, next, d.a, fb, Opd::Float(root));
-        b.ins().jump(join, &[]);
-        self.fall_back(b, d, fb, join)?;
-        b.switch_to_block(join);
-        Ok(())
+        Opd::Float(b.ins().sqrt(v))
     }
 
     /// An instruction with no inline form that the runtime runs where
@@ -3847,10 +3903,6 @@ impl Emit<'_> {
         }
     }
 
-    fn constant(&self, i: u32) -> Option<&Constant> {
-        self.f.constants.get(i as usize)
-    }
-
     /// [`Mode::Checked`]: every register the instruction reads that the
     /// pass proved a type of has that type's tag, or the body returns
     /// `Defect(pc)`. One it only writes owns no memory where a type of it
@@ -3903,12 +3955,7 @@ impl Emit<'_> {
     }
 
     fn konst(&self, b: &mut Builder, i: u32) -> Result<Opd, String> {
-        Ok(match self.constant(i) {
-            Some(Constant::Bool(x)) => Opd::Bool(b.ins().iconst(types::I64, i64::from(*x))),
-            Some(Constant::Int(x)) => Opd::Int(b.ins().iconst(types::I64, *x)),
-            Some(Constant::Float(x)) => Opd::Float(b.ins().f64const(*x)),
-            _ => return Err("a constant with no inline form".to_string()),
-        })
+        scalar(b, self.f, i)
     }
 
     fn is_int(&self, b: &mut Builder, x: Opd) -> Cond {
@@ -4712,6 +4759,7 @@ impl Emit<'_> {
             Op::SETUP => self.setup(b, d),
             Op::ITERNEXT => self.iternext(b, d),
             Op::CALLB | Op::CALLB_L if sqrt_of(self.f, d).is_some() => self.sqrt(b, d),
+            Op::CALLF => self.call_in_place(b, d),
             other => Err(format!("{other:?} has no inline form")),
         }
     }
@@ -4840,30 +4888,14 @@ impl Emit<'_> {
             let (xi, yi) = (self.int_of(b, x), self.int_of(b, y));
             let v = match op {
                 Op::DIV => {
-                    // `/`: a zero divisor is the interpreter's error,
-                    // and the least int by -1 its overflow (the one
-                    // quotient that does not fit, which the machine's
-                    // division would trap on). What divides exactly is
-                    // an int; anything else is the two as floats.
-                    let zero = b.ins().icmp_imm_s(IntCC::Equal, yi, 0);
-                    let ok = b.create_block();
-                    b.ins().brif(zero, fb, ok);
-                    b.switch_to_block(ok);
-                    let least = b.ins().icmp_imm_s(IntCC::Equal, xi, i64::MIN);
-                    let minus_one = b.ins().icmp_imm_s(IntCC::Equal, yi, -1);
-                    let over = b.ins().band(least, minus_one);
-                    let fits = b.create_block();
-                    b.ins().brif(over, fb, fits);
-                    b.switch_to_block(fits);
-                    let rem = b.ins().srem(xi, yi);
-                    let exact = b.ins().icmp_imm_s(IntCC::Equal, rem, 0);
+                    // What divides exactly is an int; anything else is the
+                    // two as floats.
+                    let exact = self.divides(b, xi, yi, fb);
                     let whole = b.create_block();
                     let part = b.create_block();
                     b.ins().brif(exact, whole, part);
                     b.switch_to_block(part);
-                    let xf = b.ins().fcvt_from_sint(xi);
-                    let yf = b.ins().fcvt_from_sint(yi);
-                    let q = b.ins().fdiv(xf, yf);
+                    let q = self.quotient(b, xi, yi);
                     self.put(b, pc, next, d.a, fb, Opd::Float(q));
                     b.ins().jump(join, &[]);
                     b.switch_to_block(whole);
@@ -4888,19 +4920,7 @@ impl Emit<'_> {
                     b.switch_to_block(yes);
                 }
                 let (xf, yf) = (self.float_of(b, x), self.float_of(b, y));
-                let v = match op {
-                    Op::ADD => b.ins().fadd(xf, yf),
-                    Op::SUB => b.ins().fsub(xf, yf),
-                    Op::MUL => b.ins().fmul(xf, yf),
-                    _ => {
-                        let zero = b.ins().f64const(0.0);
-                        let by_zero = b.ins().fcmp(FloatCC::Equal, yf, zero);
-                        let ok = b.create_block();
-                        b.ins().brif(by_zero, fb, ok);
-                        b.switch_to_block(ok);
-                        b.ins().fdiv(xf, yf)
-                    }
-                };
+                let v = self.float_op(b, op, xf, yf, fb)?;
                 self.put(b, pc, next, d.a, fb, Opd::Float(v));
                 b.ins().jump(join, &[]);
             }
@@ -4908,6 +4928,89 @@ impl Emit<'_> {
         self.fall_back(b, d, fb, join)?;
         b.switch_to_block(join);
         Ok(())
+    }
+
+    /// `x op y` of two numbers whose types are known, and are no floats for
+    /// `%`: to `fb` where the interpreter raises. An int by an int is what
+    /// `gives` says, one of the two it can be, and goes to `fb` where it is the
+    /// other.
+    fn reckon(
+        &mut self,
+        b: &mut Builder,
+        op: Op,
+        (x, y): (Opd, Opd),
+        gives: Ty,
+        fb: Block,
+    ) -> Result<Opd, String> {
+        let (Opd::Int(xi), Opd::Int(yi)) = (x, y) else {
+            let (xf, yf) = (self.float_of(b, x), self.float_of(b, y));
+            return Ok(Opd::Float(self.float_op(b, op, xf, yf, fb)?));
+        };
+        if !matches!(op, Op::DIV | Op::DIVK) {
+            return Ok(Opd::Int(self.int_op(b, op, xi, yi, fb)?));
+        }
+        let exact = self.divides(b, xi, yi, fb);
+        let ok = b.create_block();
+        if gives == Ty::Int {
+            b.ins().brif(exact, ok, fb);
+            b.switch_to_block(ok);
+            return Ok(Opd::Int(b.ins().sdiv(xi, yi)));
+        }
+        b.ins().brif(exact, fb, ok);
+        b.switch_to_block(ok);
+        Ok(Opd::Float(self.quotient(b, xi, yi)))
+    }
+
+    /// Whether the int `x` divides by the int `y` with nothing left. To `fb`
+    /// for a zero divisor, which is the interpreter's error, and for the least
+    /// int by -1, its overflow: the one quotient that does not fit, which the
+    /// machine's division would trap on.
+    fn divides(&mut self, b: &mut Builder, x: Value, y: Value, fb: Block) -> Value {
+        let zero = b.ins().icmp_imm_s(IntCC::Equal, y, 0);
+        let ok = b.create_block();
+        b.ins().brif(zero, fb, ok);
+        b.switch_to_block(ok);
+        let least = b.ins().icmp_imm_s(IntCC::Equal, x, i64::MIN);
+        let minus_one = b.ins().icmp_imm_s(IntCC::Equal, y, -1);
+        let over = b.ins().band(least, minus_one);
+        let fits = b.create_block();
+        b.ins().brif(over, fb, fits);
+        b.switch_to_block(fits);
+        let rem = b.ins().srem(x, y);
+        b.ins().icmp_imm_s(IntCC::Equal, rem, 0)
+    }
+
+    /// An int by an int that it does not divide by: the two as floats.
+    fn quotient(&mut self, b: &mut Builder, x: Value, y: Value) -> Value {
+        let xf = b.ins().fcvt_from_sint(x);
+        let yf = b.ins().fcvt_from_sint(y);
+        b.ins().fdiv(xf, yf)
+    }
+
+    /// `x op y` of two floats for `+`, `-`, `*` and `/`: to `fb` for a divisor
+    /// that is zero.
+    fn float_op(
+        &mut self,
+        b: &mut Builder,
+        op: Op,
+        x: Value,
+        y: Value,
+        fb: Block,
+    ) -> Result<Value, String> {
+        Ok(match op {
+            Op::ADD | Op::ADDK => b.ins().fadd(x, y),
+            Op::SUB | Op::SUBK => b.ins().fsub(x, y),
+            Op::MUL | Op::MULK => b.ins().fmul(x, y),
+            Op::DIV | Op::DIVK => {
+                let zero = b.ins().f64const(0.0);
+                let by_zero = b.ins().fcmp(FloatCC::Equal, y, zero);
+                let ok = b.create_block();
+                b.ins().brif(by_zero, fb, ok);
+                b.switch_to_block(ok);
+                b.ins().fdiv(x, y)
+            }
+            op => return Err(format!("{op:?} is no arithmetic on two floats")),
+        })
     }
 
     /// `x op y` of two ints for `+`, `-`, `*` and `%`: to `fb` where the
@@ -5653,7 +5756,7 @@ const CALLS_BACK: [&str; 8] = [
 /// builtin machine code has a form for, a machine instruction. It lies
 /// after the result in a `callb`'s window, and where its list says in a
 /// `callb.l`: a register, or a constant.
-fn sqrt_of(f: &BcFunction, d: &DecodedInstr) -> Option<Operand> {
+pub(crate) fn sqrt_of(f: &BcFunction, d: &DecodedInstr) -> Option<Operand> {
     let argument = match d.op {
         Op::CALLB if d.c == 1 => u16::try_from(d.a + 1).ok().map(Operand::Reg)?,
         Op::CALLB_L => match typed::operands(d, f) {
@@ -5766,7 +5869,10 @@ fn class_of(
         // Reached only for the opcodes the list answers `Call` for.
         Answer::Call => {
             return match d.op {
-                Op::CALLF => Class::CallIndex,
+                Op::CALLF => match types.call(d.pc) {
+                    Some(call) => Class::Small(call.run),
+                    None => Class::CallIndex,
+                },
                 _ => Class::Call,
             }
         }
@@ -6000,6 +6106,16 @@ fn tag_known(x: Opd) -> Option<u8> {
     }
 }
 
+/// Constant `i` of `f`'s pool, a number or a bool.
+fn scalar(b: &mut Builder, f: &BcFunction, i: u32) -> Result<Opd, String> {
+    Ok(match f.constants.get(i as usize) {
+        Some(Constant::Bool(x)) => Opd::Bool(b.ins().iconst(types::I64, i64::from(*x))),
+        Some(Constant::Int(x)) => Opd::Int(b.ins().iconst(types::I64, *x)),
+        Some(Constant::Float(x)) => Opd::Float(b.ins().f64const(*x)),
+        _ => return Err("a constant with no inline form".to_string()),
+    })
+}
+
 fn known(t: Ty, v: Value) -> Opd {
     match t {
         Ty::Float => Opd::Float(v),
@@ -6052,7 +6168,7 @@ mod scratch {
         let types = typed::infer(f, &flow);
         let (_, code) = decode_table(&f.instrs).expect("decodes");
         let live = live::live(f, &flow);
-        plain_loops(f, &flow, &types, &code, &live)
+        plain_loops(f, &flow, &types, &code, &live, &|_| false)
             .into_iter()
             .map(|l| (l.start, l.end, l.regs.into_iter().collect()))
             .collect()
@@ -6066,7 +6182,7 @@ mod scratch {
         assert!(types.guessed(), "the guess is taken");
         let (_, code) = decode_table(&f.instrs).expect("decodes");
         let live = live::live(f, &flow);
-        plain_loops(f, &flow, &types, &code, &live)
+        plain_loops(f, &flow, &types, &code, &live, &|_| false)
             .into_iter()
             .map(|l| (l.start, l.end, l.regs.into_iter().collect()))
             .collect()

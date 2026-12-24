@@ -68,10 +68,13 @@
 //! leader.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
+
+use crate::calls::Small;
 
 /// One handler of a function, as [`Flow`] reports it: the body's range, the
 /// catch's entry (equal to the finally's entry when the handler has no
@@ -117,6 +120,10 @@ pub struct Flow {
     pub pcs: Vec<u32>,
     /// The function's register count.
     pub reg_count: u32,
+    /// Where its calls go: the small functions its `callf`s name, by their
+    /// place in the function's `callees` ([`crate::calls`]). Empty from
+    /// [`flow`], which sees one function alone.
+    pub(crate) small: BTreeMap<u32, Arc<Small>>,
 }
 
 /// Build the flow of `f`.
@@ -269,6 +276,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         handler_entries,
         pcs,
         reg_count: f.reg_count,
+        small: BTreeMap::new(),
     })
 }
 

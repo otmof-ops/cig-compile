@@ -1,0 +1,45 @@
+# Small functions that give a bool or null, or take either: in a condition, in
+# a variable, and as an argument of the next.
+pull even(n) { snuff n % 2 == 0 }
+pull between(n, low, high) { snuff n >= low and n < high }
+pull either(a, b) { snuff a or b }
+pull neither(a, b) { snuff not (a or b) }
+pull five(n) { snuff n == 5 }
+pull nothing(n) { snuff null }
+pull is_null(v) { snuff v == null }
+pull alike(p, q) { snuff p == q }
+pull sign(n) {
+  if n < 0 { snuff -1 }
+  if n == 0 { snuff 0 }
+  snuff 1
+}
+pull pick(c, a, b) {
+  if c { snuff a }
+  snuff b
+}
+pull pick_by(n, a, b) {
+  if n { snuff a }
+  snuff b
+}
+
+pull run(xs) {
+  roll evens = 0
+  roll inside = 0
+  roll last = false
+  roll t = 0
+  roll nulls = 0
+  for x in xs {
+    if even(x) { evens += 1 }
+    if between(x, 2, 6) { inside += 1 } else { t += sign(x - 3) }
+    last = either(last, five(x))
+    if neither(last, even(x)) { t += 100 }
+    if is_null(nothing(x)) { nulls += 1 }
+    t += pick(last, x, 1)
+    t += pick_by(x, 2, 3)
+    if alike(last, true) or not even(t) { t += 1 }
+  }
+  snuff [evens, inside, last, t, nulls]
+}
+exhale run([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+exhale run([5, 5, -5, 0])
+exhale run([3])

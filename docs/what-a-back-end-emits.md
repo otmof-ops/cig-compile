@@ -41,6 +41,7 @@ The whole of what a code generator for stage c has to give on a target before it
 | B7 | A machine form, a question to the runtime, or a stretch of the interpreter for **every** opcode, with no fallback for a new one | `ops.rs` | yes | yes | `answer` is a match over every opcode |
 | B8 | The value's layout by the interface's constants, never by the host's own | `layout` | yes | yes | `no_offset_is_taken_from_the_hosts_own_layout` |
 | B9 | A frame of at most 65,536 bytes | `MAX_BODY_FRAME` | yes | yes | the generator drops the body |
+| B10 | A small function in the place of its call: nothing written before nothing can fail, and the whole call the runtime's where it cannot go on | decision 0017 | yes | yes | `tests/corpus/calls/`, the random programs that call (`DIFF_CALLED_RANDOM`) |
 
 ## 4. Guesses
 

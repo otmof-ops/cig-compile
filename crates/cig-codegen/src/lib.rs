@@ -86,6 +86,7 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 
 pub mod backend;
 mod body;
+mod calls;
 pub mod cranelift;
 pub mod flow;
 mod guess;
@@ -811,7 +812,8 @@ fn script_section_kept(
         for (func, bytes) in &made.bytes {
             parts.entry(*func).or_default().entries = Some(*bytes);
         }
-        let rule = pays::Rule::new(&volumes, &bodied.rings);
+        let in_place = bodied.in_place();
+        let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
         let calls = entry_calls(&types, &index, &made);
         let (judged, alone) = match told {
             None => rule.judge(&parts, compiled, &calls),
@@ -923,7 +925,8 @@ pub fn body_section_running(
     let entered = &BTreeSet::new();
     let frames = body::Frames { entered, running };
     let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, frames, &worth)?;
-    let rule = pays::Rule::new(&volumes, &bodied.rings);
+    let in_place = bodied.in_place();
+    let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {
         parts.entry(o.func).or_default().body = Some(o.code_bytes);

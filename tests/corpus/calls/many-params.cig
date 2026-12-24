@@ -1,0 +1,19 @@
+# Eight parameters of three types, some of them written over, and one that is
+# not read.
+pull all(a, b, c, d, e, f, g, unused) {
+  roll x = a
+  if c { x = x + b } else { x = x - b }
+  if f { x = x * 2 }
+  roll y = d * e
+  snuff y + x + g
+}
+pull run(xs) {
+  roll t = 0.0
+  for x in xs {
+    t += all(x, 2, x > 2, 1.5, 0.5, x == 4, 3, t)
+    t += all(1, x, true, 2.0, 2.0, false, x, null)
+  }
+  snuff t
+}
+exhale run([1, 2, 3, 4, 5, 6])
+exhale run([0.5, 2.5, 4.0])

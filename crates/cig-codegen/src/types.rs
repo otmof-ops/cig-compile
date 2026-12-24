@@ -59,12 +59,14 @@
 //! and up undefined. Its `C` is no count of registers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{registers_read, Operand};
 
+use crate::calls::{self, Asked, Written};
 use crate::flow::Flow;
 
 /// The lattice value: the type of one register at one instruction.
@@ -123,17 +125,29 @@ pub struct Seeds {
     /// of what it leaves there when the bytecode goes on at the next
     /// pc.
     pub after: BTreeMap<(u32, u32), Ty>,
+    /// The calls of small functions ([`crate::calls`]) at which the callee's
+    /// own records are believed too, by pc.
+    pub calls: BTreeSet<u32>,
 }
 
 impl Seeds {
     /// No guess at all.
     pub fn is_empty(&self) -> bool {
-        self.entry.is_empty() && self.after.is_empty()
+        self.entry.is_empty() && self.after.is_empty() && self.calls.is_empty()
+    }
+
+    /// What is known of what the call `d` gives, beside the types of its
+    /// arguments.
+    fn asked(&self, d: &DecodedInstr) -> Asked {
+        Asked {
+            believed: self.calls.contains(&d.pc),
+            wants: self.after.get(&(d.pc, d.a)).copied(),
+        }
     }
 }
 
 /// Every register's type at every instruction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Types {
     /// The function's register count. `before(pc)` always returns a slice
     /// of this length.
@@ -163,6 +177,12 @@ pub struct Types {
     /// The rows of the pass with no guess, kept when a guess was taken:
     /// what holds whoever runs the code ([`Types::proven_before`]).
     proven: Option<Vec<Vec<Ty>>>,
+    /// The type of what each `callf` gives, where one is known.
+    gives: BTreeMap<u32, Ty>,
+    /// The calls of small functions as they are written in place, by pc.
+    calls: BTreeMap<u32, Arc<Written>>,
+    /// Those of either whose callee's records say what no type does.
+    taken_calls: BTreeSet<u32>,
 }
 
 impl Types {
@@ -220,7 +240,36 @@ impl Types {
             return vec![Ty::Any; self.reg_count as usize];
         }
         let d = self.code[i];
-        seeded_edge(&d, &self.before[i], to, &self.kty, &self.cells, &self.seeds).0
+        self.edge(&d, i, to).0
+    }
+
+    /// The type register `r` has when the instruction at `pc` has run and the
+    /// bytecode goes on at the next pc.
+    pub(crate) fn after(&self, pc: u32, r: u32) -> Ty {
+        let Ok(i) = self.pcs.binary_search(&pc) else {
+            return Ty::Any;
+        };
+        let row = self.on_edge(pc, pc + self.code[i].width);
+        row.get(r as usize).copied().unwrap_or(Ty::Any)
+    }
+
+    /// Whether some way from the function's first instruction comes to `pc`
+    /// with the types the pass was given.
+    pub(crate) fn reached(&self, pc: u32) -> bool {
+        self.before(pc).iter().all(|t| *t != Ty::None)
+    }
+
+    /// The call at `pc` as it is written in place, where it can be
+    /// ([`crate::calls`]).
+    pub(crate) fn call(&self, pc: u32) -> Option<&Arc<Written>> {
+        self.calls.get(&pc)
+    }
+
+    /// [`seeded_edge`] from the instruction `d`, whose row is the `i`th.
+    fn edge(&self, d: &DecodedInstr, i: usize, to: u32) -> (Vec<Ty>, Vec<(u32, Ty)>) {
+        let gives = self.gives.get(&d.pc).copied().unwrap_or(Ty::Any);
+        let row = &self.before[i];
+        seeded_edge(d, row, to, &self.kty, &self.cells, &self.seeds, gives)
     }
 
     /// The registers whose type on the edge from `from` to `to` is a
@@ -238,14 +287,14 @@ impl Types {
             return Vec::new();
         };
         let d = self.code[i];
-        seeded_edge(&d, &self.before[i], to, &self.kty, &self.cells, &self.seeds).1
+        self.edge(&d, i, to).1
     }
 
     /// Whether any type here is a guess, or rests on one: the pass took
     /// at least one of the guesses it was given. When it took none the
     /// types are the ones [`infer`] gives.
     pub fn guessed(&self) -> bool {
-        !self.taken_entry.is_empty() || !self.taken_after.is_empty()
+        !self.taken_entry.is_empty() || !self.taken_after.is_empty() || !self.taken_calls.is_empty()
     }
 
     /// The guesses the pass took: the registers guessed at pc 0, and
@@ -285,7 +334,8 @@ pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
 /// row, and the registers guessed with their types. A guess is taken
 /// for a register the instruction writes on its fall-through, where the
 /// pass has what it wrote as [`Ty::Any`] and the register carries no
-/// cell.
+/// cell. `gives` is the type of what `d` gives where it is a call of a
+/// function whose results are known ([`crate::calls::gives`]).
 fn seeded_edge(
     d: &DecodedInstr,
     in_row: &[Ty],
@@ -293,8 +343,14 @@ fn seeded_edge(
     kty: &[Ty],
     cells: &BTreeSet<u32>,
     seeds: &Seeds,
+    gives: Ty,
 ) -> (Vec<Ty>, Vec<(u32, Ty)>) {
     let mut out = transfer_edge(d, in_row, to, kty, cells);
+    if d.op == Op::CALLF && !cells.contains(&d.a) {
+        if let Some(slot) = out.get_mut(d.a as usize) {
+            *slot = gives;
+        }
+    }
     let mut taken = Vec::new();
     let falls = to == d.pc + d.width && crate::flow::target_of(d) != Some(to);
     if seeds.after.is_empty() || !falls {
@@ -483,7 +539,23 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
 /// A cell register takes no guess, and a function with a handler takes
 /// none. With `seeds` empty, or none of them taken
 /// ([`Types::guessed`]), the result is [`infer`]'s.
+///
+/// **What a call gives** has a type where the function it calls is a small one
+/// ([`crate::calls`]) and its arguments have types: the pass is run on the
+/// function with those. Without a guess that is so whoever makes the call.
 pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
+    let mut types = infer_given(f, flow, seeds);
+    // With a guess taken, the pass once more with none: the rows that
+    // hold for whoever runs the code.
+    if types.guessed() {
+        types.proven = Some(infer(f, flow).before);
+    }
+    types
+}
+
+/// [`infer_with`] without the rows that hold with no guess: what a function
+/// is typed as where its arguments' types are given.
+pub(crate) fn infer_given(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
     let reg_count = f.reg_count;
     let pcs = flow.pcs.clone();
 
@@ -500,10 +572,7 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
                 kty: Vec::new(),
                 cells: flow.cells.clone(),
                 handlers: flow.handlers,
-                seeds: Seeds::default(),
-                taken_entry: BTreeSet::new(),
-                taken_after: BTreeSet::new(),
-                proven: None,
+                ..Types::default()
             };
         }
     };
@@ -535,10 +604,7 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
             kty,
             cells: flow.cells.clone(),
             handlers: true,
-            seeds: Seeds::default(),
-            taken_entry: BTreeSet::new(),
-            taken_after: BTreeSet::new(),
-            proven: None,
+            ..Types::default()
         };
     }
 
@@ -569,6 +635,23 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
         }
     }
 
+    // What each call was last asked to give: a pc is come to again for what
+    // changed elsewhere in its row, more often than not.
+    let mut asked: BTreeMap<u32, (Vec<Ty>, Ty)> = BTreeMap::new();
+    let mut gives = |d: &DecodedInstr, row: &[Ty]| {
+        if flow.small.is_empty() || d.op != Op::CALLF {
+            return Ty::Any;
+        }
+        let first = d.a as usize + 1;
+        let takes = row.get(first..first + d.b_u as usize).unwrap_or(&[]);
+        if let Some((_, t)) = asked.get(&d.pc).filter(|(was, _)| was == takes) {
+            return *t;
+        }
+        let t = calls::gives(flow, d, row, seeds.asked(d));
+        asked.insert(d.pc, (takes.to_vec(), t));
+        t
+    };
+
     // Fixed-point worklist. The set is kept by pc so ties are deterministic.
     let mut worklist: BTreeSet<u32> = pcs.iter().copied().collect();
     while let Some(&pc) = worklist.iter().next() {
@@ -576,13 +659,14 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
         let i = pcs.binary_search(&pc).expect("pc in list");
         let d = code[i];
         let in_row = before[i].clone();
+        let given = gives(&d, &in_row);
 
         // On every successor edge:
         let mut edges = flow.succs.get(&pc).cloned().unwrap_or_default();
         edges.sort();
         edges.dedup();
         for to in edges {
-            let (out_row, _) = seeded_edge(&d, &in_row, to, &kty, &flow.cells, seeds);
+            let (out_row, _) = seeded_edge(&d, &in_row, to, &kty, &flow.cells, seeds, given);
             if let Ok(j) = pcs.binary_search(&to) {
                 let merged = join_rows(&before[j], &out_row);
                 if merged != before[j] {
@@ -609,6 +693,40 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
     // `seeded_edge` took.
     let mut taken_entry = BTreeSet::new();
     let mut taken_after = BTreeSet::new();
+    let mut given = BTreeMap::new();
+    let mut written = BTreeMap::new();
+    let mut taken_calls = BTreeSet::new();
+    let reached = |row: &[Ty]| row.iter().all(|t| *t != Ty::None);
+    for (d, row) in code.iter().zip(&before) {
+        if flow.small.is_empty() || d.op != Op::CALLF || !reached(row) {
+            continue;
+        }
+        let known = seeds.asked(d);
+        let (t, call) = (gives(d, row), calls::written(flow, d, row, known));
+        // Whether a record says what no type does.
+        if known.believed || known.wants.is_some() {
+            let proven = calls::written(flow, d, row, Asked::default());
+            let gave = calls::gives(flow, d, row, Asked::default());
+            if gave != t || proven.is_some() != call.is_some() {
+                taken_calls.insert(d.pc);
+            }
+            // The caller's own guess of it is one it took, as after any
+            // other instruction.
+            let alone = Asked {
+                wants: None,
+                ..known
+            };
+            if t != Ty::Any && calls::gives(flow, d, row, alone) != t {
+                taken_after.insert((d.pc, d.a));
+            }
+        }
+        if t != Ty::Any {
+            given.insert(d.pc, t);
+        }
+        if let Some(call) = call {
+            written.insert(d.pc, Arc::new(call));
+        }
+    }
     if !seeds.is_empty() {
         for (r, t) in &seeds.entry {
             let held = before.first().and_then(|row| row.get(*r as usize));
@@ -618,15 +736,11 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
         }
         for (i, d) in code.iter().enumerate() {
             let to = d.pc + d.width;
-            let (_, taken) = seeded_edge(d, &before[i], to, &kty, &flow.cells, seeds);
+            let gave = given.get(&d.pc).copied().unwrap_or(Ty::Any);
+            let (_, taken) = seeded_edge(d, &before[i], to, &kty, &flow.cells, seeds, gave);
             taken_after.extend(taken.into_iter().map(|(r, _)| (d.pc, r)));
         }
     }
-
-    // With a guess taken, the pass once more with none: the rows that
-    // hold for whoever runs the code.
-    let proven =
-        (!taken_entry.is_empty() || !taken_after.is_empty()).then(|| infer(f, flow).before);
 
     Types {
         reg_count,
@@ -639,7 +753,10 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
         seeds: seeds.clone(),
         taken_entry,
         taken_after,
-        proven,
+        proven: None,
+        gives: given,
+        calls: written,
+        taken_calls,
     }
 }
 

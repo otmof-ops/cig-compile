@@ -1,0 +1,47 @@
+# Small functions on ints, called from loops that work on lists: each edge an
+# int has is met in the middle of one, with calls that went well before it.
+pull add(a, b) { snuff a + b }
+pull take(a, b) { snuff a - b }
+pull times(a, b) { snuff a * b }
+pull rest(a, b) { snuff a % b }
+pull less(a) { snuff -a }
+pull mix(x, i) { snuff (x * 31 + i) % 1000003 }
+
+pull run(items, by) {
+  roll t = 0
+  for x in items {
+    t = mix(t, x)
+    t = add(t, times(x, by))
+    t = take(t, rest(x, by))
+    add(t, x)
+    t = less(less(t))
+  }
+  snuff t
+}
+
+pull attempt(what, xs, by) {
+  try {
+    exhale what, run(xs, by)
+  } ashtray e {
+    exhale what, e.kind, e.message, e.line
+  }
+}
+
+stick big = 9223372036854775807
+stick small = -big - 1
+attempt("fine", [1, 2, 3, 4, 5, 6, 7, 8], 3)
+attempt("negative", [-1, 2, -3, 4], -7)
+attempt("sum", [1, 2, 3, big], 1)
+attempt("product", [1, 2, 3, 4611686018427387904], 4)
+attempt("zero", [1, 2, 3], 0)
+attempt("minus one", [5, 6, 7], -1)
+attempt("least", [1, 0, small + 1], 1)
+
+# And at the top level, where the calls are a loop's own.
+roll t = 1
+roll i = 0
+while i < 300 {
+  t = mix(t, i)
+  i = add(i, 1)
+}
+exhale t, i
