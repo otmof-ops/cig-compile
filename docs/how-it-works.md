@@ -40,8 +40,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   script stays in `source`, for `--interp`, an error's quoted line and
   `--chains`.
 - **Stage `c`** programs are stage `b` programs with a `native` section
-  after `bytecode`, made by `crates/cig-codegen` on Cranelift for the
-  program's target. It holds two kinds of machine code:
+  after `bytecode`, made by `crates/cig-codegen` for the program's
+  target: with cig's own back end for x86-64
+  ([decision 0016](decisions/0016-our-own-on-x86-64.md)), with Cranelift
+  for aarch64, or with the one `--backend` names. It holds two kinds of machine code:
   - **Entries.** `cigscript::lower::lowered_with_cir` gives the IR the
     bytecode was lowered from and `cigscript::lower::cir::infer` the
     types of every function for each row of argument types it is called
@@ -92,8 +94,9 @@ damaged (`E1050`), never cig.
 `program::Build` and `append2`); `src/verify.rs` reads them back part by
 part. The same inputs give the same bytes at either stage.
 
-Why a runtime and a payload, and what comes after (Cranelift) is in
-[the backend decision](decisions/0001-backend.md).
+Why a runtime and a payload is in
+[the first decision](decisions/0001-backend.md), and what makes the
+machine code after it in [cig's own back end](decisions/0011-our-own-back-end.md).
 
 ## The runtime search
 

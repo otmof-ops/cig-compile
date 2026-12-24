@@ -209,6 +209,8 @@ pub struct Opts<'a> {
     /// A runtime built with `--features alloc-count`: one run of each
     /// benchmark under it gives the allocation counts.
     pub alloc: Option<&'a Path>,
+    /// Count the instructions each side executes, under this valgrind.
+    pub count: Option<&'a Path>,
     /// Only these benchmarks of the set (the pull request job's fast set).
     pub only: &'a [String],
     /// `main`'s saved results to gate against (`--against`).
@@ -317,6 +319,9 @@ struct Row {
     /// Allocations and bytes allocated by one interpreted run under the
     /// counting runtime (`--alloc`).
     allocs: Option<(u64, u64)>,
+    /// The instructions the interpreted and the compiled side execute
+    /// (`--count`).
+    work: [Option<u64>; 2],
     /// What the compiled program's memory was when it ended
     /// (`memory_at_exit`): taken for the benchmark the memory budget is
     /// held to, `None` for the rest and where the system does not say.
@@ -566,6 +571,23 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
         let allocs = o
             .alloc
             .and_then(|rt| count_allocs(rt, &env, fresh("a", 0), name, expect, args));
+        let work = match o.count {
+            None => [None, None],
+            Some(valgrind) => {
+                let mut run = vec!["run".to_string(), format!("{name}.cig")];
+                if !args.is_empty() {
+                    run.push("--".to_string());
+                    run.extend(args.iter().cloned());
+                }
+                let count = |program: &Path, side: &str, args: &[String]| {
+                    count_work(valgrind, program, args, &env, &|i| fresh(side, i), expect)
+                };
+                [
+                    count(&runtime.path, "ci", &run),
+                    built.as_ref().ok().and_then(|_| count(&bin, "cp", args)),
+                ]
+            }
+        };
         let refs: Vec<(&'static str, Side)> = LANGS
             .iter()
             .filter(|_| o.refs)
@@ -590,6 +612,7 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
             refs,
             refs_5x,
             allocs,
+            work,
             compiled_memory,
         });
     }
@@ -719,6 +742,54 @@ fn count_allocs(
     let text = std::fs::read_to_string(&file).ok()?;
     let mut parts = text.split_whitespace().map(|w| w.parse::<u64>().ok());
     Some((parts.next()??, parts.next()??))
+}
+
+/// How many runs `--count` counts, for the one in the middle.
+const COUNTS: usize = 3;
+
+/// The instructions `program` executes with `args`, as `valgrind` counts them:
+/// the middle one of [`COUNTS`] runs, each from a fresh folder. Two counts of
+/// one program differ a little, since where its hash maps put things is drawn
+/// at each start. Nothing where a run's output is wrong, or where valgrind is
+/// not there or cannot run the program: never a zero.
+fn count_work(
+    valgrind: &Path,
+    program: &Path,
+    args: &[String],
+    env: &dyn Fn(&mut Command),
+    fresh: &dyn Fn(usize) -> PathBuf,
+    expect: &str,
+) -> Option<u64> {
+    let mut counts = Vec::new();
+    for i in 0..COUNTS {
+        let work = fresh(i);
+        let log = work.join("instructions.txt");
+        let mut to = std::ffi::OsString::from("--log-file=");
+        to.push(&log);
+        let mut c = Command::new(valgrind);
+        env(&mut c);
+        c.current_dir(&work)
+            .args(["--tool=cachegrind", "--cache-sim=no"])
+            .arg("--cachegrind-out-file=/dev/null")
+            .arg(to)
+            .arg(program)
+            .args(args);
+        let out = c.output().ok()?;
+        if lines(&String::from_utf8_lossy(&out.stdout)) != lines(expect) {
+            return None;
+        }
+        counts.push(instructions(&std::fs::read_to_string(&log).ok()?)?);
+    }
+    counts.sort_unstable();
+    counts.get(COUNTS / 2).copied()
+}
+
+/// The count in what cachegrind says at the end: `==4242== I refs: 1,419,676`.
+fn instructions(log: &str) -> Option<u64> {
+    let (_, said) = log
+        .lines()
+        .find_map(|line| line.split_once("I refs:").or(line.split_once("I   refs:")))?;
+    said.trim().replace(',', "").parse().ok()
 }
 
 /// Say what the regression gate found; true when it fails the run. The
@@ -1750,6 +1821,15 @@ fn print_markdown(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
     }
 }
 
+/// [`side_json`], with the instructions it executes where they were counted.
+fn counted_json(s: &Side, work: Option<u64>) -> serde_json::Value {
+    let mut v = side_json(s);
+    if let Some(work) = work {
+        v["instructions"] = serde_json::json!(work);
+    }
+    v
+}
+
 fn side_json(s: &Side) -> serde_json::Value {
     match s {
         Side::Timed(st) => serde_json::json!({
@@ -1791,7 +1871,8 @@ fn json_value(
             serde_json::json!({
                 "name": r.name, "stresses": stresses(&r.name), "stage": r.stage.map(|s| s.as_str()),
                 "build_ms": r.build_ms, "bytes": r.bytes,
-                "interpreted": side_json(&r.interpreted), "compiled": side_json(&r.compiled),
+                "interpreted": counted_json(&r.interpreted, r.work[0]),
+                "compiled": counted_json(&r.compiled, r.work[1]),
                 "interpreted_5x": r.interpreted_5x.as_ref().map(side_json),
                 "compiled_5x": r.compiled_5x.as_ref().map(side_json),
                 "compute_ms": compute_ms(&r.interpreted, r.interpreted_5x.as_ref()),
@@ -4076,6 +4157,7 @@ mod tests {
             refs: Vec::new(),
             refs_5x: Vec::new(),
             allocs: None,
+            work: [None, None],
             compiled_memory: memory,
         };
         let peak_on = |memory, rss, runtime: &str| {
@@ -4371,6 +4453,19 @@ RssAnon:\t     948 kB\nRssFile:\t    6268 kB\nRssShmem:\t       4 kB\nThreads:\t
               "debug": { "syscalls": { "measured": false, "note": "not measured: no strace" } } },
         ]});
         assert!(allocator_gaps(&doc).is_empty());
+    }
+
+    #[test]
+    fn a_count_is_read_from_what_cachegrind_says_at_its_end() {
+        let said = "==951333== Cachegrind, a high-precision tracing profiler\n==951333== \n==951333== I refs:        1,419,676\n";
+        assert_eq!(instructions(said), Some(1_419_676));
+        // Before 3.21 it lined its figures up.
+        assert_eq!(instructions("==7== I   refs:      21,000\n"), Some(21_000));
+        assert_eq!(instructions("==7== no such tool\n"), None);
+        assert_eq!(instructions("==7== I refs:  \n"), None);
+        let counted = counted_json(&Side::Absent("no".into()), Some(7));
+        assert_eq!(counted["instructions"], 7);
+        assert!(counted_json(&Side::Absent("no".into()), None)["instructions"].is_null());
     }
 
     #[test]

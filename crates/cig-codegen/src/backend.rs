@@ -37,7 +37,8 @@ impl BackEnd {
     /// gates there.
     pub const fn auto(arch: Arch) -> BackEnd {
         match arch {
-            Arch::X86_64 | Arch::Aarch64 => BackEnd::Cranelift,
+            Arch::X86_64 => BackEnd::Own,
+            Arch::Aarch64 => BackEnd::Cranelift,
         }
     }
 

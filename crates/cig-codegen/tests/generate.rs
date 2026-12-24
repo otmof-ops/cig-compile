@@ -31,9 +31,9 @@ fn index(m: &Module) -> BTreeMap<FuncId, u32> {
     m.funcs.iter().map(|f| (f.id, f.id.0)).collect()
 }
 
-fn generate(src: &str, arch: Arch) -> (Module, Output) {
+fn generate(src: &str, to: impl Into<cig_codegen::For>) -> (Module, Output) {
     let m = module(src);
-    let out = compile(&m, &infer::infer(&m), &index(&m), [7; 32], arch).expect("it compiles");
+    let out = compile(&m, &infer::infer(&m), &index(&m), [7; 32], to).expect("it compiles");
     (m, out)
 }
 
@@ -683,23 +683,25 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 /// numbers the failure prints here.
 #[test]
 fn the_bytes_are_the_same_on_every_host() {
-    let made: Vec<(Arch, usize, u64)> = [Arch::X86_64, Arch::Aarch64]
-        .into_iter()
-        .map(|arch| {
-            let bytes = generate(SEVERAL, arch)
-                .1
-                .section
-                .to_bytes()
-                .expect("a section");
-            (arch, bytes.len(), fingerprint(&bytes))
-        })
-        .collect();
+    use cig_codegen::{BackEnd, For};
+    let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
     // Updated for interface 6, whose number the section's footer has: the
     // code is the bytes it was at interface 5.
     let held = [
-        (Arch::X86_64, 3384, 9_093_929_517_543_356_817),
-        (Arch::Aarch64, 3216, 12_969_003_205_982_912_786),
+        (x86_64, BackEnd::Cranelift, 3384, 9_093_929_517_543_356_817),
+        (x86_64, BackEnd::Own, 2992, 6_386_411_664_842_818_173),
+        (
+            aarch64,
+            BackEnd::Cranelift,
+            3216,
+            12_969_003_205_982_912_786,
+        ),
     ];
+    let made = held.map(|(arch, by, _, _)| {
+        let section = generate(SEVERAL, For { arch, by }).1.section;
+        let bytes = section.to_bytes().expect("a section");
+        (arch, by, bytes.len(), fingerprint(&bytes))
+    });
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
 }
 

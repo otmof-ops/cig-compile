@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+//! The static x86_64 builds of `cigcompile`, `cig-cherry` and `cig-runtime`
+//! take `memcpy` and `memmove` from cig-script's `cig-copy`, as `cig`'s own
+//! does: musl's are the string instruction, which costs tens of cycles to
+//! start however little it copies. Each names them at its root
+//! (`cig_copy::take!`), and the linker is told here to wrap the two names.
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let cfg = |name: &str| std::env::var(name).unwrap_or_default();
+    if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
+        for name in ["memcpy", "memmove"] {
+            println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
+        }
+    }
+}

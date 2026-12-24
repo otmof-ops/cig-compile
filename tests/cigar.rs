@@ -311,10 +311,19 @@ fn full_says_nothing_for_a_project_already_answered_and_a_check_never_asks() {
     assert!(!text(&out.stderr).contains("not interactive"));
 }
 
+/// What `cig check` takes and a `.cigar` file's check does not: cigar's has
+/// a copy of cig's as it was at 1.20.0, until cigar-script moves its pin
+/// (otmof-ops/cigar-script#45). A script leaves this list when it is taken.
+const NOT_YET_AS_CIGAR: [&str; 1] = [
+    // A `stick` named as a module of cig's (otmof-ops/cig-script#382).
+    "11-names-of-your-own.cig",
+];
+
 /// Every CigScript script in a checkout of the CigScript that cigcompile
 /// pins, named `.cigar` and built as it is: it checks and builds exactly when
 /// `cig check` passes it (the programs' output is the differential suite's,
-/// `DIFF_AS=cigar`). Skips, with a note, without `CIGSCRIPT_SRC`.
+/// `DIFF_AS=cigar`), but for [`NOT_YET_AS_CIGAR`]. Skips, with a note,
+/// without `CIGSCRIPT_SRC`.
 #[test]
 fn every_cigscript_script_builds_as_mild_unchanged() {
     let Some(src) = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from) else {
@@ -344,12 +353,19 @@ fn every_cigscript_script_builds_as_mild_unchanged() {
         let (as_cig, as_cigar) = (format!("s{i}.cig"), format!("s{i}.cigar"));
         s.write(&as_cig, &body);
         s.write(&as_cigar, &body);
-        let want = s.cig(&["check", &as_cig]).status.success();
+        let passes = s.cig(&["check", &as_cig]).status.success();
+        let later = NOT_YET_AS_CIGAR.iter().any(|name| f.ends_with(name));
+        let want = passes && !later;
         let got = s.cc(&["build", &as_cigar, "--check"]).status.success();
         if want != got {
             wrong.push(format!(
-                "{}: cig check {want}, cigcompile build --check {got}",
-                f.display()
+                "{}: cig check {passes}, cigcompile build --check {got}{}",
+                f.display(),
+                if later {
+                    ", and it is listed as refused"
+                } else {
+                    ""
+                }
             ));
         }
     }

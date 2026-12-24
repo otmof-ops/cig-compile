@@ -7,6 +7,10 @@ name: bench-gate
 # set's geometric mean more than 2% slower, each by a Mann-Whitney test of the
 # samples, or what a benchmark touched or its allocations more than 10% over
 # main's. The heavy suites, the references and the trend are nightly (bench.yml).
+#
+# What each program executes is counted too (`bench --count`). A row over the
+# limit that does no more work than main's lies otherwise in memory, and is said
+# and not gated.
 on:
   pull_request:
     branches: [main]
@@ -65,6 +69,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir rounds
+          # What a program executes hardly varies: one count of each side, beside its rounds. Where main
+          # cannot count yet, this side counts main's `cig`; a compiled program of main's needs main's
+          # compiler, so those rows have no count then.
+          sudo apt-get update -qq && sudo apt-get install -y -qq valgrind > /dev/null
+          count() { "$1" bench --only "$FAST" --runs 1 --json --count "$(command -v valgrind)" --runtime "$2"; }
+          if main-src/target/release/cigcompile bench --help | grep -q -- '--count'; then
+            count main-src/target/release/cigcompile main-src/target/release/cig-runtime > rounds/main-0.json
+          else
+            count target/release/cigcompile main-src/target/release/cig-runtime |
+              jq 'del(.programs[].compiled)' > rounds/main-0.json
+          fi
+          count target/release/cigcompile target/release/cig-runtime > rounds/pr-0.json
           for r in $(seq 1 "$ROUNDS"); do
             # Allocation counts do not vary: one round has them.
             if [ "$r" = 1 ]; then
@@ -86,7 +102,7 @@ jobs:
         shell: bash
         run: |
           args=()
-          for r in $(seq 1 "$ROUNDS"); do
+          for r in $(seq 0 "$ROUNDS"); do
             args+=(--against "rounds/main-$r.json" --current "rounds/pr-$r.json")
           done
           set +e

@@ -41,6 +41,12 @@ use cigscript::cli::Ctx;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+// cig's heap and its copies, on a static build: what the interpreter needs
+// of an allocator a compiler needs as much.
+cig_heap::take!();
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+cig_copy::take!();
+
 #[derive(Parser)]
 #[command(
     name = "cigcompile",
@@ -202,6 +208,9 @@ struct BenchArgs {
     /// Allocation counts (#30): a runtime built with `cargo build --release --bin cig-runtime --features alloc-count`. One interpreted run of each benchmark under it adds an allocations column.
     #[arg(long, value_name = "RUNTIME")]
     alloc: Option<PathBuf>,
+    /// The instructions each program executes, by this valgrind (three runs of each side, the one in the middle): `--against` reads them, and a row that does no more work than main's is not slower for lying elsewhere in memory.
+    #[arg(long, value_name = "VALGRIND")]
+    count: Option<PathBuf>,
     /// Only these benchmarks of the set (comma separated): the pull request job's fast set.
     #[arg(long, value_delimiter = ',', value_name = "NAMES")]
     only: Vec<String>,
@@ -236,7 +245,7 @@ struct BenchArgs {
     #[arg(long, value_name = "CIG")]
     cig: Option<PathBuf>,
     /// The auto gate (otmof-ops/cig-script#339): each program's three paths (`bytecode`, `warmed`, `compiled`) and what a user gets without asking (`run`: `cig run` after `--settle` runs; `build`: a plain `cigcompile build`), all on one cig, run by run in turn, each from a home of its own. A user side over 1.05 of the best path by its median and by a Mann-Whitney test of the samples is a gap, and a gap no row of `bench/auto.toml` covers, or one past its row's `most`, exits 1; a run in which noise excused more than half of what was judged exits 4. Takes `--only`, `--runs`, `--cig`, `--known`, `--against` (an earlier `--auto --json`), `--markdown` and `--json`.
-    #[arg(long, conflicts_with_all = ["script", "set", "refs", "runtime", "budgets", "orchestrate", "alloc", "current", "trend", "manifest", "watch", "timings", "stats", "syscalls", "group"])]
+    #[arg(long, conflicts_with_all = ["script", "set", "refs", "runtime", "budgets", "orchestrate", "alloc", "count", "current", "trend", "manifest", "watch", "timings", "stats", "syscalls", "group"])]
     auto: bool,
     /// With `--auto`: runs of `cig run` before the `run` side is timed, each told to wait for the compiler it starts (`CIG_WARM=wait`). Five take a script longer than 4 KiB through the tree-walker, the lowering, the VM's first sampled run, the run that has it compiled, and one run on what that kept; a shorter one has itself compiled in its second.
     #[arg(long, value_name = "N", default_value_t = bench::SETTLE, requires = "auto")]
@@ -550,6 +559,7 @@ fn run() -> i32 {
                         set: a.set.as_deref(),
                         script: a.script.as_deref(),
                         alloc: a.alloc.as_deref(),
+                        count: a.count.as_deref(),
                         only: &a.only,
                         against: &a.against,
                     },
