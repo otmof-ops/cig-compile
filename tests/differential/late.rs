@@ -27,6 +27,16 @@
 //! - **And a step budget ends where it ends on the tree-walker:** each of
 //!   those steps is also the budget of a run whose code came at the one before
 //!   it.
+//! - **And machine code leaves and is gone back to:** each of them is also how
+//!   many steps a body is given at a time (`CIG_INTERNAL_SLICE`, cig-script's
+//!   decision 0017) in a run that has its code from its first step on. After
+//!   one step, after two and so on every body that can leaves, wherever it is,
+//!   and the bytecode has the frame until it meets a way back in.
+//! - **And functions lose their code and get it back:** each is also the length
+//!   of the turns in which such a run tries its functions with their native
+//!   code and without it (`CIG_INTERNAL_TRYING`, the same decision), one after
+//!   the other from that step on, by the clock; and once more with each of them
+//!   given up, as one is that is slower.
 //!
 //! The rows cannot tell a run whose code came and was never entered from one
 //! that went on in it. So the scripts with a run that counted steps in machine
@@ -61,6 +71,9 @@ pub struct Late {
     pub inside: usize,
     /// The scripts with one of those.
     pub entered: usize,
+    /// The runs that gave a function up, and the scripts with one.
+    pub given_up: usize,
+    pub gave_up: usize,
 }
 
 impl Late {
@@ -69,6 +82,8 @@ impl Late {
         self.came += later.came;
         self.inside += later.inside;
         self.entered += later.entered;
+        self.given_up += later.given_up;
+        self.gave_up += later.gave_up;
     }
 }
 
@@ -257,8 +272,9 @@ pub fn native_code_comes_at_any_step(
         let kept = root.join("late-home");
         let _ = std::fs::remove_dir_all(&kept);
         std::fs::rename(&home, &kept).expect("the warmed home put aside");
-        // A run whose code comes at step `at`, and what it said of that.
-        let late = |at: u64, budget: Option<u64>| {
+        // A run whose code comes at step `at`, with these variables set too, and
+        // what it said of that.
+        let late = |at: u64, budget: Option<u64>, with: Option<(&str, String)>| {
             (sandbox.lay_out)();
             copy_tree(&kept, &home).expect("the warmed home put back");
             let _ = std::fs::remove_file(&stats);
@@ -266,7 +282,8 @@ pub fn native_code_comes_at_any_step(
             as_a_user_runs_it(&mut c, case);
             c.env("CIG_INTERNAL_NATIVE_AT", format!("1:{at}"))
                 .env("CIG_INTERNAL_NATIVE_STATS", &stats)
-                .env_remove("CIG_NATIVE");
+                .env_remove("CIG_NATIVE")
+                .envs(with);
             let (got, engines) = run_it(c, budget);
             let lines = std::fs::read_to_string(&stats).unwrap_or_default();
             let line = match lines.lines().collect::<Vec<_>>()[..] {
@@ -285,11 +302,11 @@ pub fn native_code_comes_at_any_step(
                 format!("it does not end as the tree-walker does:\ntree-walker: {want:#?}\nit: {got:#?}")
             })
         };
-        let (mut came, mut inside) = (0, 0);
+        let (mut came, mut inside, mut given_up) = (0, 0, 0);
         let mut wrong: Option<String> = None;
         let (mut before, mut stop) = (1, 1);
         while wrong.is_none() {
-            let (got, line, odd) = late(stop, None);
+            let (got, line, odd) = late(stop, None, None);
             wrong = differs(&want, &got).or(odd);
             let Some(line) = line.filter(|line| line.loaded) else {
                 // The run was over before it came.
@@ -300,19 +317,43 @@ pub fn native_code_comes_at_any_step(
             if wrong.is_none() && stop > 1 {
                 (sandbox.lay_out)();
                 let (want, _) = run_it(cig(), Some(stop));
-                let (got, _, odd) = late(before, Some(stop));
+                let (got, _, odd) = late(before, Some(stop), None);
                 wrong = differs(&want, &got).or(odd);
                 wrong = wrong
                     .map(|why| format!("a budget of {stop}, native code from {before} on: {why}"));
+            }
+            for (name, value, what) in [
+                ("CIG_INTERNAL_SLICE", format!("{stop}"), "given out"),
+                (
+                    "CIG_INTERNAL_TRYING",
+                    format!("{stop}:{stop}"),
+                    "tried in turns",
+                ),
+                (
+                    "CIG_INTERNAL_TRYING",
+                    format!("{stop}:{stop}:give-up"),
+                    "given up after turns",
+                ),
+            ] {
+                if wrong.is_some() {
+                    break;
+                }
+                let (got, line, odd) = late(1, None, Some((name, value)));
+                given_up += usize::from(line.is_some_and(|line| line.given_up > 0));
+                wrong = differs(&want, &got).or(odd);
+                wrong = wrong.map(|why| {
+                    format!("native code from the first step on, {what} of {stop} steps: {why}")
+                });
             }
             (before, stop) = next_stop(before, stop, each);
         }
         counts.came += came;
         counts.inside += inside;
+        counts.given_up += given_up;
         report(
             tally,
             &format!(
-                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it)",
+                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it, {given_up} gave a function up)",
                 case.script
             ),
             wrong.is_none(),
@@ -321,6 +362,7 @@ pub fn native_code_comes_at_any_step(
     }
     counts.scripts = 1;
     counts.entered = usize::from(counts.inside > 0);
+    counts.gave_up = usize::from(counts.given_up > 0);
     tally.late.add(counts);
     if !generated(case) {
         tally.late_own.add(counts);

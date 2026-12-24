@@ -2080,11 +2080,15 @@ fn the_report_says_what_a_mark_took_and_where() {
         assert_eq!(r.code, Some(0), "{}", r.err);
         r.err.lines().map(str::to_string).collect::<Vec<_>>()
     };
-    // The control: with no mark a line is a body and its size.
+    // The control: with no mark a line is a body and its size, and of the
+    // top level, which calls the others, the calls it has in place.
     let plain = report(&seen);
     for (i, line) in plain.iter().take(4).enumerate() {
-        let size = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
+        let said = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
+        let size = said.strip_suffix("; 2 calls in place").filter(|_| i == 0);
+        let size = size.unwrap_or(said);
         assert!(size.bytes().all(|b| b.is_ascii_digit()), "{line}");
+        assert_eq!(size == said, i != 0, "{line}");
     }
     let made = cig_codegen::bodies_from(
         &parsed,

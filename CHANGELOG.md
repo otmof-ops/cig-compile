@@ -5,6 +5,25 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A small function is written where a loop calls it** (otmof-ops/cig-script#279,
+  its S5; decision 0017). A loop with a call in it had to leave its machine code
+  for the call, so it mostly had none. Now machine code does what the function
+  does in the call's place, for functions of up to 40 instructions that work on
+  numbers, bools and null and have no loop. `spectral`, warmed, takes a tenth of
+  the cycles, and a loop in `main()` that calls a function of one line takes 3.4
+  ns a turn where it took 27.
+  - What such a call gives has a type, so what a loop adds up through a function
+    stays in its register.
+  - Where the function cannot go on (an overflow, a zero divisor, a step budget
+    that ends in it), the runtime makes the whole call from its first
+    instruction, so errors and steps are what they were.
+  - `cig-cherry --report` says how many calls a function's body has in place.
+- **A value that is copied counts as read by whoever reads the copy**, when a
+  profile's records say which type to hold it as.
+- **The differential suite takes native code away again**
+  (otmof-ops/cig-script#386, which this pins): beside code that comes at any
+  step, a body is left after any number of steps and gone back to, and a run's
+  functions are tried in turns of any length, and given up.
 - **x86-64's machine code is made by a back end of cig's own** (#144; decisions
   0011 and 0016), for every build and every warmed script. It has passed the
   four gates the issue sets. Cranelift stays beside it: for aarch64, as what

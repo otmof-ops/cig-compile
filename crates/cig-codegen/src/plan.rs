@@ -140,6 +140,11 @@
 //! is left or carried the same way. Carried, it measures no more than
 //! the stretch it is in ([`Costs::carry_index`]).
 //!
+//! A `callf` of a small function can be written in the call's place
+//! ([`crate::calls`]): it is machine code as any inline form is, at the price
+//! of the instructions it runs there, and what the VM pays for making the call
+//! ([`Costs::call`]) is saved.
+//!
 //! With [`Rule::Every`] nothing is weighed: every instruction that has
 //! an inline form is native, the rest are stretches, and every resume
 //! point the bytecode has is one. It is the rule the tests build with,
@@ -212,6 +217,10 @@ pub(crate) enum Class {
     /// from the instruction alone, with no function value to read and
     /// take apart: it has a figure of its own ([`Costs::carry_index`]).
     CallIndex,
+    /// `callf` of a small function, written in the call's place
+    /// ([`crate::calls`]): the instructions it runs there. Left to the VM or
+    /// carried, it is the call it was.
+    Small(u32),
     /// `ret` and `tailcall`: the frame ends.
     Exit,
     /// An instruction with an inline form, at a site where a profile
@@ -333,6 +342,9 @@ pub(crate) struct Costs {
     pub carry: u32,
     /// The same for a `callf`, which names its callee by its index.
     pub carry_index: u32,
+    /// A call by index and its return in the interpreter: what one costs
+    /// beyond the callee's other instructions.
+    pub call: u32,
     /// How much of a failed guess's call is counted, in a hundred. A
     /// guess that fails at the rate beside it costs that share of a
     /// stretch each time; one that keeps failing is given up by the
@@ -462,6 +474,13 @@ impl Costs {
 ///   value (`call`, with the move of the function taken out) is 465.2,
 ///   170 units, which is `stretch` and `carry` as they stand (160) and
 ///   64 units from the `callf`: so the two have a figure each.
+///
+/// And one is of a call that is written in place, measured on 2026-12-25 on
+/// two loops of 2,000,000 turns on the interpreter alone:
+///
+/// - **`call` is 150.** A turn that calls a function of one statement runs 492
+///   machine instructions more than a turn that has the statement itself: the
+///   `callf` and the `ret`, and beside them a `steps` and a `mov`, 41 each.
 pub(crate) const COSTS: Costs = Costs {
     native: 3,
     interp: 15,
@@ -480,6 +499,7 @@ pub(crate) const COSTS: Costs = Costs {
     begin: 124,
     carry: 40,
     carry_index: CARRY_INDEX,
+    call: 150,
     guess: 40,
     turns: 12,
     guard: 1,
@@ -767,6 +787,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Push
                 | Class::Field(_)
                 | Class::Told(_)
+                | Class::Small(_)
                 | Class::Quick { .. } => How::Native,
                 Class::Interp => How::Stretch,
                 Class::Call | Class::CallIndex if carry => How::Stretch,
@@ -1168,6 +1189,12 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Call), STRETCH) => c.carry,
         (Item::Own(_, Class::CallIndex), STRETCH) => c.carry_index,
         (Item::Own(_, Class::Call | Class::CallIndex), _) => NEVER,
+        // Its instructions, where the call and the return were.
+        (Item::Own(_, Class::Small(run)), NATIVE | VIEWED) => c.native.saturating_mul(*run),
+        (Item::Own(_, Class::Small(run)), _) => {
+            let rest = run.saturating_sub(1);
+            c.call.saturating_add(c.interp.saturating_mul(rest))
+        }
         (Item::Own(_, Class::Exit), LEAVE) => 0,
         (Item::Own(_, Class::Exit), _) => NEVER,
         (Item::Loop(_, _, Inner::Native { .. }), NATIVE) => 0,

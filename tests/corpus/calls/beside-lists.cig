@@ -1,0 +1,28 @@
+# Calls between reads and writes of lists and maps: where a list's elements
+# lie is still known after one, and what the call gives is put into them.
+pull mix(a, b) { snuff (a * 7 + b) % 101 }
+pull at(x, y, w) { snuff y * w + x }
+
+pull run(grid, w, h, rows) {
+  roll t = 0
+  for y in 0..h {
+    for x in 0..w {
+      stick k = at(x, y, w)
+      grid[k] = mix(grid[k], grid[at(w - 1 - x, y, w)])
+      rows[y % rows.len()].n = mix(rows[y % rows.len()].n, x)
+      t += grid[k] + rows[0].n
+      if t > 100000 { grid.push(t) }
+    }
+  }
+  snuff t
+}
+roll grid = (0..48).map(pack(i) => i * 5)
+roll rows = [{n: 1, s: "a"}, {n: 2, s: "b"}]
+exhale run(grid, 8, 6, rows)
+exhale grid
+exhale rows
+pull attempt(w, h) {
+  try { exhale run(grid, w, h, rows) } ashtray e { exhale e.kind, e.message, e.line }
+}
+attempt(9, 7)
+exhale grid, rows

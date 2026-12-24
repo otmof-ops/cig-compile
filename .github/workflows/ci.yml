@@ -75,10 +75,11 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), and one (`all`) on
-          # macos-latest, so that a run starts five macOS jobs and no more.
+          # The legs of `test`: two a system (`scripts`, `generated`), a third (`calls`) on
+          # ubuntu-latest, and one (`all`) on macos-latest, so that a run starts five macOS jobs
+          # and no more.
           test_legs=$(jq -cn --argjson oses "$test_oses" \
-            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}) end]')
+            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}, (select(. == "ubuntu-latest") | {os: ., part: "calls"})) end]')
           {
             echo "code_changed=$code_changed"
             echo "test_oses=$test_oses"
@@ -91,8 +92,11 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
-  #   generated  the suite on the 100 random and the 100 typed programs alone, the way
-  #              differential-random.yml runs a night's;
+  #   generated  the suite on the generated programs alone (100 random, 100 typed, 60 that nest
+  #              and 60 that call), the way differential-random.yml runs a night's;
+  #   calls      on ubuntu-latest the last two kinds, which its `generated` leaves out: every
+  #              native build is made there by two back ends, and one leg took 39 minutes with
+  #              three of the kinds in it;
   #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
@@ -193,11 +197,16 @@ jobs:
         shell: bash
         env:
           PART: ${{ matrix.part }}
+          OS: ${{ matrix.os }}
         run: |
           case "$PART" in
             scripts) ;;
-            generated) export DIFF_FILTER=random/ DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 ;;
-            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 ;;
+            generated)
+              export DIFF_FILTER=random/ DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100
+              if [ "$OS" != ubuntu-latest ]; then export DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
+              ;;
+            calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
+            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
           esac
           # Built first, so that only the suite's cases make their folders in SUITE_TMP (the step
@@ -230,16 +239,18 @@ jobs:
           DIFF_AUDIT=1 DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
-          # count the programs that have one.
-          if [ "$PART" = generated ]; then
-            for kind in random typed-random; do
-              n=$(awk -v kind="$kind" '($1 == "same" || $1 == "DIFFERS") && index($2, kind "/") == 1 && !seen[$2]++ { n++ } END { print n + 0 }' suite.log)
-              if [ "$n" -ne 100 ]; then
-                echo "::error::$n of the 100 $kind programs were compared"
-                exit 1
-              fi
-            done
-          fi
+          # count the programs that have one. A generated program that nests or calls now and then
+          # does not check on its own, and has none: at least 50 of the 60 do.
+          compared() { # KIND LEAST
+            local n
+            n=$(awk -v kind="$1" '($1 == "same" || $1 == "DIFFERS") && index($2, kind "/") == 1 && !seen[$2]++ { n++ } END { print n + 0 }' suite.log)
+            echo "$n $1 programs were compared"
+            [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
+          }
+          case "$PART" in
+            generated) compared random 100; compared typed-random 100 ;;
+            calls) compared nested-random 50; compared called-random 50 ;;
+          esac
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.

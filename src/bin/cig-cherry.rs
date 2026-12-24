@@ -820,15 +820,19 @@ fn grouped(n: i128) -> String {
     out
 }
 
-/// What the profile's marks took from a function's build, as the end
-/// of its line: each clause after a semicolon, and nothing where no
-/// mark took anything. A function left with no body says them after
-/// its reason, and one that kept a body after its size.
+/// The end of a function's line, each clause after a semicolon: the calls
+/// its body has in place, where it has any, and what the profile's marks
+/// took from its build. A function left with no body says that after its
+/// reason, and one that kept a body after its size.
 fn marked(o: &cig_codegen::BodyOutcome) -> String {
-    o.narrowed
-        .iter()
-        .map(|clause| format!("; {}", line(clause)))
-        .collect()
+    let calls = match o.in_place.len() {
+        0 => String::new(),
+        1 => "; 1 call in place".to_string(),
+        n => format!("; {n} calls in place"),
+    };
+    let marks = o.narrowed.iter();
+    let marks = marks.map(|clause| format!("; {}", line(clause)));
+    calls + &marks.collect::<String>()
 }
 
 /// The report of `entries`, in the module's function order: a line for

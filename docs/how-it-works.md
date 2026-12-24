@@ -268,6 +268,18 @@ variable, a call that does any of it. Machine code keeps what it learned
 of a row from one statement to the next, and this is what would show it
 kept something too long.
 
+A **called random mode** (`DIFF_CALLED_RANDOM=<seed>:<count>`) makes
+programs whose loops call small functions on numbers, which call one
+another: with the loop's number, with what it adds up, with an element of
+a list, with what another call gave. Machine code does what such a
+function does in the call's place
+([decision 0017](decisions/0017-a-small-function-is-written-where-it-is-called.md)),
+and gives the whole call back to the runtime wherever it cannot go on. So
+the numbers come from the edges of `i64` and `f64` often enough that calls
+fail in the middle, and a variable or an element changes its type now and
+then. `tests/corpus/calls/` has a script by hand for each edge such a call
+has, which every run of the suite compares.
+
 **Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the
@@ -491,9 +503,13 @@ with a body for every function that comes at a step of the suite's choosing: 1,
 2, 3, 5, 8 and so on, until the run is over before it. It does so once with a
 body made from no profile and once from the script's own, whose guesses every
 way in checks first; and once more with a step budget that ends right after.
-Each run is held to the tree-walker: output, exit status, files, record and
-journal. A script counts under `[late]` in `tests/differential.toml` when one of
-its runs counted steps in machine code after it came. `DIFF_LATE=all` has it
+Machine code also leaves and is gone back to (cig-script's decision 0017): the
+same numbers are how many steps a body is given at a time, and how long the
+turns are in which a run tries its functions with and without their code, or
+gives one up. Each run is held to the tree-walker: output, exit status, files,
+record and journal. A script counts under `[late]` in `tests/differential.toml`
+when one of its runs counted steps in machine code after it came, and when one
+gave a function up. `DIFF_LATE=all` has it
 come at each of the first 300 steps, which a night does (`fuzz.yml`): that is at
 every turn of every loop there is in them. `DIFF_LATE=0` leaves these rows out.
 To see that they see something, six faults were put into cig's hand-over one at

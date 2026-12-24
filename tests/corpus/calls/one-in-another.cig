@@ -1,0 +1,36 @@
+# Small functions that call small functions, as an argument and in the middle,
+# three deep, and one too many to be written out.
+pull inc(x) { snuff x + 1 }
+pull twice(x) { snuff inc(inc(x)) }
+pull third(x) { snuff twice(x) * inc(x) }
+pull fourth(x) { snuff third(x) - twice(x) }
+pull fifth(x) { snuff fourth(x) + third(x) }
+pull clamp(x, low, high) {
+  if x < low { snuff low }
+  if x > high { snuff high }
+  snuff x
+}
+pull blend(a, b, k) { snuff a + (b - a) * clamp(k, 0, 1) }
+# Two arguments that are not the same the other way around.
+pull less(a, b) { snuff a - 2 * b }
+pull apart(a, b) { snuff less(b, a) * 3 - less(a, 1) }
+
+pull run(xs) {
+  roll t = 0
+  for x in xs {
+    t += inc(twice(inc(x)))
+    t += third(x) % 11
+    t += fourth(x) % 13
+    t += fifth(x) % 17
+    t += clamp(blend(x, 10, x % 3 - 1), clamp(x, 0, 2), 9)
+    t += apart(x, t % 7)
+    t = blend(t, t, 0.5)
+  }
+  snuff t
+}
+exhale run([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+exhale run([0, -1, -2])
+pull attempt(xs) {
+  try { exhale run(xs) } ashtray e { exhale e.kind, e.message, e.line }
+}
+attempt([1, 2, 3037000500, 4])

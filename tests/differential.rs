@@ -186,6 +186,8 @@
 //! step after another ([`late`]). `0` leaves these runs out, `all` has it come
 //! at each of the first 300 steps.
 
+#[path = "differential/called.rs"]
+mod called;
 #[path = "differential/gen.rs"]
 mod gen;
 #[path = "differential/late.rs"]
@@ -220,11 +222,13 @@ struct Manifest {
     profiled: ProfiledFloors,
 }
 
-/// The floor of the runs native code came to (`DIFF_LATE`): the fewest of the
-/// suite's own scripts that may have one that went on in it.
+/// The floors of the runs native code came to (`DIFF_LATE`): the fewest of the
+/// suite's own scripts that may have one that went on in it, and the fewest that
+/// may have one that gave a function up.
 #[derive(Deserialize, Clone, Copy)]
 struct LateFloors {
     entered: usize,
+    gave_up: usize,
 }
 
 /// The floors of the scripts left to warm themselves: the fewest of the
@@ -256,6 +260,10 @@ struct ProfiledFloors {
     /// The fewest with a build in which part of what the plan compiles
     /// was left out and part was kept (`DIFF_PROFILE=some`).
     some: usize,
+    /// The fewest with a call written in place, in a build with a body for
+    /// every function and in the plan's own (`DIFF_PROFILE=seen`).
+    in_place: usize,
+    in_place_by_plan: usize,
 }
 
 /// The warmed way's floors (`DIFF_WARMED`): the fewest of the suite's own
@@ -550,6 +558,13 @@ impl SelfWarmed {
 struct Profiled {
     /// The scripts whose runs recorded a profile.
     recorded: usize,
+    /// The calls written in place in the bodies made from those, with one for
+    /// every function and with those the plan gives, and the scripts that
+    /// have one.
+    in_place: usize,
+    in_place_by_plan: usize,
+    with_calls: usize,
+    with_calls_by_plan: usize,
     /// Of those, the ones whose recorded profile changed the code
     /// `cig-cherry` made: it compiled a guess.
     guessed: usize,
@@ -607,6 +622,10 @@ impl Profiled {
         self.marked_builds += later.marked_builds;
         self.marked += later.marked;
         self.recorded += later.recorded;
+        self.in_place += later.in_place;
+        self.in_place_by_plan += later.in_place_by_plan;
+        self.with_calls += later.with_calls;
+        self.with_calls_by_plan += later.with_calls_by_plan;
         self.guessed += later.guessed;
         self.lied += later.lied;
         self.held += later.held;
@@ -803,6 +822,12 @@ fn suite() {
             jobs.push(Job::Case(case));
         }
     }
+    // Small functions called from loops, an edge a script ([`called`]).
+    for case in called::cases() {
+        if case.script.contains(&filter) {
+            jobs.push(Job::Case(case));
+        }
+    }
     // The typed generator's hand-written edges: NaN as a
     // condition, the exact int-vs-float boundary at 2^53, `-0.0`
     // versus `0.0`. Both sides run each one.
@@ -820,6 +845,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::NestedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose loops call small functions ([`called`]):
+    // DIFF_CALLED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_CALLED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::CalledRandom(seed.wrapping_add(k)));
         }
     }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
@@ -963,13 +998,27 @@ fn suite() {
     }
     // A run whose native code came and was never entered says what the
     // tree-walker says too, on its bytecode.
-    let late_floor = manifest().late.entered;
+    let late_floors = manifest().late;
     let late_floored = floored && late;
-    if late_floored && tally.late_own.entered < late_floor {
-        tally.failed.push(format!(
-            "native_code_that_came_was_really_entered: {} of the suite's own scripts had a run that went on in it, and the floor is {late_floor} (tests/differential.toml)",
-            tally.late_own.entered
-        ));
+    if late_floored {
+        for (count, floor, did) in [
+            (
+                tally.late_own.entered,
+                late_floors.entered,
+                "had a run that went on in it",
+            ),
+            (
+                tally.late_own.gave_up,
+                late_floors.gave_up,
+                "had a run that gave a function up",
+            ),
+        ] {
+            if count < floor {
+                tally.failed.push(format!(
+                    "native_code_that_came_was_really_entered: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
+                ));
+            }
+        }
     }
     // A build from a profile that compiled no guess is the build with a
     // body for every function, and passes every row that one passes. So
@@ -988,6 +1037,18 @@ fn suite() {
                 tally.profiled_own.guessed,
                 profile_floors.guessed,
                 "had a guess compiled from the profile their runs recorded",
+            ),
+            (
+                profiled::Side::Seen,
+                tally.profiled_own.with_calls,
+                profile_floors.in_place,
+                "had a call written in place in a build with a body for every function",
+            ),
+            (
+                profiled::Side::Seen,
+                tally.profiled_own.with_calls_by_plan,
+                profile_floors.in_place_by_plan,
+                "had a call written in place in the plan's build",
             ),
             (
                 profiled::Side::Lies,
@@ -1071,22 +1132,33 @@ fn suite() {
         );
     }
     if tally.late.scripts > 0 {
+        let floor_of = |floor: usize| match late_floored {
+            true => format!(" (the floor is {floor})"),
+            false => String::new(),
+        };
         println!(
-            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it; of the suite's own scripts {} had such a run{}",
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, and {} runs gave a function up; of the suite's own scripts {} went on in it{} and {} gave one up{}",
             tally.late.scripts,
             tally.late.came,
             tally.late.inside,
+            tally.late.given_up,
             tally.late_own.entered,
-            match late_floored {
-                true => format!(" (the floor is {late_floor})"),
-                false => String::new(),
-            }
+            floor_of(late_floors.entered),
+            tally.late_own.gave_up,
+            floor_of(late_floors.gave_up),
         );
     }
     if !from_profiles.is_empty() {
         println!(
             "  from a profile: {} scripts recorded one, {} had a guess compiled from it, {} from one that lies",
             tally.profiled.recorded, tally.profiled.guessed, tally.profiled.lied
+        );
+        println!(
+            "  calls written in place, from the profile a run recorded: {} in {} scripts with a body for every function, {} in {} as the plan builds them",
+            tally.profiled.in_place,
+            tally.profiled.with_calls,
+            tally.profiled.in_place_by_plan,
+            tally.profiled.with_calls_by_plan
         );
     }
     if profiles_floored {
@@ -1097,6 +1169,13 @@ fn suite() {
             profile_floors.guessed,
             tally.profiled_own.lied,
             profile_floors.lied
+        );
+        println!(
+            "  and of the suite's own scripts: {} with a call written in place with a body for every function (the floor is {}), {} as the plan builds them (the floor is {})",
+            tally.profiled_own.with_calls,
+            profile_floors.in_place,
+            tally.profiled_own.with_calls_by_plan,
+            profile_floors.in_place_by_plan
         );
     }
     if from_profiles.contains(&profiled::Side::Each) {
@@ -1245,6 +1324,8 @@ enum Job {
     ExplainPages,
     /// `DIFF_NESTED_RANDOM`'s program of this seed.
     NestedRandom(u64),
+    /// `DIFF_CALLED_RANDOM`'s program of this seed.
+    CalledRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1283,6 +1364,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
                 family,
                 tally,
             );
+        }
+        &Job::CalledRandom(seed) => {
+            let family = ("called program", called::random_case as MakeCase);
+            let stmts = called::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::TypedRandom(seed) => {
             let family = ("typed program", typed::random_case as MakeCase);
@@ -2605,7 +2691,14 @@ fn the_builds_from_a_profile(
         };
         let changed = usize::from(profiled::changed_code_alone(&plain, &section)?);
         match side {
-            profiled::Side::Seen => counts.guessed += changed,
+            profiled::Side::Seen => {
+                counts.guessed += changed;
+                let calls = |rule| profiled::in_place(&parsed, &seen, rule);
+                counts.in_place = calls(cig_native::Rule::Every);
+                counts.in_place_by_plan = calls(cig_native::Rule::Loops);
+                counts.with_calls = usize::from(counts.in_place > 0);
+                counts.with_calls_by_plan = usize::from(counts.in_place_by_plan > 0);
+            }
             _ => counts.lied += changed,
         }
         let to = prog_at(side.folder());
@@ -3614,6 +3707,8 @@ struct NativeLine {
     refused: u64,
     /// What came of the typed entries' unit.
     unit: Unit,
+    /// The functions the run's trials gave up.
+    given_up: u64,
 }
 
 /// `unit` in a stats line.
@@ -3633,6 +3728,7 @@ enum Unit {
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
     let (mut refused, mut entries, mut unit) = (None, None, None);
+    let mut given_up = 0;
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -3648,6 +3744,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
             "steps" => steps = Some(value.parse::<u64>().ok()?),
             "refused" => refused = Some(value.parse::<u64>().ok()?),
             "entries" => entries = Some(value.parse::<u64>().ok()?),
+            "given_up" => given_up = value.parse::<u64>().ok()?,
             "unit" => {
                 unit = Some(match value {
                     "yes" => Unit::Ran,
@@ -3667,6 +3764,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
         steps: steps?,
         refused: refused?,
         unit: unit?,
+        given_up,
     })
 }
 
@@ -3776,12 +3874,17 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 }
 
 /// Whether a case is a generated program (`DIFF_RANDOM`,
-/// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`) and not one of the suite's
-/// own scripts.
+/// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`) and not
+/// one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
-    ["random/", "typed-random/", "nested-random/"]
-        .iter()
-        .any(|kind| case.script.starts_with(kind))
+    [
+        "random/",
+        "typed-random/",
+        "nested-random/",
+        "called-random/",
+    ]
+    .iter()
+    .any(|kind| case.script.starts_with(kind))
 }
 
 /// The row that says a script's warmed runs were what `cig cherry warm`
@@ -4881,17 +4984,21 @@ fn knows_what_warm_says() {
             loaded: true,
             steps: 3004,
             refused: 0,
-            unit: Unit::NotAsked
+            unit: Unit::NotAsked,
+            given_up: 0,
         })
     );
     assert_eq!(
-        native_line("attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes"),
+        native_line(
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2"
+        ),
         Some(NativeLine {
             attached: 1,
             loaded: true,
             steps: 0,
             refused: 0,
-            unit: Unit::Ran
+            unit: Unit::Ran,
+            given_up: 2,
         })
     );
     assert_eq!(
@@ -4901,7 +5008,8 @@ fn knows_what_warm_says() {
             loaded: false,
             steps: 0,
             refused: 3,
-            unit: Unit::Refused
+            unit: Unit::Refused,
+            given_up: 0,
         })
     );
     for line in [
@@ -4914,6 +5022,7 @@ fn knows_what_warm_says() {
         "attached=2 loaded=yes entered=1 steps=3 refused=0 entries=0 unit=maybe",
         "attached=2 loaded=yes entered=1 steps=3 refused=0 unit=no",
         "attached=2 loaded=yes entered=1 steps=3 refused=0 entries=0",
+        "attached=2 loaded=yes entered=1 steps=3 refused=0 entries=0 unit=no given_up=all",
         "loaded=yes steps=3 unit=yes",
     ] {
         assert_eq!(

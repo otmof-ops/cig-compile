@@ -1,0 +1,22 @@
+# At the deepest frame there is, a call fails, however small the function is
+# and whoever would make it; one frame higher it does not, and one that calls
+# another needs two.
+pull one(x) { snuff x + 1 }
+pull two(x) { snuff one(x) * 2 }
+pull down(n, xs, deep) {
+  if n > 0 { snuff down(n - 1, xs, deep) }
+  roll t = 0
+  for x in xs {
+    if deep { t += two(x) } else { t += one(x) }
+  }
+  snuff t
+}
+for n in 3990..4001 {
+  for deep in [false, true] {
+    try {
+      exhale n, deep, down(n, [1, 2, 3], deep)
+    } ashtray e {
+      exhale n, deep, e.kind, e.message
+    }
+  }
+}

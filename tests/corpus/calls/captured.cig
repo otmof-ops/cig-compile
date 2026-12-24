@@ -1,0 +1,24 @@
+# A loop whose variables functions capture, and small functions that are
+# called beside them: each captured variable is a cell, and a call ends the
+# cells of the registers above it.
+pull add(a, b) { snuff a + b }
+pull run(xs) {
+  roll kept = []
+  roll total = 0
+  for x in xs {
+    roll here = add(x, total)
+    kept.push(pack() => here)
+    total = add(total, x)
+    here = add(here, 1)
+  }
+  snuff [total, kept.map(pack(f) => f())]
+}
+exhale run([1, 2, 3, 4, 5])
+stick by = 3
+pull more(x) { snuff add(x, by) }
+pull loops(xs) {
+  roll t = 0
+  for x in xs { t = add(more(x), t) }
+  snuff t
+}
+exhale loops([1, 2, 3, 4])

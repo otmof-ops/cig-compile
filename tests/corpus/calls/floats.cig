@@ -1,0 +1,47 @@
+# Small functions on floats: a zero divisor, a NaN that is ordered, a root of
+# a number below zero, and an int where a float was.
+pull half(x) { snuff x * 0.5 }
+pull ratio(a, b) { snuff a / b }
+pull length(x, y) { snuff math.sqrt(x * x + y * y) }
+pull root(x) { snuff math.sqrt(x) }
+pull nearer(a, b) {
+  if a < b { snuff a }
+  snuff b
+}
+pull ease(x) {
+  roll y = x * x
+  snuff y * (3.0 - 2.0 * x)
+}
+
+pull run(xs, by) {
+  roll t = 0.0
+  roll near = 1e300
+  for x in xs {
+    t += half(length(x, by))
+    near = nearer(near, ratio(x, by))
+    t += ease(root(x))
+  }
+  snuff [t, near]
+}
+
+pull attempt(what, xs, by) {
+  try {
+    exhale what, run(xs, by)
+  } ashtray e {
+    exhale what, e.kind, e.message, e.line
+  }
+}
+
+stick huge = 1e308 * 10
+attempt("fine", [0.5, 1.5, 2.5, 3.5], 2.0)
+attempt("zero", [0.5, 1.5], 0.0)
+attempt("nan", [0.5, 1.5, huge - huge], 2.0)
+attempt("below zero", [0.5, 1.5, -2.5], 2.0)
+attempt("minus zero", [-0.0, 0.0], 2.0)
+attempt("huge", [1.0, huge, 2.0], 0.5)
+
+roll t = 0.0
+for i in 0..60 {
+  t += half(i * 1.0) - ease(ratio(t, i + 1.0))
+}
+exhale t, ratio(-0.0, 4.0)

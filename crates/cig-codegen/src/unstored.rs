@@ -210,6 +210,7 @@ mod tests {
             resumes: vec![0],
             pcs: ways.iter().map(|(pc, _)| *pc).collect(),
             reg_count,
+            small: BTreeMap::new(),
         }
     }
 

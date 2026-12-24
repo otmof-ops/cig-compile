@@ -69,10 +69,14 @@ both = 1
 # The floor of the runs native code came to while they ran (DIFF_LATE,
 # `native_code_that_came_was_really_entered`): the fewest of the suite's own
 # scripts with a run that counted steps in machine code after it came. A run
-# whose code came and was never entered passes its row on its bytecode. Four
-# fifths of the count when it was set (88).
+# whose code came and was never entered passes its row on its bytecode.
+# `gave_up` is the fewest with a run that gave a function up in the middle, its
+# frames in machine code or on the way there. The first is four fifths of the
+# count when it was set (102). The second was 21, and a script that ends early
+# may or may not come to it, by the turns that are drawn: two thirds.
 [late]
-entered = 70
+entered = 80
+gave_up = 14
 
 # The floors of the builds from a profile (DIFF_PROFILE,
 # `builds_from_a_profile_really_compiled_guesses`). Each script is also
@@ -115,7 +119,14 @@ entered = 70
 # with something kept that run a function with machine code beside one
 # with none. Four fifths of the 10 counted when it was set (29 scripts
 # had something left out; for 19 of them that was all the plan compiles).
+# `in_place` and `in_place_by_plan` are the fewest with a call of a small
+# function written where it is made (`crates/cig-codegen/src/calls.rs`), in the
+# build with a body for every function and in the plan's own. A build with none
+# makes every call as it always was and passes every row. Four fifths of the 50
+# and the 20 counted when they were set.
 [profiled]
+in_place = 40
+in_place_by_plan = 16
 guessed = 42
 lied = 40
 held = 34

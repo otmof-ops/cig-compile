@@ -1149,22 +1149,25 @@ fn a_profile_does_not_move_a_nest_that_holds_a_loop_the_interpreter_keeps() {
 
 /// [`three_differences`] with the minuend moved to a register of its
 /// own first, and `differences` of them: the moved value is held on a
-/// guess that is guarded after the `mov`, every turn.
+/// guess that is guarded after the `mov`, every turn. What it is moved
+/// from is held on none, since another difference reads it too.
 ///
 /// ```text
-///  0..=2 loadint       the window in R2..R4
-///  3 forprep R2 -> ..
-///  4 steps 1, 1        <- the loop
-///  5 steps 1, 1
-///  6..=8 loadk R6, "k"
-///  9 mov R7, R0
-/// 10.. sub R8.., R7, R1
-///  .. forloop R2 -> 4
+///  0 sub R5, R0, R1    which saw an int and a float in R0
+///  1..=3 loadint       the window in R2..R4
+///  4 forprep R2 -> ..
+///  5 steps 1, 1        <- the loop
+///  6 steps 1, 1
+///  7..=9 loadk R6, "k"
+/// 10 mov R7, R0
+/// 11.. sub R8.., R7, R1
+///  .. forloop R2 -> 5
 ///  .. ret R0
 /// ```
 fn moved_differences(differences: u32) -> Module {
     let turn = 7 + differences as i16;
     let mut instrs = vec![
+        Instr::abc(Op::SUB, 5, 0, 1),
         Instr::asbx(Op::LOADINT, 2, 0),
         Instr::asbx(Op::LOADINT, 3, 4),
         Instr::asbx(Op::LOADINT, 4, 1),
@@ -1194,8 +1197,12 @@ fn moved_differences(differences: u32) -> Module {
 #[test]
 fn the_guard_of_a_held_result_is_weighed_where_the_body_is_compiled() {
     let ints = || operands(TagSet::INT, TagSet::INT);
-    let seen =
-        |differences: u32| profile_of(0, (0..differences).map(|n| (10 + n, ints())).collect());
+    let both = operands(TagSet::INT.join(TagSet::FLOAT), TagSet::INT);
+    let seen = |differences: u32| {
+        let first = (0, both.clone());
+        let each = (0..differences).map(|n| (11 + n, ints()));
+        profile_of(0, std::iter::once(first).chain(each).collect())
+    };
     for differences in [3, 4] {
         let m = moved_differences(differences);
         assert_eq!(
@@ -1215,7 +1222,7 @@ fn the_guard_of_a_held_result_is_weighed_where_the_body_is_compiled() {
     );
     assert_eq!(
         planned_from(&moved_differences(4), Some(&seen(4))),
-        vec![(0, vec![4])]
+        vec![(0, vec![5])]
     );
 }
 
@@ -1416,6 +1423,60 @@ fn the_same_input_gives_the_same_bytes_for_either_machine_on_every_host() {
     assert_ne!(held.code, frame.code);
     assert_ne!(frame.code, checked.code);
     assert_eq!(held.bodies[0].resumes, checked.bodies[0].resumes);
+}
+
+/// `total = 0; for i in 0..10 { total = f(total, i) }; return total`,
+/// where `f` is `callee`, a function of two arguments.
+///
+/// ```text
+///  0..=3 loadint       total in R0, the window in R1..R3
+///  4 forprep R1 -> 11
+///  5 steps 1, 1        <- the loop
+///  6 mov R6, R0
+///  7 mov R7, R4
+///  8 callf R5, 2, K0
+///  9 mov R0, R5
+/// 10 forloop R1 -> 5
+/// 11 ret R0
+/// ```
+fn loop_that_calls(callee: Function) -> Module {
+    let mut main = function(
+        8,
+        0,
+        vec![
+            Instr::asbx(Op::LOADINT, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 10),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 6),
+            steps(1, 1),
+            Instr::abc(Op::MOV, 6, 0, 0),
+            Instr::abc(Op::MOV, 7, 4, 0),
+            Instr::abc(Op::CALLF, 5, 2, 0),
+            Instr::abc(Op::MOV, 0, 5, 0),
+            Instr::asbx(Op::FORLOOP, 1, -6),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ],
+    );
+    main.children = vec![callee];
+    main.callees = vec![1];
+    module(main)
+}
+
+/// `pull f(a, b) { <work> }`: a step, `work` on `R0` and `R1` with its
+/// result in `R2`, and the return.
+fn small(work: Vec<Instr>, constants: Vec<Constant>) -> Function {
+    let mut instrs = vec![steps(0, 1)];
+    instrs.extend(work);
+    instrs.push(Instr::abc(Op::RET, 2, 0, 0));
+    let mut f = function(4, 2, instrs);
+    f.kind = FuncKind::Pull;
+    f.constants = constants;
+    f
+}
+
+fn add() -> Function {
+    small(vec![Instr::abc(Op::ADD, 2, 0, 1)], Vec::new())
 }
 
 /// A profile of one function's sites: `(pc, what it saw)`.
@@ -2544,12 +2605,24 @@ mod runs {
         steps: i64,
         host: &mut Recording,
     ) -> (Stop, Context) {
+        enter_with(code, rows, pc, frame, (steps, 10), host)
+    }
+
+    /// [`enter`], with so many calls left to nest from here too.
+    fn enter_with(
+        code: &cig_native::Code,
+        rows: &[cig_native::Body],
+        pc: u32,
+        frame: &mut [Value],
+        (steps, depth): (i64, i64),
+        host: &mut Recording,
+    ) -> (Stop, Context) {
         let at = rows[0]
             .resumes
             .iter()
             .position(|p| *p == pc)
             .unwrap_or_else(|| panic!("pc {pc} is no resume point of {:?}", rows[0].resumes));
-        let mut ctx = Context::new(steps, 10);
+        let mut ctx = Context::new(steps, depth);
         ctx.frame = frame.as_mut_ptr().cast();
         host.frame = Some((frame.as_mut_ptr(), frame.len()));
         // A cell for every pc a test's function can have.
@@ -2561,6 +2634,304 @@ mod runs {
             .enter(0, at as u32, &mut ctx, host)
             .expect("a body and a resume point it has");
         (stop, ctx)
+    }
+
+    /// The frame of [`loop_that_calls`] at the loop's start, turn `i` with
+    /// `total` so far.
+    fn at_the_call(total: i64, i: i64) -> Vec<Value> {
+        let mut frame = at_the_loop(total, i);
+        frame.extend([Value::Null, Value::Null, Value::Null]);
+        frame
+    }
+
+    #[test]
+    fn a_small_function_is_written_where_a_loop_calls_it() {
+        let m = loop_that_calls(add());
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            for rule in [Rule::Loops, Rule::Every] {
+                let (code, rows) = load(&m, rule, mode);
+                let mut frame = at_the_call(0, 0);
+                let mut host = Recording::default();
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                // Ten turns, each a step of the loop's and one of the
+                // function's, and nobody was asked for anything.
+                assert_eq!(stop, Stop::At(11), "{mode:?}");
+                assert_eq!(ctx.steps_left, 980, "{mode:?}");
+                assert_eq!(ctx.nest, 1, "{mode:?}: the caller's own, not the callee's");
+                assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
+                assert!(matches!(frame[0], Value::Int(45)), "{}", frame[0].repr());
+            }
+        }
+        // The checked build leaves every call to the VM.
+        let (code, rows) = load(&m, Rule::Every, Mode::Checked);
+        let mut frame = at_the_call(0, 3);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(8));
+    }
+
+    /// The steps of the way a call takes, and no other's: one ends in a jump,
+    /// one falls through.
+    #[test]
+    fn a_call_in_place_counts_the_steps_of_the_way_it_goes() {
+        // `if b < 5 { a - b } else { a + b }`, with three steps in one and two
+        // in the other.
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 3, 5),
+            Instr::abc(Op::LTJ, 1, 3, 3), // pc 2 -> 6
+            steps(0, 2),
+            Instr::abc(Op::ADD, 2, 0, 1),
+            Instr::asbx(Op::JMP, 0, 2), // pc 5 -> 8
+            steps(0, 3),
+            Instr::abc(Op::SUB, 2, 0, 1),
+        ];
+        let (code, rows) = load(
+            &loop_that_calls(small(work, Vec::new())),
+            Rule::Loops,
+            Mode::Promoted,
+        );
+        let mut frame = at_the_call(0, 0);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        // Five turns of 1, 1 and 3 steps, and five of 1, 1 and 2.
+        assert_eq!(ctx.steps_left, 1_000 - 45);
+        assert!(matches!(frame[0], Value::Int(25)), "{}", frame[0].repr());
+        assert!(host.again_calls.is_empty());
+    }
+
+    /// `testset`: a value that is true goes to the register, and one that is
+    /// not jumps.
+    #[test]
+    fn a_testset_in_a_call_in_place_keeps_what_is_true() {
+        // `R2 = 100; if b { R2 = b; R2 += 1000 }; snuff a + R2`.
+        let work = vec![
+            Instr::asbx(Op::LOADINT, 2, 100),
+            Instr::abc(Op::TESTSET, 2, 1, 1), // pc 2 -> 4
+            Instr::abc(Op::ADDK, 2, 2, 0),
+            Instr::abc(Op::ADD, 2, 0, 2),
+        ];
+        let (code, rows) = load(
+            &loop_that_calls(small(work, vec![Constant::Int(1000)])),
+            Rule::Loops,
+            Mode::Promoted,
+        );
+        let mut frame = at_the_call(0, 0);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        // 100 for the 0 of the first turn, and 1 to 9 with a thousand each.
+        let want = Value::Int(100 + 45 + 9 * 1000);
+        assert_eq!(frame[0].repr(), want.repr());
+        assert!(host.again_calls.is_empty());
+    }
+
+    /// `f(a, b) { snuff g(b, a) }` and `g(a, b) { snuff a - b }`: each argument
+    /// of the call in the call is where that call has it.
+    #[test]
+    fn a_call_in_a_call_in_place_has_its_own_arguments() {
+        let mut f = function(
+            6,
+            2,
+            vec![
+                steps(0, 1),
+                Instr::abc(Op::MOV, 4, 1, 0),
+                Instr::abc(Op::MOV, 5, 0, 0),
+                Instr::abc(Op::CALLF, 3, 2, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        );
+        f.kind = FuncKind::Pull;
+        f.callees = vec![2];
+        let mut m = loop_that_calls(f);
+        let g = small(vec![Instr::abc(Op::SUB, 2, 0, 1)], Vec::new());
+        m.main.children.push(g);
+        let (code, rows) = load(&m, Rule::Loops, Mode::Promoted);
+        let mut frame = at_the_call(0, 0);
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        // `total = i - total`, ten times from 0.
+        assert!(matches!(frame[0], Value::Int(5)), "{}", frame[0].repr());
+        assert_eq!(ctx.steps_left, 1_000 - 30);
+        assert!(host.again_calls.is_empty());
+    }
+
+    /// Whatever the function did before it could not go on is forgotten: the
+    /// runtime makes the call from its first instruction, with the arguments
+    /// where a call has them and the steps that were left before it.
+    #[test]
+    fn a_call_in_place_that_cannot_go_on_is_made_by_the_runtime_from_its_start() {
+        // Two steps and a product before the sum that overflows.
+        let work = vec![
+            Instr::abc(Op::MUL, 3, 1, 1),
+            steps(0, 1),
+            Instr::abc(Op::ADD, 2, 0, 3),
+        ];
+        let m = loop_that_calls(small(work, Vec::new()));
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            let (code, rows) = load(&m, Rule::Loops, mode);
+            let mut frame = at_the_call(i64::MAX - 65, 8);
+            let mut host = Recording {
+                again_returns: vec![Stop::At(9)],
+                again_writes: vec![(5, Value::Int(70))],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+            // Turn 8 adds 64, and turn 9 would add 81 to the one below the
+            // largest int. The runtime made that call and says 70.
+            assert_eq!(stop, Stop::At(11), "{mode:?}");
+            assert_eq!(host.again_calls, vec![8], "{mode:?}");
+            let largest = Value::Int(i64::MAX - 1).repr();
+            assert_eq!(frame[6].repr(), largest, "{mode:?}: the first argument");
+            assert_eq!(frame[7].repr(), "9", "{mode:?}: the second");
+            assert!(matches!(frame[0], Value::Int(70)), "{}", frame[0].repr());
+            // A step of the loop's each turn, and the function's two in the
+            // one that went on: the runtime counts the other's.
+            assert_eq!(ctx.steps_left, 96, "{mode:?}");
+            // It raised: the body returns that, and nothing ran after it.
+            let mut frame = at_the_call(i64::MAX, 9);
+            let mut host = Recording {
+                again_returns: vec![Stop::Raised(8)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::Raised(8), "{mode:?}");
+            assert_eq!(ctx.steps_left, 99, "{mode:?}");
+        }
+    }
+
+    /// A budget that does not hold the call, and a stack that does not hold
+    /// its frame: the runtime makes it, which finds the step or the frame
+    /// there is none for.
+    #[test]
+    fn a_call_in_place_needs_the_steps_and_the_depth_a_call_needs() {
+        let (code, rows) = load(&loop_that_calls(add()), Rule::Loops, Mode::Promoted);
+        for (left, depth, asked) in [(2, 1, false), (1, 1, true), (2, 0, true)] {
+            let mut frame = at_the_call(0, 9);
+            let mut host = Recording {
+                again_returns: vec![Stop::At(8)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter_with(&code, &rows, 5, &mut frame, (left, depth), &mut host);
+            assert_eq!(
+                host.again_calls.len(),
+                usize::from(asked),
+                "{left}, {depth}"
+            );
+            // The loop's own step is counted either way, the function's where
+            // it ran.
+            let (at, spent) = if asked { (8, 1) } else { (11, 2) };
+            assert_eq!(stop, Stop::At(at), "{left}, {depth}");
+            assert_eq!(ctx.steps_left, left - spent, "{left}, {depth}");
+        }
+    }
+
+    /// What an int by an int gives is a guess, by who reads it: here the sum
+    /// after the call, which saw ints. One that does not divide is made by the
+    /// runtime, and the float that comes is that guess's leave. The function
+    /// does not read its first argument, so that may be anything.
+    #[test]
+    fn a_quotient_in_place_is_the_int_its_reader_saw_or_the_runtimes() {
+        let half = small(vec![Instr::abc(Op::DIVK, 2, 1, 0)], vec![Constant::Int(2)]);
+        let mut m = loop_that_calls(half);
+        // total = total + f("text", i)
+        m.main.instrs[6] = Instr::abx(Op::LOADK, 6, 0);
+        m.main.constants = vec![Constant::Str("text".to_string())];
+        m.main.instrs[9] = Instr::abc(Op::ADD, 0, 0, 5);
+        let ints = || operands(TagSet::INT, TagSet::INT);
+        let seen = profile_of(0, vec![(9, ints())]);
+        // With no profile nothing says which of the two it is.
+        let (_, rows) = load(&m, Rule::Every, Mode::Promoted);
+        assert!(!rows.is_empty());
+        let built = |seen| cig_codegen::built_from(&m, Rule::Every, Mode::Promoted, seen);
+        assert_eq!(built(None)[0].in_place, Vec::<u32>::new());
+        assert_eq!(built(Some(&seen))[0].in_place, [8]);
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        // Turn 8 adds 4, and turn 9 would add 4.5.
+        let mut frame = at_the_call(6, 8);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((6, Value::str("text")))); 2],
+            again_returns: vec![Stop::At(9)],
+            again_writes: vec![(5, Value::float(4.5))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+        assert_eq!(host.again_calls, vec![8], "turn 9's alone");
+        assert_eq!(stop, Stop::At(9));
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS != 0);
+        assert!(matches!(frame[0], Value::Int(10)), "{}", frame[0].repr());
+        assert_eq!(frame[5].repr(), "4.5");
+    }
+
+    /// The other way round: where the reader of a quotient saw a float, one
+    /// that leaves nothing is an int, and the runtime's.
+    #[test]
+    fn a_quotient_in_place_is_the_float_its_reader_saw_or_the_runtimes() {
+        let half = small(vec![Instr::abc(Op::DIVK, 2, 1, 0)], vec![Constant::Int(2)]);
+        let mut m = loop_that_calls(half);
+        // total = total + f("text", i)
+        m.main.instrs[6] = Instr::abx(Op::LOADK, 6, 0);
+        m.main.constants = vec![Constant::Str("text".to_string())];
+        m.main.instrs[9] = Instr::abc(Op::ADD, 0, 0, 5);
+        let floats = operands(TagSet::FLOAT, TagSet::FLOAT);
+        let seen = profile_of(0, vec![(9, floats)]);
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        // Turn 7 adds 3.5, and turn 8 would add 4.
+        let mut frame = at_the_call(0, 7);
+        frame[0] = Value::float(0.0);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((6, Value::str("text")))); 2],
+            again_returns: vec![Stop::At(9)],
+            again_writes: vec![(5, Value::Int(4))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+        assert_eq!(host.again_calls, vec![8], "turn 8's alone");
+        assert_eq!(stop, Stop::At(9));
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS != 0);
+        assert_eq!(frame[0].repr(), "3.5");
+        assert!(matches!(frame[5], Value::Int(4)));
+    }
+
+    /// The least int has no opposite: the runtime makes the call, and raises.
+    #[test]
+    fn a_call_in_place_that_negates_the_least_int_is_the_runtimes() {
+        // total = -total
+        let less = small(vec![Instr::abc(Op::NEG, 2, 0, 0)], Vec::new());
+        let (code, rows) = load(&loop_that_calls(less), Rule::Loops, Mode::Promoted);
+        let mut frame = at_the_call(-7, 0);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert!(matches!(frame[0], Value::Int(-7)), "ten times the other");
+        let mut frame = at_the_call(i64::MIN, 0);
+        let mut host = Recording {
+            again_returns: vec![Stop::Raised(8)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, host.again_calls), (Stop::Raised(8), vec![8]));
+    }
+
+    /// A function that jumps back has a loop, whatever it jumps with: its call
+    /// is made.
+    #[test]
+    fn a_function_that_jumps_back_is_not_written_where_it_is_called() {
+        // `R2 = 0; do { R2 += 1 } while R2 < b; snuff R2`, and the same once.
+        let turns = |to: i8| {
+            let work = vec![
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::abc(Op::ADDK, 2, 2, 0),
+                Instr::abc(Op::LTJ, 2, 1, to as u8), // pc 3
+            ];
+            let m = loop_that_calls(small(work, vec![Constant::Int(1)]));
+            cig_codegen::built_from(&m, Rule::Loops, Mode::Promoted, None)[0]
+                .in_place
+                .clone()
+        };
+        assert_eq!(turns(0), [8]);
+        assert_eq!(turns(-2), Vec::<u32>::new());
     }
 
     /// Two values printed, then a number loaded, then a return.
@@ -7788,6 +8159,65 @@ fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
         0,
     );
     assert_eq!(scale_built(&elsewhere).interp, [5, 6, 7, 8, 9, 10]);
+}
+
+/// A call written in place is a guess as an operand's is, whatever its
+/// arguments are proven: in a closed point's region there is none, and none
+/// after two lost builds. A `left` where the bytecode goes on after one takes
+/// what the callee's records or the caller's own say of its result.
+#[test]
+fn a_mark_takes_a_call_that_is_written_in_place() {
+    let built = |m: &Module, seen: &Profile| {
+        cig_codegen::built_from(m, Rule::Every, Mode::Promoted, Some(seen)).remove(0)
+    };
+    let nothing_seen = || profile_of(0, Vec::new());
+    let m = loop_that_calls(add());
+    let open = built(&m, &nothing_seen());
+    assert_eq!(open.in_place, [8], "the control");
+    // The loop's head, and a point in it: the region is the loop, which has a
+    // guess to drop and so keeps its machine code for one more build.
+    for closed in [5, 9] {
+        let once = built(&m, &marked(nothing_seen(), &[], &[closed], 0));
+        assert_eq!(once.in_place, Vec::<u32>::new(), "{closed}");
+        assert_eq!(once.interp, Vec::<u32>::new(), "{closed}");
+        assert!(once.native.contains(&9), "{closed}");
+    }
+    // One before the loop goes through it, one behind it does not.
+    let before = built(&m, &marked(nothing_seen(), &[], &[0], 0));
+    assert_eq!(before.in_place, Vec::<u32>::new());
+    let lost = built(&m, &marked(nothing_seen(), &[], &[], 2));
+    assert_eq!(lost.in_place, Vec::<u32>::new());
+    // A `left` after the call takes nothing of a sum, whose type is proven.
+    let left = built(&m, &marked(nothing_seen(), &[9], &[], 0));
+    assert_eq!(left.in_place, [8]);
+    // A quotient's type is a guess: the caller's, by the sum after the call,
+    // or the callee's, by the sum that reads it there.
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let halved = Instr::abc(Op::DIVK, 2, 1, 0);
+    let mut by_the_caller = loop_that_calls(small(vec![halved], vec![Constant::Int(2)]));
+    by_the_caller.main.instrs[9] = Instr::abc(Op::ADD, 0, 0, 5);
+    let and_one = Instr::abc(Op::ADDK, 2, 2, 1);
+    let constants = vec![Constant::Int(2), Constant::Int(1)];
+    let by_the_callee = loop_that_calls(small(vec![halved, and_one], constants));
+    for (m, func, pc) in [(&by_the_caller, 0, 9), (&by_the_callee, 1, 2)] {
+        let seen = || {
+            let mut seen = profile_of(0, Vec::new());
+            let sites = profile_of(func, vec![(pc, ints())]).functions;
+            seen.functions.retain(|f| f.index != func);
+            seen.functions.extend(sites);
+            seen
+        };
+        assert_eq!(built(m, &nothing_seen()).in_place, Vec::<u32>::new());
+        assert_eq!(built(m, &seen()).in_place, [8], "fn{func}");
+        let mut marks = seen();
+        if marks.functions.iter().all(|f| f.index != 0) {
+            marks.functions.extend(nothing_seen().functions);
+        }
+        let of_the_caller = marks.functions.iter_mut().find(|f| f.index == 0);
+        let of_the_caller = of_the_caller.expect("a record of the caller");
+        of_the_caller.left = vec![profile::Left { pc: 9, count: 1 }];
+        assert_eq!(built(m, &marks).in_place, Vec::<u32>::new(), "fn{func}");
+    }
 }
 
 /// `lost` 2: no guess anywhere in the function, and every closed

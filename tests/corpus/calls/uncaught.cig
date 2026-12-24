@@ -1,0 +1,14 @@
+# An error inside a small function, in a function that calls it, in a loop, and
+# nobody catches it: the same message, line and way there.
+pull square(x) { snuff x * x }
+pull weigh(x, k) { snuff square(x) + k }
+pull run(xs) {
+  roll t = 0
+  for x in xs {
+    t += weigh(x, 1) % 1000
+  }
+  snuff t
+}
+exhale run([1, 2, 3, 4])
+exhale run([5, 6, 4000000000, 7])
+exhale "never"
