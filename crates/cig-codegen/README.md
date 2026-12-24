@@ -18,8 +18,10 @@ end, the layout and the test harness.
 says of each what it means. `ir::Function::check` holds a function to its
 rules, in every debug build and for every function that is compiled there.
 `ir::interpret` runs one. `ir::random` makes functions from a number, and a
-test holds Cranelift to the interpreter over them. `CIG_IR_UNITS=100000 cargo
-test --release -p cig-codegen ir::held` holds it over more. **A back end**
+test holds each back end to the interpreter over them. `CIG_IR_UNITS=100000
+cargo test --release -p cig-codegen ir::held` holds them over more. Where unit
+`N` differs, `CIG_IR_FROM=N cargo test -p cig-codegen a_unit_is_made_small --
+--ignored --nocapture` shows the least of it that still does. **A back end**
 (`backend::Backend`) turns a function of it into machine code. There are two:
 Cranelift's (`cranelift`), for both machines and what everybody gets, and
 cig's own (`own`), for x86-64 and for who asks for it: `For { arch, by }` where

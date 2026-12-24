@@ -78,9 +78,8 @@ impl<'a> Check<'a> {
         let mut made = vec![(Block(0), usize::MAX); f.values.len()];
         for (n, block) in f.blocks.iter().enumerate() {
             for at in block.steps.clone() {
-                let from = f.steps[at].1 as usize;
-                let to = f.steps.get(at + 1).map_or(f.values.len(), |s| s.1 as usize);
-                for v in &mut made[from..to] {
+                let makes = &f.steps[at].1;
+                for v in &mut made[makes.start as usize..makes.end as usize] {
                     *v = (Block(n as u32), at + 1);
                 }
             }

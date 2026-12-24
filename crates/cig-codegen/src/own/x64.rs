@@ -120,6 +120,10 @@ pub enum Cc {
     Be = 6,
     /// Above, without signs.
     A = 7,
+    /// Below zero, as the result is written.
+    S = 8,
+    /// Not below.
+    Ns = 9,
     /// After a comparison of floats: they have no order.
     P = 10,
     /// They have one.
@@ -146,6 +150,8 @@ impl Cc {
             Cc::Ne => Cc::E,
             Cc::Be => Cc::A,
             Cc::A => Cc::Be,
+            Cc::S => Cc::Ns,
+            Cc::Ns => Cc::S,
             Cc::P => Cc::Np,
             Cc::Np => Cc::P,
             Cc::L => Cc::Ge,
@@ -776,6 +782,8 @@ mod tests {
             Cc::Ne,
             Cc::Be,
             Cc::A,
+            Cc::S,
+            Cc::Ns,
             Cc::P,
             Cc::Np,
             Cc::L,
@@ -784,7 +792,7 @@ mod tests {
             Cc::G,
         ];
         let cc_names = [
-            "o", "no", "b", "ae", "e", "ne", "be", "a", "p", "np", "l", "ge", "le", "g",
+            "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g",
         ];
         let alus = [
             (Alu::Add, "add"),

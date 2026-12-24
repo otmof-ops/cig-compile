@@ -5,7 +5,10 @@
 //! for x86-64.
 //!
 //! - [`x64`] is the machine's instructions as bytes;
+//! - `parts` asks a question that has parts part by part;
 //! - `fold` says in a function what is known before it runs;
+//! - `late` makes what only one way needs on that way;
+//! - `early` writes a variable before the question that decides on it;
 //! - `known` is what is looked up of it then;
 //! - `loops` gives each loop's registers to the variables it uses most;
 //! - `emit` is the pass.
@@ -13,10 +16,15 @@
 //! What it makes does what Cranelift's does, by the same convention, and the
 //! same tests hold both.
 
+mod early;
 mod emit;
 mod fold;
 mod known;
+mod late;
+mod live;
 mod loops;
+mod parts;
+mod ways;
 pub mod x64;
 
 use cig_native::Arch;
