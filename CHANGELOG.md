@@ -9,19 +9,23 @@ project follows semantic versioning.
   to O3c). Nobody gets it who does not ask: Cranelift still makes the code of
   every build and every warmed script. `cig-cherry --backend own` asks, and
   the tests do.
+  - Over 43 programs its code takes 6.2% fewer cycles than Cranelift's and 9.8%
+    fewer instructions, in 0.75 of the bytes. Compiling a script takes 0.60 of
+    the cycles, everything counted.
   - It is one pass over the IR, with an encoder of its own. A loop's most used
     variables have a register for the whole loop, a value has one for as long
     as what the registers hold is known, and the block for an answer that
     hardly ever comes costs the way that runs nothing.
+  - Four passes from IR to IR go before it. A question that has parts is asked
+    part by part. What is known is not worked out again. What only one way
+    needs is made on that way. A variable that counts is written before the
+    question whether it may, and put back on the way aside: counting a step
+    takes two machine instructions where it took five.
   - It does what the interpreter does over the whole differential suite, with
     a body for every function, from profiles that tell the truth and from ones
-    that lie, and warmed: 10,359 comparisons, none different. Neither are
-    600,000 units of random functions, which now step aside into cold blocks
-    and come back as cig's own code does.
-  - Over 43 programs its code takes 1.1% more cycles than Cranelift's, in 0.76
-    of the bytes. Compiling a script takes 0.48 of the cycles, everything
-    counted. It becomes the default where it is at least as fast, and not
-    before.
+    that lie, and warmed: 10,681 comparisons, none different. Neither are two
+    million units of random functions, which step aside into cold blocks and
+    come back as cig's own code does.
   - A frame larger than a page is touched page by page, and a test says so of
     both back ends.
 - **Between what knows cig and what makes machine code lies an IR of our own**

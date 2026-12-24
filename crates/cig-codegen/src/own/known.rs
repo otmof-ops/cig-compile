@@ -5,6 +5,7 @@
 //! everything that a pass from front to back cannot see yet.
 
 use super::fold::Constant;
+use super::live::{has, put, Live};
 use crate::ir::{Block, End, Function, Step, Value, Variable};
 
 /// What a value is wherever it is used, so that it needs no place.
@@ -29,19 +30,22 @@ pub(super) struct Known {
     /// before it and what is known at that way's start is known here:
     ///
     /// - there is one way in, or
-    /// - there is one warm way in, and each cold one comes from a block that
-    ///   the same was known in. A cold way then brings what is needed here to
-    ///   where the warm way has it ([`Known::rejoined`]).
+    /// - all ways come from blocks that the same was known in. The first of
+    ///   them that is not cold says where things are, and each other one
+    ///   brings there what is needed here ([`Known::rejoined`]).
     pub from: Vec<Option<Block>>,
     /// The blocks of the second kind.
     pub rejoined: Vec<bool>,
+    /// For each of those the variables that are written on one of its ways and
+    /// not on all, since they parted.
+    pub changed: Vec<Vec<Variable>>,
+    /// For each of those the last block that all of its ways pass.
+    pub parted: Vec<Block>,
     /// For each block that is entered from one, the values made before it
     /// that are used in it, or in what is entered from it.
     pub needs: Vec<Vec<Value>>,
     /// How often each value is used by what is done.
     pub uses: Vec<u32>,
-    /// The variables that a cold block writes.
-    pub written_aside: Vec<bool>,
     /// The values that are used where nothing is known any more of the
     /// registers at their making: they have a home.
     pub far: Vec<bool>,
@@ -60,39 +64,7 @@ pub(super) struct Known {
     pub steady: Vec<bool>,
     /// The variables that are read from the start of each block on, before
     /// they are written.
-    live: Sets,
-}
-
-/// Sets of variables, one for each block.
-struct Sets {
-    words: usize,
-    bits: Vec<u64>,
-}
-
-impl Sets {
-    fn new(blocks: usize, variables: usize) -> Sets {
-        let words = variables.div_ceil(64);
-        Sets {
-            words,
-            bits: vec![0; words * blocks],
-        }
-    }
-
-    fn of(&self, block: usize) -> &[u64] {
-        &self.bits[block * self.words..][..self.words]
-    }
-}
-
-fn has(set: &[u64], var: Variable) -> bool {
-    set[var.index() / 64] >> (var.index() % 64) & 1 != 0
-}
-
-fn put(set: &mut [u64], var: Variable, is: bool) {
-    let bit = 1 << (var.index() % 64);
-    match is {
-        true => set[var.index() / 64] |= bit,
-        false => set[var.index() / 64] &= !bit,
-    }
+    live: Live,
 }
 
 impl Known {
@@ -175,35 +147,10 @@ impl Known {
             }
         }
 
-        // What is read of the variables from the start of each block on.
-        let mut live = Sets::new(blocks, writes.len());
-        let mut now = vec![0; live.words];
-        loop {
-            let mut changed = false;
-            for block in &after {
-                now.fill(0);
-                each_way(*block, &mut |to| {
-                    let there = live.of(to.index());
-                    now.iter_mut().zip(there).for_each(|(now, to)| *now |= to);
-                });
-                for at in f.steps_of(*block).rev() {
-                    match f.step(at).0 {
-                        Step::Write(var, _) => put(&mut now, *var, false),
-                        Step::Read(var) => put(&mut now, *var, true),
-                        _ => {}
-                    }
-                }
-                let start = block.index() * live.words;
-                let was = &mut live.bits[start..start + live.words];
-                if *was != now[..] {
-                    was.copy_from_slice(&now);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let live = Live::of(f, &after, each_way, |block, step| {
+            f.steps_of(block).rev().for_each(|at| step(f.step(at).0));
+        });
+        let mut now = live.none();
 
         // From the last step to the first: what is used, and what is idle.
         // Each block comes after all that its values are used in.
@@ -211,11 +158,7 @@ impl Known {
         let mut idle = vec![false; f.len()];
         let mut touched = vec![0u32; writes.len()];
         for block in &after {
-            now.fill(0);
-            each_way(*block, &mut |to| {
-                let there = live.of(to.index());
-                now.iter_mut().zip(there).for_each(|(now, to)| *now |= to);
-            });
+            live.at_the_end(*block, each_way, &mut now);
             for at in f.steps_of(*block).rev() {
                 let (step, makes) = f.step(at);
                 let unused = makes.into_iter().all(|v| uses[v as usize] == 0);
@@ -246,25 +189,16 @@ impl Known {
             }
         }
         let zero = (0..writes.len() as u32).map(crate::ir::variable);
-        let zero = zero
-            .filter(|var| has(live.of(first.index()), *var))
-            .collect();
+        let zero = zero.filter(|var| live.is(first, *var)).collect();
 
-        let mut written_aside = vec![false; writes.len()];
-        for block in order.iter().filter(|block| f.is_cold(**block)) {
-            for at in f.steps_of(*block).filter(|at| !idle[*at]) {
-                if let Step::Write(var, _) = f.step(at).0 {
-                    written_aside[var.index()] = true;
-                }
-            }
-        }
         Ok(Known {
             goes,
             from: vec![None; blocks],
             rejoined: vec![false; blocks],
             needs: vec![Vec::new(); blocks],
             uses,
-            written_aside,
+            changed: vec![Vec::new(); blocks],
+            parted: vec![first; blocks],
             far: vec![false; f.values()],
             same,
             idle,
@@ -325,13 +259,15 @@ impl Known {
                 [one] if before(one, *block) => Some(one),
                 _ if f.is_cold(*block) => None,
                 _ => {
-                    let mut warm = ways.iter().filter(|way| !f.is_cold(**way));
-                    let one = warm.next().filter(|_| warm.next().is_none());
-                    let one = one.filter(|one| before(**one, *block) && alike(**one, *block));
-                    one.copied().filter(|one| {
-                        let mut cold = ways.iter().filter(|way| f.is_cold(**way));
-                        cold.all(|way| {
-                            hangs_from(*way).is_some_and(|x| {
+                    let warm = ways.iter().copied().filter(|way| !f.is_cold(*way));
+                    let one = warm.min_by_key(|way| self.place[way.index()]);
+                    one.filter(|one| alike(*one, *block)).filter(|one| {
+                        ways.iter().all(|way| {
+                            let warm = match f.is_cold(*way) {
+                                true => hangs_from(*way),
+                                false => Some(*way),
+                            };
+                            warm.is_some_and(|x| {
                                 before(x, *block) && root[x.index()] == root[one.index()]
                             })
                         })
@@ -341,6 +277,18 @@ impl Known {
             rejoined[n] = from[n].is_some() && ways.len() > 1;
             if let Some(from) = from[n] {
                 root[n] = root[from.index()];
+            }
+            if rejoined[n] {
+                let up = |block: Block| {
+                    // A cold one's own way in is found further on.
+                    let alone = || match ways_in[block.index()][..] {
+                        [one] if f.is_cold(block) => Some(one),
+                        _ => None,
+                    };
+                    from[block.index()].or_else(alone)
+                };
+                let (changed, parted) = self.changed_on(f, ways, up, &rejoined);
+                (self.changed[n], self.parted[n]) = (changed, parted);
             }
         }
 
@@ -407,7 +355,7 @@ impl Known {
                     needs[next.index()].iter().copied().for_each(&mut add);
                 }
                 self.each_way(f, block, |to| {
-                    if rejoined[to.index()] && f.is_cold(block) {
+                    if rejoined[to.index()] && from[to.index()] != Some(block) {
                         needs[to.index()].iter().copied().for_each(&mut add);
                     }
                 });
@@ -420,10 +368,59 @@ impl Known {
         self.needs = needs;
     }
 
+    /// The variables that are written by a block that some of the ways pass
+    /// and not all of them, and the last block that all of them do. `up` says
+    /// what a block on a way is entered from, and `rejoined` which ones are
+    /// entered from others too: those bring what changed there.
+    fn changed_on(
+        &self,
+        f: &Function,
+        ways: &[Block],
+        up: impl Fn(Block) -> Option<Block>,
+        rejoined: &[bool],
+    ) -> (Vec<Variable>, Block) {
+        let place = |block: Block| self.place[block.index()];
+        let mut changed: Vec<Variable> = Vec::new();
+        let mut add = |var: Variable| {
+            if !changed.contains(&var) {
+                changed.push(var);
+            }
+        };
+        // Each way from its end up, the one that lies furthest down first,
+        // until all of them are in one block. The ways of a block that is
+        // rejoined on one of them parted there or further up.
+        let mut at = ways.to_vec();
+        let mut highest = usize::MAX;
+        loop {
+            let last = at.iter().copied().max_by_key(|block| place(*block));
+            let last = last.expect("a block has a way in");
+            if at.iter().all(|block| *block == last) && place(last) <= highest {
+                return (changed, last);
+            }
+            for var in &self.changed[last.index()] {
+                add(*var);
+            }
+            for step in f.steps_of(last) {
+                if let Step::Write(var, _) = f.step(step).0 {
+                    add(*var);
+                }
+            }
+            if rejoined[last.index()] {
+                highest = highest.min(place(self.parted[last.index()]));
+            }
+            let Some(above) = up(last) else {
+                return (changed, last);
+            };
+            at.iter_mut()
+                .filter(|block| **block == last)
+                .for_each(|block| *block = above);
+        }
+    }
+
     /// Whether what the variable holds is asked for from the start of the
     /// block on.
     pub fn is_live(&self, block: Block, var: Variable) -> bool {
-        self.steady[var.index()] || has(self.live.of(block.index()), var)
+        self.steady[var.index()] || self.live.is(block, var)
     }
 }
 

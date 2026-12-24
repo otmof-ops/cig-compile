@@ -389,9 +389,10 @@ impl Making<'_> {
             this.b.switch_to_block(bodies[n]);
             let older = this.there.len();
             for _ in 0..this.random.below(if deep { 5 } else { 9 }) {
-                match this.random.percent(12) {
-                    true => this.aside(2),
-                    false => this.step(),
+                match this.random.below(100) {
+                    0..=11 => this.aside(2),
+                    12..=17 => this.count(),
+                    _ => this.step(),
                 }
             }
             this.end(&ways[n], &heads, &given, out);
@@ -511,6 +512,21 @@ impl Making<'_> {
 
     /// Whether something holds.
     fn holds(&mut self) -> Value {
+        // Every now and then two of them put together, or the opposite.
+        if self.random.percent(20) {
+            let x = self.holds();
+            return match self.random.below(5) {
+                0 => self.ins().bxor_imm_s(x, 1),
+                1 => self.ins().icmp_imm_s(IntCC::Equal, x, 0),
+                n => {
+                    let y = self.holds();
+                    match n {
+                        2 => self.ins().bor(x, y),
+                        _ => self.ins().band(x, y),
+                    }
+                }
+            };
+        }
         match self.random.below(10) {
             0..=3 => {
                 let ty = self.random.of(&[I64, I64, I64, I32, I8]);
@@ -777,6 +793,78 @@ impl Making<'_> {
         for _ in 0..self.random.below(3) {
             self.step();
         }
+    }
+
+    /// A variable that counts, as cig's loops do: the new number is made and
+    /// asked about, the way that goes on writes it, and the one aside has the
+    /// old one and may ask for it.
+    fn count(&mut self) {
+        let out = self.out;
+        let ints = (0..self.variables.len()).filter(|n| self.kinds[*n] == I64);
+        let ints: Vec<Variable> = ints.map(|n| self.variables[n]).collect();
+        if ints.is_empty() {
+            return self.step();
+        }
+        let var = self.random.of(&ints);
+        let old = self.b.use_var(var);
+        let n = self.random.of(&[-1, 1, 1, 2, -7, 1 << 40]);
+        let (new, c) = match self.random.below(4) {
+            0 | 1 => {
+                let new = self.ins().iadd_imm_s(old, n);
+                let cc = self.random.of(&[
+                    IntCC::SignedLessThan,
+                    IntCC::Equal,
+                    IntCC::SignedGreaterThan,
+                ]);
+                let with = self.random.of(&[0, 0, 0, 5]);
+                (new, self.ins().icmp_imm_s(cc, new, with))
+            }
+            which => {
+                let y = match self.random.percent(50) {
+                    true => self.ins().iconst(I64, n),
+                    false => self.value(I64),
+                };
+                match which {
+                    2 => self.ins().sadd_overflow(old, y),
+                    _ => self.ins().ssub_overflow(old, y),
+                }
+            }
+        };
+        let (cold, on, behind) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(cold);
+        self.ins().brif(c, cold, on);
+        let known = self.there.len();
+        self.b.switch_to_block(cold);
+        // It asks for the old one by its name, or for what the variable has.
+        if self.random.percent(50) {
+            self.there.push(old);
+        }
+        for _ in 0..self.random.below(3) {
+            match self.random.percent(30) {
+                true => self.call(),
+                false => self.step(),
+            }
+        }
+        match self.random.percent(30) {
+            true => self.ins().jump(out, &[]),
+            false => self.ins().jump(behind, &[]),
+        }
+        self.there.truncate(known);
+        self.b.switch_to_block(on);
+        for _ in 0..self.random.below(3) {
+            self.step();
+        }
+        self.b.def_var(var, new);
+        for _ in 0..self.random.below(3) {
+            self.step();
+        }
+        self.ins().jump(behind, &[]);
+        self.there.truncate(known);
+        self.b.switch_to_block(behind);
     }
 
     fn call(&mut self) {

@@ -15,7 +15,9 @@
 //! **A way aside costs the way that runs nothing.** Most of what cig does is
 //! a question and a cold block for the answer that hardly ever comes, which
 //! goes on behind it. There the warm way says where the values are, and the
-//! cold one, before it goes on, brings them there ([`Known::rejoined`]).
+//! cold one, before it goes on, brings them there ([`Known::rejoined`]). The
+//! same goes for every block whose ways all come from where the same was
+//! known: the first says it, and the others follow.
 //!
 //! **A loop's variables.** Before all that, each loop has given registers of
 //! its own to the variables it uses most ([`super::loops`]). There a variable
@@ -101,6 +103,15 @@ struct Entry {
     /// Once it has one, the home has it too. One that is far has its own for
     /// the whole function, and none here.
     home: i32,
+    /// The place of the block that gave it that one.
+    since: usize,
+}
+
+impl Entry {
+    fn new(v: Value, at: At) -> Entry {
+        let (home, since) = (0, 0);
+        Entry { v, at, home, since }
+    }
 }
 
 /// What is known where code is being made.
@@ -178,6 +189,7 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         here: vec![0; f.values()],
         beyond: vec![0; f.values()],
         stamp: 0,
+        now: 0,
         fixed: vec![None; blocks],
         back: Vec::new(),
         homes: vec![0; f.values()],
@@ -192,6 +204,7 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         asm: Asm::default(),
         state: State::default(),
         asked: None,
+        told: None,
         held: 0,
         turn: 0,
         words: 0,
@@ -228,6 +241,8 @@ struct Making<'a> {
     here: Vec<u32>,
     beyond: Vec<u32>,
     stamp: u32,
+    /// The place of the block that is being made.
+    now: usize,
     state: State,
     /// Which variables have which registers, and the region of the block
     /// that is being made.
@@ -246,6 +261,9 @@ struct Making<'a> {
     back: Vec<(State, usize, Block)>,
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
+    /// The register whose word the flags tell of, all eight bytes, and how
+    /// long the code was when they did.
+    told: Option<(Reg, usize)>,
     /// The registers the instruction in hand has, a bit each.
     held: u32,
     /// Which register is given up next.
@@ -404,6 +422,7 @@ impl Making<'_> {
         for n in 0..self.known.order.len() {
             let block = self.known.order[n];
             let next = self.known.order.get(n + 1).copied();
+            self.now = n;
             self.block(block, next)?;
         }
         self.finish()?;
@@ -644,6 +663,7 @@ impl Making<'_> {
                 let at = self.state.free.pop().unwrap_or_else(|| self.room(1));
                 self.store_any(home(at), r);
                 self.state.values[n].home = at;
+                self.state.values[n].since = self.now;
             }
             self.state.values[n].at = At::Home;
         }
@@ -734,7 +754,7 @@ impl Making<'_> {
         let at = At::Register(r);
         match self.entry(v) {
             Some(n) => self.state.values[n].at = at,
-            None => self.state.values.push(Entry { v, at, home: 0 }),
+            None => self.state.values.push(Entry::new(v, at)),
         }
     }
 
@@ -897,8 +917,7 @@ impl Making<'_> {
             return;
         }
         self.state.count[r as usize] += 1;
-        let at = At::Register(r);
-        self.state.values.push(Entry { v, at, home: 0 });
+        self.state.values.push(Entry::new(v, At::Register(r)));
     }
 
     // ----- blocks ----------------------------------------------------------------
@@ -1037,6 +1056,9 @@ impl Making<'_> {
             return To::Block(to);
         }
         if self.known.rejoined[to.index()] {
+            if self.is_met(to) {
+                return To::Block(to);
+            }
             self.back.push((self.state.clone(), self.region, to));
             return To::Back(self.back.len() - 1);
         }
@@ -1047,19 +1069,29 @@ impl Making<'_> {
     }
 
     /// Say where a block that is rejoined finds what it needs: where it is
-    /// now, at the end of the warm way in. What only a cold way could leave
-    /// elsewhere, or a home of this way's own has, comes to a register.
+    /// now, at the end of the first way in, if each other one can have it
+    /// there. A home it was given before the ways parted is the same on all of
+    /// them. Another one would be some other value's there, so what is in such
+    /// a one comes to a register, or, where there is none left, to a home that
+    /// nothing else has.
     fn settle(&mut self, to: Block) -> Result<State, Defect> {
         let needs = self.known.needs[to.index()].clone();
-        for v in &needs {
-            if let Some(At::Register(r)) = self.entry(*v).map(|n| self.state.values[n].at) {
-                self.hold(r);
-            }
-        }
         let mut state = State {
             free: self.state.free.clone(),
             ..State::default()
         };
+        for entry in &self.state.values {
+            match entry.at {
+                _ if !needs.contains(&entry.v) => {
+                    if entry.home != 0 {
+                        state.free.push(entry.home);
+                    }
+                }
+                At::Register(r) => self.held |= 1 << r,
+                _ => {}
+            }
+        }
+        let parted = self.known.place[self.known.parted[to.index()].index()];
         for v in needs {
             let Some(n) = self.entry(v) else {
                 // An argument that came on the stack lies there all along.
@@ -1068,35 +1100,88 @@ impl Making<'_> {
                     _ => continue,
                 }
             };
-            let at = match self.state.values[n].at {
-                At::Register(r) => At::Register(r),
-                At::Variable(var)
-                    if self.known.steady[var.index()] || !self.known.written_aside[var.index()] =>
-                {
-                    At::Variable(var)
-                }
+            let entry = self.state.values[n];
+            let everywhere = entry.home != 0 && entry.since <= parted;
+            let mut new = Entry::new(v, entry.at);
+            if everywhere {
+                (new.home, new.since) = (entry.home, entry.since);
+            }
+            match entry.at {
+                At::Register(_) => {}
+                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {}
+                At::Home if everywhere => {}
                 _ => {
                     let from = self.place(v)?;
-                    let r = self.free(self.f.type_of(v) == Type::F64)?;
-                    self.move_any(r, from)?;
-                    let n = self.entry(v).ok_or("a value that got lost")?;
-                    self.state.values[n].at = At::Register(r);
-                    self.state.count[r as usize] += 1;
-                    At::Register(r)
+                    let float = self.f.type_of(v) == Type::F64;
+                    if self.has_one_left(float) {
+                        let r = self.free(float)?;
+                        self.move_any(r, from)?;
+                        let n = self.entry(v).ok_or("a value that got lost")?;
+                        self.state.values[n].at = At::Register(r);
+                        self.state.count[r as usize] += 1;
+                        new.at = At::Register(r);
+                    } else {
+                        new.home = self.room(1);
+                        new.since = self.known.place[to.index()];
+                        self.bring_home(new.home, from)?;
+                        new.at = At::Home;
+                    }
                 }
-            };
-            if let At::Register(r) = at {
+            }
+            if let At::Register(r) = new.at {
                 state.count[r as usize] += 1;
             }
-            state.values.push(Entry { v, at, home: 0 });
+            state.values.push(new);
         }
         Ok(state)
+    }
+
+    /// Whether there is a register to write to that nothing holds on to.
+    fn has_one_left(&self, float: bool) -> bool {
+        let is = |r: Any| !self.held(r) && !self.is_kept(r);
+        match float {
+            true => (0..FLOATS).any(|n| is(any(Xmm(n)))),
+            false => GENERAL.iter().any(|r| is(r.0)),
+        }
+    }
+
+    /// Write to a word of the frame what is there or elsewhere.
+    fn bring_home(&mut self, at: i32, from: Place) -> Result<(), Defect> {
+        let from = match from {
+            Place::Mem(from) if from == home(at) => return Ok(()),
+            Place::Mem(from) => {
+                self.asm.load(Size::Q, SPARE, from);
+                Place::Reg(SPARE)
+            }
+            from => from,
+        };
+        self.put(home(at), Size::Q, from)
+    }
+
+    /// Whether a block that is rejoined finds what it needs where it is now.
+    fn is_met(&self, to: Block) -> bool {
+        let fixed = self.fixed[to.index()].as_ref();
+        self.region == self.regions.of[to.index()]
+            && fixed.is_some_and(|fixed| {
+                fixed.values.iter().all(|entry| match entry.at {
+                    At::Register(r) => self.place(entry.v) == Ok(register(r)),
+                    At::Home => self.is_home(entry),
+                    At::Variable(_) => true,
+                })
+            })
     }
 
     /// Bring what a block that is rejoined needs to where it finds it.
     fn meet(&mut self, to: Block) -> Result<(), Defect> {
         let fixed = self.fixed[to.index()].clone();
         let fixed = fixed.ok_or("a way back to a block that was not made")?;
+        // First what is written home: its register may be another one's next.
+        for entry in &fixed.values {
+            if entry.at == At::Home && !self.is_home(entry) {
+                let from = self.place(entry.v)?;
+                self.bring_home(entry.home, from)?;
+            }
+        }
         let mut moves = Vec::new();
         for entry in &fixed.values {
             if let At::Register(r) = entry.at {
@@ -1104,6 +1189,12 @@ impl Making<'_> {
             }
         }
         self.moves(moves)
+    }
+
+    /// Whether a value has the same home here.
+    fn is_home(&self, there: &Entry) -> bool {
+        let here = self.entry(there.v).map(|n| self.state.values[n].home);
+        here == Some(there.home)
     }
 
     fn end(&mut self, block: Block, end: &End, next: Option<Block>) -> Result<(), Defect> {
@@ -1120,7 +1211,7 @@ impl Making<'_> {
         self.state.free.append(&mut self.freed);
         let mut on = Vec::new();
         end.each_way(|to| {
-            if self.known.from[to.index()] == Some(block) {
+            if self.known.from[to.index()] == Some(block) && !on.contains(&to) {
                 on.push(to);
             }
         });
@@ -1313,7 +1404,14 @@ impl Making<'_> {
             };
             moves.push((to.ok_or("more results than two")?, self.place(*v)?));
         }
+        // Nobody asks for the flags any more, and a zero is shorter so.
+        let (zeros, moves) = moves
+            .into_iter()
+            .partition(|(_, from)| matches!(from, Place::Int(0)));
         self.moves(moves)?;
+        for (r, _) in zeros {
+            self.asm.zero(Reg(r));
+        }
         // One way out for all, where it is long.
         if let Some(at) = self.left_at.filter(|_| self.saved.len() > 1) {
             let from = self.asm.jmp(0);
@@ -1387,11 +1485,7 @@ impl Making<'_> {
             return Ok(());
         }
         let far = self.known.far[v.index()];
-        self.state.values.push(Entry {
-            v,
-            at: At::Variable(var),
-            home: 0,
-        });
+        self.state.values.push(Entry::new(v, At::Variable(var)));
         if far {
             let r = match self.f.type_of(v) {
                 Type::F64 => any(self.xmm(v)?),
@@ -1553,6 +1647,19 @@ impl Making<'_> {
             }
             (_, Ok(0)) => {
                 let a = self.reg(x)?;
+                // What was just made has its flags, but for what an overflow
+                // says beside the sign.
+                let known = match how {
+                    IntCC::Equal | IntCC::NotEqual => Some(cc(how)),
+                    IntCC::SignedLessThan => Some(Cc::S),
+                    IntCC::SignedGreaterThanOrEqual => Some(Cc::Ns),
+                    _ => None,
+                };
+                let told = self.told == Some((a, self.asm.code.len()));
+                if let (Some(known), Size::Q, true) = (known, size, told) {
+                    self.used(x);
+                    return Ok(Flags::One(known));
+                }
                 self.asm.test(size, a, a);
             }
             (_, Ok(n)) => {
@@ -1690,6 +1797,7 @@ impl Making<'_> {
                     _ => {
                         let to = self.take(x)?;
                         self.alu(op, size, to, with)?;
+                        self.tells(to, size);
                         to
                     }
                 };
@@ -1736,6 +1844,7 @@ impl Making<'_> {
                             Alu::Sub
                         };
                         self.alu(is, Size::Q, to, with)?;
+                        self.tells(to, Size::Q);
                         to
                     }
                 };
@@ -1745,7 +1854,13 @@ impl Making<'_> {
                 self.wanted = None;
                 let over = value(makes.start + 1);
                 if self.known.uses[over.index()] > 0 {
-                    self.question(over, Asked::Answered(Cc::O), after)?;
+                    // To write a variable touches no flags.
+                    let end = self.f.steps_of(block).end;
+                    let next = after.and_then(|at| {
+                        let mut left = (at..end).filter(|at| !self.known.idle[*at]);
+                        left.find(|at| !matches!(self.f.step(*at).0, Step::Write(..)))
+                    });
+                    self.question(over, Asked::Answered(Cc::O), next)?;
                 }
             }
             Op::FloatOp(op, x, y) => {
@@ -1994,7 +2109,14 @@ impl Making<'_> {
                 self.asm.alu(op, size, to, SPARE);
             }
         }
+        self.tells(to, size);
         Ok(to)
+    }
+
+    /// The flags tell of what was just made in a register, and do until the
+    /// next instruction.
+    fn tells(&mut self, r: Reg, size: Size) {
+        self.told = (size == Size::Q).then_some((r, self.asm.code.len()));
     }
 
     /// Nothing that is still needed is in the register: it goes to another

@@ -73,8 +73,12 @@ Cranelift's side turns a variable into a variable of its frontend, and a marked 
 **As it was built** (2026-12-24, x86-64). Three things are other than planned, each because of a measurement:
 
 - **Values have registers too.** What one instruction of cig's loads the next one mostly wants. A value lives in a register along every block that has one way in, and a register that holds what a variable does is known to hold it. Only a value that is used behind a block several ways lead to has a home as well.
-- **A way aside costs the way that runs nothing.** Behind nearly every instruction of cig's a cold way comes back in. Were nothing known there any more, everything would go home in every instruction. So the warm way says where things are, and the cold one brings them there before it goes on.
-- **A pass over the IR goes first.** It says what is known before the code runs, leaves out what was done before on the same values, and turns a division by a constant into a product. An emitter says what is right for any operand, and finding out that this one is a `2` is nobody's work but the pass's. It is held to the function it was given by the interpreter alone.
+- **A way aside costs the way that runs nothing.** Behind nearly every instruction of cig's a cold way comes back in. Were nothing known there any more, everything would go home in every instruction. So the first way in that is not cold says where things are, and each other one brings them there before it goes on. That holds for every block whose ways all come from where the same was known.
+- **Four passes from IR to IR go first.** An emitter says what is right for any operand, in the order that is easiest to say, and the same IR goes to both back ends. What our own does better with less is these passes' work, and each is held to the function it was given by the interpreter alone:
+  - *a question that has parts is asked part by part*: "both are ints" is two branches, and so is "there is another turn, and the counter did not overflow";
+  - *what is known is said*: constants, what was made before on the same values, what a branch has answered, a store of what lies there already;
+  - *what only one way needs is made on that way*, and never in a loop it was not in; a comparison is asked where it is answered;
+  - *a variable is written before the question that decides on it*, and the way aside puts it back. A loop's counter and the steps that are left are counted in their own registers, and `new - 1` is what was there.
 
 ### 5. What hardly ever runs is data
 
@@ -113,7 +117,9 @@ One machine is finished before the next is begun. That is what the studies of ot
 - **O2a** (2026-12-24): 214 scripts, both machines, the bodies the plan picks and one for every function, from nothing and from a profile. 2,092 compiles, 99 MB of machine code and tables, not one byte differs from the compiler before it.
 - **O2b** (2026-12-24): 400,000 units of random functions, 2.4 million calls: what Cranelift made does what the interpreter says. Sixty-one faults were planted one at a time, in the IR before Cranelift sees it or in Cranelift's own. Each is found, 42 of them within 16 units and the last within 352. With nothing planted nothing is found.
 - **O3a** (2026-12-24, x86-64): more than 8,000 instructions, each register in each place and the edges of every immediate and distance, are the bytes GNU `as` makes of them. Ten faults planted in the encoder are found.
-- **O3b and O3c** (2026-12-24, x86-64): no difference in 9,351 comparisons of the differential suite, over every script, a body for every function, builds from a profile that tells the truth and from one that lies, and warmed runs; none in 1,008 of generated programs; and none in 600,000 units of random functions, 3.6 million calls. With our own back end as x86-64's default the workspace's other tests pass too, but for those that hold the bytes themselves.
+- **O3b and O3c** (2026-12-24, x86-64): no difference in 9,351 comparisons of the differential suite, over every script, a body for every function, builds from a profile that tells the truth and from one that lies, and warmed runs; none in 1,330 of generated programs; and none in 2,000,000 units of random functions, 12 million calls. With our own back end as x86-64's default the workspace's other tests pass too, but for those that hold the bytes themselves.
+
+  Random functions had to become like cig's own to find what they found: they ask and step aside into a cold block that comes back, they count, and their questions have parts. Two defects were met only once in a million of them, at blocks that several ways lead to. A unit that differs is made small by a test of its own, step by step for as long as it differs: of 354 steps 77 were left, and the cause could be read off.
 
   Against Cranelift's code, over 43 programs, in the mean:
 
@@ -124,8 +130,11 @@ One machine is finished before the next is begun. That is what the studies of ot
   | a way aside costs the way that runs nothing | +7.7% | +13.8% |
   | constants are known first, and divide as products | +5.5% | +1.7% |
   | what was made is not made again | +4.6% | +1.1% |
+  | questions in parts, and what only one way needs made on that way | -1.0% | -2.3% |
+  | a variable written before the question, and no store of what is there | -8.8% | -5.2% |
+  | registers over every join whose ways come from one place | -9.8% | -6.2% |
 
-  The code is 0.76 of the size where a plan picks the bodies, and 0.81 with one for every function. A compile takes 0.48 of the cycles, everything from the script's text to the section counted, and 0.35 with a body for every function. So the speed gate is close and not met: three programs are clearly behind, and what holds them up is known (an answer that only one of two ways needs is worked out before the question, and a loop's end asks its two questions as one). The size waits for O3d.
+  The code is 0.75 of the size where a plan picks the bodies, and 0.74 with one for every function. A compile takes 0.60 of the cycles, everything from the script's text to the section counted, 0.52 with a body for every function, and 0.57 on cigo's 20,664 lines. So O3c is faster than Cranelift's on the compute set, and the size waits for O3d.
 
 ### 9. The gates are #144's
 

@@ -30,7 +30,7 @@ use super::interpret::{run, Stopped, World};
 use super::random::{self, arena, called, Random};
 use super::types::{I32, I64};
 use super::{
-    Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
+    Block, Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
     Signature, Step, Type, Value, ADDRESS,
 };
 use crate::backend::{self, Backend, Made};
@@ -357,15 +357,24 @@ struct Seen {
 /// Hold `back_end` to the interpreter over `units` units from number `from`:
 /// what was seen, or the first difference.
 fn hold(back_end: &dyn Backend, from: u64, units: u64) -> Result<Seen, String> {
+    let units = (from..from + units).map(|n| (n, random::unit(n)));
+    hold_these(back_end, units)
+}
+
+/// The same of any units, each with a number to call it by.
+fn hold_these(
+    back_end: &dyn Backend,
+    units: impl Iterator<Item = (u64, Vec<Function>)>,
+) -> Result<Seen, String> {
     let mut seen = Seen::default();
     let mut memory = Box::new(Memory {
         arena: [0; WORDS],
         given: [0; 16],
         returned: [0; 2],
     });
-    let numbers: Vec<u64> = (from..from + units).collect();
-    for some in numbers.chunks(16) {
-        let made: Vec<Vec<Function>> = some.iter().map(|n| random::unit(*n)).collect();
+    let mut units = units.peekable();
+    while units.peek().is_some() {
+        let (some, made): (Vec<u64>, Vec<Vec<Function>>) = units.by_ref().take(16).unzip();
         let native = loaded(back_end, &made).map_err(|what| {
             // Which of them it is.
             let one =
@@ -833,12 +842,150 @@ fn a_folded_function_does_what_it_did() {
     for number in from..from + units {
         let unit = random::unit(number);
         let folded: Vec<Function> = unit.iter().map(crate::own::folded).collect();
+        for f in &folded {
+            assert_eq!(f.check(), Ok(()), "unit {number}");
+        }
         let mut random = Random::new(!number);
         for _ in 0..6 {
             fill(&mut memory, &unit[0].signature, &mut random);
             let (one, other) = (said(&unit, &memory), said(&folded, &memory));
             assert_eq!(one, other, "unit {number}");
         }
+    }
+}
+
+/// Functions that a back end got wrong once, or may, written by hand: what
+/// makes a random one of each kind may change.
+fn by_hand() -> Vec<Vec<Function>> {
+    let takes = |params: usize| {
+        let mut b = Builder::new(Signature {
+            params: vec![I64; params],
+            returns: vec![I64],
+            keeps_registers: false,
+        });
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        (b, params)
+    };
+    // In a loop: what a variable held when the turn began, asked for in a
+    // block that is reached by two ways. On the second one the variable was
+    // written, and by a block that is not cold.
+    let mut held = takes(3);
+    {
+        let (b, params) = (&mut held.0, &held.1);
+        let vars = [b.declare_var(I64), b.declare_var(I64), b.declare_var(I64)];
+        let [var, turns, sum] = vars;
+        let (turn, next, cold) = (b.create_block(), b.create_block(), b.create_block());
+        let (again, on, end) = (b.create_block(), b.create_block(), b.create_block());
+        b.set_cold_block(cold);
+        b.def_var(var, params[1]);
+        b.def_var(sum, params[2]);
+        let few = b.ins().iconst(I64, 9);
+        b.def_var(turns, few);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let was = b.use_var(var);
+        let left = b.use_var(turns);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, left, 7);
+        b.ins().brif(c, again, next);
+        b.switch_to_block(next);
+        let more = b.ins().imul_imm_s(was, 3);
+        let more = b.ins().iadd(more, left);
+        b.def_var(var, more);
+        let d = b.ins().icmp_imm_s(IntCC::SignedLessThan, more, 0);
+        b.ins().brif(d, cold, on);
+        b.switch_to_block(cold);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd_imm_s(so_far, 100);
+        b.def_var(sum, more);
+        b.ins().jump(again, &[]);
+        b.switch_to_block(again);
+        let word = b.use_var(var);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd(was, so_far);
+        let more = b.ins().isub(more, word);
+        b.def_var(sum, more);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(more, turn, end);
+        b.switch_to_block(end);
+        let word = b.use_var(var);
+        let so_far = b.use_var(sum);
+        let both = b.ins().iadd(word, so_far);
+        b.ins().return_(&[both]);
+    }
+    // The same where the way that is not cold passes a block that is itself
+    // reached by two ways, and the write lies on the one of them it does not
+    // come by.
+    let mut twice = takes(3);
+    {
+        let (b, params) = (&mut twice.0, &twice.1);
+        let vars = [b.declare_var(I64), b.declare_var(I64), b.declare_var(I64)];
+        let [var, turns, sum] = vars;
+        let (turn, next, cold) = (b.create_block(), b.create_block(), b.create_block());
+        let (inner, join, end) = (b.create_block(), b.create_block(), b.create_block());
+        b.set_cold_block(cold);
+        b.def_var(var, params[1]);
+        b.def_var(sum, params[2]);
+        let few = b.ins().iconst(I64, 9);
+        b.def_var(turns, few);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let left = b.use_var(turns);
+        let far = b.ins().imul_imm_s(left, 1_000_003);
+        let was = b.ins().iadd(far, params[1]);
+        b.def_var(var, was);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, left, 7);
+        b.ins().brif(c, join, next);
+        b.switch_to_block(next);
+        let d = b.ins().icmp_imm_s(IntCC::SignedLessThan, was, 0);
+        b.ins().brif(d, cold, inner);
+        b.switch_to_block(cold);
+        let one = b.ins().iconst(I64, 1);
+        b.def_var(var, one);
+        b.ins().jump(inner, &[]);
+        b.switch_to_block(inner);
+        let so_far = b.use_var(sum);
+        let word = b.use_var(var);
+        let more = b.ins().isub(so_far, word);
+        b.def_var(sum, more);
+        b.ins().jump(join, &[]);
+        b.switch_to_block(join);
+        let so_far = b.use_var(sum);
+        let more = b.ins().iadd(was, so_far);
+        b.def_var(sum, more);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(more, turn, end);
+        b.switch_to_block(end);
+        let word = b.use_var(var);
+        let so_far = b.use_var(sum);
+        let both = b.ins().iadd(word, so_far);
+        b.ins().return_(&[both]);
+    }
+    vec![vec![held.0.finish()], vec![twice.0.finish()]]
+}
+
+#[test]
+fn what_was_wrong_once_is_right() {
+    let own = crate::own::Own::new(Arch::host().expect("a machine with a loader"));
+    let own = own.map(|own| Box::new(own) as Box<dyn Backend>);
+    for back_end in [Box::new(right()) as Box<dyn Backend>]
+        .into_iter()
+        .chain(own)
+    {
+        let units = by_hand().into_iter().enumerate();
+        // Each with arguments enough to go every way.
+        let units =
+            units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
+        hold_these(&*back_end, units).unwrap_or_else(|e| panic!("{e}"));
     }
 }
 
@@ -856,14 +1003,134 @@ fn our_own_does_what_the_ir_says() {
 #[ignore = "shows one unit"]
 fn a_unit_is_shown() {
     let number = number("CIG_IR_FROM", 0);
+    show(number, &random::unit(number));
+}
+
+/// The same of a unit that our own back end gets wrong, made as small as it
+/// can be with the difference still there.
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[ignore = "makes one unit small"]
+fn a_unit_is_made_small() {
+    let number = number("CIG_IR_FROM", 0);
     let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
-    let unit = random::unit(number);
+    let differs = |unit: &[Function]| {
+        let fine = unit.iter().all(|f| f.check().is_ok());
+        let held = || hold_these(&own, [(number, unit.to_vec())].into_iter());
+        fine && held().is_err_and(|what| !what.contains("is none"))
+    };
+    let mut unit = random::unit(number);
+    assert!(differs(&unit), "it does what the IR says");
+    loop {
+        let before: usize = unit.iter().map(Function::len).sum();
+        for n in 0..unit.len() {
+            // From the last step on: what uses a value goes before it does.
+            for at in (0..unit[n].len()).rev() {
+                for less in with_less(&unit[n], at) {
+                    let was = std::mem::replace(&mut unit[n], less);
+                    if differs(&unit) {
+                        break;
+                    }
+                    unit[n] = was;
+                }
+            }
+        }
+        if unit.iter().map(Function::len).sum::<usize>() == before {
+            break;
+        }
+    }
+    show(number, &unit);
+    println!(
+        "{}",
+        hold_these(&own, [(number, unit)].into_iter()).unwrap_err()
+    );
+}
+
+/// The function with less at one of its steps: without it, with a constant
+/// in its place, or with one way for several.
+#[cfg(target_arch = "x86_64")]
+fn with_less(f: &Function, at: usize) -> Vec<Function> {
+    let Some((step, makes)) = f.steps.get(at).cloned() else {
+        return Vec::new();
+    };
+    let with = |step: Option<Step>| {
+        let mut less = f.clone();
+        match step {
+            Some(step) => less.steps[at].0 = step,
+            None => {
+                less.steps.remove(at);
+                for block in &mut less.blocks {
+                    block.steps.start -= usize::from(block.steps.start > at);
+                    block.steps.end -= usize::from(block.steps.end > at);
+                }
+            }
+        }
+        less
+    };
+    let mut all: Vec<Function> = match &step {
+        Step::End(End::Branch(_, a, b)) => vec![*a, *b],
+        Step::End(End::Table(_, default, to)) => [&[*default], &to[..]].concat(),
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .map(|to| with(Some(Step::End(End::Jump(to, Vec::new())))))
+    .collect();
+    match &step {
+        Step::Write(..) | Step::Op(Op::Store(..) | Op::SlotStore(..)) => all.push(with(None)),
+        Step::Op(Op::Int(..) | Op::Float(_)) | Step::Read(_) | Step::Op(_) => {
+            let used = f.steps.iter().any(|(step, _)| {
+                let mut used = false;
+                step.each_use(|v| used |= makes.contains(&(v.index() as u32)));
+                used
+            });
+            if !used {
+                all.push(with(None));
+            } else if makes.len() == 1 && !matches!(step, Step::Op(Op::Int(..) | Op::Float(_))) {
+                let ty = f.type_of(Value(makes.start));
+                let ops = match ty {
+                    Type::F64 => vec![Op::Float(0), Op::Float(f64::NAN.to_bits())],
+                    ty => vec![Op::Int(ty, 0), Op::Int(ty, 1), Op::Int(ty, -5)],
+                };
+                all.extend(ops.into_iter().map(|op| with(Some(Step::Op(op)))));
+            }
+        }
+        // What nothing leads to any more.
+        Step::To(block) => {
+            let first = f.filled().next();
+            let mut reached = vec![false; f.blocks()];
+            let mut open: Vec<Block> = first.into_iter().collect();
+            while let Some(block) = open.pop() {
+                if !std::mem::replace(&mut reached[block.index()], true) {
+                    f.each_way(block, |to| open.push(to));
+                }
+            }
+            if !reached[block.index()] {
+                let left = f.filled().filter(|b| reached[b.index()]);
+                let left = left.map(|b| (b, f.steps_of(b).map(|at| f.said(at)).collect()));
+                let left = left.collect();
+                let mut less = f.clone();
+                less.fill_anew(left);
+                all.push(less);
+            }
+        }
+        _ => {}
+    }
+    all
+}
+
+#[cfg(target_arch = "x86_64")]
+fn show(number: u64, unit: &[Function]) {
+    let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
     // The last one is what the first is called through.
     let last = wrapper(&unit[0].signature);
     for (n, f) in unit.iter().chain([&last]).enumerate() {
         println!("function {n}: {:?}, slots {:?}", f.signature, f.slots());
         for (at, (step, makes)) in f.steps().enumerate() {
-            println!("{at:5}  {makes:?}  {step:?}");
+            let cold = matches!(step, Step::To(block) if f.is_cold(*block));
+            println!(
+                "{at:5}  {makes:?}  {step:?}{}",
+                if cold { "  cold" } else { "" }
+            );
         }
         let file = std::env::temp_dir().join(format!("cig-ir-{number}-{n}.bin"));
         match own.compile(f) {

@@ -15,16 +15,20 @@
 //! along blocks that have one way in, the same operation on the same values is
 //! the value it was before; a place in memory, a variable or a slot is what was
 //! last read or put there, until something may have written to it; and behind
-//! a branch its question is answered.
+//! a branch its question is answered. To put there what lies there is nothing
+//! to do.
 //!
 //! The function that comes out does what the one that went in does. A step
 //! that nobody uses any more is still in it: whoever makes code of it leaves
 //! that out ([`super::known`]).
 
+use super::late::late;
+use super::parts::parted;
+use super::ways::Ways;
 use crate::ir::check::bytes;
 use crate::ir::interpret::{of_two_ints, whether, with_a_constant};
 use crate::ir::{
-    Block, CheckedOp, End, Function, IntImmOp, IntOp, Op, Slot, Step, Type, Value, Variable,
+    Block, CheckedOp, End, Function, IntCC, IntImmOp, IntOp, Op, Slot, Step, Type, Value, Variable,
 };
 
 /// A value that is known.
@@ -40,6 +44,9 @@ pub(super) enum Constant {
 pub(super) struct Folded {
     pub f: Function,
     pub constants: Vec<Option<Constant>>,
+    /// How many writes went before a question.
+    #[allow(dead_code)] // asked by a test
+    pub early: usize,
 }
 
 /// How many operations are remembered: what is asked again is asked soon.
@@ -63,12 +70,17 @@ struct Seen {
 
 struct Folding<'a> {
     f: &'a Function,
-    /// What is known at the step in hand, and at the end of each block.
+    /// What is known at the step in hand, and at the end of each block, for
+    /// as many blocks as ask for it.
     seen: Seen,
     ends: Vec<Seen>,
-    /// For each block the one way in, where there is one.
-    one_way: Vec<Option<Block>>,
+    heirs: Vec<u32>,
+    ways: Ways,
+    /// For each value the step that makes it.
+    from: Vec<u32>,
     constants: Vec<Option<Constant>>,
+    /// The steps that change nothing.
+    idle: Vec<bool>,
     /// For each value the one it is: itself, or an older one.
     is: Vec<Value>,
 }
@@ -82,52 +94,51 @@ fn narrow(ty: Type, n: i64) -> i64 {
     }
 }
 
+/// `f` with what is known of it said in its place, its questions asked part by
+/// part, and each value made where it is needed.
 pub(super) fn folded(f: &Function) -> Folded {
+    let (folded, idle) = known(&parted(f.clone()));
+    late(folded, &idle)
+}
+
+/// The function with what is known said in it, and the steps of it that put
+/// somewhere what lies there.
+fn known(f: &Function) -> (Folded, Vec<bool>) {
     let mut out = f.clone();
+    let mut from = vec![0; f.values()];
+    for (at, (_, makes)) in f.steps().enumerate() {
+        makes.for_each(|v| from[v as usize] = at as u32);
+    }
     let mut this = Folding {
         f,
         seen: Seen::default(),
         ends: vec![Seen::default(); f.blocks()],
-        one_way: vec![None; f.blocks()],
+        heirs: vec![0; f.blocks()],
+        ways: Ways::of(f),
+        from,
         constants: vec![None; f.values()],
+        idle: vec![false; f.len()],
         is: (0..f.values() as u32).map(crate::ir::value).collect(),
     };
-    // Each block after the ones all its ways pass: what makes a value comes
-    // before what uses it.
-    let Some(first) = f.filled().next() else {
-        return Folded {
-            constants: this.constants,
-            f: out,
-        };
-    };
-    let (mut order, mut seen) = (Vec::new(), vec![false; f.blocks()]);
-    let mut open = vec![(first, false)];
-    while let Some((block, left)) = open.pop() {
-        if left {
-            order.push(block);
-        } else if !std::mem::replace(&mut seen[block.index()], true) {
-            open.push((block, true));
-            f.each_way(block, |to| {
-                if !seen[to.index()] {
-                    open.push((to, false));
-                }
-            });
+    for ways in &this.ways.into {
+        if let [from] = ways[..] {
+            this.heirs[from.index()] += 1;
         }
     }
-    let mut ways = vec![0; f.blocks()];
-    for block in &order {
-        f.each_way(*block, |to| {
-            ways[to.index()] += 1;
-            this.one_way[to.index()] = (ways[to.index()] == 1).then_some(*block);
-        });
+    for n in 0..this.ways.order.len() {
+        this.block(this.ways.order[n], &mut out);
     }
-    for block in order.into_iter().rev() {
-        this.block(block, &mut out);
+    for block in &this.ways.order[1..] {
+        if let [from] = this.ways.into[block.index()][..] {
+            out.take_nothing(*block, from);
+        }
     }
-    Folded {
+    let folded = Folded {
         constants: this.constants,
         f: out,
-    }
+        early: 0,
+    };
+    (folded, this.idle)
 }
 
 impl Folding<'_> {
@@ -144,25 +155,52 @@ impl Folding<'_> {
     /// What is known at a block's start.
     fn enter(&mut self, block: Block, out: &Function) {
         self.seen = Seen::default();
-        let Some(from) = self.one_way[block.index()] else {
+        let [from] = self.ways.into[block.index()][..] else {
             return;
         };
-        self.seen = self.ends[from.index()].clone();
+        self.heirs[from.index()] -= 1;
+        self.seen = match self.heirs[from.index()] {
+            0 => std::mem::take(&mut self.ends[from.index()]),
+            _ => self.ends[from.index()].clone(),
+        };
         let end = out.steps_of(from).next_back().map(|at| out.step(at).0);
-        if let Some(Step::End(End::Branch(c, then, other))) = end {
-            // A question is answered with 1 or 0. Of another int it is known
-            // that it is not zero, and that is no number.
-            let asks = |at: &(Op, Value)| {
-                let is = matches!(at.0, Op::IntCmp(..) | Op::IntCmpImm(..) | Op::FloatCmp(..));
-                is && at.1 == *c
-            };
-            match (*then == block, *other == block) {
-                (false, true) => self.seen.answers.push((*c, 0)),
-                (true, false) if self.seen.made.iter().any(asks) => {
-                    self.seen.answers.push((*c, 1));
-                }
-                _ => {}
+        // What the one way brings is what the block takes.
+        if let Some(Step::End(End::Jump(_, with))) = end {
+            for (param, v) in self.f.takes(block).iter().zip(with) {
+                self.is[param.index()] = *v;
+                self.constants[param.index()] = self.constants[v.index()];
             }
+        }
+        let Some(Step::End(End::Branch(c, then, other))) = end else {
+            return;
+        };
+        let yes = match (*then == block, *other == block) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => return,
+        };
+        // A question is answered with 1 or 0. Of another int it is known that
+        // it is not zero, and that is no number.
+        let answers = &mut self.seen.answers;
+        if !yes {
+            answers.push((*c, 0));
+        }
+        let Step::Op(op) = self.f.step(self.from[c.index()] as usize).0 else {
+            return;
+        };
+        match op {
+            Op::IntCmp(..) | Op::FloatCmp(..) if yes => answers.push((*c, 1)),
+            Op::IntCmpImm(how, x, n) => {
+                if yes {
+                    answers.push((*c, 1));
+                }
+                // What is the same as a number is that number.
+                if matches!((how, yes), (IntCC::Equal, true) | (IntCC::NotEqual, false)) {
+                    let x = self.is[x.index()];
+                    answers.push((x, narrow(self.f.type_of(x), *n)));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -209,11 +247,38 @@ impl Folding<'_> {
         None
     }
 
+    /// Whether the step puts somewhere what is known to lie there.
+    fn is_there(&self, step: &Step) -> bool {
+        let same = |a: Value, b: Value| {
+            let (x, y) = (self.constants[a.index()], self.constants[b.index()]);
+            a == b || (x.is_some() && x == y)
+        };
+        let seen = &self.seen;
+        match step {
+            Step::Write(var, v) => seen.variables.iter().any(|(x, y)| x == var && y == v),
+            Step::Op(Op::Store(v, at, on)) => {
+                let ty = self.f.type_of(*v);
+                let is = |e: &(Type, Value, i32, Value)| {
+                    (e.0, e.1, e.2) == (ty, *at, *on) && same(e.3, *v)
+                };
+                seen.memory.iter().any(is)
+            }
+            Step::Op(Op::SlotStore(v, slot, on)) => {
+                let is = |e: &(Slot, i32, Value)| (e.0, e.1) == (*slot, *on) && same(e.2, *v);
+                seen.slots.iter().any(is)
+            }
+            _ => false,
+        }
+    }
+
     /// What is no longer so behind a step, and what it put somewhere.
     fn writes(&mut self, step: &Step) {
         let seen = &mut self.seen;
         match step {
-            Step::Write(var, _) => seen.variables.retain(|(x, _)| x != var),
+            Step::Write(var, v) => {
+                seen.variables.retain(|(x, _)| x != var);
+                seen.variables.push((*var, *v));
+            }
             Step::Op(Op::Store(v, at, on)) => {
                 // Another address may be the same place.
                 let ty = self.f.type_of(*v);
@@ -287,10 +352,15 @@ impl Folding<'_> {
                 }
                 _ => {}
             }
-            self.writes(&step);
+            match self.is_there(&step) {
+                true => self.idle[at] = true,
+                false => self.writes(&step),
+            }
             out.put_step(at, step);
         }
-        self.ends[block.index()] = std::mem::take(&mut self.seen);
+        if self.heirs[block.index()] > 0 {
+            self.ends[block.index()] = std::mem::take(&mut self.seen);
+        }
     }
 
     /// The value an operation gives back as it was, if it does.
@@ -377,5 +447,29 @@ impl Folding<'_> {
         if made.is_some() {
             self.constants[v.index()] = made;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::random;
+
+    /// The random functions that hold these passes to the interpreter have
+    /// what each of them looks for.
+    #[test]
+    fn random_functions_have_something_for_each_pass() {
+        let (mut early, mut parts, mut before, mut after) = (0, 0, 0, 0);
+        for f in (0..400).flat_map(random::unit) {
+            let folded = folded(&f);
+            early += folded.early;
+            parts += parted(f.clone()).blocks() - f.blocks();
+            before += f.len();
+            after += folded.f.len();
+        }
+        println!("{early} writes early, {parts} parts more, {before} steps are {after}");
+        assert!(early > 200, "{early}");
+        assert!(parts > 400, "{parts}");
+        assert!(after < before);
     }
 }

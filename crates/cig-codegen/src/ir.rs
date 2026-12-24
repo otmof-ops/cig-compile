@@ -428,8 +428,11 @@ pub struct Function {
     slots: Vec<u32>,
     signatures: Vec<Signature>,
     callees: Vec<(Callee, Sig)>,
-    steps: Vec<(Step, u32)>,
+    steps: Vec<Said>,
 }
+
+/// A step, and the numbers of the values it makes.
+pub(crate) type Said = (Step, Range<u32>);
 
 /// What is known of a block beside its steps.
 #[derive(Clone, Debug, Default)]
@@ -443,10 +446,7 @@ struct Filled {
 impl Function {
     /// Every step, in the order they were said, with the values each makes.
     pub fn steps(&self) -> impl Iterator<Item = (&Step, Range<u32>)> {
-        let ends = self.steps.iter().skip(1).map(|(_, first)| *first);
-        let ends = ends.chain([self.values.len() as u32]);
-        let steps = self.steps.iter().zip(ends);
-        steps.map(|((step, first), end)| (step, *first..end))
+        self.steps.iter().map(|(step, makes)| (step, makes.clone()))
     }
 
     /// The type of a value.
@@ -492,15 +492,59 @@ impl Function {
 
     /// The step with a number, and the values it makes.
     pub fn step(&self, number: usize) -> (&Step, Range<u32>) {
-        let (step, first) = &self.steps[number];
-        let end = self.steps.get(number + 1);
-        (step, *first..end.map_or(self.values.len() as u32, |s| s.1))
+        let (step, makes) = &self.steps[number];
+        (step, makes.clone())
+    }
+
+    /// A block takes nothing any more from the one that goes on in it, which
+    /// is the only one.
+    pub(crate) fn take_nothing(&mut self, block: Block, from: Block) {
+        self.blocks[block.index()].params.clear();
+        let last = self.steps_of(from).next_back();
+        if let Some((Step::End(End::Jump(_, with)), _)) = last.map(|at| &mut self.steps[at]) {
+            with.clear();
+        }
+    }
+
+    /// The same, to put it somewhere else.
+    pub(crate) fn said(&self, number: usize) -> Said {
+        self.steps[number].clone()
     }
 
     /// Another step in the place of the one with that number, which makes the
     /// same values.
     pub(crate) fn put_step(&mut self, number: usize, step: Step) {
         self.steps[number].0 = step;
+    }
+
+    /// One block more, which nothing fills yet.
+    pub(crate) fn add_block(&mut self, cold: bool) -> Block {
+        self.blocks.push(Filled {
+            cold,
+            ..Filled::default()
+        });
+        Block(self.blocks.len() as u32 - 1)
+    }
+
+    /// One value more, for a step that is put in somewhere.
+    pub(crate) fn add_value(&mut self, ty: Type) -> Value {
+        self.values.push(ty);
+        Value(self.values.len() as u32 - 1)
+    }
+
+    /// Fill the blocks anew: these ones, in the order they lie in, each with
+    /// its steps and its end. The others are filled no more, and no way may
+    /// lead to one. What a block takes stays as it is.
+    pub(crate) fn fill_anew(&mut self, blocks: Vec<(Block, Vec<Said>)>) {
+        let takes = |(step, _): &Said| matches!(step, Step::Params(_) | Step::Param(..));
+        self.steps.retain(takes);
+        self.blocks.iter_mut().for_each(|block| block.steps = 0..0);
+        for (block, steps) in blocks {
+            self.steps.push((Step::To(block), 0..0));
+            let from = self.steps.len();
+            self.steps.extend(steps);
+            self.blocks[block.index()].steps = from..self.steps.len();
+        }
     }
 
     /// How many values it makes.
@@ -582,7 +626,8 @@ impl Builder {
     fn say(&mut self, step: Step, makes: &[Type]) -> u32 {
         let first = self.f.values.len() as u32;
         self.f.values.extend(makes);
-        self.f.steps.push((step, first));
+        let makes = first..self.f.values.len() as u32;
+        self.f.steps.push((step, makes));
         first
     }
 

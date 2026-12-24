@@ -72,16 +72,17 @@ pub fn run(
     loop {
         for at in f.blocks[here.index()].steps.clone() {
             *fuel = fuel.checked_sub(1).ok_or(Stopped::Fuel)?;
-            let (step, first) = &f.steps[at];
+            let (step, makes) = &f.steps[at];
+            let first = makes.start as usize;
             match step {
                 Step::Params(_) | Step::Param(..) | Step::To(_) => {}
                 Step::Read(var) => {
-                    state.values[*first as usize] = state.variables[var.index()];
+                    state.values[first] = state.variables[var.index()];
                 }
                 Step::Write(var, v) => state.variables[var.index()] = state.of(*v),
                 Step::Op(op) => {
                     for (n, made) in state.op(op, world)?.into_iter().enumerate() {
-                        let v = *first as usize + n;
+                        let v = first + n;
                         state.values[v] = low(made, bytes(f.values[v]));
                     }
                 }
