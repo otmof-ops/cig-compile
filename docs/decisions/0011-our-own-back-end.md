@@ -88,6 +88,13 @@ A guard is a compare and a jump to a stub of a few bytes that says which block i
 
 By the count above such a way takes 40 bytes and a stub of 10, where it takes about 170 of machine code today. That is 0.4 of the size of the whole. It is an estimate, and the first thing O3 has to show.
 
+**Amended 2026-12-24, when it was to be built: it stays machine code, and each thing is there once.** The bytes were counted first, of every function of 131 scripts. Nearly two thirds lay in cold blocks. A third of all were slots set to zero, because behind each question to the runtime everything known of a list is forgotten. The rest were a few dozen instructions, over and over within one function. So two things were done, and neither needs a second form of code or a routine that reads it:
+
+- **Which words of the slots are zero is known**, over every way, loops included. A word that is zero is neither cleared nor asked. That is worth most in the code that runs.
+- **A last pass lays the finished code down tight.** Where it is cold, ways that end alike have one end, and a run of steps that is there often is there once and is called, the runtime's call in it included. Everywhere a jump is as short as its way.
+
+A way aside is its arguments then, and a call or two. The size is 0.43 of Cranelift's, what the data was estimated to give. It is code like the rest, so whatever walks through a stack, takes a sample or reads a listing has nothing to learn.
+
 ### 6. Own encoders
 
 About 60 instructions a machine, one function for each shape. They are tested against tables that an assembler made once, every register in every place and the edges of every immediate, and that are checked in. No crate for encoding ships.
@@ -106,20 +113,20 @@ It builds SSA from it (Braun et al.) and allocates by linear scan. What a marked
 | **O3a** | the x86-64 encoder | complete against its tables |
 | **O3b** | every operation, with everything at home | the suites with both back ends, zero differences |
 | **O3c** | registers by loop | #144's speed gate |
-| **O3d** | what hardly ever runs as data | the size of the code |
+| **O3d** | what hardly ever runs, each thing once | the size of the code |
 | **O4** | aarch64, the same three | the same |
 | **O5** | the optimizing tier | faster than the better of the two |
 
-One machine is finished before the next is begun. That is what the studies of others say most plainly. (O3d was part of O3b. It says for each register whose word it has, and which registers there are was not settled before O3c.)
+One machine is finished before the next is begun. That is what the studies of others say most plainly. (O3d was part of O3b, and came after O3c because it could be counted then.)
 
 **What they have shown so far:**
 
 - **O2a** (2026-12-24): 214 scripts, both machines, the bodies the plan picks and one for every function, from nothing and from a profile. 2,092 compiles, 99 MB of machine code and tables, not one byte differs from the compiler before it.
 - **O2b** (2026-12-24): 400,000 units of random functions, 2.4 million calls: what Cranelift made does what the interpreter says. Sixty-one faults were planted one at a time, in the IR before Cranelift sees it or in Cranelift's own. Each is found, 42 of them within 16 units and the last within 352. With nothing planted nothing is found.
 - **O3a** (2026-12-24, x86-64): more than 8,000 instructions, each register in each place and the edges of every immediate and distance, are the bytes GNU `as` makes of them. Ten faults planted in the encoder are found.
-- **O3b and O3c** (2026-12-24, x86-64): no difference in 9,351 comparisons of the differential suite, over every script, a body for every function, builds from a profile that tells the truth and from one that lies, and warmed runs; none in 1,330 of generated programs; and none in 2,000,000 units of random functions, 12 million calls. With our own back end as x86-64's default the workspace's other tests pass too, but for those that hold the bytes themselves.
+- **O3b and O3c** (2026-12-24, x86-64): no difference in 9,351 comparisons of the differential suite, over every script, a body for every function, builds from a profile that tells the truth and from one that lies, and warmed runs; none in 1,330 of generated programs; and none in 8,000,000 units of random functions, 48 million calls. With our own back end as x86-64's default the workspace's other tests pass too, but for those that hold the bytes themselves.
 
-  Random functions had to become like cig's own to find what they found: they ask and step aside into a cold block that comes back, they count, and their questions have parts. Two defects were met only once in a million of them, at blocks that several ways lead to. A unit that differs is made small by a test of its own, step by step for as long as it differs: of 354 steps 77 were left, and the cause could be read off.
+  Random functions had to become like cig's own to find what they found: they ask and step aside into a cold block that comes back, they count, and their questions have parts. Three defects were met only once in some hundred thousand to five million units, each at a block that several ways lead to, and each is a function written by hand now. So a run of eight million belongs to every change of the pass. A unit that differs is made small by a test of its own, step by step for as long as it differs, each try in a process of its own: of 354 steps 77 were left, and the cause could be read off.
 
   Against Cranelift's code, over 43 programs, in the mean:
 
@@ -133,8 +140,12 @@ One machine is finished before the next is begun. That is what the studies of ot
   | questions in parts, and what only one way needs made on that way | -1.0% | -2.3% |
   | a variable written before the question, and no store of what is there | -8.8% | -5.2% |
   | registers over every join whose ways come from one place | -9.8% | -6.2% |
+  | O3d: slots known to be zero, short jumps, innermost loops on a round address | -10.4% | -6.6% |
 
-  The code is 0.75 of the size where a plan picks the bodies, and 0.74 with one for every function. A compile takes 0.60 of the cycles, everything from the script's text to the section counted, 0.52 with a body for every function, and 0.57 on cigo's 20,664 lines. So O3c is faster than Cranelift's on the compute set, and the size waits for O3d.
+  A compile takes 0.66 of the cycles, everything from the script's text to the section counted, 0.59 with a body for every function, and 0.64 on cigo's 20,664 lines. So O3c is faster than Cranelift's on the compute set.
+- **O3d** (2026-12-24, x86-64): 0.43 of Cranelift's size with every function compiled, which is how section 5's estimate was counted. The last pass alone took it from 0.74 to 0.50. Where a plan picks the bodies it is 0.57, because more of that code runs. The pass has a test of its own: random code is walked in both forms, with the same answers at every branch, and has to pass the same pieces in the same order.
+
+  Two things were tried with it and are not there. To keep what is known of memory and variables over every join made the code larger and 3% slower, since what is kept takes a register all the way; with loads alone it changed nothing. Neither did variables that stay in hand over a join.
 
 ### 9. The gates are #144's
 

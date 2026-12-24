@@ -139,6 +139,29 @@ pub enum Cc {
 }
 
 impl Cc {
+    /// The one with that number.
+    pub fn of(number: u8) -> Cc {
+        const ALL: [Cc; 16] = [
+            Cc::O,
+            Cc::No,
+            Cc::B,
+            Cc::Ae,
+            Cc::E,
+            Cc::Ne,
+            Cc::Be,
+            Cc::A,
+            Cc::S,
+            Cc::Ns,
+            Cc::P,
+            Cc::Np,
+            Cc::L,
+            Cc::Ge,
+            Cc::Le,
+            Cc::G,
+        ];
+        ALL[usize::from(number & 15)]
+    }
+
     /// What holds where this does not.
     pub fn otherwise(self) -> Cc {
         match self {
@@ -454,6 +477,12 @@ impl Asm {
             return self.op(0, true, false, &[0xd1], which, Rm::Reg(to.0));
         }
         self.op(0, true, false, &[0xc1], which, Rm::Reg(to.0));
+        self.byte(n);
+    }
+
+    /// The bit with that number is set.
+    pub fn set_bit(&mut self, to: Reg, n: u8) {
+        self.op(0, true, false, &[0x0f, 0xba], 5, Rm::Reg(to.0));
         self.byte(n);
     }
 
@@ -994,12 +1023,13 @@ mod tests {
             s.one(format!("imul {}", q(*a)), |x| x.imul_whole(*a));
         }
         s.one("cqo".to_string(), |x| x.cqo());
-        s.shape("shr, shl, sar");
+        s.shape("shr, shl, sar, set_bit");
         for a in &regs {
             for n in [0, 1, 2, 31, 32, 63] {
                 s.one(format!("shr {}, {n}", q(*a)), |x| x.shr(*a, n));
                 s.one(format!("shl {}, {n}", q(*a)), |x| x.shl(*a, n));
                 s.one(format!("sar {}, {n}", q(*a)), |x| x.sar(*a, n));
+                s.one(format!("bts {}, {n}", q(*a)), |x| x.set_bit(*a, n));
             }
         }
         s.shape("set");

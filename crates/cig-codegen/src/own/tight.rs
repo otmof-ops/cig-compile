@@ -1,0 +1,848 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! The last pass: the finished code is laid down tight (decision 0011,
+//! section 5).
+//!
+//! Behind nearly every instruction of cig's lies a way aside that hardly ever
+//! runs. It puts variables in the frame, calls the runtime, forgets what was
+//! known of lists, looks at the answer and comes back or leaves. That is most
+//! of a function's code, and much of it is the same code, once for each way.
+//! So, where it is cold:
+//!
+//! - **Ways that end alike have one end.** From where on two of them do the
+//!   same until they jump or return, the second one jumps to the first.
+//! - **A run that is there often is there once**, and is called. It saves and
+//!   restores nothing: whatever it does to registers, flags and memory it does
+//!   for whoever called it. Nothing in it looks at the stack's top. Where it
+//!   has a call of its own it takes a word first, so that the call finds the
+//!   stack where every call does.
+//!
+//! And everywhere, **a jump is as short as its way**: two bytes where the
+//! place is near, five or six where it is not.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
+
+use super::x64::{Asm, Cc, Reg};
+use crate::backend::Call;
+use crate::ir::Callee;
+
+/// A place that is jumped to, by its number.
+pub(super) type Label = usize;
+
+/// A function's code before it is laid down.
+#[derive(Default)]
+pub(super) struct Loose {
+    pub code: Vec<u8>,
+    /// Where each label is. `usize::MAX` for one that nothing jumps to.
+    pub labels: Vec<usize>,
+    /// In the order they lie in: where the four bytes are that would say how
+    /// far away the label is.
+    pub jumps: Vec<(usize, Label)>,
+    /// Where the four bytes are that say how far away a table is, and what it
+    /// has: a word for each, its distance from the table.
+    pub tables: Vec<(usize, Vec<Label>)>,
+    /// In the order they lie in.
+    pub calls: Vec<Call>,
+    /// From here on the code hardly ever runs.
+    pub cold: usize,
+    /// There, where something begins, and what may be done with it.
+    pub cuts: Vec<(usize, May)>,
+    /// There, the ends of what does not go on behind itself, but for jumps.
+    pub stops: Vec<usize>,
+    /// The labels where a loop begins that has none inside.
+    pub loops: Vec<Label>,
+}
+
+/// What may be done with a piece of cold code.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub(super) enum May {
+    /// It may be in a run that is called.
+    Run,
+    /// The same, and it has a call.
+    Call,
+    /// It stays where it is.
+    Stay,
+}
+
+/// How long a run is looked for, in pieces, the longest first.
+const LONG: [usize; 10] = [24, 16, 12, 8, 6, 5, 4, 3, 2, 1];
+
+/// The bytes a call takes, and what comes on top of a run's own: the way back,
+/// and a word that is taken and given back.
+const CALL: usize = 5;
+const RETURN: usize = 1;
+const WORD: usize = 2;
+
+/// As many bytes of code the machine reads at once: a loop that begins with
+/// them is read in fewer steps.
+pub(super) const ROUND: usize = 32;
+
+/// A piece of cold code.
+#[derive(Clone)]
+struct Piece {
+    at: Range<usize>,
+    what: What,
+    /// The same number for the same code.
+    is: u32,
+    may: May,
+    /// Whether nothing goes on behind it.
+    stops: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Code,
+    Jump(Option<Cc>, Label),
+}
+
+/// What is laid down.
+#[derive(Clone, Debug)]
+enum Laid {
+    Code(Range<usize>),
+    /// What follows begins on a round address.
+    Round,
+    Jump(Option<Cc>, Goal),
+    /// A call of the run with that number.
+    Run(usize),
+    /// A run takes a word of the stack.
+    Take,
+    /// The end of a run, which gives it back if it took one.
+    Return(bool),
+}
+
+/// What a jump leads to: a label, or a piece of cold code.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Goal {
+    Label(Label),
+    Piece(usize),
+}
+
+/// What is left of the cold code: a piece, or a way to where the rest is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Left {
+    Piece(usize),
+    Goto(usize),
+}
+
+/// Quick, and for no one's harm: what is hashed is this compiler's own.
+#[derive(Default)]
+struct Quick(u64);
+
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 29
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for word in bytes.chunks(8) {
+            let mut all = [0; 8];
+            all[..word.len()].copy_from_slice(word);
+            self.write_u64(u64::from_le_bytes(all) ^ (word.len() as u64) << 60);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+
+/// The code, its calls where they are now, and how many bytes the runs that
+/// are called take below the frame.
+pub(super) fn laid(loose: &Loose) -> Result<(Vec<u8>, Vec<Call>, usize), String> {
+    let pieces = pieces(loose);
+    let shared = shared(&pieces);
+    let left = left(&pieces, &shared);
+    let runs = runs(loose, &pieces, &shared, &left);
+    let mut tight = Tight {
+        loose,
+        laid: Vec::new(),
+        labels: vec![usize::MAX; loose.labels.len()],
+        cold: vec![usize::MAX; pieces.len()],
+        runs: Vec::new(),
+    };
+    tight.warm();
+    tight.cold(&pieces, &left, &runs);
+    for (label, n) in labels(loose, &pieces) {
+        tight.labels[label] = tight.cold[shared[n]];
+    }
+    let (code, calls) = tight.write()?;
+    let below = runs.iter().map(|run| if run.calls { 16 } else { 8 });
+    Ok((code, calls, below.max().unwrap_or(0)))
+}
+
+/// The labels in the cold code, each with the piece it is before.
+fn labels<'a>(loose: &'a Loose, pieces: &'a [Piece]) -> impl Iterator<Item = (Label, usize)> + 'a {
+    let cold = loose.cold..loose.code.len();
+    let all = loose.labels.iter().enumerate();
+    all.filter(move |(_, at)| cold.contains(at))
+        .map(|(label, at)| (label, pieces.partition_point(|piece| piece.at.start < *at)))
+}
+
+/// The jump whose distance lies at `at`: where it begins, and its condition.
+fn jump(code: &[u8], at: usize) -> (usize, Option<Cc>) {
+    match code[at - 1] {
+        0xe9 => (at - 1, None),
+        cc => (at - 2, Some(Cc::of(cc & 15))),
+    }
+}
+
+/// The cold code in pieces, from one place where something begins to the next.
+fn pieces(loose: &Loose) -> Vec<Piece> {
+    let end = loose.code.len();
+    let mut marks: Vec<usize> = vec![loose.cold, end];
+    marks.extend(loose.labels.iter().filter(|at| **at != usize::MAX));
+    marks.extend(loose.cuts.iter().map(|(at, _)| *at));
+    marks.extend(loose.stops.iter());
+    let from = loose.jumps.partition_point(|(at, _)| *at < loose.cold);
+    let mut jumps: Map<usize, (Option<Cc>, Label)> = Map::default();
+    for (at, to) in &loose.jumps[from..] {
+        let (start, cc) = jump(&loose.code, *at);
+        jumps.insert(start, (cc, *to));
+        marks.extend([start, at + 4]);
+    }
+    marks.retain(|at| (loose.cold..=end).contains(at));
+    marks.sort_unstable();
+    marks.dedup();
+    let mut same: Map<(&[u8], Option<Callee>), u32> = Map::default();
+    let mut ways: Map<(Option<u8>, Label), u32> = Map::default();
+    let mut next = 0;
+    let mut new = || {
+        next += 1;
+        next - 1
+    };
+    let mut calls = loose.calls.iter().peekable();
+    let mut tables = loose.tables.iter().peekable();
+    let mut cuts = loose.cuts.iter().peekable();
+    let mut stops = loose.stops.iter().peekable();
+    let mut may = May::Stay;
+    let mut all = Vec::with_capacity(marks.len());
+    for pair in marks.windows(2) {
+        let at = pair[0]..pair[1];
+        while let Some((_, is)) = cuts.next_if(|(cut, _)| *cut <= at.start) {
+            may = *is;
+        }
+        if let Some((cc, to)) = jumps.get(&at.start) {
+            let is = *ways
+                .entry((cc.map(|cc| cc as u8), *to))
+                .or_insert_with(&mut new);
+            all.push(Piece {
+                at,
+                what: What::Jump(*cc, *to),
+                is,
+                may: May::Stay,
+                stops: cc.is_none(),
+            });
+            continue;
+        }
+        while calls
+            .next_if(|call| (call.offset as usize) < at.start)
+            .is_some()
+        {}
+        let called = calls.next_if(|call| at.contains(&(call.offset as usize)));
+        while tables.next_if(|(field, _)| *field < at.start).is_some() {}
+        let table = tables.next_if(|(field, _)| at.contains(field));
+        let key = (&loose.code[at.clone()], called.map(|call| call.to));
+        let is = match table {
+            // Each has its own.
+            Some(_) => new(),
+            None => *same.entry(key).or_insert_with(&mut new),
+        };
+        while stops.next_if(|stop| **stop < at.end).is_some() {}
+        let ends = stops.next_if(|stop| **stop == at.end).is_some();
+        all.push(Piece {
+            at,
+            what: What::Code,
+            is,
+            may: match (table, called) {
+                _ if ends => May::Stay,
+                (Some(_), _) => May::Stay,
+                (_, Some(_)) if may == May::Run => May::Call,
+                _ => may,
+            },
+            stops: ends,
+        });
+    }
+    all
+}
+
+/// For each piece the first one from which on the same is done until it ends:
+/// mostly itself.
+fn shared(pieces: &[Piece]) -> Vec<usize> {
+    let mut from: Map<(u32, u32), u32> = Map::default();
+    let mut nodes = vec![0u32; pieces.len()];
+    let mut behind = u32::MAX;
+    for (n, piece) in pieces.iter().enumerate().rev() {
+        if piece.stops {
+            behind = u32::MAX;
+        }
+        let new = from.len() as u32;
+        behind = *from.entry((piece.is, behind)).or_insert(new);
+        nodes[n] = behind;
+    }
+    let mut first = vec![usize::MAX; from.len()];
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(n, node)| {
+            let first = &mut first[*node as usize];
+            *first = (*first).min(n);
+            *first
+        })
+        .collect()
+}
+
+/// The cold code without what is there already.
+fn left(pieces: &[Piece], shared: &[usize]) -> Vec<Left> {
+    let mut left = Vec::with_capacity(pieces.len());
+    let mut n = 0;
+    while n < pieces.len() {
+        if shared[n] == n {
+            left.push(Left::Piece(n));
+            n += 1;
+            continue;
+        }
+        // From here on it is all there, up to where it ends.
+        let long = pieces[n..].iter().position(|piece| piece.stops);
+        let end = long.map_or(pieces.len(), |long| n + long + 1);
+        // Whoever comes by the piece before goes there. To jump to a jump is
+        // no gain, and neither is it to jump past two bytes.
+        let comes_by = n > 0 && !pieces[n - 1].stops;
+        if comes_by {
+            let bytes = pieces[end - 1].at.end - pieces[n].at.start;
+            match matches!(pieces[n].what, What::Jump(None, _)) || bytes <= 2 {
+                true => left.extend((n..end).map(Left::Piece)),
+                false => left.push(Left::Goto(shared[n])),
+            }
+        }
+        n = end;
+    }
+    left
+}
+
+/// A run: how many pieces it has, and where in what is left it is.
+struct Run {
+    long: usize,
+    calls: bool,
+    at: Vec<usize>,
+}
+
+/// The runs that are there more than once, for as long as it pays to have
+/// them once.
+fn runs(loose: &Loose, pieces: &[Piece], shared: &[usize], left: &[Left]) -> Vec<Run> {
+    // What is jumped to may begin a run and not lie in one.
+    let mut goal = vec![false; pieces.len()];
+    for (_, n) in labels(loose, pieces) {
+        goal[shared[n]] = true;
+    }
+    for one in left {
+        if let Left::Goto(n) = one {
+            goal[*n] = true;
+        }
+    }
+    // What is there once is in no run that is there more often.
+    let mut times: Vec<u32> = Vec::new();
+    for one in left {
+        if let Left::Piece(n) = one {
+            let is = pieces[*n].is as usize;
+            times.resize(times.len().max(is + 1), 0);
+            times[is] += 1;
+        }
+    }
+    let may = |piece: &&Piece| piece.may != May::Stay && times[piece.is as usize] > 1;
+    let piece = |at: usize| match left[at] {
+        Left::Piece(n) => Some(&pieces[n]).filter(may),
+        Left::Goto(_) => None,
+    };
+    // How many pieces from each on may be in one run with it.
+    let mut free: Vec<usize> = vec![0; left.len() + 1];
+    for at in (0..left.len()).rev() {
+        if piece(at).is_some() {
+            let next = left.get(at + 1);
+            let on = !next.is_some_and(|next| matches!(next, Left::Piece(n) if goal[*n]));
+            free[at] = 1 + if on { free[at + 1] } else { 0 };
+        }
+    }
+    let same = |a: usize, b: usize, long: usize| {
+        (0..long).all(|n| piece(a + n).map(|p| p.is) == piece(b + n).map(|p| p.is))
+    };
+    let mut all = Vec::new();
+    for long in LONG {
+        let mut found: Map<u64, usize> = Map::default();
+        let mut places: Vec<Vec<usize>> = Vec::new();
+        let may = free.iter().enumerate().filter(|(_, n)| **n >= long);
+        for (at, _) in may {
+            let mut hash = Quick::default();
+            for n in 0..long {
+                hash.write_u32(piece(at + n).map_or(0, |piece| piece.is));
+            }
+            let new = places.len();
+            let one = *found.entry(hash.finish()).or_insert(new);
+            match places.get_mut(one) {
+                None => places.push(vec![at]),
+                Some(own) if at >= own[own.len() - 1] + long && same(own[0], at, long) => {
+                    own.push(at);
+                }
+                Some(_) => {}
+            }
+        }
+        for mut own in places.into_iter().filter(|own| own.len() > 1) {
+            // Another one of this length may have taken some of it.
+            own.retain(|at| free[*at] >= long);
+            let Some(first) = own.first() else {
+                continue;
+            };
+            let all_of = || (0..long).filter_map(|n| piece(first + n));
+            let bytes: usize = all_of().map(|piece| piece.at.len()).sum();
+            let calls = all_of().any(|piece| piece.may == May::Call);
+            let more = if calls { RETURN + WORD } else { RETURN };
+            if (own.len() - 1) * bytes <= own.len() * CALL + more {
+                continue;
+            }
+            for at in &own {
+                free[*at..*at + long].fill(0);
+                // What lies before it ends there now.
+                for before in (0..*at).rev() {
+                    let to = at - before;
+                    if free[before] <= to {
+                        break;
+                    }
+                    free[before] = to;
+                }
+            }
+            all.push(Run {
+                long,
+                calls,
+                at: own,
+            });
+        }
+    }
+    all
+}
+
+struct Tight<'a> {
+    loose: &'a Loose,
+    laid: Vec<Laid>,
+    /// For each label, each piece of cold code that is left and each run the
+    /// one of `laid` it is before.
+    labels: Vec<usize>,
+    cold: Vec<usize>,
+    runs: Vec<usize>,
+}
+
+impl Tight<'_> {
+    /// Where the code runs all of it stays, but for the jumps' lengths.
+    fn warm(&mut self) {
+        let loose = self.loose;
+        let own = loose.labels.iter().enumerate();
+        let own = own.filter(|(_, at)| **at < loose.cold);
+        let mut labels: Vec<(usize, Label)> = own.map(|(label, at)| (*at, label)).collect();
+        labels.sort_unstable();
+        let mut labels = labels.into_iter().peekable();
+        let jumps = loose.jumps.iter().copied();
+        let mut jumps = jumps.take_while(|(at, _)| *at < loose.cold).peekable();
+        let mut at = 0;
+        while at < loose.cold {
+            while let Some((_, label)) = labels.next_if(|(place, _)| *place == at) {
+                if loose.loops.contains(&label) {
+                    self.laid.push(Laid::Round);
+                }
+                self.labels[label] = self.laid.len();
+            }
+            if let Some((field, to)) = jumps.next_if(|(field, _)| jump(&loose.code, *field).0 == at)
+            {
+                let cc = jump(&loose.code, field).1;
+                self.laid.push(Laid::Jump(cc, Goal::Label(to)));
+                at = field + 4;
+                continue;
+            }
+            let next = jumps.peek().map(|(field, _)| jump(&loose.code, *field).0);
+            let label = labels.peek().map(|(place, _)| *place);
+            let to = [next, label]
+                .into_iter()
+                .flatten()
+                .fold(loose.cold, usize::min);
+            self.laid.push(Laid::Code(at..to));
+            at = to;
+        }
+    }
+
+    fn cold(&mut self, pieces: &[Piece], left: &[Left], runs: &[Run]) {
+        let mut begins: Map<usize, usize> = Map::default();
+        for (run, own) in runs.iter().enumerate() {
+            own.at.iter().for_each(|at| {
+                begins.insert(*at, run);
+            });
+        }
+        let mut at = 0;
+        while at < left.len() {
+            let n = match left[at] {
+                Left::Goto(n) => {
+                    self.laid.push(Laid::Jump(None, Goal::Piece(n)));
+                    at += 1;
+                    continue;
+                }
+                Left::Piece(n) => n,
+            };
+            self.cold[n] = self.laid.len();
+            if let Some(run) = begins.get(&at) {
+                self.laid.push(Laid::Run(*run));
+                at += runs[*run].long;
+                continue;
+            }
+            self.laid.push(match pieces[n].what {
+                What::Code => Laid::Code(pieces[n].at.clone()),
+                What::Jump(cc, to) => Laid::Jump(cc, Goal::Label(to)),
+            });
+            at += 1;
+        }
+        for run in runs {
+            self.runs.push(self.laid.len());
+            if run.calls {
+                self.laid.push(Laid::Take);
+            }
+            for one in &left[run.at[0]..run.at[0] + run.long] {
+                if let Left::Piece(n) = one {
+                    self.laid.push(Laid::Code(pieces[*n].at.clone()));
+                }
+            }
+            self.laid.push(Laid::Return(run.calls));
+        }
+    }
+
+    /// The one of `laid` a jump to `goal` ends in: a jump to a jump goes where
+    /// that one does.
+    fn place(&self, goal: Goal) -> Result<usize, String> {
+        let mut goal = goal;
+        let mut at = usize::MAX;
+        for _ in 0..8 {
+            at = match goal {
+                Goal::Label(label) => self.labels[label],
+                Goal::Piece(n) => self.cold[n],
+            };
+            match self.laid.get(at) {
+                None => return Err(format!("a way to a place that was not made: {goal:?}")),
+                Some(Laid::Jump(None, on)) => goal = *on,
+                Some(_) => break,
+            }
+        }
+        Ok(at)
+    }
+
+    fn write(&self) -> Result<(Vec<u8>, Vec<Call>), String> {
+        let goals: Vec<usize> = self
+            .laid
+            .iter()
+            .enumerate()
+            .map(|(n, one)| match one {
+                Laid::Jump(_, goal) => self.place(*goal),
+                Laid::Run(run) => Ok(self.runs[*run]),
+                _ => Ok(n),
+            })
+            .collect::<Result<_, _>>()?;
+        // Every jump is short until it cannot be. A jump to what comes next
+        // is none.
+        let mut far = vec![false; self.laid.len()];
+        let mut starts = vec![0; self.laid.len() + 1];
+        let size = |n: usize, far: &[bool], at: usize| match &self.laid[n] {
+            Laid::Round => at.next_multiple_of(ROUND) - at,
+            Laid::Code(at) => at.len(),
+            Laid::Jump(..) if goals[n] == n + 1 => 0,
+            Laid::Jump(None, _) if far[n] => 5,
+            Laid::Jump(Some(_), _) if far[n] => 6,
+            Laid::Jump(..) => 2,
+            Laid::Run(_) => CALL,
+            Laid::Take => 1,
+            Laid::Return(false) => RETURN,
+            Laid::Return(true) => RETURN + 1,
+        };
+        loop {
+            for n in 0..self.laid.len() {
+                starts[n + 1] = starts[n] + size(n, &far, starts[n]);
+            }
+            let mut grew = false;
+            for (n, one) in self.laid.iter().enumerate() {
+                if matches!(one, Laid::Jump(..)) && !far[n] {
+                    let away = starts[goals[n]] as i64 - starts[n + 1] as i64;
+                    far[n] = i8::try_from(away).is_err();
+                    grew |= far[n];
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut asm = Asm::default();
+        let mut calls = Vec::with_capacity(self.loose.calls.len());
+        let mut tables = Vec::new();
+        for (n, one) in self.laid.iter().enumerate() {
+            let away = starts[goals[n]] as i64 - starts[n + 1] as i64;
+            let away = i32::try_from(away).map_err(|_| "a place is too far away")?;
+            match one {
+                Laid::Round => asm.nop(starts[n + 1] - starts[n]),
+                Laid::Code(at) => {
+                    let now = |field: usize| starts[n] + (field - at.start);
+                    let all = &self.loose.calls;
+                    let from = all.partition_point(|call| (call.offset as usize) < at.start);
+                    for call in &all[from..] {
+                        if call.offset as usize >= at.end {
+                            break;
+                        }
+                        let offset = now(call.offset as usize) as u32;
+                        calls.push(Call {
+                            offset,
+                            to: call.to,
+                        });
+                    }
+                    for (field, to) in &self.loose.tables {
+                        if at.contains(field) {
+                            tables.push((now(*field), to));
+                        }
+                    }
+                    asm.code.extend_from_slice(&self.loose.code[at.clone()]);
+                }
+                Laid::Jump(..) if goals[n] == n + 1 => {}
+                Laid::Jump(cc, _) => {
+                    match (cc, far[n]) {
+                        (None, true) => asm.jmp(away),
+                        (None, false) => asm.jmp_near(away as i8),
+                        (Some(cc), true) => asm.jcc(*cc, away),
+                        (Some(cc), false) => asm.jcc_near(*cc, away as i8),
+                    };
+                }
+                Laid::Run(_) => {
+                    asm.call(away);
+                }
+                // Which register is as good as any: it is put back as it was.
+                Laid::Take => asm.push(Reg::RBP),
+                Laid::Return(gives) => {
+                    if *gives {
+                        asm.pop(Reg::RBP);
+                    }
+                    asm.ret();
+                }
+            }
+        }
+        for (field, to) in tables {
+            while !asm.code.len().is_multiple_of(4) {
+                asm.trap_byte();
+            }
+            let table = asm.code.len();
+            let away = i32::try_from(table as i64 - (field + 4) as i64);
+            let away = away.map_err(|_| "a table is too far away")?;
+            asm.code[field..field + 4].copy_from_slice(&away.to_le_bytes());
+            for label in to {
+                let place = starts[self.place(Goal::Label(*label))?];
+                let away = i32::try_from(place as i64 - table as i64);
+                let away = away.map_err(|_| "a table's place is too far away")?;
+                asm.code.extend(away.to_le_bytes());
+            }
+        }
+        Ok((asm.code, calls))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::random::Random;
+
+    /// Code that means nothing: its pieces are of bytes no jump begins with,
+    /// and so are the blocks between them.
+    struct Made {
+        loose: Loose,
+        blocks: usize,
+    }
+
+    fn made(random: &mut Random) -> Made {
+        let blocks = 2 + random.below(12);
+        let cold = 1 + random.below(blocks);
+        let mut loose = Loose {
+            labels: vec![usize::MAX; blocks],
+            cold: usize::MAX,
+            ..Loose::default()
+        };
+        // Of a few kinds of pieces, so that some are there often.
+        let kinds: Vec<Vec<u8>> = (0..6)
+            .map(|kind| vec![0x40 + kind; 1 + random.below(14)])
+            .collect();
+        for block in 0..blocks {
+            let at = loose.code.len();
+            loose.labels[block] = at;
+            if block >= cold {
+                loose.cold = loose.cold.min(at);
+            }
+            // Now and then the way past a block is a long one.
+            let long = if random.percent(15) { 110 } else { 0 };
+            for _ in 0..random.below(8) {
+                loose.cuts.push((loose.code.len(), May::Run));
+                if random.percent(10) {
+                    *loose.cuts.last_mut().expect("it was put there") =
+                        (loose.code.len(), May::Call);
+                    let offset = loose.code.len() as u32 + 1;
+                    loose.code.extend([0xe8, 0, 0, 0, 0]);
+                    let to = Callee::Unit(random.below(2) as u32);
+                    loose.calls.push(Call { offset, to });
+                } else {
+                    loose.code.extend(&kinds[random.below(kinds.len())]);
+                }
+            }
+            loose.cuts.push((loose.code.len(), May::Stay));
+            loose.code.extend(vec![0x46; long + random.below(20)]);
+            for _ in 0..random.below(3) {
+                let to = random.below(blocks);
+                loose
+                    .code
+                    .extend([0x0f, 0x80 | random.below(16) as u8, 0, 0, 0, 0]);
+                loose.jumps.push((loose.code.len() - 4, to));
+            }
+            // It goes on in the next one, or somewhere else, or ends.
+            match random.below(4) {
+                0 if block + 1 < blocks => {}
+                0 | 1 => {
+                    loose.code.push(0xc3);
+                    loose.stops.push(loose.code.len());
+                }
+                _ => {
+                    let to = random.below(blocks);
+                    loose.code.extend([0xe9, 0, 0, 0, 0]);
+                    loose.jumps.push((loose.code.len() - 4, to));
+                }
+            }
+        }
+        loose.cold = loose.cold.min(loose.code.len());
+        loose.cuts.retain(|(at, _)| *at >= loose.cold);
+        loose.stops.retain(|at| *at > loose.cold);
+        Made { loose, blocks }
+    }
+
+    /// What is passed from a place on, one byte after another, until the code
+    /// returns or for so long. Whether a jump that asks is taken goes by what
+    /// it asks and by what was passed so far, as flags do, and by `flags`.
+    fn walked(
+        code: &[u8],
+        calls: &[Call],
+        from: usize,
+        goes: &dyn Fn(usize) -> Option<usize>,
+        flags: u64,
+    ) -> Vec<u8> {
+        let holds = |cc: u8, passed: &[u8]| {
+            let mut all = Quick(flags);
+            all.write_usize(passed.len());
+            all.write_u32(u32::from(cc >> 1));
+            (all.finish() >> 20 & 1 != 0) != (cc & 1 != 0)
+        };
+        let four = |at: usize| i32::from_le_bytes(code[at..at + 4].try_into().expect("four"));
+        let on = |at: usize, away: i64| (at as i64 + away) as usize;
+        let (mut at, mut back, mut passed) = (from, Vec::new(), Vec::new());
+        // A way that goes round for ever is passed for so long, and one that
+        // passes nothing on its way round for so many steps.
+        for _ in 0..50_000 {
+            if passed.len() > 500 {
+                break;
+            }
+            match code[at] {
+                0x0f if code[at + 1] >> 4 == 8 => {
+                    let taken = holds(code[at + 1] & 15, &passed);
+                    let to = goes(at + 2).unwrap_or_else(|| on(at + 6, four(at + 2).into()));
+                    at = if taken { to } else { at + 6 };
+                }
+                byte if byte >> 4 == 7 => {
+                    let taken = holds(byte & 15, &passed);
+                    let to = on(at + 2, (code[at + 1] as i8).into());
+                    at = if taken { to } else { at + 2 };
+                }
+                0xe9 => at = goes(at + 1).unwrap_or_else(|| on(at + 5, four(at + 1).into())),
+                0xeb => at = on(at + 2, (code[at + 1] as i8).into()),
+                0xe8 => match calls.iter().find(|call| call.offset as usize == at + 1) {
+                    // One of its own, by the name of what it calls.
+                    Some(call) => {
+                        let Callee::Unit(n) = call.to else {
+                            unreachable!()
+                        };
+                        // The stack is where every call finds it.
+                        assert_eq!(back.len() % 2, 0, "a call from within a run");
+                        passed.push(0x80 + n as u8);
+                        at += 5;
+                    }
+                    None => {
+                        back.push(at + 5);
+                        at = on(at + 5, four(at + 1).into());
+                    }
+                },
+                // A run that calls takes a word first, and gives it back.
+                0x55 => {
+                    back.push(usize::MAX);
+                    at += 1;
+                }
+                0x5d => {
+                    assert_eq!(back.pop(), Some(usize::MAX));
+                    at += 1;
+                }
+                0xc3 => match back.pop() {
+                    Some(to) => at = to,
+                    None => {
+                        passed.push(0xc3);
+                        return passed;
+                    }
+                },
+                byte => {
+                    passed.push(byte);
+                    at += 1;
+                }
+            }
+        }
+        passed.truncate(500);
+        passed
+    }
+
+    #[test]
+    fn code_that_is_laid_down_does_what_it_did() {
+        let (mut before, mut after, mut runs) = (0, 0, 0);
+        for seed in 0..3000 {
+            let mut random = Random::new(seed);
+            let Made { loose, blocks } = made(&mut random);
+            // The blocks are told apart by a table, which every one is in.
+            let mut with_table = loose;
+            let at = with_table.code.len();
+            with_table.code.extend([0x46, 0, 0, 0, 0, 0xc3]);
+            with_table.cuts.push((at, May::Stay));
+            with_table.stops.push(with_table.code.len());
+            with_table.tables.push((at + 1, (0..blocks).collect()));
+            let (code, calls, below) = laid(&with_table).expect("laid down");
+            let field = code.len() - 4 * blocks;
+            let place = |block: usize| {
+                let word = &code[field + 4 * block..][..4];
+                (field as i64 + i64::from(i32::from_le_bytes(word.try_into().expect("four"))))
+                    as usize
+            };
+            let goes = |at: usize| {
+                let jump = with_table.jumps.iter().find(|(field, _)| *field == at);
+                jump.map(|(_, to)| with_table.labels[*to])
+            };
+            for block in 0..blocks {
+                for _ in 0..4 {
+                    let flags = random.word();
+                    let from = with_table.labels[block];
+                    let was = walked(&with_table.code, &with_table.calls, from, &goes, flags);
+                    let is = walked(&code, &calls, place(block), &|_| None, flags);
+                    assert_eq!(was, is, "seed {seed}, block {block}, {flags:x}");
+                }
+            }
+            before += with_table.code.len();
+            after += field;
+            runs += usize::from(below > 0);
+        }
+        println!("{before} bytes are {after}, {runs} with runs");
+        assert!(after < before, "{after} of {before}");
+        assert!(runs > 300, "{runs}");
+    }
+}

@@ -55,6 +55,7 @@ pub fn assemble(
         Arch::X86_64 => 1,
         Arch::Aarch64 => 4,
     };
+    let align = back_end.round().max(align);
     let bodies: BTreeMap<&SpecKey, usize> = compiled
         .iter()
         .enumerate()

@@ -9,9 +9,10 @@ project follows semantic versioning.
   to O3c). Nobody gets it who does not ask: Cranelift still makes the code of
   every build and every warmed script. `cig-cherry --backend own` asks, and
   the tests do.
-  - Over 43 programs its code takes 6.2% fewer cycles than Cranelift's and 9.8%
-    fewer instructions, in 0.75 of the bytes. Compiling a script takes 0.60 of
-    the cycles, everything counted.
+  - Over 43 programs its code takes 6.6% fewer cycles than Cranelift's and
+    10.4% fewer instructions, in 0.57 of the bytes, and in 0.43 with a body
+    for every function. Compiling a script takes 0.66 of the cycles,
+    everything counted.
   - It is one pass over the IR, with an encoder of its own. A loop's most used
     variables have a register for the whole loop, a value has one for as long
     as what the registers hold is known, and the block for an answer that
@@ -21,9 +22,13 @@ project follows semantic versioning.
     needs is made on that way. A variable that counts is written before the
     question whether it may, and put back on the way aside: counting a step
     takes two machine instructions where it took five.
+  - A last pass lays the code down tight. Most of a function is ways aside that
+    hardly ever run, and much of that was the same code once for each way.
+    Ways that end alike have one end, a run that is there often is there once,
+    and every jump is as short as its way.
   - It does what the interpreter does over the whole differential suite, with
     a body for every function, from profiles that tell the truth and from ones
-    that lie, and warmed: 10,681 comparisons, none different. Neither are two
+    that lie, and warmed: 10,681 comparisons, none different. Neither are eight
     million units of random functions, which step aside into cold blocks and
     come back as cig's own code does.
   - A frame larger than a page is touched page by page, and a test says so of

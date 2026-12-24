@@ -88,6 +88,12 @@ pub trait Backend {
     /// The machine.
     fn arch(&self) -> Arch;
 
+    /// What has to divide the address of a function's code, beside what the
+    /// machine asks for.
+    fn round(&self) -> usize {
+        1
+    }
+
     /// The code of `f`, by the system's convention, or by the one its
     /// signature asks for. An error is a defect: of `f`, or of the back end.
     fn compile(&self, f: &Function) -> Result<Made, String>;

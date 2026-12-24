@@ -11,11 +11,13 @@
 //! - `early` writes a variable before the question that decides on it;
 //! - `known` is what is looked up of it then;
 //! - `loops` gives each loop's registers to the variables it uses most;
-//! - `emit` is the pass.
+//! - `emit` is the pass;
+//! - `tight` lays its code down.
 //!
 //! What it makes does what Cranelift's does, by the same convention, and the
 //! same tests hold both.
 
+mod blank;
 mod early;
 mod emit;
 mod fold;
@@ -24,6 +26,7 @@ mod late;
 mod live;
 mod loops;
 mod parts;
+mod tight;
 mod ways;
 pub mod x64;
 
@@ -46,6 +49,12 @@ impl Own {
 impl Backend for Own {
     fn arch(&self) -> Arch {
         Arch::X86_64
+    }
+
+    /// A loop that begins on a round address does so wherever its function is
+    /// put.
+    fn round(&self) -> usize {
+        tight::ROUND
     }
 
     fn compile(&self, f: &Function) -> Result<Made, String> {

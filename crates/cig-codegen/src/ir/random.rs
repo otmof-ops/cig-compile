@@ -867,7 +867,21 @@ impl Making<'_> {
         self.b.switch_to_block(behind);
     }
 
+    /// A call, behind which now and then everything the slots have is
+    /// forgotten: a zero says that nothing is known.
     fn call(&mut self) {
+        self.calls();
+        if self.random.percent(40) {
+            let zero = self.ins().iconst(I64, 0);
+            for (slot, bytes) in self.slots.clone() {
+                for at in (0..bytes as i32).step_by(8) {
+                    self.ins().stack_store(zero, slot, at);
+                }
+            }
+        }
+    }
+
+    fn calls(&mut self) {
         let arena = self.b.use_var(self.arena);
         let made = match !self.units.is_empty() && self.random.percent(50) {
             true => {
