@@ -286,7 +286,7 @@ fn locked(package: &str) -> String {
     versions[0].to_string()
 }
 
-/// The versions answer: eleven names, once each, in the order the
+/// The versions answer: twelve names, once each, in the order the
 /// interface gives, each with the constant this test was built with, a
 /// `backend` line for each back end that makes code for this machine, and
 /// last the BLAKE3 of the executable that answered.
@@ -326,6 +326,7 @@ fn versions_are_this_builds_constants() {
         ("generator", taken),
         ("arch", "x86-64 aarch64".to_string()),
         ("auto", "1".to_string()),
+        ("running", "1".to_string()),
     ];
     let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
     let want = want.into_iter().chain(made_by).chain([image]);
@@ -2366,6 +2367,50 @@ fn auto_keeps_what_pays_with_the_bytes_it_has_without_it() {
         assert_eq!((ours.module, ours.rule), (theirs.module, theirs.rule));
         // The same answer every time.
         assert_eq!(answer(&ask(&two, &["--auto"])), answer(&auto), "{command}");
+    }
+}
+
+/// A script whose work is one loop in a function called once.
+const ONE_CALL: &str = "pull work(n) {\n  roll t = 0\n  roll j = 0\n  while j < n {\n    t = (t * 31 + j) % 1000003\n    j += 1\n  }\n  snuff t\n}\nexhale work(60000000)\n";
+
+/// `--running` gives a function the run is in a body beside its typed entry,
+/// on either command, and changes nothing for the others.
+#[test]
+fn running_gives_what_a_run_is_in_a_way_into_its_loop() {
+    let module = kept(ONE_CALL);
+    let profile = sampled(&module, QUANTUM, |_| Some(20));
+    let ask = |command: &str, more: &[&str]| {
+        let before = match command {
+            "entries" => ONE_CALL.as_bytes(),
+            _ => module.as_slice(),
+        };
+        let (input, count) = with_profile(before, &profile);
+        let args = [
+            command,
+            "--arch",
+            name(host()),
+            "--profile",
+            &count,
+            "--auto",
+        ];
+        cherry(&[&args[..], more].concat(), &input)
+    };
+    let funcs = |ran: &Ran| -> (usize, Vec<u32>) {
+        let s = Section::parse(answer(ran)).expect("a section");
+        (s.entries.len(), s.bodies.iter().map(|b| b.func).collect())
+    };
+    assert_eq!(funcs(&ask("entries", &[])), (1, vec![]));
+    assert_eq!(funcs(&ask("entries", &["--running", "0,1"])), (1, vec![1]));
+    assert_eq!(funcs(&ask("entries", &["--running", "0"])), (1, vec![]));
+    // With no typed entry there is a body in any case.
+    assert_eq!(funcs(&ask("bodies", &["--running", "1"])), (0, vec![1]));
+    // A function the module does not have is refused, with how many it has.
+    for command in ["entries", "bodies"] {
+        let ran = ask(command, &["--running", "0,2"]);
+        let why = "`--running` names function 2, and the module has 2";
+        assert_eq!(ran.code, Some(3), "{command}: {}", ran.err);
+        assert!(ran.out.is_empty(), "{command}");
+        assert!(ran.err.contains(why), "{command}: {}", ran.err);
     }
 }
 

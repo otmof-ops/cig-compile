@@ -40,6 +40,18 @@ project follows semantic versioning.
     cig's own code does.
   - A frame larger than a page is touched page by page, and a test says so of
     both back ends.
+- **A script that is running gets a way into every loop it is in**
+  (`cig-cherry --running`, otmof-ops/cig-script#256). A function whose calls
+  all go to a typed entry had no body, so a run that asked for its machine code
+  in the middle of such a function's loop could not get into it. The run says
+  which functions it has a frame of, and each gets a body with a way in at the
+  head of every loop. The first run of a loop of 60 million turns takes 213 ms,
+  where it took 628.
+- **The differential suite has native code come at any step of a run**
+  (`DIFF_LATE`, otmof-ops/cig-script#256): every script, with a body for every
+  function, and a step budget that ends right after. A night has it come at each
+  of the first 300 steps. Of 50,756 such runs 49,508 went on in it, and none
+  differs from the tree-walker.
 - **The compiler has cig's heap** (otmof-ops/cig-script#381). The static
   `cigcompile` and `cig-cherry` for Linux ran on musl's allocator, which gives
   every large block back and asks for it again, and on musl's `memcpy`. They

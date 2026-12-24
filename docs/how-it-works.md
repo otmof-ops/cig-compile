@@ -458,15 +458,16 @@ of the checkout's `bench/compute` is also run five times in one home
 that starts empty, with nothing asked of it but `cig run`, each run
 waiting for what it leaves behind (`CIG_AUTO_LOWER=wait`,
 `CIG_WARM=wait`). Each of these scripts is under 4 KiB, so its first
-run keeps its module and is on the VM; its second asks this build's
-`cig-cherry --auto` what pays where a function was sampled four times or
-more; and the others run on what was kept. (A longer script has two
-runs on the tree-walker first, and asks in its fourth.) Each of the
-five is a row,
+run keeps its module and is on the VM. One that goes on for long asks this
+build's `cig-cherry --auto` in that run what pays, and is in the answer before
+it ends; for the others the second run asks, where a function was sampled four
+times or more. The rest run on what was kept. (A longer script has two
+runs on the tree-walker first, unless its first goes on and starts over on the
+VM.) Each of the five is a row,
 held to one run on the tree-walker as a warmed run is: output, exit
 status, files, record and journal, and the engine its record names. A
 sixth row holds what the runs said of native code: none before a
-compiler was asked, the kept entry found by the fifth run with nothing
+compiler kept some, the kept entry found by the fifth run with nothing
 refused, none where nothing was kept, and no compiler that failed.
 Those programs are in the suite for this alone (no program is built
 of them): they are the scripts long enough to be compiled unasked.
@@ -475,13 +476,29 @@ the programs that had themselves compiled, and those whose fifth run
 counted steps in native code or ran a typed entry. `DIFF_WARMED=self`
 runs these rows alone; `off-native` gives their runs `CIG_NATIVE=0`
 too, no run asks a compiler, and both floors must fail. Before it
-compares anything the suite leaves a hot script of its own to warm
-itself, once as it is and once made longer than 4 KiB with comments,
-and holds its own rows to made-up runs that differ in the
-fifth run alone. Before it compares anything the suite warms a script of
+compares anything the suite leaves four hot scripts of its own to warm
+themselves, one for each way there is to that, and holds its own rows to
+made-up runs that differ in the fifth run alone. Before it compares anything the suite warms a script of
 its own, with a loop and a typed function, and reads its stats line,
 so a cig without the command, a compiler that is not found, or one
 with no typed entries stops the run at once.
+
+**Native code that comes while a script runs** (`DIFF_LATE`). A run that goes
+on gets its machine code before it ends (otmof-ops/cig-script's decision
+0015), wherever it is by then: its frames go over in the middle of a loop, a
+call or a `try`. Wherever the warmed way runs, each script is therefore also run
+with a body for every function that comes at a step of the suite's choosing: 1,
+2, 3, 5, 8 and so on, until the run is over before it. It does so once with a
+body made from no profile and once from the script's own, whose guesses every
+way in checks first; and once more with a step budget that ends right after.
+Each run is held to the tree-walker: output, exit status, files, record and
+journal. A script counts under `[late]` in `tests/differential.toml` when one of
+its runs counted steps in machine code after it came. `DIFF_LATE=all` has it
+come at each of the first 300 steps, which a night does (`fuzz.yml`): that is at
+every turn of every loop there is in them. `DIFF_LATE=0` leaves these rows out.
+To see that they see something, six faults were put into cig's hand-over one at
+a time: five are noticed by these rows alone, and the sixth by the suite's own
+check too.
 
 **Side by side** (`DIFF_JOBS=<n>`). The suite compares that many cases
 at once: unset, one for each core; `DIFF_JOBS=1`, one after another.

@@ -13,13 +13,13 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "e843c991ff0ec4bfd9908914b53a0470d0386946" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "e843c991ff0ec4bfd9908914b53a0470d0386946" }
 # The heap of cig's static builds, and their `memcpy`.
-cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
-cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "e843c991ff0ec4bfd9908914b53a0470d0386946" }
+cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "e843c991ff0ec4bfd9908914b53a0470d0386946" }
 
 [package]
 name = "cigcompile"

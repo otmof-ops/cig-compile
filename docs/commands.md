@@ -331,24 +331,27 @@ and `run` runs all the same. Every run's output is held to the
 `.expect` file, and a WRONG side fails the run.
 
 **`run` settles until the script has warmed itself.** A script's own
-runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339):
-the run that finds the kept profile settled, with a function sampled
-often enough for a question to pay (four times in a run for a script of
-up to 75 kB, more for a longer one), starts `cig cherry __warm` in the
-background, which asks `cig-cherry --auto` what pays. A user's runs are
-seconds apart; the harness's are not, so each settling run has
-`CIG_WARM=wait` and waits for the compiler it starts. Five settling
-runs, the default, are what a script longer than 4 KiB takes: the
-tree-walker; the tree-walker, which leaves the lowering behind; the
-VM's first sampled run; the run that agrees with the kept profile,
-asks and waits; and one run on what was kept. A shorter script, and
-every program of the set is one, is on the VM from its first run and
-asks in its second, so three of its five are on what was kept. Every
-timed run, of every side, has `CIG_WARM=off`: no timed run starts a
-compiler or is timed by cig itself, and native code that is kept is used,
-unless the script's own runs were slower with it. A cig from before the
-setting ignores the variable. With `--settle 1` no compiler is asked, and
-the report says what was timed.
+runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339).
+A run that lasts asks for it while it runs, and goes on with the code once
+it is there. Any other run asks as it ends, where it finds the kept
+profile settled and a function sampled often enough for a question to pay
+(four times in a run for a script of up to 75 kB, more for a longer one).
+Either starts `cig cherry __warm` in the background, which asks
+`cig-cherry --auto` what pays. A user's runs are seconds apart; the
+harness's are not, so each settling run has `CIG_WARM=wait` and waits for
+the compiler it starts. Five settling runs, the default, are what a script
+longer than 4 KiB with short runs takes: the tree-walker; the tree-walker,
+which leaves the lowering behind; the VM's first sampled run; the run that
+agrees with the kept profile, asks and waits; and one run on what was
+kept. A shorter script, and every program of the set is one, is on the VM
+from its first run and asks in its second at the latest, so three of its
+five are on what was kept. Every timed run, of every side, has
+`CIG_WARM=off`: no timed run starts a compiler or is timed by cig itself,
+and native code that is kept is used, unless the script's own runs were
+slower with it. So has the run that keeps the module for `bytecode` and
+`warmed`: nothing but what the side is lies in its home. A cig from before
+the setting ignores the variable. With `--settle 1` a script whose run is
+short has asked nobody, and the report says what was timed.
 
 **And then until its runs have decided.** cig times a script's runs with
 and without the native code they had made, and goes with the faster
@@ -638,8 +641,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -657,6 +660,7 @@ profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+own
 arch x86-64 aarch64
 auto 1
+running 1
 backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 backend own cigcompile-0.6.0+cig-codegen-0.3.0+own
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
@@ -671,7 +675,7 @@ format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's, and
 which back end, with its own version where it is Cranelift), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
-has no `--auto`). There is a `backend` line for each back end that
+has no `--auto`), and `running` says the same of `--running`. There is a `backend` line for each back end that
 makes code for the machine this runs on: its name, as `--backend` takes
 it, and the `generator` of what it makes; the `generator` line above
 them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
@@ -785,6 +789,15 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   hash the footer names.
 - Without `--profile`, standard input is read to its end as the module
   or the text, and the answer is byte for byte what it is above.
+
+**`--running <I,J,...>`**, with `--auto`: the script is running while its
+code is made, and these are the functions it has a frame of, by their index
+in the module, the top level being 0. A function whose every call goes to a
+typed entry gets no body, since nothing would enter it. One of these gets one
+beside its entry where its loops pay, and a way in at the head of each loop
+that is machine code: its frame is in the middle of a loop and makes no call
+any more. The answer is a function of this too. An index the module has no
+function for is refused with status `3`.
 
 **`--auto`**, on either command and only with `--profile`, compiles
 what pays and nothing else. A profile kept from ordinary runs holds how

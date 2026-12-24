@@ -847,7 +847,7 @@ fn auto_times_every_side_on_one_cig_and_passes() {
     assert_eq!(programs[0]["self_warmed"]["native"], false);
     assert_eq!(programs[0]["self_warmed"]["entries_after"], 0);
     if native {
-        // `loop` is hot: its second run had it compiled, and every timed
+        // `loop` is hot: its first run had it compiled, and every timed
         // run found that native code in the side's own tin.
         let warmed = &programs[1]["self_warmed"];
         assert_eq!(warmed["state"], "native", "{warmed}\n{err}");
@@ -946,7 +946,7 @@ fn auto_times_every_side_on_one_cig_and_passes() {
         "{err}"
     );
     assert!(
-        err.contains("every timed run, of every side, has CIG_WARM=off: none starts a compiler"),
+        err.contains("every timed run, of every side, and the run that keeps the module for `bytecode` and `warmed`, has CIG_WARM=off: none starts a compiler"),
         "{err}"
     );
     assert!(err.contains("the auto gate passes"), "{err}");
@@ -1223,12 +1223,12 @@ const WARMS_HERE: bool = cfg!(all(
 ));
 
 /// The `run` side settles until the script has warmed itself: its five
-/// settling runs are told to wait for the compiler they start, the second
-/// starts it (the script is a short one), and it has ended before the
-/// third starts. Its runs go on, told the same, until they have decided
-/// whether that code is faster, which five have not. Every timed run of
-/// every side is told to start none, and the caller's own `CIG_WARM`
-/// reaches no run.
+/// settling runs are told to wait for the compiler they start, the first
+/// starts it while it runs (it lasts long enough), and it has ended before
+/// the second starts. Its runs go on, told the same, until they have
+/// decided whether that code is faster, which five have not. Every other
+/// run of every side is told to start none, and the caller's own
+/// `CIG_WARM` reaches no run.
 #[cfg(unix)]
 #[test]
 #[cfg_attr(
@@ -1263,9 +1263,9 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
     let mut want = vec!["run home=run warm=wait"; 5 + deciding];
     want.extend(["run home=run warm=off"; 4]);
     assert_eq!(said, want, "{starts}");
-    // No other side's run waits for a compiler. A side's first run keeps
-    // its module and is not timed: the caller's `CIG_WARM` did not reach
-    // it. Every run after it is timed, and is told to start none.
+    // No other side's run starts a compiler: not the first, which keeps the
+    // side's module and is not timed, and none that is timed. The caller's
+    // `CIG_WARM` reached none of them.
     for side in ["bytecode", "warmed", "home"] {
         let runs: Vec<&str> = lines
             .iter()
@@ -1273,18 +1273,16 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
             .filter(|l| l.starts_with(&format!("run home={side} ")))
             .collect();
         assert!(!runs.is_empty(), "{side}: {starts}");
-        let timed_from = usize::from(side != "home");
         for (i, l) in runs.iter().enumerate() {
-            let want = if i < timed_from { "unset" } else { "off" };
             assert!(
-                l.ends_with(&format!("warm={want}")),
+                l.ends_with("warm=off"),
                 "{side}, run {}: {l}\n{starts}",
                 i + 1
             );
         }
     }
     if WARMS_HERE {
-        // One compiler was started in the whole run: by the second
+        // One compiler was started in the whole run: by the first
         // settling run, which waited for it.
         let started: Vec<usize> = lines
             .iter()
@@ -1294,7 +1292,7 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
             .collect();
         assert_eq!(started.len(), 1, "{starts}");
         assert!(
-            of_run[1].0 < started[0] && started[0] < of_run[2].0,
+            of_run[0].0 < started[0] && started[0] < of_run[1].0,
             "{starts}"
         );
         assert_eq!(lines[started[0] + 1], "ended Kept", "{starts}");
@@ -1305,11 +1303,14 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
     assert!(timed(&v["programs"][0]["sides"]["run"], "loop (run)", 3));
 }
 
-/// No timed run starts a process: with one settling run the first timed
-/// run is the one that agrees with the kept profile and would ask a
-/// compiler, and it is told to start none. So nothing is compiled, and
-/// the report says what was timed: a profile is kept, no compiler was
-/// asked, and no native code is kept.
+/// No timed run starts a process: with one settling run that has asked
+/// nobody, the first timed run is the one that agrees with the kept
+/// profile and would ask a compiler, and it is told to start none. So
+/// nothing is compiled, and the report says what was timed: a profile is
+/// kept, no compiler was asked, and no native code is kept.
+///
+/// A settling run that lasts as long as this one's asks while it runs. The
+/// stand-in tells it not to, which leaves what a short run leaves.
 #[cfg(unix)]
 #[test]
 #[cfg_attr(
@@ -1319,7 +1320,11 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
 fn auto_timed_runs_start_no_compiler() {
     let s = Sandbox::new();
     let log = s.path().join("starts.log");
-    let cig = logging_cig(&s, &log, "");
+    let cig = logging_cig(
+        &s,
+        &log,
+        "if [ \"${CIG_WARM-}\" = wait ]; then CIG_WARM=off; export CIG_WARM; fi",
+    );
     let o = auto_on_loop(&s, &cig, &log, &["--settle", "1"]);
     let err = text(&o.stderr);
     let v = json_of(&o);

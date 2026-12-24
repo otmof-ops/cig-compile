@@ -11,9 +11,10 @@
 # its cause and the most it may be. The table goes to the job's summary and the
 # samples to an artifact.
 #
-# `cig run` warms a script by itself: the second run of a short script (the
-# fourth of one over 4 KiB), where a function is hot enough for a question to
-# pay, starts `cig-cherry --auto` in the background. So the `run` side has
+# `cig run` warms a script by itself: a run that lasts starts `cig-cherry
+# --auto` in the background while it runs, and otherwise the second run of a
+# short script does (the fourth of one over 4 KiB), where a function is hot
+# enough for a question to pay. So the `run` side has
 # `cig-cherry` in its own home, its five settling runs wait
 # for the compiler they start (`CIG_WARM=wait`), and no timed run of any side
 # starts one (`CIG_WARM=off`). The table's `warmed itself` column and the

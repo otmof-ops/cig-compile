@@ -14,7 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 cigcompile = { path = ".." }
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "e843c991ff0ec4bfd9908914b53a0470d0386946" }
 
 # Its own workspace: the compiler's build never builds it.
 [workspace]

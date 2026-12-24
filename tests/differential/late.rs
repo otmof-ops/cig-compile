@@ -1,0 +1,344 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+//! Native code that comes while a script runs (`DIFF_LATE`; cig-script's
+//! decision 0015, otmof-ops/cig-script#256).
+//!
+//! A run that goes on takes its native code at a sample, wherever it is: its
+//! frames go over in the middle of whatever loops and calls they are in, and
+//! are in machine code from the next way in. A warmed run never does that,
+//! since it has its code before its first step. So each script whose case has
+//! a real run of one step is also run with its code coming at a step of the
+//! suite's choosing (`CIG_INTERNAL_NATIVE_AT`), and held to the tree-walker:
+//! what it printed and exited with, the files it left, its record and journal.
+//!
+//! - **The code has a body for every function,** so that whatever the frames
+//!   are in when it comes, there is a way into it: `cig cherry warm` starts
+//!   [`every`], a launcher that asks this build's `cig-cherry` for `--rule
+//!   every` and hands its answer on as the plan's ([`as_the_compiler`]), since
+//!   a tin holds nothing else. So the bodies are under the runtime's give-up
+//!   rule as a user's are. It is made once with no profile and once from the
+//!   one the run itself recorded, whose bodies hold their registers on guesses
+//!   that every way in has to check first.
+//! - **It comes at steps 1, 2, 3, 5, 8** and so on, each the sum of the two
+//!   before it, until a run is over before it came. With `DIFF_LATE=all` it
+//!   comes at each of the first [`EACH`] steps, and then as it does without: a
+//!   step is where a statement or a loop's turn begins, so that is at every
+//!   turn of every loop there is in them. `DIFF_LATE=0` leaves it out.
+//! - **And a step budget ends where it ends on the tree-walker:** each of
+//!   those steps is also the budget of a run whose code came at the one before
+//!   it.
+//!
+//! The rows cannot tell a run whose code came and was never entered from one
+//! that went on in it. So the scripts with a run that counted steps in machine
+//! code after it came have a floor in tests/differential.toml (`[late]`).
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+
+use cig_native::format::Section;
+use cig_native::Rule;
+
+use super::{
+    as_a_user_runs_it, canon, copy_tree, engines, generated, journals, native_line, report, run,
+    run_folders, tree, warmed_way, what_warm_said, Case, Outcome, Said, Sandbox, Tally, Tools,
+    Unit, WarmedWay,
+};
+
+/// The steps `DIFF_LATE=all` has native code come at, one after the other,
+/// before it goes on in longer strides.
+const EACH: u64 = 300;
+
+/// The scripts native code came to while they ran, each counted once.
+#[derive(Default, Clone, Copy)]
+pub struct Late {
+    /// The scripts with such runs.
+    pub scripts: usize,
+    /// The runs it came in, over both builds.
+    pub came: usize,
+    /// Of those, the ones that counted steps in machine code afterwards, or
+    /// had a call run a typed entry.
+    pub inside: usize,
+    /// The scripts with one of those.
+    pub entered: usize,
+}
+
+impl Late {
+    pub fn add(&mut self, later: Late) {
+        self.scripts += later.scripts;
+        self.came += later.came;
+        self.inside += later.inside;
+        self.entered += later.entered;
+    }
+}
+
+/// `DIFF_LATE`: how many of the first steps native code comes at one by one,
+/// or `None` where these rows are not made. They are the warmed way's: where
+/// that is left out, or its runs are told to load nothing, so are they.
+pub fn asked() -> Option<u64> {
+    let each = match std::env::var("DIFF_LATE").ok().as_deref().map(str::trim) {
+        None | Some("1") => 0,
+        Some("all") => EACH,
+        Some("0") => return None,
+        Some(other) => panic!("DIFF_LATE is `{other}`: 0, 1 or all"),
+    };
+    matches!(warmed_way(), WarmedWay::Beside | WarmedWay::Only).then_some(each)
+}
+
+/// The step after `stop` native code is to come at, where `each` step up to
+/// that one is asked for, with the one before it; `before` is the one before
+/// `stop`.
+fn next_stop(before: u64, stop: u64, each: u64) -> (u64, u64) {
+    match stop < each {
+        true => (stop, stop + 1),
+        // As without: the first of the series past it.
+        false if stop == each => {
+            let (mut a, mut b) = (1, 2);
+            while b <= each {
+                (a, b) = (b, a + b);
+            }
+            (a, b)
+        }
+        false => (stop, before + stop),
+    }
+}
+
+/// What this binary is started with to be [`every`]'s compiler: this, the
+/// real one's path, and what the real one is asked.
+const AS_THE_COMPILER: &str = "--as-the-compiler";
+
+/// A `cig-cherry` in `folder` that gives every function a body
+/// ([`as_the_compiler`]).
+fn every(tools: &Tools, folder: &Path) {
+    std::fs::create_dir_all(folder).expect("a folder for the compiler");
+    let me = std::env::current_exe().expect("this binary");
+    let script = format!(
+        "#!/bin/sh\nexec '{}' {AS_THE_COMPILER} '{}' \"$@\"\n",
+        me.display(),
+        tools.cherry.display()
+    );
+    let (at, new) = (folder.join("cig-cherry"), folder.join("new"));
+    // Renamed in, so that it is never open for writing when it is started.
+    std::fs::write(&new, script).expect("the compiler's launcher");
+    // These rows are made where native code loads, which is on Linux.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    std::fs::rename(&new, &at).expect("the compiler's launcher in its place");
+}
+
+/// This binary was started as [`every`]'s compiler: ask the real one, with a
+/// body for every function where it is to make any, and say what it answers,
+/// its section under the plan's rule. `None` where it was started as the suite.
+pub fn as_the_compiler() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != AS_THE_COMPILER {
+        return None;
+    }
+    let real = args.next().expect("the real compiler's path");
+    let asked: Vec<_> = args.collect();
+    let makes = asked
+        .first()
+        .is_some_and(|a| a == "entries" || a == "bodies");
+    let mut c = Command::new(real);
+    c.args(&asked)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if makes {
+        c.args(["--rule", "every"]);
+    }
+    let out = c.output().expect("the real compiler starts");
+    let code = out.status.code().and_then(|c| u8::try_from(c).ok());
+    let said = match (makes, code, out.stdout.is_empty()) {
+        (true, Some(0), false) => {
+            let mut section = Section::parse(&out.stdout).expect("a section");
+            section.rule = Rule::Loops;
+            section.to_bytes().expect("the section again")
+        }
+        _ => out.stdout,
+    };
+    std::io::stdout().write_all(&said).expect("standard output");
+    Some(ExitCode::from(code.unwrap_or(1)))
+}
+
+/// What one run came to, all of it compared.
+#[derive(PartialEq, Debug, Default)]
+struct Came {
+    out: Vec<Outcome>,
+    files: String,
+    journals: String,
+}
+
+/// The rows of one case (see the module's own words): one for each build.
+/// `root` is the case's sandbox, with the work tree in `work` and the home in
+/// `home`, and `each` is [`asked`]'s.
+pub fn native_code_comes_at_any_step(
+    tools: &Tools,
+    case: &Case,
+    sandbox: &Sandbox<'_>,
+    root: &Path,
+    script_name: &str,
+    each: u64,
+    tally: &mut Tally,
+) {
+    let Some(step) = case
+        .runs
+        .iter()
+        .find(|r| r.steps.len() == 1 && r.modes.iter().any(|m| m == "run"))
+        .map(|r| &r.steps[0])
+        .filter(|s| s.light.is_none())
+    else {
+        return;
+    };
+    let (work, home) = (root.join("work"), root.join("home"));
+    let (stats, launcher) = (root.join("late-stats"), root.join("late-cherry"));
+    let recorded = root.join("late.cigprof");
+    every(tools, &launcher);
+    // `cig` in this case's sandbox, as a user runs it.
+    let cig = || {
+        let mut c = Command::new(&tools.cig);
+        (sandbox.env)(&mut c);
+        c
+    };
+    let seen = |out: Outcome| -> (Came, Vec<String>) {
+        let order = run_folders(&home);
+        let came = Came {
+            out: canon(std::slice::from_ref(&out), false, false),
+            files: tree(&work),
+            journals: journals(&home, &order),
+        };
+        (came, engines(&home, &order))
+    };
+    // One run of the script, with a budget of so many steps where there is one.
+    let run_it = |mut c: Command, budget: Option<u64>| {
+        c.arg("run");
+        if let Some(steps) = budget {
+            c.args(["--max-steps", &steps.to_string()]);
+        }
+        seen(run(c.args([script_name, "--"]).args(&step.args)))
+    };
+    (sandbox.lay_out)();
+    let (want, _) = run_it(cig(), None);
+    // What that run sees, for the build with guesses.
+    (sandbox.lay_out)();
+    let mut c = cig();
+    c.arg("__feedback").arg("--profile").arg(&recorded);
+    run(c.args([script_name, "--"]).args(&step.args));
+    let mut counts = Late::default();
+    for (build, profile) in [("every body", None), ("on guesses", Some(&recorded))] {
+        if profile.is_some_and(|at| !at.is_file()) {
+            continue;
+        }
+        (sandbox.lay_out)();
+        let mut c = cig();
+        as_a_user_runs_it(&mut c, case);
+        let mut path = launcher.clone().into_os_string();
+        path.push(":/usr/bin:/bin");
+        c.env("PATH", path).args(["cherry", "warm"]);
+        if let Some(at) = profile {
+            c.arg("--profile").arg(at);
+        }
+        let warm = run(c.arg(script_name));
+        match what_warm_said(script_name, &warm) {
+            Ok(Said::Warmed { .. }) => {}
+            Ok(Said::Nothing(_)) => continue,
+            Err(why) => {
+                report(
+                    tally,
+                    &format!("{} (warmed for DIFF_LATE, {build})", case.script),
+                    false,
+                    || format!("cig cherry warm {why}: {warm:?}"),
+                );
+                continue;
+            }
+        }
+        let kept = root.join("late-home");
+        let _ = std::fs::remove_dir_all(&kept);
+        std::fs::rename(&home, &kept).expect("the warmed home put aside");
+        // A run whose code comes at step `at`, and what it said of that.
+        let late = |at: u64, budget: Option<u64>| {
+            (sandbox.lay_out)();
+            copy_tree(&kept, &home).expect("the warmed home put back");
+            let _ = std::fs::remove_file(&stats);
+            let mut c = cig();
+            as_a_user_runs_it(&mut c, case);
+            c.env("CIG_INTERNAL_NATIVE_AT", format!("1:{at}"))
+                .env("CIG_INTERNAL_NATIVE_STATS", &stats)
+                .env_remove("CIG_NATIVE");
+            let (got, engines) = run_it(c, budget);
+            let lines = std::fs::read_to_string(&stats).unwrap_or_default();
+            let line = match lines.lines().collect::<Vec<_>>()[..] {
+                [one] => native_line(one).filter(|line| line.refused == 0),
+                _ => None,
+            };
+            let wrong = match (&engines[..], line) {
+                ([on], Some(_)) if on == "vm" => None,
+                (_, None) => Some(format!("not one line with nothing refused: {lines:?}")),
+                _ => Some(format!("its record names the engine {engines:?}")),
+            };
+            (got, line, wrong)
+        };
+        let differs = |want: &Came, got: &Came| {
+            (got != want).then(|| {
+                format!("it does not end as the tree-walker does:\ntree-walker: {want:#?}\nit: {got:#?}")
+            })
+        };
+        let (mut came, mut inside) = (0, 0);
+        let mut wrong: Option<String> = None;
+        let (mut before, mut stop) = (1, 1);
+        while wrong.is_none() {
+            let (got, line, odd) = late(stop, None);
+            wrong = differs(&want, &got).or(odd);
+            let Some(line) = line.filter(|line| line.loaded) else {
+                // The run was over before it came.
+                break;
+            };
+            came += 1;
+            inside += usize::from(line.steps > 0 || line.unit == Unit::Ran);
+            if wrong.is_none() && stop > 1 {
+                (sandbox.lay_out)();
+                let (want, _) = run_it(cig(), Some(stop));
+                let (got, _, odd) = late(before, Some(stop));
+                wrong = differs(&want, &got).or(odd);
+                wrong = wrong
+                    .map(|why| format!("a budget of {stop}, native code from {before} on: {why}"));
+            }
+            (before, stop) = next_stop(before, stop, each);
+        }
+        counts.came += came;
+        counts.inside += inside;
+        report(
+            tally,
+            &format!(
+                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it)",
+                case.script
+            ),
+            wrong.is_none(),
+            || format!("native code came at step {stop}: {}", wrong.unwrap_or_default()),
+        );
+    }
+    counts.scripts = 1;
+    counts.entered = usize::from(counts.inside > 0);
+    tally.late.add(counts);
+    if !generated(case) {
+        tally.late_own.add(counts);
+    }
+}
+
+/// The steps the rows choose, before any script runs.
+pub fn knows_where_it_comes() {
+    let stops = |each: u64, n: usize| -> Vec<u64> {
+        let (mut before, mut stop) = (1, 1);
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(stop);
+            (before, stop) = next_stop(before, stop, each);
+        }
+        out
+    };
+    assert_eq!(stops(0, 9), [1, 2, 3, 5, 8, 13, 21, 34, 55]);
+    assert_eq!(stops(6, 10), [1, 2, 3, 4, 5, 6, 8, 13, 21, 34]);
+    assert_eq!(stops(8, 11), [1, 2, 3, 4, 5, 6, 7, 8, 13, 21, 34]);
+}

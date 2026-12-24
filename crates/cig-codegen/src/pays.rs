@@ -1060,12 +1060,16 @@ mod tests {
         assert_eq!(v.calls(HOT), None, "no sample outside its loop");
         let all = |_: u32, _: &[Ring]| true;
         let none = BTreeSet::new();
+        let frames = crate::body::Frames {
+            entered: &none,
+            running: &none,
+        };
         let bodied = crate::body::bodies_worth(
             &module,
             Arch::X86_64.into(),
             Mode::Promoted,
             &p,
-            &none,
+            frames,
             &all,
         )
         .expect("bodies");
@@ -1090,6 +1094,35 @@ mod tests {
         );
         assert!(w.compiled, "{w:?}");
         assert!(judged.pays, "{judged:?}");
+    }
+
+    /// A run that goes on while its code is made has a frame in the loop of
+    /// a function whose calls all go to its typed entry. The frame makes no
+    /// call any more: the function gets a body beside the entry, with a way
+    /// in at the loop's first pc, though no guess is held there.
+    #[test]
+    fn a_function_that_runs_has_a_way_into_its_loop_beside_its_typed_entry() {
+        const WORK: u32 = 1;
+        let lowered = lowered_of(
+            "pull work(n) {\n  roll t = 0\n  roll j = 0\n  while j < n {\n    t = (t * 31 + j) % 1000003\n    j += 1\n  }\n  snuff t\n}\nexhale work(60000000)\n",
+        );
+        let ((start, _), pc) = head(&module(&lowered), WORK, 0);
+        let p = profile(&lowered, QUANTUM, &[(WORK, pc, 10)]);
+        let made = |running: &[u32]| {
+            let running = running.iter().copied().collect();
+            let (arch, mode) = (Arch::X86_64, Mode::Promoted);
+            let (made, _) =
+                crate::script_section_running(&lowered, arch, mode, &p, &running).expect("made");
+            let bodies = made.section.bodies.iter();
+            let ways: Vec<_> = bodies.map(|b| (b.func, b.resumes.clone())).collect();
+            (made.section.entries.len(), ways)
+        };
+        assert_eq!(made(&[]), (1, vec![]));
+        // The top level runs too, and has no loop to get into.
+        assert_eq!(made(&[0]), (1, vec![]));
+        let (entries, ways) = made(&[0, WORK]);
+        assert_eq!(entries, 1);
+        assert_eq!(ways, [(WORK, vec![0, start])]);
     }
 
     /// A function whose saving does not clear what its code carries is
