@@ -66,6 +66,14 @@ warmed = 11
 ran = 11
 both = 1
 
+# The floor of the runs native code came to while they ran (DIFF_LATE,
+# `native_code_that_came_was_really_entered`): the fewest of the suite's own
+# scripts with a run that counted steps in machine code after it came. A run
+# whose code came and was never entered passes its row on its bytecode. Four
+# fifths of the count when it was set (88).
+[late]
+entered = 70
+
 # The floors of the builds from a profile (DIFF_PROFILE,
 # `builds_from_a_profile_really_compiled_guesses`). Each script is also
 # built by `cig-cherry` from the profile its own runs record (`seen`), and

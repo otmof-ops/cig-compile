@@ -149,14 +149,15 @@
 //! types `cig run` and nothing else: five runs, one after another, in one
 //! home that starts empty, each told to wait for what it leaves behind
 //! (`CIG_AUTO_LOWER=wait`, `CIG_WARM=wait`). A script of up to 4 KiB is
-//! the VM's from its first run, which keeps the module and is sampled;
-//! the second, where a function was sampled four times or more, asks this
-//! build's `cig-cherry` what pays (`--auto`) and keeps the answer; the
+//! the VM's from its first run, which keeps the module and is sampled. One
+//! that goes on for long asks this build's `cig-cherry` in that run what pays
+//! (`--auto`), and is in the answer before it ends; for a shorter one the
+//! second run asks, where a function was sampled four times or more. The
 //! others run on what was kept. A longer script has two runs on the
-//! tree-walker before that, the second of which keeps the module, so its
-//! fourth run asks and its fifth runs on what was kept. Every program of
-//! the bench set is short: the suite's own check, before it compares
-//! anything, runs one script at both lengths. Each of the five is one
+//! tree-walker before that, unless its first goes on and starts over on the
+//! VM. Every program of the bench set is short: the suite's own check, before
+//! it compares anything, runs scripts of both lengths that take each of these
+//! ways ([`knows_a_script_that_warms_itself`]). Each of the five is one
 //! row, held to one run on the tree-walker as a warmed run is: what it
 //! printed and exited with, the files it left, its record and journal,
 //! and the engine its record names (the one the script's length gives the
@@ -178,9 +179,17 @@
 //! floors in tests/differential.toml (`[self_warmed]`). `DIFF_WARMED=self` runs these rows alone, and
 //! `off-native` gives their runs `CIG_NATIVE=0` too: no run asks, and
 //! all three floors must fail.
+//!
+//! **Native code that comes while a script runs** (`DIFF_LATE`;
+//! otmof-ops/cig-script#256): wherever the warmed way runs, each script is
+//! also run with a body for every function coming in the middle of it, at one
+//! step after another ([`late`]). `0` leaves these runs out, `all` has it come
+//! at each of the first 300 steps.
 
 #[path = "differential/gen.rs"]
 mod gen;
+#[path = "differential/late.rs"]
+mod late;
 #[path = "differential/log.rs"]
 mod log;
 #[path = "differential/nested.rs"]
@@ -197,7 +206,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -207,7 +216,15 @@ struct Manifest {
     case: Vec<Case>,
     warmed: Floors,
     self_warmed: SelfFloors,
+    late: LateFloors,
     profiled: ProfiledFloors,
+}
+
+/// The floor of the runs native code came to (`DIFF_LATE`): the fewest of the
+/// suite's own scripts that may have one that went on in it.
+#[derive(Deserialize, Clone, Copy)]
+struct LateFloors {
+    entered: usize,
 }
 
 /// The floors of the scripts left to warm themselves: the fewest of the
@@ -622,6 +639,10 @@ struct Tally {
     cherry_own: Cherry,
     /// The scripts left to warm themselves.
     left_alone: SelfWarmed,
+    /// The scripts native code came to while they ran: all of them, and the
+    /// suite's own, which the floor is held to.
+    late: late::Late,
+    late_own: late::Late,
     /// The scripts built from a profile: all of them, and the suite's own,
     /// which the two floors are held to.
     profiled: Profiled,
@@ -666,11 +687,15 @@ impl Tally {
             cherry,
             cherry_own,
             left_alone,
+            late,
+            late_own,
             profiled,
             profiled_own,
             unwritten,
             lines: _,
         } = later;
+        self.late.add(late);
+        self.late_own.add(late_own);
         self.left_alone.add(left_alone);
         self.cherry.add(cherry);
         self.cherry_own.add(cherry_own);
@@ -686,7 +711,17 @@ impl Tally {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
+    match late::as_the_compiler() {
+        Some(code) => code,
+        None => {
+            suite();
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn suite() {
     let Some(src) = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from) else {
         println!("differential: CIGSCRIPT_SRC is not set; skipped (set it to a CigScript checkout of the version cigcompile pins)");
         return;
@@ -723,6 +758,8 @@ fn main() {
         knows_a_build_that_leaves_some_out(&tools);
     }
     let warmed = warmed_way();
+    late::knows_where_it_comes();
+    let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
     if warmed != WarmedWay::Out {
         knows_a_warmed_run(&tools);
@@ -924,6 +961,16 @@ fn main() {
             }
         }
     }
+    // A run whose native code came and was never entered says what the
+    // tree-walker says too, on its bytecode.
+    let late_floor = manifest().late.entered;
+    let late_floored = floored && late;
+    if late_floored && tally.late_own.entered < late_floor {
+        tally.failed.push(format!(
+            "native_code_that_came_was_really_entered: {} of the suite's own scripts had a run that went on in it, and the floor is {late_floor} (tests/differential.toml)",
+            tally.late_own.entered
+        ));
+    }
     // A build from a profile that compiled no guess is the build with a
     // body for every function, and passes every row that one passes. So
     // the scripts whose profile changed the code `cig-cherry` made have a
@@ -1020,6 +1067,19 @@ fn main() {
                 format!(" (the floor is {})", self_floors.both)
             } else {
                 String::new()
+            }
+        );
+    }
+    if tally.late.scripts > 0 {
+        println!(
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it; of the suite's own scripts {} had such a run{}",
+            tally.late.scripts,
+            tally.late.came,
+            tally.late.inside,
+            tally.late_own.entered,
+            match late_floored {
+                true => format!(" (the floor is {late_floor})"),
+                false => String::new(),
             }
         );
     }
@@ -2163,6 +2223,21 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             );
         }
     }
+    if let (true, false, Some(each)) = (lowered, only_budgets, late::asked()) {
+        let sandbox = Sandbox {
+            lay_out: &lay_out,
+            env: &env,
+        };
+        late::native_code_comes_at_any_step(
+            tools,
+            case,
+            &sandbox,
+            sb.path(),
+            &script_name,
+            each,
+            tally,
+        );
+    }
     for (by, said) in back_ends.iter().zip(&said) {
         let Some(said) = said else { continue };
         let runs = seen[by.nth].borrow();
@@ -3069,7 +3144,8 @@ fn drop_own(run: &mut serde_json::Value) {
 }
 
 /// The engine each run's record names, in the order the runs were made:
-/// `tree`, `vm`, or what the record holds when it is neither.
+/// `tree`, `vm`, [`STARTED_OVER`] for a run that was on both, or what the
+/// record holds when it is none of them.
 fn engines(home: &Path, order: &[String]) -> Vec<String> {
     order
         .iter()
@@ -3077,9 +3153,13 @@ fn engines(home: &Path, order: &[String]) -> Vec<String> {
             std::fs::read_to_string(home.join("runs").join(name).join("run.json")).ok()
         })
         .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .map(|record| match record["engine"]["engine"].as_str() {
-            Some(engine) => engine.to_string(),
-            None => record["engine"].to_string(),
+        .map(|record| {
+            let ran = &record["engine"];
+            match (ran["engine"].as_str(), ran["started_over"].is_null()) {
+                (Some(engine), true) => engine.to_string(),
+                (Some(engine), false) => format!("tree, then {engine}"),
+                (None, _) => ran.to_string(),
+            }
         })
         .collect()
 }
@@ -3843,6 +3923,10 @@ const TRIAL_RUNS: usize = 12;
 /// stops the suite there.
 const LOWERED_AT_ONCE: usize = 4096;
 
+/// What [`engines`] says of a run that began on the tree-walker and started
+/// over on the VM (cig-script's decision 0016).
+const STARTED_OVER: &str = "tree, then vm";
+
 /// How many of its first runs a script of `len` bytes has on the
 /// tree-walker, in a home that never saw it.
 fn runs_before_the_vm(len: usize) -> usize {
@@ -3895,7 +3979,7 @@ fn differs_from_the_tree_walker(
     reference: &RunSeen,
     seen: &RunSeen,
     k: usize,
-    want: &str,
+    right: &[&str],
     expect: Option<&str>,
 ) -> String {
     let canon_of = |seen: &RunSeen| {
@@ -3922,10 +4006,12 @@ fn differs_from_the_tree_walker(
             reference.journal, seen.journal
         );
     }
-    if seen.engines != [want] {
+    let ran = seen.engines.first().filter(|_| seen.engines.len() == 1);
+    if !ran.is_some_and(|ran| right.contains(&ran.as_str())) {
         why += &format!(
-            "its record names {:?}, and {want} is right for run {k}\n",
-            seen.engines
+            "its record names {:?}, and {} is right for run {k}\n",
+            seen.engines,
+            right.join(" or ")
         );
     }
     if let Some(want) = expect.filter(|_| cfg!(unix)) {
@@ -3952,7 +4038,7 @@ fn row_of_a_trial(
     let mut wrong = Vec::new();
     for (k, seen) in trial.iter().enumerate() {
         let k = SELF_RUNS + k + 1;
-        let why = differs_from_the_tree_walker(reference, seen, k, "vm", expect);
+        let why = differs_from_the_tree_walker(reference, seen, k, &["vm"], expect);
         if !why.is_empty() {
             wrong.push(why);
         }
@@ -3981,7 +4067,9 @@ fn row_of_a_trial(
 /// journal, the `.expect` file where there is one, and the engine, which
 /// is the tree-walker's in the first `on_tree` runs
 /// ([`runs_before_the_vm`]) and the VM's after them where the tin kept a
-/// module (`lowered`). Then one row for what the runs said of native
+/// module (`lowered`). One of the first that goes on for long starts over on
+/// the VM ([`STARTED_OVER`]), which keeps the module: the runs after it are
+/// the VM's. Then one row for what the runs said of native
 /// code, unless they were told to load none (`off_native`).
 fn rows_of_a_script_left_alone(
     script: &str,
@@ -3992,13 +4080,15 @@ fn rows_of_a_script_left_alone(
     off_native: bool,
 ) -> Vec<(String, bool, String)> {
     let mut rows = Vec::new();
+    let over = runs.iter().position(|r| r.engines == [STARTED_OVER]);
+    let on_tree = over.map_or(on_tree, |over| on_tree.min(over + 1));
     for (k, seen) in runs.iter().enumerate() {
-        let want = if k < on_tree || !lowered {
-            "tree"
-        } else {
-            "vm"
+        let right: &[&str] = match (lowered, k < on_tree) {
+            (false, _) => &["tree"],
+            (true, true) => &["tree", STARTED_OVER],
+            (true, false) => &["vm"],
         };
-        let why = differs_from_the_tree_walker(reference, seen, k + 1, want, expect);
+        let why = differs_from_the_tree_walker(reference, seen, k + 1, right, expect);
         rows.push((
             format!(
                 "{script} left to warm itself, run {} of {}",
@@ -4013,7 +4103,8 @@ fn rows_of_a_script_left_alone(
         return rows;
     }
     // What the runs said of native code. A compiler is asked by a run,
-    // which waits for it: what it kept is there from the next run on.
+    // which waits for it: what it kept is there for the run itself, where it
+    // goes on, and from the next run on in any case.
     let log: Vec<&str> = runs
         .iter()
         .flat_map(|r| r.warm_log.iter().map(String::as_str))
@@ -4027,23 +4118,27 @@ fn rows_of_a_script_left_alone(
         .map(|l| format!("a compiler a run started failed: {l}"))
         .collect();
     for (k, seen) in runs.iter().enumerate() {
-        let after_kept = kept_after.is_some_and(|at| k > at);
-        match (after_kept, seen.stats.is_empty()) {
-            (false, false) => wrong.push(format!(
+        let found = !seen.stats.is_empty();
+        let kept = kept_after.map(|at| k.cmp(&at));
+        let to_have_it = match kept {
+            Some(std::cmp::Ordering::Greater) => true,
+            // It asked, and went on or was over.
+            Some(std::cmp::Ordering::Equal) => found,
+            _ => false,
+        };
+        if found && !to_have_it {
+            wrong.push(format!(
                 "run {} found native code before any was kept: {:?}",
                 k + 1,
                 seen.stats
-            )),
-            (true, _) => {
-                if let Some(what) = wrong_with_a_warmed_run(&seen.stats) {
-                    wrong.push(format!(
-                        "run {}, after an entry was kept: {what}: {:?}",
-                        k + 1,
-                        seen.stats
-                    ));
-                }
-            }
-            (false, true) => {}
+            ));
+        }
+        if let Some(what) = wrong_with_a_warmed_run(&seen.stats).filter(|_| to_have_it) {
+            wrong.push(format!(
+                "run {}, with an entry kept: {what}: {:?}",
+                k + 1,
+                seen.stats
+            ));
         }
     }
     let name = match kept_after {
@@ -4326,8 +4421,32 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
         held(&on_tree, true),
         [true, true, false, false, false, true]
     );
+    // One that goes on for long starts over on the VM, whichever of a long
+    // script's first two it is, and the runs after it are the VM's.
+    let started_over = |mut runs: Vec<RunSeen>, at: usize| {
+        for seen in &mut runs[at + 1..] {
+            seen.engines = vec!["vm".to_string()];
+        }
+        runs[at].engines = vec![STARTED_OVER.to_string()];
+        runs
+    };
+    assert_eq!(held(&started_over(good(), 0), true), [true; 6]);
+    assert_eq!(held(&started_over(good(), 1), true), [true; 6]);
+    let mut late = started_over(good(), 0);
+    late[1].engines = vec!["tree".to_string()];
+    let second = [true, false, true, true, true, true];
+    assert_eq!(held(&late, true), second, "the module was kept");
+    let short = started_over(good(), 0);
+    let first = [false, true, true, true, true, true];
+    assert_eq!(held_from(&short, true, 0), first, "it is short");
+    // The run that has an entry kept may be in it before it ends.
+    let mut during = good();
+    during[3].stats = vec![line.to_string()];
+    assert_eq!(held(&during, true), [true; 6]);
     // What the runs said of native code is the sixth row's.
     let sixth = [true, true, true, true, true, false];
+    during[3].stats = vec![line.replace("refused=0", "refused=1")];
+    assert_eq!(held(&during, true), sixth, "refused where it came");
     for (what, spoil) in [
         (
             "an entry kept and a last run that found none",
@@ -4414,24 +4533,49 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
 const OWN_HOT: &str =
     "roll total = 0\nfor i in 0..400000 {\n  total += i * i % 7\n}\nexhale total\n";
 
+/// [`OWN_HOT`] with fewer turns: warm in every run, and over before a
+/// question to a compiler would pay.
+const OWN_MILD: &str =
+    "roll total = 0\nfor i in 0..60000 {\n  total += i * i % 7\n}\nexhale total\n";
+
 /// The suite's own check, before it compares anything, that a script
-/// left alone does have itself compiled, on a script of its own at two
-/// lengths. As it is, its five runs are all the VM's, the second starts
-/// a compiler that keeps an entry, and the fifth says in its stats line
-/// that it counted steps in native code. With comment lines before it
-/// that make it longer than cig lowers at once, the first two are the
-/// tree-walker's, the fourth starts the compiler, and the fifth says the
-/// same. All ten say what the tree-walker says. Told to load nothing
+/// left alone does have itself compiled: each of the ways there are to that
+/// (cig-script's decisions 0002, 0009, 0015 and 0016), on scripts of its own.
+///
+/// - One that goes on for long asks a compiler in its very first run, and is
+///   in what came before it ends.
+/// - So is one longer than cig lowers at once (comment lines before the same
+///   program), which starts over on the VM first.
+/// - One that is over before a question would pay asks as its second run ends,
+///   and its third runs on what was kept.
+/// - One that is longer and did something in its first run that is done once
+///   (a line of the log) stays on the tree-walker for two, and asks in its
+///   fourth.
+///
+/// Every run says what the tree-walker says, and each script's fifth says in
+/// its stats line that it counted steps in native code. Told to load nothing
 /// (`DIFF_WARMED=off-native`), no run starts a compiler and none finds
-/// native code. Without it a cig that warms nothing by itself, or a
+/// native code. Without this a cig that warms nothing by itself, or a
 /// compiler no run may start, would be a failed floor at the end of a
 /// run of everything, and under a filter no failure at all.
 fn knows_a_script_that_warms_itself(tools: &Tools, way: WarmedWay) {
     let line = "# a comment, which makes the script longer and its program no other\n";
-    let long = line.repeat(LOWERED_AT_ONCE / line.len() + 1) + OWN_HOT;
-    // How many of the runs are the tree-walker's, and which one asks.
-    for (source, on_tree, asks) in [(OWN_HOT, 0, 1), (&long, 2, 3)] {
-        assert_eq!(runs_before_the_vm(source.len()), on_tree);
+    let long = line.repeat(LOWERED_AT_ONCE / line.len() + 1);
+    let once = format!("{long}log.debug(\"a line of the log\")\n{OWN_MILD}");
+    let long = long + OWN_HOT;
+    let vm = ["vm"; SELF_RUNS];
+    let over = [STARTED_OVER, "vm", "vm", "vm", "vm"];
+    let tree = ["tree", "tree", "vm", "vm", "vm"];
+    // Where each of the runs is, which one asks, and whether that one has
+    // what it asked for before it ends.
+    for (source, runs_on, asks, during) in [
+        (OWN_HOT, vm, 0, true),
+        (&long, over, 0, true),
+        (OWN_MILD, vm, 1, false),
+        (&once, tree, 3, false),
+    ] {
+        let on_tree = runs_before_the_vm(source.len());
+        assert_eq!(on_tree, if runs_on == vm { 0 } else { 2 });
         let sb = tempfile::tempdir().expect("tempdir");
         let what = format!(
             "the suite's own hot script, {} bytes long, left to warm itself",
@@ -4466,6 +4610,17 @@ fn knows_a_script_that_warms_itself(tools: &Tools, way: WarmedWay) {
             );
             continue;
         }
+        let engines: Vec<&Vec<String>> = runs.iter().map(|r| &r.engines).collect();
+        assert!(
+            runs.iter().zip(runs_on).all(|(r, on)| r.engines == [on]),
+            "{what}: its runs were on {engines:?}, and each should have been on {runs_on:?}"
+        );
+        assert!(
+            !runs[asks].stats.is_empty() == during,
+            "{what}: its run {} asked a compiler, and {} be in what came before it ended: {stats:?}",
+            asks + 1,
+            if during { "should" } else { "could not" }
+        );
         assert!(
             runs[asks].warm_log == ["started", "ended Kept"]
                 && runs

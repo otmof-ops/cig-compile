@@ -6,6 +6,9 @@ name: fuzz
 #
 # #144: and the code generator's back ends run functions nobody wrote, new
 # ones every night, each held to the interpreter of the IR they are in.
+#
+# otmof-ops/cig-script#256: and a script's native code comes at each step of its
+# first 300, wherever the script is by then.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -95,3 +98,41 @@ jobs:
         with:
           name: units
           path: units-*.log
+
+  # A run can have its machine code made while it runs, and takes it wherever it
+  # is (cig-script's decision 0015). A pull request has it come at some steps of
+  # every script of the suite. Here it comes at each of the first 300, which is
+  # at every turn of every loop there is in them, with a body for every function
+  # and a step budget that ends right after: each run is held to the tree-walker.
+  # Fifteen programs of each kind nobody wrote are among the scripts, others
+  # every night; the log names the seed of one that differs.
+  every-step:
+    name: native code that comes at every step
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: the pinned CigScript
+        run: echo "CIGSCRIPT_REF=$(sed -nE 's/^cigscript = \{ git = "[^"]+", (tag|branch|rev) = "([^"]+)".*/\2/p' Cargo.toml)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/cig-script
+          ref: ${{ env.CIGSCRIPT_REF }}
+          path: cigscript-src
+      - name: every script, step by step
+        shell: bash
+        env:
+          NIGHT: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          of="$(( 500000 + NIGHT * 15 )):15"
+          DIFF_LATE=all DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=$of DIFF_TYPED_RANDOM=$of DIFF_NESTED_RANDOM=$of \
+            CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test differential 2>&1 | tee every-step.log |
+            grep -E '^(DIFFERS|differential:|  native code that came|  DIFFERS)'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: every-step
+          path: every-step.log
