@@ -877,6 +877,7 @@ pub fn body_section_auto(
     if profile.quantum == 0 {
         let nothing = BodySection {
             bytes: empty_section(to.arch, hash).to_bytes()?,
+            code: 0,
             report: Vec::new(),
         };
         return Ok((nothing, Judged::no_volume()));
@@ -903,6 +904,7 @@ pub fn body_section_auto(
     Ok((
         BodySection {
             bytes: section.to_bytes()?,
+            code: section.code.len(),
             report,
         },
         judged,

@@ -90,6 +90,12 @@
 //! module); 4 the generator failed on it, or the lowering did; 1
 //! standard input or standard output failed.
 
+// cig's heap and its copies, on a static build: what the interpreter needs
+// of an allocator a compiler needs as much.
+cig_heap::take!();
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+cig_copy::take!();
+
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
@@ -635,12 +641,11 @@ fn guarded<T>(generate: impl FnOnce() -> Result<T, cig_codegen::Error>) -> Resul
 /// The report: a line a function, then the totals.
 fn told(made: &cig_codegen::BodySection) -> String {
     let mut text = String::new();
-    let (mut with_body, mut code) = (0usize, 0u64);
+    let mut with_body = 0usize;
     for o in &made.report {
         match o.compiled {
             true => {
                 with_body += 1;
-                code += u64::from(o.code_bytes);
                 text.push_str(&format!(
                     "fn{} body {}{}\n",
                     o.func,
@@ -657,8 +662,9 @@ fn told(made: &cig_codegen::BodySection) -> String {
         }
     }
     text.push_str(&format!(
-        "total bodies {with_body} functions {} bytes {code}\n",
-        made.report.len()
+        "total bodies {with_body} functions {} bytes {}\n",
+        made.report.len(),
+        made.code
     ));
     text
 }

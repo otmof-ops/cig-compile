@@ -150,7 +150,7 @@ One machine is finished before the next is begun. That is what the studies of ot
 
 ### 9. The gates are #144's
 
-Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them: [0016](0016-our-own-on-x86-64.md). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
 
 **What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 

@@ -137,6 +137,8 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Guesses in the generator](docs/decisions/0010-guesses-in-the-generator.md) | see which guesses native code is compiled with from what a script was seen to do, where a held one leaves, and how a profile comes in |
 | [A value inside a value](docs/decisions/0013-a-value-inside-a-value.md) | see how native code reads `rows[i].x` and `grid[y][x]` where they lie, what it keeps of a row from one statement to the next, and what ends that |
 | [A call that is seldom made](docs/decisions/0014-a-seldom-call-keeps-the-registers.md) | see why native code keeps its values in registers over the calls it hardly ever makes, and which calls those are |
+| [cig's own back end](docs/decisions/0011-our-own-back-end.md) | see how cig came to make its own machine code, what each step of it showed, and what was tried and is not there |
+| [cig's own back end on x86-64](docs/decisions/0016-our-own-on-x86-64.md) | see the gates it passed against Cranelift before it became the default there, with their measurements |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in

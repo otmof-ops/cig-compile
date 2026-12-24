@@ -3,6 +3,9 @@ name: fuzz
 # #16: the front end is the first reader of code that may come from someone
 # else; every night, each target runs under libFuzzer, seeded with the
 # pinned CigScript's own scripts. A crash is kept as an artifact.
+#
+# #144: and the code generator's back ends run functions nobody wrote, new
+# ones every night, each held to the interpreter of the IR they are in.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -45,3 +48,50 @@ jobs:
         with:
           name: crash-${{ matrix.target }}
           path: fuzz/artifacts
+
+  # A defect of a back end shows once in some hundred thousand functions, or in
+  # some millions (decision 0011, "What there is"): a pull request runs 400, and
+  # a night some ten million. A night's are its own: the run's number says where
+  # they begin.
+  #
+  # A log that ends in `unit <n>` names one that differs. This makes it small:
+  #   CIG_IR_FROM=<n> cargo test --release -p cig-codegen --lib a_unit_is_made_small -- --ignored --nocapture
+  units:
+    name: random functions, by both back ends
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: the tests, built once
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p cig-codegen --lib --no-run --message-format=json |
+            jq -r 'select(.executable != null and .target.name == "cig_codegen") | .executable' > units.txt
+          [ "$(wc -l < units.txt)" = 1 ] || { echo "::error::not one test binary: $(cat units.txt)"; exit 1; }
+      - name: tonight's functions
+        shell: bash
+        env:
+          NIGHT: ${{ github.run_number }}
+        run: |
+          bin=$(cat units.txt); from=$(( 1000000000 + NIGHT * 20000000 ))
+          # one TEST FIRST COUNT: one process, its log beside the others.
+          one() { CIG_IR_FROM=$2 CIG_IR_UNITS=$3 "$bin" --exact "ir::held::$1" --nocapture > "units-$1-$2.log" 2>&1 & }
+          # cig's own back end three times, and the passes before it.
+          for n in 0 1 2; do one our_own_does_what_the_ir_says $(( from + n * 2500000 )) 2500000; done
+          one a_folded_function_does_what_it_did $(( from + 7500000 )) 2500000
+          wait
+          # Cranelift, the reference, takes three times as long for one.
+          for n in 0 1 2 3; do one cranelift_does_what_the_ir_says $(( from + n * 400000 )) 400000; done
+          wait
+          # A process that ran no test, or died, has no such line.
+          ok=$(grep -l '^test result: ok. 1 passed' units-*.log | wc -l)
+          tail -n 4 units-*.log
+          [ "$ok" = 8 ] || { echo "::error::$ok of 8 processes ended well"; exit 1; }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: units
+          path: units-*.log

@@ -307,9 +307,13 @@ fn versions_are_this_builds_constants() {
         assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
     }
     let mut made_by = vec![("backend", format!("cranelift {cranelift}"))];
-    if cfg!(target_arch = "x86_64") {
-        made_by.push(("backend", format!("own {own}")));
-    }
+    let taken = match cfg!(target_arch = "x86_64") {
+        true => {
+            made_by.push(("backend", format!("own {own}")));
+            own
+        }
+        false => cranelift,
+    };
     let want = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
@@ -319,7 +323,7 @@ fn versions_are_this_builds_constants() {
         ("section", cig_native::VERSION.to_string()),
         ("interface", cig_native::INTERFACE.to_string()),
         ("profile", profile::FORMAT.to_string()),
-        ("generator", cranelift),
+        ("generator", taken),
         ("arch", "x86-64 aarch64".to_string()),
         ("auto", "1".to_string()),
     ];
@@ -856,7 +860,9 @@ fn a_closed_standard_output_is_a_quiet_exit() {
     /// Twice what a pipe holds on Linux and on macOS.
     const LONGER_THAN_A_PIPE: usize = 128 * 1024;
     let module = module_of(&long_script());
+    // By the back end that takes the most bytes for it.
     let every = ["bodies", "--arch", name(host()), "--rule", "every"];
+    let every = [&every[..], &["--backend", "cranelift"]].concat();
     let read = cherry(&every, &module);
     assert!(
         answer(&read).len() > LONGER_THAN_A_PIPE,

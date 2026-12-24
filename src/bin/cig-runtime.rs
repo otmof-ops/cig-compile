@@ -73,6 +73,12 @@ mod counting {
 #[global_allocator]
 static COUNTING: counting::Counting = counting::Counting;
 
+// The heap and the copies `cig`'s own static build has.
+#[cfg(not(feature = "alloc-count"))]
+cig_heap::take!();
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+cig_copy::take!();
+
 fn main() {
     #[cfg(feature = "alloc-count")]
     counting::arm();

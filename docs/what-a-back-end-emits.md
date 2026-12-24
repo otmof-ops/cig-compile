@@ -7,7 +7,7 @@ The whole of what a code generator for stage c has to give on a target before it
 
 **How to read it.** "x86-64" and "aarch64" are Linux, and say what the Cranelift back end gives today: **yes**, **no**, or **n/a**. A back end that says **no** where Cranelift says **yes** is not complete there. A row that is **no** for both is owed by both, and holds no default back until it is made. The last column is what fails when the row is wrong.
 
-**cig's own back end** ([decision 0011](decisions/0011-our-own-back-end.md)) gives on x86-64 what this list says Cranelift gives there: the differential suite and the tests named here pass with it as the default. It has no code for aarch64 yet. It becomes the default nowhere before the gates of #144 are met.
+**cig's own back end** ([decision 0011](decisions/0011-our-own-back-end.md)) gives on x86-64 what this list says Cranelift gives there, and makes the code there since [decision 0016](decisions/0016-our-own-on-x86-64.md): the differential suite and the tests named here run with it, and the suite with both. It has no code for aarch64 yet.
 
 ## 1. What it makes
 

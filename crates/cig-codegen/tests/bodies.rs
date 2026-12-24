@@ -16,6 +16,7 @@
 //! to the interpreter.
 
 use cig_codegen::{bodies, bodies_as, bodies_declining, bodies_from, Mode, Profile, Rule};
+use cig_codegen::{BackEnd, For};
 use cig_native::profile::{self, Seen};
 use cig_native::tagset::TagSet;
 use cig_native::Arch;
@@ -1323,7 +1324,9 @@ fn a_loop_of_proven_arithmetic_gets_a_body_entered_at_the_loop() {
     let r = &out.report[0];
     assert!(r.compiled && r.why.is_empty());
     assert_eq!(r.inline, (3, 9), "the loop's three instructions of nine");
-    assert_eq!(r.code_bytes as usize, out.code.len());
+    // What follows it is there to round the end.
+    let after = &out.code[r.code_bytes as usize..];
+    assert!(after.len() < 32, "{} bytes after it", after.len());
 }
 
 #[test]
@@ -1396,19 +1399,13 @@ fn the_same_input_gives_the_same_bytes_for_either_machine_on_every_host() {
         })
     }
     let m = sum_loop();
-    for (arch, len, print) in [
-        (Arch::X86_64, X86_64_SUM_LOOP.0, X86_64_SUM_LOOP.1),
-        (Arch::Aarch64, AARCH64_SUM_LOOP.0, AARCH64_SUM_LOOP.1),
-    ] {
-        let a = bodies(&m, Rule::Loops, arch).expect("bodies");
-        let b = bodies(&m, Rule::Loops, arch).expect("bodies");
-        assert_eq!(a.code, b.code, "{arch:?}: twice the same");
+    for (to, held) in EACH.into_iter().zip(SUM_LOOP) {
+        let a = bodies(&m, Rule::Loops, to).expect("bodies");
+        let b = bodies(&m, Rule::Loops, to).expect("bodies");
+        assert_eq!(a.code, b.code, "{to:?}: twice the same");
         assert_eq!(a.bodies, b.bodies);
-        assert_eq!(
-            (a.code.len(), fnv(&a.code)),
-            (len, print),
-            "{arch:?}: the generator's bytes changed"
-        );
+        let made = (a.code.len(), fnv(&a.code));
+        assert_eq!(made, held, "{to:?}: the generator's bytes changed");
     }
     let arm = bodies(&m, Rule::Loops, Arch::Aarch64).expect("bodies");
     assert_eq!(arm.code.len() % 4, 0, "whole instructions");
@@ -1526,9 +1523,26 @@ fn jump_on(op: Op) -> Module {
 }
 
 /// The bodies of `m` with every function given one, from `profile`.
-fn every(m: &Module, arch: Arch, profile: Option<&Profile>) -> cig_codegen::Bodies {
-    bodies_from(m, Rule::Every, arch, Mode::Promoted, profile).expect("bodies")
+fn every(m: &Module, to: impl Into<For>, profile: Option<&Profile>) -> cig_codegen::Bodies {
+    bodies_from(m, Rule::Every, to, Mode::Promoted, profile).expect("bodies")
 }
+
+/// Cranelift, for a machine.
+const fn by_cranelift(arch: Arch) -> For {
+    let by = BackEnd::Cranelift;
+    For { arch, by }
+}
+
+/// Each back end for each machine it makes code for: Cranelift for x86-64
+/// and for aarch64, and cig's own for x86-64.
+const EACH: [For; 3] = [
+    by_cranelift(Arch::X86_64),
+    by_cranelift(Arch::Aarch64),
+    For {
+        arch: Arch::X86_64,
+        by: BackEnd::Own,
+    },
+];
 
 /// [`every`], with every register kept in the frame: no register is
 /// held, on a proof or on a guess.
@@ -2070,10 +2084,11 @@ fn unknown_operands(name: &str) -> Module {
 fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
     let made = WITH_NO_PROFILE.map(|(name, _, _)| {
         let m = unknown_operands(name);
-        let [x86_64, aarch64] = [Arch::X86_64, Arch::Aarch64].map(|arch| {
-            let none = every(&m, arch, None).code;
-            let plain = bodies_as(&m, Rule::Every, arch, Mode::Promoted).expect("bodies");
-            assert_eq!(plain.code, none, "{name} for {arch:?}");
+        // Cranelift was all there was before there were profiles.
+        let [x86_64, aarch64, _] = EACH.map(|to| {
+            let none = every(&m, to, None).code;
+            let plain = bodies_as(&m, Rule::Every, to, Mode::Promoted).expect("bodies");
+            assert_eq!(plain.code, none, "{name} for {to:?}");
             (none.len(), fingerprint(&none))
         });
         (name, x86_64, aarch64)
@@ -2090,14 +2105,15 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 const GENERATOR: &str = "0.3.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
-/// body for every function: the length and fingerprint for x86-64 and
-/// for aarch64. Both arguments are held as ints from the landing on
+/// body for every function: the length and fingerprint, as each of
+/// [`EACH`] makes it. Both arguments are held as ints from the landing on
 /// (decision 0010, section 1), and a way out stores the ones that are
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
-const GUESSED_ADD: [(usize, u64); 2] = [
+const GUESSED_ADD: [(usize, u64); 3] = [
     (1041, 10_368_309_849_198_565_790),
     (920, 12_560_656_940_980_530_423),
+    (832, 3_348_277_553_168_769_212),
 ];
 
 #[test]
@@ -2118,19 +2134,23 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
     assert_ne!(GENERATOR, "0.1.0");
     let m = two_args(Op::ADD);
     let p = profile_of(0, vec![(0, operands(TagSet::INT, TagSet::INT))]);
-    for (arch, want) in [Arch::X86_64, Arch::Aarch64].into_iter().zip(GUESSED_ADD) {
-        let code = every(&m, arch, Some(&p)).code;
+    for (to, want) in EACH.into_iter().zip(GUESSED_ADD) {
+        let code = every(&m, to, Some(&p)).code;
         assert_eq!(
             (code.len(), fingerprint(&code)),
             want,
-            "{arch:?}: what a guess compiles to changed, and the generator's version moves with it"
+            "{to:?}: what a guess compiles to changed, and the generator's version moves with it"
         );
     }
 }
 
-/// `sum_loop` under `Rule::Loops`: the body's length and fingerprint.
-const X86_64_SUM_LOOP: (usize, u64) = (1332, 14_154_512_064_447_684_155);
-const AARCH64_SUM_LOOP: (usize, u64) = (1180, 931_918_840_472_897_163);
+/// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
+/// each of [`EACH`] makes it.
+const SUM_LOOP: [(usize, u64); 3] = [
+    (1332, 14_154_512_064_447_684_155),
+    (1180, 931_918_840_472_897_163),
+    (1088, 16_023_961_490_781_141_856),
+];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
 /// frame, with a host that records what the body asks of the runtime.

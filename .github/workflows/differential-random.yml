@@ -105,6 +105,8 @@ jobs:
           # recorded, one that lies at every operand site, and one a held guess at a time is lied
           # about, with a body for every function and as the plan builds it, where native code loads.
           if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan; fi
+          # And each of them by cig's own back end and by Cranelift (#144).
+          if [ "$RUNNER_OS $(uname -m)" = "Linux x86_64" ]; then export DIFF_BACKENDS=own,cranelift; fi
           case "$COUNT" in
             '' | *[!0-9]*) echo "::error::programs to run is not a whole number: '$COUNT'"; exit 1 ;;
           esac

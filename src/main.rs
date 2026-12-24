@@ -41,6 +41,12 @@ use cigscript::cli::Ctx;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+// cig's heap and its copies, on a static build: what the interpreter needs
+// of an allocator a compiler needs as much.
+cig_heap::take!();
+#[cfg(all(target_arch = "x86_64", target_env = "musl"))]
+cig_copy::take!();
+
 #[derive(Parser)]
 #[command(
     name = "cigcompile",

@@ -5,9 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **cig has a back end of its own for x86-64** (#144; decision 0011, steps O3a
-  to O3c). Nobody gets it who does not ask: Cranelift still makes the code of
-  every build and every warmed script.
+- **x86-64's machine code is made by a back end of cig's own** (#144; decisions
+  0011 and 0016), for every build and every warmed script. It has passed the
+  four gates the issue sets. Cranelift stays beside it: for aarch64, as what
+  you can go back to (`--backend cranelift`), and as what it is held to in CI
+  and every night.
   - **You choose with `--backend auto|cranelift|own`**, on `cigcompile build`
     and on `cig cherry warm`, or with `CIG_BACKEND` for one run. `auto` is the
     default. The program's record names what made its machine code, `cigcompile
@@ -15,8 +17,9 @@ project follows semantic versioning.
     target has, and `cig-cherry --versions` has a line for each.
   - Over 43 programs its code takes 6.6% fewer cycles than Cranelift's and
     10.4% fewer instructions, in 0.57 of the bytes, and in 0.43 with a body
-    for every function. Compiling a script takes 0.66 of the cycles,
-    everything counted.
+    for every function. Compiling takes 0.58 and 0.44 of the cycles,
+    everything counted. `cig bench` finds 38 of 75 built programs faster and
+    none slower.
   - It is one pass over the IR, with an encoder of its own. A loop's most used
     variables have a register for the whole loop, a value has one for as long
     as what the registers hold is known, and the block for an answer that
@@ -32,11 +35,17 @@ project follows semantic versioning.
     and every jump is as short as its way.
   - It does what the interpreter does over the whole differential suite, with
     a body for every function, from profiles that tell the truth and from ones
-    that lie, and warmed: 10,681 comparisons, none different. Neither are eight
-    million units of random functions, which step aside into cold blocks and
-    come back as cig's own code does.
+    that lie, and warmed. No random function shows a difference either, in 24
+    CPU hours of them, which step aside into cold blocks and come back as
+    cig's own code does.
   - A frame larger than a page is touched page by page, and a test says so of
     both back ends.
+- **The compiler has cig's heap** (otmof-ops/cig-script#381). The static
+  `cigcompile` and `cig-cherry` for Linux ran on musl's allocator, which gives
+  every large block back and asks for it again, and on musl's `memcpy`. They
+  have what `cig` itself has had for a while. Compiling cigo's 20,664 lines
+  takes 0.60 of the machine's cycles, `nbody` 0.57, and 75 mostly tiny
+  programs 0.84 in the mean.
 - **Between what knows cig and what makes machine code lies an IR of our own**
   (#144; decision 0011, steps O2a and O2b). It is the first step to a back
   end of cig's own, and nothing a user has changes: over 214 scripts, for both

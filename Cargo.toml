@@ -13,10 +13,13 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "e1b15927a3f4c364eb7fada061a79861f4e281e0" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "e1b15927a3f4c364eb7fada061a79861f4e281e0" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+# The heap of cig's static builds, and their `memcpy`.
+cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
+cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "410bea76e752cfcbc3e84e2a394fcc4aced454ee" }
 
 [package]
 name = "cigcompile"
@@ -63,6 +66,10 @@ alloc-count = []
 [dependencies]
 cigscript = { workspace = true }
 cig-native = { workspace = true }
+# What cig's static builds have for a heap (musl's allocator took a third of
+# a compile), taken by each binary here with one line. Nothing on a target
+# that is not musl.
+cig-heap = { workspace = true }
 # The code generator for stage c: typed functions of the IR to machine code.
 cig-codegen = { path = "crates/cig-codegen" }
 # `.cigar` files and `--strength` (cigar-script#7): the checker and lowering
@@ -82,6 +89,10 @@ regex = "1"
 # `bench/auto.toml`, the known gaps of the auto gate (already compiled in by
 # cigscript, with these features).
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+# `memcpy` and `memmove` for the static x86_64 build (`build.rs`).
+[target.'cfg(all(target_arch = "x86_64", target_env = "musl"))'.dependencies]
+cig-copy = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # wait4, for a benchmark's peak resident set (already compiled in by cigscript).
@@ -109,6 +120,12 @@ opt-level = 3
 # `cig-cherry --versions` hashes its own file, 74 MB in a debug build: 2.8
 # seconds, of the ten that `cig` waits for the answer.
 [profile.dev.package.blake3]
+opt-level = 3
+
+# Under the linker's wrap a call of `memcpy` in this crate would be a call of
+# itself, and an unoptimised build moves a value by one: it is optimised in
+# every profile, as cig-script builds it.
+[profile.dev.package.cig-copy]
 opt-level = 3
 
 [profile.release]

@@ -949,6 +949,8 @@ pub struct BodySection {
     /// The section as [`cig_native::Section::to_bytes`] writes it; empty
     /// when no function got a body.
     pub bytes: Vec<u8>,
+    /// How many bytes of it are machine code.
+    pub code: usize,
     /// One outcome per function of the module, in pre-order.
     pub report: Vec<BodyOutcome>,
 }
@@ -1008,6 +1010,7 @@ pub fn body_section_as(
     if made.bodies.is_empty() {
         return Ok(BodySection {
             bytes: Vec::new(),
+            code: 0,
             report,
         });
     }
@@ -1023,6 +1026,7 @@ pub fn body_section_as(
     made.join(&mut section)?;
     Ok(BodySection {
         bytes: section.to_bytes()?,
+        code: section.code.len(),
         report,
     })
 }

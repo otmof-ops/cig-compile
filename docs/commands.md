@@ -110,7 +110,7 @@ Flags:
 | `--check` | parse and check; write nothing, need no runtime |
 | `--emit cir \| cir-opt` | the verified IR instead of a program; see [IR and passes](#ir-and-passes) |
 | `--stage a \| b \| c` | Without the flag a build makes the fastest program it can: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a` for a script that does not lower. `c`: native code, or an error. It is refused (`E1011`) where the target loads no native code or the runtime runs none; a script with nothing that would run faster as native code is the stage `b` program, with a note. `b`: the program runs the bytecode its script lowers to on cig's VM, and a script that does not lower is refused (`E1010`) naming the construct and its line. `a`: it runs its script on the tree-walker. See [stages](#stages) |
-| `--backend auto \| cranelift \| own` | what makes a stage `c` program's machine code: Cranelift, or the back end of cig's own ([decision 0011](decisions/0011-our-own-back-end.md)), which makes it for x86-64. `auto`, the default, takes the one `cigcompile targets` lists first for the target. The program's record names it, and [`verify`](#cigcompile-verify) compiles again with it. One that makes no code for the target is refused (exit 3) before a runtime is looked for. Without the flag `CIG_BACKEND` says it, for one run |
+| `--backend auto \| cranelift \| own` | what makes a stage `c` program's machine code: the back end of cig's own ([decision 0011](decisions/0011-our-own-back-end.md)), which makes it for x86-64, or Cranelift, for both machines. `auto`, the default, takes the one `cigcompile targets` lists first for the target: cig's own on x86-64 ([decision 0016](decisions/0016-our-own-on-x86-64.md)), Cranelift on aarch64. The program's record names it, and [`verify`](#cigcompile-verify) compiles again with it. One that makes no code for the target is refused (exit 3) before a runtime is looked for. Without the flag `CIG_BACKEND` says it, for one run |
 | `--args direct` | every argument on the program's command line is its script's, flags included (`tool --version`), and the program takes no run flags: the build's name for what a script says with `pack { ".", own_flags: true }`. A script that says it needs no flag |
 | `--emit bc` | the bytecode the IR lowers to, verified and disassembled: what a stage `b` program carries; see [IR and passes](#ir-and-passes) |
 | `--emit oci` | the program, and beside it an OCI image of it; Linux targets only |
@@ -205,7 +205,7 @@ Every machine cig is released for, and the runtime cigcompile found for
 this one:
 
 ```
-x86_64-unknown-linux-musl        linux-x86_64     stage C  cranelift or own  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+x86_64-unknown-linux-musl        linux-x86_64     stage C  own or cranelift  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
 aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift         run on its own runner
 armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
 aarch64-apple-darwin             macos-aarch64    stage B                    run on its own runner  no box (E777, E763)
@@ -653,7 +653,7 @@ bytecode 3
 section 2
 interface 6
 profile 2
-generator cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
+generator cigcompile-0.6.0+cig-codegen-0.3.0+own
 arch x86-64 aarch64
 auto 1
 backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
@@ -667,8 +667,8 @@ version, its default level and the bytecode format a module must be
 of. `section` and `interface` are the `native` section's version and
 the version of what machine code and cig's VM share. `profile` is the
 format of the profiles `--profile` reads. `generator` is one word for
-what makes the code (this package's version, the code generator's and
-Cranelift's), `arch` lists the machines `--arch` takes, `auto` is the
+what makes the code (this package's version, the code generator's, and
+which back end, with its own version where it is Cranelift), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
 has no `--auto`). There is a `backend` line for each back end that
 makes code for the machine this runs on: its name, as `--backend` takes
@@ -686,8 +686,9 @@ function gets a body it writes nothing at all.
 
 - `--arch` names the machine the code is for. Either is compiled on
   any machine.
-- `--backend` names what makes the machine code: Cranelift, or the back
-  end of cig's own, which makes it for x86-64. One that makes none for
+- `--backend` names what makes the machine code: the back end of cig's
+  own, which makes it for x86-64 and does so there without the option, or
+  Cranelift, which does for aarch64. One that makes none for
   `--arch` is a usage error. `cig cherry warm --backend` hands its name
   over, and so do cig's setting `backend` and `CIG_BACKEND`.
 - `--rule loops`, the default, is what a stage `c` build uses: a
