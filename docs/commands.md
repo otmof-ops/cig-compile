@@ -11,7 +11,7 @@ cigcompile test [path] ...    # same build flags; then runs the plan both sides 
 cigcompile clean [path] [-o out] [--target T] [--force]
 cigcompile targets
 cigcompile fetch [--target T]... [--all]
-cigcompile bench [script] [--set DIR] [--only NAMES] [--runs N] [--ref] [--markdown] [--runtime cig] [--budgets] [--orchestrate SCRIPT] [--alloc RUNTIME] [--against JSON]... [--current JSON]...
+cigcompile bench [script] [--set DIR] [--only NAMES] [--runs N] [--ref] [--markdown] [--runtime cig] [--budgets] [--orchestrate SCRIPT] [--alloc RUNTIME] [--count VALGRIND] [--against JSON]... [--current JSON]...
 cigcompile bench --trend DIR
 cigcompile audit <program>
 cigcompile verify <program> [--script s.cig] [--runtime cig]
@@ -279,6 +279,7 @@ Flags:
 | `--orchestrate <script>` | also time a full build of this script (#14's 10 s budget for `orchestrate.cig`) |
 | `--only a,b,c` | only these benchmarks of the set (the pull request job's fast set) |
 | `--alloc <runtime>` | allocation counts: one interpreted run of each benchmark under a runtime built with `--features alloc-count`, as an `allocs` column (a runtime that does not count gives a dash, never a zero) |
+| `--count <valgrind>` | the instructions each program executes, interpreted and compiled: three runs of each under this valgrind, the one in the middle. `--against` reads them: a row over the limit that does no more work than `main`'s (2%) lies elsewhere in memory, and is said and not gated, up to twice the limit |
 | `--against <json>` | the regression gate: compare with a result saved from `main` by `--json`; repeat the flag to pool interleaved rounds. Exit `1` when it trips (below) |
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
 | `--trend <dir>` | the nightly trend gate over a folder of dated `--json` files; exit `1` after five slower nights in a row. Nothing is run |

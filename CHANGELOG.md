@@ -46,6 +46,11 @@ project follows semantic versioning.
   have what `cig` itself has had for a while. Compiling cigo's 20,664 lines
   takes 0.60 of the machine's cycles, `nbody` 0.57, and 75 mostly tiny
   programs 0.84 in the mean.
+- **`cigcompile bench --count VALGRIND` counts what each program executes**, and
+  the gate on pull requests reads it (#161). A row over the limit that does no
+  more work than `main`'s lies elsewhere in memory: it is said and not gated.
+  Three rows failed a pull request by 5 to 6% that executed the same
+  instructions to a tenth of a percent, while the whole set had not moved.
 - **Between what knows cig and what makes machine code lies an IR of our own**
   (#144; decision 0011, steps O2a and O2b). It is the first step to a back
   end of cig's own, and nothing a user has changes: over 214 scripts, for both

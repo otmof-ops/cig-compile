@@ -12,6 +12,13 @@
 //!   drifts under both. A benchmark that is noisy on either side (CV over
 //!   5%) is reported and never gated: a gate that trips on noise is
 //!   ignored.
+//!   **A row that does no more work is not slower.** Where both sides have
+//!   counted what a program executes (`bench --count`), one over the limit
+//!   that executes no more is said and not gated, up to twice the limit. A
+//!   change anywhere in a binary moves the code behind it, and the same
+//!   instructions then take up to 6% more or less time by where they lie:
+//!   `closures`, `words`, `csv` and a script of one line each failed a pull
+//!   request that changed nothing they run (#161).
 //! - **Memory:** what a benchmark held of its own (its peak with
 //!   transparent huge pages off, less the pages of files it had mapped,
 //!   where both sides have that reading; what it touched, files' pages
@@ -45,6 +52,12 @@ use std::path::{Path, PathBuf};
 
 /// A row slower than this fraction of its baseline is a regression.
 pub const ROW_LIMIT: f64 = 0.05;
+/// A row that executes no more instructions than this fraction over its
+/// baseline's does the same work. Two counts of one program differ by 1%:
+/// where its hash maps put things is drawn at each start.
+pub const WORK_LIMIT: f64 = 0.02;
+/// How much slower a row may be by no more work, in times [`ROW_LIMIT`].
+pub const SAME_WORK_LIMITS: f64 = 2.0;
 /// The set's geometric mean slower than this is a regression.
 pub const GEOMEAN_LIMIT: f64 = 0.02;
 /// Peak memory or allocations over this fraction is a regression.
@@ -115,6 +128,8 @@ pub struct Point {
     /// its own.
     pub own: Option<Readings>,
     pub allocs: Option<u64>,
+    /// The instructions it executes (`bench --count`).
+    pub work: Option<u64>,
 }
 
 impl Point {
@@ -175,6 +190,7 @@ impl Results {
                     touched: s["touched_bytes"].as_u64().map(Readings::one),
                     own: s["own_bytes"].as_u64().map(Readings::one),
                     allocs: if side == "interpreted" { allocs } else { None },
+                    work: s["instructions"].as_u64(),
                 };
                 let key = format!("{name} ({side})");
                 match self.points.iter_mut().find(|(k, _)| *k == key) {
@@ -214,6 +230,7 @@ fn pool(old: &mut Point, new: Point) {
     old.touched = Readings::join(old.touched, new.touched);
     old.own = Readings::join(old.own, new.own);
     old.allocs = old.allocs.or(new.allocs);
+    old.work = old.work.or(new.work);
 }
 
 /// What the gate says of one row.
@@ -224,6 +241,9 @@ pub enum Verdict {
     Slower,
     /// Over the limit but noisy on a side, or not significant: said, not gated.
     NotGated,
+    /// Over the limit, and real, and by no more work ([`WORK_LIMIT`]): where
+    /// its code or its heap lies. Said, not gated.
+    SameWork,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +270,8 @@ pub struct Line {
     /// same two readings, where both sides have it.
     pub own: Option<(u64, u64)>,
     pub allocs: Option<(u64, u64)>,
+    /// The instructions it executes, where both sides counted them.
+    pub work: Option<(u64, u64)>,
     /// Its memory (`own`, else `touched`, else `rss`) or its allocations
     /// are over.
     pub memory_slower: bool,
@@ -346,10 +368,14 @@ pub fn compare(base: &Results, cur: &Results) -> Report {
         let p = (b.samples.len() >= MIN_SAMPLES && c.samples.len() >= MIN_SAMPLES)
             .then(|| mann_whitney_greater(&c.samples, &b.samples));
         let real = p.is_none_or(|p| p < ALPHA);
+        let work = b.work.zip(c.work);
+        let same_work = work.is_some_and(|(a, c)| c as f64 <= a as f64 * (1.0 + WORK_LIMIT));
         let verdict = if change <= ROW_LIMIT {
             Verdict::Ok
         } else if noisy || !real {
             Verdict::NotGated
+        } else if same_work && change <= ROW_LIMIT * SAME_WORK_LIMITS {
+            Verdict::SameWork
         } else {
             Verdict::Slower
         };
@@ -386,6 +412,7 @@ pub fn compare(base: &Results, cur: &Results) -> Report {
             touched,
             own,
             allocs,
+            work,
             memory_slower,
         });
     }
@@ -469,6 +496,7 @@ fn verdict_word(l: &Line) -> &'static str {
         (_, true) => "MORE MEMORY",
         (Verdict::NotGated, _) if l.noisy => "noisy, not gated",
         (Verdict::NotGated, _) => "not significant",
+        (Verdict::SameWork, _) => "the same work, not gated",
         _ => "ok",
     }
 }
@@ -485,21 +513,36 @@ fn mem_cell(m: Option<(u64, u64)>, mb: bool) -> String {
     }
 }
 
+/// `142.1 M, +0.3%`: what this side executes, and how much more that is.
+fn work_cell(work: Option<(u64, u64)>) -> String {
+    match work {
+        Some((a, c)) if a > 0 => {
+            format!(
+                "{:.1} M, {}",
+                c as f64 / 1e6,
+                pct(c as f64 / a as f64 - 1.0)
+            )
+        }
+        _ => "-".into(),
+    }
+}
+
 /// The report as text, or as a Markdown table for a pull request comment.
 pub fn render(r: &Report, markdown: bool) -> String {
     let mut out = String::new();
     let p = |p: Option<f64>| p.map_or("-".to_string(), |p| format!("{p:.3}"));
     if markdown {
         out.push_str("**cigcompile bench against main**\n\n");
-        out.push_str("| benchmark | main ms | this ms | change | p | its own | touched | peak RSS | allocations | verdict |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n");
+        out.push_str("| benchmark | main ms | this ms | change | p | instructions | its own | touched | peak RSS | allocations | verdict |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n");
         for l in &r.lines {
             out.push_str(&format!(
-                "| `{}` | {:.1} | {:.1} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| `{}` | {:.1} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 l.key,
                 l.base_ms,
                 l.cur_ms,
                 pct(l.change),
                 p(l.p),
+                work_cell(l.work),
                 mem_cell(l.own, true),
                 mem_cell(l.touched, true),
                 mem_cell(l.rss, true),
@@ -669,6 +712,7 @@ mod tests {
             touched: None,
             own: None,
             allocs: Some(100_000),
+            work: None,
         }
     }
 
@@ -711,6 +755,40 @@ mod tests {
         let near = nineteen(&mut g, "b3", 1.03);
         let r = compare(&base, &near);
         assert!(r.failures().is_empty(), "{:?}", r.failures());
+    }
+
+    #[test]
+    fn a_row_that_does_no_more_work_is_said_and_not_gated() {
+        // `slow` is how much longer the row takes, `more` how much more it
+        // executes.
+        let gate = |slow: f64, more: Option<f64>| {
+            let mut g = Lcg(7);
+            let counted = |mut r: Results, work: Option<f64>| {
+                for (_, point) in &mut r.points {
+                    point.work = work.map(|work| (work * 1e8) as u64);
+                }
+                r
+            };
+            let base = counted(nineteen(&mut g, "none", 1.0), Some(1.0));
+            let cur = counted(nineteen(&mut g, "b3", slow), more.map(|m| 1.0 + m));
+            let r = compare(&base, &cur);
+            let line = r.lines.iter().find(|l| l.key.starts_with("b3 ")).unwrap();
+            (line.verdict, r.failures().len(), render(&r, true))
+        };
+        // The same instructions, 6% longer: it lies elsewhere.
+        let (verdict, failures, said) = gate(1.06, Some(0.0));
+        assert_eq!((verdict, failures), (Verdict::SameWork, 0));
+        assert!(said.contains("| 100.0 M, +0.0% |"), "{said}");
+        assert!(said.contains("the same work, not gated"), "{said}");
+        // Two counts of one program differ by a little.
+        assert_eq!(gate(1.06, Some(0.015)).0, Verdict::SameWork);
+        assert_eq!(gate(1.06, Some(-0.2)).0, Verdict::SameWork);
+        // It does more: that is why it takes longer.
+        assert_eq!(gate(1.06, Some(0.03)).0, Verdict::Slower);
+        // Nowhere does code lie so badly.
+        assert_eq!(gate(1.12, Some(0.0)).0, Verdict::Slower);
+        // Nobody counted.
+        assert_eq!(gate(1.06, None).0, Verdict::Slower);
     }
 
     #[test]
