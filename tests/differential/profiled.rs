@@ -213,6 +213,14 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
     sides
 }
 
+/// The compiler the builds from a profile are made with: this build's
+/// `cig-cherry`, and the back end it is asked for.
+#[derive(Clone, Copy)]
+pub struct Compiler<'a> {
+    pub cherry: &'a Path,
+    pub back_end: &'a str,
+}
+
 /// The bodies `cig-cherry` makes of `module` with a body for every
 /// function, for this machine: the section's bytes. With a profile, the
 /// profile goes after the module on standard input and its length to
@@ -222,7 +230,11 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
 /// `Err` says what it was asked and what it answered: a status other
 /// than 0 (3 with both hashes in its line, for a profile of another
 /// module), or no section.
-pub fn bodies(cherry: &Path, module: &[u8], profile: Option<&Profile>) -> Result<Vec<u8>, String> {
+pub fn bodies(
+    cherry: &Compiler,
+    module: &[u8],
+    profile: Option<&Profile>,
+) -> Result<Vec<u8>, String> {
     let section = bodies_by(cherry, module, profile, "every")?;
     if section.is_empty() {
         return Err(
@@ -237,7 +249,7 @@ pub fn bodies(cherry: &Path, module: &[u8], profile: Option<&Profile>) -> Result
 /// `loops`, the plan's own rule, under which the answer is empty when
 /// the plan gives no function a body.
 pub fn bodies_by(
-    cherry: &Path,
+    cherry: &Compiler,
     module: &[u8],
     profile: Option<&Profile>,
     rule: &str,
@@ -249,6 +261,7 @@ pub fn bodies_by(
     };
     let mut input = module.to_vec();
     let mut args = vec!["bodies", "--arch", arch, "--rule", rule];
+    args.extend(["--backend", cherry.back_end]);
     let count;
     if let Some(profile) = profile {
         let bytes = profile
@@ -259,7 +272,7 @@ pub fn bodies_by(
         args.extend(["--profile", count.as_str()]);
     }
     let asked = format!("cig-cherry {}", args.join(" "));
-    let mut child = Command::new(cherry)
+    let mut child = Command::new(cherry.cherry)
         .args(&args)
         .env_clear()
         .stdin(Stdio::piped())

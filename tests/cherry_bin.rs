@@ -219,9 +219,9 @@ fn body_codes(s: &Section) -> Vec<(u32, Vec<u32>, Vec<u8>)> {
 }
 
 /// The sha256 of the file at `path`, in hex.
-fn sha256_of(path: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(std::fs::read(path).expect("reads")))
+fn hash_of(path: &str) -> String {
+    let bytes = std::fs::read(path).expect("reads");
+    blake3::hash(&bytes).to_hex().to_string()
 }
 
 /// `cig cherry warm` knows a compiler by its file and by this answer, and a
@@ -264,7 +264,7 @@ fn versions_name_the_executable_behind_a_launcher() {
     let ((before, first), (after, second)) = (split(&one), split(&two));
     assert_eq!(before, after, "all but the image is the same");
     assert_ne!(first, second);
-    assert_eq!(first, sha256_of(env!("CARGO_BIN_EXE_cig-cherry")));
+    assert_eq!(first, hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
 }
 
 /// A package's version as `Cargo.lock` records it.
@@ -288,7 +288,7 @@ fn locked(package: &str) -> String {
 
 /// The versions answer: twelve names, once each, in the order the
 /// interface gives, each with the constant this test was built with, and
-/// last the sha256 of the executable that answered.
+/// last the BLAKE3 of the executable that answered.
 #[test]
 fn versions_are_this_builds_constants() {
     let r = cherry(&["--versions"], b"");
@@ -312,7 +312,7 @@ fn versions_are_this_builds_constants() {
         ("generator", generator),
         ("arch", "x86-64 aarch64".to_string()),
         ("auto", "1".to_string()),
-        ("image", sha256_of(env!("CARGO_BIN_EXE_cig-cherry"))),
+        ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry"))),
     ];
     let want: String = want.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     assert_eq!(said, want);

@@ -53,8 +53,8 @@ use crate::flow::Flow;
 pub(crate) struct Step {
     /// Every held register is stored on every way through it.
     pub(crate) stores: bool,
-    /// What such a store leaves out.
-    pub(crate) skips: Vec<u32>,
+    /// What such a store leaves out, a bit a register.
+    pub(crate) skips: Vec<u64>,
     /// By the pc it goes on at: the registers it writes on that way,
     /// each with whether its new value is in a machine register alone.
     pub(crate) writes: Vec<(u32, Vec<(u32, bool)>)>,
@@ -98,10 +98,10 @@ impl Unstored {
     /// The pass over `flow`, whose instruction at each pc `step` tells
     /// and `held` says the registers held as it begins, with `loops`
     /// storing on the way in.
-    pub(crate) fn of(
+    pub(crate) fn of<H: Fn(u32) -> bool>(
         flow: &Flow,
         step: impl Fn(u32) -> Step,
-        held: impl Fn(u32, u32) -> bool,
+        held: impl Fn(u32) -> H,
         loops: &[Loop],
     ) -> Unstored {
         let words = (flow.reg_count as usize).div_ceil(64).max(1);
@@ -111,8 +111,9 @@ impl Unstored {
             .iter()
             .map(|pc| {
                 let mut row = vec![0; words];
+                let held = held(*pc);
                 for r in 0..flow.reg_count {
-                    put(&mut row, r, held(*pc, r));
+                    put(&mut row, r, held(r));
                 }
                 (*pc, row)
             })
@@ -138,11 +139,10 @@ impl Unstored {
                 };
                 let mut left = before.clone();
                 if step.stores {
-                    let mut kept = vec![0; words];
-                    for r in step.skips.iter().filter(|r| has(&left, **r)) {
-                        put(&mut kept, *r, true);
+                    let mut skips = step.skips.iter();
+                    for w in &mut left {
+                        *w &= skips.next().copied().unwrap_or(0);
                     }
-                    left = kept;
                 }
                 for to in flow.succs.get(pc).into_iter().flatten() {
                     let mut row = left.clone();
@@ -249,7 +249,7 @@ mod tests {
             2 => writes(3, &[(1, true)]),
             _ => Step::default(),
         };
-        let u = Unstored::of(&f, step, |_, _| true, &[]);
+        let u = Unstored::of(&f, step, |_| |_| true, &[]);
         assert_eq!(rows(&u, &f), [vec![], vec![0, 1], vec![], vec![1], vec![1]]);
         assert!(u.on(0, 1, 0) && !u.on(3, 1, 0) && u.on(3, 1, 1));
         assert!(!u.on_way_in(0, 1, 0));
@@ -257,7 +257,7 @@ mod tests {
             start: 1,
             unwritten: vec![0, 2],
         };
-        let u = Unstored::of(&f, step, |_, _| true, &[turns]);
+        let u = Unstored::of(&f, step, |_| |_| true, &[turns]);
         assert_eq!(rows(&u, &f), [vec![], vec![1], vec![], vec![1], vec![1]]);
         // The limit is what is stored on the way in: the sum is the
         // loop's to change, and R2 was never unstored. A turn stores
@@ -277,7 +277,7 @@ mod tests {
             1 | 2 => stores(),
             _ => writes(2, &[(1, true)]),
         };
-        let u = Unstored::of(&f, step, |_, _| true, &[]);
+        let u = Unstored::of(&f, step, |_| |_| true, &[]);
         assert_eq!(rows(&u, &f), [vec![], vec![0], vec![1], vec![]]);
     }
 
@@ -291,7 +291,7 @@ mod tests {
             2 => writes(3, &[(1, true), (2, false)]),
             _ => Step::default(),
         };
-        let u = Unstored::of(&f, step, |_, _| true, &[]);
+        let u = Unstored::of(&f, step, |_| |_| true, &[]);
         assert_eq!(rows(&u, &f)[3], [0, 1, 2]);
         assert!(!u.on(2, 3, 2) && u.on(1, 3, 2));
         // Written again to the frame, on every way: stored.
@@ -303,7 +303,7 @@ mod tests {
             1 | 2 => writes(3, &[(0, false)]),
             _ => Step::default(),
         };
-        let u = Unstored::of(&f, again, |_, _| true, &[]);
+        let u = Unstored::of(&f, again, |_| |_| true, &[]);
         assert_eq!(rows(&u, &f), [vec![], vec![0], vec![0], vec![]]);
     }
 
@@ -316,24 +316,24 @@ mod tests {
             0 => writes(1, &[(0, true), (1, true)]),
             1 => Step {
                 stores: true,
-                skips: vec![1],
+                skips: vec![0b10],
                 ..Step::default()
             },
             _ => Step::default(),
         };
-        let u = Unstored::of(&f, step, |pc, r| r == 0 || pc < 3, &[]);
+        let u = Unstored::of(&f, step, |pc| move |r| r == 0 || pc < 3, &[]);
         assert_eq!(rows(&u, &f), [vec![], vec![0, 1], vec![1], vec![]]);
         assert!(u.on(2, 3, 1), "on the way to where it is not held");
         // A skip of a register that was stored does not unstore it.
         let step = |pc: u32| match pc {
             1 => Step {
                 stores: true,
-                skips: vec![0, 1],
+                skips: vec![0b11],
                 ..Step::default()
             },
             _ => Step::default(),
         };
-        let u = Unstored::of(&f, step, |_, _| true, &[]);
+        let u = Unstored::of(&f, step, |_| |_| true, &[]);
         assert_eq!(rows(&u, &f), vec![Vec::<u32>::new(); 4]);
     }
 
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn a_pc_or_a_way_it_does_not_know_may_be_unstored() {
         let f = flow(1, &[(0, &[1]), (1, &[])]);
-        let u = Unstored::of(&f, |_| Step::default(), |_, _| true, &[]);
+        let u = Unstored::of(&f, |_| Step::default(), |_| |_| true, &[]);
         assert!(!u.before(1, 0) && !u.on(0, 1, 0));
         assert!(u.before(7, 0) && u.on(1, 0, 0));
     }

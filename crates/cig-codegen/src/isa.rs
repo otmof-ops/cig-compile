@@ -10,8 +10,12 @@
 //!   step count accuracy for a small size win we do not need.
 //! - `is_pic=true`: the code is mapped where it lies; it must not embed
 //!   an absolute address.
-//! - `enable_verifier=true`: Cranelift's own verifier runs on every
-//!   function. A verifier failure is a generator defect, caught here.
+//! - `enable_verifier`, as the caller says: Cranelift's own verifier, five
+//!   times over each function. A failure is a generator defect. It changes
+//!   no byte of the code. The bodies a user gets are not verified, which is
+//!   17% of their compile's cycles (2026-12-24); every body with debug
+//!   assertions on is, every one a test build makes (the differential
+//!   suite makes them of every script), and every typed entry.
 //! - `unwind_info=false`: no DWARF or SEH tables; the runtime never
 //!   walks a native stack.
 //! - `enable_probestack=true` with `probestack_strategy=inline`: a
@@ -68,13 +72,18 @@ pub fn triple_of(arch: Arch) -> Triple {
         .unwrap_or_else(|_| unreachable!("a fixed valid triple"))
 }
 
-/// An owned Cranelift ISA for `arch` with the crate's fixed settings.
-pub fn target(arch: Arch) -> Result<OwnedTargetIsa, IsaError> {
+/// An owned Cranelift ISA for `arch` with the crate's fixed settings, its
+/// verifier run on what is compiled where `verified`.
+pub fn target(arch: Arch, verified: bool) -> Result<OwnedTargetIsa, IsaError> {
     let mut b = settings::builder();
+    let verifier = match verified {
+        true => "true",
+        false => "false",
+    };
     for (name, value) in [
         ("opt_level", "speed"),
         ("is_pic", "true"),
-        ("enable_verifier", "true"),
+        ("enable_verifier", verifier),
         ("unwind_info", "false"),
         ("enable_probestack", "true"),
         ("probestack_strategy", "inline"),

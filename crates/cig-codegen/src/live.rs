@@ -68,6 +68,15 @@ impl Live {
             .and_then(|row| row.get((r / 64) as usize))
             .is_none_or(|w| w & (1 << (r % 64)) != 0)
     }
+
+    /// The registers that are not live before the instruction at `pc`, a
+    /// bit a register: [`Live::before`] of them all, said once. None for a
+    /// pc the function does not have.
+    pub(crate) fn dead(&self, pc: u32) -> Vec<u64> {
+        let row = self.pcs.binary_search(&pc).ok();
+        let row = row.and_then(|i| self.before.get(i));
+        row.into_iter().flatten().map(|w| !w).collect()
+    }
 }
 
 fn set(row: &mut [u64], r: u32) {
