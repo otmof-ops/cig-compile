@@ -110,8 +110,9 @@ impl Smalls {
         let named: BTreeSet<u32> = functions.iter().flat_map(|f| &f.callees).copied().collect();
         let mut table = Smalls(vec![None; functions.len()]);
         // Round by round, from the ones that call nothing: a function is
-        // looked at with what is known of those it calls, so one that comes
-        // back to itself is never found.
+        // looked at with what is known of those it calls. So one that comes
+        // back to itself is never found, and none that nests deeper than there
+        // are rounds.
         for _ in 0..DEEP {
             let found: Vec<(usize, Small)> = named
                 .iter()
@@ -173,7 +174,7 @@ impl Smalls {
                 deep = deep.max(1 + inner.deep);
             }
         }
-        if size > MOST || deep > DEEP {
+        if size > MOST {
             return None;
         }
         // What its records say of its values, less what the marks of its own
@@ -566,6 +567,33 @@ exhale four(1), least(1, 2), itself(1), there(1), turns(1), text(1), list(1), ca
         assert!(!small(&text(most)).contains_key("around"));
         assert!(!small(&text(most + 1)).contains_key("long"));
         assert!(small(&text(most - 5)).contains_key("around"));
+    }
+
+    /// A call ends the cells of the registers above it. One written in place
+    /// would not, so a function that makes any has none.
+    #[test]
+    fn a_function_that_makes_cells_knows_no_small_ones() {
+        let known = |text: &str| {
+            let module = module(text);
+            let functions = functions(&module);
+            let smalls = Smalls::of(&functions, &Records::of(None));
+            let caller = functions.iter().find(|f| f.name == "caller");
+            let caller = caller.expect("the caller");
+            let flow = flow::flow(caller).expect("flows");
+            smalls.known_to(caller, flow).small.len()
+        };
+        let one = "pull one(x) { snuff x + 1 }\n";
+        let none = "pull caller(x) { snuff one(x) }\nexhale caller(1)\n";
+        let cell = "pull caller(x) {
+  roll k = one(x)
+  stick later = pack() => k
+  k = one(k)
+  snuff later()
+}
+exhale caller(1)
+";
+        assert_eq!(known(&format!("{one}{none}")), 1);
+        assert_eq!(known(&format!("{one}{cell}")), 0);
     }
 
     #[test]

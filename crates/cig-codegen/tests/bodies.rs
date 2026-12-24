@@ -2864,6 +2864,76 @@ mod runs {
         assert_eq!(frame[5].repr(), "4.5");
     }
 
+    /// The other way round: where the reader of a quotient saw a float, one
+    /// that leaves nothing is an int, and the runtime's.
+    #[test]
+    fn a_quotient_in_place_is_the_float_its_reader_saw_or_the_runtimes() {
+        let half = small(vec![Instr::abc(Op::DIVK, 2, 1, 0)], vec![Constant::Int(2)]);
+        let mut m = loop_that_calls(half);
+        // total = total + f("text", i)
+        m.main.instrs[6] = Instr::abx(Op::LOADK, 6, 0);
+        m.main.constants = vec![Constant::Str("text".to_string())];
+        m.main.instrs[9] = Instr::abc(Op::ADD, 0, 0, 5);
+        let floats = operands(TagSet::FLOAT, TagSet::FLOAT);
+        let seen = profile_of(0, vec![(9, floats)]);
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        // Turn 7 adds 3.5, and turn 8 would add 4.
+        let mut frame = at_the_call(0, 7);
+        frame[0] = Value::float(0.0);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((6, Value::str("text")))); 2],
+            again_returns: vec![Stop::At(9)],
+            again_writes: vec![(5, Value::Int(4))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+        assert_eq!(host.again_calls, vec![8], "turn 8's alone");
+        assert_eq!(stop, Stop::At(9));
+        assert!(ctx.flags & Context::LEFT_ON_A_GUESS != 0);
+        assert_eq!(frame[0].repr(), "3.5");
+        assert!(matches!(frame[5], Value::Int(4)));
+    }
+
+    /// The least int has no opposite: the runtime makes the call, and raises.
+    #[test]
+    fn a_call_in_place_that_negates_the_least_int_is_the_runtimes() {
+        // total = -total
+        let less = small(vec![Instr::abc(Op::NEG, 2, 0, 0)], Vec::new());
+        let (code, rows) = load(&loop_that_calls(less), Rule::Loops, Mode::Promoted);
+        let mut frame = at_the_call(-7, 0);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert!(matches!(frame[0], Value::Int(-7)), "ten times the other");
+        let mut frame = at_the_call(i64::MIN, 0);
+        let mut host = Recording {
+            again_returns: vec![Stop::Raised(8)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, host.again_calls), (Stop::Raised(8), vec![8]));
+    }
+
+    /// A function that jumps back has a loop, whatever it jumps with: its call
+    /// is made.
+    #[test]
+    fn a_function_that_jumps_back_is_not_written_where_it_is_called() {
+        // `R2 = 0; do { R2 += 1 } while R2 < b; snuff R2`, and the same once.
+        let turns = |to: i8| {
+            let work = vec![
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::abc(Op::ADDK, 2, 2, 0),
+                Instr::abc(Op::LTJ, 2, 1, to as u8), // pc 3
+            ];
+            let m = loop_that_calls(small(work, vec![Constant::Int(1)]));
+            cig_codegen::built_from(&m, Rule::Loops, Mode::Promoted, None)[0]
+                .in_place
+                .clone()
+        };
+        assert_eq!(turns(0), [8]);
+        assert_eq!(turns(-2), Vec::<u32>::new());
+    }
+
     /// Two values printed, then a number loaded, then a return.
     /// Printing is the interpreter's alone: the runtime does not run it
     /// where the frame stands.
