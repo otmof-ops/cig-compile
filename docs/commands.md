@@ -331,24 +331,27 @@ and `run` runs all the same. Every run's output is held to the
 `.expect` file, and a WRONG side fails the run.
 
 **`run` settles until the script has warmed itself.** A script's own
-runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339):
-the run that finds the kept profile settled, with a function sampled
-often enough for a question to pay (four times in a run for a script of
-up to 75 kB, more for a longer one), starts `cig cherry __warm` in the
-background, which asks `cig-cherry --auto` what pays. A user's runs are
-seconds apart; the harness's are not, so each settling run has
-`CIG_WARM=wait` and waits for the compiler it starts. Five settling
-runs, the default, are what a script longer than 4 KiB takes: the
-tree-walker; the tree-walker, which leaves the lowering behind; the
-VM's first sampled run; the run that agrees with the kept profile,
-asks and waits; and one run on what was kept. A shorter script, and
-every program of the set is one, is on the VM from its first run and
-asks in its second, so three of its five are on what was kept. Every
-timed run, of every side, has `CIG_WARM=off`: no timed run starts a
-compiler or is timed by cig itself, and native code that is kept is used,
-unless the script's own runs were slower with it. A cig from before the
-setting ignores the variable. With `--settle 1` no compiler is asked, and
-the report says what was timed.
+runs have it compiled (cig's `warm` setting, otmof-ops/cig-script#339).
+A run that lasts asks for it while it runs, and goes on with the code once
+it is there. Any other run asks as it ends, where it finds the kept
+profile settled and a function sampled often enough for a question to pay
+(four times in a run for a script of up to 75 kB, more for a longer one).
+Either starts `cig cherry __warm` in the background, which asks
+`cig-cherry --auto` what pays. A user's runs are seconds apart; the
+harness's are not, so each settling run has `CIG_WARM=wait` and waits for
+the compiler it starts. Five settling runs, the default, are what a script
+longer than 4 KiB with short runs takes: the tree-walker; the tree-walker,
+which leaves the lowering behind; the VM's first sampled run; the run that
+agrees with the kept profile, asks and waits; and one run on what was
+kept. A shorter script, and every program of the set is one, is on the VM
+from its first run and asks in its second at the latest, so three of its
+five are on what was kept. Every timed run, of every side, has
+`CIG_WARM=off`: no timed run starts a compiler or is timed by cig itself,
+and native code that is kept is used, unless the script's own runs were
+slower with it. So has the run that keeps the module for `bytecode` and
+`warmed`: nothing but what the side is lies in its home. A cig from before
+the setting ignores the variable. With `--settle 1` a script whose run is
+short has asked nobody, and the report says what was timed.
 
 **And then until its runs have decided.** cig times a script's runs with
 and without the native code they had made, and goes with the faster

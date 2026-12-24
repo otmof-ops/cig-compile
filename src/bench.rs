@@ -2241,16 +2241,20 @@ const SETTLING_WARM: &str = "wait";
 
 /// What every timed run is told: it starts no compiler. Native code that
 /// is kept is still loaded, so a timed run is the state its side was
-/// settled to, and no sample is taken beside a compile.
+/// settled to, and no sample is taken beside a compile. The runs that keep
+/// the module of the `bytecode` and the `warmed` side are told the same: a run
+/// that lasts asks a compiler while it runs (cig-script's decision 0015), and
+/// what is in those homes is to be what the side is.
 const TIMED_WARM: &str = "off";
 
 /// The runs of `cig run` a script takes to have itself compiled and be
-/// run on what was kept, as many as a long one needs: the tree-walker;
-/// the tree-walker, which leaves the lowering behind; the VM's first
-/// sampled run; the run that agrees with the kept profile, asks a
-/// compiler and waits; and one run on what that kept. A script of up to
-/// 4 KiB, which every program of the set is, has the VM's first sampled
-/// run as its own first and asks in its second.
+/// run on what was kept, as many as a long one with short runs needs: the
+/// tree-walker; the tree-walker, which leaves the lowering behind; the
+/// VM's first sampled run; the run that agrees with the kept profile,
+/// asks a compiler and waits; and one run on what that kept. A script of
+/// up to 4 KiB, which every program of the set is, has the VM's first
+/// sampled run as its own first and asks in its second. One whose run
+/// lasts asks while it runs, in its first.
 pub const SETTLE: usize = 5;
 
 /// The most runs after those that are waited for until a script's own
@@ -3130,7 +3134,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 set: Some(("CIG_NATIVE", "0")),
             },
         );
-        let kept = cig_cmd(&bytecode.home, &["run", "--engine", "vm"], &fresh(), true);
+        let mut kept = cig_cmd(&bytecode.home, &["run", "--engine", "vm"], &fresh(), true);
+        kept.env(WARM, TIMED_WARM);
         bytecode.ended = check(kept, "the run that keeps the module").err();
 
         // warmed: the module kept, `cig cherry warm`, then `cig run`,
@@ -3145,7 +3150,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         );
         warmed.ended = put_cherry(&warmed.home).err().map(Side::Absent);
         if warmed.ended.is_none() {
-            let kept = cig_cmd(&warmed.home, &["run", "--engine", "vm"], &fresh(), true);
+            let mut kept = cig_cmd(&warmed.home, &["run", "--engine", "vm"], &fresh(), true);
+            kept.env(WARM, TIMED_WARM);
             warmed.ended = check(kept, "the run that keeps the module").err();
         }
         if warmed.ended.is_none() {
@@ -3524,7 +3530,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         ),
         deciding_line(&rows),
         format!(
-            "every timed run, of every side, has {WARM}={TIMED_WARM}: none starts a compiler and none is timed by cig itself; native code that is kept is used, unless the script's own runs were slower with it"
+            "every timed run, of every side, and the run that keeps the module for `bytecode` and `warmed`, has {WARM}={TIMED_WARM}: none starts a compiler and none is timed by cig itself; native code that is kept is used, unless the script's own runs were slower with it"
         ),
         warmed_line(&rows),
         format!(
