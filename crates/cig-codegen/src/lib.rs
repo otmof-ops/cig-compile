@@ -18,6 +18,16 @@
 //! takes the largest set closed under calls, compiles it, and reports
 //! which specializations it did not compile and why.
 //!
+//! ## From what is decided to machine code
+//!
+//! Two emitters decide what the machine is to do: one for typed
+//! entries, from CIR, and one for bodies, from bytecode. Both say it in
+//! one small IR ([`ir`]), and a back end ([`backend`]) turns that into
+//! machine code and knows nothing of cig. There is one today
+//! ([`cranelift`], [`BACK_ENDS`]). What the IR means is written down as
+//! an interpreter ([`ir::interpret`]), and random functions
+//! ([`ir::random`]) hold a back end to it (decision 0011).
+//!
 //! ## The code's behavior
 //!
 //! The tree-walker's (`src/interp/ops.rs` in cig-script), exactly.
@@ -63,7 +73,10 @@
 //! ([`Judged`]). What is kept is compiled as it is without the rule.
 
 #![deny(missing_docs)]
-#![deny(unsafe_code)]
+// None in what is built into anything. The one test that runs what a back end
+// made of random functions (`ir/held.rs`) has to call it.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, deny(unsafe_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,9 +84,12 @@ use cig_native::{Arch, Section};
 use cigscript::lower::cir::infer::{Inference, Row};
 use cigscript::lower::cir::ir::{FuncId, Module};
 
+pub mod backend;
 mod body;
+pub mod cranelift;
 pub mod flow;
 mod guess;
+pub mod ir;
 mod isa;
 mod keeper;
 mod link;
@@ -319,7 +335,7 @@ fn compile_knowing(
     runs: Option<&BTreeMap<u32, u32>>,
     barred: &BTreeSet<FuncId>,
 ) -> Result<Output, Error> {
-    let isa = isa::target(arch, true)?;
+    let back_end = cranelift::Cranelift::new(arch, true)?;
     // The qualifying set, and why each of the others is not in it.
     let (mut set, mut outcomes) = qualify::fixed_point(m, inf, index);
     // The entries that would cost more than they save.
@@ -370,16 +386,16 @@ fn compile_knowing(
                 Some(s) => s,
                 None => continue,
             };
-            let out =
-                lower::body(m, inf, &set, s, &*isa, site_base).map_err(|e| Error::Codegen {
-                    at: key.clone(),
-                    message: e,
-                })?;
-            if out.frame_bytes > cig_native::MAX_FRAME {
+            let out = lower::body(m, inf, &set, s, &back_end, site_base);
+            let out = out.map_err(|e| Error::Codegen {
+                at: key.clone(),
+                message: e,
+            })?;
+            if out.made.frame_bytes > cig_native::MAX_FRAME {
                 oversized.push(key.clone());
                 continue;
             }
-            if let Some(r) = out.stray_relocs.first() {
+            if let Some(r) = out.made.stray.first() {
                 return Err(Error::StrayReloc {
                     at: key.clone(),
                     what: r.clone(),
@@ -419,10 +435,10 @@ fn compile_knowing(
     // What each specialization's own code takes, before it is linked.
     let own: Vec<(Option<u32>, u32)> = compiled
         .iter()
-        .map(|(key, out)| (index.get(&key.0).copied(), out.code.len() as u32))
+        .map(|(key, out)| (index.get(&key.0).copied(), out.made.code.len() as u32))
         .collect();
     // Build the section.
-    let (section, compiled_keys) = link::assemble(index, module, arch, &*isa, compiled)?;
+    let (section, compiled_keys) = link::assemble(index, module, &back_end, compiled)?;
     let beside = (section.code.len() as u32).saturating_sub(own.iter().map(|(_, n)| n).sum());
     let share = beside / (own.len() as u32).max(1);
     let mut bytes = BTreeMap::new();

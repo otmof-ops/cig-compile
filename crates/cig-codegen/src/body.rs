@@ -196,17 +196,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{
-    types, AbiParam, Block as CbBlock, BlockArg, FuncRef, Function, InstBuilder, JumpTableData,
-    MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, Type as CbType,
-    UserFuncName, Value as CbValue,
-};
-use cranelift_codegen::isa::TargetIsa;
-use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-
 use cig_native::profile::Profile;
 use cig_native::{value, Arch, Body, Rule, Stop};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
@@ -214,9 +203,14 @@ use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module a
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{Operand, Verified};
 
+use crate::backend::{Backend, Fault, Made};
+use crate::cranelift::Cranelift;
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
-use crate::isa::target as target_isa;
+use crate::ir::{
+    types, Block, Builder, FloatCC, Func, IntCC, Sig, Signature, Slot, Type, Value, Variable,
+    ADDRESS,
+};
 use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
@@ -621,12 +615,11 @@ fn bodies_knowing(
     worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
     let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
-    let isa = target_isa(arch, verified)?;
+    let back_end = Cranelift::new(arch, verified)?;
     let align = arch.code_align() as usize;
-    let keeper = Keeper::new(&*isa).map_err(Error::Keeper)?;
+    let keeper = Keeper::new(&back_end).map_err(Error::Keeper)?;
     let target = Target {
-        arch,
-        isa: &*isa,
+        back_end: &back_end,
         keeper: &keeper,
     };
     let records = Records::of(profile);
@@ -1073,10 +1066,9 @@ fn captured_twice(module: &BcModule) -> BTreeSet<u32> {
     out
 }
 
-/// What the bodies of one module are compiled for.
+/// What the bodies of one module are compiled for, and by.
 struct Target<'a> {
-    arch: Arch,
-    isa: &'a dyn TargetIsa,
+    back_end: &'a dyn Backend,
     /// What each body calls the runtime through where it seldom does.
     keeper: &'a Keeper,
 }
@@ -1262,9 +1254,6 @@ fn compile_one(
     marks: &Marks,
     worth: &dyn Fn(&[plan::Ring]) -> bool,
 ) -> Result<(Option<OneBody>, Vec<String>), String> {
-    let isa = target.isa;
-    let call_conv = isa.default_call_conv();
-    let ptr = isa.pointer_type();
     let Laid {
         code,
         narrowed,
@@ -1303,66 +1292,41 @@ fn compile_one(
     let unstored = unstored_in(f, flow, &types, &code, &plan, &live, mode);
 
     // `fn(ctx: *mut Context, at: u32) -> u64`.
-    let mut sig = Signature::new(call_conv);
-    sig.params.push(AbiParam::new(ptr));
-    sig.params.push(AbiParam::new(types::I32));
-    sig.returns.push(AbiParam::new(types::I64));
-    let mut func = Function::with_name_signature(UserFuncName::user(0, 0), sig);
-    let mut fbc = FunctionBuilderContext::new();
-    let mut b = FunctionBuilder::new(&mut func, &mut fbc);
+    let mut b = Builder::new(Signature::new(&[ADDRESS, types::I32], &[types::I64]));
 
     // `run(ctx, from, to) -> u64`, as `cig_native::Helpers` has it.
-    let mut run_sig = Signature::new(call_conv);
-    run_sig.params.push(AbiParam::new(ptr));
-    run_sig.params.push(AbiParam::new(types::I32));
-    run_sig.params.push(AbiParam::new(types::I32));
-    run_sig.returns.push(AbiParam::new(types::I64));
+    let run_sig = Signature::new(&[ADDRESS, types::I32, types::I32], &[types::I64]);
     let run_sig = b.import_signature(run_sig);
     // `push(ctx, list, value, dst) -> u32`, `copy(ctx, dst, src) -> u32`,
     // and `clear`, `list` and `fields`, each `(ctx, reg) -> u32`: a context
     // and so many registers.
     let mut regs_sig = |n: usize| {
-        let mut sig = Signature::new(call_conv);
-        sig.params.push(AbiParam::new(ptr));
-        for _ in 0..n {
-            sig.params.push(AbiParam::new(types::I32));
-        }
-        sig.returns.push(AbiParam::new(types::I32));
-        b.import_signature(sig)
+        let params = [&[ADDRESS][..], &vec![types::I32; n]].concat();
+        b.import_signature(Signature::new(&params, &[types::I32]))
     };
     let (push_sig, copy_sig, reg_sig) = (regs_sig(3), regs_sig(2), regs_sig(1));
     // `take(ctx, dst, at) -> u32` and `look(ctx, at) -> u32`: an address,
     // after a register in the first.
-    let mut at_sig = |regs: usize| {
-        let mut sig = Signature::new(call_conv);
-        sig.params.push(AbiParam::new(ptr));
-        for _ in 0..regs {
-            sig.params.push(AbiParam::new(types::I32));
-        }
-        sig.params.push(AbiParam::new(ptr));
-        sig.returns.push(AbiParam::new(types::I32));
-        b.import_signature(sig)
-    };
-    let (take_sig, look_sig) = (at_sig(1), at_sig(0));
-    let keeper = keeper::import(&mut b, ptr);
+    let take_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[types::I32]);
+    let take_sig = b.import_signature(take_sig);
+    let look_sig = b.import_signature(Signature::new(&[ADDRESS, ADDRESS], &[types::I32]));
+    let keeper = keeper::import(&mut b);
 
     let entry = b.create_block();
-    b.append_block_params_for_function_params(entry);
+    let params = b.take_params(entry);
     b.switch_to_block(entry);
-    let params = b.block_params(entry).to_vec();
-    let ctx = b.declare_var(ptr);
+    let ctx = b.declare_var(ADDRESS);
     b.def_var(ctx, params[0]);
-    let frame = b.declare_var(ptr);
+    let frame = b.declare_var(ADDRESS);
     let steps = b.declare_var(types::I64);
     // Defined on every path before any use: each landing reads them.
-    let null = b.ins().iconst(ptr, 0);
+    let null = b.ins().iconst(ADDRESS, 0);
     b.def_var(frame, null);
     let zero = b.ins().iconst(types::I64, 0);
     b.def_var(steps, zero);
     // Nothing is in view when the body is entered.
-    let not_seen = |b: &mut FunctionBuilder| {
-        let kind = StackSlotKind::ExplicitSlot;
-        let slot = b.create_sized_stack_slot(StackSlotData::new(kind, InView::SIZE, 3));
+    let not_seen = |b: &mut Builder| {
+        let slot = b.create_slot(InView::SIZE);
         let view = InView {
             slot,
             holder: false,
@@ -1458,9 +1422,8 @@ fn compile_one(
         };
         if plan.how(d.pc) == How::Native {
             captured.entry(up).or_insert_with(|| {
-                let kind = StackSlotKind::ExplicitSlot;
-                let slot = b.create_sized_stack_slot(StackSlotData::new(kind, 8, 3));
-                b.ins().stack_store(ptr, null, slot, 0);
+                let slot = b.create_slot(8);
+                b.ins().stack_store(null, slot, 0);
                 slot
             });
         }
@@ -1474,9 +1437,8 @@ fn compile_one(
             _ => 0,
         };
         let bytes = Lent::INDEXES as u32 + 8 * indexes;
-        let kind = StackSlotKind::ExplicitSlot;
-        let slot = b.create_sized_stack_slot(StackSlotData::new(kind, bytes, 3));
-        b.ins().stack_store(ptr, zero, slot, Lent::IS);
+        let slot = b.create_slot(bytes);
+        b.ins().stack_store(zero, slot, Lent::IS);
         lent.push(Lent { slot });
     }
     let mut lent_before: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
@@ -1486,12 +1448,12 @@ fn compile_one(
         }
     }
 
-    let blocks: BTreeMap<u32, CbBlock> = plan
+    let blocks: BTreeMap<u32, Block> = plan
         .leaders
         .iter()
         .map(|pc| (*pc, b.create_block()))
         .collect();
-    let heads: BTreeMap<u32, CbBlock> = plain.iter().map(|l| (l.start, b.create_block())).collect();
+    let heads: BTreeMap<u32, Block> = plain.iter().map(|l| (l.start, b.create_block())).collect();
 
     let mut e = Emit {
         f,
@@ -1505,7 +1467,6 @@ fn compile_one(
         guarded: Vec::new(),
         after: None,
         mode,
-        ptr,
         run_sig,
         push_sig,
         copy_sig,
@@ -1547,13 +1508,7 @@ fn compile_one(
     for _ in &plan.resumes {
         landings.push(b.create_block());
     }
-    let table: Vec<_> = landings
-        .iter()
-        .map(|blk| b.func.dfg.block_call(*blk, &[]))
-        .collect();
-    let default = b.func.dfg.block_call(defect, &[]);
-    let jt = b.create_jump_table(JumpTableData::new(default, &table));
-    b.ins().br_table(params[1], jt);
+    b.ins().br_table(params[1], defect, &landings);
 
     b.switch_to_block(defect);
     b.set_cold_block(defect);
@@ -1609,8 +1564,7 @@ fn compile_one(
     if let Some(why) = e.broken.take() {
         return Err(why);
     }
-    b.seal_all_blocks();
-    b.finalize(isa.frontend_config());
+    let func = b.finish();
     let native: Vec<u32> = flow
         .pcs
         .iter()
@@ -1619,51 +1573,28 @@ fn compile_one(
         .collect();
     let inline = (native.len() as u32, flow.pcs.len() as u32);
 
-    let mut cx = Context::for_function(func);
-    let mut cp = ControlPlane::default();
-    cx.compile(isa, &mut cp).map_err(|e| format!("{e:?}"))?;
-    let compiled = cx
-        .take_compiled_code()
-        .ok_or("Cranelift did not leave a compiled code")?;
-    let buffer = &compiled.buffer;
     // A body calls nothing but its keeper and the runtime's functions,
-    // those through the context: any other relocation is a defect.
-    let mut calls = Vec::new();
-    let mut stray_relocs = Vec::new();
-    for r in buffer.relocs() {
-        match keeper::Call::of(&cx.func, r) {
-            Some(call) => calls.push(call),
-            None => stray_relocs.push(format!("{:?}", r.target)),
-        }
-    }
-    // The traps Cranelift may record are those of the machine's
-    // division inside an `srem` and an `sdiv`: a zero divisor, and the
-    // least int by -1. No run reaches either: `%` and `/` test for both
-    // before they divide.
-    let traps: Vec<String> = buffer
-        .traps()
-        .iter()
-        .filter(|t| {
-            t.code != cranelift_codegen::ir::TrapCode::INTEGER_DIVISION_BY_ZERO
-                && t.code != cranelift_codegen::ir::TrapCode::INTEGER_OVERFLOW
-        })
-        .map(|t| format!("{t:?}"))
-        .collect();
-    let mut frame_bytes = buffer
-        .frame_layout()
-        .ok_or("Cranelift gave no frame layout")?
-        .frame_to_fp_offset as usize
-        + 2 * isa.pointer_bytes() as usize;
-    let mut body = buffer.data().to_vec();
-    if !calls.is_empty() {
-        body = target.keeper.behind(isa, target.arch, &body, &calls)?;
-        frame_bytes += target.keeper.frame_bytes;
-    }
+    // those through the context: anything else in it that has to be told
+    // an address is a defect.
+    let made = target.back_end.compile(&func)?;
+    let Made {
+        code,
+        frame_bytes,
+        stray,
+        faults,
+        ..
+    } = target.keeper.behind(target.back_end.arch(), made)?;
+    // The faults are those of the machine's division inside an `srem` and
+    // an `sdiv`: a zero divisor, and the least int by -1. No run reaches
+    // either: `%` and `/` test for both before they divide.
+    let divisions = [Fault::DivisionByZero, Fault::DivisionOverflow];
+    let traps = faults.iter().filter(|fault| !divisions.contains(fault));
+    let traps = traps.map(|fault| format!("{fault:?}")).collect();
     let made = OneBody {
-        code: body,
+        code,
         frame_bytes,
         traps,
-        stray_relocs,
+        stray_relocs: stray,
         inline,
         native,
         resumes: plan.resumes.clone(),
@@ -1679,11 +1610,11 @@ enum Opd {
     /// Null, known.
     Null,
     /// A bool, known: 0 or 1 in an `i64`.
-    Bool(CbValue),
+    Bool(Value),
     /// An int, known.
-    Int(CbValue),
+    Int(Value),
     /// A float, known.
-    Float(CbValue),
+    Float(Value),
     /// A register in the frame, of whatever type its tag says.
     Reg(u32),
 }
@@ -1693,7 +1624,7 @@ enum Opd {
 enum Cond {
     Always,
     Never,
-    If(CbValue),
+    If(Value),
 }
 
 /// A list's elements or a map's values as machine code has them in view: the
@@ -1719,7 +1650,7 @@ enum Cond {
 /// fewer cycles than with variables, the shortest loops among them.
 #[derive(Clone, Copy)]
 struct InView {
-    slot: StackSlot,
+    slot: Slot,
     /// It says as well where the value lies that is the list or the map
     /// ([`Self::HOLDER`]).
     holder: bool,
@@ -1737,27 +1668,23 @@ impl InView {
     const HOLDER: i32 = 16;
     const SIZE: u32 = 24;
 
-    fn first(self, b: &mut FunctionBuilder) -> CbValue {
-        b.ins()
-            .stack_load(types::I64, types::I64, self.slot, Self::FIRST)
+    fn first(self, b: &mut Builder) -> Value {
+        b.ins().stack_load(self.slot, Self::FIRST)
     }
 
-    fn of(self, b: &mut FunctionBuilder) -> CbValue {
-        b.ins()
-            .stack_load(types::I64, types::I64, self.slot, Self::OF)
+    fn of(self, b: &mut Builder) -> Value {
+        b.ins().stack_load(self.slot, Self::OF)
     }
 
     /// The runtime gave a view.
-    fn keep(self, b: &mut FunctionBuilder, first: CbValue, of: CbValue) {
-        b.ins()
-            .stack_store(types::I64, first, self.slot, Self::FIRST);
-        b.ins().stack_store(types::I64, of, self.slot, Self::OF);
+    fn keep(self, b: &mut Builder, first: Value, of: Value) {
+        b.ins().stack_store(first, self.slot, Self::FIRST);
+        b.ins().stack_store(of, self.slot, Self::OF);
     }
 
     /// It is not in view any more. `none` is an address that is none.
-    fn forget(self, b: &mut FunctionBuilder, none: CbValue) {
-        b.ins()
-            .stack_store(types::I64, none, self.slot, Self::FIRST);
+    fn forget(self, b: &mut Builder, none: Value) {
+        b.ins().stack_store(none, self.slot, Self::FIRST);
     }
 }
 
@@ -1820,7 +1747,7 @@ fn lent_from(loan: &Loan) -> (Path, Is) {
 /// may do (`k = r.next`).
 #[derive(Clone, Copy)]
 struct Lent {
-    slot: StackSlot,
+    slot: Slot,
 }
 
 impl Lent {
@@ -1844,13 +1771,13 @@ impl Lent {
 /// map.
 #[derive(Clone, Copy)]
 struct Place {
-    first: CbValue,
-    distance: CbValue,
+    first: Value,
+    distance: Value,
 }
 
 impl Place {
     /// Its address.
-    fn address(self, b: &mut FunctionBuilder) -> CbValue {
+    fn address(self, b: &mut Builder) -> Value {
         b.ins().iadd(self.first, self.distance)
     }
 
@@ -1858,7 +1785,7 @@ impl Place {
     /// made there. The other one is in the address of each load and store
     /// beside it; asked for by such a block too, it would be put in a
     /// machine register on the way that runs in every turn.
-    fn address_aside(self, b: &mut FunctionBuilder) -> CbValue {
+    fn address_aside(self, b: &mut Builder) -> Value {
         b.ins().iadd(self.distance, self.first)
     }
 }
@@ -1898,7 +1825,7 @@ impl LoopFacts {
 struct Guessed {
     /// Where a guard that fails goes: the interpreter runs the
     /// instruction (`again`), with no `quick` first.
-    miss: CbBlock,
+    miss: Block,
     /// What the form's own fall back is. `false`: `again` directly,
     /// as the miss (arithmetic and comparison: past the guards the form
     /// is a proven form's). `true`: the path the form has with no
@@ -1909,7 +1836,7 @@ struct Guessed {
 
 /// A block on the way between two others.
 struct EdgeBlock {
-    block: CbBlock,
+    block: Block,
     /// The registers it writes to the frame, each with the type it is
     /// held as.
     spill: Vec<(u32, Ty)>,
@@ -1918,7 +1845,7 @@ struct EdgeBlock {
     /// comes from.
     audit: (u32, Vec<(u32, Ty)>),
     /// The block it goes on to.
-    target: CbBlock,
+    target: Block,
 }
 
 /// A loop and the registers that own no memory anywhere in it once it
@@ -2034,20 +1961,19 @@ struct Emit<'a> {
     /// or the runtime ran it, while it has guarded registers: past the
     /// guards of the inline path, since what they wrote was read back
     /// and compared already ([`Emit::after_run`]).
-    after: Option<CbBlock>,
+    after: Option<Block>,
     mode: Mode,
-    ptr: CbType,
-    run_sig: SigRef,
-    push_sig: SigRef,
-    copy_sig: SigRef,
-    reg_sig: SigRef,
-    take_sig: SigRef,
-    look_sig: SigRef,
+    run_sig: Sig,
+    push_sig: Sig,
+    copy_sig: Sig,
+    reg_sig: Sig,
+    take_sig: Sig,
+    look_sig: Sig,
     /// The address of what each captured variable that machine code reads or
     /// writes holds, by its upvalue, in the machine's frame as a view is
     /// ([`InView`]): zero until the runtime was asked, and the same from then
     /// on for as long as the body runs.
-    captured: BTreeMap<u32, StackSlot>,
+    captured: BTreeMap<u32, Slot>,
     /// The view of each register a native index form takes a list from.
     views: BTreeMap<u32, InView>,
     /// The view of each register a native field form takes a map from.
@@ -2060,7 +1986,7 @@ struct Emit<'a> {
     accesses: &'a BTreeMap<u32, Access>,
     /// For the last instruction of an access, by its pc: the block its
     /// form goes on in, which the access goes to when it did it all.
-    joins: BTreeMap<u32, CbBlock>,
+    joins: BTreeMap<u32, Block>,
     /// The lists and maps that stay out of the register they are read into
     /// ([`Loan`]), and what machine code knows of each.
     loans: &'a [Loan],
@@ -2073,11 +1999,11 @@ struct Emit<'a> {
     /// Every loop, with the registers its instructions write.
     loops: &'a [LoopFacts],
     /// What the seldom calls go through ([`Emit::seldom`]).
-    keeper: FuncRef,
+    keeper: Func,
     /// An address that is none, made where the body is entered: one value
     /// for every place that says so, so that a view no way brings along is
     /// known to be gone where two ways meet.
-    none: CbValue,
+    none: Value,
     ctx: Variable,
     frame: Variable,
     steps: Variable,
@@ -2085,7 +2011,7 @@ struct Emit<'a> {
     ivar: BTreeMap<u32, Variable>,
     /// A held float's.
     fvar: BTreeMap<u32, Variable>,
-    blocks: BTreeMap<u32, CbBlock>,
+    blocks: BTreeMap<u32, Block>,
     /// The registers that are read again, by pc.
     live: &'a Live,
     /// The held registers whose place in the frame may not have their
@@ -2096,7 +2022,7 @@ struct Emit<'a> {
     plain: &'a [PlainLoop],
     /// For each such loop's first pc, the block its turns go to: the
     /// loop's head past the entry that makes its registers ready.
-    heads: BTreeMap<u32, CbBlock>,
+    heads: BTreeMap<u32, Block>,
     /// Each register's type on an edge, as the pass has it.
     edges: BTreeMap<(u32, u32), Vec<Ty>>,
     /// Edge blocks made and not yet filled. A block is filled once the
@@ -2105,10 +2031,6 @@ struct Emit<'a> {
     end: u32,
     /// The block being filled has its last instruction.
     filled: bool,
-}
-
-fn flags() -> MemFlagsData {
-    MemFlagsData::trusted()
 }
 
 fn is_held(t: Ty) -> bool {
@@ -2126,7 +2048,7 @@ fn tag_of(t: Ty) -> Option<u8> {
 }
 
 impl Emit<'_> {
-    fn block(&self, pc: u32) -> Result<CbBlock, String> {
+    fn block(&self, pc: u32) -> Result<Block, String> {
         self.blocks
             .get(&pc)
             .copied()
@@ -2183,7 +2105,7 @@ impl Emit<'_> {
             .filter(|t| is_held(*t))
     }
 
-    fn var(&mut self, b: &mut FunctionBuilder, r: u32, t: Ty) -> Variable {
+    fn var(&mut self, b: &mut Builder, r: u32, t: Ty) -> Variable {
         if t == Ty::Float {
             *self
                 .fvar
@@ -2203,53 +2125,42 @@ impl Emit<'_> {
         (r as i64 * value::SIZE as i64) as i32
     }
 
-    fn tag(&self, b: &mut FunctionBuilder, r: u32) -> CbValue {
+    fn tag(&self, b: &mut Builder, r: u32) -> Value {
         let frame = b.use_var(self.frame);
         b.ins()
-            .load(types::I8, flags(), frame, Self::slot(r) + value::TAG as i32)
+            .load(types::I8, frame, Self::slot(r) + value::TAG as i32)
     }
 
-    fn tag_is(&self, b: &mut FunctionBuilder, r: u32, tag: u8) -> CbValue {
+    fn tag_is(&self, b: &mut Builder, r: u32, tag: u8) -> Value {
         let t = self.tag(b, r);
         b.ins().icmp_imm_s(IntCC::Equal, t, i64::from(tag))
     }
 
     /// `r`'s payload as an `i64`: an int, or a float's bits.
-    fn bits(&self, b: &mut FunctionBuilder, r: u32) -> CbValue {
+    fn bits(&self, b: &mut Builder, r: u32) -> Value {
         let frame = b.use_var(self.frame);
-        b.ins().load(
-            types::I64,
-            flags(),
-            frame,
-            Self::slot(r) + value::PAYLOAD as i32,
-        )
+        b.ins()
+            .load(types::I64, frame, Self::slot(r) + value::PAYLOAD as i32)
     }
 
-    fn float(&self, b: &mut FunctionBuilder, r: u32) -> CbValue {
+    fn float(&self, b: &mut Builder, r: u32) -> Value {
         let frame = b.use_var(self.frame);
-        b.ins().load(
-            types::F64,
-            flags(),
-            frame,
-            Self::slot(r) + value::PAYLOAD as i32,
-        )
+        b.ins()
+            .load(types::F64, frame, Self::slot(r) + value::PAYLOAD as i32)
     }
 
     /// `r`'s bool, 0 or 1 in an `i64`.
-    fn boolean(&self, b: &mut FunctionBuilder, r: u32) -> CbValue {
+    fn boolean(&self, b: &mut Builder, r: u32) -> Value {
         let frame = b.use_var(self.frame);
-        let byte = b.ins().load(
-            types::I8,
-            flags(),
-            frame,
-            Self::slot(r) + value::PAYLOAD as i32,
-        );
+        let byte = b
+            .ins()
+            .load(types::I8, frame, Self::slot(r) + value::PAYLOAD as i32);
         b.ins().uextend(types::I64, byte)
     }
 
     /// Store a known value in `r`'s place in the frame. The caller has
     /// seen to it that what was there owns no memory.
-    fn store(&self, b: &mut FunctionBuilder, r: u32, v: Opd) {
+    fn store(&self, b: &mut Builder, r: u32, v: Opd) {
         let frame = b.use_var(self.frame);
         let at = Self::slot(r);
         let (tag, payload) = match v {
@@ -2260,9 +2171,9 @@ impl Emit<'_> {
             Opd::Reg(_) => return,
         };
         let t = b.ins().iconst(types::I8, i64::from(tag));
-        b.ins().store(flags(), t, frame, at + value::TAG as i32);
+        b.ins().store(t, frame, at + value::TAG as i32);
         if let Some(p) = payload {
-            b.ins().store(flags(), p, frame, at + value::PAYLOAD as i32);
+            b.ins().store(p, frame, at + value::PAYLOAD as i32);
         }
     }
 
@@ -2272,11 +2183,11 @@ impl Emit<'_> {
     /// has run: the frame's address and the steps left. No list is in
     /// view after it: the interpreter may have grown one, or put
     /// another value in its register.
-    fn reload_context(&self, b: &mut FunctionBuilder) {
+    fn reload_context(&self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(self.ptr, flags(), ctx, CTX_FRAME);
+        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
         b.def_var(self.frame, frame);
-        let steps = b.ins().load(types::I64, flags(), ctx, CTX_STEPS_LEFT);
+        let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         b.def_var(self.steps, steps);
         self.forget_views(b);
     }
@@ -2299,12 +2210,12 @@ impl Emit<'_> {
     /// of that test.
     fn view(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         r: u32,
-        fb: CbBlock,
-        not_list: Option<CbBlock>,
-    ) -> Result<(CbValue, CbValue), String> {
+        fb: Block,
+        not_list: Option<Block>,
+    ) -> Result<(Value, Value), String> {
         self.seen(b, pc, r, Is::List, fb, not_list)
     }
 
@@ -2315,13 +2226,13 @@ impl Emit<'_> {
     /// has another way for that.
     fn seen(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         r: u32,
         is: Is,
-        fb: CbBlock,
-        not_it: Option<CbBlock>,
-    ) -> Result<(CbValue, CbValue), String> {
+        fb: Block,
+        not_it: Option<Block>,
+    ) -> Result<(Value, Value), String> {
         if let Some(i) = self.loan_of(pc, r) {
             return self.lent_view(b, pc, i, is, fb, not_it);
         }
@@ -2336,7 +2247,7 @@ impl Emit<'_> {
         let ask = b.create_block();
         let first = view.first(b);
         let kept = self.audited(b);
-        b.ins().brif(first, kept.unwrap_or(have), &[], ask, &[]);
+        b.ins().brif(first, kept.unwrap_or(have), ask);
         if let Some(kept) = kept {
             b.switch_to_block(kept);
             let reg = b.ins().iconst(types::I32, i64::from(r));
@@ -2357,25 +2268,25 @@ impl Emit<'_> {
     /// lies, and how many or which shape.
     fn asked(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         r: u32,
         is: Is,
-        fb: CbBlock,
-        not_it: Option<CbBlock>,
-    ) -> (CbValue, CbValue) {
+        fb: Block,
+        not_it: Option<Block>,
+    ) -> (Value, Value) {
         if let Some(here) = b.current_block() {
             b.set_cold_block(here);
         }
         let is_one = self.tag_is(b, r, is.tag());
         let one = b.create_block();
         b.set_cold_block(one);
-        b.ins().brif(is_one, one, &[], not_it.unwrap_or(fb), &[]);
+        b.ins().brif(is_one, one, not_it.unwrap_or(fb));
         b.switch_to_block(one);
         let reg = b.ins().iconst(types::I32, i64::from(r));
         let got = self.helper(b, is.asked_with(), self.reg_sig, &[reg]);
         let yes = b.create_block();
         b.set_cold_block(yes);
-        b.ins().brif(got, yes, &[], fb, &[]);
+        b.ins().brif(got, yes, fb);
         b.switch_to_block(yes);
         self.given(b)
     }
@@ -2386,12 +2297,12 @@ impl Emit<'_> {
     /// unsigned number).
     fn element(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         list: u32,
-        index: CbValue,
-        fb: CbBlock,
-        not_list: Option<CbBlock>,
+        index: Value,
+        fb: Block,
+        not_list: Option<Block>,
     ) -> Result<Place, String> {
         let (first, count) = self.view(b, pc, list, fb, not_list)?;
         Ok(self.element_at(b, first, count, index, fb))
@@ -2401,27 +2312,27 @@ impl Emit<'_> {
     /// `count`.
     fn element_at(
         &mut self,
-        b: &mut FunctionBuilder,
-        first: CbValue,
-        count: CbValue,
-        index: CbValue,
-        fb: CbBlock,
+        b: &mut Builder,
+        first: Value,
+        count: Value,
+        index: Value,
+        fb: Block,
     ) -> Place {
         let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, count);
         let ok = b.create_block();
-        b.ins().brif(inside, ok, &[], fb, &[]);
+        b.ins().brif(inside, ok, fb);
         b.switch_to_block(ok);
         let distance = b.ins().imul_imm_s(index, value::SIZE as i64);
         Place { first, distance }
     }
 
     /// An index operand as an int: to `fb` when it is not one.
-    fn index_of(&mut self, b: &mut FunctionBuilder, x: Opd, fb: CbBlock) -> CbValue {
+    fn index_of(&mut self, b: &mut Builder, x: Opd, fb: Block) -> Value {
         match self.is_int(b, x) {
             Cond::Always => {}
             Cond::If(c) => {
                 let ok = b.create_block();
-                b.ins().brif(c, ok, &[], fb, &[]);
+                b.ins().brif(c, ok, fb);
                 b.switch_to_block(ok);
             }
             Cond::Never => {
@@ -2439,7 +2350,7 @@ impl Emit<'_> {
     /// payload. Anything else is the interpreter's: a map, a string, an
     /// index past the end (its error), an element that is a string or
     /// a list (it is shared, and only the interpreter counts shares).
-    fn getindex(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn getindex(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
         self.not_lent(b, d.pc);
         let pc = d.pc;
@@ -2460,7 +2371,7 @@ impl Emit<'_> {
     /// it has an element at, a value that owns no memory, and an
     /// element that owns none (so nothing is freed and nothing shared):
     /// the value is stored where the element lies.
-    fn setindex(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn setindex(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let fb = b.create_block();
         let join = self.join_of(b, pc);
@@ -2481,12 +2392,7 @@ impl Emit<'_> {
     /// A value to store where one lies, as its tag and its payload
     /// (none for null): to `fb` when it owns memory, which only the
     /// runtime shares.
-    fn plain_value(
-        &mut self,
-        b: &mut FunctionBuilder,
-        v: Opd,
-        fb: CbBlock,
-    ) -> (CbValue, Option<CbValue>) {
+    fn plain_value(&mut self, b: &mut Builder, v: Opd, fb: Block) -> (Value, Option<Value>) {
         match v {
             Opd::Null => (b.ins().iconst(types::I8, i64::from(value::NULL)), None),
             Opd::Bool(x) => (
@@ -2503,7 +2409,7 @@ impl Emit<'_> {
                     i64::from(value::OWNS),
                 );
                 let plain = b.create_block();
-                b.ins().brif(owns, fb, &[], plain, &[]);
+                b.ins().brif(owns, fb, plain);
                 b.switch_to_block(plain);
                 (t, Some(self.bits(b, r)))
             }
@@ -2523,13 +2429,7 @@ impl Emit<'_> {
     /// map's first (`ctx.sites`, written by the runtime when it runs the
     /// instruction). When that shape is this map's, the value lies as
     /// far from its first: one compare, with no key looked at.
-    fn site(
-        &mut self,
-        b: &mut FunctionBuilder,
-        pc: u32,
-        r: u32,
-        fb: CbBlock,
-    ) -> Result<Place, String> {
+    fn site(&mut self, b: &mut Builder, pc: u32, r: u32, fb: Block) -> Result<Place, String> {
         let (first, shape) = self.map_view(b, pc, r, fb)?;
         self.field_at(b, pc, first, shape, fb)
     }
@@ -2540,11 +2440,11 @@ impl Emit<'_> {
     /// and a value.
     fn map_view(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         r: u32,
-        fb: CbBlock,
-    ) -> Result<(CbValue, CbValue), String> {
+        fb: Block,
+    ) -> Result<(Value, Value), String> {
         self.seen(b, pc, r, Is::Map, fb, None)
     }
 
@@ -2554,11 +2454,11 @@ impl Emit<'_> {
     /// found none.
     fn field_at(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
-        first: CbValue,
-        shape: CbValue,
-        fb: CbBlock,
+        first: Value,
+        shape: Value,
+        fb: Block,
     ) -> Result<Place, String> {
         let cell = pc
             .checked_mul(8)
@@ -2567,15 +2467,13 @@ impl Emit<'_> {
         // What the instruction last found: a shape, zero (none) until it
         // found one, and the field's distance.
         let ctx = b.use_var(self.ctx);
-        let sites = b.ins().load(self.ptr, flags(), ctx, CTX_SITES);
-        let of = b.ins().uload32(flags(), sites, cell + SITE_SHAPE);
+        let sites = b.ins().load(ADDRESS, ctx, CTX_SITES);
+        let of = b.ins().uload32(sites, cell + SITE_SHAPE);
         let same = b.ins().icmp(IntCC::Equal, of, shape);
         let ok = b.create_block();
-        b.ins().brif(same, ok, &[], fb, &[]);
+        b.ins().brif(same, ok, fb);
         b.switch_to_block(ok);
-        let distance = b
-            .ins()
-            .uload16(types::I64, flags(), sites, cell + SITE_OFFSET);
+        let distance = b.ins().uload16(sites, cell + SITE_OFFSET);
         Ok(Place { first, distance })
     }
 
@@ -2583,7 +2481,7 @@ impl Emit<'_> {
 
     /// The block the form of the instruction at `pc` goes on in: the one
     /// made for it where it is the last of an access ([`Emit::reached`]).
-    fn join_of(&mut self, b: &mut FunctionBuilder, pc: u32) -> CbBlock {
+    fn join_of(&mut self, b: &mut Builder, pc: u32) -> Block {
         *self.joins.entry(pc).or_insert_with(|| b.create_block())
     }
 
@@ -2605,7 +2503,7 @@ impl Emit<'_> {
     /// keep what they held, except that one the instructions would leave a
     /// number in is freed of what owns memory, as an inline write frees it:
     /// the next write may count on it.
-    fn reached(&mut self, b: &mut FunctionBuilder, first: &DecodedInstr) -> Result<(), String> {
+    fn reached(&mut self, b: &mut Builder, first: &DecodedInstr) -> Result<(), String> {
         let accesses = self.accesses;
         let Some(access) = accesses.get(&first.pc) else {
             return Ok(());
@@ -2677,40 +2575,38 @@ impl Emit<'_> {
         self.loans.iter().position(|l| l.given_by().pc == pc)
     }
 
-    fn lent_now(&self, b: &mut FunctionBuilder, i: usize, is: bool) {
+    fn lent_now(&self, b: &mut Builder, i: usize, is: bool) {
         let is = b.ins().iconst(types::I64, i64::from(is));
-        b.ins()
-            .stack_store(self.ptr, is, self.lent[i].slot, Lent::IS);
+        b.ins().stack_store(is, self.lent[i].slot, Lent::IS);
     }
 
-    fn is_lent(&self, b: &mut FunctionBuilder, i: usize) -> CbValue {
-        b.ins()
-            .stack_load(self.ptr, types::I64, self.lent[i].slot, Lent::IS)
+    fn is_lent(&self, b: &mut Builder, i: usize) -> Value {
+        b.ins().stack_load(self.lent[i].slot, Lent::IS)
     }
 
     /// What the loan `i` keeps at `at` of its place ([`Lent`]).
-    fn lent_word(&self, b: &mut FunctionBuilder, i: usize, at: i32) -> CbValue {
+    fn lent_word(&self, b: &mut Builder, i: usize, at: i32) -> Value {
         let slot = self.lent[i].slot;
-        b.ins().stack_load(self.ptr, types::I64, slot, at)
+        b.ins().stack_load(slot, at)
     }
 
     /// The instruction at `pc` runs by itself: the register of what it would
     /// have lent gets it.
-    fn not_lent(&self, b: &mut FunctionBuilder, pc: u32) {
+    fn not_lent(&self, b: &mut Builder, pc: u32) {
         if let Some(i) = self.loan_by(pc) {
             self.lent_now(b, i, false);
         }
     }
 
     /// The indexes that led to loan `i`, and none for what looks into it.
-    fn lent_indexes(&self, b: &mut FunctionBuilder, i: usize) -> Vec<Option<Opd>> {
+    fn lent_indexes(&self, b: &mut Builder, i: usize) -> Vec<Option<Opd>> {
         let steps = &self.loans[i].access.steps;
         let slot = self.lent[i].slot;
         let mut out = Vec::with_capacity(steps.len());
         let mut at = Lent::INDEXES;
         for step in &steps[..steps.len() - 1] {
             let kept = paths::index(step).map(|_| {
-                let index = b.ins().stack_load(self.ptr, types::I64, slot, at);
+                let index = b.ins().stack_load(slot, at);
                 Opd::Int(index)
             });
             out.push(kept);
@@ -2726,10 +2622,10 @@ impl Emit<'_> {
     /// it is not what the instructions that read the register look into.
     fn lend(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         i: usize,
         indexes: &[Option<Opd>],
-        fb: CbBlock,
+        fb: Block,
     ) -> Result<(), String> {
         let loans = self.loans;
         let access = &loans[i].access;
@@ -2740,17 +2636,15 @@ impl Emit<'_> {
         let view = self.inner.get(&lent_from(&loans[i])).copied();
         let view = view.ok_or("no view was made for what is lent")?;
         let slot = self.lent[i].slot;
-        let holder = b
-            .ins()
-            .stack_load(self.ptr, self.ptr, view.slot, InView::HOLDER);
+        let holder = b.ins().stack_load(view.slot, InView::HOLDER);
         for (v, at) in [(first, Lent::FIRST), (of, Lent::OF), (holder, Lent::HOLDER)] {
-            b.ins().stack_store(self.ptr, v, slot, at);
+            b.ins().stack_store(v, slot, at);
         }
         if self.mode == Mode::Audited {
             let mut at = Lent::INDEXES;
             for index in indexes {
                 if let Some(Opd::Int(x)) = index {
-                    b.ins().stack_store(self.ptr, *x, self.lent[i].slot, at);
+                    b.ins().stack_store(*x, self.lent[i].slot, at);
                 }
                 at += 8;
             }
@@ -2769,30 +2663,29 @@ impl Emit<'_> {
     /// learned would have to be carried on by the other.
     fn lent_view(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         i: usize,
         is: Is,
-        fb: CbBlock,
-        not_it: Option<CbBlock>,
-    ) -> Result<(CbValue, CbValue), String> {
+        fb: Block,
+        not_it: Option<Block>,
+    ) -> Result<(Value, Value), String> {
         let have = b.create_block();
-        let first = b.append_block_param(have, self.ptr);
+        let first = b.append_block_param(have, ADDRESS);
         let of = b.append_block_param(have, types::I64);
         let (by_path, by_register) = (b.create_block(), b.create_block());
         let lent = self.is_lent(b, i);
-        b.ins().brif(lent, by_path, &[], by_register, &[]);
+        b.ins().brif(lent, by_path, by_register);
         b.switch_to_block(by_path);
         let was = [Lent::FIRST, Lent::OF].map(|at| self.lent_word(b, i, at));
         if self.mode == Mode::Audited {
             self.still_lent(b, pc, i, was)?;
         }
-        b.ins().jump(have, &was.map(BlockArg::Value));
+        b.ins().jump(have, &was);
         b.switch_to_block(by_register);
         let loans = self.loans;
         let (x, y) = self.asked(b, loans[i].reg, is, fb, not_it);
-        b.ins()
-            .jump(have, &[BlockArg::Value(x), BlockArg::Value(y)]);
+        b.ins().jump(have, &[x, y]);
         b.switch_to_block(have);
         Ok((first, of))
     }
@@ -2802,10 +2695,10 @@ impl Emit<'_> {
     /// did (`was`) when it was lent.
     fn still_lent(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         i: usize,
-        was: [CbValue; 2],
+        was: [Value; 2],
     ) -> Result<(), String> {
         let lost = b.create_block();
         let loans = self.loans;
@@ -2816,7 +2709,7 @@ impl Emit<'_> {
         let same_of = b.ins().icmp(IntCC::Equal, of, was[1]);
         let both = b.ins().band(same, same_of);
         let on = b.create_block();
-        b.ins().brif(both, on, &[], lost, &[]);
+        b.ins().brif(both, on, lost);
         self.defect(b, lost, pc);
         b.switch_to_block(on);
         Ok(())
@@ -2824,7 +2717,7 @@ impl Emit<'_> {
 
     /// Before the instruction at `pc`: every register gets what it was lent.
     /// Whatever reads the frame next finds it as the instructions left it.
-    fn deliver_all(&mut self, b: &mut FunctionBuilder, pc: u32) {
+    fn deliver_all(&mut self, b: &mut Builder, pc: u32) {
         for i in self.lent_before.get(&pc).into_iter().flatten() {
             self.deliver(b, pc, *i);
         }
@@ -2833,11 +2726,11 @@ impl Emit<'_> {
     /// The register of loan `i` gets what it was lent, shared by the
     /// runtime, if it was. It lies where it did: nothing that could have
     /// moved it, or put another value in its place, has run since.
-    fn deliver(&mut self, b: &mut FunctionBuilder, pc: u32, i: usize) {
+    fn deliver(&mut self, b: &mut Builder, pc: u32, i: usize) {
         let due = b.create_block();
         let on = b.create_block();
         let lent = self.is_lent(b, i);
-        b.ins().brif(lent, due, &[], on, &[]);
+        b.ins().brif(lent, due, on);
         b.switch_to_block(due);
         b.set_cold_block(due);
         let lost = b.create_block();
@@ -2846,7 +2739,7 @@ impl Emit<'_> {
                 let to = self.loans[i].reg;
                 let took = self.seldom_at(b, HLP_TAKE, to, at, types::I32);
                 self.lent_now(b, i, false);
-                b.ins().brif(took, on, &[], lost, &[]);
+                b.ins().brif(took, on, lost);
             }
             Err(why) => {
                 self.broken.get_or_insert(why);
@@ -2859,12 +2752,7 @@ impl Emit<'_> {
 
     /// Where the value lies that loan `i` is of. In [`Mode::Audited`] the
     /// way to it is gone again: to `lost` unless it ends there.
-    fn held_at(
-        &mut self,
-        b: &mut FunctionBuilder,
-        i: usize,
-        lost: CbBlock,
-    ) -> Result<CbValue, String> {
+    fn held_at(&mut self, b: &mut Builder, i: usize, lost: Block) -> Result<Value, String> {
         let at = self.lent_word(b, i, Lent::HOLDER);
         if self.mode == Mode::Audited {
             let loans = self.loans;
@@ -2874,7 +2762,7 @@ impl Emit<'_> {
             let now = now.address_aside(b);
             let same = b.ins().icmp(IntCC::Equal, now, at);
             let still = b.create_block();
-            b.ins().brif(same, still, &[], lost, &[]);
+            b.ins().brif(same, still, lost);
             b.switch_to_block(still);
         }
         Ok(at)
@@ -2884,7 +2772,7 @@ impl Emit<'_> {
     /// register that one of them reads for itself, and not to look into, gets
     /// what it was lent. (A register that the way to it names is written by
     /// no instruction before the last that reads it: [`paths::paths`].)
-    fn deliver_for(&mut self, b: &mut FunctionBuilder, pc: u32, doing: &[DecodedInstr]) {
+    fn deliver_for(&mut self, b: &mut Builder, pc: u32, doing: &[DecodedInstr]) {
         for i in self.lent_before.get(&pc).into_iter().flatten() {
             let loans = self.loans;
             let loan = &loans[*i];
@@ -2903,13 +2791,7 @@ impl Emit<'_> {
 
     /// Register `r` as the instructions of an access that starts at `pc`
     /// have it: what one of them put in it, or what it held before them.
-    fn as_made(
-        &mut self,
-        b: &mut FunctionBuilder,
-        pc: u32,
-        r: u32,
-        made: &BTreeMap<u32, Opd>,
-    ) -> Opd {
+    fn as_made(&mut self, b: &mut Builder, pc: u32, r: u32, made: &BTreeMap<u32, Opd>) -> Opd {
         match made.get(&r) {
             Some(v) => *v,
             None => self.operand(b, pc, r),
@@ -2920,11 +2802,11 @@ impl Emit<'_> {
     /// to `fb` when it gives anything else, or raises. Nothing is written.
     fn on_the_way(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
         d: &DecodedInstr,
         made: &BTreeMap<u32, Opd>,
-        fb: CbBlock,
+        fb: Block,
     ) -> Result<Opd, String> {
         let at = match d.op {
             Op::LOADINT => return Ok(Opd::Int(b.ins().iconst(types::I64, i64::from(d.b_s)))),
@@ -2953,12 +2835,12 @@ impl Emit<'_> {
         let at = at.address(b);
         // A value of a map or a list the register holds: an int, or not one
         // machine code has an index of.
-        let tag = b.ins().load(types::I8, flags(), at, value::TAG as i32);
+        let tag = b.ins().load(types::I8, at, value::TAG as i32);
         let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::INT));
         let ok = b.create_block();
-        b.ins().brif(is, ok, &[], fb, &[]);
+        b.ins().brif(is, ok, fb);
         b.switch_to_block(ok);
-        let bits = b.ins().load(types::I64, flags(), at, value::PAYLOAD as i32);
+        let bits = b.ins().load(types::I64, at, value::PAYLOAD as i32);
         Ok(Opd::Int(bits))
     }
 
@@ -2968,12 +2850,12 @@ impl Emit<'_> {
     /// it in a map of this shape yet.
     fn place(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         access: &Access,
         n: usize,
         indexes: &[Option<Opd>],
-        fb: CbBlock,
-        untold: CbBlock,
+        fb: Block,
+        untold: Block,
     ) -> Result<Place, String> {
         let d = &access.steps[n];
         let (first, of) = self.inside(b, access, n, indexes, fb, untold)?;
@@ -2996,13 +2878,13 @@ impl Emit<'_> {
     /// and the frame's address stand.
     fn inside(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         access: &Access,
         n: usize,
         indexes: &[Option<Opd>],
-        fb: CbBlock,
-        untold: CbBlock,
-    ) -> Result<(CbValue, CbValue), String> {
+        fb: Block,
+        untold: Block,
+    ) -> Result<(Value, Value), String> {
         let d = &access.steps[n];
         let is = Is::of(d);
         if let (0, Root::Reg(root)) = (n, access.path.root) {
@@ -3019,7 +2901,7 @@ impl Emit<'_> {
         let ask = b.create_block();
         let first = view.first(b);
         let kept = self.audited(b);
-        b.ins().brif(first, kept.unwrap_or(have), &[], ask, &[]);
+        b.ins().brif(first, kept.unwrap_or(have), ask);
         if let Some(kept) = kept {
             // The way is gone again, and has to end where it did. Not where
             // one of these instructions has not run yet: another one that
@@ -3040,7 +2922,7 @@ impl Emit<'_> {
         // In a loop that writes nothing the path names it is asked for
         // once: the loop's own values keep their machine registers.
         let once = self.settled(d.pc, &access.into(n));
-        let switch = |b: &mut FunctionBuilder, block: CbBlock| {
+        let switch = |b: &mut Builder, block: Block| {
             b.switch_to_block(block);
             if once {
                 b.set_cold_block(block);
@@ -3049,14 +2931,14 @@ impl Emit<'_> {
         switch(b, ask);
         let at = self.holder(b, access, n, indexes, fb, untold)?.address(b);
         if view.holder {
-            b.ins().stack_store(self.ptr, at, view.slot, InView::HOLDER);
+            b.ins().stack_store(at, view.slot, InView::HOLDER);
         }
         let got = self.helper(b, HLP_LOOK, self.look_sig, &[at]);
         let found = b
             .ins()
             .icmp_imm_s(IntCC::Equal, got, i64::from(is.answer()));
         let yes = b.create_block();
-        b.ins().brif(found, yes, &[], fb, &[]);
+        b.ins().brif(found, yes, fb);
         switch(b, yes);
         let (first, of) = self.given(b);
         view.keep(b, first, of);
@@ -3070,12 +2952,12 @@ impl Emit<'_> {
     /// way starts from.
     fn holder(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         access: &Access,
         n: usize,
         indexes: &[Option<Opd>],
-        fb: CbBlock,
-        untold: CbBlock,
+        fb: Block,
+        untold: Block,
     ) -> Result<Place, String> {
         match (n, access.path.root) {
             (0, Root::Captured(up)) => self.captured(b, access.start(), up, fb),
@@ -3088,42 +2970,36 @@ impl Emit<'_> {
     /// variable's cell has it, and neither moves. An audited body asks again
     /// at every use and compares. To `fb` when there is no such variable,
     /// which no verified function asks for.
-    fn captured(
-        &mut self,
-        b: &mut FunctionBuilder,
-        pc: u32,
-        up: u32,
-        fb: CbBlock,
-    ) -> Result<Place, String> {
+    fn captured(&mut self, b: &mut Builder, pc: u32, up: u32, fb: Block) -> Result<Place, String> {
         let slot = *self
             .captured
             .get(&up)
             .ok_or_else(|| format!("no address was kept for captured variable {up}"))?;
         let (have, ask) = (b.create_block(), b.create_block());
-        let was = b.ins().stack_load(self.ptr, self.ptr, slot, 0);
-        b.ins().brif(was, have, &[], ask, &[]);
+        let was = b.ins().stack_load(slot, 0);
+        b.ins().brif(was, have, ask);
         b.switch_to_block(ask);
         b.set_cold_block(ask);
-        let given = self.seldom(b, HLP_CAPTURED, up, self.ptr);
-        b.ins().stack_store(self.ptr, given, slot, 0);
-        b.ins().brif(given, have, &[], fb, &[]);
+        let given = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
+        b.ins().stack_store(given, slot, 0);
+        b.ins().brif(given, have, fb);
         b.switch_to_block(have);
-        let first = b.ins().stack_load(self.ptr, self.ptr, slot, 0);
+        let first = b.ins().stack_load(slot, 0);
         if self.mode == Mode::Audited {
-            let given = self.seldom(b, HLP_CAPTURED, up, self.ptr);
+            let given = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
             let same = b.ins().icmp(IntCC::Equal, first, given);
             let (on, moved) = (b.create_block(), b.create_block());
-            b.ins().brif(same, on, &[], moved, &[]);
+            b.ins().brif(same, on, moved);
             self.defect(b, moved, pc);
             b.switch_to_block(on);
         }
-        let distance = b.ins().iconst(self.ptr, 0);
+        let distance = b.ins().iconst(ADDRESS, 0);
         Ok(Place { first, distance })
     }
 
     /// `getup A, B`: `R(A)` takes what the captured variable `B` holds, from
     /// where it lies, as [`Emit::read_at`] takes a value of a list.
-    fn getup(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn getup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
         let fb = b.create_block();
         let join = self.join_of(b, d.pc);
@@ -3138,7 +3014,7 @@ impl Emit<'_> {
     /// `setup A, B`: the captured variable `A` takes a value that owns no
     /// memory, over one that owns none. Nothing is in view by a way that
     /// names the variable.
-    fn setup(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn setup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         self.forget_inner(b, |path| path.names_captured(d.a));
         let fb = b.create_block();
         let join = b.create_block();
@@ -3170,17 +3046,17 @@ impl Emit<'_> {
 
     /// What `list`, `fields` or `look` just gave a view on, as the context
     /// has it.
-    fn given(&self, b: &mut FunctionBuilder) -> (CbValue, CbValue) {
+    fn given(&self, b: &mut Builder) -> (Value, Value) {
         let ctx = b.use_var(self.ctx);
-        let first = b.ins().load(self.ptr, flags(), ctx, CTX_LEFT);
-        let of = b.ins().load(types::I64, flags(), ctx, CTX_RIGHT);
+        let first = b.ins().load(ADDRESS, ctx, CTX_LEFT);
+        let of = b.ins().load(types::I64, ctx, CTX_RIGHT);
         (first, of)
     }
 
     /// In [`Mode::Audited`], a block for where a view is taken to hold, in
     /// which the runtime is asked for it again ([`Emit::has_to_hold`]). None
     /// in every other mode: the body goes on with the view at once.
-    fn audited(&self, b: &mut FunctionBuilder) -> Option<CbBlock> {
+    fn audited(&self, b: &mut Builder) -> Option<Block> {
         (self.mode == Mode::Audited).then(|| b.create_block())
     }
 
@@ -3189,11 +3065,11 @@ impl Emit<'_> {
     /// stops with `Defect(pc)` when it is not.
     fn has_to_hold(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         pc: u32,
-        given: CbValue,
-        was: (CbValue, CbValue),
-        have: CbBlock,
+        given: Value,
+        was: (Value, Value),
+        have: Block,
     ) {
         let lost = b.create_block();
         self.still_in_view(b, given, was, lost);
@@ -3206,10 +3082,10 @@ impl Emit<'_> {
     /// gave a view, and the same one.
     fn still_in_view(
         &mut self,
-        b: &mut FunctionBuilder,
-        found: CbValue,
-        (first, of): (CbValue, CbValue),
-        lost: CbBlock,
+        b: &mut Builder,
+        found: Value,
+        (first, of): (Value, Value),
+        lost: Block,
     ) {
         let (now, now_of) = self.given(b);
         let same = b.ins().icmp(IntCC::Equal, now, first);
@@ -3218,12 +3094,12 @@ impl Emit<'_> {
         let none = b.ins().iconst(types::I8, 0);
         let ok = b.ins().select(found, both, none);
         let on = b.create_block();
-        b.ins().brif(ok, on, &[], lost, &[]);
+        b.ins().brif(ok, on, lost);
         b.switch_to_block(on);
     }
 
     /// Fill `bad`: the body stops with `Defect(pc)`.
-    fn defect(&self, b: &mut FunctionBuilder, bad: CbBlock, pc: u32) {
+    fn defect(&self, b: &mut Builder, bad: Block, pc: u32) {
         b.switch_to_block(bad);
         b.set_cold_block(bad);
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
@@ -3238,9 +3114,9 @@ impl Emit<'_> {
     ///
     /// The type pass has `R(dst)` as anything after a read: it is in the
     /// frame.
-    fn read_at(&mut self, b: &mut FunctionBuilder, pc: u32, dst: u32, place: Place, fb: CbBlock) {
+    fn read_at(&mut self, b: &mut Builder, pc: u32, dst: u32, place: Place, fb: Block) {
         let at = place.address(b);
-        let tag = b.ins().load(types::I8, flags(), at, value::TAG as i32);
+        let tag = b.ins().load(types::I8, at, value::TAG as i32);
         let owns = b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             tag,
@@ -3249,25 +3125,24 @@ impl Emit<'_> {
         let plain = b.create_block();
         let shared = b.create_block();
         let read = b.create_block();
-        b.ins().brif(owns, shared, &[], plain, &[]);
+        b.ins().brif(owns, shared, plain);
         b.switch_to_block(shared);
         b.set_cold_block(shared);
         let to = b.ins().iconst(types::I32, i64::from(dst));
         let aside = place.address_aside(b);
         let took = self.helper(b, HLP_TAKE, self.take_sig, &[to, aside]);
         self.forget_view(b, dst);
-        b.ins().brif(took, read, &[], fb, &[]);
+        b.ins().brif(took, read, fb);
         b.switch_to_block(plain);
         // The value is read whole before `R(dst)` is made ready: the
         // register may hold what the value lies in (`x = x[i]`), and
         // clearing it may free that.
-        let bits = b.ins().load(types::I64, flags(), at, value::PAYLOAD as i32);
+        let bits = b.ins().load(types::I64, at, value::PAYLOAD as i32);
         self.over(b, pc, dst, fb);
         let frame = b.use_var(self.frame);
         let to = Self::slot(dst);
-        b.ins().store(flags(), tag, frame, to + value::TAG as i32);
-        b.ins()
-            .store(flags(), bits, frame, to + value::PAYLOAD as i32);
+        b.ins().store(tag, frame, to + value::TAG as i32);
+        b.ins().store(bits, frame, to + value::PAYLOAD as i32);
         self.written(b, dst);
         b.ins().jump(read, &[]);
         b.switch_to_block(read);
@@ -3278,35 +3153,35 @@ impl Emit<'_> {
     /// frees.
     fn write_at(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         place: Place,
-        tag: CbValue,
-        payload: Option<CbValue>,
-        fb: CbBlock,
+        tag: Value,
+        payload: Option<Value>,
+        fb: Block,
     ) {
         let at = place.address(b);
-        let old = b.ins().load(types::I8, flags(), at, value::TAG as i32);
+        let old = b.ins().load(types::I8, at, value::TAG as i32);
         let owns = b.ins().icmp_imm_s(
             IntCC::UnsignedGreaterThanOrEqual,
             old,
             i64::from(value::OWNS),
         );
         let plain = b.create_block();
-        b.ins().brif(owns, fb, &[], plain, &[]);
+        b.ins().brif(owns, fb, plain);
         b.switch_to_block(plain);
-        b.ins().store(flags(), tag, at, value::TAG as i32);
+        b.ins().store(tag, at, value::TAG as i32);
         if let Some(p) = payload {
-            b.ins().store(flags(), p, at, value::PAYLOAD as i32);
+            b.ins().store(p, at, value::PAYLOAD as i32);
         }
     }
 
     /// Register `r` is written: nothing is in view by a path that names it.
-    fn written(&self, b: &mut FunctionBuilder, r: u32) {
+    fn written(&self, b: &mut Builder, r: u32) {
         self.forget_inner(b, |path| path.names(r));
     }
 
     /// What lies where `which` says is not in view any more.
-    fn forget_inner(&self, b: &mut FunctionBuilder, which: impl Fn(&Path) -> bool) {
+    fn forget_inner(&self, b: &mut Builder, which: impl Fn(&Path) -> bool) {
         for (_, view) in self.inner.iter().filter(|((path, _), _)| which(path)) {
             view.forget(b, self.none);
         }
@@ -3319,7 +3194,7 @@ impl Emit<'_> {
     /// the field, and the instruction learns the shape), a value that
     /// is a string, a list or a map (it is shared), what is no map and
     /// a map without the field (the interpreter's error).
-    fn getfield(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn getfield(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
         self.not_lent(b, d.pc);
         let pc = d.pc;
@@ -3339,7 +3214,7 @@ impl Emit<'_> {
     /// freed and nothing shared): the value is stored where the
     /// field's lies. A field the map does not have yet is the
     /// interpreter's to add.
-    fn setfield(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn setfield(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let fb = b.create_block();
         let join = self.join_of(b, pc);
@@ -3358,7 +3233,7 @@ impl Emit<'_> {
     /// float, which is what the builtin gives. Anything else is the
     /// runtime's: a number below zero (the builtin's error), what is no
     /// number. A `callb.l` has the number where its list says.
-    fn sqrt(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn sqrt(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
@@ -3371,7 +3246,7 @@ impl Emit<'_> {
             Cond::Always => {}
             Cond::If(c) => {
                 let ok = b.create_block();
-                b.ins().brif(c, ok, &[], fb, &[]);
+                b.ins().brif(c, ok, fb);
                 b.switch_to_block(ok);
             }
             Cond::Never => {
@@ -3386,7 +3261,7 @@ impl Emit<'_> {
         // root, which is not a number either.
         let below = b.ins().fcmp(FloatCC::LessThan, v, zero);
         let ok = b.create_block();
-        b.ins().brif(below, fb, &[], ok, &[]);
+        b.ins().brif(below, fb, ok);
         b.switch_to_block(ok);
         let root = b.ins().sqrt(v);
         self.put(b, pc, next, d.a, fb, Opd::Float(root));
@@ -3399,17 +3274,17 @@ impl Emit<'_> {
     /// An instruction with no inline form that the runtime runs where
     /// the frame stands ([`Emit::quick`]), and the interpreter when the
     /// runtime does not.
-    fn quick_form(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn quick_form(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let join = b.create_block();
         self.fall_back_here(b, d, join)?;
         b.switch_to_block(join);
         Ok(())
     }
 
-    fn flush_steps(&self, b: &mut FunctionBuilder) {
+    fn flush_steps(&self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx);
         let s = b.use_var(self.steps);
-        b.ins().store(flags(), s, ctx, CTX_STEPS_LEFT);
+        b.ins().store(s, ctx, CTX_STEPS_LEFT);
     }
 
     /// Whether nobody reads `r` again from `pc` on before something
@@ -3429,7 +3304,7 @@ impl Emit<'_> {
     /// number is a plain store ([`Emit::over`]). Nothing to do where
     /// the pass proves the type with no guess: its place has a value of
     /// it, or an older number, and either owns nothing.
-    fn free_unread(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+    fn free_unread(&mut self, b: &mut Builder, pc: u32, r: u32) {
         let proven = self.types.proven_before(pc).get(r as usize).copied();
         if proven.is_some_and(|t| tag_of(t).is_some()) {
             return;
@@ -3440,7 +3315,7 @@ impl Emit<'_> {
     /// Have every register held before `pc` that is read again
     /// ([`Emit::unread`]) in the frame. One whose place has its value already is not
     /// written again ([`crate::unstored`]).
-    fn sync(&mut self, b: &mut FunctionBuilder, pc: u32) {
+    fn sync(&mut self, b: &mut Builder, pc: u32) {
         self.deliver_all(b, pc);
         for r in 0..self.flow.reg_count {
             if self.unread(pc, r) {
@@ -3457,7 +3332,7 @@ impl Emit<'_> {
 
     /// Write `r`, held as a `t`, to its place in the frame, at `pc` or
     /// on a way from it.
-    fn write_back(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+    fn write_back(&mut self, b: &mut Builder, pc: u32, r: u32, t: Ty) {
         let var = self.var(b, r, t);
         let v = b.use_var(var);
         self.audit_plain(b, pc, r);
@@ -3467,7 +3342,7 @@ impl Emit<'_> {
     /// `r`, held as a `t`, is not written to the frame because its place
     /// has its value: in [`Mode::Audited`] that is looked at, and the
     /// body stops with `Defect(pc)` where the place has another.
-    fn audit(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+    fn audit(&mut self, b: &mut Builder, pc: u32, r: u32, t: Ty) {
         let (Mode::Audited, Some(tag)) = (self.mode, tag_of(t)) else {
             return;
         };
@@ -3475,7 +3350,7 @@ impl Emit<'_> {
         let v = b.use_var(var);
         let (there, here) = match t {
             Ty::Float => {
-                let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+                let bits = b.ins().bitcast(types::I64, v);
                 (self.bits(b, r), bits)
             }
             Ty::Bool => (self.boolean(b, r), v),
@@ -3490,7 +3365,7 @@ impl Emit<'_> {
     /// The place of `r` is about to be written with a plain store: in
     /// [`Mode::Audited`] the body stops with `Defect(pc)` where it holds
     /// a value that owns memory, which that store would leak.
-    fn audit_plain(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+    fn audit_plain(&mut self, b: &mut Builder, pc: u32, r: u32) {
         if self.mode != Mode::Audited {
             return;
         }
@@ -3503,11 +3378,11 @@ impl Emit<'_> {
 
     /// Go on where `ok` holds, and stop with `Defect(pc)` where it does
     /// not.
-    fn defect_unless(&mut self, b: &mut FunctionBuilder, pc: u32, ok: CbValue) {
+    fn defect_unless(&mut self, b: &mut Builder, pc: u32, ok: Value) {
         let bad = b.create_block();
         let good = b.create_block();
         b.set_cold_block(bad);
-        b.ins().brif(ok, good, &[], bad, &[]);
+        b.ins().brif(ok, good, bad);
         b.switch_to_block(bad);
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
         b.ins().return_(&[bits]);
@@ -3518,7 +3393,7 @@ impl Emit<'_> {
     /// frame, its tag compared with the type it is held as: the
     /// proven one, or in a body that holds a guess the guessed one or
     /// one that rests on it ([`Emit::read_as`]).
-    fn read_back(&mut self, b: &mut FunctionBuilder, pc: u32, regs: &[u32]) {
+    fn read_back(&mut self, b: &mut Builder, pc: u32, regs: &[u32]) {
         for r in regs {
             let Some(t) = self.held(pc, *r) else {
                 continue;
@@ -3531,7 +3406,7 @@ impl Emit<'_> {
     /// tag compared with that type first: where the body stands at
     /// `pc` with nothing run there, and the frame holds everything. A
     /// register of another type is [`Emit::not_as_typed`]'s.
-    fn read_as(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, t: Ty) {
+    fn read_as(&mut self, b: &mut Builder, pc: u32, r: u32, t: Ty) {
         let Some(tag) = tag_of(t) else {
             return;
         };
@@ -3539,7 +3414,7 @@ impl Emit<'_> {
         let bad = b.create_block();
         let good = b.create_block();
         b.set_cold_block(bad);
-        b.ins().brif(ok, good, &[], bad, &[]);
+        b.ins().brif(ok, good, bad);
         b.switch_to_block(bad);
         self.not_as_typed(b, pc);
         b.switch_to_block(good);
@@ -3560,7 +3435,7 @@ impl Emit<'_> {
     /// 0010, section 1). Nothing is written back: at a landing nothing
     /// was read, and after a call of the runtime everything held was
     /// written before the call.
-    fn not_as_typed(&mut self, b: &mut FunctionBuilder, pc: u32) {
+    fn not_as_typed(&mut self, b: &mut Builder, pc: u32) {
         if self.guessing {
             self.leave_on_a_guess(b, pc, &[]);
         } else {
@@ -3581,26 +3456,26 @@ impl Emit<'_> {
     /// guard: that one's place keeps what the instruction
     /// left there. `pc` is an instruction boundary with nothing run at
     /// it, so it is never a `steps` whose mark the body counted.
-    fn leave_on_a_guess(&mut self, b: &mut FunctionBuilder, pc: u32, back: &[(u32, Ty)]) {
+    fn leave_on_a_guess(&mut self, b: &mut Builder, pc: u32, back: &[(u32, Ty)]) {
         self.deliver_all(b, pc);
         for (r, t) in back {
             self.write_back(b, pc, *r, *t);
         }
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
-        let was = b.ins().load(types::I32, flags(), ctx, CTX_FLAGS);
+        let was = b.ins().load(types::I32, ctx, CTX_FLAGS);
         let mark = b
             .ins()
             .iconst(types::I32, i64::from(cig_native::Context::LEFT_ON_A_GUESS));
         let marked = b.ins().bor(was, mark);
-        b.ins().store(flags(), marked, ctx, CTX_FLAGS);
+        b.ins().store(marked, ctx, CTX_FLAGS);
         let bits = b.ins().iconst(types::I64, Stop::At(pc).bits() as i64);
         b.ins().return_(&[bits]);
     }
 
     /// Return `At(pc)`: the bytecode goes on there, with the frame
     /// whole.
-    fn leave(&mut self, b: &mut FunctionBuilder, pc: u32) {
+    fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.sync(b, pc);
         self.flush_steps(b);
         let bits = b.ins().iconst(types::I64, Stop::At(pc).bits() as i64);
@@ -3610,18 +3485,17 @@ impl Emit<'_> {
 
     /// Call `run(ctx, from, to)` with the frame whole, and take the
     /// frame's address and the steps left again: the stop's bits.
-    fn run(&mut self, b: &mut FunctionBuilder, from: u32, to: u32) -> CbValue {
+    fn run(&mut self, b: &mut Builder, from: u32, to: u32) -> Value {
         self.sync(b, from);
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
-        let helpers = b.ins().load(self.ptr, flags(), ctx, CTX_HELPERS);
-        let run = b.ins().load(self.ptr, flags(), helpers, HLP_RUN);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let run = b.ins().load(ADDRESS, helpers, HLP_RUN);
         let from_v = b.ins().iconst(types::I32, i64::from(from));
         let to_v = b.ins().iconst(types::I32, i64::from(to));
-        let call = b
+        let stop = b
             .ins()
-            .call_indirect(self.run_sig, run, &[ctx, from_v, to_v]);
-        let stop = b.inst_results(call)[0];
+            .call_indirect(self.run_sig, run, &[ctx, from_v, to_v])[0];
         self.reload_context(b);
         stop
     }
@@ -3629,7 +3503,7 @@ impl Emit<'_> {
     /// Call `again(ctx, pc)` with the frame whole: the interpreter runs
     /// the one instruction at `pc`, whose inline form did not cover its
     /// operands. The stop's bits.
-    fn again(&mut self, b: &mut FunctionBuilder, pc: u32) -> CbValue {
+    fn again(&mut self, b: &mut Builder, pc: u32) -> Value {
         self.sync(b, pc);
         self.flush_steps(b);
         let stop = self.seldom(b, HLP_AGAIN, pc, types::I64);
@@ -3668,13 +3542,7 @@ impl Emit<'_> {
     /// that `to` does not hold, and on the way into a loop each one the
     /// loop has stored there for its turns ([`crate::unstored`]). The block is filled later
     /// ([`Emit::fill_edges`]): the one being filled is not closed yet.
-    fn edge_into(
-        &mut self,
-        b: &mut FunctionBuilder,
-        from: u32,
-        to: u32,
-        target: CbBlock,
-    ) -> CbBlock {
+    fn edge_into(&mut self, b: &mut Builder, from: u32, to: u32, target: Block) -> Block {
         let mut spill = Vec::new();
         let mut audit = Vec::new();
         for r in 0..self.flow.reg_count {
@@ -3716,7 +3584,7 @@ impl Emit<'_> {
     }
 
     /// [`Emit::edge_into`] the block of `to`.
-    fn edge(&mut self, b: &mut FunctionBuilder, from: u32, to: u32) -> Result<CbBlock, String> {
+    fn edge(&mut self, b: &mut Builder, from: u32, to: u32) -> Result<Block, String> {
         if to >= self.end {
             return Err(format!("pc {from} goes on past the function's end"));
         }
@@ -3736,7 +3604,7 @@ impl Emit<'_> {
 
     /// Fill the edge blocks made so far. The block being filled is
     /// closed when this is called.
-    fn fill_edges(&mut self, b: &mut FunctionBuilder) {
+    fn fill_edges(&mut self, b: &mut Builder) {
         for edge in std::mem::take(&mut self.later) {
             b.switch_to_block(edge.block);
             let (from, stored) = edge.audit;
@@ -3751,7 +3619,7 @@ impl Emit<'_> {
     }
 
     /// Go on at `to` from the inline instruction at `from`.
-    fn go(&mut self, b: &mut FunctionBuilder, from: u32, to: u32) -> Result<(), String> {
+    fn go(&mut self, b: &mut Builder, from: u32, to: u32) -> Result<(), String> {
         let blk = self.edge(b, from, to)?;
         b.ins().jump(blk, &[]);
         self.filled = true;
@@ -3774,11 +3642,11 @@ impl Emit<'_> {
     /// runtime wrote (#140).
     fn after_run(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         from: u32,
         to: u32,
         at: u32,
-        target: CbBlock,
+        target: Block,
         joins: bool,
     ) -> Result<(), String> {
         let touched = self.touched(from, to)?;
@@ -3845,18 +3713,18 @@ impl Emit<'_> {
     /// one ([`Emit::after_run`]).
     fn hand_back(
         &mut self,
-        b: &mut FunctionBuilder,
-        stop: CbValue,
+        b: &mut Builder,
+        stop: Value,
         from: u32,
         to: u32,
-        exits: &[(u32, CbBlock)],
-        join: Option<CbBlock>,
+        exits: &[(u32, Block)],
+        join: Option<Block>,
     ) -> Result<(), String> {
         for (at, target) in exits {
             let hit = b.create_block();
             let miss = b.create_block();
             let there = b.ins().icmp_imm_s(IntCC::Equal, stop, i64::from(*at));
-            b.ins().brif(there, hit, &[], miss, &[]);
+            b.ins().brif(there, hit, miss);
             b.switch_to_block(hit);
             self.after_run(b, from, to, *at, *target, Some(*target) == join)?;
             b.switch_to_block(miss);
@@ -3869,7 +3737,7 @@ impl Emit<'_> {
     /// The block at `from` is the interpreter's, called from here: one
     /// `run` from `from` to the end of the stretch `from` is in, then
     /// on wherever the bytecode can leave that range for.
-    fn stretch_from(&mut self, b: &mut FunctionBuilder, from: u32) -> Result<(), String> {
+    fn stretch_from(&mut self, b: &mut Builder, from: u32) -> Result<(), String> {
         let to = self.plan.stretch_end(from);
         let stop = self.run(b, from, to);
         // The stretch's end first: it is where most runs come out.
@@ -3907,7 +3775,7 @@ impl Emit<'_> {
 
     /// The block from `from` to `to`. Every instruction of it has the
     /// one answer of the plan: the plan's answers start blocks.
-    fn block_body(&mut self, b: &mut FunctionBuilder, from: u32, to: u32) -> Result<(), String> {
+    fn block_body(&mut self, b: &mut Builder, from: u32, to: u32) -> Result<(), String> {
         match self.plan.how(from) {
             // The VM's own loop runs the bytecode from here.
             How::Leave => {
@@ -3954,7 +3822,7 @@ impl Emit<'_> {
     /// is proven: that is what a plain store over it relies on, and all it
     /// does. (An access leaves some that nobody reads again unwritten:
     /// [`Emit::reached`].)
-    fn check(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) {
+    fn check(&mut self, b: &mut Builder, d: &DecodedInstr) {
         if self.mode != Mode::Checked {
             return;
         }
@@ -3978,7 +3846,7 @@ impl Emit<'_> {
             let bad = b.create_block();
             let good = b.create_block();
             b.set_cold_block(bad);
-            b.ins().brif(ok, good, &[], bad, &[]);
+            b.ins().brif(ok, good, bad);
             b.switch_to_block(bad);
             let bits = b.ins().iconst(types::I64, Stop::Defect(d.pc).bits() as i64);
             b.ins().return_(&[bits]);
@@ -3988,7 +3856,7 @@ impl Emit<'_> {
 
     // ----- operands ----------------------------------------------------------
 
-    fn operand(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) -> Opd {
+    fn operand(&mut self, b: &mut Builder, pc: u32, r: u32) -> Opd {
         match self.held(pc, r) {
             Some(t) => {
                 let var = self.var(b, r, t);
@@ -3999,7 +3867,7 @@ impl Emit<'_> {
         }
     }
 
-    fn konst(&self, b: &mut FunctionBuilder, i: u32) -> Result<Opd, String> {
+    fn konst(&self, b: &mut Builder, i: u32) -> Result<Opd, String> {
         Ok(match self.constant(i) {
             Some(Constant::Bool(x)) => Opd::Bool(b.ins().iconst(types::I64, i64::from(*x))),
             Some(Constant::Int(x)) => Opd::Int(b.ins().iconst(types::I64, *x)),
@@ -4008,7 +3876,7 @@ impl Emit<'_> {
         })
     }
 
-    fn is_int(&self, b: &mut FunctionBuilder, x: Opd) -> Cond {
+    fn is_int(&self, b: &mut Builder, x: Opd) -> Cond {
         match x {
             Opd::Int(_) => Cond::Always,
             Opd::Reg(r) => Cond::If(self.tag_is(b, r, value::INT)),
@@ -4017,7 +3885,7 @@ impl Emit<'_> {
     }
 
     /// An int or a float.
-    fn is_number(&self, b: &mut FunctionBuilder, x: Opd) -> Cond {
+    fn is_number(&self, b: &mut Builder, x: Opd) -> Cond {
         match x {
             Opd::Int(_) | Opd::Float(_) => Cond::Always,
             Opd::Reg(r) => {
@@ -4034,26 +3902,26 @@ impl Emit<'_> {
         }
     }
 
-    fn int_of(&self, b: &mut FunctionBuilder, x: Opd) -> CbValue {
+    fn int_of(&self, b: &mut Builder, x: Opd) -> Value {
         match x {
             Opd::Int(v) | Opd::Bool(v) => v,
             Opd::Reg(r) => self.bits(b, r),
-            Opd::Float(v) => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
+            Opd::Float(v) => b.ins().bitcast(types::I64, v),
             Opd::Null => b.ins().iconst(types::I64, 0),
         }
     }
 
     /// A number as a float: an int converted, as the interpreter's
     /// `as_f64` converts it.
-    fn float_of(&self, b: &mut FunctionBuilder, x: Opd) -> CbValue {
+    fn float_of(&self, b: &mut Builder, x: Opd) -> Value {
         match x {
             Opd::Float(v) => v,
-            Opd::Int(v) => b.ins().fcvt_from_sint(types::F64, v),
+            Opd::Int(v) => b.ins().fcvt_from_sint(v),
             Opd::Reg(r) => {
                 let is_int = self.tag_is(b, r, value::INT);
                 let bits = self.bits(b, r);
-                let as_float = b.ins().bitcast(types::F64, MemFlagsData::new(), bits);
-                let converted = b.ins().fcvt_from_sint(types::F64, bits);
+                let as_float = b.ins().bitcast(types::F64, bits);
+                let converted = b.ins().fcvt_from_sint(bits);
                 b.ins().select(is_int, converted, as_float)
             }
             Opd::Null | Opd::Bool(_) => b.ins().f64const(0.0),
@@ -4074,7 +3942,7 @@ impl Emit<'_> {
     /// memory, where this emitter took it to hold none: `Defect(pc)`,
     /// or the guess's leave in a body that holds one
     /// ([`Emit::not_as_typed`]).
-    fn must_be_plain(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+    fn must_be_plain(&mut self, b: &mut Builder, pc: u32, r: u32) {
         let t = self.tag(b, r);
         let owns = b
             .ins()
@@ -4082,7 +3950,7 @@ impl Emit<'_> {
         let bad = b.create_block();
         let good = b.create_block();
         b.set_cold_block(bad);
-        b.ins().brif(owns, bad, &[], good, &[]);
+        b.ins().brif(owns, bad, good);
         b.switch_to_block(bad);
         self.not_as_typed(b, pc);
         b.switch_to_block(good);
@@ -4091,7 +3959,7 @@ impl Emit<'_> {
     /// Free what `r` holds when it owns memory, leaving null (`clear`):
     /// nobody reads it again. The body leaves at `pc`, with nothing
     /// run, where the runtime cannot.
-    fn free_dead(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) {
+    fn free_dead(&mut self, b: &mut Builder, pc: u32, r: u32) {
         let t = self.tag(b, r);
         let owns = b
             .ins()
@@ -4101,11 +3969,11 @@ impl Emit<'_> {
         let ok = b.create_block();
         b.set_cold_block(help);
         b.set_cold_block(stuck);
-        b.ins().brif(owns, help, &[], ok, &[]);
+        b.ins().brif(owns, help, ok);
         b.switch_to_block(help);
         let done = self.clear(b, pc, r);
         self.forget_view(b, r);
-        b.ins().brif(done, ok, &[], stuck, &[]);
+        b.ins().brif(done, ok, stuck);
         b.switch_to_block(stuck);
         self.leave(b, pc);
         self.filled = false;
@@ -4116,7 +3984,7 @@ impl Emit<'_> {
     /// each of its scratch registers is freed of what it held. One an
     /// outer loop has as its own was made ready there; one the pass
     /// proved a number here holds one.
-    fn enter_loop(&mut self, b: &mut FunctionBuilder, start: u32) {
+    fn enter_loop(&mut self, b: &mut Builder, start: u32) {
         let Some(l) = self.plain.iter().find(|l| l.start == start) else {
             return;
         };
@@ -4143,12 +4011,7 @@ impl Emit<'_> {
     /// body stops if it owns memory after all ([`Emit::must_be_plain`]:
     /// `Defect(pc)`, or a leave in a body that holds a guess, where
     /// every one is tested before any is freed).
-    fn make_ready(
-        &mut self,
-        b: &mut FunctionBuilder,
-        pc: u32,
-        through: impl Fn(&PlainLoop) -> bool,
-    ) {
+    fn make_ready(&mut self, b: &mut Builder, pc: u32, through: impl Fn(&PlainLoop) -> bool) {
         let mut regs = BTreeSet::new();
         for l in self.plain {
             if l.start < pc && pc < l.end && through(l) {
@@ -4192,7 +4055,7 @@ impl Emit<'_> {
     /// instead must find the register as it was (it may read it, and it
     /// may raise and leave it), so nothing is cleared before that is
     /// ruled out.
-    fn over(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32, fb: CbBlock) {
+    fn over(&mut self, b: &mut Builder, pc: u32, r: u32, fb: Block) {
         if tag_of(self.proven(pc, r)).is_some() {
             return;
         }
@@ -4211,11 +4074,11 @@ impl Emit<'_> {
         let help = b.create_block();
         let ok = b.create_block();
         b.set_cold_block(help);
-        b.ins().brif(owns, help, &[], ok, &[]);
+        b.ins().brif(owns, help, ok);
         b.switch_to_block(help);
         let done = self.clear(b, pc, r);
         self.forget_view(b, r);
-        b.ins().brif(done, ok, &[], fb, &[]);
+        b.ins().brif(done, ok, fb);
         b.switch_to_block(ok);
     }
 
@@ -4223,44 +4086,37 @@ impl Emit<'_> {
     /// context and `args`: its result. For the functions that run no
     /// instruction (`clear`, `copy`, `push`): the frame's address and
     /// the steps left stand after them.
-    fn helper(
-        &mut self,
-        b: &mut FunctionBuilder,
-        at: i32,
-        sig: SigRef,
-        args: &[CbValue],
-    ) -> CbValue {
+    fn helper(&mut self, b: &mut Builder, at: i32, sig: Sig, args: &[Value]) -> Value {
         let ctx = b.use_var(self.ctx);
-        let helpers = b.ins().load(self.ptr, flags(), ctx, CTX_HELPERS);
-        let f = b.ins().load(self.ptr, flags(), helpers, at);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, at);
         let mut all = vec![ctx];
         all.extend_from_slice(args);
-        let call = b.ins().call_indirect(sig, f, &all);
-        b.inst_results(call)[0]
+        b.ins().call_indirect(sig, f, &all)[0]
     }
 
     /// The same for a helper that takes a number, where the call is seldom
     /// made: it leaves every machine register as it was ([`crate::keeper`]),
     /// so that nothing is moved out of one for it on the way that does not
     /// make it. It costs some 60 instructions more when it is made.
-    fn seldom(&mut self, b: &mut FunctionBuilder, at: i32, n: u32, gives: CbType) -> CbValue {
+    fn seldom(&mut self, b: &mut Builder, at: i32, n: u32, gives: Type) -> Value {
         let ctx = b.use_var(self.ctx);
         let what = keeper::what(b, at as usize, n);
         b.ins().call(self.keeper, &[ctx, what]);
-        b.ins().load(gives, flags(), ctx, CTX_LEFT)
+        b.ins().load(gives, ctx, CTX_LEFT)
     }
 
     /// The same for a helper that takes an address after the number.
     fn seldom_at(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         at: i32,
         n: u32,
-        address: CbValue,
-        gives: CbType,
-    ) -> CbValue {
+        address: Value,
+        gives: Type,
+    ) -> Value {
         let ctx = b.use_var(self.ctx);
-        b.ins().store(flags(), address, ctx, CTX_LEFT);
+        b.ins().store(address, ctx, CTX_LEFT);
         self.seldom(b, at, n, gives)
     }
 
@@ -4284,7 +4140,7 @@ impl Emit<'_> {
     /// value in every turn, and what lives in machine registers goes to the
     /// stack around that anyway. (So it does in the code outside every loop,
     /// which ends in a `ret` at the least.)
-    fn clear(&mut self, b: &mut FunctionBuilder, pc: u32, r: u32) -> CbValue {
+    fn clear(&mut self, b: &mut Builder, pc: u32, r: u32) -> Value {
         if self.around(pc).is_some_and(|l| l.quiet) {
             return self.seldom(b, HLP_CLEAR, r, types::I32);
         }
@@ -4294,7 +4150,7 @@ impl Emit<'_> {
 
     /// Register `r` no longer holds the list or the map machine code last
     /// saw there (the runtime put another value in it).
-    fn forget_view(&self, b: &mut FunctionBuilder, r: u32) {
+    fn forget_view(&self, b: &mut Builder, r: u32) {
         self.written(b, r);
         for view in self.views.get(&r).into_iter().chain(self.maps.get(&r)) {
             view.forget(b, self.none);
@@ -4303,7 +4159,7 @@ impl Emit<'_> {
 
     /// No list is where machine code last saw it (the runtime added to
     /// one, which may have moved its elements).
-    fn forget_views(&self, b: &mut FunctionBuilder) {
+    fn forget_views(&self, b: &mut Builder) {
         self.forget_inner(b, |_| true);
         for view in self.views.values().chain(self.maps.values()) {
             view.forget(b, self.none);
@@ -4313,7 +4169,7 @@ impl Emit<'_> {
     /// `R(r) = v`, a known value, when the bytecode goes on at `to`
     /// after `pc`: into the machine register when `r` is held there,
     /// into the frame otherwise.
-    fn write(&mut self, b: &mut FunctionBuilder, pc: u32, to: u32, r: u32, v: Opd) {
+    fn write(&mut self, b: &mut Builder, pc: u32, to: u32, r: u32, v: Opd) {
         let t = match v {
             Opd::Null => Ty::Null,
             Opd::Bool(_) => Ty::Bool,
@@ -4339,7 +4195,7 @@ impl Emit<'_> {
     /// `R(r) = v` where the instruction can no longer fail: the
     /// register is made ready ([`Emit::over`]), then written.
     #[allow(clippy::too_many_arguments)]
-    fn put(&mut self, b: &mut FunctionBuilder, pc: u32, to: u32, r: u32, fb: CbBlock, v: Opd) {
+    fn put(&mut self, b: &mut Builder, pc: u32, to: u32, r: u32, fb: Block, v: Opd) {
         self.over(b, pc, r, fb);
         self.write(b, pc, to, r, v);
     }
@@ -4358,10 +4214,10 @@ impl Emit<'_> {
     /// the next instruction holds it in a machine register.
     fn quick(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         d: &DecodedInstr,
-        none: CbBlock,
-        join: CbBlock,
+        none: Block,
+        join: Block,
     ) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         self.sync(b, pc);
@@ -4387,12 +4243,12 @@ impl Emit<'_> {
         let ran = b.create_block();
         let not = b.create_block();
         let one = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
-        b.ins().brif(one, ran, &[], not, &[]);
+        b.ins().brif(one, ran, not);
         b.switch_to_block(not);
         b.set_cold_block(not);
         let raised = b.create_block();
         let two = b.ins().icmp_imm_s(IntCC::Equal, done, 2);
-        b.ins().brif(two, raised, &[], none, &[]);
+        b.ins().brif(two, raised, none);
         b.switch_to_block(raised);
         b.set_cold_block(raised);
         self.flush_steps(b);
@@ -4416,10 +4272,10 @@ impl Emit<'_> {
     /// form's own fall back does ([`Guessed`]).
     fn fall_back(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         d: &DecodedInstr,
-        fb: CbBlock,
-        join: CbBlock,
+        fb: Block,
+        join: Block,
     ) -> Result<(), String> {
         b.switch_to_block(fb);
         b.set_cold_block(fb);
@@ -4451,9 +4307,9 @@ impl Emit<'_> {
     /// not run that way either is the interpreter's.
     fn fall_back_here(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         d: &DecodedInstr,
-        join: CbBlock,
+        join: Block,
     ) -> Result<(), String> {
         // Not for a form whose types are proven: what that does not
         // cover (an overflow, a zero divisor) the runtime's fast path
@@ -4471,12 +4327,7 @@ impl Emit<'_> {
     /// The interpreter runs the instruction `d` in the block being
     /// filled (`again`), and the body goes on where it then stands
     /// ([`Emit::fall_back`]).
-    fn interpret(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        join: CbBlock,
-    ) -> Result<(), String> {
+    fn interpret(&mut self, b: &mut Builder, d: &DecodedInstr, join: Block) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let stop = self.again(b, pc);
         let mut exits = Vec::new();
@@ -4500,13 +4351,13 @@ impl Emit<'_> {
     /// The guard of one operand of a guess: an operand in the frame is
     /// tested for `tag`, to `miss` when it has another, and is known
     /// to be of that type from here on. A known operand is as it was.
-    fn guard(&mut self, b: &mut FunctionBuilder, x: Opd, tag: u8, miss: CbBlock) -> Opd {
+    fn guard(&mut self, b: &mut Builder, x: Opd, tag: u8, miss: Block) -> Opd {
         let Opd::Reg(r) = x else {
             return x;
         };
         let is = self.tag_is(b, r, tag);
         let hit = b.create_block();
-        b.ins().brif(is, hit, &[], miss, &[]);
+        b.ins().brif(is, hit, miss);
         b.switch_to_block(hit);
         match tag {
             value::NULL => Opd::Null,
@@ -4523,13 +4374,7 @@ impl Emit<'_> {
     /// ([`guess::pair`]) each operand in the frame is guarded and comes
     /// back known, and the guess waits for the form's fall back
     /// ([`Emit::fall_back`]). Otherwise they come back as they are.
-    fn guess_two(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        x: Opd,
-        y: Opd,
-    ) -> (Opd, Opd) {
+    fn guess_two(&mut self, b: &mut Builder, d: &DecodedInstr, x: Opd, y: Opd) -> (Opd, Opd) {
         let Some(seen) = self.sites.at(d.pc) else {
             return (x, y);
         };
@@ -4551,7 +4396,7 @@ impl Emit<'_> {
 
     /// [`Emit::guess_two`] for a negation's one operand
     /// ([`guess::negated`]).
-    fn guess_negated(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr, x: Opd) -> Opd {
+    fn guess_negated(&mut self, b: &mut Builder, d: &DecodedInstr, x: Opd) -> Opd {
         let guessed = self
             .sites
             .at(d.pc)
@@ -4571,12 +4416,7 @@ impl Emit<'_> {
     /// guarded as an int and both go to the guess's miss; the form's
     /// other fall backs keep the path they have with no profile.
     /// Otherwise the operand comes back as it is, with no such place.
-    fn guess_index(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        x: Opd,
-    ) -> (Opd, Option<CbBlock>) {
+    fn guess_index(&mut self, b: &mut Builder, d: &DecodedInstr, x: Opd) -> (Opd, Option<Block>) {
         // The object and the index in one register: one value, never a
         // list and an int at once.
         let same = match d.op {
@@ -4614,7 +4454,7 @@ impl Emit<'_> {
     /// interpreter or the runtime ran the instruction, and what it
     /// wrote was read back and compared where it came back
     /// ([`Emit::after_run`]), so that path goes on past it.
-    fn inline(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn inline(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let next = d.pc + d.width;
         if self.guessing {
             self.guarded = self.types.guarded_on(d.pc, next);
@@ -4661,7 +4501,7 @@ impl Emit<'_> {
                 let bad = b.create_block();
                 let good = b.create_block();
                 b.set_cold_block(bad);
-                b.ins().brif(ok, good, &[], bad, &[]);
+                b.ins().brif(ok, good, bad);
                 b.switch_to_block(bad);
                 self.leave_on_a_guess(b, next, &back);
                 b.switch_to_block(good);
@@ -4688,7 +4528,7 @@ impl Emit<'_> {
             && self.instr(from).is_ok_and(|d| to == from + d.width)
     }
 
-    fn form(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn form(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let next = pc + d.width;
         match d.op {
@@ -4704,7 +4544,7 @@ impl Emit<'_> {
                 let out = b.create_block();
                 let on = b.create_block();
                 b.set_cold_block(out);
-                b.ins().brif(spent, out, &[], on, &[]);
+                b.ins().brif(spent, out, on);
                 // The budget does not hold them all: the interpreter
                 // counts them one by one and raises at the one that
                 // spends it.
@@ -4715,7 +4555,7 @@ impl Emit<'_> {
                 b.def_var(self.steps, left);
                 let ctx = b.use_var(self.ctx);
                 let nest = b.ins().iconst(types::I32, i64::from(d.a));
-                b.ins().store(flags(), nest, ctx, CTX_NEST);
+                b.ins().store(nest, ctx, CTX_NEST);
                 Ok(())
             }
             Op::CALLM if is_push(self.f, d) => self.push(b, d),
@@ -4845,10 +4685,10 @@ impl Emit<'_> {
     /// holds, on to `join` otherwise.
     fn branch(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         d: &DecodedInstr,
-        jumps: CbValue,
-        join: CbBlock,
+        jumps: Value,
+        join: Block,
     ) -> Result<(), String> {
         let next = d.pc + d.width;
         let t = flow::target_of(d).ok_or("a jump before the function")?;
@@ -4856,18 +4696,12 @@ impl Emit<'_> {
         // What a jump leaves held and the next pc does not is written
         // on the way on, as on the way to the target.
         let on = self.edge_into(b, d.pc, next, join);
-        b.ins().brif(jumps, there, &[], on, &[]);
+        b.ins().brif(jumps, there, on);
         Ok(())
     }
 
     /// `R(dst) = v`, a known value, then on.
-    fn set(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        dst: u32,
-        v: Opd,
-    ) -> Result<(), String> {
+    fn set(&mut self, b: &mut Builder, d: &DecodedInstr, dst: u32, v: Opd) -> Result<(), String> {
         let fb = b.create_block();
         let join = b.create_block();
         self.over(b, d.pc, dst, fb);
@@ -4882,7 +4716,7 @@ impl Emit<'_> {
     /// over one that owns none, is copied here, tag and payload. Where
     /// either owns some, the runtime makes the copy (`copy`): it shares
     /// the one and frees the other, which only it can.
-    fn copy(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr, src: u32) -> Result<(), String> {
+    fn copy(&mut self, b: &mut Builder, d: &DecodedInstr, src: u32) -> Result<(), String> {
         let fb = b.create_block();
         let join = b.create_block();
         let t = self.tag(b, src);
@@ -4900,14 +4734,13 @@ impl Emit<'_> {
         }
         let help = b.create_block();
         let plain = b.create_block();
-        b.ins().brif(slow, help, &[], plain, &[]);
+        b.ins().brif(slow, help, plain);
         b.switch_to_block(plain);
         let bits = self.bits(b, src);
         let frame = b.use_var(self.frame);
         let at = Self::slot(d.a);
-        b.ins().store(flags(), t, frame, at + value::TAG as i32);
-        b.ins()
-            .store(flags(), bits, frame, at + value::PAYLOAD as i32);
+        b.ins().store(t, frame, at + value::TAG as i32);
+        b.ins().store(bits, frame, at + value::PAYLOAD as i32);
         b.ins().jump(join, &[]);
         // Both registers are in the frame (a register held in a machine
         // register owns nothing), and the runtime touches no other.
@@ -4916,7 +4749,7 @@ impl Emit<'_> {
         let from = b.ins().iconst(types::I32, i64::from(src));
         let done = self.helper(b, HLP_COPY, self.copy_sig, &[to, from]);
         self.forget_view(b, d.a);
-        b.ins().brif(done, join, &[], fb, &[]);
+        b.ins().brif(done, join, fb);
         self.fall_back(b, d, fb, join)?;
         b.switch_to_block(join);
         Ok(())
@@ -4927,13 +4760,7 @@ impl Emit<'_> {
     /// a float. An int divided by an int is an int when it divides
     /// exactly and a float otherwise, as the interpreter has it. A
     /// float's remainder is the interpreter's.
-    fn arith(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        x: Opd,
-        y: Opd,
-    ) -> Result<(), String> {
+    fn arith(&mut self, b: &mut Builder, d: &DecodedInstr, x: Opd, y: Opd) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let op = match d.op {
             Op::ADD | Op::ADDK => Op::ADD,
@@ -4967,7 +4794,7 @@ impl Emit<'_> {
             Cond::Always => {}
             Cond::If(c) => {
                 let yes = b.create_block();
-                b.ins().brif(c, yes, &[], rest, &[]);
+                b.ins().brif(c, yes, rest);
                 b.switch_to_block(yes);
             }
             Cond::Never => {
@@ -4985,22 +4812,22 @@ impl Emit<'_> {
                     // an int; anything else is the two as floats.
                     let zero = b.ins().icmp_imm_s(IntCC::Equal, yi, 0);
                     let ok = b.create_block();
-                    b.ins().brif(zero, fb, &[], ok, &[]);
+                    b.ins().brif(zero, fb, ok);
                     b.switch_to_block(ok);
                     let least = b.ins().icmp_imm_s(IntCC::Equal, xi, i64::MIN);
                     let minus_one = b.ins().icmp_imm_s(IntCC::Equal, yi, -1);
                     let over = b.ins().band(least, minus_one);
                     let fits = b.create_block();
-                    b.ins().brif(over, fb, &[], fits, &[]);
+                    b.ins().brif(over, fb, fits);
                     b.switch_to_block(fits);
                     let rem = b.ins().srem(xi, yi);
                     let exact = b.ins().icmp_imm_s(IntCC::Equal, rem, 0);
                     let whole = b.create_block();
                     let part = b.create_block();
-                    b.ins().brif(exact, whole, &[], part, &[]);
+                    b.ins().brif(exact, whole, part);
                     b.switch_to_block(part);
-                    let xf = b.ins().fcvt_from_sint(types::F64, xi);
-                    let yf = b.ins().fcvt_from_sint(types::F64, yi);
+                    let xf = b.ins().fcvt_from_sint(xi);
+                    let yf = b.ins().fcvt_from_sint(yi);
                     let q = b.ins().fdiv(xf, yf);
                     self.put(b, pc, next, d.a, fb, Opd::Float(q));
                     b.ins().jump(join, &[]);
@@ -5022,7 +4849,7 @@ impl Emit<'_> {
             other => {
                 if let Cond::If(c) = other {
                     let yes = b.create_block();
-                    b.ins().brif(c, yes, &[], fb, &[]);
+                    b.ins().brif(c, yes, fb);
                     b.switch_to_block(yes);
                 }
                 let (xf, yf) = (self.float_of(b, x), self.float_of(b, y));
@@ -5034,7 +4861,7 @@ impl Emit<'_> {
                         let zero = b.ins().f64const(0.0);
                         let by_zero = b.ins().fcmp(FloatCC::Equal, yf, zero);
                         let ok = b.create_block();
-                        b.ins().brif(by_zero, fb, &[], ok, &[]);
+                        b.ins().brif(by_zero, fb, ok);
                         b.switch_to_block(ok);
                         b.ins().fdiv(xf, yf)
                     }
@@ -5052,12 +4879,12 @@ impl Emit<'_> {
     /// interpreter raises.
     fn int_op(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         op: Op,
-        x: CbValue,
-        y: CbValue,
-        fb: CbBlock,
-    ) -> Result<CbValue, String> {
+        x: Value,
+        y: Value,
+        fb: Block,
+    ) -> Result<Value, String> {
         let (v, over) = match op {
             Op::ADD | Op::ADDK => b.ins().sadd_overflow(x, y),
             Op::SUB | Op::SUBK => b.ins().ssub_overflow(x, y),
@@ -5068,7 +4895,7 @@ impl Emit<'_> {
                 // on for the least int.
                 let zero = b.ins().icmp_imm_s(IntCC::Equal, y, 0);
                 let ok = b.create_block();
-                b.ins().brif(zero, fb, &[], ok, &[]);
+                b.ins().brif(zero, fb, ok);
                 b.switch_to_block(ok);
                 let minus_one = b.ins().icmp_imm_s(IntCC::Equal, y, -1);
                 let one = b.ins().iconst(types::I64, 1);
@@ -5078,13 +4905,13 @@ impl Emit<'_> {
             op => return Err(format!("{op:?} is no arithmetic on two ints")),
         };
         let ok = b.create_block();
-        b.ins().brif(over, fb, &[], ok, &[]);
+        b.ins().brif(over, fb, ok);
         b.switch_to_block(ok);
         Ok(v)
     }
 
     /// Unary `-`: an int that is not the least, a float.
-    fn negate(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr, x: Opd) -> Result<(), String> {
+    fn negate(&mut self, b: &mut Builder, d: &DecodedInstr, x: Opd) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
@@ -5096,13 +4923,13 @@ impl Emit<'_> {
             int => {
                 if let Cond::If(c) = int {
                     let yes = b.create_block();
-                    b.ins().brif(c, yes, &[], floats, &[]);
+                    b.ins().brif(c, yes, floats);
                     b.switch_to_block(yes);
                 }
                 let xi = self.int_of(b, x);
                 let least = b.ins().icmp_imm_s(IntCC::Equal, xi, i64::MIN);
                 let ok = b.create_block();
-                b.ins().brif(least, fb, &[], ok, &[]);
+                b.ins().brif(least, fb, ok);
                 b.switch_to_block(ok);
                 let v = b.ins().ineg(xi);
                 self.put(b, pc, next, d.a, fb, Opd::Int(v));
@@ -5122,7 +4949,7 @@ impl Emit<'_> {
             other => {
                 if let Cond::If(c) = other {
                     let yes = b.create_block();
-                    b.ins().brif(c, yes, &[], fb, &[]);
+                    b.ins().brif(c, yes, fb);
                     b.switch_to_block(yes);
                 }
                 let xf = match x {
@@ -5142,7 +4969,7 @@ impl Emit<'_> {
 
     /// Whether `x` is truthy, as `Value::truthy` has it for null, a
     /// bool, an int and a float; any other value is the interpreter's.
-    fn truth(&mut self, b: &mut FunctionBuilder, x: Opd, fb: CbBlock) -> CbValue {
+    fn truth(&mut self, b: &mut Builder, x: Opd, fb: Block) -> Value {
         match x {
             Opd::Null => b.ins().iconst(types::I8, 0),
             Opd::Bool(v) | Opd::Int(v) => b.ins().icmp_imm_s(IntCC::NotEqual, v, 0),
@@ -5158,7 +4985,7 @@ impl Emit<'_> {
                 let is_float = b.ins().icmp_imm_s(IntCC::Equal, t, i64::from(value::FLOAT));
                 let float = b.create_block();
                 let not_float = b.create_block();
-                b.ins().brif(is_float, float, &[], not_float, &[]);
+                b.ins().brif(is_float, float, not_float);
                 b.switch_to_block(float);
                 let f = self.float(b, r);
                 let zero = b.ins().f64const(0.0);
@@ -5173,7 +5000,7 @@ impl Emit<'_> {
                     i64::from(value::OWNS),
                 );
                 let plain = b.create_block();
-                b.ins().brif(owns, fb, &[], plain, &[]);
+                b.ins().brif(owns, fb, plain);
                 // Null, a bool or an int: null is false, and the other
                 // two are their payload, which a bool keeps in a byte.
                 b.switch_to_block(plain);
@@ -5197,8 +5024,8 @@ impl Emit<'_> {
     /// numbers, null and a bool only with their own kind, and a value
     /// that owns memory is never equal to one that does not. Two that
     /// own memory are the interpreter's.
-    fn equal(&mut self, b: &mut FunctionBuilder, x: Opd, y: Opd, fb: CbBlock) -> CbValue {
-        let no = |b: &mut FunctionBuilder| b.ins().iconst(types::I8, 0);
+    fn equal(&mut self, b: &mut Builder, x: Opd, y: Opd, fb: Block) -> Value {
+        let no = |b: &mut Builder| b.ins().iconst(types::I8, 0);
         match (x, y) {
             (Opd::Null, Opd::Null) => b.ins().iconst(types::I8, 1),
             (Opd::Null, Opd::Reg(r)) | (Opd::Reg(r), Opd::Null) => self.tag_is(b, r, value::NULL),
@@ -5224,7 +5051,7 @@ impl Emit<'_> {
                 let other = b.create_block();
                 match self.is_number(b, Opd::Reg(r)) {
                     Cond::If(c) => {
-                        b.ins().brif(c, number, &[], other, &[]);
+                        b.ins().brif(c, number, other);
                     }
                     _ => {
                         b.ins().jump(number, &[]);
@@ -5242,7 +5069,7 @@ impl Emit<'_> {
                         let is_int = self.tag_is(b, r, value::INT);
                         let q = self.bits(b, r);
                         let ints = b.ins().icmp(IntCC::Equal, p, q);
-                        let pf = b.ins().fcvt_from_sint(types::F64, p);
+                        let pf = b.ins().fcvt_from_sint(p);
                         let qf = self.float_of(b, Opd::Reg(r));
                         let floats = b.ins().fcmp(FloatCC::Equal, pf, qf);
                         b.ins().select(is_int, ints, floats)
@@ -5269,7 +5096,7 @@ impl Emit<'_> {
                     i64::from(value::OWNS),
                 );
                 let plain = b.create_block();
-                b.ins().brif(owns, fb, &[], plain, &[]);
+                b.ins().brif(owns, fb, plain);
                 b.switch_to_block(plain);
                 // Two numbers.
                 let pn = self.is_number(b, Opd::Reg(p));
@@ -5278,7 +5105,7 @@ impl Emit<'_> {
                 let number = b.create_block();
                 let other = b.create_block();
                 if let Cond::If(c) = numbers {
-                    b.ins().brif(c, number, &[], other, &[]);
+                    b.ins().brif(c, number, other);
                 }
                 b.switch_to_block(number);
                 let pi = self.tag_is(b, p, value::INT);
@@ -5314,14 +5141,7 @@ impl Emit<'_> {
     /// ints, otherwise as floats, where a NaN is the interpreter's
     /// error. Anything else is the interpreter's (two strings order;
     /// the rest raises).
-    fn ordered(
-        &mut self,
-        b: &mut FunctionBuilder,
-        x: Opd,
-        y: Opd,
-        or_equal: bool,
-        fb: CbBlock,
-    ) -> CbValue {
+    fn ordered(&mut self, b: &mut Builder, x: Opd, y: Opd, or_equal: bool, fb: Block) -> Value {
         let (icc, fcc) = if or_equal {
             (IntCC::SignedLessThanOrEqual, FloatCC::LessThanOrEqual)
         } else {
@@ -5342,7 +5162,7 @@ impl Emit<'_> {
         match ints {
             Cond::If(c) => {
                 let yes = b.create_block();
-                b.ins().brif(c, yes, &[], rest, &[]);
+                b.ins().brif(c, yes, rest);
                 b.switch_to_block(yes);
                 let (p, q) = (self.int_of(b, x), self.int_of(b, y));
                 let v = b.ins().icmp(icc, p, q);
@@ -5366,13 +5186,13 @@ impl Emit<'_> {
             numbers => {
                 if let Cond::If(c) = numbers {
                     let yes = b.create_block();
-                    b.ins().brif(c, yes, &[], fb, &[]);
+                    b.ins().brif(c, yes, fb);
                     b.switch_to_block(yes);
                 }
                 let (p, q) = (self.float_of(b, x), self.float_of(b, y));
                 let nan = b.ins().fcmp(FloatCC::Unordered, p, q);
                 let ok = b.create_block();
-                b.ins().brif(nan, fb, &[], ok, &[]);
+                b.ins().brif(nan, fb, ok);
                 b.switch_to_block(ok);
                 let v = b.ins().fcmp(fcc, p, q);
                 b.def_var(out, v);
@@ -5385,7 +5205,7 @@ impl Emit<'_> {
 
     /// `testset A, B`: a truthy `R(B)` is copied to `R(A)` and the
     /// bytecode goes on; a falsy one jumps.
-    fn testset(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn testset(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let x = self.operand(b, pc, d.b_u);
         let fb = b.create_block();
@@ -5394,7 +5214,7 @@ impl Emit<'_> {
         let t = flow::target_of(d).ok_or("a jump before the function")?;
         let jump = self.edge(b, pc, t)?;
         let stays = b.create_block();
-        b.ins().brif(truth, stays, &[], jump, &[]);
+        b.ins().brif(truth, stays, jump);
         b.switch_to_block(stays);
         if d.a != d.b_u {
             match x {
@@ -5406,9 +5226,8 @@ impl Emit<'_> {
                     self.over(b, pc, d.a, fb);
                     let frame = b.use_var(self.frame);
                     let at = Self::slot(d.a);
-                    b.ins().store(flags(), tag, frame, at + value::TAG as i32);
-                    b.ins()
-                        .store(flags(), bits, frame, at + value::PAYLOAD as i32);
+                    b.ins().store(tag, frame, at + value::TAG as i32);
+                    b.ins().store(bits, frame, at + value::PAYLOAD as i32);
                 }
                 v => self.put(b, pc, next, d.a, fb, v),
             }
@@ -5423,12 +5242,7 @@ impl Emit<'_> {
     /// The three ints of a counted loop's window, `R(A)`, `R(A+1)` and
     /// `R(A+2)`, with a step of 1: any other window is the
     /// interpreter's.
-    fn window(
-        &mut self,
-        b: &mut FunctionBuilder,
-        d: &DecodedInstr,
-        fb: CbBlock,
-    ) -> (CbValue, CbValue) {
+    fn window(&mut self, b: &mut Builder, d: &DecodedInstr, fb: Block) -> (Value, Value) {
         let mut ints = Vec::with_capacity(3);
         for r in d.a..d.a + 3 {
             let x = self.operand(b, d.pc, r);
@@ -5436,7 +5250,7 @@ impl Emit<'_> {
                 Cond::Always => {}
                 Cond::If(c) => {
                     let ok = b.create_block();
-                    b.ins().brif(c, ok, &[], fb, &[]);
+                    b.ins().brif(c, ok, fb);
                     b.switch_to_block(ok);
                 }
                 Cond::Never => {
@@ -5449,7 +5263,7 @@ impl Emit<'_> {
         }
         let one = b.ins().icmp_imm_s(IntCC::Equal, ints[2], 1);
         let ok = b.create_block();
-        b.ins().brif(one, ok, &[], fb, &[]);
+        b.ins().brif(one, ok, fb);
         b.switch_to_block(ok);
         (ints[0], ints[1])
     }
@@ -5457,11 +5271,11 @@ impl Emit<'_> {
     /// The window is ints on this way on: hold what the next pc holds.
     fn hold_window(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         d: &DecodedInstr,
         to: u32,
-        start: CbValue,
-        limit: CbValue,
+        start: Value,
+        limit: Value,
     ) {
         let one = b.ins().iconst(types::I64, 1);
         for (r, v) in [(d.a, start), (d.a + 1, limit), (d.a + 2, one)] {
@@ -5474,7 +5288,7 @@ impl Emit<'_> {
 
     /// `forprep A`: no turn jumps; otherwise `R(A+3)` is the start. A
     /// range wider than the interpreter runs is its to refuse.
-    fn forprep(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn forprep(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
@@ -5483,7 +5297,7 @@ impl Emit<'_> {
         let none = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, start, limit);
         let runs = b.create_block();
         let skip = self.edge(b, pc, t)?;
-        b.ins().brif(none, skip, &[], runs, &[]);
+        b.ins().brif(none, skip, runs);
         b.switch_to_block(runs);
         // `limit > start`: the width is their difference as an
         // unsigned number, whatever their signs.
@@ -5492,7 +5306,7 @@ impl Emit<'_> {
             .ins()
             .icmp_imm_s(IntCC::UnsignedGreaterThan, width, MAX_TURNS);
         let fits = b.create_block();
-        b.ins().brif(wide, fb, &[], fits, &[]);
+        b.ins().brif(wide, fb, fits);
         b.switch_to_block(fits);
         self.over(b, pc, d.a + 3, fb);
         self.hold_window(b, d, next, start, limit);
@@ -5506,7 +5320,7 @@ impl Emit<'_> {
 
     /// `forloop A`: the next number, when there is one below the
     /// limit, goes to `R(A)` and `R(A+3)` and the loop jumps back.
-    fn forloop(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn forloop(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
@@ -5523,7 +5337,7 @@ impl Emit<'_> {
         let more = b.ins().band(below, not_over);
         let again = b.create_block();
         let on = self.edge_into(b, pc, next, join);
-        b.ins().brif(more, again, &[], on, &[]);
+        b.ins().brif(more, again, on);
         b.switch_to_block(again);
         // `R(A)` is one of the window's three ints (the form saw so);
         // `R(A+3)` is the loop's variable, which the script may have
@@ -5545,7 +5359,7 @@ impl Emit<'_> {
     /// copied to `R(A+3)` and the count goes up; when there is none
     /// left the loop jumps out, with nothing written. An item that owns
     /// memory is shared by the runtime ([`Emit::read_at`]).
-    fn iternext(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn iternext(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let fb = b.create_block();
         let join = b.create_block();
@@ -5558,7 +5372,7 @@ impl Emit<'_> {
         let more = b.ins().icmp(IntCC::UnsignedLessThan, at, count);
         let have = b.create_block();
         let out = self.edge(b, pc, t)?;
-        b.ins().brif(more, have, &[], out, &[]);
+        b.ins().brif(more, have, out);
         b.switch_to_block(have);
         let distance = b.ins().imul_imm_s(at, value::SIZE as i64);
         let item = Place { first, distance };
@@ -5578,7 +5392,7 @@ impl Emit<'_> {
     /// them all and the value may own memory, so machine code does not
     /// do it where the list lies; it asks, and when `R(A)` holds no
     /// list the runtime can add to, the interpreter runs the call.
-    fn push(&mut self, b: &mut FunctionBuilder, d: &DecodedInstr) -> Result<(), String> {
+    fn push(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let fb = b.create_block();
         let join = b.create_block();
@@ -5589,7 +5403,7 @@ impl Emit<'_> {
         let done = self.helper(b, HLP_PUSH, self.push_sig, &[list, value, list]);
         // The list's elements may have moved.
         self.forget_views(b);
-        b.ins().brif(done, join, &[], fb, &[]);
+        b.ins().brif(done, join, fb);
         self.fall_back(b, d, fb, join)?;
         b.switch_to_block(join);
         Ok(())
@@ -6151,7 +5965,7 @@ fn tag_known(x: Opd) -> Option<u8> {
     }
 }
 
-fn known(t: Ty, v: CbValue) -> Opd {
+fn known(t: Ty, v: Value) -> Opd {
     match t {
         Ty::Float => Opd::Float(v),
         Ty::Bool => Opd::Bool(v),
@@ -6159,7 +5973,7 @@ fn known(t: Ty, v: CbValue) -> Opd {
     }
 }
 
-fn both(b: &mut FunctionBuilder, x: Cond, y: Cond) -> Cond {
+fn both(b: &mut Builder, x: Cond, y: Cond) -> Cond {
     match (x, y) {
         (Cond::Never, _) | (_, Cond::Never) => Cond::Never,
         (Cond::Always, c) | (c, Cond::Always) => c,

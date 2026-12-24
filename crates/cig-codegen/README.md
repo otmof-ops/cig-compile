@@ -10,8 +10,18 @@ cig's stage `c` programs.
 
 Two jobs, in one crate: a module's IR and its types in, a `native`
 section's **typed entries** out; and a module's bytecode and a rule in,
-the section's **bodies** out. The two share the back end, the layout
-and the test harness.
+the section's **bodies** out. The two share an IR of their own, the back
+end, the layout and the test harness.
+
+**The IR** (`ir`) lies between what knows cig and what makes machine code
+(decision 0011). It has variables, values, blocks and 43 operations, and it
+says of each what it means. `ir::Function::check` holds a function to its
+rules, in every debug build and for every function that is compiled there.
+`ir::interpret` runs one. `ir::random` makes functions from a number, and a
+test holds Cranelift to the interpreter over them. `CIG_IR_UNITS=100000 cargo
+test --release -p cig-codegen ir::held` holds it over more. **A back end**
+(`backend::Backend`) turns a function of it into machine code. Cranelift's
+(`cranelift`) is the one there is.
 
 `compile` takes the module (`cigscript::lower::cir`), its inference
 (`cigscript::lower::cir::infer`), each function's index in the bytecode
@@ -99,7 +109,7 @@ section's writer refuses.
 
 ## The code
 
-Each body is one Cranelift function in the target's C convention:
+Each body is one function in the target's C convention:
 `(ctx, one parameter an argument) -> (status, value)`. A value is 64
 bits: an int, a float, a bool as 0 or 1, zero for null. Each body has an
 entry of the one signature every target shares, which is what the VM

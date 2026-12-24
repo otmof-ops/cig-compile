@@ -5,6 +5,19 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Between what knows cig and what makes machine code lies an IR of our own**
+  (#144; decision 0011, steps O2a and O2b). It is the first step to a back
+  end of cig's own, and nothing a user has changes: over 214 scripts, for both
+  machines, with and without a profile, the machine code is the same, byte for
+  byte.
+  - Both emitters say what the machine is to do in it. Cranelift stands behind
+    an interface that a second back end can take the place of.
+  - What it means is written down as an interpreter. Random functions, with
+    any way from any block to any other, are run by it and as machine code,
+    and what they return, leave in memory and call has to be the same.
+  - Whether that sees anything is a test too. Sixty-one faults a back end may have
+    are planted one at a time, from a shift that forgets the sign to a NaN
+    that is less than a number, and each has to be found.
 - **Making machine code costs what there is to compile** (#144, study B1).
   Where the time of a compile goes was measured, and three things in it had
   nothing to do with the code that came out:
