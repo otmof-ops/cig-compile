@@ -18,8 +18,8 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
 //! ```
 //!
 //! **What makes the machine code** (`--backend`, decision 0011):
@@ -65,6 +65,16 @@
 //! with a quantum of 0 (one `cig __feedback` wrote) has no volume, and
 //! nothing is compiled from it.
 //!
+//! **A run that goes on** (`--running <I,J,...>`, with `--auto`; cig-script's
+//! decision 0015): the code is for a script that is running while it is made,
+//! and these are the functions it has a frame of, by their index in the
+//! module. A function whose every call goes to a typed entry gets no body,
+//! since nothing would enter it. One of these gets one all the same where its
+//! loops pay: the frame it has makes no call any more, and can only get into
+//! machine code at the start of a loop's next turn. `--versions` has the line
+//! `running 1` where this is understood. An index the module has no function
+//! for is refused.
+//!
 //! The profile is read by `cig-native`'s reader and must be of the
 //! module: for `bodies` the module on standard input, for `entries`
 //! the module the text lowers to, the one whose hash the section's
@@ -96,6 +106,7 @@ cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
@@ -118,6 +129,10 @@ const DEFECT: u8 = 4;
 /// pays", the report's lines.
 const AUTO: u32 = 1;
 
+/// What `--running` means, as `--versions` names it: a run that goes on gets
+/// a way into its loops.
+const RUNNING: u32 = 1;
+
 /// The machines it compiles for, by the names `--arch` takes.
 const ARCHES: [(&str, Arch); 2] = [("x86-64", Arch::X86_64), ("aarch64", Arch::Aarch64)];
 /// The rules `--rule` takes: the plan, and a body for every function.
@@ -131,8 +146,8 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
 
 `--backend`: what makes the machine code, Cranelift or the back end of cig's
 own; without it, the one that is taken for that machine.
@@ -146,6 +161,9 @@ refused with status 3.
 `--auto` (with `--profile`): only what pays is compiled, by how often the
 profile says each loop turns in a run. The answer is a section with no code
 where nothing pays, with status 0.
+
+`--running <I,J,...>` (with `--auto`): the functions a run has a frame of while
+the code is made, by their index in the module. They get a way into each loop.
 ";
 
 /// What a command line asks for.
@@ -171,6 +189,8 @@ struct Compile {
     profile: Option<usize>,
     /// `--auto`: only what pays by the profile's volume is compiled.
     auto: bool,
+    /// `--running <I,J,...>`: the functions a run has a frame of now.
+    running: BTreeSet<u32>,
 }
 
 fn main() -> ExitCode {
@@ -224,6 +244,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     };
     let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
     let mut auto = false;
+    let mut running = None;
     let mut by = None;
     while let Some(arg) = rest.next() {
         match arg {
@@ -241,6 +262,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             }
             "--report" => report = true,
             "--auto" => auto = true,
+            "--running" => {
+                let of = functions(rest.next())?;
+                if running.replace(of).is_some() {
+                    return Err("`--running` is given twice".to_string());
+                }
+            }
             other => return Err(format!("`{command}` takes no `{other}`")),
         }
     }
@@ -265,6 +292,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                 .to_string(),
         );
     }
+    if running.is_some() && !auto {
+        return Err(
+            "`--running` needs `--auto`: a run that goes on takes what pays, and nothing else"
+                .to_string(),
+        );
+    }
     let ask = Compile {
         arch,
         by,
@@ -272,6 +305,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         report,
         profile,
         auto,
+        running: running.unwrap_or_default(),
     };
     Ok(match command {
         "entries" => Ask::Entries(ask),
@@ -288,6 +322,37 @@ fn counted(value: Option<&str>) -> Result<usize, String> {
         .then(|| value.parse::<usize>().ok())
         .flatten()
         .ok_or_else(|| format!("`--profile {value}` is not a count of bytes"))
+}
+
+/// The value of `--running`: functions by their index in the module, in
+/// decimal digits, with a comma between two.
+fn functions(value: Option<&str>) -> Result<BTreeSet<u32>, String> {
+    let value = value.ok_or("`--running` needs a value: functions by their index")?;
+    let one = |index: &str| {
+        let digits = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| index.parse::<u32>().ok()).flatten()
+    };
+    let all: Option<BTreeSet<u32>> = value.split(',').map(one).collect();
+    all.ok_or_else(|| format!("`--running {value}` is not functions by their index"))
+}
+
+/// How many functions `module` has, its top level among them.
+fn functions_of(module: &bc::module::Module) -> usize {
+    let mut count = 0;
+    let mut next = vec![&module.main];
+    while let Some(function) = next.pop() {
+        count += 1;
+        next.extend(&function.children);
+    }
+    count
+}
+
+/// Why `running` is refused for a module of `functions` functions, or `None`.
+fn not_of(running: &BTreeSet<u32>, functions: usize) -> Option<String> {
+    let other = running.iter().find(|index| **index as usize >= functions)?;
+    Some(format!(
+        "`--running` names function {other}, and the module has {functions}"
+    ))
 }
 
 /// One option's value, by its name in `known`; given once.
@@ -340,7 +405,7 @@ fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
     // The machine this runs on, which is the one `cig` asks for.
     let here = Arch::host().unwrap_or(Arch::X86_64);
-    let lines: [(&str, String); 11] = [
+    let lines: [(&str, String); 12] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
         ("lowering", cigscript::lower::VERSION.to_string()),
@@ -357,6 +422,8 @@ fn versions() -> String {
         // The rule of `--auto`, by its number: whoever starts this
         // unasked starts one that has the line.
         ("auto", AUTO.to_string()),
+        // And one that knows what `--running` asks has this one.
+        ("running", RUNNING.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     for by in BackEnd::ALL.into_iter().filter(|by| by.makes(here)) {
@@ -498,9 +565,13 @@ fn bodies(ask: &Compile) -> ExitCode {
         Some(Ok(profile)) => Some(profile),
         Some(Err(what)) => return fail(REFUSED, &what),
     };
+    if let Some(what) = not_of(&ask.running, functions_of(&module)) {
+        return fail(REFUSED, &what);
+    }
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
         (true, Some(profile)) => {
-            cig_codegen::body_section_auto(&verified, hash, to, profile).map(|(m, j)| (m, Some(j)))
+            cig_codegen::body_section_running(&verified, hash, to, profile, &ask.running)
+                .map(|(m, j)| (m, Some(j)))
         }
         _ => cig_codegen::body_section_from(&verified, hash, rule, to, profile.as_ref())
             .map(|made| (made, None)),
@@ -581,10 +652,14 @@ fn entries(ask: &Compile) -> ExitCode {
         },
         _ => None,
     };
+    if let Some(what) = not_of(&ask.running, lowered.funcs.len()) {
+        return fail(REFUSED, &what);
+    }
     let mode = cig_codegen::Mode::Promoted;
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
         (true, Some(profile)) => {
-            cig_codegen::script_section_auto(&lowered, to, mode, profile).map(|(m, j)| (m, Some(j)))
+            cig_codegen::script_section_running(&lowered, to, mode, profile, &ask.running)
+                .map(|(m, j)| (m, Some(j)))
         }
         _ => cig_codegen::script_section_from(&lowered, to, rule, mode, profile.as_ref())
             .map(|made| (made, None)),
@@ -868,7 +943,8 @@ mod tests {
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
-                auto: false
+                auto: false,
+                running: BTreeSet::new(),
             }))
         );
         assert_eq!(
@@ -879,7 +955,8 @@ mod tests {
                 rule: Rule::Every,
                 report: true,
                 profile: None,
-                auto: false
+                auto: false,
+                running: BTreeSet::new(),
             }))
         );
         for refused in [
@@ -919,7 +996,8 @@ mod tests {
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
-                auto: false
+                auto: false,
+                running: BTreeSet::new(),
             }))
         );
         assert_eq!(
@@ -930,7 +1008,8 @@ mod tests {
                 rule: Rule::Every,
                 report: true,
                 profile: None,
-                auto: false
+                auto: false,
+                running: BTreeSet::new(),
             }))
         );
         for refused in [
@@ -953,6 +1032,54 @@ mod tests {
         );
     }
 
+    /// `--running` takes functions by their index, once, with `--auto`.
+    #[test]
+    fn running_takes_functions_by_their_index_with_auto() {
+        let auto = ["entries", "--arch", "x86-64", "--profile", "9", "--auto"];
+        let with = |more: &[&str]| asked(&[&auto[..], more].concat());
+        let running = |value: &str| match with(&["--running", value]) {
+            Ok(Ask::Entries(ask)) => Some(ask.running.into_iter().collect::<Vec<_>>()),
+            _ => None,
+        };
+        assert_eq!(running("0"), Some(vec![0]));
+        assert_eq!(running("7,0,12,7"), Some(vec![0, 7, 12]));
+        for refused in [
+            "",
+            ",",
+            "1,",
+            ",1",
+            "1,,2",
+            "-1",
+            "+1",
+            "1 ,2",
+            "x",
+            "4294967296",
+        ] {
+            assert_eq!(running(refused), None, "{refused:?}");
+        }
+        assert!(with(&["--running"]).is_err());
+        assert!(with(&["--running", "1", "--running", "2"]).is_err());
+        let alone = [
+            "entries",
+            "--arch",
+            "x86-64",
+            "--profile",
+            "9",
+            "--running",
+            "1",
+        ];
+        assert_eq!(
+            asked(&alone).unwrap_err(),
+            "`--running` needs `--auto`: a run that goes on takes what pays, and nothing else"
+        );
+        let all = BTreeSet::from([0, 3]);
+        assert_eq!(not_of(&all, 4), None);
+        assert_eq!(
+            not_of(&all, 3).as_deref(),
+            Some("`--running` names function 3, and the module has 3")
+        );
+    }
+
     /// `--profile` takes a count of bytes in decimal digits, once, on
     /// either command.
     #[test]
@@ -964,6 +1091,7 @@ mod tests {
             report: false,
             profile,
             auto: false,
+            running: BTreeSet::new(),
         };
         assert_eq!(
             asked(&["bodies", "--arch", "x86-64", "--profile", "96"]),
@@ -1037,6 +1165,7 @@ mod tests {
             report,
             profile: Some(96),
             auto: true,
+            running: BTreeSet::new(),
         };
         assert_eq!(
             asked(&["entries", "--arch", "x86-64", "--profile", "96", "--auto"]),

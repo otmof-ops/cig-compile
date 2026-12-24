@@ -702,7 +702,24 @@ pub fn script_section_auto(
     mode: Mode,
     profile: &Profile,
 ) -> Result<(ScriptSection, Judged), Error> {
-    script_section_kept(lowered, arch.into(), mode, profile, None)
+    script_section_running(lowered, arch, mode, profile, &BTreeSet::new())
+}
+
+/// [`script_section_auto`] for a run that goes on while the code is made:
+/// `running` is the functions it has a frame of now, by their index in the
+/// module. One of them gets a body where its loops pay, even if every call
+/// of it goes to a typed entry: its frame makes no call any more, and gets
+/// into machine code at a loop's first pc or not at all. So such a body has
+/// a way in at each native loop's first pc, whether it holds a guess or not.
+/// Everything else is as [`script_section_auto`] has it.
+pub fn script_section_running(
+    lowered: &cigscript::lower::Lowered,
+    arch: impl Into<For>,
+    mode: Mode,
+    profile: &Profile,
+    running: &BTreeSet<u32>,
+) -> Result<(ScriptSection, Judged), Error> {
+    script_section_kept(lowered, arch.into(), mode, profile, running, None)
 }
 
 /// [`script_section_auto`] with the rule of volume's answers given and
@@ -727,16 +744,18 @@ pub fn script_section_leaving(
     profile: &Profile,
     left_out: &dyn Fn(u32, u32) -> bool,
 ) -> Result<(ScriptSection, Judged), Error> {
-    script_section_kept(lowered, arch.into(), mode, profile, Some(left_out))
+    let none = BTreeSet::new();
+    script_section_kept(lowered, arch.into(), mode, profile, &none, Some(left_out))
 }
 
-/// [`script_section_auto`], and [`script_section_leaving`] where `told`
+/// [`script_section_running`], and [`script_section_leaving`] where `told`
 /// says what is left out.
 fn script_section_kept(
     lowered: &cigscript::lower::Lowered,
     to: For,
     mode: Mode,
     profile: &Profile,
+    running: &BTreeSet<u32>,
     told: Option<&dyn Fn(u32, u32) -> bool>,
 ) -> Result<(ScriptSection, Judged), Error> {
     let Read {
@@ -767,7 +786,11 @@ fn script_section_kept(
     let worth = |func: u32, rings: &[plan::Ring]| {
         told.is_some() || pays::Rule::worth_weighing(&volumes, func, rings)
     };
-    let mut bodied = body::bodies_worth(&parsed, to, mode, profile, &called, &worth)?;
+    let bodies_for = |entered: &BTreeSet<u32>| {
+        let frames = body::Frames { entered, running };
+        body::bodies_worth(&parsed, to, mode, profile, frames, &worth)
+    };
+    let mut bodied = bodies_for(&called)?;
     let by_index: BTreeMap<u32, FuncId> = index.iter().map(|(func, at)| (*at, *func)).collect();
     // The rounds of making and judging, counted for who is told.
     let mut round = 0u32;
@@ -820,7 +843,7 @@ fn script_section_kept(
         let now = entered(cir, &types, &index, &made);
         if now != called {
             called = now;
-            bodied = body::bodies_worth(&parsed, to, mode, profile, &called, &worth)?;
+            bodied = bodies_for(&called)?;
         }
     };
     let mut judged = judged;
@@ -873,6 +896,18 @@ pub fn body_section_auto(
     arch: impl Into<For>,
     profile: &Profile,
 ) -> Result<(BodySection, Judged), Error> {
+    body_section_running(module, hash, arch, profile, &BTreeSet::new())
+}
+
+/// [`body_section_auto`] for a run that goes on while the code is made, as
+/// [`script_section_running`] is for one.
+pub fn body_section_running(
+    module: &cigscript::cig_bytecode::Verified<'_>,
+    hash: [u8; 32],
+    arch: impl Into<For>,
+    profile: &Profile,
+    running: &BTreeSet<u32>,
+) -> Result<(BodySection, Judged), Error> {
     let to: For = arch.into();
     if profile.quantum == 0 {
         let nothing = BodySection {
@@ -885,8 +920,9 @@ pub fn body_section_auto(
     let functions = body::functions(module.module());
     let volumes = pays::Volumes::of(&functions, profile);
     let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
-    let none = BTreeSet::new();
-    let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, &none, &worth)?;
+    let entered = &BTreeSet::new();
+    let frames = body::Frames { entered, running };
+    let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, frames, &worth)?;
     let rule = pays::Rule::new(&volumes, &bodied.rings);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {

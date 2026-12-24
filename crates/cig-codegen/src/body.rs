@@ -509,10 +509,23 @@ pub fn bodies_from(
     bodies_but(module, rule, arch.into(), mode, profile, &BTreeSet::new())
 }
 
-/// [`bodies_from`], with no body for the functions of `entered` (by
-/// their index in the module): those whose every call in the module
-/// goes to a typed entry ([`crate::qualify::entered`]). Such a body is
-/// entered by nothing; its outcome says so.
+/// What is known of the frames there will be, by their function's index in
+/// the module.
+#[derive(Clone, Copy)]
+pub(crate) struct Frames<'a> {
+    /// There will be none: every call of these in the module goes to a typed
+    /// entry ([`crate::qualify::entered`]). A body would be entered by
+    /// nothing, so they get none.
+    pub entered: &'a BTreeSet<u32>,
+    /// There is one now, in a run that goes on while the code is made: these
+    /// get a body with a way in at each native loop's first pc, whether a
+    /// guess is held or not. The frame is somewhere in a loop, on bytecode,
+    /// and that is where it can go over (cig-script's decision 0015).
+    pub running: &'a BTreeSet<u32>,
+}
+
+/// [`bodies_from`], with no body for the functions of `entered`
+/// ([`Frames::entered`]); the outcome of one says so.
 pub(crate) fn bodies_but(
     module: &BcModule,
     rule: Rule,
@@ -521,7 +534,9 @@ pub(crate) fn bodies_but(
     profile: Option<&Profile>,
     entered: &BTreeSet<u32>,
 ) -> Result<Bodies, Error> {
-    bodies_knowing(module, rule, to, mode, profile, &ops::answer, entered, None)
+    let running = &BTreeSet::new();
+    let frames = Frames { entered, running };
+    bodies_knowing(module, rule, to, mode, profile, &ops::answer, frames, None)
 }
 
 /// [`bodies_but`], compiling only the bodies `worth` says are worth
@@ -533,7 +548,7 @@ pub(crate) fn bodies_worth(
     to: For,
     mode: Mode,
     profile: &Profile,
-    entered: &BTreeSet<u32>,
+    frames: Frames<'_>,
     worth: Worth<'_>,
 ) -> Result<Bodies, Error> {
     bodies_knowing(
@@ -543,7 +558,7 @@ pub(crate) fn bodies_worth(
         mode,
         Some(profile),
         &ops::answer,
-        entered,
+        frames,
         Some(worth),
     )
 }
@@ -586,16 +601,9 @@ pub fn bodies_declining(
         true => Answer::Declined,
         false => ops::answer(op),
     };
-    bodies_knowing(
-        module,
-        rule,
-        arch.into(),
-        mode,
-        None,
-        &knows,
-        &BTreeSet::new(),
-        None,
-    )
+    let (entered, running) = (&BTreeSet::new(), &BTreeSet::new());
+    let frames = Frames { entered, running };
+    bodies_knowing(module, rule, arch.into(), mode, None, &knows, frames, None)
 }
 
 /// [`bodies_from`], with `knows` as the list of opcodes the generator
@@ -610,7 +618,7 @@ fn bodies_knowing(
     mode: Mode,
     profile: Option<&Profile>,
     knows: &dyn Fn(Op) -> Answer,
-    entered: &BTreeSet<u32>,
+    frames: Frames<'_>,
     worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
     let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
@@ -655,7 +663,8 @@ fn bodies_knowing(
             report.push(left("the rule gives no function a body".to_string()));
             continue;
         }
-        if entered.contains(&func) {
+        let runs = frames.running.contains(&func);
+        if frames.entered.contains(&func) && !runs {
             report.push(left(
                 "every call of it in the module goes to its typed entry, so it gets no body"
                     .to_string(),
@@ -699,7 +708,15 @@ fn bodies_knowing(
         }
         let worth_it = |rings: &[plan::Ring]| worth.is_none_or(|worth| worth(func, rings));
         let one = compile_one(
-            f, &flow, &target, mode, rule, top, &sites, &marks, &worth_it,
+            f,
+            &flow,
+            &target,
+            mode,
+            rule,
+            Stands { top, runs },
+            &sites,
+            &marks,
+            &worth_it,
         );
         let (made, narrowed) = match one {
             Ok((Some(c), narrowed)) if c.unweighed => {
@@ -887,9 +904,12 @@ pub fn built_from(
                 || captured_twice.contains(&func);
             match none {
                 true => None,
-                false => lay_out(f, &flow, mode, rule, top, &records.sites(func), &marks)
-                    .ok()
-                    .map(|laid| (flow, laid)),
+                false => {
+                    let stands = Stands { top, runs: false };
+                    lay_out(f, &flow, mode, rule, stands, &records.sites(func), &marks)
+                        .ok()
+                        .map(|laid| (flow, laid))
+                }
             }
         });
         if let Some((flow, laid)) = laid {
@@ -1117,13 +1137,22 @@ struct Laid {
     /// A register is held on a guess.
     guessing: bool,
     /// The plan, with a resume point at each native loop's first pc
-    /// where a guess is held. No resume point: nothing of the function
-    /// is worth machine code.
+    /// where a guess is held or a frame is waiting ([`Frames::running`]).
+    /// No resume point: nothing of the function is worth machine code.
     plan: Plan,
     /// The pcs of the machine code that runs alone: an inline form, for
     /// which the runtime reads the frame when a test of it fails and not
     /// before.
     alone: BTreeSet<u32>,
+}
+
+/// Where one function stands in the run its body is for.
+#[derive(Clone, Copy)]
+struct Stands {
+    /// It is the module's top level, which runs once.
+    top: bool,
+    /// It has a frame now ([`Frames::running`]).
+    runs: bool,
 }
 
 /// Lay one function out ([`Laid`]): everything of its build that is
@@ -1133,7 +1162,7 @@ fn lay_out(
     flow: &Flow,
     mode: Mode,
     rule: Rule,
-    top: bool,
+    stands: Stands,
     sites: &Sites,
     marks: &Marks,
 ) -> Result<Laid, String> {
@@ -1207,7 +1236,7 @@ fn lay_out(
         false => class.clone(),
     };
     let asked = plan::Asked {
-        straight: !top,
+        straight: !stands.top,
         // The checked build leaves every call to the VM's own loop:
         // the tests then run both ways of making one on every script.
         carry: mode != Mode::Checked,
@@ -1219,8 +1248,8 @@ fn lay_out(
     let plan = plan::plan(rule, flow, &code, &class, &held, end, asked)
         .without_resumes(|pc| narrowed.interp(pc));
     // A body that holds a guess gets a resume point at each native
-    // loop's first pc.
-    let plan = match guessing && !plan.resumes.is_empty() {
+    // loop's first pc, and so does one that a frame is waiting for.
+    let plan = match (guessing || stands.runs) && !plan.resumes.is_empty() {
         true => plan.with_loop_resumes(flow),
         false => plan,
     };
@@ -1255,7 +1284,7 @@ fn compile_one(
     target: &Target<'_>,
     mode: Mode,
     rule: Rule,
-    top: bool,
+    stands: Stands,
     sites: &Sites,
     marks: &Marks,
     worth: &dyn Fn(&[plan::Ring]) -> bool,
@@ -1267,7 +1296,7 @@ fn compile_one(
         guessing,
         plan,
         alone,
-    } = lay_out(f, flow, mode, rule, top, sites, marks)?;
+    } = lay_out(f, flow, mode, rule, stands, sites, marks)?;
     if plan.resumes.is_empty() {
         return Ok((None, narrowed.said));
     }
@@ -6102,7 +6131,11 @@ mod scratch {
         let flow = flow::flow(f).expect("flows");
         let (sites, marks) = (Sites::default(), Marks::default());
         let mode = Mode::Promoted;
-        let laid = lay_out(f, &flow, mode, Rule::Every, false, &sites, &marks).expect("lays out");
+        let stands = Stands {
+            top: false,
+            runs: false,
+        };
+        let laid = lay_out(f, &flow, mode, Rule::Every, stands, &sites, &marks).expect("lays out");
         let types = typed::infer_with(f, &flow, seeds);
         let live = live::live(f, &flow);
         unstored_in(f, &flow, &types, &laid.code, &laid.plan, &live, mode)

@@ -638,8 +638,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -657,6 +657,7 @@ profile 2
 generator cigcompile-0.6.0+cig-codegen-0.3.0+own
 arch x86-64 aarch64
 auto 1
+running 1
 backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 backend own cigcompile-0.6.0+cig-codegen-0.3.0+own
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
@@ -671,7 +672,7 @@ format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's, and
 which back end, with its own version where it is Cranelift), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
-has no `--auto`). There is a `backend` line for each back end that
+has no `--auto`), and `running` says the same of `--running`. There is a `backend` line for each back end that
 makes code for the machine this runs on: its name, as `--backend` takes
 it, and the `generator` of what it makes; the `generator` line above
 them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
@@ -785,6 +786,15 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   hash the footer names.
 - Without `--profile`, standard input is read to its end as the module
   or the text, and the answer is byte for byte what it is above.
+
+**`--running <I,J,...>`**, with `--auto`: the script is running while its
+code is made, and these are the functions it has a frame of, by their index
+in the module, the top level being 0. A function whose every call goes to a
+typed entry gets no body, since nothing would enter it. One of these gets one
+beside its entry where its loops pay, and a way in at the head of each loop
+that is machine code: its frame is in the middle of a loop and makes no call
+any more. The answer is a function of this too. An index the module has no
+function for is refused with status `3`.
 
 **`--auto`**, on either command and only with `--profile`, compiles
 what pays and nothing else. A profile kept from ordinary runs holds how
