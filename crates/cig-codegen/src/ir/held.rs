@@ -30,7 +30,7 @@ use super::interpret::{run, Stopped, World};
 use super::random::{self, arena, called, Random};
 use super::types::{I32, I64};
 use super::{
-    Block, Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
+    Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
     Signature, Step, Type, Value, ADDRESS,
 };
 use crate::backend::{self, Backend, Made};
@@ -1098,7 +1098,7 @@ fn with_less(f: &Function, at: usize) -> Vec<Function> {
         Step::To(block) => {
             let first = f.filled().next();
             let mut reached = vec![false; f.blocks()];
-            let mut open: Vec<Block> = first.into_iter().collect();
+            let mut open: Vec<super::Block> = first.into_iter().collect();
             while let Some(block) = open.pop() {
                 if !std::mem::replace(&mut reached[block.index()], true) {
                     f.each_way(block, |to| open.push(to));
