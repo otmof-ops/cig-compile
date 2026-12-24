@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What turns the IR into machine code, and what its callers get
+//! (decision 0011).
+//!
+//! A [`Backend`] is for one machine. It takes one [`Function`] and gives its
+//! code by itself; which functions lie together, and where, is the callers'
+//! ([`join`]), so nothing about a section is a back end's to know.
+//!
+//! There is one today, [`crate::cranelift`]. Which there are is
+//! [`crate::BACK_ENDS`].
+
+use cig_native::Arch;
+
+use crate::ir::{Callee, Function};
+
+/// Turns the IR into machine code for one machine.
+pub trait Backend {
+    /// The machine.
+    fn arch(&self) -> Arch;
+
+    /// The code of `f`, by the system's convention, or by the one its
+    /// signature asks for. An error is a defect: of `f`, or of the back end.
+    fn compile(&self, f: &Function) -> Result<Made, String>;
+}
+
+/// The machine code of one function.
+#[derive(Clone, Debug)]
+pub struct Made {
+    /// The code. It runs wherever it is put, once each of `calls` was told
+    /// where the function it calls lies.
+    pub code: Vec<u8>,
+    /// The stack one call of it uses, functions it calls aside: its frame,
+    /// with the saved frame pointer and the return address.
+    pub frame_bytes: usize,
+    /// Its calls of functions by name.
+    pub calls: Vec<Call>,
+    /// Anything else in it that would have to be told an address, which no
+    /// function here may have.
+    pub stray: Vec<String>,
+    /// Every way it has to stop the machine.
+    pub faults: Vec<Fault>,
+}
+
+/// A call of a function that lies in the same code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Call {
+    /// Where the four bytes start that say how far away it is.
+    pub offset: u32,
+    /// Which function.
+    pub to: Callee,
+}
+
+/// A way to stop the machine.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// A division by zero.
+    DivisionByZero,
+    /// The least int divided by -1.
+    DivisionOverflow,
+    /// Anything else, in the back end's own words.
+    Other(String),
+}
+
+/// Put `pieces` one behind the other, each on an address that `align`
+/// divides, with zeros between them, and tell every call where the function
+/// it calls starts: `place` says which piece that is. The code, and where
+/// each piece starts.
+pub fn join<'a>(
+    arch: Arch,
+    align: usize,
+    pieces: impl IntoIterator<Item = (&'a [u8], &'a [Call])>,
+    place: impl Fn(usize, Callee) -> Option<usize>,
+) -> Result<(Vec<u8>, Vec<usize>), String> {
+    let (mut code, mut starts, mut calls) = (Vec::new(), Vec::new(), Vec::new());
+    for (piece, its) in pieces {
+        code.resize(code.len().next_multiple_of(align), 0);
+        starts.push(code.len());
+        code.extend_from_slice(piece);
+        calls.push(its);
+    }
+    for (n, its) in calls.into_iter().enumerate() {
+        for call in its {
+            let nowhere = || format!("the function {:?} calls is not there", call.to);
+            let to = *place(n, call.to)
+                .and_then(|piece| starts.get(piece))
+                .ok_or_else(nowhere)?;
+            tell(arch, &mut code, starts[n] + call.offset as usize, to)?;
+        }
+    }
+    Ok((code, starts))
+}
+
+/// Write how far the function that starts at `to` is into the call at `at`.
+fn tell(arch: Arch, code: &mut [u8], at: usize, to: usize) -> Result<(), String> {
+    let far = || format!("a call at {at} does not reach {to}");
+    let word = code
+        .get_mut(at..)
+        .and_then(|rest| rest.first_chunk_mut::<4>())
+        .ok_or_else(|| format!("a call at {at} lies outside of the code"))?;
+    let away = to as i64 - at as i64;
+    let told = match arch {
+        // From the end of the four bytes on.
+        Arch::X86_64 => i32::try_from(away - 4).map_err(|_| far())? as u32,
+        // `bl`: how many instructions from itself, in its low 26 bits.
+        Arch::Aarch64 => {
+            let bl = u32::from_le_bytes(*word);
+            let reach = -(1 << 27)..1 << 27;
+            if bl >> 26 != 0b10_0101 || away % 4 != 0 || !reach.contains(&away) {
+                return Err(far());
+            }
+            bl & !0x03ff_ffff | (away / 4) as u32 & 0x03ff_ffff
+        }
+    };
+    *word = told.to_le_bytes();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: Callee = Callee::Keeper;
+
+    fn call(offset: u32, to: Callee) -> Call {
+        Call { offset, to }
+    }
+
+    #[test]
+    fn a_call_is_told_where_the_function_is_on_either_side() {
+        // `call`, then the second piece; and back.
+        let there = [0xe8, 0, 0, 0, 0, 0xc3];
+        let back = [0x90, 0xe8, 0xff, 0xff, 0xff, 0xff];
+        let (one, two) = ([call(1, HERE)], [call(2, HERE)]);
+        let pieces = [(&there[..], &one[..]), (&back[..], &two[..])];
+        let (code, starts) = join(Arch::X86_64, 16, pieces, |n, _| Some(1 - n)).unwrap();
+        assert_eq!(starts, [0, 16]);
+        assert_eq!(code.len(), 16 + 6);
+        assert_eq!(code[6..16], [0; 10], "zeros between them");
+        assert_eq!(code[1..5], 11i32.to_le_bytes(), "from byte 5 to 16");
+        assert_eq!(code[18..22], (-22i32).to_le_bytes(), "from byte 22 to 0");
+
+        // `bl`, whose low bits say nothing before.
+        let bl = 0x9400_0000u32.to_le_bytes();
+        let pieces = [(&bl[..], &[call(0, HERE)][..]), (&bl[..], &[call(0, HERE)])];
+        let (code, _) = join(Arch::Aarch64, 4, pieces, |n, _| Some(1 - n)).unwrap();
+        assert_eq!(code[..4], 0x9400_0001u32.to_le_bytes(), "one on");
+        assert_eq!(code[4..], 0x97ff_ffffu32.to_le_bytes(), "one back");
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_told_is_an_error() {
+        let there = [0xe8, 0, 0, 0, 0];
+        let told = |arch, code: &[u8], at, to| {
+            let calls = [call(at, HERE)];
+            join(arch, 4, [(code, &calls[..])], move |_, _| to).map(|_| ())
+        };
+        assert!(told(Arch::X86_64, &there, 1, Some(0)).is_ok());
+        assert!(told(Arch::X86_64, &there, 1, None).is_err(), "no such one");
+        assert!(told(Arch::X86_64, &there, 1, Some(1)).is_err(), "no piece");
+        assert!(told(Arch::X86_64, &there, 2, Some(0)).is_err(), "outside");
+        assert!(told(Arch::Aarch64, &[0; 4], 0, Some(0)).is_err(), "no `bl`");
+    }
+}

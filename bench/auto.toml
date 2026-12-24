@@ -87,6 +87,22 @@ cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, bo
 
 [[gap]]
 side = "run"
+program = "strings"
+arch = "aarch64"
+cig = "main"
+most = 1.35  # measured 1.08, on GitHub's arm64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 7.7 ms and 7.2, both on native code. `warmed` is where `run` is (7.9 ms)"
+
+[[gap]]
+side = "run"
+program = "loop"
+arch = "aarch64"
+cig = "main"
+most = 1.4  # measured 1.13, on GitHub's arm64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 3.2 ms and 2.8, both on native code. `warmed` is where `run` is (3.0 ms)"
+
+[[gap]]
+side = "run"
 program = "richards"
 cig = "main"
 most = 1.5  # measured 1.13

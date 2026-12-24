@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-# 0011: Our own back end: a small IR, one pass with registers by loop, and ways out as tables
+# 0011: Our own back end: a small IR, one pass with registers by loop, and what hardly ever runs as data
 
 - Status: accepted, 2026-12-24
 - Issues: #144 (the back end), otmof-ops/cig-script#339 (its place in the order), #32, #40, #38
@@ -22,6 +22,7 @@
 | machine code for one bytecode instruction | 243 bytes, 280 from a profile |
 | of that code, never run in a run | **80%** |
 | bytes for each place that can hand the frame back | 302, half of them moving values between the machine's stack and its registers |
+| times such a place was taken, in 344 million instructions of machine code (15 programs) | 492 |
 | instructions that run which load from the machine's stack | 9 to 18% |
 | innermost loops that want at most ten general registers | 82% |
 | cycles with every register of the VM left in its frame | 1.18 (1.10 without `mandel`, which takes 6.3) |
@@ -45,18 +46,19 @@ The passes that decide what is right (`types`, `plan`, `live`, `unstored`, `gues
 - **Variables**: a held register of the VM, the context, the frame, the steps, the two words of a view. Written many times, live across blocks, each with a home.
 - **Values**: defined once, used where their definition dominates.
 - **The 43 operations** it uses today.
-- **A way out as one instruction**: a pc, a kind (at, raised, defect, a held guess, or ask the runtime and go on), the variables to write to the frame with their types, and where to go on.
-- **A guard does not end a block.** It is an operation with a way out.
+- **Blocks, of which one may be marked as hardly ever run.** That is all the IR says of a way out.
 
 The `Backend` interface takes a function of this IR and gives machine code with its landings, relocations and traps. #144 says "CIR and its plan in". That cut would give each back end its own copy of the emitter, 7,700 lines of what is right, and they would drift apart. The IR is where the two can be compared instruction by instruction.
 
+**Amended the same day.** A way out was to be one instruction of the IR: a pc, a kind, the variables to write to the frame, where to go on. Before that was built, what ways out are made of was counted, over 131 scripts with every function compiled. A jump out of the code that runs leads to 2.4 blocks of 22 steps in all. Nearly all of them are the same few: a variable or a constant put in the frame, a slot forgotten, a call of the runtime, what it gave compared, a variable read back. And 0.27 values made in the code that runs are used there. So nothing about a way out needs saying that a marked block does not say. A back end can lay such a block down as data by itself (section 5), the IR stays free of frames, tags and the runtime's functions, and the emitters stay as they are.
+
 ### 2. Cranelift behind it first, with the same bytes
 
-Cranelift's side turns a variable into a variable of its frontend, and a way out into the code the emitter makes today. For the whole corpus and both machines the section is the same, byte for byte. That is step O2, and nothing else is in it.
+Cranelift's side turns a variable into a variable of its frontend, and a marked block into a cold one. For the whole corpus and both machines the section is the same, byte for byte. That is step O2, and nothing else is in it.
 
 ### 3. What says what the IR means comes before the first machine code
 
-- **A checker**: every value defined before its use on every way, types, and a way out that names only variables that are live.
+- **A checker**: every value made before its use on every way, and the types each operation takes.
 - **An interpreter**, which runs a function on a frame and against a runtime made up for the test.
 - **Random functions**, valid by construction, each run by the interpreter and through Cranelift.
 
@@ -68,11 +70,13 @@ Cranelift's side turns a variable into a variable of its frontend, and a way out
 - **No SSA, no intervals, no interference.** Where two ways meet there is nothing to repair.
 - **It starts complete and slow.** The first version keeps every variable at home, which is right for every program and is measured at 1.18. Registers then come loop by loop, each step measured.
 
-### 5. Ways out are rows of a table
+### 5. What hardly ever runs is data
 
-A guard is a compare and a jump to a stub of a few bytes that says which row is meant. One routine in each section saves the registers, reads the row, writes the frame, and stops or asks the runtime. After an answer it puts the registers back, reads what the instruction wrote and compares its tag. The table and the routine are bytes of the section's code. **The section format, the interface and the loader do not change.** No stub is a call that is never returned from, so a machine that keeps a second stack of return addresses (#40) has nothing to complain of. A call that a loop makes in every turn is not seldom and stays code in line.
+A guard is a compare and a jump to a stub of a few bytes that says which block is meant. One routine behind each body saves the registers, does what the block's bytes say, and puts the registers back: write a variable and its tag to the frame, ask the runtime, compare what it gave, read a register back, go on in the code. A block with a step the routine has nothing for stays machine code. So the first version may lay down everything as code, and what is worth having as data is found by counting.
 
-By the counts of six programs this takes the code to about 0.27 of its size. It is an estimate, and the first thing O3 has to show.
+**The section format, the interface and the loader do not change.** The data and the routine are bytes of the section's code. No stub is a call that is never returned from, so a machine that keeps a second stack of return addresses (#40) has nothing to complain of. A call that a loop makes in every turn is not seldom: its block is marked as lying aside, not as hardly ever run, and stays code.
+
+By the count above such a way takes 40 bytes and a stub of 10, where it takes about 170 of machine code today. That is 0.4 of the size of the whole. It is an estimate, and the first thing O3 has to show.
 
 ### 6. Own encoders
 
@@ -80,7 +84,7 @@ About 60 instructions a machine, one function for each shape. They are tested ag
 
 ### 7. The optimizing tier reads the same IR
 
-It builds SSA from it (Braun et al.) and allocates by linear scan, with ways out that are not uses. What it has to beat is the baseline. Its passes are chosen when the baseline has been measured.
+It builds SSA from it (Braun et al.) and allocates by linear scan. What a marked block uses is no use. What it has to beat is the baseline. Its passes are chosen when the baseline has been measured.
 
 ### 8. The order, and what each step has to show
 
@@ -90,12 +94,17 @@ It builds SSA from it (Braun et al.) and allocates by linear scan, with ways out
 | **O2b** | the checker, the interpreter, random functions | planted faults in Cranelift's side are found |
 | **O2c** | `--backend`, `CIG_BACKEND`, the back end's name in cache keys, programs and run records | |
 | **O3a** | the x86-64 encoder | complete against its tables |
-| **O3b** | every operation, with everything at home; ways out as tables | the suites with both back ends, zero differences; the size of the code |
+| **O3b** | every operation, with everything at home; what hardly ever runs as data | the suites with both back ends, zero differences; the size of the code |
 | **O3c** | registers by loop | #144's speed gate |
 | **O4** | aarch64, the same three | the same |
 | **O5** | the optimizing tier | faster than the better of the two |
 
 One machine is finished before the next is begun. That is what the studies of others say most plainly.
+
+**What they have shown so far:**
+
+- **O2a** (2026-12-24): 214 scripts, both machines, the bodies the plan picks and one for every function, from nothing and from a profile. 2,092 compiles, 99 MB of machine code and tables, not one byte differs from the compiler before it.
+- **O2b** (2026-12-24): 400,000 units of random functions, 2.4 million calls: what Cranelift made does what the interpreter says. Sixty-one faults were planted one at a time, in the IR before Cranelift sees it or in Cranelift's own. Each is found, 42 of them within 16 units and the last within 352. With nothing planted nothing is found.
 
 ### 9. The gates are #144's
 

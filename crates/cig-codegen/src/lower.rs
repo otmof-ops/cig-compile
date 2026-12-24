@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! CIR specialization in, Cranelift IR and machine code out.
+//! CIR specialization in, the IR ([`crate::ir`]) and machine code out.
 //!
-//! The body of one specialization is one Cranelift function:
+//! The body of one specialization is one function:
 //!
 //! - parameters `(ctx: pointer, one per argument)`, results
 //!   `(status: i32, value: i64)`.
@@ -15,12 +15,11 @@
 //!
 //! ## SSA
 //!
-//! - **Arguments and locals** are Cranelift `Variable`s, `def_var` /
-//!   `use_var`.
+//! - **Arguments and locals** are [`Variable`]s, `def_var` / `use_var`.
 //! - **`steps_left`** is one `Variable`; it is written to the context
 //!   before every call, before every exit and before every return, and
 //!   read back after a call that returned status 0.
-//! - **Instruction results** live in an index `ValueId → ir::Value`.
+//! - **Instruction results** live in an index `ValueId → Value`.
 //!
 //! ## Exits
 //!
@@ -30,26 +29,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cranelift_codegen::binemit::Reloc;
-use cranelift_codegen::control::ControlPlane;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{
-    types, AbiParam, Block as CbBlock, ExtFuncData, ExternalName, Function, InstBuilder,
-    MemFlagsData, Signature, TrapCode, Type as CbType, UserExternalName, UserFuncName,
-    Value as CbValue,
-};
-use cranelift_codegen::isa::TargetIsa;
-use cranelift_codegen::{Context, RelocTarget};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-
 use cig_native::{op as nop, Exit, Site, Ty as NTy};
 use cigscript::lower::cir::infer::{Inference, Spec};
 use cigscript::lower::cir::ir::{
-    Block, Const, FuncId, InstrId, Kind, Module, ShortOp, Ty, ValueId, VarId,
+    Block as CirBlock, Const, FuncId, InstrId, Kind, Module, ShortOp, Ty, ValueId, VarId,
 };
 use cigscript::syntax::ast::{BinOp, UnOp};
 use cigscript::syntax::span::Span;
 
+use crate::backend::{Backend, Fault, Made};
+use crate::ir::{
+    types, Block, Builder, Callee, FloatCC, IntCC, Signature, Type, Value, Variable, ADDRESS,
+};
 use crate::qualify::{counted_ranges, Scalar};
 use crate::SpecKey;
 
@@ -76,34 +67,20 @@ const _: () = {
 
 /// What [`body`] gives back.
 pub struct LowerOutput {
-    /// The compiled function's machine code.
-    pub code: Vec<u8>,
-    /// Calls to other specs: linking relocates them.
-    pub calls: Vec<CallReloc>,
-    /// Relocations that are not calls to other specs: any means a
-    /// defect.
-    pub stray_relocs: Vec<String>,
-    /// Trap records Cranelift left in the code (should be empty).
+    /// Its machine code. A call in it is of the function of `callees` that
+    /// its number names; linking tells it where that is.
+    pub made: Made,
+    /// The specializations its calls are of, by number.
+    pub callees: Vec<SpecKey>,
+    /// Every way it has to stop the machine but the one no run reaches
+    /// (should be empty).
     pub traps: Vec<String>,
     /// Sites met in source order.
     pub sites: Vec<Site>,
-    /// The stack one call of it uses: its frame, with the saved frame
-    /// pointer and the return address.
-    pub frame_bytes: usize,
     /// The type of what it returns: its entry's result type.
     pub ret: Scalar,
-    /// The finalized Cranelift function (kept for text-section
-    /// linking).
-    pub func: Function,
-}
-
-/// One call relocation this body emits.
-#[derive(Clone, Debug)]
-pub struct CallReloc {
-    pub offset: u32,
-    pub callee: SpecKey,
-    pub addend: i64,
-    pub kind: Reloc,
+    /// What it takes and gives.
+    pub signature: Signature,
 }
 
 /// Lower one specialization's body. `site_base` is the number of
@@ -116,129 +93,58 @@ pub fn body(
     inf: &Inference,
     set: &BTreeSet<SpecKey>,
     spec: &Spec,
-    isa: &dyn TargetIsa,
+    back_end: &dyn Backend,
     site_base: u32,
 ) -> Result<LowerOutput, String> {
-    let call_conv = isa.default_call_conv();
-    let pointer_ty = isa.pointer_type();
     let f = &m.funcs[spec.func.0 as usize];
+    let signature = signature_of(&spec.row.0);
+    let mut b = Builder::new(signature.clone());
 
-    let mut sig = Signature::new(call_conv);
-    sig.params.push(AbiParam::new(pointer_ty));
-    for t in &spec.row.0 {
-        sig.params.push(AbiParam::new(scalar_ty(*t)));
-    }
-    sig.returns.push(AbiParam::new(types::I32));
-    sig.returns.push(AbiParam::new(types::I64));
-
-    let mut func = Function::with_name_signature(UserFuncName::user(0, 0), sig);
-    let mut ctx_fb = FunctionBuilderContext::new();
-    let mut b = FunctionBuilder::new(&mut func, &mut ctx_fb);
-
+    let (ctx_var, steps_var) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
     let mut lower = Lower {
         m,
         inf,
         set,
         spec,
         counted: counted_ranges(m, spec),
-        pointer_ty,
         values: BTreeMap::new(),
         vars: BTreeMap::new(),
-        steps_var: Variable::from_u32(0),
-        ctx_var: Variable::from_u32(0),
+        steps_var,
+        ctx_var,
         loop_stack: Vec::new(),
         in_loop: 0,
         sites: Vec::new(),
         site_dedup: BTreeMap::new(),
         filled: false,
-        user_name_to_spec: BTreeMap::new(),
-        next_user_index: 0,
+        callees: Vec::new(),
         site_base,
     };
     lower.emit(&mut b, f)?;
-    b.seal_all_blocks();
-    let frontend_config = isa.frontend_config();
-    b.finalize(frontend_config);
-
-    let mut ctx = Context::for_function(func);
-    let mut cp = ControlPlane::default();
-    ctx.compile(isa, &mut cp).map_err(|e| format!("{e:?}"))?;
-    // Take the compiled code so we can access `ctx.func.params` while
-    // reading the relocations.
-    let compiled = ctx
-        .take_compiled_code()
-        .ok_or("Cranelift did not leave a compiled code")?;
-    let buffer = &compiled.buffer;
-    let code = buffer.data().to_vec();
-
-    let mut calls = Vec::new();
-    let mut stray = Vec::new();
-    for r in buffer.relocs() {
-        match &r.target {
-            RelocTarget::ExternalName(ExternalName::User(user_ref)) => {
-                let user = ctx
-                    .func
-                    .params
-                    .user_named_funcs()
-                    .get(*user_ref)
-                    .ok_or_else(|| {
-                        format!("reloc with unknown UserExternalNameRef {user_ref:?}")
-                    })?;
-                let key = lower
-                    .user_name_to_spec
-                    .get(&(user.namespace, user.index))
-                    .cloned()
-                    .ok_or_else(|| format!("no spec for name {user:?}"))?;
-                calls.push(CallReloc {
-                    offset: r.offset,
-                    callee: key,
-                    addend: r.addend,
-                    kind: r.kind,
-                });
-            }
-            other => stray.push(format!("{other:?}")),
-        }
-    }
-    // The one trap Cranelift may record is the division inside a `srem`,
-    // which no run reaches with a zero divisor: `%` tests its divisor
-    // first and leaves. Any other record is an instruction that can
-    // fault, which this generator does not emit.
-    let traps: Vec<String> = buffer
-        .traps()
-        .iter()
-        .filter(|t| t.code != TrapCode::INTEGER_DIVISION_BY_ZERO)
-        .map(|t| format!("{t:?}"))
-        .collect();
-
-    // The stack one call uses. `frame_to_fp_offset` is the distance from
-    // the stack pointer up to the frame pointer while the frame is
-    // active: the clobbered callee-saved registers, the spill and stack
-    // slots and the outgoing arguments (`sp_to_fp_offset` in Cranelift's
-    // `machinst/abi.rs`). Above the frame pointer lie the saved frame
-    // pointer and the return address, one pointer each on both targets
-    // (pushed by `call` and the prologue on x86-64, stored as a pair by
-    // the prologue on aarch64).
-    let ptr = isa.pointer_bytes() as usize;
-    let frame_bytes = buffer
-        .frame_layout()
-        .ok_or("Cranelift gave no frame layout")?
-        .frame_to_fp_offset as usize
-        + 2 * ptr;
-    drop(compiled);
-
+    let made = back_end.compile(&b.finish())?;
+    // The one fault is the division inside a `srem`, which no run reaches
+    // with a zero divisor: `%` tests its divisor first and leaves. Any other
+    // is an instruction that can stop the machine, which this generator does
+    // not emit.
+    let traps = made.faults.iter().filter(|f| **f != Fault::DivisionByZero);
     Ok(LowerOutput {
-        code,
-        calls,
-        stray_relocs: stray,
-        traps,
-        sites: lower.sites.clone(),
-        frame_bytes,
+        traps: traps.map(|fault| format!("{fault:?}")).collect(),
+        made,
+        callees: lower.callees,
+        sites: lower.sites,
         ret: Scalar::from_ty(spec.ret).ok_or("the result's type is not scalar")?,
-        func: ctx.func,
+        signature,
     })
 }
 
-fn scalar_ty(t: Ty) -> CbType {
+/// What a specialization for these arguments takes and gives: the context
+/// and them, and a status with a slot.
+fn signature_of(row: &[Ty]) -> Signature {
+    let args = row.iter().map(|t| scalar_ty(*t));
+    let params: Vec<Type> = [ADDRESS].into_iter().chain(args).collect();
+    Signature::new(&params, &[types::I32, types::I64])
+}
+
+fn scalar_ty(t: Ty) -> Type {
     match t {
         Ty::Float => types::F64,
         _ => types::I64,
@@ -251,8 +157,7 @@ struct Lower<'a> {
     set: &'a BTreeSet<SpecKey>,
     spec: &'a Spec,
     counted: BTreeSet<InstrId>,
-    pointer_ty: CbType,
-    values: BTreeMap<ValueId, CbValue>,
+    values: BTreeMap<ValueId, Value>,
     vars: BTreeMap<VarId, Variable>,
     steps_var: Variable,
     ctx_var: Variable,
@@ -261,18 +166,18 @@ struct Lower<'a> {
     sites: Vec<Site>,
     site_dedup: BTreeMap<SiteKey, u32>,
     /// `true` when the current block is terminated. Tracks what
-    /// `FunctionBuilder::is_filled` would say.
+    /// `Builder::is_filled` would say.
     filled: bool,
-    user_name_to_spec: BTreeMap<(u32, u32), SpecKey>,
-    next_user_index: u32,
+    /// The specializations its calls are of, by the number each call names.
+    callees: Vec<SpecKey>,
     /// Section-global index of this spec's first site.
     site_base: u32,
 }
 
 #[derive(Clone, Copy)]
 struct LoopFrame {
-    cont: CbBlock,
-    brk: CbBlock,
+    cont: Block,
+    brk: Block,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -289,7 +194,7 @@ struct SiteKey {
 }
 
 impl<'a> Lower<'a> {
-    fn switch_to(&mut self, b: &mut FunctionBuilder, block: CbBlock) {
+    fn switch_to(&mut self, b: &mut Builder, block: Block) {
         b.switch_to_block(block);
         self.filled = false;
     }
@@ -298,24 +203,12 @@ impl<'a> Lower<'a> {
         self.filled = true;
     }
 
-    fn emit(
-        &mut self,
-        b: &mut FunctionBuilder,
-        f: &cigscript::lower::cir::ir::Func,
-    ) -> Result<(), String> {
+    fn emit(&mut self, b: &mut Builder, f: &cigscript::lower::cir::ir::Func) -> Result<(), String> {
         let entry = b.create_block();
-        b.append_block_params_for_function_params(entry);
+        let params = b.take_params(entry);
         self.switch_to(b, entry);
-        let params: Vec<CbValue> = b.block_params(entry).to_vec();
-        self.ctx_var = b.declare_var(self.pointer_ty);
         b.def_var(self.ctx_var, params[0]);
-        self.steps_var = b.declare_var(types::I64);
-        let steps0 = b.ins().load(
-            types::I64,
-            MemFlagsData::trusted(),
-            params[0],
-            CTX_STEPS_LEFT,
-        );
+        let steps0 = b.ins().load(types::I64, params[0], CTX_STEPS_LEFT);
         b.def_var(self.steps_var, steps0);
         // Parameters -> slot variables.
         for (i, pid) in f.params.iter().enumerate() {
@@ -366,7 +259,7 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn lower_block(&mut self, b: &mut FunctionBuilder, block: &Block) -> Result<(), String> {
+    fn lower_block(&mut self, b: &mut Builder, block: &CirBlock) -> Result<(), String> {
         for ins in &block.instrs {
             if self.filled {
                 return Ok(());
@@ -378,7 +271,7 @@ impl<'a> Lower<'a> {
 
     fn lower_instr(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
     ) -> Result<(), String> {
         match &ins.kind {
@@ -435,7 +328,7 @@ impl<'a> Lower<'a> {
 
     fn emit_const(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
         c: &Const,
     ) -> Result<(), String> {
@@ -452,14 +345,14 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn emit_step(&mut self, b: &mut FunctionBuilder, span: Span) -> Result<(), String> {
+    fn emit_step(&mut self, b: &mut Builder, span: Span) -> Result<(), String> {
         let s = b.use_var(self.steps_var);
         let s1 = b.ins().iadd_imm_s(s, -1);
         b.def_var(self.steps_var, s1);
         let neg = b.ins().icmp_imm_s(IntCC::SignedLessThan, s1, 0);
         let exit = b.create_block();
         let cont = b.create_block();
-        b.ins().brif(neg, exit, &[], cont, &[]);
+        b.ins().brif(neg, exit, cont);
         self.terminate();
         self.switch_to(b, exit);
         let site = self.site(span, Exit::Budget, 0, NTy::Null, NTy::Null);
@@ -471,7 +364,7 @@ impl<'a> Lower<'a> {
 
     fn emit_unary(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
         op: UnOp,
         x: ValueId,
@@ -495,7 +388,7 @@ impl<'a> Lower<'a> {
                 let over = b.ins().icmp(IntCC::Equal, xv, min);
                 let exit = b.create_block();
                 let cont = b.create_block();
-                b.ins().brif(over, exit, &[], cont, &[]);
+                b.ins().brif(over, exit, cont);
                 self.terminate();
                 self.switch_to(b, exit);
                 let site = self.site(ins.span, Exit::Negate, 0, NTy::Int, NTy::Null);
@@ -515,7 +408,7 @@ impl<'a> Lower<'a> {
 
     fn emit_binary(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
         op: BinOp,
         x: ValueId,
@@ -534,7 +427,7 @@ impl<'a> Lower<'a> {
             let b_ge_a = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, yv, xv);
             let do_check = b.create_block();
             let skip = b.create_block();
-            b.ins().brif(b_ge_a, do_check, &[], skip, &[]);
+            b.ins().brif(b_ge_a, do_check, skip);
             self.terminate();
             self.switch_to(b, do_check);
             let width = b.ins().isub(yv, xv);
@@ -542,7 +435,7 @@ impl<'a> Lower<'a> {
                 .ins()
                 .icmp_imm_s(IntCC::UnsignedGreaterThan, width, 10_000_000);
             let exit = b.create_block();
-            b.ins().brif(too_wide, exit, &[], skip, &[]);
+            b.ins().brif(too_wide, exit, skip);
             self.terminate();
             self.switch_to(b, exit);
             let site = self.site(ins.span, Exit::Range, 0, NTy::Int, NTy::Int);
@@ -573,7 +466,7 @@ impl<'a> Lower<'a> {
                     let is_zero = b.ins().icmp_imm_s(IntCC::Equal, yv, 0);
                     let exit = b.create_block();
                     let cont = b.create_block();
-                    b.ins().brif(is_zero, exit, &[], cont, &[]);
+                    b.ins().brif(is_zero, exit, cont);
                     self.terminate();
                     self.switch_to(b, exit);
                     let site = self.site(ins.span, Exit::Operator, nop::REM, NTy::Int, NTy::Int);
@@ -585,19 +478,19 @@ impl<'a> Lower<'a> {
                     let use_zero = b.create_block();
                     let do_rem = b.create_block();
                     let join = b.create_block();
-                    b.append_block_param(join, types::I64);
-                    b.ins().brif(is_neg1, use_zero, &[], do_rem, &[]);
+                    let made = b.append_block_param(join, types::I64);
+                    b.ins().brif(is_neg1, use_zero, do_rem);
                     self.terminate();
                     self.switch_to(b, use_zero);
                     let z = b.ins().iconst(types::I64, 0);
-                    b.ins().jump(join, &[z.into()]);
+                    b.ins().jump(join, &[z]);
                     self.terminate();
                     self.switch_to(b, do_rem);
                     let r = b.ins().srem(xv, yv);
-                    b.ins().jump(join, &[r.into()]);
+                    b.ins().jump(join, &[r]);
                     self.terminate();
                     self.switch_to(b, join);
-                    b.block_params(join)[0]
+                    made
                 }
                 _ => return Err("`%` with a float is not compiled".into()),
             },
@@ -607,7 +500,7 @@ impl<'a> Lower<'a> {
                 let is_zero = b.ins().fcmp(FloatCC::Equal, yf, zero);
                 let exit = b.create_block();
                 let cont = b.create_block();
-                b.ins().brif(is_zero, exit, &[], cont, &[]);
+                b.ins().brif(is_zero, exit, cont);
                 self.terminate();
                 self.switch_to(b, exit);
                 let site = self.site(
@@ -638,7 +531,7 @@ impl<'a> Lower<'a> {
                     let un = b.ins().fcmp(FloatCC::Unordered, xf, yf);
                     let exit = b.create_block();
                     let cont = b.create_block();
-                    b.ins().brif(un, exit, &[], cont, &[]);
+                    b.ins().brif(un, exit, cont);
                     self.terminate();
                     self.switch_to(b, exit);
                     let op_code = match op {
@@ -688,12 +581,12 @@ impl<'a> Lower<'a> {
 
     fn emit_int_overflow_op(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         span: Span,
         op: BinOp,
-        xv: CbValue,
-        yv: CbValue,
-    ) -> Result<CbValue, String> {
+        xv: Value,
+        yv: Value,
+    ) -> Result<Value, String> {
         let (res, of) = match op {
             BinOp::Add => b.ins().sadd_overflow(xv, yv),
             BinOp::Sub => b.ins().ssub_overflow(xv, yv),
@@ -702,7 +595,7 @@ impl<'a> Lower<'a> {
         };
         let exit = b.create_block();
         let cont = b.create_block();
-        b.ins().brif(of, exit, &[], cont, &[]);
+        b.ins().brif(of, exit, cont);
         self.terminate();
         self.switch_to(b, exit);
         let site = self.site(
@@ -722,14 +615,7 @@ impl<'a> Lower<'a> {
         Ok(res)
     }
 
-    fn emit_eq(
-        &mut self,
-        b: &mut FunctionBuilder,
-        xs: Scalar,
-        xv: CbValue,
-        ys: Scalar,
-        yv: CbValue,
-    ) -> CbValue {
+    fn emit_eq(&mut self, b: &mut Builder, xs: Scalar, xv: Value, ys: Scalar, yv: Value) -> Value {
         match (xs, ys) {
             (Scalar::Null, Scalar::Null) => b.ins().iconst(types::I64, 1),
             (Scalar::Null, _) | (_, Scalar::Null) => b.ins().iconst(types::I64, 0),
@@ -752,11 +638,11 @@ impl<'a> Lower<'a> {
 
     fn emit_short(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
         op: ShortOp,
         subject: ValueId,
-        rhs: &Block,
+        rhs: &CirBlock,
     ) -> Result<(), String> {
         let sub_scalar = self.scalar_of_val(subject)?;
         let sub = *self.values.get(&subject).ok_or("short subject")?;
@@ -780,7 +666,7 @@ impl<'a> Lower<'a> {
                 } else {
                     (done_block, rhs_block)
                 };
-                b.ins().brif(truth, then_rhs, &[], then_done, &[]);
+                b.ins().brif(truth, then_rhs, then_done);
                 self.terminate();
             }
             ShortOp::Coalesce => {
@@ -788,7 +674,7 @@ impl<'a> Lower<'a> {
                     Scalar::Null => b.ins().iconst(types::I8, 1),
                     _ => b.ins().iconst(types::I8, 0),
                 };
-                b.ins().brif(is_null, rhs_block, &[], done_block, &[]);
+                b.ins().brif(is_null, rhs_block, done_block);
                 self.terminate();
             }
             ShortOp::Safe => return Err("`?.` is not compiled".into()),
@@ -818,7 +704,7 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn truth_of(&mut self, b: &mut FunctionBuilder, s: Scalar, v: CbValue) -> CbValue {
+    fn truth_of(&mut self, b: &mut Builder, s: Scalar, v: Value) -> Value {
         match s {
             Scalar::Null => b.ins().iconst(types::I8, 0),
             Scalar::Bool | Scalar::Int => b.ins().icmp_imm_s(IntCC::NotEqual, v, 0),
@@ -832,10 +718,10 @@ impl<'a> Lower<'a> {
 
     fn emit_if(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         cond: ValueId,
-        then: &Block,
-        otherwise: Option<&Block>,
+        then: &CirBlock,
+        otherwise: Option<&CirBlock>,
     ) -> Result<(), String> {
         let cs = self.scalar_of_val(cond)?;
         let cv = *self.values.get(&cond).ok_or("if cond")?;
@@ -843,7 +729,7 @@ impl<'a> Lower<'a> {
         let then_b = b.create_block();
         let else_b = b.create_block();
         let join = b.create_block();
-        b.ins().brif(truth, then_b, &[], else_b, &[]);
+        b.ins().brif(truth, then_b, else_b);
         self.terminate();
         self.switch_to(b, then_b);
         self.lower_block(b, then)?;
@@ -865,9 +751,9 @@ impl<'a> Lower<'a> {
 
     fn emit_loop(
         &mut self,
-        b: &mut FunctionBuilder,
-        cond: &Block,
-        body: &Block,
+        b: &mut Builder,
+        cond: &CirBlock,
+        body: &CirBlock,
     ) -> Result<(), String> {
         let header = b.create_block();
         let body_b = b.create_block();
@@ -882,7 +768,7 @@ impl<'a> Lower<'a> {
         let cs = Scalar::from_ty(self.spec.vals[cond_val_id.0 as usize])
             .ok_or("loop cond not scalar")?;
         let truth = self.truth_of(b, cs, cv);
-        b.ins().brif(truth, body_b, &[], post, &[]);
+        b.ins().brif(truth, body_b, post);
         self.terminate();
         self.switch_to(b, body_b);
         self.loop_stack.push(LoopFrame {
@@ -902,11 +788,11 @@ impl<'a> Lower<'a> {
 
     fn emit_foreach(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         _ins: &cigscript::lower::cir::ir::Instr,
         iter: ValueId,
         var: VarId,
-        body: &Block,
+        body: &CirBlock,
     ) -> Result<(), String> {
         let f = &self.m.funcs[self.spec.func.0 as usize];
         let (a, bexpr) = find_range_bounds(&f.body, iter)
@@ -929,7 +815,7 @@ impl<'a> Lower<'a> {
         self.in_loop += 1;
         let i = b.use_var(count);
         let lt = b.ins().icmp(IntCC::SignedLessThan, i, bv);
-        b.ins().brif(lt, body_b, &[], post, &[]);
+        b.ins().brif(lt, body_b, post);
         self.terminate();
         self.switch_to(b, body_b);
         b.def_var(slot, i);
@@ -956,14 +842,14 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn emit_break(&mut self, b: &mut FunctionBuilder) -> Result<(), String> {
+    fn emit_break(&mut self, b: &mut Builder) -> Result<(), String> {
         let frame = *self.loop_stack.last().ok_or("break outside a loop")?;
         b.ins().jump(frame.brk, &[]);
         self.terminate();
         Ok(())
     }
 
-    fn emit_continue(&mut self, b: &mut FunctionBuilder) -> Result<(), String> {
+    fn emit_continue(&mut self, b: &mut Builder) -> Result<(), String> {
         let frame = *self.loop_stack.last().ok_or("continue outside a loop")?;
         b.ins().jump(frame.cont, &[]);
         self.terminate();
@@ -972,7 +858,7 @@ impl<'a> Lower<'a> {
 
     fn emit_call(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         ins: &cigscript::lower::cir::ir::Instr,
         _func: FuncId,
         args: &[ValueId],
@@ -989,13 +875,11 @@ impl<'a> Lower<'a> {
         }
         // depth_left <= 0 → Depth exit; else decrement in the context.
         let ctx = b.use_var(self.ctx_var);
-        let depth = b
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), ctx, CTX_DEPTH_LEFT);
+        let depth = b.ins().load(types::I64, ctx, CTX_DEPTH_LEFT);
         let too_deep = b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, depth, 0);
         let exit = b.create_block();
         let cont = b.create_block();
-        b.ins().brif(too_deep, exit, &[], cont, &[]);
+        b.ins().brif(too_deep, exit, cont);
         self.terminate();
         self.switch_to(b, exit);
         let site = self.site(ins.span, Exit::Depth, 0, NTy::Null, NTy::Null);
@@ -1003,38 +887,16 @@ impl<'a> Lower<'a> {
         self.terminate();
         self.switch_to(b, cont);
         let d1 = b.ins().iadd_imm_s(depth, -1);
-        b.ins()
-            .store(MemFlagsData::trusted(), d1, ctx, CTX_DEPTH_LEFT);
+        b.ins().store(d1, ctx, CTX_DEPTH_LEFT);
         self.flush_steps(b);
         // Signature.
         let callee_spec = self
             .inf
             .spec(callee_func, &callee_row)
             .ok_or("callee not found")?;
-        let call_conv = b.func.signature.call_conv;
-        let mut sig = Signature::new(call_conv);
-        sig.params.push(AbiParam::new(self.pointer_ty));
-        for t in &callee_row.0 {
-            sig.params.push(AbiParam::new(scalar_ty(*t)));
-        }
-        sig.returns.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I64));
-        let sig_ref = b.import_signature(sig);
-        let index = self.next_user_index;
-        self.next_user_index += 1;
-        let name = UserExternalName {
-            namespace: 0,
-            index,
-        };
-        let name_ref = b.func.params.ensure_user_func_name(name);
-        self.user_name_to_spec
-            .insert((0, index), callee_key.clone());
-        let func_ref = b.import_function(ExtFuncData {
-            name: ExternalName::User(name_ref),
-            signature: sig_ref,
-            colocated: true,
-            patchable: false,
-        });
+        let sig = b.import_signature(signature_of(&callee_row.0));
+        let func = b.import_function(Callee::Unit(self.callees.len() as u32), sig);
+        self.callees.push(callee_key);
         let mut call_args = vec![ctx];
         for (vid, t) in args.iter().zip(&callee_row.0) {
             // The row is the arguments' types: the inference made it
@@ -1049,42 +911,35 @@ impl<'a> Lower<'a> {
             }
             call_args.push(vv);
         }
-        let call = b.ins().call(func_ref, &call_args);
-        let results = b.inst_results(call);
+        let results = b.ins().call(func, &call_args);
         let status = results[0];
         let retval = results[1];
-        let new_steps = b
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), ctx, CTX_STEPS_LEFT);
+        let new_steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         b.def_var(self.steps_var, new_steps);
         let ok_b = b.create_block();
         let err_b = b.create_block();
         let after = b.create_block();
-        b.append_block_param(after, types::I64);
+        let typed_i64 = b.append_block_param(after, types::I64);
         let is_zero = b.ins().icmp_imm_s(IntCC::Equal, status, 0);
-        b.ins().brif(is_zero, ok_b, &[], err_b, &[]);
+        b.ins().brif(is_zero, ok_b, err_b);
         self.terminate();
         // OK: depth += 1, pass retval to join.
         self.switch_to(b, ok_b);
         let ctx_ok = b.use_var(self.ctx_var);
-        let d = b
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), ctx_ok, CTX_DEPTH_LEFT);
+        let d = b.ins().load(types::I64, ctx_ok, CTX_DEPTH_LEFT);
         let dp1 = b.ins().iadd_imm_s(d, 1);
-        b.ins()
-            .store(MemFlagsData::trusted(), dp1, ctx_ok, CTX_DEPTH_LEFT);
-        b.ins().jump(after, &[retval.into()]);
+        b.ins().store(dp1, ctx_ok, CTX_DEPTH_LEFT);
+        b.ins().jump(after, &[retval]);
         self.terminate();
         // Error: set in-loop bit, return (status, 0).
         self.switch_to(b, err_b);
         self.propagate_error(b, status);
         self.terminate();
         self.switch_to(b, after);
-        let typed_i64 = b.block_params(after)[0];
         // If the callee returns a float, bitcast back.
         let callee_ret_ty = scalar_ty(callee_spec.ret);
         let typed = if callee_ret_ty == types::F64 {
-            b.ins().bitcast(types::F64, MemFlagsData::new(), typed_i64)
+            b.ins().bitcast(types::F64, typed_i64)
         } else {
             typed_i64
         };
@@ -1107,52 +962,51 @@ impl<'a> Lower<'a> {
 
     fn pair_to_floats(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         xs: Scalar,
-        xv: CbValue,
+        xv: Value,
         ys: Scalar,
-        yv: CbValue,
-    ) -> (CbValue, CbValue) {
+        yv: Value,
+    ) -> (Value, Value) {
         let xf = match xs {
             Scalar::Float => xv,
-            Scalar::Int => b.ins().fcvt_from_sint(types::F64, xv),
+            Scalar::Int => b.ins().fcvt_from_sint(xv),
             _ => xv,
         };
         let yf = match ys {
             Scalar::Float => yv,
-            Scalar::Int => b.ins().fcvt_from_sint(types::F64, yv),
+            Scalar::Int => b.ins().fcvt_from_sint(yv),
             _ => yv,
         };
         (xf, yf)
     }
 
-    fn as_slot(&mut self, b: &mut FunctionBuilder, v: CbValue) -> CbValue {
-        let ty = b.func.dfg.value_type(v);
+    fn as_slot(&mut self, b: &mut Builder, v: Value) -> Value {
+        let ty = b.type_of(v);
         if ty == types::F64 {
-            b.ins().bitcast(types::I64, MemFlagsData::new(), v)
+            b.ins().bitcast(types::I64, v)
         } else {
             v
         }
     }
 
-    fn cast_val(&mut self, b: &mut FunctionBuilder, v: CbValue, want: CbType) -> CbValue {
-        let got = b.func.dfg.value_type(v);
+    fn cast_val(&mut self, b: &mut Builder, v: Value, want: Type) -> Value {
+        let got = b.type_of(v);
         if got == want {
             v
         } else if want == types::F64 && got == types::I64 {
-            b.ins().bitcast(types::F64, MemFlagsData::new(), v)
+            b.ins().bitcast(types::F64, v)
         } else if want == types::I64 && got == types::F64 {
-            b.ins().bitcast(types::I64, MemFlagsData::new(), v)
+            b.ins().bitcast(types::I64, v)
         } else {
             v
         }
     }
 
-    fn flush_steps(&mut self, b: &mut FunctionBuilder) {
+    fn flush_steps(&mut self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx_var);
         let s = b.use_var(self.steps_var);
-        b.ins()
-            .store(MemFlagsData::trusted(), s, ctx, CTX_STEPS_LEFT);
+        b.ins().store(s, ctx, CTX_STEPS_LEFT);
     }
 
     fn site(&mut self, span: Span, kind: Exit, op: u8, left: NTy, right: NTy) -> u32 {
@@ -1188,45 +1042,43 @@ impl<'a> Lower<'a> {
 
     fn exit(
         &mut self,
-        b: &mut FunctionBuilder,
+        b: &mut Builder,
         kind: Exit,
         site: u32,
-        left_bits: Option<CbValue>,
-        right_bits: Option<CbValue>,
+        left_bits: Option<Value>,
+        right_bits: Option<Value>,
     ) {
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx_var);
         // Site indices in the code are section-global: add the base.
         let s = b.ins().iconst(types::I32, (self.site_base + site) as i64);
-        b.ins().store(MemFlagsData::trusted(), s, ctx, CTX_SITE);
+        b.ins().store(s, ctx, CTX_SITE);
         if let Some(l) = left_bits {
             let slot = self.as_slot(b, l);
-            b.ins().store(MemFlagsData::trusted(), slot, ctx, CTX_LEFT);
+            b.ins().store(slot, ctx, CTX_LEFT);
         }
         if let Some(r) = right_bits {
             let slot = self.as_slot(b, r);
-            b.ins().store(MemFlagsData::trusted(), slot, ctx, CTX_RIGHT);
+            b.ins().store(slot, ctx, CTX_RIGHT);
         }
         let status = b.ins().iconst(types::I32, kind as u8 as i64);
         let zero = b.ins().iconst(types::I64, 0);
         b.ins().return_(&[status, zero]);
     }
 
-    fn propagate_error(&mut self, b: &mut FunctionBuilder, status: CbValue) {
+    fn propagate_error(&mut self, b: &mut Builder, status: Value) {
         if self.in_loop > 0 {
             let ctx = b.use_var(self.ctx_var);
-            let f = b
-                .ins()
-                .load(types::I32, MemFlagsData::trusted(), ctx, CTX_FLAGS);
+            let f = b.ins().load(types::I32, ctx, CTX_FLAGS);
             let or1 = b.ins().bor_imm_s(f, 1);
-            b.ins().store(MemFlagsData::trusted(), or1, ctx, CTX_FLAGS);
+            b.ins().store(or1, ctx, CTX_FLAGS);
         }
         let zero = b.ins().iconst(types::I64, 0);
         b.ins().return_(&[status, zero]);
     }
 }
 
-fn last_yield(block: &Block) -> Option<ValueId> {
+fn last_yield(block: &CirBlock) -> Option<ValueId> {
     for ins in block.instrs.iter().rev() {
         if let Kind::Yield(v) = &ins.kind {
             return Some(*v);
@@ -1235,7 +1087,7 @@ fn last_yield(block: &Block) -> Option<ValueId> {
     None
 }
 
-fn find_range_bounds(block: &Block, want: ValueId) -> Option<(ValueId, ValueId)> {
+fn find_range_bounds(block: &CirBlock, want: ValueId) -> Option<(ValueId, ValueId)> {
     for ins in &block.instrs {
         if ins.result == Some(want) {
             if let Kind::Binary(BinOp::Range, a, b) = ins.kind {

@@ -1,0 +1,787 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Random functions, for holding what a back end makes of the IR to what
+//! [`super::interpret`] says it means (decision 0011, section 3).
+//!
+//! [`unit`] makes a few functions that call each other from a number, and
+//! the same ones from the same number. They are valid by construction:
+//!
+//! - [`Function::check`] passes each;
+//! - each comes back. Any block may go on in any other, into the middle of a
+//!   loop too, as a body does that is entered where the interpreter left
+//!   off. But one that is gone back to counts, and leaves at zero;
+//! - none does what the IR says nothing of: no division stops the machine,
+//!   and every place that is read or written lies in the [`arena`] its
+//!   first argument points at.
+//!
+//! What a function did shows: every variable is written to the arena where
+//! it ends, and the functions it calls by address are the caller's own.
+//!
+//! Which NaN a NaN is, the IR does not say. So a float's bits are not looked
+//! at as an int's where it is one, and floats have a part of the arena to
+//! themselves.
+
+use super::check::passed;
+use super::{
+    types::{F64, I32, I64, I8},
+    Block, Builder, Callee, FloatCC, Function, Ins, IntCC, Sig, Signature, Slot, Type, Value,
+    Variable, ADDRESS,
+};
+
+/// What the first argument of every function points at, by bytes from there.
+pub mod arena {
+    use std::ops::Range;
+
+    /// The addresses of the functions it may call ([`super::called`]), a
+    /// word each.
+    pub const CALLED: Range<i32> = 0..64;
+    /// Ints of every width.
+    pub const INTS: Range<i32> = 64..192;
+    /// Floats. A NaN there may be any NaN.
+    pub const FLOATS: Range<i32> = 192..256;
+    /// How long it is.
+    pub const BYTES: usize = 256;
+}
+
+/// The functions a random one calls by address: what each takes and gives.
+/// Its first argument is the arena's address.
+pub fn called() -> Vec<Signature> {
+    vec![
+        Signature::new(&[ADDRESS, I32], &[I32]),
+        Signature::new(&[ADDRESS, I32, I32], &[I64]),
+        Signature::new(&[ADDRESS, I32, I64], &[I32]),
+        Signature::new(&[ADDRESS, I32, I32, I32], &[I32]),
+        Signature::new(&[ADDRESS, I64, I64], &[I64]),
+        Signature::new(&[ADDRESS, I64], &[I32]),
+        Signature::new(&[ADDRESS, I32, I32], &[]),
+        Signature::new(&[ADDRESS], &[I64]),
+    ]
+}
+
+/// Numbers that look random, the same ones from the same start (splitmix64).
+#[derive(Clone, Debug)]
+pub struct Random(u64);
+
+impl Random {
+    /// From a number, any number.
+    pub fn new(seed: u64) -> Random {
+        Random(seed)
+    }
+
+    /// The next one: 64 bits.
+    pub fn word(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ z >> 31
+    }
+
+    /// One below `n`, which is not zero.
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.word() % n as u64) as usize
+    }
+
+    /// True so many times in a hundred.
+    pub fn percent(&mut self, n: usize) -> bool {
+        self.below(100) < n
+    }
+
+    /// One of them.
+    pub fn of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len())]
+    }
+
+    /// An int at which something ends, or any.
+    pub fn int(&mut self) -> i64 {
+        let edge = self.of(&[
+            0,
+            1,
+            2,
+            7,
+            63,
+            64,
+            i64::from(i8::MAX),
+            i64::from(u8::MAX),
+            i64::from(u16::MAX),
+            i64::from(i32::MAX),
+            i64::from(u32::MAX),
+            1 << 53,
+            i64::MAX,
+        ]);
+        match self.below(8) {
+            0..=1 => edge,
+            2 => !edge,
+            3 => edge.wrapping_add(self.below(5) as i64 - 2),
+            4..=5 => self.below(200) as i64 - 100,
+            6 => self.word() as i32 as i64,
+            _ => self.word() as i64,
+        }
+    }
+
+    /// A float at which something ends, or any.
+    pub fn float(&mut self) -> f64 {
+        let edge = self.of(&[
+            0.0,
+            1.0,
+            0.5,
+            f64::MIN_POSITIVE,
+            5e-324,
+            f64::EPSILON,
+            9_007_199_254_740_992.0,
+            9_223_372_036_854_775_808.0,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ]);
+        match self.below(8) {
+            0..=2 => edge,
+            3 => -edge,
+            4..=5 => (self.below(400) as f64 - 200.0) / 4.0,
+            6 => self.int() as f64,
+            _ => f64::from_bits(self.word()),
+        }
+    }
+
+    /// The bits of a value of the type: whatever above them.
+    pub fn bits(&mut self, ty: Type) -> u64 {
+        match ty {
+            F64 => self.float().to_bits(),
+            I64 => self.int() as u64,
+            I32 | I8 => self.int() as u64 ^ self.word() << 32,
+        }
+    }
+}
+
+/// Functions that call each other: the first is called from outside, and
+/// each calls ([`Callee::Unit`]) none but those behind it.
+pub fn unit(seed: u64) -> Vec<Function> {
+    let mut random = Random::new(seed);
+    let count = random.of(&[1, 1, 1, 2, 2, 3]);
+    let signatures: Vec<Signature> = (0..count)
+        .map(|n| match n > 0 && random.percent(25) {
+            true => Signature::that_keeps_registers(&[ADDRESS, I64]),
+            false => {
+                let most = random.of(&[2, 3, 5, 9]);
+                let more = (0..random.below(most)).map(|_| random.of(&[I64, I64, I32, F64]));
+                let takes: Vec<Type> = [ADDRESS].into_iter().chain(more).collect();
+                let gives: &[Type] =
+                    random.of(&[&[][..], &[I32], &[I64], &[I32, I64], &[I32, I64]]);
+                Signature::new(&takes, gives)
+            }
+        })
+        .collect();
+    (0..count)
+        .map(|n| Making::function(&mut random, &signatures, n))
+        .collect()
+}
+
+/// How a node of a function goes on.
+enum Way {
+    Jump(usize),
+    Branch(usize, usize),
+    Table(usize, Vec<usize>),
+    Return,
+}
+
+impl Way {
+    fn to(&self) -> Vec<usize> {
+        match self {
+            Way::Jump(to) => vec![*to],
+            Way::Branch(then, other) => vec![*then, *other],
+            Way::Table(default, to) => to.iter().chain([default]).copied().collect(),
+            Way::Return => Vec::new(),
+        }
+    }
+}
+
+/// One function being made.
+struct Making<'a> {
+    random: &'a mut Random,
+    b: Builder,
+    /// The values that may be used in the block being filled, its own last.
+    there: Vec<Value>,
+    variables: Vec<Variable>,
+    kinds: Vec<Type>,
+    slots: Vec<(Slot, u32)>,
+    arena: Variable,
+    addressed: Vec<(usize, Sig)>,
+    units: Vec<(super::Func, Signature)>,
+}
+
+impl Making<'_> {
+    fn function(random: &mut Random, unit: &[Signature], own: usize) -> Function {
+        let mut b = Builder::new(unit[own].clone());
+        let deep = own > 0;
+
+        // Its shape first: a node goes on in any other, mostly in one behind.
+        let nodes = 1 + random.below(if deep { 5 } else { 12 });
+        let some = |random: &mut Random, from: usize| match from + 1 < nodes && random.percent(75) {
+            true => from + 1 + random.below(nodes - from - 1),
+            false => random.below(nodes),
+        };
+        let way = |random: &mut Random, from: usize| match random.below(100) {
+            0..=34 => Way::Jump(some(random, from)),
+            35..=79 => Way::Branch(some(random, from), some(random, from)),
+            80..=89 => {
+                let to = (0..1 + random.below(5)).map(|_| some(random, from));
+                let to = to.collect();
+                Way::Table(some(random, from), to)
+            }
+            _ => Way::Return,
+        };
+        let ways: Vec<Way> = (0..nodes).map(|n| way(random, n)).collect();
+        // Where it is entered: at the first node, or at any.
+        let enters = match random.below(3) {
+            0 => Way::Table(random.below(nodes), (0..nodes).collect()),
+            1 => Way::Branch(random.below(nodes), 0),
+            _ => Way::Jump(0),
+        };
+        // A node that is gone back to counts. One that only jumps lead to
+        // may take values from them.
+        let (mut counts, mut takes) = (vec![false; nodes], vec![None; nodes]);
+        for (from, way) in ways.iter().enumerate().chain([(usize::MAX, &enters)]) {
+            for to in way.to() {
+                counts[to] |= from != usize::MAX && to <= from;
+                let jumps = matches!(way, Way::Jump(_));
+                takes[to] = Some(jumps && takes[to].unwrap_or(true));
+            }
+        }
+
+        let first = b.create_block();
+        let bodies: Vec<Block> = (0..nodes).map(|_| b.create_block()).collect();
+        let heads: Vec<Block> = (0..nodes)
+            .map(|n| {
+                if counts[n] {
+                    b.create_block()
+                } else {
+                    bodies[n]
+                }
+            })
+            .collect();
+        let out = b.create_block();
+        for block in bodies.iter().chain([&out]) {
+            if random.percent(15) {
+                b.set_cold_block(*block);
+            }
+        }
+        let given: Vec<Vec<Value>> = heads
+            .iter()
+            .zip(&takes)
+            .map(|(head, jumps)| {
+                let count = if *jumps == Some(true) {
+                    random.below(3)
+                } else {
+                    0
+                };
+                let mut take = || b.append_block_param(*head, random.of(&[I64, I64, F64, I8]));
+                (0..count).map(|_| take()).collect()
+            })
+            .collect();
+
+        // Which blocks every way to a block passes.
+        let mut on = vec![Vec::new(); b.f.blocks.len()];
+        let to = |way: &Way| {
+            way.to()
+                .iter()
+                .map(|n| heads[*n].index())
+                .collect::<Vec<_>>()
+        };
+        on[first.index()] = to(&enters);
+        for n in 0..nodes {
+            on[bodies[n].index()] = to(&ways[n]);
+            if counts[n] {
+                on[heads[n].index()] = vec![out.index(), bodies[n].index()];
+            }
+        }
+        let before = passed(&on, first.index());
+
+        let kinds: Vec<Type> = (0..2 + random.below(7))
+            .map(|_| random.of(&[I64, I64, I64, F64, F64, I8]))
+            .collect();
+        let variables = kinds.iter().map(|ty| b.declare_var(*ty)).collect();
+        let slots = (0..random.below(3))
+            .map(|_| 8 * (1 + random.below(4) as u32))
+            .map(|bytes| (b.create_slot(bytes), bytes))
+            .collect();
+        let (arena, left) = (b.declare_var(ADDRESS), b.declare_var(I64));
+        let addressed = called().into_iter().enumerate();
+        let addressed = addressed
+            .map(|(n, sig)| (n, b.import_signature(sig)))
+            .collect();
+        let units = (own + 1..unit.len())
+            .map(|n| {
+                let sig = b.import_signature(unit[n].clone());
+                let func = b.import_function(Callee::Unit(n as u32), sig);
+                (func, unit[n].clone())
+            })
+            .collect();
+        let mut this = Making {
+            random,
+            b,
+            there: Vec::new(),
+            variables,
+            kinds,
+            slots,
+            arena,
+            addressed,
+            units,
+        };
+
+        // The first block: what the function was given, and what it needs.
+        let params = this.b.take_params(first);
+        this.b.switch_to_block(first);
+        this.b.def_var(arena, params[0]);
+        this.there = params[1..].to_vec();
+        let turns = 2 + this.random.below(if deep { 3 } else { 14 });
+        let turns = this.b.ins().iconst(I64, turns as i64);
+        this.b.def_var(left, turns);
+        for (slot, bytes) in this.slots.clone() {
+            for at in (0..bytes).step_by(8) {
+                let v = this.value(I64);
+                this.b.ins().stack_store(v, slot, at as i32);
+            }
+        }
+        for n in 0..this.variables.len() {
+            // One that is not written holds zero.
+            if this.random.percent(80) {
+                this.write(n);
+            }
+        }
+        let mut made: Vec<Vec<Value>> = vec![Vec::new(); on.len()];
+        this.end(&enters, &heads, &given, out);
+        made[first.index()] = this.there.clone();
+
+        // The nodes, in their order or in any.
+        let mut order: Vec<usize> = (0..nodes).collect();
+        if this.random.percent(35) {
+            for n in (1..nodes).rev() {
+                order.swap(n, this.random.below(n + 1));
+            }
+        }
+        for n in order {
+            this.there = Vec::new();
+            let mut at = heads[n].index();
+            while let Some(on_the_way) = before[at].filter(|to| *to != at) {
+                at = on_the_way;
+                let mut known = made[at].clone();
+                known.append(&mut this.there);
+                this.there = known;
+            }
+            this.there.extend(&given[n]);
+            if counts[n] {
+                this.b.switch_to_block(heads[n]);
+                let was = this.b.use_var(left);
+                let is = this.b.ins().iadd_imm_s(was, -1);
+                this.b.def_var(left, is);
+                let over = this.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, is, 0);
+                this.b.ins().brif(over, out, bodies[n]);
+                made[heads[n].index()] = given[n].clone();
+            }
+            this.b.switch_to_block(bodies[n]);
+            let older = this.there.len();
+            for _ in 0..this.random.below(if deep { 5 } else { 9 }) {
+                this.step();
+            }
+            this.end(&ways[n], &heads, &given, out);
+            let own = this.there.split_off(older);
+            made[bodies[n].index()] = own;
+            if !counts[n] {
+                made[bodies[n].index()].extend(&given[n]);
+            }
+        }
+
+        // Where it ends: what its variables hold shows.
+        this.b.switch_to_block(out);
+        this.there = Vec::new();
+        let at = this.b.use_var(arena);
+        for (n, ty) in this.kinds.clone().into_iter().enumerate() {
+            let v = this.b.use_var(this.variables[n]);
+            let from = if ty == F64 {
+                arena::FLOATS
+            } else {
+                arena::INTS
+            };
+            this.b.ins().store(v, at, from.start + 8 * (n % 8) as i32);
+        }
+        let gives = this.b.f.signature.returns.clone();
+        let with: Vec<Value> = gives.iter().map(|ty| this.value(*ty)).collect();
+        this.b.ins().return_(&with);
+        this.b.finish()
+    }
+
+    fn ins(&mut self) -> Ins<'_> {
+        self.b.ins()
+    }
+
+    /// A value of the type to use here: one that is there, what a variable
+    /// holds, or a constant.
+    fn value(&mut self, ty: Type) -> Value {
+        let of = |v: &&Value| self.b.type_of(**v) == ty;
+        let there: Vec<Value> = self.there.iter().filter(of).copied().collect();
+        let held: Vec<usize> = (0..self.kinds.len())
+            .filter(|n| self.kinds[*n] == ty)
+            .collect();
+        match self.random.below(10) {
+            // Mostly one of the last ones made.
+            0..=5 if !there.is_empty() => {
+                let last = there.len().min(self.random.of(&[1, 2, 4, 64]));
+                there[there.len() - 1 - self.random.below(last)]
+            }
+            6..=8 if !held.is_empty() => {
+                let var = self.variables[self.random.of(&held)];
+                self.b.use_var(var)
+            }
+            _ if ty == F64 => {
+                let f = self.random.float();
+                self.ins().f64const(f)
+            }
+            _ => {
+                let n = self.random.int();
+                self.ins().iconst(ty, n)
+            }
+        }
+    }
+
+    fn keep(&mut self, v: Value) {
+        self.there.push(v);
+    }
+
+    fn write(&mut self, n: usize) {
+        let v = self.value(self.kinds[n]);
+        self.b.def_var(self.variables[n], v);
+    }
+
+    /// An address and what to add to it, for `bytes` within a part of the
+    /// arena: a place that is said, or one that is reckoned.
+    fn place(&mut self, part: std::ops::Range<i32>, bytes: i32) -> (Value, i32) {
+        let at = self.b.use_var(self.arena);
+        let long = part.end - part.start;
+        match self.random.percent(60) {
+            true => {
+                let n = self.random.below((long / bytes) as usize) as i32;
+                (at, part.start + n * bytes)
+            }
+            false => {
+                let n = self.value(I64);
+                let mask = self.ins().iconst(I64, i64::from(long - bytes));
+                let away = self.ins().band(n, mask);
+                (self.ins().iadd(at, away), part.start)
+            }
+        }
+    }
+
+    fn int_cc(&mut self) -> IntCC {
+        self.random.of(&[
+            IntCC::Equal,
+            IntCC::NotEqual,
+            IntCC::SignedLessThan,
+            IntCC::SignedLessThanOrEqual,
+            IntCC::SignedGreaterThan,
+            IntCC::SignedGreaterThanOrEqual,
+            IntCC::UnsignedLessThan,
+            IntCC::UnsignedLessThanOrEqual,
+            IntCC::UnsignedGreaterThan,
+            IntCC::UnsignedGreaterThanOrEqual,
+        ])
+    }
+
+    fn float_cc(&mut self) -> FloatCC {
+        self.random.of(&[
+            FloatCC::Equal,
+            FloatCC::NotEqual,
+            FloatCC::LessThan,
+            FloatCC::LessThanOrEqual,
+            FloatCC::GreaterThan,
+            FloatCC::GreaterThanOrEqual,
+            FloatCC::Unordered,
+        ])
+    }
+
+    /// Whether something holds.
+    fn holds(&mut self) -> Value {
+        match self.random.below(10) {
+            0..=3 => {
+                let ty = self.random.of(&[I64, I64, I64, I32, I8]);
+                let (x, y) = (self.value(ty), self.value(ty));
+                let cc = self.int_cc();
+                self.ins().icmp(cc, x, y)
+            }
+            4..=6 => {
+                let ty = self.random.of(&[I64, I64, I32, I8]);
+                let (x, n) = (self.value(ty), self.random.int());
+                let cc = self.int_cc();
+                self.ins().icmp_imm_s(cc, x, n)
+            }
+            _ => {
+                let x = self.value(F64);
+                // Two of them are not often equal by themselves.
+                let y = if self.random.percent(15) {
+                    x
+                } else {
+                    self.value(F64)
+                };
+                let cc = self.float_cc();
+                self.ins().fcmp(cc, x, y)
+            }
+        }
+    }
+
+    /// Two ints for a division that does not stop the machine.
+    fn divided(&mut self, whole: bool) -> (Value, Value) {
+        let (x, y) = (self.value(I64), self.value(I64));
+        if self.random.percent(30) {
+            let by = self.random.of(&[1, 2, 3, 8, 10, 1000, 1 << 40, -2, -7]);
+            return (x, self.ins().iconst(I64, by));
+        }
+        let y = self.ins().bor_imm_s(y, 1);
+        // A quotient by -1 has no result for the least int alone.
+        match whole {
+            true => (self.ins().ushr_imm_u(x, 1), y),
+            false => (x, y),
+        }
+    }
+
+    /// A step or a few, whose results may be used from here on.
+    fn step(&mut self) {
+        let made = match self.random.below(100) {
+            0..=9 => {
+                let (x, y) = (self.value(I64), self.value(I64));
+                match self.random.percent(50) {
+                    true => self.ins().iadd(x, y),
+                    false => self.ins().isub(x, y),
+                }
+            }
+            10..=14 => {
+                let ty = self.random.of(&[I64, I32, I8, I8]);
+                let (x, y) = (self.value(ty), self.value(ty));
+                match self.random.percent(50) {
+                    true => self.ins().band(x, y),
+                    false => self.ins().bor(x, y),
+                }
+            }
+            15..=17 => {
+                let (x, y) = self.divided(true);
+                self.ins().sdiv(x, y)
+            }
+            18..=20 => {
+                let (x, y) = self.divided(false);
+                self.ins().srem(x, y)
+            }
+            21..=28 => {
+                let (ty, n) = (self.random.of(&[I64, I64, I32, I8]), self.random.int());
+                let which = self.random.below(5);
+                let x = self.value(if which > 2 { I64 } else { ty });
+                match which {
+                    0 => self.ins().iadd_imm_s(x, n),
+                    1 => self.ins().bor_imm_s(x, n),
+                    2 => self.ins().bxor_imm_s(x, n),
+                    3 => self.ins().imul_imm_s(x, n),
+                    _ => self.ins().ushr_imm_u(x, n & 63),
+                }
+            }
+            29..=30 => {
+                let x = self.value(I64);
+                self.ins().ineg(x)
+            }
+            31..=35 => {
+                let (x, y) = (self.value(I64), self.value(I64));
+                let (made, over) = match self.random.below(3) {
+                    0 => self.ins().sadd_overflow(x, y),
+                    1 => self.ins().ssub_overflow(x, y),
+                    _ => self.ins().smul_overflow(x, y),
+                };
+                self.keep(made);
+                over
+            }
+            36..=44 => {
+                let (x, y) = (self.value(F64), self.value(F64));
+                match self.random.below(6) {
+                    0 => self.ins().fadd(x, y),
+                    1 => self.ins().fsub(x, y),
+                    2 => self.ins().fmul(x, y),
+                    3 => self.ins().fdiv(x, y),
+                    4 => self.ins().fneg(x),
+                    _ => self.ins().sqrt(x),
+                }
+            }
+            45..=50 => self.holds(),
+            51..=53 => {
+                let x = self.value(I64);
+                self.ins().fcvt_from_sint(x)
+            }
+            54..=55 => {
+                let x = self.value(I64);
+                self.ins().bitcast(F64, x)
+            }
+            56..=57 => {
+                // A NaN's bits are not said.
+                let x = self.value(F64);
+                let bits = self.ins().bitcast(I64, x);
+                let nan = self.ins().fcmp(FloatCC::Unordered, x, x);
+                let zero = self.ins().iconst(I64, 0);
+                self.ins().select(nan, zero, bits)
+            }
+            58..=61 => {
+                let (from, to) = self
+                    .random
+                    .of(&[(I8, I64), (I8, I64), (I32, I64), (I8, I32)]);
+                let x = self.value(from);
+                self.ins().uextend(to, x)
+            }
+            62..=65 => {
+                let (from, to) = self
+                    .random
+                    .of(&[(I64, I8), (I64, I8), (I64, I32), (I32, I8)]);
+                let x = self.value(from);
+                self.ins().ireduce(to, x)
+            }
+            66..=70 => {
+                let ty = self.random.of(&[I64, I64, F64, I8, I32]);
+                let (x, y) = (self.value(ty), self.value(ty));
+                let c = match self.random.percent(70) {
+                    true => self.holds(),
+                    false => {
+                        let ty = self.random.of(&[I8, I32, I64]);
+                        self.value(ty)
+                    }
+                };
+                self.ins().select(c, x, y)
+            }
+            71..=77 => match self.random.below(6) {
+                0 => {
+                    let (at, on) = self.place(arena::FLOATS, 8);
+                    self.ins().load(F64, at, on)
+                }
+                1 => {
+                    let (at, on) = self.place(arena::INTS, 2);
+                    self.ins().uload16(at, on)
+                }
+                2 => {
+                    let (at, on) = self.place(arena::INTS, 4);
+                    self.ins().uload32(at, on)
+                }
+                _ => {
+                    let (ty, bytes) = self.random.of(&[(I64, 8), (I32, 4), (I8, 1)]);
+                    let (at, on) = self.place(arena::INTS, bytes);
+                    self.ins().load(ty, at, on)
+                }
+            },
+            78..=84 => {
+                let (ty, bytes) =
+                    self.random
+                        .of(&[(F64, 8), (I64, 8), (I64, 8), (I32, 4), (I8, 1)]);
+                let part = if ty == F64 {
+                    arena::FLOATS
+                } else {
+                    arena::INTS
+                };
+                let v = self.value(ty);
+                let (at, on) = self.place(part, bytes);
+                return self.ins().store(v, at, on);
+            }
+            85..=88 if !self.slots.is_empty() => {
+                let (slot, bytes) = self.random.of(&self.slots);
+                let at = 8 * self.random.below(bytes as usize / 8) as i32;
+                if self.random.percent(50) {
+                    let v = self.value(I64);
+                    return self.ins().stack_store(v, slot, at);
+                }
+                self.ins().stack_load(slot, at)
+            }
+            89..=92 => return self.call(),
+            _ => {
+                let n = self.random.below(self.variables.len());
+                return self.write(n);
+            }
+        };
+        self.keep(made);
+        // What was made is soon in a variable, and so shows at the end.
+        if self.random.percent(30) {
+            let ty = self.b.type_of(made);
+            if let Some(n) = (0..self.kinds.len()).find(|n| self.kinds[*n] == ty) {
+                self.b.def_var(self.variables[n], made);
+            }
+        }
+    }
+
+    fn call(&mut self) {
+        let arena = self.b.use_var(self.arena);
+        let made = match !self.units.is_empty() && self.random.percent(50) {
+            true => {
+                let n = self.random.below(self.units.len());
+                let (func, sig) = self.units[n].clone();
+                let more: Vec<Value> = sig.params[1..].iter().map(|ty| self.value(*ty)).collect();
+                self.ins().call(func, &[&[arena], &more[..]].concat())
+            }
+            false => {
+                let (n, sig) = self.random.of(&self.addressed);
+                let takes = called()[n].params.clone();
+                let more: Vec<Value> = takes[1..].iter().map(|ty| self.value(*ty)).collect();
+                let at = self
+                    .ins()
+                    .load(ADDRESS, arena, arena::CALLED.start + 8 * n as i32);
+                self.ins()
+                    .call_indirect(sig, at, &[&[arena], &more[..]].concat())
+            }
+        };
+        self.there.extend(made);
+    }
+
+    /// End the block being filled the way it was planned.
+    fn end(&mut self, way: &Way, heads: &[Block], given: &[Vec<Value>], out: Block) {
+        match way {
+            Way::Jump(to) => {
+                let takes: Vec<Type> = given[*to].iter().map(|v| self.b.type_of(*v)).collect();
+                let with: Vec<Value> = takes.into_iter().map(|ty| self.value(ty)).collect();
+                self.ins().jump(heads[*to], &with);
+            }
+            Way::Branch(then, other) => {
+                let c = match self.random.below(10) {
+                    0..=6 => self.holds(),
+                    7 => {
+                        let (x, y) = (self.value(I64), self.value(I64));
+                        self.ins().sadd_overflow(x, y).1
+                    }
+                    _ => {
+                        let ty = self.random.of(&[I8, I32, I64]);
+                        self.value(ty)
+                    }
+                };
+                self.ins().brif(c, heads[*then], heads[*other]);
+            }
+            Way::Table(default, to) => {
+                let n = self.value(I64);
+                let n = match self.random.percent(80) {
+                    true => {
+                        let mask = self.ins().iconst(I64, 7);
+                        self.ins().band(n, mask)
+                    }
+                    false => n,
+                };
+                let n = self.ins().ireduce(I32, n);
+                let to: Vec<Block> = to.iter().map(|to| heads[*to]).collect();
+                self.ins().br_table(n, heads[*default], &to);
+            }
+            Way::Return => self.ins().jump(out, &[]),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_one_is_a_function_and_the_same_from_the_same_number() {
+        for seed in 0..2000 {
+            let unit = unit(seed);
+            for (n, f) in unit.iter().enumerate() {
+                assert_eq!(f.check(), Ok(()), "{seed}, {n}: {f:?}");
+            }
+            let again = super::unit(seed);
+            assert_eq!(format!("{unit:?}"), format!("{again:?}"), "{seed}");
+        }
+    }
+}
