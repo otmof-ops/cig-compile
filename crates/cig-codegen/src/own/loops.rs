@@ -1,0 +1,471 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Which variables live in registers, loop by loop, decided before the first
+//! byte is made (decision 0011, section 4).
+//!
+//! A loop is a set of blocks that all reach each other, entered wherever it
+//! is entered. Inside of one, without the block it is laid out from, there
+//! may be others: those are the loops inside. A block belongs to the
+//! innermost one it is in, and the blocks of one loop have the same
+//! variables in the same registers. That is a [`Region`]. Region 0 is the
+//! code in no loop, which keeps none.
+//!
+//! **Innermost first.** A loop gives its registers to the variables it uses
+//! most, a use in a loop inside counting for more. One that a loop inside
+//! gave a register has it here too where it can be, so that nothing is moved
+//! between the two. A register nobody asked for inside carries what the loop
+//! around has in it.
+//!
+//! **What hardly ever runs is no use.** What is counted is what the warm
+//! blocks do. A cold block that only one region leads to has that region's
+//! registers, so that it reads a variable where it is.
+
+use super::known::Known;
+use super::x64::Reg;
+use crate::ir::{Block, Function, Op, Step, Type, Variable};
+
+/// A register of either kind by one number: the float ones from 16 on.
+pub(super) type Any = u8;
+
+/// Registers a call leaves as they were.
+pub(super) const KEPT_BY_CALLS: [Reg; 5] = [Reg::RBX, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+
+/// Registers that a call may use, and that values live in where no variable
+/// does.
+const LOST_BY_CALLS: [Reg; 3] = [Reg::R10, Reg::R9, Reg::R8];
+
+/// The float registers variables live in: a call may use all there are.
+const FLOATS: std::ops::Range<Any> = 21..31;
+
+/// How often a loop inside is taken to turn for one turn of the one around.
+const TURNS: u32 = 8;
+
+#[derive(Clone, Default, Debug)]
+pub(super) struct Region {
+    /// The variables that have a register here.
+    pub kept: Vec<(Variable, Any)>,
+    /// Those of them whose home may not have what the register has.
+    pub stale: Vec<Variable>,
+}
+
+impl Region {
+    pub fn register(&self, var: Variable) -> Option<Any> {
+        let found = self.kept.iter().find(|(x, _)| *x == var);
+        found.map(|(_, r)| *r)
+    }
+
+    pub fn has(&self, r: Any) -> bool {
+        self.kept.iter().any(|(_, x)| *x == r)
+    }
+}
+
+pub(super) struct Regions {
+    /// For each block its region.
+    pub of: Vec<usize>,
+    pub all: Vec<Region>,
+}
+
+/// A loop: the region its own blocks are.
+struct Loop {
+    around: usize,
+    depth: u32,
+    /// Its blocks, with those of the loops inside.
+    blocks: Vec<Block>,
+}
+
+impl Regions {
+    pub fn of(f: &Function, known: &Known) -> Regions {
+        let mut of = vec![0; f.blocks()];
+        // Region 0 is no loop, but the loops outermost lie in it.
+        let mut loops = vec![Loop {
+            around: 0,
+            depth: 0,
+            blocks: Vec::new(),
+        }];
+        let mut open = vec![(known.order.clone(), 0)];
+        while let Some((blocks, around)) = open.pop() {
+            for one in circles(f, known, &blocks) {
+                let region = loops.len();
+                one.iter().for_each(|block| of[block.index()] = region);
+                // Without the block that is laid out first none of its own
+                // turns are left, and those of the loops inside are.
+                let first = one.iter().min_by_key(|block| known.place[block.index()]);
+                let first = *first.expect("a loop has a block");
+                let inside = one.iter().copied().filter(|block| *block != first);
+                open.push((inside.collect(), region));
+                loops.push(Loop {
+                    around,
+                    depth: loops[around].depth + 1,
+                    blocks: one,
+                });
+            }
+        }
+        let mut this = Regions {
+            all: vec![Region::default(); loops.len()],
+            of,
+        };
+        if loops.len() > 1 {
+            this.give_out(f, known, &loops);
+            this.cold_ones(f, known);
+            this.find_stale(f, known);
+        }
+        this
+    }
+
+    /// Give each loop's registers out, the innermost loops first.
+    fn give_out(&mut self, f: &Function, known: &Known, loops: &[Loop]) {
+        // How often each block's steps read and write each variable, and
+        // whether a call in it leaves few registers as they were.
+        let mut touches: Vec<Vec<(Variable, u32)>> = vec![Vec::new(); f.blocks()];
+        let mut calls = vec![false; f.blocks()];
+        for block in &known.order {
+            let own = &mut touches[block.index()];
+            for at in f.steps_of(*block).filter(|at| !known.idle[*at]) {
+                match f.step(at).0 {
+                    Step::Read(var) | Step::Write(var, _) => {
+                        match own.iter_mut().find(|(x, _)| x == var) {
+                            Some((_, n)) => *n += 1,
+                            None => own.push((*var, 1)),
+                        }
+                    }
+                    Step::Op(Op::CallAt(sig, ..)) => {
+                        calls[block.index()] |= !f.signatures()[sig.index()].keeps_registers;
+                    }
+                    Step::Op(Op::Call(func, _)) => {
+                        let sig = f.callees()[func.index()].1;
+                        calls[block.index()] |= !f.signatures()[sig.index()].keeps_registers;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut order: Vec<usize> = (1..loops.len()).collect();
+        order.sort_by_key(|n| std::cmp::Reverse(loops[*n].depth));
+        let mut weight = vec![0u32; f.variables().len()];
+        for region in order {
+            let own = &loops[region];
+            weight.fill(0);
+            let (mut in_every_turn, mut now_and_then) = (false, false);
+            for block in &own.blocks {
+                let n = block.index();
+                now_and_then |= calls[n];
+                if f.is_cold(*block) {
+                    continue;
+                }
+                in_every_turn |= calls[n];
+                let deeper = loops[self.of[n]].depth - own.depth;
+                let turns = TURNS.pow(deeper.min(4));
+                for (var, count) in &touches[n] {
+                    weight[var.index()] += count * turns;
+                }
+            }
+            let mut wanted: Vec<Variable> = (0..weight.len() as u32)
+                .map(crate::ir::variable)
+                .filter(|var| weight[var.index()] > 1)
+                .collect();
+            wanted.sort_by_key(|var| std::cmp::Reverse(weight[var.index()]));
+
+            // A register that a call leaves as it was costs the function a
+            // store and a load. One that it does not costs that around the
+            // call, so none where one is made in every turn.
+            let kept = KEPT_BY_CALLS.map(|r| r.0);
+            let lost = LOST_BY_CALLS.map(|r| r.0);
+            let ints = match (in_every_turn, now_and_then) {
+                (true, _) => kept.to_vec(),
+                (_, true) => [&kept[..], &lost[..]].concat(),
+                _ => [&lost[..], &kept[..]].concat(),
+            };
+            let floats: Vec<Any> = match in_every_turn {
+                true => Vec::new(),
+                false => FLOATS.collect(),
+            };
+            let inside: Vec<usize> = (1..loops.len())
+                .filter(|n| loops[*n].around == region)
+                .collect();
+            let mut given: Vec<(Variable, Any)> = Vec::new();
+            for var in wanted {
+                let pool = match f.variables()[var.index()] {
+                    Type::F64 => &floats,
+                    _ => &ints,
+                };
+                let free = |r: &Any| given.iter().all(|(_, x)| x != r);
+                let same = inside.iter().find_map(|n| self.all[*n].register(var));
+                let same = same.filter(|r| pool.contains(r) && free(r));
+                // One that no loop inside has for another variable.
+                let alone = |r: &Any| inside.iter().all(|n| !self.all[*n].has(*r));
+                let found = same
+                    .or_else(|| pool.iter().copied().find(|r| free(r) && alone(r)))
+                    .or_else(|| pool.iter().copied().find(free));
+                if let Some(r) = found {
+                    given.push((var, r));
+                }
+            }
+            self.all[region].kept = given.clone();
+            // What a loop inside has no use for stays where it is.
+            let mut open = inside;
+            while let Some(n) = open.pop() {
+                open.extend((1..loops.len()).filter(|inner| loops[*inner].around == n));
+                for (var, r) in &given {
+                    let inner = &mut self.all[n];
+                    if inner.register(*var).is_none() && !inner.has(*r) {
+                        inner.kept.push((*var, *r));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A cold block in no loop has the registers of the only region that
+    /// leads to it.
+    fn cold_ones(&mut self, f: &Function, known: &Known) {
+        const MANY: usize = usize::MAX;
+        loop {
+            let mut from: Vec<Option<usize>> = vec![None; self.of.len()];
+            for block in &known.order {
+                let region = self.of[block.index()];
+                known.each_way(f, *block, |to| {
+                    let one = &mut from[to.index()];
+                    *one = match *one {
+                        None => Some(region),
+                        Some(other) if other == region => Some(region),
+                        Some(_) => Some(MANY),
+                    };
+                });
+            }
+            let mut changed = false;
+            for block in known.order.iter().filter(|block| f.is_cold(**block)) {
+                let own = &mut self.of[block.index()];
+                match from[block.index()] {
+                    Some(region) if *own == 0 && region != 0 && region != MANY => {
+                        *own = region;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    /// Whose home does not have what the register has: a variable written
+    /// here, or one that came here in its register from where it is so.
+    fn find_stale(&mut self, f: &Function, known: &Known) {
+        let mut ways = Vec::new();
+        for block in &known.order {
+            let region = self.of[block.index()];
+            known.each_way(f, *block, |to| {
+                let to = self.of[to.index()];
+                if to != region && !ways.contains(&(region, to)) {
+                    ways.push((region, to));
+                }
+            });
+            for at in f.steps_of(*block).filter(|at| !known.idle[*at]) {
+                if let Step::Write(var, _) = f.step(at).0 {
+                    let own = &mut self.all[region];
+                    if own.register(*var).is_some() && !own.stale.contains(var) {
+                        own.stale.push(*var);
+                    }
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (from, to) in &ways {
+                for var in self.all[*from].stale.clone() {
+                    let own = &mut self.all[*to];
+                    if own.register(var).is_some() && !own.stale.contains(&var) {
+                        own.stale.push(var);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+}
+
+/// The sets of these blocks that all reach each other by ways among these
+/// blocks, one block alone only where it goes on in itself (Tarjan).
+fn circles(f: &Function, known: &Known, blocks: &[Block]) -> Vec<Vec<Block>> {
+    const NEW: u32 = u32::MAX;
+    let mut number = vec![0; f.blocks()];
+    let mut inside = vec![false; f.blocks()];
+    for block in blocks {
+        number[block.index()] = NEW;
+        inside[block.index()] = true;
+    }
+    let ways = |block: Block| {
+        let mut to = Vec::new();
+        known.each_way(f, block, |way| to.push(way));
+        to
+    };
+    let (mut next, mut low, mut found) = (0, vec![0; f.blocks()], Vec::new());
+    let (mut stack, mut waits) = (Vec::new(), vec![false; f.blocks()]);
+    for start in blocks {
+        if number[start.index()] != NEW {
+            continue;
+        }
+        let mut open: Vec<(Block, Vec<Block>)> = Vec::new();
+        let mut enter = Some(*start);
+        loop {
+            if let Some(block) = enter.take() {
+                number[block.index()] = next;
+                low[block.index()] = next;
+                next += 1;
+                stack.push(block);
+                waits[block.index()] = true;
+                open.push((block, ways(block)));
+            }
+            let Some((block, left)) = open.last_mut() else {
+                break;
+            };
+            let n = block.index();
+            if let Some(to) = left.pop() {
+                let t = to.index();
+                if !inside[t] {
+                    continue;
+                }
+                if number[t] == NEW {
+                    enter = Some(to);
+                } else if waits[t] {
+                    low[n] = low[n].min(number[t]);
+                }
+                continue;
+            }
+            let block = *block;
+            open.pop();
+            if let Some((around, _)) = open.last() {
+                low[around.index()] = low[around.index()].min(low[n]);
+            }
+            if low[n] == number[n] {
+                let from = stack.iter().rposition(|b| *b == block).expect("it waits");
+                let one = stack.split_off(from);
+                one.iter().for_each(|b| waits[b.index()] = false);
+                if one.len() > 1 || ways(block).contains(&block) {
+                    found.push(one);
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{types, Builder, IntCC, Signature};
+
+    /// Random functions have loops whose variables are kept, in one another
+    /// too, and calls in them: what [`crate::ir`]'s tests of a back end run
+    /// is what this module is for.
+    #[test]
+    fn random_functions_have_loops_that_keep_their_variables() {
+        let (mut kept, mut inside, mut floats, mut stale) = (0, 0, 0, 0);
+        for seed in 0..400 {
+            for f in crate::ir::random::unit(seed) {
+                let known = known(&f);
+                let regions = Regions::of(&f, &known);
+                let with = regions.all.iter().filter(|region| !region.kept.is_empty());
+                kept += usize::from(with.clone().count() > 0);
+                inside += usize::from(with.clone().count() > 1);
+                floats += usize::from(with.clone().any(|r| r.kept.iter().any(|(_, r)| *r > 15)));
+                stale += usize::from(with.clone().any(|region| !region.stale.is_empty()));
+            }
+        }
+        println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them");
+        let (mut rejoined, mut with) = (0, 0);
+        for seed in 0..4000 {
+            for f in crate::ir::random::unit(seed) {
+                let mut known = known(&f);
+                let regions = Regions::of(&f, &known);
+                known.connect(&f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
+                for block in known.order.clone() {
+                    rejoined += usize::from(known.rejoined[block.index()]);
+                    with += usize::from(
+                        known.rejoined[block.index()] && !known.needs[block.index()].is_empty(),
+                    );
+                }
+            }
+        }
+        println!("{rejoined} blocks rejoined, {with} with values");
+        assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
+    }
+
+    /// What is known of a function as it is.
+    fn known(f: &Function) -> Known {
+        Known::of(f, &vec![None; f.values()]).unwrap()
+    }
+
+    /// Three loops: one in one in one, and what each block's region is.
+    #[test]
+    fn a_loop_in_a_loop_is_found_and_the_innermost_has_what_it_uses() {
+        let mut b = Builder::new(Signature::new(&[types::I64], &[types::I64]));
+        let first = b.create_block();
+        let n = b.take_params(first)[0];
+        let vars: Vec<Variable> = (0..12).map(|_| b.declare_var(types::I64)).collect();
+        let (outer, inner, after, done) = (
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+        );
+        b.switch_to_block(first);
+        vars.iter().for_each(|var| b.def_var(*var, n));
+        b.ins().jump(outer, &[]);
+        b.switch_to_block(outer);
+        let v = b.use_var(vars[11]);
+        b.def_var(vars[10], v);
+        b.ins().jump(inner, &[]);
+        b.switch_to_block(inner);
+        // Six variables are used in every turn of the inner one.
+        for var in &vars[..6] {
+            let v = b.use_var(*var);
+            let v = b.ins().iadd_imm_s(v, -1);
+            b.def_var(*var, v);
+        }
+        let i = b.use_var(vars[0]);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, i, 0);
+        b.ins().brif(more, inner, after);
+        b.switch_to_block(after);
+        let j = b.use_var(vars[10]);
+        let j = b.ins().iadd_imm_s(j, -1);
+        b.def_var(vars[11], j);
+        b.ins().brif(j, outer, done);
+        b.switch_to_block(done);
+        let v = b.use_var(vars[3]);
+        b.ins().return_(&[v]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        let known = known(&f);
+        let regions = Regions::of(&f, &known);
+        let of = |block: Block| regions.of[block.index()];
+        assert_eq!((of(first), of(done)), (0, 0));
+        assert_eq!(of(outer), of(after));
+        assert!(of(inner) != of(outer) && of(outer) != 0);
+        let (within, around) = (&regions.all[of(inner)], &regions.all[of(outer)]);
+        for var in &vars[..6] {
+            let r = within.register(*var);
+            assert!(r.is_some(), "{var:?}");
+            // Nothing is moved between the two.
+            assert_eq!(around.register(*var), r, "{var:?}");
+            assert!(within.stale.contains(var) && around.stale.contains(var));
+        }
+        // What the outer one uses it has too, and the inner one carries it.
+        for var in &vars[10..] {
+            let r = around.register(*var);
+            assert!(r.is_some(), "{var:?}");
+            assert_eq!(within.register(*var), r, "{var:?}");
+        }
+        // Each register once.
+        let mut all: Vec<Any> = within.kept.iter().map(|(_, r)| *r).collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), within.kept.len());
+    }
+}

@@ -70,6 +70,12 @@ Cranelift's side turns a variable into a variable of its frontend, and a marked 
 - **No SSA, no intervals, no interference.** Where two ways meet there is nothing to repair.
 - **It starts complete and slow.** The first version keeps every variable at home, which is right for every program and is measured at 1.18. Registers then come loop by loop, each step measured.
 
+**As it was built** (2026-12-24, x86-64). Three things are other than planned, each because of a measurement:
+
+- **Values have registers too.** What one instruction of cig's loads the next one mostly wants. A value lives in a register along every block that has one way in, and a register that holds what a variable does is known to hold it. Only a value that is used behind a block several ways lead to has a home as well.
+- **A way aside costs the way that runs nothing.** Behind nearly every instruction of cig's a cold way comes back in. Were nothing known there any more, everything would go home in every instruction. So the warm way says where things are, and the cold one brings them there before it goes on.
+- **A pass over the IR goes first.** It says what is known before the code runs, leaves out what was done before on the same values, and turns a division by a constant into a product. An emitter says what is right for any operand, and finding out that this one is a `2` is nobody's work but the pass's. It is held to the function it was given by the interpreter alone.
+
 ### 5. What hardly ever runs is data
 
 A guard is a compare and a jump to a stub of a few bytes that says which block is meant. One routine behind each body saves the registers, does what the block's bytes say, and puts the registers back: write a variable and its tag to the frame, ask the runtime, compare what it gave, read a register back, go on in the code. A block with a step the routine has nothing for stays machine code. So the first version may lay down everything as code, and what is worth having as data is found by counting.
@@ -94,23 +100,38 @@ It builds SSA from it (Braun et al.) and allocates by linear scan. What a marked
 | **O2b** | the checker, the interpreter, random functions | planted faults in Cranelift's side are found |
 | **O2c** | `--backend`, `CIG_BACKEND`, the back end's name in cache keys, programs and run records | |
 | **O3a** | the x86-64 encoder | complete against its tables |
-| **O3b** | every operation, with everything at home; what hardly ever runs as data | the suites with both back ends, zero differences; the size of the code |
+| **O3b** | every operation, with everything at home | the suites with both back ends, zero differences |
 | **O3c** | registers by loop | #144's speed gate |
+| **O3d** | what hardly ever runs as data | the size of the code |
 | **O4** | aarch64, the same three | the same |
 | **O5** | the optimizing tier | faster than the better of the two |
 
-One machine is finished before the next is begun. That is what the studies of others say most plainly.
+One machine is finished before the next is begun. That is what the studies of others say most plainly. (O3d was part of O3b. It says for each register whose word it has, and which registers there are was not settled before O3c.)
 
 **What they have shown so far:**
 
 - **O2a** (2026-12-24): 214 scripts, both machines, the bodies the plan picks and one for every function, from nothing and from a profile. 2,092 compiles, 99 MB of machine code and tables, not one byte differs from the compiler before it.
 - **O2b** (2026-12-24): 400,000 units of random functions, 2.4 million calls: what Cranelift made does what the interpreter says. Sixty-one faults were planted one at a time, in the IR before Cranelift sees it or in Cranelift's own. Each is found, 42 of them within 16 units and the last within 352. With nothing planted nothing is found.
+- **O3a** (2026-12-24, x86-64): more than 8,000 instructions, each register in each place and the edges of every immediate and distance, are the bytes GNU `as` makes of them. Ten faults planted in the encoder are found.
+- **O3b and O3c** (2026-12-24, x86-64): no difference in 9,351 comparisons of the differential suite, over every script, a body for every function, builds from a profile that tells the truth and from one that lies, and warmed runs; none in 1,008 of generated programs; and none in 600,000 units of random functions, 3.6 million calls. With our own back end as x86-64's default the workspace's other tests pass too, but for those that hold the bytes themselves.
+
+  Against Cranelift's code, over 43 programs, in the mean:
+
+  | | instructions | cycles |
+  |---|---|---|
+  | everything at home | +17.3% | +29.0% |
+  | registers by loop | +11.4% | +15.5% |
+  | a way aside costs the way that runs nothing | +7.7% | +13.8% |
+  | constants are known first, and divide as products | +5.5% | +1.7% |
+  | what was made is not made again | +4.6% | +1.1% |
+
+  The code is 0.76 of the size where a plan picks the bodies, and 0.81 with one for every function. A compile takes 0.48 of the cycles, everything from the script's text to the section counted, and 0.35 with a body for every function. So the speed gate is close and not met: three programs are clearly behind, and what holds them up is known (an answer that only one of two ways needs is worked out before the question, and a loop's end asks its two questions as one). The size waits for O3d.
 
 ### 9. The gates are #144's
 
 Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
 
-**What would make us stop**: if O3b's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
+**What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 
 ## Not taken
 

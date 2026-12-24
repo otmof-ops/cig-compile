@@ -3,8 +3,8 @@
 
 # cig-codegen
 
-Typed functions of a CigScript module to machine code, on Cranelift, for
-cig's stage `c` programs.
+Typed functions of a CigScript module to machine code, on Cranelift or by
+cig's own back end, for cig's stage `c` programs.
 
 ## What it does
 
@@ -20,8 +20,12 @@ rules, in every debug build and for every function that is compiled there.
 `ir::interpret` runs one. `ir::random` makes functions from a number, and a
 test holds Cranelift to the interpreter over them. `CIG_IR_UNITS=100000 cargo
 test --release -p cig-codegen ir::held` holds it over more. **A back end**
-(`backend::Backend`) turns a function of it into machine code. Cranelift's
-(`cranelift`) is the one there is.
+(`backend::Backend`) turns a function of it into machine code. There are two:
+Cranelift's (`cranelift`), for both machines and what everybody gets, and
+cig's own (`own`), for x86-64 and for who asks for it: `For { arch, by }` where
+a machine is named. The same tests hold both. `own/x64.table` is what GNU `as`
+makes of the encoder's instructions, and is made again with `cargo test -p
+cig-codegen own::x64 -- --ignored`.
 
 `compile` takes the module (`cigscript::lower::cir`), its inference
 (`cigscript::lower::cir::infer`), each function's index in the bytecode

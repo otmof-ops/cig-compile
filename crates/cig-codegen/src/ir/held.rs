@@ -255,8 +255,13 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
     let (mut made, mut starts): (Vec<Made>, Vec<usize>) = Default::default();
     for unit in units {
         starts.push(made.len());
-        for f in [&wrapper(&unit[0].signature)].into_iter().chain(unit) {
-            let one = back_end.compile(f)?;
+        for (n, f) in [&wrapper(&unit[0].signature)]
+            .into_iter()
+            .chain(unit)
+            .enumerate()
+        {
+            let one = back_end.compile(f);
+            let one = one.map_err(|what| format!("function {n} (0 is the wrapper): {what}"))?;
             if !one.stray.is_empty() {
                 return Err(format!("{:?}", one.stray));
             }
@@ -304,6 +309,41 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
     Ok(Loaded { code, _file: file })
 }
 
+/// What the interpreter says one call of a unit leaves, or `None` where it
+/// takes too long. The memory has the arena and the arguments in it.
+fn said(unit: &[Function], memory: &Memory) -> Result<Option<Left>, String> {
+    let mut world = Said {
+        unit,
+        at: memory.arena.as_ptr() as u64,
+        arena: memory.arena.to_vec(),
+        called: Vec::new(),
+        fuel: 200_000,
+        long: false,
+    };
+    let args = unit[0].signature.params.iter().zip(memory.given);
+    let args: Vec<u64> = args.map(|(ty, v)| cut(v, *ty)).collect();
+    match world.call(Callee::Unit(0), &args) {
+        Err(_) if world.long => Ok(None),
+        Err(what) => Err(what),
+        Ok(returned) => Ok(Some(Left::of(returned, &world.arena, world.called))),
+    }
+}
+
+/// Fill the memory for one call: the same for every way to make it.
+fn fill(memory: &mut Memory, signature: &Signature, random: &mut Random) {
+    let at = memory.arena.as_ptr() as u64;
+    for (n, word) in memory.arena.iter_mut().enumerate() {
+        let floats = arena::FLOATS.contains(&(8 * n as i32));
+        *word = match n < 8 {
+            true => addresses()[n],
+            false => random.bits(if floats { Type::F64 } else { I64 }),
+        };
+    }
+    for (n, ty) in signature.params.iter().enumerate() {
+        memory.given[n] = if n == 0 { at } else { random.bits(*ty) };
+    }
+}
+
 /// What was compared, in numbers.
 #[derive(Default, Debug)]
 struct Seen {
@@ -326,43 +366,26 @@ fn hold(back_end: &dyn Backend, from: u64, units: u64) -> Result<Seen, String> {
     let numbers: Vec<u64> = (from..from + units).collect();
     for some in numbers.chunks(16) {
         let made: Vec<Vec<Function>> = some.iter().map(|n| random::unit(*n)).collect();
-        let native = loaded(back_end, &made)?;
+        let native = loaded(back_end, &made).map_err(|what| {
+            // Which of them it is.
+            let one =
+                |unit: &&Vec<Function>| loaded(back_end, std::slice::from_ref(*unit)).is_err();
+            let n = made.iter().position(|unit| one(&unit)).map(|n| some[n]);
+            format!("unit {n:?}: {what}")
+        })?;
         for (at, (number, unit)) in some.iter().zip(&made).enumerate() {
             seen.units += 1;
             seen.functions += unit.len();
             let mut random = Random::new(!number);
             for call in 0..6 {
                 // The same memory and the same arguments for both.
-                let from = memory.arena.as_ptr() as u64;
-                for (n, word) in memory.arena.iter_mut().enumerate() {
-                    let floats = arena::FLOATS.contains(&(8 * n as i32));
-                    *word = match n < 8 {
-                        true => addresses()[n],
-                        false => random.bits(if floats { Type::F64 } else { I64 }),
-                    };
-                }
                 let signature = &unit[0].signature;
-                for (n, ty) in signature.params.iter().enumerate() {
-                    memory.given[n] = if n == 0 { from } else { random.bits(*ty) };
-                }
-                let mut world = Said {
-                    unit,
-                    at: from,
-                    arena: memory.arena.to_vec(),
-                    called: Vec::new(),
-                    fuel: 200_000,
-                    long: false,
-                };
-                let args = signature.params.iter().zip(memory.given);
-                let args: Vec<u64> = args.map(|(ty, v)| cut(v, *ty)).collect();
-                let said = world.call(Callee::Unit(0), &args);
-                let said = match said {
-                    Err(_) if world.long => {
-                        seen.long += 1;
-                        continue;
-                    }
-                    Err(what) => return Err(format!("unit {number} is no unit: {what}")),
-                    Ok(returned) => Left::of(returned, &world.arena, world.called),
+                fill(&mut memory, signature, &mut random);
+                let said =
+                    said(unit, &memory).map_err(|e| format!("unit {number} is none: {e}"))?;
+                let Some(said) = said else {
+                    seen.long += 1;
+                    continue;
                 };
                 CALLED.with(|called| called.borrow_mut().clear());
                 let given = [memory.given.as_ptr() as u64];
@@ -686,14 +709,169 @@ fn right() -> Cranelift {
     Cranelift::new(here, true).expect("a target")
 }
 
-#[test]
-fn cranelift_does_what_the_ir_says() {
+fn does_what_the_ir_says(back_end: &dyn Backend) {
     let units = number("CIG_IR_UNITS", 400);
-    let seen = hold(&right(), number("CIG_IR_FROM", 0), units).unwrap_or_else(|e| panic!("{e}"));
+    let seen = hold(back_end, number("CIG_IR_FROM", 0), units).unwrap_or_else(|e| panic!("{e}"));
     println!("{seen:?}");
     assert_eq!(seen.units as u64, units);
     // It is not that nothing was looked at.
     assert!(seen.long * 50 < seen.calls, "{seen:?}");
+}
+
+#[test]
+fn cranelift_does_what_the_ir_says() {
+    does_what_the_ir_says(&right());
+}
+
+/// Whether the system has given this process the page with the address.
+#[cfg(target_os = "linux")]
+fn is_there(at: usize) -> bool {
+    use std::io::Seek as _;
+    let mut map = std::fs::File::open("/proc/self/pagemap").expect("the page map");
+    let place = std::io::SeekFrom::Start(at as u64 / PAGE as u64 * 8);
+    map.seek(place).expect("the page's place");
+    let mut word = [0; 8];
+    map.read_exact(&mut word).expect("the page's word");
+    // Bit 63 says that it is in memory, bit 62 that it was put aside.
+    u64::from_ne_bytes(word) >> 62 != 0
+}
+
+/// The least a stack has behind its end that nothing may touch.
+#[cfg(target_os = "linux")]
+const PAGE: usize = 4096;
+
+/// How large a page is on this machine, as the system told the process.
+#[cfg(target_os = "linux")]
+fn page_size() -> usize {
+    const AT_PAGESZ: usize = 6;
+    let told = std::fs::read("/proc/self/auxv").expect("what the process was told");
+    let words = told.as_chunks().0.iter();
+    let words: Vec<usize> = words.map(|word| usize::from_ne_bytes(*word)).collect();
+    let page = words
+        .as_chunks()
+        .0
+        .iter()
+        .find(|[what, _]| *what == AT_PAGESZ);
+    page.expect("the page's size")[1]
+}
+
+/// A frame of several pages has each of them touched before anything lies in
+/// it. A function that stepped over one could step over the page that ends the
+/// stack, and write to what lies behind it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_large_frame_touches_every_page() {
+    // Where a page is larger, which ones were touched says less than this
+    // asks.
+    if page_size() != PAGE {
+        return println!("a page has {} bytes here", page_size());
+    }
+    const PAGES: usize = 9;
+    struct Sent(Loaded);
+    // SAFETY: one thread makes it, and then another one calls it and drops
+    // it. What it points to is this process's, whoever asks.
+    unsafe impl Send for Sent {}
+    let mut b = Builder::new(Signature {
+        params: vec![I64],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    let first = b.create_block();
+    let given = b.take_params(first)[0];
+    b.switch_to_block(first);
+    // One word is written, the one that is furthest away.
+    let slot = b.create_slot((PAGES * PAGE) as u32);
+    b.ins().stack_store(given, slot, 0);
+    let back = b.ins().stack_load(slot, 0);
+    b.ins().return_(&[back]);
+    let unit = [vec![b.finish()]];
+    let own = crate::own::Own::new(Arch::host().expect("a machine with a loader"));
+    let own = own.map(|own| ("own", Box::new(own) as Box<dyn Backend>));
+    let all = [("cranelift", Box::new(right()) as Box<dyn Backend>)];
+    for (n, (name, back_end)) in all.into_iter().chain(own).enumerate() {
+        let native = Sent(loaded(&*back_end, &unit).expect("machine code"));
+        let call = move || {
+            let Sent(native) = { native };
+            let mut memory = Box::new(Memory {
+                arena: [0; WORDS],
+                given: [0; 16],
+                returned: [0; 2],
+            });
+            memory.given[0] = 0x5a5a;
+            let mut context = Context::new(0, 0);
+            let given = [memory.given.as_ptr() as u64];
+            let here = std::ptr::from_ref(&given) as usize;
+            // The code that is loaded has a frame or two before this one's.
+            let pages = || (2..PAGES).map(|n| is_there(here - n * PAGE)).collect();
+            let before: Vec<bool> = pages();
+            let status = native.code.call(0, &mut context, &given);
+            let after: Vec<bool> = pages();
+            (status, memory.returned[0], before, after)
+        };
+        // A stack that nothing was on yet: larger than the one before it,
+        // which is kept for another thread to have.
+        let thread = std::thread::Builder::new().stack_size((32 * PAGE) << n);
+        let ran = thread.spawn(call).expect("a thread").join();
+        let (status, returned, before, after) = ran.expect("it came back");
+        assert_eq!((status, returned), (Some((0, 0)), 0x5a5a), "{name}");
+        assert_eq!(before, [false; PAGES - 2], "{name}: something was there");
+        assert_eq!(after, [true; PAGES - 2], "{name} stepped over a page");
+    }
+}
+
+/// What our own back end says in a function's place before it makes code of it
+/// does what the function does.
+#[test]
+fn a_folded_function_does_what_it_did() {
+    let units = number("CIG_IR_UNITS", 400);
+    let from = number("CIG_IR_FROM", 0);
+    let mut memory = Box::new(Memory {
+        arena: [0; WORDS],
+        given: [0; 16],
+        returned: [0; 2],
+    });
+    for number in from..from + units {
+        let unit = random::unit(number);
+        let folded: Vec<Function> = unit.iter().map(crate::own::folded).collect();
+        let mut random = Random::new(!number);
+        for _ in 0..6 {
+            fill(&mut memory, &unit[0].signature, &mut random);
+            let (one, other) = (said(&unit, &memory), said(&folded, &memory));
+            assert_eq!(one, other, "unit {number}");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn our_own_does_what_the_ir_says() {
+    does_what_the_ir_says(&crate::own::Own::new(Arch::X86_64).expect("this machine"));
+}
+
+/// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
+/// what our own back end makes of each function, in a file to take apart:
+/// `objdump -D -b binary -m i386:x86-64 -M intel FILE`.
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[ignore = "shows one unit"]
+fn a_unit_is_shown() {
+    let number = number("CIG_IR_FROM", 0);
+    let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
+    let unit = random::unit(number);
+    // The last one is what the first is called through.
+    let last = wrapper(&unit[0].signature);
+    for (n, f) in unit.iter().chain([&last]).enumerate() {
+        println!("function {n}: {:?}, slots {:?}", f.signature, f.slots());
+        for (at, (step, makes)) in f.steps().enumerate() {
+            println!("{at:5}  {makes:?}  {step:?}");
+        }
+        let file = std::env::temp_dir().join(format!("cig-ir-{number}-{n}.bin"));
+        match own.compile(f) {
+            Ok(made) => std::fs::write(&file, made.code).expect("written"),
+            Err(what) => println!("no code: {what}"),
+        }
+        println!("{}", file.display());
+    }
 }
 
 /// The name of the fault, for the process of [`each_fault_is_found`].

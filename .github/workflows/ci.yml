@@ -249,19 +249,20 @@ jobs:
           done
           grep -c '^same ' log-1.txt
           diff log-1.txt log-4.txt
-      # Two back ends on one row (#144, P3). Until there is a second one, Cranelift stands beside
-      # itself, on CigScript's examples: every build twice, byte for byte, and every run and
-      # warmed run of the second held to the interpreter as the first one's is. A change to the
-      # suite that no longer compares them fails here by its count.
+      # Two back ends on one row (#144, P3), on CigScript's examples: cig's own beside Cranelift,
+      # and beside itself, byte for byte. Every run and warmed run of each is held to the
+      # interpreter. A change to the suite that no longer compares them fails here by its count.
       - name: the suite holds two back ends to each other
         if: matrix.os == 'ubuntu-latest' && matrix.part == 'scripts'
         shell: bash
         run: |
-          DIFF_BACKENDS=cranelift,cranelift DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
+          DIFF_BACKENDS=cranelift,own,own DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
             cargo test --release --test differential 2>/dev/null > two.txt || { grep '^DIFFERS\|^differential:' two.txt; exit 1; }
-          n=$(grep -c '^same .*by cranelift (2)' two.txt)
-          echo "$n rows of the second back end"
-          [ "$n" -ge 200 ]
+          for by in 'by own (2)' 'by own (3)'; do
+            n=$(grep -c "^same .*$by" two.txt)
+            echo "$n rows $by"
+            [ "$n" -ge 200 ]
+          done
       # The one release target that no job here builds (#132): armv7, the 32-bit one, which
       # release.yml builds with `cross` when a tag is pushed. The code generator writes the native
       # context's offsets into 64-bit code, and `crates/cig-codegen` asserts each one against the

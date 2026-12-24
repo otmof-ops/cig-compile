@@ -87,6 +87,7 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
+use cig_codegen::{BackEnd, For};
 use cig_native::profile::{self, Profile};
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
@@ -120,7 +121,7 @@ stage c program carries for it on standard output: typed entries and bodies.
 usage: cig-cherry --versions
        cig-cherry bodies --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
        cig-cherry entries --arch <x86-64|aarch64> [--rule <loops|every>] [--profile <N>] [--auto] [--report]
-       (either, for the compiler's own tests: [--backend cranelift])
+       (either, for the compiler's own tests: [--backend <cranelift|own>])
 
 `--profile <N>`: the last N bytes of standard input are a profile of the module
 (what earlier runs saw, in cig-native's profile bytes), and the module or the
@@ -146,6 +147,8 @@ enum Ask {
 #[derive(Debug, PartialEq, Eq)]
 struct Compile {
     arch: Arch,
+    /// `--backend <name>`: what makes the machine code.
+    by: BackEnd,
     rule: Rule,
     report: bool,
     /// `--profile <N>`: how many of standard input's last bytes are a
@@ -206,13 +209,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     };
     let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
     let mut auto = false;
-    let mut back_end = None;
+    let mut by = None;
     while let Some(arg) = rest.next() {
         match arg {
-            // There is one: what is asked for is what makes the code.
             "--backend" => {
-                let known = cig_codegen::BACK_ENDS.map(|name| (name, ()));
-                set(&mut back_end, "--backend", rest.next(), &known)?;
+                let known = BackEnd::ALL.map(|by| (by.name(), by));
+                set(&mut by, "--backend", rest.next(), &known)?;
             }
             "--arch" => set(&mut arch, "--arch", rest.next(), &ARCHES)?,
             "--rule" => set(&mut rule, "--rule", rest.next(), &RULES)?,
@@ -241,6 +243,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     }
     let ask = Compile {
         arch,
+        by: by.unwrap_or_default(),
         rule: rule.unwrap_or(Rule::Loops),
         report,
         profile,
@@ -424,7 +427,11 @@ fn hex(hash: &[u8; 32]) -> String {
 /// its bodies as a section; with `--profile`, the profile after the
 /// module, read and held to it, and the bodies compiled from both.
 fn bodies(ask: &Compile) -> ExitCode {
-    let (arch, rule, report) = (ask.arch, ask.rule, ask.report);
+    let (rule, report) = (ask.rule, ask.report);
+    let to = For {
+        arch: ask.arch,
+        by: ask.by,
+    };
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin().lock().read_to_end(&mut input) {
         return fail(IO, &format!("standard input could not be read: {e}"));
@@ -464,9 +471,10 @@ fn bodies(ask: &Compile) -> ExitCode {
         Some(Err(what)) => return fail(REFUSED, &what),
     };
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
-        (true, Some(profile)) => cig_codegen::body_section_auto(&verified, hash, arch, profile)
-            .map(|(m, j)| (m, Some(j))),
-        _ => cig_codegen::body_section_from(&verified, hash, rule, arch, profile.as_ref())
+        (true, Some(profile)) => {
+            cig_codegen::body_section_auto(&verified, hash, to, profile).map(|(m, j)| (m, Some(j)))
+        }
+        _ => cig_codegen::body_section_from(&verified, hash, rule, to, profile.as_ref())
             .map(|made| (made, None)),
     }) {
         Ok(made) => made,
@@ -484,7 +492,11 @@ fn bodies(ask: &Compile) -> ExitCode {
 /// `--profile`, the profile after the text, read and held to the
 /// module the text lowers to, and the bodies compiled from both.
 fn entries(ask: &Compile) -> ExitCode {
-    let (arch, rule, report) = (ask.arch, ask.rule, ask.report);
+    let (rule, report) = (ask.rule, ask.report);
+    let to = For {
+        arch: ask.arch,
+        by: ask.by,
+    };
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin().lock().read_to_end(&mut input) {
         return fail(IO, &format!("standard input could not be read: {e}"));
@@ -543,9 +555,10 @@ fn entries(ask: &Compile) -> ExitCode {
     };
     let mode = cig_codegen::Mode::Promoted;
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
-        (true, Some(profile)) => cig_codegen::script_section_auto(&lowered, arch, mode, profile)
-            .map(|(m, j)| (m, Some(j))),
-        _ => cig_codegen::script_section_from(&lowered, arch, rule, mode, profile.as_ref())
+        (true, Some(profile)) => {
+            cig_codegen::script_section_auto(&lowered, to, mode, profile).map(|(m, j)| (m, Some(j)))
+        }
+        _ => cig_codegen::script_section_from(&lowered, to, rule, mode, profile.as_ref())
             .map(|made| (made, None)),
     }) {
         Ok(made) => made,
@@ -823,6 +836,7 @@ mod tests {
             asked(&["bodies", "--arch", "aarch64"]),
             Ok(Ask::Bodies(Compile {
                 arch: Arch::Aarch64,
+                by: BackEnd::Cranelift,
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
@@ -833,6 +847,7 @@ mod tests {
             asked(&["bodies", "--report", "--rule", "every", "--arch", "x86-64"]),
             Ok(Ask::Bodies(Compile {
                 arch: Arch::X86_64,
+                by: BackEnd::Cranelift,
                 rule: Rule::Every,
                 report: true,
                 profile: None,
@@ -864,6 +879,7 @@ mod tests {
             asked(&["entries", "--arch", "x86-64"]),
             Ok(Ask::Entries(Compile {
                 arch: Arch::X86_64,
+                by: BackEnd::Cranelift,
                 rule: Rule::Loops,
                 report: false,
                 profile: None,
@@ -874,6 +890,7 @@ mod tests {
             asked(&["entries", "--rule", "every", "--report", "--arch", "aarch64"]),
             Ok(Ask::Entries(Compile {
                 arch: Arch::Aarch64,
+                by: BackEnd::Cranelift,
                 rule: Rule::Every,
                 report: true,
                 profile: None,
@@ -906,6 +923,7 @@ mod tests {
     fn a_profile_is_asked_for_by_its_count_of_bytes() {
         let with = |profile| Compile {
             arch: Arch::X86_64,
+            by: BackEnd::Cranelift,
             rule: Rule::Loops,
             report: false,
             profile,
@@ -978,6 +996,7 @@ mod tests {
     fn auto_is_taken_with_a_profile_and_the_plans_rule() {
         let with = |report| Compile {
             arch: Arch::X86_64,
+            by: BackEnd::Cranelift,
             rule: Rule::Loops,
             report,
             profile: Some(96),

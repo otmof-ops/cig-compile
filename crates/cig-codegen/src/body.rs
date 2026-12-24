@@ -203,8 +203,7 @@ use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module a
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{Operand, Verified};
 
-use crate::backend::{Backend, Fault, Made};
-use crate::cranelift::Cranelift;
+use crate::backend::{Backend, Fault, For, Made};
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records, Sites};
 use crate::ir::{
@@ -460,7 +459,7 @@ impl Bodies {
 
 /// Compile a body for every function of `module` the rule gives one,
 /// with registers of proven type held in machine registers.
-pub fn bodies(module: &BcModule, rule: Rule, arch: Arch) -> Result<Bodies, Error> {
+pub fn bodies(module: &BcModule, rule: Rule, arch: impl Into<For>) -> Result<Bodies, Error> {
     bodies_as(module, rule, arch, Mode::Promoted)
 }
 
@@ -471,7 +470,12 @@ pub fn bodies(module: &BcModule, rule: Rule, arch: Arch) -> Result<Bodies, Error
 /// be larger than [`cig_native::MAX_BODY_FRAME`], or it holds an
 /// instruction the generator has no answer for (`ops::answer`): then it
 /// has no row, and its outcome says so.
-pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Result<Bodies, Error> {
+pub fn bodies_as(
+    module: &BcModule,
+    rule: Rule,
+    arch: impl Into<For>,
+    mode: Mode,
+) -> Result<Bodies, Error> {
     bodies_from(module, rule, arch, mode, None)
 }
 
@@ -494,11 +498,11 @@ pub fn bodies_as(module: &BcModule, rule: Rule, arch: Arch, mode: Mode) -> Resul
 pub fn bodies_from(
     module: &BcModule,
     rule: Rule,
-    arch: Arch,
+    arch: impl Into<For>,
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
-    bodies_but(module, rule, arch, mode, profile, &BTreeSet::new())
+    bodies_but(module, rule, arch.into(), mode, profile, &BTreeSet::new())
 }
 
 /// [`bodies_from`], with no body for the functions of `entered` (by
@@ -508,21 +512,12 @@ pub fn bodies_from(
 pub(crate) fn bodies_but(
     module: &BcModule,
     rule: Rule,
-    arch: Arch,
+    to: For,
     mode: Mode,
     profile: Option<&Profile>,
     entered: &BTreeSet<u32>,
 ) -> Result<Bodies, Error> {
-    bodies_knowing(
-        module,
-        rule,
-        arch,
-        mode,
-        profile,
-        &ops::answer,
-        entered,
-        None,
-    )
+    bodies_knowing(module, rule, to, mode, profile, &ops::answer, entered, None)
 }
 
 /// [`bodies_but`], compiling only the bodies `worth` says are worth
@@ -531,7 +526,7 @@ pub(crate) fn bodies_but(
 /// weighed of it.
 pub(crate) fn bodies_worth(
     module: &BcModule,
-    arch: Arch,
+    to: For,
     mode: Mode,
     profile: &Profile,
     entered: &BTreeSet<u32>,
@@ -540,7 +535,7 @@ pub(crate) fn bodies_worth(
     bodies_knowing(
         module,
         Rule::Loops,
-        arch,
+        to,
         mode,
         Some(profile),
         &ops::answer,
@@ -579,7 +574,7 @@ pub(crate) fn runs(module: &BcModule) -> BTreeMap<u32, u32> {
 pub fn bodies_declining(
     module: &BcModule,
     rule: Rule,
-    arch: Arch,
+    arch: impl Into<For>,
     mode: Mode,
     declined: &[Op],
 ) -> Result<Bodies, Error> {
@@ -590,7 +585,7 @@ pub fn bodies_declining(
     bodies_knowing(
         module,
         rule,
-        arch,
+        arch.into(),
         mode,
         None,
         &knows,
@@ -607,7 +602,7 @@ pub fn bodies_declining(
 fn bodies_knowing(
     module: &BcModule,
     rule: Rule,
-    arch: Arch,
+    to: For,
     mode: Mode,
     profile: Option<&Profile>,
     knows: &dyn Fn(Op) -> Answer,
@@ -615,11 +610,12 @@ fn bodies_knowing(
     worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
     let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
-    let back_end = Cranelift::new(arch, verified)?;
+    let back_end = to.back_end(verified)?;
+    let arch = to.arch;
     let align = arch.code_align() as usize;
-    let keeper = Keeper::new(&back_end).map_err(Error::Keeper)?;
+    let keeper = Keeper::new(&*back_end).map_err(Error::Keeper)?;
     let target = Target {
-        back_end: &back_end,
+        back_end: &*back_end,
         keeper: &keeper,
     };
     let records = Records::of(profile);
@@ -972,7 +968,7 @@ pub fn body_section(
     module: &Verified<'_>,
     hash: [u8; 32],
     rule: Rule,
-    arch: Arch,
+    arch: impl Into<For>,
 ) -> Result<BodySection, Error> {
     body_section_from(module, hash, rule, arch, None)
 }
@@ -984,7 +980,7 @@ pub fn body_section_from(
     module: &Verified<'_>,
     hash: [u8; 32],
     rule: Rule,
-    arch: Arch,
+    arch: impl Into<For>,
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
     body_section_as(module, hash, rule, arch, Mode::Promoted, profile)
@@ -997,11 +993,12 @@ pub fn body_section_as(
     module: &Verified<'_>,
     hash: [u8; 32],
     rule: Rule,
-    arch: Arch,
+    arch: impl Into<For>,
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
-    let mut made = bodies_from(module.module(), rule, arch, mode, profile)?;
+    let to: For = arch.into();
+    let mut made = bodies_from(module.module(), rule, to, mode, profile)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -1010,7 +1007,7 @@ pub fn body_section_as(
         });
     }
     let mut section = cig_native::Section {
-        arch,
+        arch: to.arch,
         module: hash,
         code: Vec::new(),
         entries: Vec::new(),

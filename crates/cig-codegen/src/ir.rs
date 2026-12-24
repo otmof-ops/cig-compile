@@ -41,7 +41,7 @@
 //! the runtime gives no other. [`Function::check`] holds a function to that,
 //! and a debug build does so before it compiles one.
 
-mod check;
+pub(crate) mod check;
 #[cfg(all(
     test,
     target_os = "linux",
@@ -192,8 +192,8 @@ pub enum IntOp {
     /// The quotient, towards zero. The machine stops where the divisor is
     /// zero, and for the least int by -1.
     Div,
-    /// The remainder, with the dividend's sign. The machine stops where the
-    /// divisor is zero. By -1 it is zero.
+    /// The remainder, with the dividend's sign. It stops the machine where
+    /// `Div` does, which one machine's division makes both of.
     Rem,
 }
 
@@ -323,6 +323,100 @@ pub enum Step {
     End(End),
 }
 
+impl End {
+    /// The blocks it may go on in, one after another.
+    pub fn each_way(&self, mut way: impl FnMut(Block)) {
+        match self {
+            End::Jump(to, _) => way(*to),
+            End::Branch(_, then, other) => {
+                way(*then);
+                way(*other);
+            }
+            End::Table(_, default, to) => {
+                way(*default);
+                to.iter().copied().for_each(way);
+            }
+            End::Return(_) => {}
+        }
+    }
+}
+
+/// What [`Step::each_use`] does, for a step that is looked at and for one that
+/// is changed.
+macro_rules! each_use {
+    ($step:expr, $used:expr, $iter:ident) => {{
+        let mut used = $used;
+        match $step {
+            Step::Params(_) | Step::Param(..) | Step::To(_) | Step::Read(_) => {}
+            Step::Write(_, v) => used(v),
+            Step::End(end) => match end {
+                End::Jump(_, with) | End::Return(with) => with.$iter().for_each(used),
+                End::Branch(v, ..) | End::Table(v, ..) => used(v),
+            },
+            Step::Op(op) => match op {
+                Op::Int(..) | Op::Float(_) | Op::SlotLoad(..) => {}
+                Op::IntImmOp(_, x, _)
+                | Op::IntNeg(x)
+                | Op::FloatNeg(x)
+                | Op::Sqrt(x)
+                | Op::IntCmpImm(_, x, _)
+                | Op::ToFloat(x)
+                | Op::Bits(_, x)
+                | Op::Widen(_, x)
+                | Op::Narrow(_, x)
+                | Op::Load(_, x, _)
+                | Op::Load16(x, _)
+                | Op::Load32(x, _)
+                | Op::SlotStore(x, ..) => used(x),
+                Op::IntOp(_, x, y)
+                | Op::Checked(_, x, y)
+                | Op::FloatOp(_, x, y)
+                | Op::IntCmp(_, x, y)
+                | Op::FloatCmp(_, x, y)
+                | Op::Store(x, y, _) => {
+                    used(x);
+                    used(y);
+                }
+                Op::Select(c, x, y) => {
+                    used(c);
+                    used(x);
+                    used(y);
+                }
+                Op::Call(_, with) => with.$iter().for_each(used),
+                Op::CallAt(_, at, with) => {
+                    used(at);
+                    with.$iter().for_each(used);
+                }
+            },
+        }
+    }};
+}
+
+impl Step {
+    /// The values it uses, one after another, one as often as it is used.
+    pub fn each_use(&self, mut used: impl FnMut(Value)) {
+        each_use!(self, |v: &Value| used(*v), iter);
+    }
+
+    /// The same, to put another one in a value's place.
+    pub(crate) fn each_use_mut(&mut self, mut used: impl FnMut(&mut Value)) {
+        each_use!(self, |v: &mut Value| used(v), iter_mut);
+    }
+
+    /// Whether it does nothing but make its values, so that it need not be
+    /// done where nobody uses them.
+    pub fn only_makes(&self) -> bool {
+        match self {
+            Step::Read(_) => true,
+            Step::Op(op) => !matches!(
+                op,
+                Op::Store(..) | Op::SlotStore(..) | Op::Call(..) | Op::CallAt(..)
+            ),
+            _ => false,
+        }
+    }
+}
+
 /// A function in the IR: what a [`Builder`] made.
 #[derive(Clone, Debug, Default)]
 pub struct Function {
@@ -370,6 +464,60 @@ impl Function {
         self.blocks.len()
     }
 
+    /// The blocks in the order they were filled. The function is entered at
+    /// the first.
+    pub fn filled(&self) -> impl Iterator<Item = Block> + '_ {
+        self.steps.iter().filter_map(|(step, _)| match step {
+            Step::To(block) => Some(*block),
+            _ => None,
+        })
+    }
+
+    /// The values a block takes from the ends that name it.
+    pub fn takes(&self, block: Block) -> &[Value] {
+        &self.blocks[block.index()].params
+    }
+
+    /// The steps of a block, its end last, by their number.
+    pub fn steps_of(&self, block: Block) -> Range<usize> {
+        self.blocks[block.index()].steps.clone()
+    }
+
+    /// The blocks a block may go on in, one after another.
+    pub fn each_way(&self, block: Block, way: impl FnMut(Block)) {
+        if let Some(Step::End(end)) = self.steps_of(block).next_back().map(|at| self.step(at).0) {
+            end.each_way(way);
+        }
+    }
+
+    /// The step with a number, and the values it makes.
+    pub fn step(&self, number: usize) -> (&Step, Range<u32>) {
+        let (step, first) = &self.steps[number];
+        let end = self.steps.get(number + 1);
+        (step, *first..end.map_or(self.values.len() as u32, |s| s.1))
+    }
+
+    /// Another step in the place of the one with that number, which makes the
+    /// same values.
+    pub(crate) fn put_step(&mut self, number: usize, step: Step) {
+        self.steps[number].0 = step;
+    }
+
+    /// How many values it makes.
+    pub fn values(&self) -> usize {
+        self.values.len()
+    }
+
+    /// How many steps it has.
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
     /// Whether a block is hardly ever run.
     pub fn is_cold(&self, block: Block) -> bool {
         self.blocks[block.index()].cold
@@ -400,6 +548,11 @@ pub fn value(number: u32) -> Value {
 /// The block with a number below [`Function::blocks`].
 pub fn block(number: u32) -> Block {
     Block(number)
+}
+
+/// The variable with a number below the count of [`Function::variables`].
+pub fn variable(number: u32) -> Variable {
+    Variable(number)
 }
 
 /// Makes a [`Function`], a step at a time.

@@ -1060,9 +1060,15 @@ mod tests {
         assert_eq!(v.calls(HOT), None, "no sample outside its loop");
         let all = |_: u32, _: &[Ring]| true;
         let none = BTreeSet::new();
-        let bodied =
-            crate::body::bodies_worth(&module, Arch::X86_64, Mode::Promoted, &p, &none, &all)
-                .expect("bodies");
+        let bodied = crate::body::bodies_worth(
+            &module,
+            Arch::X86_64.into(),
+            Mode::Promoted,
+            &p,
+            &none,
+            &all,
+        )
+        .expect("bodies");
         let ring = bodied.rings[&HOT]
             .iter()
             .find(|r| (r.start, r.end) == (start, end))

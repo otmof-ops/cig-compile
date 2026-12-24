@@ -109,8 +109,8 @@
 //! steps counted in machine code, what was refused, the points closed). The
 //! plan is one for all of them, so the same run of the same build says the
 //! same whichever made it. What a back end left to the interpreter shows
-//! there, where the output is right. A name can be given twice
-//! (`cranelift,cranelift`): the two programs are then the same bytes too.
+//! there, where the output is right. A name can be given twice (`own,own`):
+//! the two programs are then the same bytes too.
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
@@ -436,20 +436,22 @@ fn the_back_ends_made_the_same_builds(tally: &mut Tally, case: &Case, made: &[Ma
         };
         let first = back_ends()[0];
         let (one, other) = (of(0), of(back_end.nth));
+        let mut before = back_ends().into_iter().take(back_end.nth);
+        let twin = before.find(|one| one.name == back_end.name);
         let builds =
             |of: &[(&str, &Path)]| of.iter().map(|(b, _)| b.to_string()).collect::<Vec<_>>();
         let mut why = String::new();
         if builds(&one) != builds(&other) {
             why = format!("{:?} and {:?}", builds(&one), builds(&other));
-        } else if first.name == back_end.name {
-            let apart = one
-                .iter()
+        } else if let Some(twin) = twin {
+            let apart = of(twin.nth)
+                .into_iter()
                 .zip(&other)
                 .find(|((_, a), (_, b))| std::fs::read(a).ok() != std::fs::read(b).ok());
             if let Some(((build, _), _)) = apart {
                 why = format!(
                     "`{build}` is not the same bytes, made twice by {}",
-                    first.name
+                    twin.name
                 );
             }
         }
@@ -1606,6 +1608,11 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let back_ends = back_ends();
     let stats = sb.path().join("native-stats");
     let kept_home = |by: usize| sb.path().join(format!("warmed-home-{by}"));
+    // The key the native code in a home is sealed with lies beside the home,
+    // and `cig` makes another one when the compiler is another. Two back ends
+    // are two compilers to it, so each home keeps the key it was made with.
+    let keys = sb.path().join(".cigscript-keys");
+    let kept_keys = |by: usize| sb.path().join(format!("warmed-keys-{by}"));
     let seen: Vec<RefCell<Vec<WarmedRun>>> = back_ends.iter().map(|_| RefCell::default()).collect();
     let warm = |by: usize| -> Outcome {
         let mut c = Command::new(&tools.cig);
@@ -1654,6 +1661,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         lay_out();
         if kept_home(by).is_dir() {
             copy_tree(&kept_home(by), &sb.path().join("home")).expect("put the warmed home back");
+            if kept_keys(by).is_dir() {
+                let _ = std::fs::remove_dir_all(&keys);
+                copy_tree(&kept_keys(by), &keys).expect("put its keys back");
+            }
         }
     };
     // A fence that is a fragment is shown, not a program: the reference's
@@ -1808,6 +1819,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         let mut c = Command::new(&tools.cc);
         env(&mut c);
         let prog_best = prog_at("best");
+        c.env("CIGCOMPILE_BACKEND", back_ends[0].name);
         let built = run(c.args(["build", &build_name, "-o"]).arg(&prog_best));
         if unwritten(tally, case, &built) {
             return;
@@ -1938,6 +1950,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         said.push(match what_warm_said(&script_name, &out) {
             Ok(said) => {
                 let _ = std::fs::rename(sb.path().join("home"), kept_home(by.nth));
+                let _ = copy_tree(&keys, &kept_keys(by.nth));
                 no_warmed_script_fell_back_to_its_loops_alone(tally, case, &said, &out);
                 Some(said)
             }
