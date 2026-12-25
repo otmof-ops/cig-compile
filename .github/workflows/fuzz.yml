@@ -54,15 +54,21 @@ jobs:
 
   # A defect of a back end shows once in some hundred thousand functions, or in
   # some millions (decision 0011, "What there is"): a pull request runs 400, and
-  # a night some ten million. A night's are its own: the run's number says where
-  # they begin.
+  # a night some ten million on each machine there is code for. A night's are its
+  # own, and so are a machine's: the run's number says where they begin.
   #
   # A log that ends in `unit <n>` names one that differs. This makes it small:
   #   CIG_IR_FROM=<n> cargo test --release -p cig-codegen --lib a_unit_is_made_small -- --ignored --nocapture
   units:
-    name: random functions, by both back ends
-    runs-on: ubuntu-latest
+    name: random functions, by both back ends (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, first: 0 }
+          - { os: ubuntu-24.04-arm, first: 10000000 }
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -78,8 +84,9 @@ jobs:
         shell: bash
         env:
           NIGHT: ${{ github.run_number }}
+          FIRST: ${{ matrix.first }}
         run: |
-          bin=$(cat units.txt); from=$(( 1000000000 + NIGHT * 20000000 ))
+          bin=$(cat units.txt); from=$(( 1000000000 + NIGHT * 20000000 + FIRST ))
           # one TEST FIRST COUNT: one process, its log beside the others.
           one() { CIG_IR_FROM=$2 CIG_IR_UNITS=$3 "$bin" --exact "ir::held::$1" --nocapture > "units-$1-$2.log" 2>&1 & }
           # cig's own back end three times, and the passes before it.
@@ -96,7 +103,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: units
+          name: units-${{ matrix.os }}
           path: units-*.log
 
   # A run can have its machine code made while it runs, and takes it wherever it

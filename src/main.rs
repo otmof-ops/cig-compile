@@ -286,7 +286,7 @@ struct BuildArgs {
     /// Without it a build makes the fastest program it can: stage c where the target loads native code (Linux on x86-64 and aarch64), its runtime runs it and something of the script compiles to it, else stage b, else stage a for a script that does not lower. `c`: native code, or an error: refused where the target loads none or the runtime runs none (E1011); a script with nothing that would run faster as native code is the stage b program, with a note. `b`: the program runs its bytecode on cig's VM, and a script that does not lower is refused (E1010). `a`: it runs its script on the tree-walker.
     #[arg(long, value_name = "a|b|c", value_parser = ["a", "b", "c"])]
     stage: Option<String>,
-    /// What makes a stage c program's machine code: `auto` (the one that is taken for the target; `cigcompile targets` lists it first), `cranelift`, or `own` (cig's own, for x86-64). The program's record names it. Without the flag CIG_BACKEND says it.
+    /// What makes a stage c program's machine code: `auto` (the one that is taken for the target; `cigcompile targets` lists it first), `cranelift`, or `own` (cig's own). The program's record names it. Without the flag CIG_BACKEND says it.
     #[arg(long, value_name = "NAME", value_parser = ["auto", "cranelift", "own"])]
     backend: Option<String>,
     /// `direct`: every argument on the program's command line is its script's, flags included, and the program takes no run flags (as a script's `pack { own_flags: true }` says).
@@ -708,8 +708,6 @@ fn build_cmd(
     if a.stage.as_deref() == Some("c") {
         build::stage_c_needs_native(ctx, &jobs, target)?;
     }
-    // And a back end that makes no code for the target, likewise.
-    build::it_makes_code_for(ctx, backend, target)?;
     timings::enable(a.timings.is_some(), a.json_progress);
     let started = std::time::Instant::now();
     let finish = |built: &Result<_, i32>| {

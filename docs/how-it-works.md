@@ -43,7 +43,8 @@ has every byte; cig-compile's record 0004 has the reasons):
   after `bytecode`, made by `crates/cig-codegen` for the program's
   target: with cig's own back end for x86-64
   ([decision 0016](decisions/0016-our-own-on-x86-64.md)), with Cranelift
-  for aarch64, or with the one `--backend` names. It holds two kinds of machine code:
+  for aarch64, or with the one `--backend` names: each makes code for both. It
+  holds two kinds of machine code:
   - **Entries.** `cigscript::lower::lowered_with_cir` gives the IR the
     bytecode was lowered from and `cigscript::lower::cir::infer` the
     types of every function for each row of argument types it is called

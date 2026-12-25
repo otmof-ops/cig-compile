@@ -696,6 +696,7 @@ fn the_bytes_are_the_same_on_every_host() {
             3216,
             10_501_553_495_392_493_610,
         ),
+        (aarch64, BackEnd::Own, 3312, 5_617_832_535_040_850_798),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;

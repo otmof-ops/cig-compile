@@ -46,7 +46,7 @@ use std::ops::Range;
 
 use super::fold::folded;
 use super::known::{Known, Same};
-use super::loops::{Any, Regions, KEPT_BY_CALLS};
+use super::loops::{Any, Machine, Regions};
 use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
@@ -70,6 +70,17 @@ const GENERAL: [Reg; 8] = [
 
 /// How many float registers values live in, from the first on.
 const FLOATS: u8 = 15;
+
+/// The registers a loop's variables may have ([`super::loops`]): `RBX` and
+/// `R12` to `R15`, which a call leaves as they were; the last three of the
+/// ones values live in; and of the float registers, of which a call leaves
+/// none, the last ten.
+pub(super) const MACHINE: Machine = Machine {
+    kept: &[3, 12, 13, 14, 15],
+    lost: &[10, 9, 8],
+    float_kept: &[],
+    float_lost: &[21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+};
 
 /// The least a stack has behind its end that nothing may touch.
 const PAGE: i32 = 4096;
@@ -185,7 +196,7 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
     let folded = folded(f);
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
-    let regions = Regions::of(f, &known);
+    let regions = Regions::of(f, &known, &MACHINE);
     known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
     let blocks = f.blocks();
     let mut making = Making {
@@ -330,7 +341,7 @@ fn size(ty: Type) -> Size {
 }
 
 /// The int as wide as its type, with its sign above it.
-fn narrow(ty: Type, n: i64) -> i64 {
+pub(super) fn narrow(ty: Type, n: i64) -> i64 {
     match ty {
         Type::I8 => i64::from(n as i8),
         Type::I32 => i64::from(n as i32),
@@ -354,7 +365,7 @@ fn cc(cc: IntCC) -> Cc {
 }
 
 /// The same question with the two the other way round.
-fn turned(cc: IntCC) -> IntCC {
+pub(super) fn turned(cc: IntCC) -> IntCC {
     match cc {
         IntCC::Equal | IntCC::NotEqual => cc,
         IntCC::SignedLessThan => IntCC::SignedGreaterThan,
@@ -435,7 +446,7 @@ impl Making<'_> {
                 self.store_any(home(at), r);
             }
         }
-        for r in KEPT_BY_CALLS.map(|r| r.0) {
+        for r in MACHINE.kept.iter().copied() {
             if self.regions.all.iter().any(|region| region.has(r)) {
                 let at = self.room(1);
                 self.saved.push((r, at));
@@ -2524,7 +2535,7 @@ impl Making<'_> {
         if !sig.keeps_registers {
             let region = &self.regions.all[self.region];
             for (var, r) in region.kept.clone() {
-                if KEPT_BY_CALLS.contains(&Reg(r)) || !self.needed_after(after, block, var) {
+                if MACHINE.kept.contains(&r) || !self.needed_after(after, block, var) {
                     continue;
                 }
                 let at = self.home_of_variable(var);
@@ -2570,7 +2581,7 @@ fn register(r: Any) -> Place {
 /// What to multiply an int by, and how far to move the product's upper half
 /// down, for its quotient by `by`: 2 and more, or -2 and less, and no power of
 /// two (Warren, Hacker's Delight, 10-4).
-fn reciprocal(by: i64) -> (i64, u8) {
+pub(super) fn reciprocal(by: i64) -> (i64, u8) {
     const TWO_63: u64 = 1 << 63;
     let size = by.unsigned_abs();
     let t = TWO_63 + (by as u64 >> 63);

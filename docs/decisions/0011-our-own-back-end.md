@@ -148,6 +148,10 @@ One machine is finished before the next is begun. That is what the studies of ot
 
   Two things were tried with it and are not there. To keep what is known of memory and variables over every join made the code larger and 3% slower, since what is kept takes a register all the way; with loads alone it changed nothing. Neither did variables that stay in hand over a join.
 
+- **O4** (2026-12-25, aarch64 Linux): 8,028 instructions in 17 shapes are the words GNU `as` makes of them. The pass is x86-64's with its own selection of instructions; the loops' registers, what is known, and the checks are the same code, which a machine tells its registers. 700,000 units of random functions, 1.17 million functions, run by an emulator, do what the interpreter of the IR says, and every test of the bodies and of the generator passes with it as the machine's choice. Its code is 1.04 of Cranelift's size on the scripts of `tests/generate.rs`, where x86-64's is 0.84: equal ends and runs of cold code are not shared yet. [What it gives, row by row](../what-a-back-end-emits.md#cigs-own-back-end-on-aarch64-row-by-row).
+
+  An emulator cannot say how fast it is, and forgives two things a processor does not: a stack pointer that is not on sixteen bytes, and code that is run before the instruction cache knows of it. So it is made where it is asked for, CI runs it on an ARM machine beside Cranelift's from here on, and section 9's gates decide the switch: `ci/back-ends.py` measures them, and the workflow `back-end-gate.yml` runs it on an ARM machine.
+
 ### 9. The gates are #144's
 
 Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them: [0016](0016-our-own-on-x86-64.md). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.

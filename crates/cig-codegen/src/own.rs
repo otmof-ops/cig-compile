@@ -2,21 +2,29 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! cig's own back end (decision 0011): machine code from the IR in one pass,
-//! for x86-64.
+//! for x86-64 and for aarch64.
 //!
-//! - [`x64`] is the machine's instructions as bytes;
+//! What every machine has:
+//!
 //! - `parts` asks a question that has parts part by part;
 //! - `fold` says in a function what is known before it runs;
 //! - `late` makes what only one way needs on that way;
 //! - `early` writes a variable before the question that decides on it;
 //! - `known` is what is looked up of it then;
-//! - `loops` gives each loop's registers to the variables it uses most;
-//! - `emit` is the pass;
-//! - `tight` lays its code down.
+//! - `loops` gives each loop's registers to the variables it uses most, of
+//!   the registers a machine says it has.
+//!
+//! And each machine's own:
+//!
+//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, and `tight`
+//!   lays its code down;
+//! - [`a64`] is aarch64's instructions as words, with its pass and what lays
+//!   its code down behind it.
 //!
 //! What it makes does what Cranelift's does, by the same convention, and the
 //! same tests hold both.
 
+pub mod a64;
 mod blank;
 mod early;
 mod emit;
@@ -37,29 +45,35 @@ use crate::ir::Function;
 
 /// cig's own back end, for one machine.
 #[derive(Clone, Copy, Debug)]
-pub struct Own(());
+pub struct Own(Arch);
 
 impl Own {
-    /// For `arch`. `None` where it has no code for that machine yet.
-    pub fn new(arch: Arch) -> Option<Own> {
-        (arch == Arch::X86_64).then_some(Own(()))
+    /// For `arch`.
+    pub fn new(arch: Arch) -> Own {
+        Own(arch)
     }
 }
 
 impl Backend for Own {
     fn arch(&self) -> Arch {
-        Arch::X86_64
+        self.0
     }
 
-    /// A loop that begins on a round address does so wherever its function is
-    /// put.
+    /// On x86-64 a loop that begins on a round address does so wherever its
+    /// function is put.
     fn round(&self) -> usize {
-        tight::ROUND
+        match self.0 {
+            Arch::X86_64 => tight::ROUND,
+            Arch::Aarch64 => 1,
+        }
     }
 
     fn compile(&self, f: &Function) -> Result<Made, String> {
         debug_assert_eq!(f.check(), Ok(()));
-        emit::made(f)
+        match self.0 {
+            Arch::X86_64 => emit::made(f),
+            Arch::Aarch64 => a64::emit::made(f),
+        }
     }
 }
 

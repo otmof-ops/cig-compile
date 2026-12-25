@@ -5,6 +5,16 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig's own back end makes aarch64's code too** (#144, its O4), where it is
+  asked for: `--backend own`, `CIG_BACKEND=own` or `cig config backend own`.
+  Cranelift makes it there by itself until cig's own has passed on aarch64 what
+  it passed on x86-64 (decision 0016).
+  - It has its own encoder, held to what GNU `as` makes of 8,028 instructions,
+    and the pass, the loops' registers and the checks of x86-64's.
+  - Random functions of the IR are held to the interpreter of the IR as on
+    x86-64: what they return, what they leave in memory, every call they make.
+  - The differential suite compiles every row on aarch64 with both back ends, as
+    it does on x86-64.
 - **A small function is written where a loop calls it** (otmof-ops/cig-script#279,
   its S5; decision 0017). A loop with a call in it had to leave its machine code
   for the call, so it mostly had none. Now machine code does what the function

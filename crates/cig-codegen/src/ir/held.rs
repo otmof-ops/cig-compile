@@ -12,7 +12,9 @@
 //! own.
 //!
 //! `CIG_IR_UNITS` says how many units the comparison takes (400), and
-//! `CIG_IR_FROM` the first one's number.
+//! `CIG_IR_FROM` the first one's number. Where the tests run under an
+//! emulator, which the system cannot start a process of by itself,
+//! `CIG_IR_RUNNER` names the emulator.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -794,10 +796,11 @@ fn a_large_frame_touches_every_page() {
     let back = b.ins().stack_load(slot, 0);
     b.ins().return_(&[back]);
     let unit = [vec![b.finish()]];
-    let own = crate::own::Own::new(Arch::host().expect("a machine with a loader"));
-    let own = own.map(|own| ("own", Box::new(own) as Box<dyn Backend>));
-    let all = [("cranelift", Box::new(right()) as Box<dyn Backend>)];
-    for (n, (name, back_end)) in all.into_iter().chain(own).enumerate() {
+    let all = [
+        ("cranelift", Box::new(right()) as Box<dyn Backend>),
+        ("own", Box::new(own())),
+    ];
+    for (n, (name, back_end)) in all.into_iter().enumerate() {
         let native = Sent(loaded(&*back_end, &unit).expect("machine code"));
         let call = move || {
             let Sent(native) = { native };
@@ -1022,18 +1025,110 @@ fn by_hand() -> Vec<Vec<Function>> {
         let so_far = b.use_var(sum);
         b.ins().return_(&[so_far]);
     }
-    let all = [held, twice, flags];
-    all.map(|(b, _)| vec![b.finish()]).into()
+    // A frame with a slot of ten pages below the variables' homes: each of
+    // them lies further from the stack's top than an instruction can say by
+    // itself where the frame is said from there. A loop has the variables in
+    // registers, and reads and writes the homes where it is entered and left.
+    let mut far = takes(3);
+    {
+        let (b, params) = (&mut far.0, &far.1);
+        const LAST: i32 = 40_000 - 8;
+        let slot = b.create_slot(40_000);
+        b.ins().stack_store(params[1], slot, 0);
+        b.ins().stack_store(params[2], slot, LAST);
+        let vars = [b.declare_var(I64), b.declare_var(I64), b.declare_var(I64)];
+        let [x, y, turns] = vars;
+        let (turn, end) = (b.create_block(), b.create_block());
+        b.def_var(x, params[1]);
+        b.def_var(y, params[2]);
+        let few = b.ins().iconst(I64, 5);
+        b.def_var(turns, few);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let was = b.use_var(x);
+        let other = b.use_var(y);
+        let more = b.ins().imul_imm_s(was, 3);
+        let more = b.ins().iadd(more, other);
+        b.def_var(x, more);
+        let kept = b.ins().stack_load(slot, LAST);
+        let mixed = b.ins().bxor_imm_s(kept, 0x5a5a);
+        let mixed = b.ins().iadd(mixed, other);
+        b.def_var(y, mixed);
+        b.ins().stack_store(more, slot, LAST);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        b.ins().brif(left, turn, end);
+        b.switch_to_block(end);
+        let (one, two) = (b.use_var(x), b.use_var(y));
+        let first = b.ins().stack_load(slot, 0);
+        let both = b.ins().iadd(one, two);
+        let all = b.ins().isub(both, first);
+        b.ins().return_(&[all]);
+    }
+    let alone = [held, twice, flags, far];
+    let mut all: Vec<Vec<Function>> = alone.map(|(b, _)| vec![b.finish()]).into();
+
+    // More arguments than there are registers for, of both kinds: the rest
+    // lies on the stack, where the caller put it and the function called
+    // finds it. Each goes into the result with a weight of its own, so that
+    // none can stand for another.
+    const MANY: usize = 11;
+    let mut caller = takes(3);
+    {
+        let (b, params) = (&mut caller.0, &caller.1);
+        let takes: Vec<Type> = [ADDRESS].into_iter().chain([I64; MANY]).collect();
+        let takes = [&takes[..], &[Type::F64; MANY]].concat();
+        let sig = b.import_signature(Signature::new(&takes, &[I64, I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        let mut with = vec![params[0]];
+        for n in 0..MANY as i64 {
+            let v = b.ins().imul_imm_s(params[1], 2 * n + 1);
+            with.push(b.ins().iadd(v, params[2]));
+        }
+        for n in 0..MANY as i64 {
+            let v = b.ins().iadd_imm_s(params[2], n);
+            let v = b.ins().ushr_imm_u(v, 12);
+            with.push(b.ins().fcvt_from_sint(v));
+        }
+        let made = b.ins().call(func, &with);
+        let both = b.ins().bxor_imm_s(made[1], -1);
+        let both = b.ins().iadd(made[0], both);
+        b.ins().return_(&[both]);
+    }
+    let takes: Vec<Type> = [ADDRESS].into_iter().chain([I64; MANY]).collect();
+    let takes = [&takes[..], &[Type::F64; MANY]].concat();
+    let mut called = Builder::new(Signature::new(&takes, &[I64, I64]));
+    {
+        let b = &mut called;
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        // The last ones first: they are the ones on the stack.
+        let mut sum = b.ins().iconst(I64, 0);
+        for (n, v) in params[1..=MANY].iter().enumerate().rev() {
+            let v = b.ins().imul_imm_s(*v, 3 * n as i64 + 2);
+            sum = b.ins().iadd(sum, v);
+        }
+        let mut floats = b.ins().f64const(0.5);
+        for (n, v) in params[1 + MANY..].iter().enumerate().rev() {
+            let weight = b.ins().f64const(n as f64 + 1.25);
+            let v = b.ins().fmul(*v, weight);
+            floats = b.ins().fadd(floats, v);
+        }
+        // None of them is a NaN: each came from an int.
+        let floats = b.ins().bitcast(I64, floats);
+        let word = b.ins().load(I64, params[0], arena::INTS.start);
+        let sum = b.ins().iadd(sum, word);
+        b.ins().return_(&[sum, floats]);
+    }
+    all.push(vec![caller.0.finish(), called.finish()]);
+    all
 }
 
 #[test]
 fn what_was_wrong_once_is_right() {
-    let own = crate::own::Own::new(Arch::host().expect("a machine with a loader"));
-    let own = own.map(|own| Box::new(own) as Box<dyn Backend>);
-    for back_end in [Box::new(right()) as Box<dyn Backend>]
-        .into_iter()
-        .chain(own)
-    {
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
         let units = by_hand().into_iter().enumerate();
         // Each with arguments enough to go every way.
         let units =
@@ -1042,18 +1137,44 @@ fn what_was_wrong_once_is_right() {
     }
 }
 
+/// Our own back end for the machine the tests run on.
+fn own() -> crate::own::Own {
+    crate::own::Own::new(Arch::host().expect("a machine with a loader"))
+}
+
+/// This test binary once more, as a process of its own.
+fn again() -> Command {
+    let this = std::env::current_exe().expect("this binary");
+    match std::env::var_os("CIG_IR_RUNNER") {
+        Some(runner) => {
+            let mut by = Command::new(runner);
+            by.arg(this);
+            by
+        }
+        None => Command::new(this),
+    }
+}
+
+/// How long a process may take that is given so many seconds: twenty times
+/// as long under an emulator.
+fn patience(seconds: u64) -> Duration {
+    let slow = std::env::var_os("CIG_IR_RUNNER").is_some();
+    Duration::from_secs(if slow { 20 * seconds } else { seconds })
+}
+
 #[test]
-#[cfg(target_arch = "x86_64")]
 fn our_own_does_what_the_ir_says() {
-    does_what_the_ir_says(&crate::own::Own::new(Arch::X86_64).expect("this machine"));
+    does_what_the_ir_says(&own());
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
 /// what our own back end makes of each function, in a file to take apart:
-/// `objdump -D -b binary -m i386:x86-64 -M intel FILE`. With `CIG_IR_HAND`
-/// it is the one of [`by_hand`] with that number.
+/// `objdump -D -b binary -m i386:x86-64 -M intel FILE`, or `-m aarch64`
+/// alone. With `CIG_IR_HAND` it is the one of [`by_hand`] with that number,
+/// and with `CIG_IR_MACHINE=aarch64` or `x86-64` the code is that machine's,
+/// whichever one this is. `CIG_IR_TO` names the folder the files go to,
+/// where the one for temporary files does not stay.
 #[test]
-#[cfg(target_arch = "x86_64")]
 #[ignore = "shows one unit"]
 fn a_unit_is_shown() {
     let number = number("CIG_IR_FROM", 0);
@@ -1065,12 +1186,10 @@ fn a_unit_is_shown() {
 
 /// What is taken from a unit, for the process of [`a_unit_is_made_small`]
 /// that tries whether what is left still differs.
-#[cfg(target_arch = "x86_64")]
 const LESS: &str = "CIG_IR_LESS";
 
 /// The unit with less: of which function, at which step, and which of the
 /// ways [`with_less`] has, one after another.
-#[cfg(target_arch = "x86_64")]
 fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
     let mut unit = random::unit(number);
     for one in less.split(',').filter(|one| !one.is_empty()) {
@@ -1085,11 +1204,10 @@ fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
 /// can be with the difference still there. Wrong code may do anything, so
 /// each try is a process of its own.
 #[test]
-#[cfg(target_arch = "x86_64")]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
     let number = number("CIG_IR_FROM", 0);
-    let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
+    let own = own();
     if let Ok(less) = std::env::var(LESS) {
         let Some(unit) = unit_with(number, &less) else {
             return println!("NONE");
@@ -1103,7 +1221,7 @@ fn a_unit_is_made_small() {
     let test = concat!(module_path!(), "::a_unit_is_made_small");
     let test = test.split_once("::").expect("a crate and a path").1;
     let differs = |less: &str| {
-        let mut child = Command::new(std::env::current_exe().expect("this binary"))
+        let mut child = again()
             .args(["--exact", test, "--nocapture", "--ignored"])
             .env(LESS, less)
             .stdin(Stdio::null())
@@ -1114,7 +1232,7 @@ fn a_unit_is_made_small() {
         let start = Instant::now();
         while child.try_wait().expect("waited for").is_none() {
             // It goes round for ever: wrong too, and of no use here.
-            if start.elapsed() > Duration::from_secs(2) {
+            if start.elapsed() > patience(2) {
                 child.kill().expect("stopped");
                 child.wait().expect("waited for");
                 return false;
@@ -1152,7 +1270,6 @@ fn a_unit_is_made_small() {
 
 /// The function with less at one of its steps: without it, with a constant
 /// in its place, or with one way for several.
-#[cfg(target_arch = "x86_64")]
 fn with_less(f: &Function, at: usize) -> Vec<Function> {
     let Some((step, makes)) = f.steps.get(at).cloned() else {
         return Vec::new();
@@ -1222,9 +1339,12 @@ fn with_less(f: &Function, at: usize) -> Vec<Function> {
     all
 }
 
-#[cfg(target_arch = "x86_64")]
 fn show(number: u64, unit: &[Function]) {
-    let own = crate::own::Own::new(Arch::X86_64).expect("this machine");
+    let own = match std::env::var("CIG_IR_MACHINE").as_deref() {
+        Ok("aarch64") => crate::own::Own::new(Arch::Aarch64),
+        Ok("x86-64") => crate::own::Own::new(Arch::X86_64),
+        _ => own(),
+    };
     // The last one is what the first is called through.
     let last = wrapper(&unit[0].signature);
     for (n, f) in unit.iter().chain([&last]).enumerate() {
@@ -1236,7 +1356,9 @@ fn show(number: u64, unit: &[Function]) {
                 if cold { "  cold" } else { "" }
             );
         }
-        let file = std::env::temp_dir().join(format!("cig-ir-{number}-{n}.bin"));
+        let to = std::env::var_os("CIG_IR_TO").map(std::path::PathBuf::from);
+        let to = to.unwrap_or_else(std::env::temp_dir);
+        let file = to.join(format!("cig-ir-{number}-{n}.bin"));
         match own.compile(f) {
             Ok(made) => std::fs::write(&file, made.code).expect("written"),
             Err(what) => println!("no code: {what}"),
@@ -1276,7 +1398,7 @@ fn a_fault_that_was_planted() {
 fn planted(name: &str) -> (&'static str, u64, bool) {
     let test = concat!(module_path!(), "::a_fault_that_was_planted");
     let test = test.split_once("::").expect("a crate and a path").1;
-    let mut child = Command::new(std::env::current_exe().expect("this binary"))
+    let mut child = again()
         .args(["--exact", test, "--nocapture"])
         .env(PLANTED, name)
         .stdin(Stdio::null())
@@ -1290,7 +1412,7 @@ fn planted(name: &str) -> (&'static str, u64, bool) {
             Some(status) if status.success() => break "it ends",
             Some(_) => break "it crashed",
             // Code that never ends is as wrong as any.
-            None if start.elapsed() > Duration::from_secs(60) => {
+            None if start.elapsed() > patience(60) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 break "it does not end";

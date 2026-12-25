@@ -1597,11 +1597,15 @@ const fn by_cranelift(arch: Arch) -> For {
 
 /// Each back end for each machine it makes code for: Cranelift for x86-64
 /// and for aarch64, and cig's own for x86-64.
-const EACH: [For; 3] = [
+const EACH: [For; 4] = [
     by_cranelift(Arch::X86_64),
     by_cranelift(Arch::Aarch64),
     For {
         arch: Arch::X86_64,
+        by: BackEnd::Own,
+    },
+    For {
+        arch: Arch::Aarch64,
         by: BackEnd::Own,
     },
 ];
@@ -2147,7 +2151,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
     let made = WITH_NO_PROFILE.map(|(name, _, _)| {
         let m = unknown_operands(name);
         // Cranelift was all there was before there were profiles.
-        let [x86_64, aarch64, _] = EACH.map(|to| {
+        let [x86_64, aarch64, ..] = EACH.map(|to| {
             let none = every(&m, to, None).code;
             let plain = bodies_as(&m, Rule::Every, to, Mode::Promoted).expect("bodies");
             assert_eq!(plain.code, none, "{name} for {to:?}");
@@ -2172,10 +2176,11 @@ const GENERATOR: &str = "0.3.0";
 /// (decision 0010, section 1), and a way out stores the ones that are
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
-const GUESSED_ADD: [(usize, u64); 3] = [
+const GUESSED_ADD: [(usize, u64); 4] = [
     (1041, 10_368_309_849_198_565_790),
     (920, 12_560_656_940_980_530_423),
     (832, 3_348_277_553_168_769_212),
+    (876, 12_918_333_181_914_451_435),
 ];
 
 #[test]
@@ -2208,10 +2213,11 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
-const SUM_LOOP: [(usize, u64); 3] = [
+const SUM_LOOP: [(usize, u64); 4] = [
     (1332, 14_154_512_064_447_684_155),
     (1180, 931_918_840_472_897_163),
     (1088, 16_023_961_490_781_141_856),
+    (1252, 13_309_077_637_698_356_363),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
