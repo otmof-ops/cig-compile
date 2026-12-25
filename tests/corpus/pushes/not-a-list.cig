@@ -1,0 +1,32 @@
+# What is pushed to is a number in every run a profile is kept of. The call
+# cannot be made, and the error is the same however the function was built.
+pull add(xs, v) {
+  roll n = 0
+  if v > 30 { n = xs + 1 }
+  n = "${v}"
+  exhale 2.5
+  xs.push(v)
+  snuff [n, xs]
+}
+for i in 1..6 {
+  try {
+    exhale add(i, i)
+  } ashtray e {
+    exhale e.message, e.line
+  }
+}
+# A list by turns, where a number was.
+pull either(xs, v) {
+  exhale v / 2
+  xs.push(v)
+  snuff xs
+}
+for i in 0..5 {
+  try {
+    roll to = [i]
+    if i % 2 == 1 { to = i }
+    exhale either(to, i)
+  } ashtray e {
+    exhale e.message, e.line
+  }
+}

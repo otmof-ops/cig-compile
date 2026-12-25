@@ -24,6 +24,8 @@ A field of maps with more than one shape was a call every time. Machine code kno
 
 A value moves only where nothing reads its register after the call, as far as the bytecode says. The bytecode's own call leaves its arguments where they are, and everything else in a body goes by that: the register may be the variable of a loop that the next turn enters. Where something may read it, the list shares the value.
 
+A copy stays where its own register is held in a machine register, on a guess of what was seen at the call: a body counts on such a register having its value there and in the frame, and with the copy left out neither has.
+
 On a way out between the two, the copies are made: the bytecode goes on there and finds what it left there. The runtime is asked for them as it is for a lent argument ([0018](0018-a-function-and-what-it-calls-as-one.md)).
 
 ### 2. A second look before the runtime is asked
@@ -63,7 +65,7 @@ Built with no profile the game takes 0.70 as well, the loop of pushes 0.76 and `
 - The crate's tests have each copy and each value left out, and made again on each way out; and every reason to keep them, one by one.
 - A site finds a shape it met before, and neither another site's row nor another shape's.
 - The suite's programs push texts, lists and numbers to lists that are read, returned and walked, and read fields of maps that change their shape.
-- A push whose value's register is read again, in a function made by hand and in a loop beside another loop. Machine code that moved it there was caught by the suite's random programs, built from their profiles and audited.
+- A push whose value's register is read again, in a function made by hand and in a loop beside another loop. Machine code that moved it there was caught by the suite's random programs, built from their profiles and audited. They caught the second as well: a push onto what every run had seen as a number.
 
 ## What would undo it
 

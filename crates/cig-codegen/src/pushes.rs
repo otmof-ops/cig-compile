@@ -137,7 +137,7 @@ pub(crate) fn pushes(
                 out.late.entry(pc).or_default().push(Lent { to, from });
             }
             adds = Adds::Shared(from);
-        } else if let Some((load, number)) = loaded(f, ahead, window + 1, asked) {
+        } else if let Some((load, number)) = loaded(f, ahead, call, window + 1, asked) {
             out.dropped.insert(ahead[load].pc);
             for pc in behind(load) {
                 out.loads.entry(pc).or_default().push(ahead[load].pc);
@@ -172,10 +172,24 @@ fn straight<'l, 'd>(
     &ahead[from..]
 }
 
-/// The instruction of `ahead` that gave register `r` what it holds behind them,
-/// where none of the ones behind it reads it.
-fn giver(f: &BcFunction, ahead: &[&DecodedInstr], r: u32) -> Option<usize> {
+/// The instruction of `ahead` that gave register `r` what it has at the push
+/// `call`, where none of the ones behind it reads it, and none finds it in a
+/// machine register: a guess can hold the copy where it does not hold what is
+/// copied, and the body then counts on both the machine register and the frame
+/// having it.
+fn giver(
+    f: &BcFunction,
+    ahead: &[&DecodedInstr],
+    call: &DecodedInstr,
+    r: u32,
+    asked: &Asked,
+) -> Option<usize> {
+    let mut behind = call.pc;
     for (n, d) in ahead.iter().enumerate().rev() {
+        if (asked.plain)(behind, r) {
+            return None;
+        }
+        behind = d.pc;
         let writes = typed::writes(d);
         if writes.regs.iter().any(|(w, _)| *w == r) {
             return Some(n);
@@ -198,7 +212,7 @@ fn copied(
     to: u32,
     asked: &Asked,
 ) -> Option<(usize, u32)> {
-    let n = giver(f, ahead, to)?;
+    let n = giver(f, ahead, call, to, asked)?;
     let (d, from) = (ahead[n], ahead[n].b_u);
     if d.op != Op::MOV || !(asked.native)(d.pc) {
         return None;
@@ -218,8 +232,14 @@ fn copied(
 
 /// Where `ahead` loads a text of the function's constants into `to`, and its
 /// number. The runtime counts by the function it knows, the body's own.
-fn loaded(f: &BcFunction, ahead: &[&DecodedInstr], to: u32, asked: &Asked) -> Option<(usize, u32)> {
-    let n = giver(f, ahead, to)?;
+fn loaded(
+    f: &BcFunction,
+    ahead: &[&DecodedInstr],
+    call: &DecodedInstr,
+    to: u32,
+    asked: &Asked,
+) -> Option<(usize, u32)> {
+    let n = giver(f, ahead, call, to, asked)?;
     let d = ahead[n];
     let own = (asked.within)(d.pc) == Some(0) && (asked.native)(d.pc);
     let is_text = matches!(f.constants.get(d.b_u as usize), Some(Constant::Str(_)));
@@ -337,6 +357,9 @@ mod tests {
             &(|is: &mut About| is.plain.push((0, 1))) as &dyn Fn(&mut About),
             // Not where it is copied, and at the call: the runtime reads it there.
             &|is| is.plain.push((2, 1)),
+            // The copy alone, held on a guess of its own.
+            &|is| is.plain.push((1, 6)),
+            &|is| is.plain.push((2, 6)),
             &|is| is.cells.push(1),
             &|is| is.interpreted.push(0),
         ] {
@@ -385,12 +408,14 @@ mod tests {
         let to_the_copy = [Instr::asbx(Op::TEST, 1, 0), list(), value, push()];
         assert!(is_found(&to_the_copy, 0, &as_they_are));
         // The copy is the interpreter's, or the call; it holds no list for
-        // sure; one of the registers carries a cell; the two are of different
-        // functions.
-        let off: [&dyn Fn(&mut About); 7] = [
+        // sure, or a guess says so of the copy; one of the registers carries a
+        // cell; the two are of different functions.
+        let off: [&dyn Fn(&mut About); 9] = [
             &|is| is.interpreted.push(0),
             &|is| is.interpreted.push(2),
             &|is| is.plain.push((0, 0)),
+            &|is| is.plain.push((1, 5)),
+            &|is| is.plain.push((2, 5)),
             &|is| is.cells.push(0),
             &|is| is.cells.push(5),
             &|is| is.cells.push(6),
