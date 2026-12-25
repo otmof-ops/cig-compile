@@ -141,6 +141,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [cig's own back end on x86-64](docs/decisions/0016-our-own-on-x86-64.md) | see the gates it passed against Cranelift before it became the default there, with their measurements |
 | [A small function where it is called](docs/decisions/0017-a-small-function-is-written-where-it-is-called.md) | see which calls native code writes out where they are made, what that gives a loop, and who makes the call when it cannot go on |
 | [A function and what it calls as one](docs/decisions/0018-a-function-and-what-it-calls-as-one.md) | see how a function that works on lists and maps is compiled where a loop calls it, how its arguments are lent to it, and how the bytecode goes on in the middle of one |
+| [A call through a value](docs/decisions/0019-a-call-through-a-value-is-written-for-the-functions-it-had.md) | see how a call of a function that is a value is compiled for the functions a run saw there, and how machine code reads what a closure captured |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in

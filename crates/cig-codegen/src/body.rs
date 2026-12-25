@@ -217,7 +217,7 @@ use crate::marks::{self, Marks};
 use crate::ops::{self, Answer};
 use crate::paths::{self, Access, Loan, Path, Paths, Root};
 use crate::plan::{self, Class, How, Plan, Weight};
-use crate::splice::{self, At, Bares, Lent as LentArgument, Spliced};
+use crate::splice::{self, At, Bares, Captured, Lent as LentArgument, Spliced};
 use crate::types::{self as typed, Ty, Types};
 use crate::unstored::{Loop, Step, Unstored};
 use crate::Error;
@@ -245,6 +245,8 @@ const HLP_CAPTURED: i32 = cig_native::layout::HELPERS_CAPTURED as i32;
 const HLP_RUN_IN: i32 = cig_native::layout::HELPERS_RUN_IN as i32;
 const HLP_AGAIN_IN: i32 = cig_native::layout::HELPERS_AGAIN_IN as i32;
 const HLP_QUICK_IN: i32 = cig_native::layout::HELPERS_QUICK_IN as i32;
+const HLP_WHICH: i32 = cig_native::layout::HELPERS_WHICH as i32;
+const HLP_CAPTURED_IN: i32 = cig_native::layout::HELPERS_CAPTURED_IN as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -279,6 +281,8 @@ const _: () = {
     assert!(HLP_RUN_IN == 88);
     assert!(HLP_AGAIN_IN == 96);
     assert!(HLP_QUICK_IN == 104);
+    assert!(HLP_WHICH == 112);
+    assert!(HLP_CAPTURED_IN == 120);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
     assert!(CTX_SITES == 72);
@@ -685,7 +689,7 @@ fn bodies_knowing(
         };
         let decoded = decode_table(&f.instrs).map_err(|e| format!("{e:?}"));
         let flow = match decoded.and_then(|(_, code)| Ok((flow::flow(f)?, code))) {
-            Ok((flow, code)) => callees.known_to(f, &code, flow),
+            Ok((flow, code)) => callees.known_to(f, func, &code, flow),
             Err(e) => {
                 report.push(left(format!("the function does not decode: {e}")));
                 continue;
@@ -945,7 +949,7 @@ pub fn built_from(
         let marks = records.marks(func);
         let decoded = decode_table(&f.instrs).ok();
         let laid = decoded.and_then(|(_, code)| {
-            let flow = callees.known_to(f, &code, flow::flow(f).ok()?);
+            let flow = callees.known_to(f, func, &code, flow::flow(f).ok()?);
             let known = decode_table(&f.instrs).map(|(_, code)| ops::declined(&code, &ops::answer));
             let none = rule == Rule::None
                 || !matches!(known, Ok(None))
@@ -1223,7 +1227,7 @@ impl<'m> Callees<'m> {
     fn of(functions: &[&'m BcFunction], records: &Records, mode: Mode) -> Callees<'m> {
         let mut callees = Callees {
             smalls: Smalls::of(functions, records),
-            bares: Bares::of(functions),
+            bares: Bares::of(functions, records.callees()),
             weights: BTreeMap::new(),
         };
         // The checked build leaves every call to the VM, so that the tests run
@@ -1236,7 +1240,10 @@ impl<'m> Callees<'m> {
         for round in 0..splice::DEEP {
             let numbered = (0u32..).zip(functions);
             let found: Vec<_> = numbered
-                .filter(|(_, f)| round == 0 || !f.callees.is_empty())
+                .filter(|(func, f)| {
+                    let through = callees.bares.through(*func).next().is_some();
+                    round == 0 || !f.callees.is_empty() || through
+                })
                 .filter_map(|(func, f)| Some((func, callees.classes_of(f, func, records, mode)?)))
                 .collect();
             for (func, class) in found {
@@ -1261,14 +1268,26 @@ impl<'m> Callees<'m> {
         Some(Weight::of(class.iter().map(|(pc, class)| (*class, of(pc)))))
     }
 
-    /// `flow`, which is `f`'s, with what is known of the functions `f` calls:
-    /// what the type pass and the plan read of a call.
-    fn known_to(&self, f: &BcFunction, code: &[Option<DecodedInstr>], flow: Flow) -> Flow {
+    /// `flow`, which is that of `f`, function `func`, with what is known of the
+    /// functions `f` calls: what the type pass and the plan read of a call.
+    fn known_to(
+        &self,
+        f: &BcFunction,
+        func: u32,
+        code: &[Option<DecodedInstr>],
+        flow: Flow,
+    ) -> Flow {
         let mut flow = self.smalls.known_to(f, flow);
         if !self.weights.is_empty() && splice::takes_calls(f, code) {
             let callees = (0u32..).zip(&f.callees);
             let bare = callees.filter_map(|(k, func)| Some((k, *self.weights.get(func)?)));
             flow.bare = bare.collect();
+            let through = self.bares.through(func).filter_map(|(pc, targets)| {
+                let weights = targets.iter().filter(|target| **target != func);
+                let weights = weights.filter_map(|target| self.weights.get(target));
+                Some((pc, Weight::of_one_of(weights)?))
+            });
+            flow.through = through.collect();
         }
         flow
     }
@@ -1284,7 +1303,7 @@ impl<'m> Callees<'m> {
         mode: Mode,
     ) -> Option<BTreeMap<u32, Class>> {
         let code = &self.bares.at(func)?.code;
-        let mut flow = self.known_to(f, code, flow::flow(f).ok()?);
+        let mut flow = self.known_to(f, func, code, flow::flow(f).ok()?);
         // One that calls itself goes in once, and is a call in there.
         flow.bare
             .retain(|k, _| f.callees.get(*k as usize) != Some(&func));
@@ -1336,12 +1355,12 @@ impl Laid {
     /// the calls in it that the plan has as machine code written in place.
     /// `None` where it has none.
     fn in_place(&self, callees: &Callees, flow: &Flow, func: u32) -> Option<Spliced> {
-        if flow.bare.is_empty() {
+        if flow.bare.is_empty() && flow.through.is_empty() {
             return None;
         }
         // What is a small function's call is an inline form.
         let chosen = self.code.iter().flatten().filter(|d| {
-            d.op == Op::CALLF
+            matches!(d.op, Op::CALLF | Op::CALL)
                 && self.plan.how(d.pc) == How::Native
                 && self.types.call(d.pc).is_none()
         });
@@ -1657,7 +1676,9 @@ fn compile_one(
             let calls = one.calls.iter().filter(|call| call.placed.within == 0);
             in_place.extend(calls.map(|call| call.placed.pc));
             in_place.sort_unstable();
-            flow_of_one = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
+            let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
+            flow.captured = one.captured().to_vec();
+            flow_of_one = flow;
             let laid = lay_out_in_place(one, &flow_of_one, &own, func, callees, records, mode)?;
             (&one.f, &flow_of_one, laid)
         }
@@ -1791,7 +1812,7 @@ fn compile_one(
     let loops: Vec<LoopFacts> = spans
         .iter()
         .zip(quiet)
-        .map(|((start, end), quiet)| LoopFacts::of(&code, *start, *end, quiet))
+        .map(|((start, end), quiet)| LoopFacts::of(flow, &code, *start, *end, quiet))
         .collect();
     let mut inner = BTreeMap::new();
     for a in accesses.values().chain(loans.iter().map(|l| &l.access)) {
@@ -1814,18 +1835,31 @@ fn compile_one(
     // Where what the function captured lies, once the runtime said so.
     let mut captured = BTreeMap::new();
     for d in code.iter().flatten() {
-        let up = match d.op {
-            Op::GETUP => d.b_u,
-            Op::SETUP => d.a,
+        let one = match d.op {
+            Op::GETUP => flow.captured(d.b_u),
+            Op::SETUP => flow.captured(d.a),
             _ => continue,
         };
         if plan.how(d.pc) == How::Native {
-            captured.entry(up).or_insert_with(|| {
+            captured.entry((one.closure, one.up)).or_insert_with(|| {
                 let slot = b.create_slot(8);
                 b.ins().stack_store(null, slot, 0);
                 slot
             });
         }
+    }
+
+    // Which function each register holds that a call through a value asks
+    // about, and what its closure captured, for as long as it holds that one.
+    let mut asked_of = BTreeMap::new();
+    for reg in one.iter().flat_map(Spliced::asked) {
+        let which = b.create_slot(8);
+        b.ins().stack_store(null, which, 0);
+        let of_it = captured
+            .iter()
+            .filter(|((closure, _), _)| *closure == Some(reg));
+        let captured = of_it.map(|(_, slot)| *slot).collect();
+        asked_of.insert(reg, Holds { which, captured });
     }
 
     // And for each row that is lent a place in the machine's frame.
@@ -1852,6 +1886,11 @@ fn compile_one(
         .iter()
         .map(|pc| (*pc, b.create_block()))
         .collect();
+    for (pc, block) in &blocks {
+        if one.as_ref().is_some_and(|one| one.is_seldom(*pc)) {
+            b.set_cold_block(*block);
+        }
+    }
     let heads: BTreeMap<u32, Block> = plain.iter().map(|l| (l.start, b.create_block())).collect();
 
     let mut e = Emit {
@@ -1874,6 +1913,7 @@ fn compile_one(
         take_sig,
         look_sig,
         captured,
+        asked: asked_of,
         views,
         maps,
         inner,
@@ -2105,6 +2145,15 @@ impl InView {
     }
 }
 
+/// What is known of a register that calls through a value ask about.
+struct Holds {
+    /// Which function it holds, one more than its number: zero while nobody
+    /// has asked since it was written, and where it holds none of the module's.
+    which: Slot,
+    /// Where the addresses are kept of the variables its closure captured.
+    captured: Vec<Slot>,
+}
+
 /// What an instruction that reads or stores a value looks into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Is {
@@ -2213,25 +2262,32 @@ struct LoopFacts {
     start: u32,
     end: u32,
     written: BTreeSet<u32>,
-    captured: BTreeSet<u32>,
+    captured: BTreeSet<Captured>,
     /// Whether a turn of it, the loops inside it aside, holds nothing that
     /// is the runtime's to run by its nature.
     quiet: bool,
 }
 
 impl LoopFacts {
-    fn of(code: &[Option<DecodedInstr>], start: u32, end: u32, quiet: bool) -> LoopFacts {
+    fn of(
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        start: u32,
+        end: u32,
+        quiet: bool,
+    ) -> LoopFacts {
         let inside = || {
             let all = code.iter().flatten();
             all.filter(|d| (start..end).contains(&d.pc))
         };
         let written = inside().flat_map(|d| typed::writes(d).regs);
         let captured = inside().filter(|d| d.op == Op::SETUP);
+        let captured = captured.map(|d| flow.captured(d.a));
         LoopFacts {
             start,
             end,
             written: written.map(|(r, _)| r).collect(),
-            captured: captured.map(|d| d.a).collect(),
+            captured: captured.collect(),
             quiet,
         }
     }
@@ -2404,7 +2460,9 @@ struct Emit<'a> {
     /// writes holds, by its upvalue, in the machine's frame as a view is
     /// ([`InView`]): zero until the runtime was asked, and the same from then
     /// on for as long as the body runs.
-    captured: BTreeMap<u32, Slot>,
+    captured: BTreeMap<(Option<u32>, u32), Slot>,
+    /// What is known of each register a call through a value asks about.
+    asked: BTreeMap<u32, Holds>,
     /// The view of each register a native index form takes a list from.
     views: BTreeMap<u32, InView>,
     /// The view of each register a native field form takes a map from.
@@ -2600,6 +2658,38 @@ impl Emit<'_> {
             }
         }
         read
+    }
+
+    /// The ones that have to be in their registers when the interpreter runs
+    /// `from..to`: what the instructions read, and the closure of every frame
+    /// around them.
+    fn given_there(&self, from: u32, to: u32) -> Vec<LentArgument> {
+        let mut given = self.read_there(from, to);
+        for lent in self.one.map_or(&[][..], |one| one.framed(from)) {
+            if !given.contains(lent) {
+                given.push(*lent);
+            }
+        }
+        given
+    }
+
+    /// The interpreter runs `from..to`: a register it may write there may hold
+    /// another function after it.
+    fn may_write(&self, b: &mut Builder, from: u32, to: u32) {
+        if self.asked.is_empty() {
+            return;
+        }
+        let written = self.code.iter().flatten();
+        let written = written.filter(|d| (from..to).contains(&d.pc));
+        let written: Vec<typed::Writes> = written.map(typed::writes).collect();
+        for r in self.asked.keys() {
+            let writes = |w: &typed::Writes| {
+                w.above.is_some_and(|above| *r >= above) || w.regs.iter().any(|(x, _)| x == r)
+            };
+            if written.iter().any(writes) {
+                self.forget_which(b, *r);
+            }
+        }
     }
 
     /// Return `stop` at `pc`.
@@ -3384,7 +3474,7 @@ impl Emit<'_> {
             Op::LOADINT => return Ok(Opd::Int(b.ins().iconst(types::I64, i64::from(d.b_s)))),
             Op::LOADK => return self.konst(b, d.b_u),
             Op::MOV => return Ok(self.as_made(b, pc, d.b_u, made)),
-            Op::GETUP => self.captured(b, d.pc, d.b_u, fb)?,
+            Op::GETUP => self.captured(b, d.pc, self.flow.captured(d.b_u), fb)?,
             Op::GETFIELD => {
                 let (first, shape) = self.map_view(b, d.pc, d.b_u, fb)?;
                 self.field_at(b, d.pc, first, shape, fb)?
@@ -3532,33 +3622,40 @@ impl Emit<'_> {
         untold: Block,
     ) -> Result<Place, String> {
         match (n, access.path.root) {
-            (0, Root::Captured(up)) => self.captured(b, access.start(), up, fb),
+            (0, Root::Captured(one)) => self.captured(b, access.start(), one, fb),
             _ => self.place(b, access, n - 1, indexes, fb, untold),
         }
     }
 
-    /// Where the value lies that the captured variable `up` holds. The
-    /// runtime is asked once a body ([`HLP_CAPTURED`]): the closure or the
-    /// variable's cell has it, and neither moves. An audited body asks again
-    /// at every use and compares. To `fb` when there is no such variable,
-    /// which no verified function asks for.
-    fn captured(&mut self, b: &mut Builder, pc: u32, up: u32, fb: Block) -> Result<Place, String> {
+    /// Where the value lies that the captured variable `one` holds. The
+    /// runtime is asked once a body ([`HLP_CAPTURED`]), and for the closure in
+    /// a register once for each it holds: the closure or the variable's cell
+    /// has it, and neither moves. An audited body asks again at every use and
+    /// compares. To `fb` when there is no such variable, which no verified
+    /// function asks for.
+    fn captured(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        one: Captured,
+        fb: Block,
+    ) -> Result<Place, String> {
         let slot = *self
             .captured
-            .get(&up)
-            .ok_or_else(|| format!("no address was kept for captured variable {up}"))?;
+            .get(&(one.closure, one.up))
+            .ok_or_else(|| format!("no address was kept for {one:?}"))?;
         let (have, ask) = (b.create_block(), b.create_block());
         let was = b.ins().stack_load(slot, 0);
         b.ins().brif(was, have, ask);
         b.switch_to_block(ask);
         b.set_cold_block(ask);
-        let given = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
+        let given = self.where_captured(b, one);
         b.ins().stack_store(given, slot, 0);
         b.ins().brif(given, have, fb);
         b.switch_to_block(have);
         let first = b.ins().stack_load(slot, 0);
         if self.mode == Mode::Audited {
-            let given = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
+            let given = self.where_captured(b, one);
             let same = b.ins().icmp(IntCC::Equal, first, given);
             let (on, moved) = (b.create_block(), b.create_block());
             b.ins().brif(same, on, moved);
@@ -3569,13 +3666,25 @@ impl Emit<'_> {
         Ok(Place { first, distance })
     }
 
+    /// The runtime says where the captured variable `one` lies: what the
+    /// function captured itself, or what the closure in a register did.
+    fn where_captured(&mut self, b: &mut Builder, one: Captured) -> Value {
+        match one.closure {
+            None => self.seldom(b, HLP_CAPTURED, one.up, ADDRESS),
+            Some(reg) => {
+                let up = b.ins().iconst(ADDRESS, i64::from(one.up));
+                self.seldom_at(b, HLP_CAPTURED_IN, reg, up, ADDRESS)
+            }
+        }
+    }
+
     /// `getup A, B`: `R(A)` takes what the captured variable `B` holds, from
     /// where it lies, as [`Emit::read_at`] takes a value of a list.
     fn getup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         self.reached(b, d)?;
         let fb = b.create_block();
         let join = self.join_of(b, d.pc);
-        let at = self.captured(b, d.pc, d.b_u, fb)?;
+        let at = self.captured(b, d.pc, self.flow.captured(d.b_u), fb)?;
         self.read_at(b, d.pc, d.a, at, fb);
         b.ins().jump(join, &[]);
         self.fall_back(b, d, fb, join)?;
@@ -3587,12 +3696,13 @@ impl Emit<'_> {
     /// memory, over one that owns none. Nothing is in view by a way that
     /// names the variable.
     fn setup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
-        self.forget_inner(b, |path| path.names_captured(d.a));
+        let one = self.flow.captured(d.a);
+        self.forget_inner(b, |path| path.names_captured(one));
         let fb = b.create_block();
         let join = b.create_block();
         let v = self.operand(b, d.pc, d.b_u);
         let (tag, payload) = self.plain_value(b, v, fb);
-        let at = self.captured(b, d.pc, d.a, fb)?;
+        let at = self.captured(b, d.pc, one, fb)?;
         self.write_at(b, at, tag, payload, fb);
         b.ins().jump(join, &[]);
         self.fall_back(b, d, fb, join)?;
@@ -3606,7 +3716,7 @@ impl Emit<'_> {
     fn settled(&self, pc: u32, path: &Path) -> bool {
         self.around(pc).is_some_and(|l| {
             !l.written.iter().any(|r| path.names(*r))
-                && !l.captured.iter().any(|up| path.names_captured(*up))
+                && !l.captured.iter().any(|one| path.names_captured(*one))
         })
     }
 
@@ -3749,6 +3859,14 @@ impl Emit<'_> {
     /// Register `r` is written: nothing is in view by a path that names it.
     fn written(&self, b: &mut Builder, r: u32) {
         self.forget_inner(b, |path| path.names(r));
+        self.forget_which(b, r);
+    }
+
+    /// Register `r` may hold another function than it did.
+    fn forget_which(&self, b: &mut Builder, r: u32) {
+        if let Some(holds) = self.asked.get(&r) {
+            b.ins().stack_store(self.none, holds.which, 0);
+        }
     }
 
     /// What lies where `which` says is not in view any more.
@@ -4064,8 +4182,9 @@ impl Emit<'_> {
         let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
         let which = self.helper_at(from, HLP_RUN, HLP_RUN_IN);
         let run = b.ins().load(ADDRESS, helpers, which);
-        let read = self.read_there(from, to);
-        self.give(b, &read);
+        let given = self.given_there(from, to);
+        self.give(b, &given);
+        self.may_write(b, from, to);
         let to = self.stands_at(from, to);
         let from = self.says_where(b, from);
         let from_v = b.ins().iconst(types::I32, i64::from(from));
@@ -4083,8 +4202,9 @@ impl Emit<'_> {
     fn again(&mut self, b: &mut Builder, pc: u32) -> Value {
         self.sync(b, pc);
         self.flush_steps(b);
-        let read = self.read_there(pc, pc + 1);
-        self.give(b, &read);
+        let given = self.given_there(pc, pc + 1);
+        self.give(b, &given);
+        self.may_write(b, pc, pc + 1);
         let at = self.says_where(b, pc);
         let again = self.helper_at(pc, HLP_AGAIN, HLP_AGAIN_IN);
         let stop = self.seldom(b, again, at, types::I64);
@@ -4301,7 +4421,7 @@ impl Emit<'_> {
         exits: &[(u32, Block)],
         join: Option<Block>,
     ) -> Result<(), String> {
-        let read = self.read_there(from, to.max(from + 1));
+        let given = self.given_there(from, to.max(from + 1));
         for (at, target) in exits {
             let hit = b.create_block();
             let miss = b.create_block();
@@ -4310,13 +4430,14 @@ impl Emit<'_> {
             b.ins().brif(there, hit, miss);
             b.switch_to_block(hit);
             self.is_back(b, from);
-            self.take_back(b, &read);
+            self.take_back(b, &given);
             self.after_run(b, from, to, *at, *target, Some(*target) == join)?;
             b.switch_to_block(miss);
             b.set_cold_block(miss);
         }
         // The bytecode goes on somewhere in there: it finds what it reads.
-        let due = self.due(from);
+        let due = self.due(from).into_iter();
+        let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
         b.ins().return_(&[stop]);
         Ok(())
@@ -4814,6 +4935,7 @@ impl Emit<'_> {
         // machine code saw it; otherwise only what it wrote is not.
         if moves(d.op) {
             self.forget_views(b);
+            self.may_write(b, pc, next);
         } else {
             if replaces(d.op) {
                 self.forget_inner(b, |_| true);
@@ -4901,7 +5023,11 @@ impl Emit<'_> {
         // cover (an overflow, a zero divisor) the runtime's fast path
         // does not either.
         let proven = class_of(self.f, self.flow, self.types, self.code, d) == Class::Sure;
-        let runs = quick_runs(d.op) && !self.from(d.pc).added;
+        // What a call in place captured is no business of `quick`'s: it knows
+        // the body's own frame.
+        let at = self.from(d.pc);
+        let captured = matches!(d.op, Op::GETUP | Op::SETUP | Op::CELLGET | Op::CELLSET);
+        let runs = quick_runs(d.op) && !at.added && !(captured && at.within != 0);
         if !names_a_cell(self.f, self.flow, d) && runs && !proven {
             let none = b.create_block();
             self.quick(b, d, none, join)?;
@@ -5250,6 +5376,7 @@ impl Emit<'_> {
                 b.switch_to_block(join);
                 Ok(())
             }
+            Op::TEST if self.asks_for(pc).is_some() => self.ask(b, d),
             Op::TEST | Op::TESTN => {
                 let x = self.operand(b, pc, d.a);
                 let fb = b.create_block();
@@ -5279,6 +5406,74 @@ impl Emit<'_> {
             Op::CALLF => self.call_in_place(b, d),
             other => Err(format!("{other:?} has no inline form")),
         }
+    }
+
+    /// The function the instruction at `pc` asks for, where it is a question
+    /// in front of one ([`Spliced::asks_for`]).
+    fn asks_for(&self, pc: u32) -> Option<u32> {
+        self.one.and_then(|one| one.asks_for(pc))
+    }
+
+    /// The question `d` in front of a function in a call's place: on where the
+    /// register holds that function, to the target where it holds another. The
+    /// runtime is asked once, until something is written to the register.
+    fn ask(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+        let (pc, reg) = (d.pc, d.a);
+        let ours = self.asks_for(pc).ok_or("no question is asked here")?;
+        let ours = i64::from(ours) + 1;
+        let holds = self.asked.get(&reg);
+        let holds = holds.ok_or_else(|| format!("nobody asks about register {reg}"))?;
+        let (which, captured) = (holds.which, holds.captured.clone());
+        let t = flow::target_of(d).ok_or("a jump before the function")?;
+        let join = b.create_block();
+        let there = self.edge(b, pc, t)?;
+        let on = self.edge_into(b, pc, pc + d.width, join);
+        let (yes, no, asks) = (b.create_block(), b.create_block(), b.create_block());
+        let known = b.ins().stack_load(which, 0);
+        let is = b.ins().icmp_imm_s(IntCC::Equal, known, ours);
+        b.ins().brif(is, yes, no);
+        b.switch_to_block(no);
+        b.ins().brif(known, there, asks);
+        b.switch_to_block(asks);
+        let given = self.which(b, pc, reg);
+        b.ins().stack_store(given, which, 0);
+        for slot in &captured {
+            b.ins().stack_store(self.none, *slot, 0);
+        }
+        let is = b.ins().icmp_imm_s(IntCC::Equal, given, ours);
+        b.ins().brif(is, on, there);
+        b.switch_to_block(yes);
+        if self.mode == Mode::Audited {
+            let given = self.which(b, pc, reg);
+            let same = b.ins().icmp_imm_s(IntCC::Equal, given, ours);
+            let (as_it_was, moved) = (b.create_block(), b.create_block());
+            b.ins().brif(same, as_it_was, moved);
+            self.defect(b, moved, pc);
+            b.switch_to_block(as_it_was);
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(join);
+        Ok(())
+    }
+
+    /// The runtime says which function register `reg` holds, for a question at
+    /// `pc`. Where the loop around it writes the register it is asked in every
+    /// turn.
+    fn which(&mut self, b: &mut Builder, pc: u32, reg: u32) -> Value {
+        let each_turn = self.around(pc).is_some_and(|l| l.written.contains(&reg));
+        let given = match each_turn {
+            true => {
+                let reg = b.ins().iconst(types::I32, i64::from(reg));
+                self.helper(b, HLP_WHICH, self.reg_sig, &[reg])
+            }
+            false => {
+                if let Some(here) = b.current_block() {
+                    b.set_cold_block(here);
+                }
+                self.seldom(b, HLP_WHICH, reg, types::I32)
+            }
+        };
+        b.ins().uextend(types::I64, given)
     }
 
     /// A conditional jump: to the instruction's target when `jumps`
@@ -6426,7 +6621,10 @@ fn class_of(
                     (None, Some(weight)) => Class::Placed(*weight),
                     (None, None) => Class::CallIndex,
                 },
-                _ => Class::Call,
+                _ => match flow.through.get(&d.pc) {
+                    Some(weight) => Class::Placed(*weight),
+                    None => Class::Call,
+                },
             }
         }
         Answer::Exit => return Class::Exit,

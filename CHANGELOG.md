@@ -30,6 +30,19 @@ project follows semantic versioning.
   - Where machine code cannot go on inside the function, the bytecode goes on
     there, in the function, at that instruction. Errors, steps and traces are
     what they were.
+- **So is one that is called through a value** (decision 0019; it needs
+  otmof-ops/cig-script#389, which this pins): a function that a function was
+  given, one from a table, a closure. A profile says which functions a run saw
+  there. The call is written for each of them, up to four, behind a question
+  whether the value is that one, and any other is called as it always was.
+  - Warmed, a `map` written in the script takes 0.08 of the cycles, a sort that
+    is given its comparison 0.22, `dispatch` 0.42.
+  - What a closure captured is read and written where it lies. Two closures on
+    one variable, or a closure and the function that calls it, see each other's
+    writes.
+  - The suite counts what a run leaves behind, in a build that does
+    (`--features count-values`): native code that loses a list prints what it
+    should, and only the count says so. A leg of CI runs it.
 - **A value that is copied counts as read by whoever reads the copy**, when a
   profile's records say which type to hold it as.
 - **The differential suite takes native code away again**

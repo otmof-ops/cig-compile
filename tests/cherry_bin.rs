@@ -1967,7 +1967,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
             "a call's record",
             Box::new(move |op| {
                 guessable(op).then_some(Seen::Call {
-                    callee: Some(1),
+                    callees: vec![1],
                     more: false,
                 })
             }),

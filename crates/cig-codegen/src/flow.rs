@@ -76,6 +76,7 @@ use cigscript::cig_bytecode::opcode::Op;
 
 use crate::calls::Small;
 use crate::plan::Weight;
+use crate::splice::Captured;
 
 /// One handler of a function, as [`Flow`] reports it: the body's range, the
 /// catch's entry (equal to the finally's entry when the handler has no
@@ -129,6 +130,25 @@ pub struct Flow {
     /// place ([`crate::splice`]), with what one weighs there. Empty as
     /// `small` is, and once they are written.
     pub(crate) bare: BTreeMap<u32, Weight>,
+    /// The calls through a value that can be written for the functions a
+    /// profile saw there, by their pcs, with what one weighs. Empty as `bare`
+    /// is.
+    pub(crate) through: BTreeMap<u32, Weight>,
+    /// The captured variables the function names, by their numbers, where it
+    /// is one with others in it: empty where they are its own upvalues.
+    pub(crate) captured: Vec<Captured>,
+}
+
+impl Flow {
+    /// The captured variable the function names by the number `up`.
+    pub(crate) fn captured(&self, up: u32) -> Captured {
+        let own = Captured {
+            closure: None,
+            up,
+            same: up,
+        };
+        self.captured.get(up as usize).copied().unwrap_or(own)
+    }
 }
 
 /// Build the flow of `f`.
@@ -283,6 +303,8 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         reg_count: f.reg_count,
         small: BTreeMap::new(),
         bare: BTreeMap::new(),
+        through: BTreeMap::new(),
+        captured: Vec::new(),
     })
 }
 

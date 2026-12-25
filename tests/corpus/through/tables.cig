@@ -1,0 +1,55 @@
+# Functions in maps and in records: the one that is called is read each time.
+stick ops = {
+  add: pack(a, b) => a + b,
+  sub: pack(a, b) => a - b,
+  mul: pack(a, b) => a * b % 1000003,
+  least: pack(a, b) {
+    if a < b {
+      snuff a
+    }
+    snuff b
+  }
+}
+stick names = ["add", "sub", "mul", "least"]
+roll acc = 1
+for i in 0..40 {
+  stick f = ops[names[i % 4]]
+  acc = f(acc, i + 3)
+}
+exhale acc
+for name in names {
+  exhale name, ops[name](7, 5), ops[name](1.5, 2)
+}
+pull circle(r) {
+  snuff {r: r, area: pack(s) => s.r * s.r * 3}
+}
+pull square(w) {
+  snuff {w: w, area: pack(s) => s.w * s.w}
+}
+stick shapes = []
+for i in 0..6 {
+  if i % 2 == 0 {
+    shapes.push(circle(i))
+  } else {
+    shapes.push(square(i))
+  }
+}
+roll t = 0
+for r in 0..5 {
+  for s in shapes {
+    stick area = s.area
+    t += area(s)
+  }
+}
+exhale t
+# A table that changes while it is used.
+stick steps = [pack(x) => x + 1, pack(x) => x * 2]
+roll x = 1
+for i in 0..12 {
+  if i == 6 {
+    steps[0] = pack(x) => x - 100
+  }
+  stick step = steps[i % 2]
+  x = step(x)
+}
+exhale x

@@ -13,13 +13,13 @@ exclude = ["main-src", "cigscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "528992f59ed0fb27181b1ba9ea1bac04d5096aba" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "528992f59ed0fb27181b1ba9ea1bac04d5096aba" }
 # The heap of cig's static builds, and their `memcpy`.
-cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea" }
-cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "32c489b4ab1748b6f3e9997f9820fe5ccb94f4ea" }
+cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "528992f59ed0fb27181b1ba9ea1bac04d5096aba" }
+cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "528992f59ed0fb27181b1ba9ea1bac04d5096aba" }
 
 [package]
 name = "cigcompile"
@@ -62,6 +62,10 @@ path = "src/bin/cig-cherry.rs"
 # A bench-only build of the runtime that counts allocations (#30):
 # `cargo build --release --bin cig-runtime --features alloc-count`.
 alloc-count = []
+# A runtime that counts the lists, maps and scopes that nobody took apart when
+# the process ends (`CIG_INTERNAL_LIVE`), for the suite: native code that loses
+# a value prints what it should, and only this says so. Never in a release.
+count-values = ["cigscript/bench-stats"]
 
 [dependencies]
 cigscript = { workspace = true }

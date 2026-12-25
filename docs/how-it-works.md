@@ -292,6 +292,18 @@ they return early, call one another and themselves; the loops hand them lists
 that change under them; and errors are caught inside the loop, outside of it,
 or by nobody. `tests/corpus/placed/` has the scripts by hand.
 
+A **through random mode** (`DIFF_THROUGH_RANDOM=<seed>:<count>`) makes
+programs whose loops call functions through values. With a profile, machine
+code of the functions a run saw there is where the call was, each behind a
+question whether the value is that one
+([decision 0019](decisions/0019-a-call-through-a-value-is-written-for-the-functions-it-had.md)).
+So the functions come in families that take the same: named ones, lambdas, and
+closures that read and write what they captured, two of them on one variable
+now and then, or on one that the calling function has too. A family has up to
+six, and a record holds four. `tests/corpus/through/` has the scripts by hand.
+`DIFF_KEEP=<folder>` writes each random program there, to be read or run by
+hand.
+
 **Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the

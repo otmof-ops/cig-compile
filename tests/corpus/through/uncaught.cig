@@ -1,0 +1,21 @@
+# Nobody catches it: the trace names the function, the one that called it and
+# the lines of both.
+pull make(limit) {
+  roll seen = 0
+  snuff pack(m, i) {
+    seen += 1
+    m.count = seen
+    if i > limit {
+      snuff m.none.x
+    }
+    snuff m.count
+  }
+}
+pull run(f, m) {
+  for i in 0..10 {
+    exhale f(m, i)
+  }
+}
+stick m = {count: 0, none: null}
+run(make(20), m)
+run(make(3), m)

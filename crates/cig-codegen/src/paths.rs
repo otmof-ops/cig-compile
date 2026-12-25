@@ -50,6 +50,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use crate::flow::Flow;
 use crate::live::Live;
 use crate::plan::past_nops;
+use crate::splice::Captured;
 use crate::types;
 
 /// How many instructions an access may have, and how far back an index is
@@ -61,8 +62,8 @@ const MOST: usize = 16;
 pub(crate) enum Root {
     /// A register.
     Reg(u32),
-    /// A variable the function captured, by its upvalue.
-    Captured(u32),
+    /// A captured variable.
+    Captured(Captured),
 }
 
 /// How an index is named: by what it cannot change without.
@@ -72,8 +73,8 @@ pub(crate) enum Index {
     Int(i64),
     /// What the register holds.
     Reg(u32),
-    /// What the captured variable holds, by its upvalue.
-    Captured(u32),
+    /// What the captured variable holds.
+    Captured(Captured),
     /// What this opcode (`add`, `sub`, `mul` or `mod`) gives of two ints.
     Made(u8, Box<Index>, Box<Index>),
 }
@@ -81,17 +82,18 @@ pub(crate) enum Index {
 impl Index {
     fn names(&self, r: u32) -> bool {
         match self {
-            Index::Int(_) | Index::Captured(_) => false,
+            Index::Int(_) => false,
+            Index::Captured(x) => x.closure == Some(r),
             Index::Reg(x) => *x == r,
             Index::Made(_, x, y) => x.names(r) || y.names(r),
         }
     }
 
-    fn names_captured(&self, up: u32) -> bool {
+    fn names_captured(&self, one: Captured) -> bool {
         match self {
             Index::Int(_) | Index::Reg(_) => false,
-            Index::Captured(x) => *x == up,
-            Index::Made(_, x, y) => x.names_captured(up) || y.names_captured(up),
+            Index::Captured(x) => x.same == one.same,
+            Index::Made(_, x, y) => x.names_captured(one) || y.names_captured(one),
         }
     }
 }
@@ -117,14 +119,20 @@ pub(crate) struct Path {
 
 impl Path {
     /// Whether writing register `r` ends what is known of what lies here:
-    /// it holds the outermost list or map, or an index was read from it.
+    /// it holds the outermost list or map, or the closure that captured that,
+    /// or an index was read from it.
     pub fn names(&self, r: u32) -> bool {
-        self.root == Root::Reg(r) || self.any_index(|index| index.names(r))
+        let root = match self.root {
+            Root::Reg(x) => x == r,
+            Root::Captured(x) => x.closure == Some(r),
+        };
+        root || self.any_index(|index| index.names(r))
     }
 
-    /// The same for writing the captured variable `up`.
-    pub fn names_captured(&self, up: u32) -> bool {
-        self.root == Root::Captured(up) || self.any_index(|index| index.names_captured(up))
+    /// The same for writing the captured variable `one`.
+    pub fn names_captured(&self, one: Captured) -> bool {
+        let root = matches!(self.root, Root::Captured(x) if x.same == one.same);
+        root || self.any_index(|index| index.names_captured(one))
     }
 
     fn any_index(&self, is: impl Fn(&Index) -> bool) -> bool {
@@ -410,7 +418,7 @@ fn loan(
         let lost = at(*pc).is_some_and(|d| {
             let written = types::writes(d).regs;
             written.iter().any(|(r, _)| access.path.names(*r))
-                || (d.op == Op::SETUP && access.path.names_captured(d.a))
+                || (d.op == Op::SETUP && access.path.names_captured(flow.captured(d.a)))
         });
         let mut next = flow.succs.get(pc).into_iter().flatten();
         lost && next.any(|pc| within.contains(pc))
@@ -438,7 +446,10 @@ fn from(
 ) -> Option<Access> {
     // From a captured variable the first step is the one after.
     let (given, root, mut steps) = match first.op {
-        Op::GETUP => (Some(*first), Root::Captured(first.b_u), Vec::new()),
+        Op::GETUP => {
+            let root = Root::Captured(flow.captured(first.b_u));
+            (Some(*first), root, Vec::new())
+        }
         _ => (None, Root::Reg(object(first)?), vec![*first]),
     };
     let after = |d: &DecodedInstr| past_nops(code, d).unwrap_or(d.pc + d.width);
@@ -631,7 +642,7 @@ impl Line<'_> {
             }
             pc = before.pc;
         }
-        Some(Index::Captured(d.b_u))
+        Some(Index::Captured(self.flow.captured(d.b_u)))
     }
 
     /// The instruction before the one at `at` in the line, if any.
@@ -1097,10 +1108,20 @@ mod tests {
         path(0, vec![Step::Element(Index::Reg(1))])
     }
 
+    /// The captured variable the function names by the number `up`, of its
+    /// own.
+    fn own(up: u32) -> Captured {
+        Captured {
+            closure: None,
+            up,
+            same: up,
+        }
+    }
+
     /// The way from the captured variable 3.
     fn captured(steps: Vec<Step>) -> Path {
         Path {
-            root: Root::Captured(3),
+            root: Root::Captured(own(3)),
             steps,
         }
     }
@@ -1150,11 +1171,11 @@ mod tests {
             code.extend(read);
             found(code, vec![Constant::Int(1)])[0].2.clone()
         };
-        let n = path(0, vec![Step::Element(Index::Captured(2))]);
+        let n = path(0, vec![Step::Element(Index::Captured(own(2)))]);
         assert_eq!(named(vec![abc(Op::GETUP, 5, 2, 0)]), n);
-        assert!(n.names_captured(2) && !n.names_captured(0) && !n.names(2) && n.names(0));
-        let sum = made(Op::ADD, Index::Captured(2), Index::Int(1));
-        let rest = made(Op::MOD, sum, Index::Captured(2));
+        assert!(n.names_captured(own(2)) && !n.names_captured(own(0)) && !n.names(2) && n.names(0));
+        let sum = made(Op::ADD, Index::Captured(own(2)), Index::Int(1));
+        let rest = made(Op::MOD, sum, Index::Captured(own(2)));
         let code = vec![
             abc(Op::GETUP, 5, 2, 0),
             abc(Op::ADDK, 5, 5, 0),
@@ -1163,10 +1184,10 @@ mod tests {
         ];
         let rest = path(0, vec![Step::Element(rest)]);
         assert_eq!(named(code), rest);
-        assert!(rest.names_captured(2) && !rest.names_captured(1));
+        assert!(rest.names_captured(own(2)) && !rest.names_captured(own(1)));
         // The list itself, and not a register of the same number.
         let of = captured(vec![Step::Field(0)]);
-        assert!(of.names_captured(3) && !of.names(3) && !of.names_captured(0));
+        assert!(of.names_captured(own(3)) && !of.names(3) && !of.names_captured(own(0)));
         // Written between the `getup` and the read, by this function or by
         // one that is called: the index is what the register holds.
         for between in [

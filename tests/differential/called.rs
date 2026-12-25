@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! Programs whose loops call small functions: a corpus written by hand, one
-//! script for each edge such a call has (`tests/corpus/calls/` and
-//! `tests/corpus/placed/`, in every run of the suite), and random ones.
+//! script for each edge such a call has (`tests/corpus/calls/`,
+//! `tests/corpus/placed/` and `tests/corpus/through/`, in every run of the
+//! suite), and random ones.
 //!
 //! Machine code does what a small function does in the place of a call of it
 //! (`crates/cig-codegen/src/calls.rs`), with the types the arguments have
@@ -37,7 +38,7 @@ macro_rules! corpus {
 
 /// `calls/` is of functions on numbers, which are begun again when machine
 /// code cannot go on in one, and `placed/` of the others, whose frame is made
-/// where it stands.
+/// where it stands. In `through/` the function called is a value.
 const CORPUS: &[(&str, &str)] = corpus![
     "calls/ints"
     "calls/floats"
@@ -65,6 +66,15 @@ const CORPUS: &[(&str, &str)] = corpus![
     "placed/depth"
     "placed/steps"
     "placed/nulls"
+    "through/given"
+    "through/captured"
+    "through/by-turns"
+    "through/tables"
+    "through/errors"
+    "through/uncaught"
+    "through/calls-out"
+    "through/steps"
+    "through/depth"
 ];
 
 /// Every script of the corpus as a case of the suite.

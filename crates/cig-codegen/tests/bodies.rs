@@ -21,7 +21,9 @@ use cig_native::profile::{self, Seen};
 use cig_native::tagset::TagSet;
 use cig_native::Arch;
 use cigscript::cig_bytecode::instr::Instr;
-use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, Module, SpanBase};
+use cigscript::cig_bytecode::module::{
+    Constant, FuncKind, Function, Module, SpanBase, UpvalDesc, UpvalKind,
+};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::Operand;
 
@@ -590,7 +592,6 @@ fn a_function_that_may_have_one_variable_twice_gets_no_body() {
     // The lowering gives a captured variable one upvalue in a function. A
     // module made by hand may give it two, there or further out, and then a
     // write by one number would leave what is in view by the other.
-    use cigscript::cig_bytecode::module::{UpvalDesc, UpvalKind};
     let up = |kind, index| UpvalDesc { kind, index };
     let local = |index| up(UpvalKind::ParentLocal, index);
     let outer = |index| up(UpvalKind::ParentUpvalue, index);
@@ -1763,7 +1764,7 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
             "a call's record",
             two_args(Op::ADD),
             Seen::Call {
-                callee: Some(0),
+                callees: vec![0],
                 more: false,
             },
             false,
@@ -2223,6 +2224,7 @@ mod runs {
     use super::*;
     use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
+    use std::collections::BTreeMap;
     use std::io::Write;
 
     /// A host that answers from a script and records how it was asked.
@@ -2287,6 +2289,9 @@ mod runs {
         /// The captured variable `run` writes before it returns, and what
         /// it writes there, one a call, in order; none when none is left.
         run_captures: Vec<(usize, Value)>,
+        /// The closures captured the body's own variables: `captured_in` finds
+        /// them in `captures`.
+        shares: bool,
         /// The frame the body runs on: where `list` finds a register.
         frame: Option<(*mut Value, usize)>,
         /// The calls in place it was asked to run an instruction in, by the
@@ -2295,6 +2300,29 @@ mod runs {
         /// The site cells of the functions of the calls in place, a function
         /// after the other.
         placed: Vec<Vec<u64>>,
+        /// The registers `which` was asked about, in order. The text `fn 2`
+        /// stands for a closure of function 2 ([`function_of`]).
+        which_calls: Vec<u32>,
+        /// `which` answers with the next function's number from this call on
+        /// (counted from zero), as if the register held another.
+        which_moves_at: Option<usize>,
+        /// What each function's closure captured, by its number, and what
+        /// `captured_in` was asked for, in order.
+        closed: BTreeMap<u32, Vec<Value>>,
+        captured_in_calls: Vec<(u32, u32)>,
+    }
+
+    /// The value the tests have for a closure of function `func`.
+    fn closure(func: u32) -> Value {
+        Value::str(format!("fn {func}"))
+    }
+
+    /// The function the value is a closure of.
+    fn function_of(value: &Value) -> Option<u32> {
+        let Value::Str(text) = value else {
+            return None;
+        };
+        text.strip_prefix("fn ")?.parse().ok()
     }
 
     impl Recording {
@@ -2566,6 +2594,28 @@ mod runs {
             let moved = self.captured_moves_at.is_some_and(|n| calls >= n);
             self.captured_calls.push(up);
             match self.captures.get_mut(up as usize + usize::from(moved)) {
+                Some(value) => std::ptr::from_mut(value).cast_const(),
+                None => std::ptr::null(),
+            }
+        }
+        fn which(&mut self, reg: u32) -> u32 {
+            wreck_registers();
+            let moved = self
+                .which_moves_at
+                .is_some_and(|n| self.which_calls.len() >= n);
+            self.which_calls.push(reg);
+            let func = function_of(&self.regs()[reg as usize]);
+            func.map_or(0, |func| func + 1 + u32::from(moved))
+        }
+        fn captured_in(&mut self, reg: u32, up: u32) -> *const Value {
+            wreck_registers();
+            self.captured_in_calls.push((reg, up));
+            let func = function_of(&self.regs()[reg as usize]);
+            let closed = match self.shares {
+                true => func.map(|_| &mut self.captures),
+                false => func.and_then(|func| self.closed.get_mut(&func)),
+            };
+            match closed.and_then(|closed| closed.get_mut(up as usize)) {
                 Some(value) => std::ptr::from_mut(value).cast_const(),
                 None => std::ptr::null(),
             }
@@ -3002,7 +3052,11 @@ mod runs {
         for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
             for rule in [Rule::Loops, Rule::Every] {
                 let (code, rows) = load(&m, rule, mode);
-                let placed = cig_native::Placed { within: 0, pc: 8 };
+                let placed = cig_native::Placed {
+                    within: 0,
+                    pc: 8,
+                    func: 1,
+                };
                 assert_eq!(rows[0].calls, [placed], "what the runtime is told");
                 let xs = list_of(ints(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
                 let mut frame = about_to_give(xs);
@@ -3084,10 +3138,10 @@ mod runs {
         assert_eq!(host.again_calls, vec![1, 1]);
         assert_eq!(host.within, vec![1; 4], "each asked for both ways");
         assert_eq!(frame[0].repr(), "106", "what it gave went on");
-        // Both arguments' registers had their copies each time, and once more
-        // where the body stopped. The first were gone again when it went on:
-        // nothing in it reads those registers.
-        assert_eq!(host.copy_calls, [(7, 5), (8, 4)].repeat(3));
+        // Both arguments' registers had their copies each time, which are still
+        // there where the body stopped. The first were gone again when it went
+        // on: nothing in it reads those registers.
+        assert_eq!(host.copy_calls, [(7, 5), (8, 4)].repeat(2));
         assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
         assert_eq!(frame[7].repr(), "[1, 2, 3]");
         assert_eq!(frame[8].repr(), "4", "and the number is there too");
@@ -3165,8 +3219,8 @@ mod runs {
         let mut m = loop_that_gives(f);
         m.main.children.push(element());
         let (code, rows) = load(&m, Rule::Loops, Mode::Promoted);
-        let row = |within, pc| cig_native::Placed { within, pc };
-        assert_eq!(rows[0].calls, [row(0, 8), row(1, 3)]);
+        let row = |within, pc, func| cig_native::Placed { within, pc, func };
+        assert_eq!(rows[0].calls, [row(0, 8, 1), row(1, 3, 2)]);
         let mut frame = about_to_give(list_of(ints(&[1, 2, 3])));
         let mut host = Recording {
             quick_returns: vec![(2, None)],
@@ -3403,6 +3457,543 @@ mod runs {
             let (stop, _) = enter(&code, &rows, 9, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(18), "{mode:?}");
             assert_eq!(frame[0].repr(), "93", "{mode:?}");
+        }
+    }
+
+    /// `for i in 0..10 { total += f(xs, i) }` with `f` a value: the loop's
+    /// registers as in [`sum_loop`], `f` in `R5` and `xs` in `R6`; `R7` for the
+    /// function, its arguments after it, and what it gives. The module has
+    /// `callees`, from function 1 on.
+    fn loop_through_a_value(callees: Vec<Function>) -> Module {
+        let mut main = function(
+            10,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 10),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 7),
+                steps(1, 1),
+                Instr::abc(Op::MOV, 7, 5, 0),
+                Instr::abc(Op::MOV, 8, 6, 0),
+                Instr::abc(Op::MOV, 9, 4, 0),
+                Instr::abc(Op::CALL, 7, 2, 0),
+                Instr::abc(Op::ADD, 0, 0, 7),
+                Instr::asbx(Op::FORLOOP, 1, -7),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        main.children = callees;
+        module(main)
+    }
+
+    /// A run that saw the call of [`loop_through_a_value`] go to `callees`.
+    fn seen_there(callees: &[u32], more: bool) -> Profile {
+        let callees = callees.to_vec();
+        profile_of(0, vec![(9, Seen::Call { callees, more })])
+    }
+
+    /// The frame of [`loop_through_a_value`] at the loop's start, in its first
+    /// turn.
+    fn about_to_call(f: Value, xs: Value) -> Vec<Value> {
+        let mut frame = at_the_loop(0, 0);
+        frame.extend([f, xs]);
+        frame.resize(20, Value::Null);
+        frame
+    }
+
+    /// `pull f(xs, i) { snuff xs[i] * 100 }`.
+    fn a_hundred_times() -> Function {
+        let work = vec![
+            Instr::abc(Op::GETINDEX, 2, 0, 1),
+            Instr::abc(Op::MULK, 2, 2, 0),
+        ];
+        small(work, vec![Constant::Int(100)])
+    }
+
+    fn one_to_ten() -> Value {
+        list_of(ints(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))
+    }
+
+    /// The functions a run saw are where the call was, each behind a question
+    /// that is asked of the runtime once: the register keeps its value.
+    #[test]
+    fn a_function_that_a_run_saw_called_through_a_value_is_written_there() {
+        let m = loop_through_a_value(vec![element(), a_hundred_times()]);
+        let row = |func| cig_native::Placed {
+            within: 0,
+            pc: 9,
+            func,
+        };
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load_from(&m, Rule::Loops, mode, Some(&seen_there(&[1, 2], false)));
+            assert_eq!(rows[0].calls, [row(1), row(2)], "{mode:?}");
+            for (func, total) in [(1, "55"), (2, "5500")] {
+                let mut frame = about_to_call(closure(func), one_to_ten());
+                let mut host = Recording::default();
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(12), "{mode:?}");
+                assert_eq!(frame[0].repr(), total, "{mode:?}");
+                assert_eq!(ctx.steps_left, 980, "a step of each, ten times");
+                assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
+                // An audited body holds every answer it goes by to a new one:
+                // the first question had this one from the runtime itself.
+                let asked = match mode {
+                    Mode::Audited => 9 + func as usize,
+                    _ => 1,
+                };
+                assert_eq!(host.which_calls, vec![5; asked], "{mode:?}");
+            }
+        }
+        // Nothing is, where the run saw more functions there than its record
+        // holds, or one that takes something else, or with no run at all.
+        let mut takes_one = element();
+        takes_one.arity = 1;
+        let other = loop_through_a_value(vec![takes_one]);
+        let arch = Arch::host().expect("a machine with a loader");
+        let calls_in = |m: &Module, seen: Option<&Profile>| {
+            let made = bodies_from(m, Rule::Every, arch, Mode::Promoted, seen);
+            let bodies = made.expect("bodies").bodies;
+            bodies.iter().map(|body| body.calls.len()).sum::<usize>()
+        };
+        assert_eq!(calls_in(&m, Some(&seen_there(&[1, 2], false))), 2);
+        assert_eq!(calls_in(&m, Some(&seen_there(&[1, 2], true))), 0);
+        assert_eq!(calls_in(&m, None), 0);
+        assert_eq!(calls_in(&other, Some(&seen_there(&[1], false))), 0);
+    }
+
+    /// Any other value is called as the bytecode calls it: with the function and
+    /// its arguments where a call has them, and what it leaves there is what a
+    /// call leaves.
+    #[test]
+    fn a_function_no_run_saw_is_called_as_it_was() {
+        let m = loop_through_a_value(vec![element(), a_hundred_times()]);
+        let seen = seen_there(&[1], false);
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
+        let (f, xs) = ((7, 5), (8, 6));
+        for (other, copied) in [
+            (closure(2), vec![f, xs, f, xs]),
+            (Value::Int(7), vec![xs; 2]),
+        ] {
+            let mut frame = about_to_call(other.clone(), one_to_ten());
+            // The last two turns; each call gives 1000.
+            frame[..5].clone_from_slice(&ints(&[45, 8, 10, 1, 8]));
+            let mut host = Recording {
+                run_returns: vec![Stop::At(10); 2],
+                run_writes: vec![vec![(7, Value::Int(1000))]; 2],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, ctx.within), (Stop::At(12), 0));
+            assert_eq!(host.run_calls, [(9, 10); 2]);
+            // The runtime copied what it counts; the loop's number, which only
+            // a machine register has by the second turn, is written.
+            assert_eq!(host.copy_calls, copied);
+            for (at, turn) in ["8", "9"].into_iter().enumerate() {
+                let given = [&*other.repr(), &one_to_ten().repr(), turn];
+                assert_eq!(host.run_frames[at][7..10], given, "{turn}");
+            }
+            assert_eq!(frame[0].repr(), "2045");
+        }
+        // An error of it is the call's own, in the function the body is of.
+        let mut frame = about_to_call(Value::Int(7), one_to_ten());
+        let mut host = Recording {
+            run_returns: vec![Stop::Raised(9)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::Raised(9), 0));
+        assert_eq!(host.copy_calls, [xs], "once: it is there");
+    }
+
+    /// The answer stands for as long as the register keeps the value.
+    #[test]
+    fn a_register_that_is_written_is_asked_about_again() {
+        // In turn 4 the loop takes another function: `if i == 4 { f = g }`, with
+        // `g` in `R7`, below the call's registers.
+        let mut m = loop_through_a_value(vec![element(), a_hundred_times()]);
+        m.main.reg_count = 14;
+        m.main.instrs.splice(
+            4..,
+            [
+                Instr::asbx(Op::FORPREP, 1, 10),
+                steps(1, 1),
+                Instr::asbx(Op::LOADINT, 8, 4),
+                Instr::abc(Op::NEJ, 4, 8, 1), // to the first `mov` of the call
+                Instr::abc(Op::MOV, 5, 7, 0),
+                Instr::abc(Op::MOV, 9, 5, 0),
+                Instr::abc(Op::MOV, 10, 6, 0),
+                Instr::abc(Op::MOV, 11, 4, 0),
+                Instr::abc(Op::CALL, 9, 2, 0),
+                Instr::abc(Op::ADD, 0, 0, 9),
+                Instr::asbx(Op::FORLOOP, 1, -10),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        let seen = Seen::Call {
+            callees: vec![1, 2],
+            more: false,
+        };
+        let seen = profile_of(0, vec![(12, seen)]);
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load_from(&m, Rule::Loops, mode, Some(&seen));
+            assert_eq!(rows[0].calls.len(), 2, "{mode:?}");
+            let mut frame = about_to_call(closure(1), one_to_ten());
+            frame[7] = closure(2);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(15), "{mode:?}");
+            // 1 to 4, and a hundred times 5 to 10.
+            assert_eq!(frame[0].repr(), (10 + 4500).to_string(), "{mode:?}");
+            if mode == Mode::Promoted {
+                assert_eq!(host.which_calls, [5, 5], "once for each");
+            }
+        }
+    }
+
+    /// `pull f(xs, i) { snuff kept[i] + n }`, on two variables it captured.
+    fn on_what_it_captured() -> Function {
+        let work = vec![
+            Instr::abc(Op::GETUP, 3, 0, 0),
+            Instr::abc(Op::GETINDEX, 2, 3, 1),
+            Instr::abc(Op::GETUP, 3, 1, 0),
+            Instr::abc(Op::ADD, 2, 2, 3),
+        ];
+        let mut f = small(work, Vec::new());
+        f.upvalues = [5, 6].map(captured_local).to_vec();
+        f
+    }
+
+    /// A variable of the function around, in its register `index`.
+    fn captured_local(index: u16) -> UpvalDesc {
+        UpvalDesc {
+            kind: UpvalKind::ParentLocal,
+            index,
+        }
+    }
+
+    /// What a closure captured is read in the closure that is called, where it
+    /// lies. The runtime says where once for each closure.
+    #[test]
+    fn a_captured_variable_is_the_called_closures() {
+        let m = loop_through_a_value(vec![on_what_it_captured(), on_what_it_captured()]);
+        let seen = seen_there(&[1, 2], false);
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load_from(&m, Rule::Loops, mode, Some(&seen));
+            assert_eq!(rows[0].calls.len(), 2);
+            let ones = list_of(ints(&[1; 10]));
+            for (func, total) in [(1, "55"), (2, "30")] {
+                let mut frame = about_to_call(closure(func), Value::Null);
+                let mut host = Recording {
+                    // Not the variables of the function the body is of.
+                    captures: vec![Value::Null, Value::Null],
+                    closed: BTreeMap::from([
+                        (1, vec![one_to_ten(), Value::Int(0)]),
+                        (2, vec![ones.clone(), Value::Int(2)]),
+                    ]),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(12), "{mode:?}");
+                assert_eq!(frame[0].repr(), total, "{mode:?}");
+                assert!(host.captured_calls.is_empty(), "{:?}", host.captured_calls);
+                if mode == Mode::Promoted {
+                    assert_eq!(host.captured_in_calls, [(5, 0), (5, 1)], "{func}");
+                }
+            }
+        }
+    }
+
+    /// A closure in place is lent as an argument is, and a frame of its
+    /// function takes it from the register below its own: there it is where the
+    /// bytecode goes on in the function, and where the interpreter runs an
+    /// instruction of it.
+    #[test]
+    fn a_closure_in_place_is_in_its_register_for_a_frame_of_it() {
+        let m = loop_through_a_value(vec![on_what_it_captured()]);
+        let seen = seen_there(&[1], false);
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
+        let keeping = |kept: Value| Recording {
+            closed: BTreeMap::from([(1, vec![kept, Value::Int(0)])]),
+            ..Recording::default()
+        };
+        let there = [(7, 5), (9, 4)];
+
+        // Three steps: the loop's, the function's, the loop's.
+        let mut frame = about_to_call(closure(1), one_to_ten());
+        let mut host = keeping(one_to_ten());
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 3, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(0), 1));
+        assert_eq!(host.copy_calls, there, "the list is none of its business");
+        assert_eq!((function_of(&frame[7]), &*frame[9].repr()), (Some(1), "1"));
+
+        // The runtime's quick way has nothing for the fourth turn, and the
+        // interpreter has: the turn goes on after it, and the fifth is ended in
+        // there.
+        let short = list_of(ints(&[1, 2, 3]));
+        let mut frame = about_to_call(closure(1), Value::Null);
+        let mut host = Recording {
+            again_returns: vec![Stop::At(3), Stop::At(0)],
+            again_writes: vec![(10, Value::Int(100))],
+            ..keeping(short.clone())
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(0), 1));
+        assert_eq!(host.again_calls, [2, 2]);
+        assert_eq!(frame[0].repr(), "106", "what it gave went on");
+        for (to, from) in there {
+            let given = host.copy_calls.iter().filter(|given| **given == (to, from));
+            assert_eq!(given.count(), 2, "R{to}, each time");
+            assert!(host.clear_calls.contains(&to), "R{to}, after the first");
+        }
+        assert_eq!(function_of(&frame[7]), Some(1), "after the second it stays");
+
+        // An error is raised in there. Its frame reads nothing it captured.
+        let mut frame = about_to_call(closure(1), Value::Null);
+        let mut host = Recording {
+            quick_returns: vec![(2, None)],
+            ..keeping(short)
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::Raised(2), 1));
+        assert_eq!((host.quick_calls, host.within), (vec![2], vec![1]));
+        assert_eq!(host.quick_frames[0][9], "3");
+        assert_eq!(host.quick_frames[0][11], "[1, 2, 3]");
+        assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
+        assert_eq!(frame[7].repr(), "3", "what the call before gave");
+    }
+
+    /// A call through a value may have to be made after all, by whoever the
+    /// register holds then: its function and every argument are there where the
+    /// bytecode goes on in front of it, read by the functions in place or not.
+    #[test]
+    fn a_call_through_a_value_has_all_it_hands_over_where_the_body_stops_ahead() {
+        // `f(xs, i) { snuff 1 }`, with an instruction of the interpreter's
+        // between the copies and the call.
+        let mut m = loop_through_a_value(vec![small(
+            vec![Instr::asbx(Op::LOADINT, 2, 1)],
+            Vec::new(),
+        )]);
+        m.main.instrs.splice(
+            4..,
+            [
+                Instr::asbx(Op::FORPREP, 1, 8),
+                steps(1, 1),
+                Instr::abc(Op::MOV, 7, 5, 0),
+                Instr::abc(Op::MOV, 8, 6, 0),
+                Instr::asbx(Op::LOADINT, 9, 3),
+                Instr::abc(Op::EXHALE, 0, 1, 0),
+                Instr::abc(Op::CALL, 7, 2, 0),
+                Instr::abc(Op::ADD, 0, 0, 7),
+                Instr::asbx(Op::FORLOOP, 1, -8),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        let callees = vec![1];
+        let seen = profile_of(
+            0,
+            vec![(
+                10,
+                Seen::Call {
+                    callees,
+                    more: false,
+                },
+            )],
+        );
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        assert_eq!(rows[0].calls.len(), 1);
+        let mut frame = about_to_call(closure(1), one_to_ten());
+        let mut host = Recording {
+            run_returns: vec![Stop::At(9)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(9));
+        assert_eq!(function_of(&frame[7]), Some(1));
+        assert_eq!(frame[8].repr(), one_to_ten().repr());
+        assert_eq!(host.copy_calls, [(7, 5), (8, 6)]);
+    }
+
+    /// The interpreter puts another closure in the register in each turn: which
+    /// function it is, and where its variables lie, is asked each time.
+    #[test]
+    fn a_register_the_interpreter_writes_is_asked_about_again() {
+        // `f = names.map(names)`, and then `total += f(xs, i)`, where `f` reads
+        // a variable it captured.
+        let mut reads = small(vec![Instr::abc(Op::GETUP, 2, 0, 0)], Vec::new());
+        reads.upvalues = vec![captured_local(6)];
+        let mut m = loop_through_a_value(vec![reads]);
+        m.main.constants = vec![Constant::Str("map".into())];
+        m.main.lists = vec![vec![Operand::Reg(6), Operand::Reg(6)]];
+        m.main.instrs.splice(
+            4..,
+            [
+                Instr::asbx(Op::FORPREP, 1, 8),
+                steps(1, 1),
+                Instr::abc(Op::CALLM_L, 5, 0, 0),
+                Instr::abc(Op::MOV, 7, 5, 0),
+                Instr::abc(Op::MOV, 8, 6, 0),
+                Instr::abc(Op::MOV, 9, 4, 0),
+                Instr::abc(Op::CALL, 7, 2, 0),
+                Instr::abc(Op::ADD, 0, 0, 7),
+                Instr::asbx(Op::FORLOOP, 1, -8),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        let callees = vec![1];
+        let seen = profile_of(
+            0,
+            vec![(
+                10,
+                Seen::Call {
+                    callees,
+                    more: false,
+                },
+            )],
+        );
+        let (code, rows) = load_from(&m, Rule::Every, Mode::Promoted, Some(&seen));
+        assert_eq!(rows[0].calls.len(), 1);
+        let mut frame = about_to_call(Value::Null, one_to_ten());
+        frame[2] = Value::Int(4);
+        let mut host = Recording {
+            closed: BTreeMap::from([(1, vec![Value::Int(7)])]),
+            run_returns: vec![Stop::At(7); 4],
+            run_writes: vec![vec![(5, closure(1))]; 4],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, &*frame[0].repr()), (Stop::At(13), "28"));
+        assert_eq!(host.which_calls, [5; 4], "in each turn");
+        assert_eq!(host.captured_in_calls, [(5, 0); 4], "of each closure");
+    }
+
+    /// `pull f(xs, i) { n = xs; snuff 1 }`: a list over a captured variable is
+    /// the runtime's to write, and its quick way knows the body's own closure
+    /// alone. So the interpreter does it, in a frame of the function.
+    #[test]
+    fn what_a_closure_captured_is_the_interpreters_where_it_owns_memory() {
+        let work = vec![
+            Instr::abc(Op::SETUP, 0, 0, 0),
+            Instr::asbx(Op::LOADINT, 2, 1),
+        ];
+        let mut keeps = small(work, Vec::new());
+        keeps.upvalues = vec![captured_local(6)];
+        let m = loop_through_a_value(vec![keeps]);
+        let seen = seen_there(&[1], false);
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
+        let mut frame = about_to_call(closure(1), one_to_ten());
+        let mut host = Recording {
+            closed: BTreeMap::from([(1, vec![Value::Null])]),
+            again_returns: vec![Stop::At(2); 10],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, &*frame[0].repr()), (Stop::At(12), "10"));
+        assert_eq!(host.again_calls, [1; 10]);
+        assert_eq!(host.within, [1; 10], "in the call, each time");
+        assert!(host.quick_calls.is_empty(), "{:?}", host.quick_calls);
+    }
+
+    /// `pull f(xs, i) { n = n + i; snuff n }`, with `n` captured.
+    #[test]
+    fn what_a_closure_in_place_writes_is_written_in_the_closure() {
+        let work = vec![
+            Instr::abc(Op::GETUP, 2, 0, 0),
+            Instr::abc(Op::ADD, 2, 2, 1),
+            Instr::abc(Op::SETUP, 0, 2, 0),
+        ];
+        let mut adds = small(work, Vec::new());
+        adds.upvalues = vec![captured_local(5)];
+        let m = loop_through_a_value(vec![adds]);
+        let seen = seen_there(&[1], false);
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load_from(&m, Rule::Loops, mode, Some(&seen));
+            let mut frame = about_to_call(closure(1), Value::Null);
+            let mut host = Recording {
+                captures: vec![Value::Int(-1)],
+                closed: BTreeMap::from([(1, vec![Value::Int(10)])]),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(12), "{mode:?}");
+            // 10, 11, 13, 16 and so on to 55.
+            assert_eq!(frame[0].repr(), "265", "{mode:?}");
+            assert_eq!(host.closed[&1][0].repr(), "55", "{mode:?}");
+            assert_eq!(
+                host.captures[0].repr(),
+                "-1",
+                "{mode:?}: not the body's own"
+            );
+            assert!(host.again_calls.is_empty() && host.captured_calls.is_empty());
+            if mode == Mode::Promoted {
+                assert_eq!(host.captured_in_calls, [(5, 0)], "it is asked for once");
+            }
+        }
+    }
+
+    /// A closure in place and the function the body is of may have captured one
+    /// variable. What the closure writes there ends what the body knew by it; a
+    /// variable of its own does not.
+    #[test]
+    fn a_variable_that_a_closure_in_place_shares_is_read_again() {
+        // `total += f(xs, i); total += rows[k][1]`, where `f` counts a variable
+        // it captured up and gives 0, and `k` is the body's own captured one.
+        let work = vec![
+            Instr::abc(Op::GETUP, 2, 0, 0),
+            Instr::abc(Op::ADDK, 2, 2, 0),
+            Instr::abc(Op::SETUP, 0, 2, 0),
+            Instr::asbx(Op::LOADINT, 2, 0),
+        ];
+        // Eleven rows, `[0, 0]` to `[0, 10]`.
+        let rows_of = || list_of((0..11).map(|n| list_of(ints(&[0, n]))).collect());
+        for (index, total, looks) in [(0, "55", 10), (1, "30", 1)] {
+            let mut counts = small(work.clone(), vec![Constant::Int(1)]);
+            counts.upvalues = vec![UpvalDesc {
+                kind: UpvalKind::ParentUpvalue,
+                index,
+            }];
+            let mut m = loop_through_a_value(vec![counts]);
+            m.main.upvalues = vec![captured_local(0), captured_local(1)];
+            m.main.instrs.splice(
+                4..,
+                [
+                    Instr::asbx(Op::FORPREP, 1, 10),
+                    steps(1, 1),
+                    Instr::abc(Op::MOV, 7, 5, 0),
+                    Instr::abc(Op::MOV, 8, 6, 0),
+                    Instr::abc(Op::MOV, 9, 4, 0),
+                    Instr::abc(Op::CALL, 7, 2, 0),
+                    Instr::abc(Op::GETUP, 8, 0, 0),
+                    Instr::abc(Op::GETINDEX, 8, 6, 8),
+                    Instr::abc(Op::GETINDEX, 8, 8, 3),
+                    Instr::abc(Op::ADD, 0, 0, 8),
+                    Instr::asbx(Op::FORLOOP, 1, -10),
+                    Instr::abc(Op::RET, 0, 0, 0),
+                ],
+            );
+            let seen = seen_there(&[1], false);
+            let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
+            assert_eq!(rows[0].calls.len(), 1);
+            // `k` is 3 where the closure counts another variable.
+            let k = if index == 0 { 0 } else { 3 };
+            let mut host = Recording {
+                captures: vec![Value::Int(k)],
+                closed: BTreeMap::from([(1, vec![Value::Int(0)])]),
+                shares: index == 0,
+                ..Recording::default()
+            };
+            let mut frame = about_to_call(closure(1), rows_of());
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(15), "{index}");
+            assert_eq!(frame[0].repr(), total, "{index}");
+            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            assert_eq!(
+                host.look_calls.len(),
+                looks,
+                "{index}: {:?}",
+                host.look_calls
+            );
         }
     }
 
@@ -3790,7 +4381,7 @@ mod runs {
                 (
                     result_at - 1,
                     Seen::Call {
-                        callee: Some(1),
+                        callees: vec![1],
                         more: false,
                     },
                 ),
@@ -3821,7 +4412,7 @@ mod runs {
             vec![(
                 27,
                 Seen::Call {
-                    callee: Some(1),
+                    callees: vec![1],
                     more: false,
                 },
             )],

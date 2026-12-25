@@ -1,0 +1,30 @@
+# Steps in functions that are called through values, for a budget to end in: at
+# every one of them, in the first function, the second, and one nobody saw.
+pull one(m, i) {
+  m.a = i
+  m.b = m.a + 1
+  snuff m.b
+}
+pull two(m, i) {
+  if i % 3 == 0 {
+    m.a += 1
+    snuff 0
+  }
+  m.b += i
+  snuff m.b
+}
+pull run(fs, m, n) {
+  roll t = 0
+  for i in 0..n {
+    stick f = fs[i % fs.len()]
+    t += f(m, i)
+    t += f(m, i + 1)
+  }
+  snuff t
+}
+stick m = {a: 0, b: 0}
+exhale run([one, two], m, 8), m
+exhale run([pack(m, i) {
+  m.a = -i
+  snuff m.a
+}], m, 3), m

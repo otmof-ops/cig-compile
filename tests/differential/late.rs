@@ -38,6 +38,11 @@
 //!   the other from that step on, by the clock; and once more with each of them
 //!   given up, as one is that is slower.
 //!
+//! - **In a build that counts values** (`--features count-values`) each of
+//!   these runs also leaves as many lists, maps and scopes behind as one on the
+//!   bytecode does. A value that machine code forgets to free changes nothing a
+//!   script prints.
+//!
 //! The rows cannot tell a run whose code came and was never entered from one
 //! that went on in it. So the scripts with a run that counted steps in machine
 //! code after it came have a floor in tests/differential.toml (`[late]`).
@@ -210,6 +215,7 @@ pub fn native_code_comes_at_any_step(
     let (work, home) = (root.join("work"), root.join("home"));
     let (stats, launcher) = (root.join("late-stats"), root.join("late-cherry"));
     let recorded = root.join("late.cigprof");
+    let left = root.join("late-left");
     every(tools, &launcher);
     // `cig` in this case's sandbox, as a user runs it.
     let cig = || {
@@ -272,6 +278,21 @@ pub fn native_code_comes_at_any_step(
         let kept = root.join("late-home");
         let _ = std::fs::remove_dir_all(&kept);
         std::fs::rename(&home, &kept).expect("the warmed home put aside");
+        // How many values a run left behind, in a build that counts them
+        // (the `count-values` feature): what the bytecode leaves is what a
+        // cycle holds, and native code leaves no more.
+        let alive = || {
+            let text = std::fs::read_to_string(&left).ok()?;
+            text.trim().parse::<i64>().ok()
+        };
+        (sandbox.lay_out)();
+        copy_tree(&kept, &home).expect("the warmed home put back");
+        let mut c = cig();
+        as_a_user_runs_it(&mut c, case);
+        c.env("CIG_NATIVE", "0").env("CIG_INTERNAL_LIVE", &left);
+        run_it(c, None);
+        let by_bytecode = alive();
+        assert_eq!(by_bytecode.is_some(), cfg!(feature = "count-values"));
         // A run whose code comes at step `at`, with these variables set too, and
         // what it said of that.
         let late = |at: u64, budget: Option<u64>, with: Option<(&str, String)>| {
@@ -282,6 +303,7 @@ pub fn native_code_comes_at_any_step(
             as_a_user_runs_it(&mut c, case);
             c.env("CIG_INTERNAL_NATIVE_AT", format!("1:{at}"))
                 .env("CIG_INTERNAL_NATIVE_STATS", &stats)
+                .env("CIG_INTERNAL_LIVE", &left)
                 .env_remove("CIG_NATIVE")
                 .envs(with);
             let (got, engines) = run_it(c, budget);
@@ -290,7 +312,11 @@ pub fn native_code_comes_at_any_step(
                 [one] => native_line(one).filter(|line| line.refused == 0),
                 _ => None,
             };
+            let lost = alive().filter(|n| budget.is_none() && Some(*n) != by_bytecode);
             let wrong = match (&engines[..], line) {
+                ([on], Some(_)) if on == "vm" && lost.is_some() => Some(format!(
+                    "it leaves {lost:?} lists, maps and scopes behind, and the bytecode {by_bytecode:?}"
+                )),
                 ([on], Some(_)) if on == "vm" => None,
                 (_, None) => Some(format!("not one line with nothing refused: {lines:?}")),
                 _ => Some(format!("its record names the engine {engines:?}")),

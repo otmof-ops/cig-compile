@@ -66,8 +66,13 @@ pub fn program(seed: u64) -> Vec<String> {
 
 /// A random program as a case of the suite.
 pub fn random_case(seed: u64, stmts: &[String]) -> Case {
+    case(format!("placed-random/{seed}"), stmts)
+}
+
+/// A program as the case `script`.
+pub(super) fn case(script: String, stmts: &[String]) -> Case {
     Case {
-        script: format!("placed-random/{seed}"),
+        script,
         inline: Some(format!("{}\n", stmts.join("\n"))),
         files: BTreeMap::new(),
         setup: Vec::new(),
@@ -82,7 +87,7 @@ pub fn random_case(seed: u64, stmts: &[String]) -> Case {
 }
 
 /// What a loop holds beside `l`, `m` and its number.
-const HELD: [&str; 4] = [
+pub(super) const HELD: [&str; 4] = [
     "roll t = 0",
     "roll s = \"\"",
     "roll g = [[1, 2], [3, 4], [5, 6]]",
@@ -94,7 +99,7 @@ const LEFT: &str = "exhale t, s, g, v, l, m";
 
 /// What a value is, as far as a function's text says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(super) enum Kind {
     /// A list of numbers, most often.
     List,
     /// A map with the fields `a`, `b`, `l` and `s`, most often.
@@ -107,27 +112,27 @@ enum Kind {
     Any,
 }
 
-struct Function {
+pub(super) struct Function {
     name: String,
     takes: Vec<Kind>,
     gives: Kind,
 }
 
-struct Gen {
-    rng: Rng,
-    functions: Vec<Function>,
-    locals: u32,
+pub(super) struct Gen {
+    pub(super) rng: Rng,
+    pub(super) functions: Vec<Function>,
+    pub(super) locals: u32,
 }
 
 /// The names in reach, each with what it is.
-type Names = Vec<(String, Kind)>;
+pub(super) type Names = Vec<(String, Kind)>;
 
 impl Gen {
-    fn one_of<'s>(&mut self, of: &[&'s str]) -> &'s str {
+    pub(super) fn one_of<'s>(&mut self, of: &[&'s str]) -> &'s str {
         of[self.rng.below(of.len() as u64) as usize]
     }
 
-    fn number_text(&mut self) -> String {
+    pub(super) fn number_text(&mut self) -> String {
         match self.rng.below(14) {
             0..=8 => self.rng.below(8).to_string(),
             9 | 10 => self.one_of(&["0.5", "1.25", "(-2.0)"]).to_string(),
@@ -139,7 +144,7 @@ impl Gen {
     }
 
     /// A list as a program is given it: numbers, and now and then another kind.
-    fn list(&mut self) -> String {
+    pub(super) fn list(&mut self) -> String {
         let n = 1 + self.rng.below(6);
         let odd = self.rng.chance(25);
         let items: Vec<String> = (0..n)
@@ -155,7 +160,7 @@ impl Gen {
 
     /// A map as a program is given it: its fields in one order or another, and
     /// now and then without one.
-    fn map(&mut self) -> String {
+    pub(super) fn map(&mut self) -> String {
         let a = self.number_text();
         let b = self.number_text();
         let l = self.list();
@@ -168,7 +173,7 @@ impl Gen {
     }
 
     /// A name of `kind` in reach, or one of any.
-    fn name(&mut self, names: &Names, kind: Kind) -> Option<String> {
+    pub(super) fn name(&mut self, names: &Names, kind: Kind) -> Option<String> {
         let these: Vec<&String> = names
             .iter()
             .filter(|(_, k)| *k == kind)
@@ -179,7 +184,7 @@ impl Gen {
     }
 
     /// An int: the loop's number where there is one, or a small one.
-    fn whole(&mut self, names: &Names) -> String {
+    pub(super) fn whole(&mut self, names: &Names) -> String {
         let turn = names.iter().any(|(name, _)| name == "i");
         match turn && self.rng.chance(60) {
             true => "i".to_string(),
@@ -234,7 +239,7 @@ impl Gen {
         }
     }
 
-    fn truth(&mut self, names: &Names, depth: u32) -> String {
+    pub(super) fn truth(&mut self, names: &Names, depth: u32) -> String {
         let d = depth.saturating_sub(1);
         match self.rng.below(10) {
             0..=5 => {
@@ -255,7 +260,7 @@ impl Gen {
     }
 
     /// A value of `kind`.
-    fn value(&mut self, kind: Kind, names: &Names, depth: u32) -> String {
+    pub(super) fn value(&mut self, kind: Kind, names: &Names, depth: u32) -> String {
         let d = depth.saturating_sub(1);
         let own = self.name(names, kind);
         if depth > 0 && self.rng.chance(20) {
@@ -322,7 +327,7 @@ impl Gen {
         Some(self.call_of(at, names, depth))
     }
 
-    fn call_of(&mut self, at: usize, names: &Names, depth: u32) -> String {
+    pub(super) fn call_of(&mut self, at: usize, names: &Names, depth: u32) -> String {
         let (name, takes) = {
             let f = &self.functions[at];
             (f.name.clone(), f.takes.clone())
@@ -340,7 +345,7 @@ impl Gen {
     }
 
     /// A small function, which may call the ones before it and itself.
-    fn function(&mut self) -> String {
+    pub(super) fn function(&mut self) -> String {
         const KINDS: [Kind; 8] = [
             Kind::List,
             Kind::List,
@@ -408,7 +413,7 @@ impl Gen {
     }
 
     /// A statement of a small function.
-    fn step(&mut self, names: &mut Names, gives: Kind) -> String {
+    pub(super) fn step(&mut self, names: &mut Names, gives: Kind) -> String {
         match self.rng.below(16) {
             0..=2 => {
                 self.locals += 1;
@@ -432,7 +437,7 @@ impl Gen {
     }
 
     /// A statement that changes something.
-    fn change(&mut self, names: &Names, depth: u32) -> String {
+    pub(super) fn change(&mut self, names: &Names, depth: u32) -> String {
         let list = self.name(names, Kind::List);
         let map = self.name(names, Kind::Map);
         let by = self.number(names, depth);

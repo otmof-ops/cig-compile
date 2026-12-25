@@ -1,0 +1,82 @@
+# What a closure captured: read and written by it, by another closure on the
+# same variable, and by the function whose loop calls them.
+pull counter(start, by) {
+  roll n = start
+  snuff [pack() {
+    n = n + by
+    snuff n
+  }, pack() => n, pack(x) {
+    n = x
+  }]
+}
+pull run(up, now, put, turns) {
+  roll seen = []
+  for i in 0..turns {
+    up()
+    if i % 4 == 3 {
+      put(i)
+    }
+    seen.push(up() + now())
+  }
+  snuff seen
+}
+stick a = counter(0, 1)
+stick b = counter(100, 7)
+exhale run(a[0], a[1], a[2], 9)
+exhale run(b[0], b[1], b[2], 5)
+# One of each: the variables are not the same.
+exhale run(a[0], b[1], a[2], 5)
+exhale a[1](), b[1]()
+
+# The loop is in a closure on the variables the others write.
+pull shared(rows) {
+  roll last = 0
+  roll all = rows
+  stick note = pack(x) {
+    last = x
+    all.push(x)
+    if all.len() > 6 {
+      all = [x]
+    }
+  }
+  stick at = pack(i) => all[i % all.len()]
+  snuff pack(n) {
+    roll t = 0
+    for i in 0..n {
+      note(i * 3)
+      t += last + all[0] + at(i) + all.len()
+    }
+    snuff [t, last, all]
+  }
+}
+stick work = shared([1, 2])
+exhale work(5), work(8), work(0)
+
+# A list and a map in a closure, and a closure that makes closures.
+pull book() {
+  stick entries = {count: 0, log: []}
+  snuff pack(what) {
+    entries.count += 1
+    entries.log.push("${entries.count}:${what}")
+    snuff entries
+  }
+}
+stick write = book()
+for w in ["a", "b", "c"] {
+  exhale write(w).count
+}
+exhale write("d")
+pull adders(n) {
+  roll out = []
+  for i in 0..n {
+    out.push(pack(x) => x + i * 10)
+  }
+  snuff out
+}
+roll t = 0
+for f in adders(6) {
+  for k in 0..3 {
+    t += f(k)
+  }
+}
+exhale t
