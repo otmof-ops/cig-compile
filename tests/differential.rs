@@ -1054,6 +1054,12 @@ fn suite() {
         && filter.is_empty()
         && !only_budgets
         && warmed != WarmedWay::SelfOnly;
+    // The runs of a program say what it closed: under `DIFF_WARMED=only` the
+    // programs are built and none is run.
+    let closing_floor = match warmed {
+        WarmedWay::Only => 0,
+        _ => profile_floors.closing,
+    };
     if profiles_floored {
         for (side, count, floor, did) in [
             (
@@ -1095,7 +1101,7 @@ fn suite() {
             (
                 profiled::Side::Plan,
                 tally.profiled_own.closing,
-                profile_floors.closing,
+                closing_floor,
                 "had a build the plan made from a profile that lies about one held guess close a resume point in a run",
             ),
             (
@@ -1265,7 +1271,7 @@ fn suite() {
                 profile_floors.planned,
                 tally.profiled_own.closed_builds,
                 tally.profiled_own.closing,
-                profile_floors.closing
+                closing_floor
             );
         }
     }
