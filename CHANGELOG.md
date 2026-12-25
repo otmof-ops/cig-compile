@@ -5,16 +5,108 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **cig's own back end makes aarch64's code too** (#144, its O4), where it is
-  asked for: `--backend own`, `CIG_BACKEND=own` or `cig config backend own`.
-  Cranelift makes it there by itself until cig's own has passed on aarch64 what
-  it passed on x86-64 (decision 0016).
+- **`type_of(x) == "int"` is a compare of a tag in machine code**
+  (otmof-ops/cig-script#339, step C3; decision 0022, section 5). A check that a
+  `.cigar` file's types leave at run time is written out that way, and so is
+  any script's own test of a type. The runtime made a text for it, loaded
+  another and compared the two; a body stored every register it held for each.
+  - The comparison reads the value's tag, and the call of `type_of` is not made
+    where nothing else reads its text. Where the value's type is known the
+    check is a constant. `!=`, `or`, a check as a value and a check in a loop
+    are covered; a name that is kept and read again is a text as before.
+  - A small function with a check in front is written where a loop calls it
+    (decision 0017): the `cough` behind the check is not counted among its
+    instructions, and is the VM's to raise where an argument fails the check.
+  - A script's own `type_of` is called as it was. Steps are counted as they
+    were, and a program's bytecode is unchanged.
+- **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
+  decision 0023), as on x86-64. On an ARM machine none of 62 programs is slower
+  than with Cranelift, built or warmed, 37 and 35 are faster, and the mean is
+  0.96 of the time; compiling takes 0.61. `--backend cranelift` is still there.
+- **Straight code keeps its variables in registers** (#144, its O5; decision
+  0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
+  an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
+- **`back-end-gate.yml` measures a back end where its default is decided**: how
+  fast its code is and how long it takes to make, on an x86-64 and an ARM runner,
+  and hours of random functions on both.
+- **cig's own back end makes aarch64's code too** (#144, its O4).
   - It has its own encoder, held to what GNU `as` makes of 8,028 instructions,
     and the pass, the loops' registers and the checks of x86-64's.
   - Random functions of the IR are held to the interpreter of the IR as on
     x86-64: what they return, what they leave in memory, every call they make.
   - The differential suite compiles every row on aarch64 with both back ends, as
     it does on x86-64.
+- **A function that makes functions is written where a loop calls it**
+  (otmof-ops/cig-script#339, step 4c; decision 0018, section 7). `counter(i)`
+  that gives back `pack() => n + 1` was a call in every turn. What the new
+  function captures are registers of its maker, so the runtime can make it with
+  no frame, and both the maker and what it made are in the loop's machine code.
+  `closures` takes 0.535 of the cycles it took. A maker that hands on what it
+  captured itself stays a call.
+- **`cig-cherry --try <I>` puts one function's body into the answer whatever
+  pays** (otmof-ops/cig-script#339; decision 0021). The rule of volume is a
+  model, and a function it refuses may be faster compiled all the same. cig
+  names one, has it built, and times it against its bytecode inside a run.
+  - The body is the plan's where the plan has one, with a way in at each loop,
+    and the one `--rule every` gives otherwise. It gets no typed entry, and
+    every other byte of the answer is what it is without `--try`.
+  - A function whose record in the profile says that a trial found it faster
+    is compiled whatever the rule of volume says, typed entries included.
+  - `--versions` has the line `try 1`, and `--report` a line for the function.
+    Profiles are format 4.
+- **A profile of declared types is not read as a run's** (otmof-ops/cig-script#339,
+  step C3; decision 0022, section 4). A profile that runs recorded has a record
+  wherever a run came, and the generator takes things from one that is missing.
+  A declared profile has records only where types are declared. Two such
+  readings were wrong for it beside the division fixed before: a field with no
+  record lost the look for earlier shapes that an untyped build gives a field in
+  a loop, and a call in a function's straight code was written in place as if
+  the module's runs were known (four bodies more in each typed port). The build
+  now compiles through `cig_codegen::script_section_declared`, which plans every
+  function as with no profile and compiles the records in as guesses. Test:
+  `a_declared_profile_says_nothing_where_it_has_no_record`. The decision has
+  the table of every place that reads a missing record.
+
+- **What a `.cigar` file declares reaches the back end** (otmof-ops/cig-script#339,
+  step C3; #34, S5; decision 0022). A program a build makes has no runs behind
+  it, so its machine code asked at each use what a list's element or a record's
+  field is. A `.cigar` file says those types, and until now they were checked
+  and lowered away. Now each is compiled as a guess, the way a profile's are:
+  the code compares the value's type where the value is made, holds it in a
+  machine register on that type, and goes on in the bytecode at that
+  instruction when it is another. Nothing relies on a declared type: mild code
+  that puts a text into a `List<Int>` through an untyped function, and a checker
+  that is wrong, cost a compare and change no result.
+  - `cigcompile::declared` writes what cigar's checker knows
+    (`cigarscript::prepare::Prepared::types`) as the operand records of a
+    profile of the module. The code generator learned nothing new: it compiles
+    from that profile as it does from a run's.
+  - A program compiled so carries the profile in a section of its own,
+    `guesses`, not required and never read by a runtime; `cigcompile verify`
+    compiles the program again from it. Where no guess reaches a compiled
+    function there is no section and the code is what no profile gives.
+  - `cigcompile build --json` says `native.guessed`, how many functions have a
+    guess from a declared type, and the program's record says `guessed`.
+  - `CIGCOMPILE_DECLARED=0`, for the compiler's own tests and measurements,
+    builds without them.
+  - **Held by** `tests/cigar_corpus.rs`: every program with the guesses in its
+    code, every program with a guess built a second time from types that all
+    lie (`declared::lying`), and six by-hand programs, five of whose types lie
+    at run time (in a loop, in a function in place, in the middle of a burn),
+    all held to `cigar run`. `src/declared.rs` has the rows-to-records tests, and
+    `tests/cigar.rs` the build, the record, the section and `verify`.
+  - `bench/typed/` has `nbody`, `spectral`, `fannkuch`, `sieve`, `mandel` and a
+    loop over records as `.cigar` files with their types written, each printing
+    what its `.cig` file prints; `tests/typed_bench.rs` builds them for the
+    measurement in the decision.
+  - **What it gives is not settled** (the decision's table). As a `.cigar` file
+    lowers today the guesses change nothing that can be measured, because a
+    typed function's own checks are the whole cost. With those checks taken out
+    by hand, two programs gain (fannkuch 0.89, nbody 0.94 of the same program
+    without the types), one loses (records 1.08), and spectral is 9 times
+    slower: its native code is given up, though every guess in it is true. That
+    is open.
+
 - **A `.cigar` file's program is held to `cigar run`** (otmof-ops/cig-script#339,
   step C1). `cigar run` is the reference for a `.cigar` file as `cig run` is for
   a script, and there is one way into the back end: the file is lowered to what

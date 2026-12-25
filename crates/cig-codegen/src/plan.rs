@@ -739,6 +739,16 @@ pub(crate) struct Ring {
     pub weighed: Weighed,
 }
 
+#[cfg(test)]
+impl Plan {
+    /// This plan with the instruction at `pc` in a stretch, whatever it was
+    /// weighed as: for a test of what reads a plan an instruction at a time.
+    pub(crate) fn with_a_stretch_at(mut self, pc: u32) -> Plan {
+        self.how.insert(pc, How::Stretch);
+        self
+    }
+}
+
 impl Plan {
     /// Who runs the instruction at `pc`.
     pub(crate) fn how(&self, pc: u32) -> How {

@@ -214,6 +214,7 @@ use crate::ir::{
 use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
+use crate::names::{self, Named};
 use crate::ops::{self, Answer};
 use crate::paths::{self, Access, Loan, Path, Paths, Root};
 use crate::plan::{self, Class, How, Plan, Weight};
@@ -545,7 +546,15 @@ pub fn bodies_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
-    bodies_but(module, rule, arch.into(), mode, profile, &BTreeSet::new())
+    bodies_but(
+        module,
+        rule,
+        arch.into(),
+        mode,
+        profile,
+        &BTreeSet::new(),
+        false,
+    )
 }
 
 /// What is known of the frames there will be, by their function's index in
@@ -561,6 +570,13 @@ pub(crate) struct Frames<'a> {
     /// guess is held or not. The frame is somewhere in a loop, on bytecode,
     /// and that is where it can go over (cig-script's decision 0015).
     pub running: &'a BTreeSet<u32>,
+    /// The profile is of what a file declares, not of a run
+    /// (`cigcompile::declared`): it says what types operands are declared
+    /// to have, and nothing of where a run went or how often. So nothing
+    /// is taken from its having no record somewhere: a function is
+    /// planned as with no profile ([`Stands::seen`]), and the guesses its
+    /// records give are compiled into that plan.
+    pub declared: bool,
 }
 
 /// [`bodies_from`], with no body for the functions of `entered`
@@ -572,9 +588,14 @@ pub(crate) fn bodies_but(
     mode: Mode,
     profile: Option<&Profile>,
     entered: &BTreeSet<u32>,
+    declared: bool,
 ) -> Result<Bodies, Error> {
     let running = &BTreeSet::new();
-    let frames = Frames { entered, running };
+    let frames = Frames {
+        entered,
+        running,
+        declared,
+    };
     bodies_knowing(module, rule, to, mode, profile, &ops::answer, frames, None)
 }
 
@@ -641,7 +662,11 @@ pub fn bodies_declining(
         false => ops::answer(op),
     };
     let (entered, running) = (&BTreeSet::new(), &BTreeSet::new());
-    let frames = Frames { entered, running };
+    let frames = Frames {
+        entered,
+        running,
+        declared: false,
+    };
     bodies_knowing(module, rule, arch.into(), mode, None, &knows, frames, None)
 }
 
@@ -706,7 +731,9 @@ fn bodies_knowing(
             continue;
         }
         let runs = frames.running.contains(&func);
-        let seen = profile.is_some();
+        // A profile of declared types is no run's: it has no record where
+        // nobody declared a type, and that says nothing of a run.
+        let seen = profile.is_some() && !frames.declared;
         if frames.entered.contains(&func) && !runs {
             report.push(left(
                 "every call of it in the module goes to its typed entry, so it gets no body"
@@ -1382,7 +1409,9 @@ struct Stands {
     top: bool,
     /// It has a frame now ([`Frames::running`]).
     runs: bool,
-    /// A profile of such runs was kept.
+    /// A profile of such runs was kept: one that runs recorded, which has
+    /// a record wherever a run came. A profile of declared types is not
+    /// one ([`Frames::declared`]).
     seen: bool,
 }
 
@@ -1594,7 +1623,10 @@ fn classes(
         // the profile's record says has operands the form does
         // not cover: weighed as what it is told to be. The code is
         // the same, and with no record nothing is told.
-        if matches!(c, Class::Guess(_) | Class::Index(_) | Class::Quick { .. }) {
+        // (A check of a value's type compares no text, whatever a record
+        // says its comparison saw: [`crate::names`].)
+        let tellable = matches!(c, Class::Guess(_) | Class::Index(_) | Class::Quick { .. });
+        if tellable && flow.names.at(d.pc).is_none() {
             if let Some(told) = guess::told(d, sites) {
                 c = Class::Told(told);
             }
@@ -1746,7 +1778,11 @@ fn compile_one(
             "register {r} is held at pc {pc}, where a push reads the frame"
         ));
     }
-    let stores = stores_at(f, &code, &plan, &pushes);
+    let left_out = checks_left_out(flow, &plan);
+    if let Some(pc) = left_out.iter().find(|pc| pushes.dropped.contains(pc)) {
+        return Err(format!("the instruction at pc {pc} is left out twice"));
+    }
+    let stores = stores_at(f, &code, &plan, &pushes, &left_out);
     let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
 
     // `fn(ctx: *mut Context, at: u32) -> u64`.
@@ -1850,7 +1886,9 @@ fn compile_one(
     // code fails: a call, a text or a list made, a method.
     let of_the_runtime = code.iter().flatten().filter(|d| {
         let class = class_of(f, flow, &types, &code, d);
-        plan.how(d.pc) != How::Native || matches!(class, Class::Quick { .. } | Class::Push)
+        // What stands in front of a check's comparison and is not left out.
+        let asked = flow.names.ahead_at(d.pc).is_some() && !left_out.contains(&d.pc);
+        plan.how(d.pc) != How::Native || asked || matches!(class, Class::Quick { .. } | Class::Push)
     });
     let spans = plan::loop_spans(&code);
     let quiet = keeper::quiet(&spans, of_the_runtime.map(|d| d.pc));
@@ -1968,6 +2006,7 @@ fn compile_one(
         lent: &lent,
         lent_before: &lent_before,
         pushes: &pushes,
+        left_out: &left_out,
         profiled: stands.seen,
         distance: None,
         broken: None,
@@ -2532,6 +2571,9 @@ struct Emit<'a> {
     lent_before: &'a BTreeMap<u32, Vec<usize>>,
     /// The copies a `push` does without ([`crate::pushes`]).
     pushes: &'a Pushes,
+    /// The instructions in front of a check's comparison that are left out
+    /// ([`checks_left_out`]).
+    left_out: &'a BTreeSet<u32>,
     /// The body is compiled from what runs of the script saw.
     profiled: bool,
     /// Where a field lies in its map, in the forms that find it in one of two
@@ -4108,6 +4150,97 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// [`Emit::quick_form`] for an instruction that is classed as one with
+    /// nothing to ask ([`class_of`]) and is the runtime's all the same: the
+    /// `callb` and the `loadk` of a check whose comparison is not machine
+    /// code in the same block ([`checks_left_out`]). The runtime is asked
+    /// first, as for any instruction of their kind.
+    fn asked_form(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+        let join = b.create_block();
+        self.fall_back_as(b, d, join, false)?;
+        b.switch_to_block(join);
+        Ok(())
+    }
+
+    /// Whether `tag`, the tag of a value, is one of the tags from `first` to
+    /// `last`: one compare. The tags of a name follow one another
+    /// ([`Named::run`]).
+    fn one_of(&self, b: &mut Builder, tag: Value, (first, last): (u8, u8)) -> Value {
+        if first == last {
+            return b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(first));
+        }
+        let from_first = b.ins().iadd_imm_s(tag, -i64::from(first));
+        let more = i64::from(last - first);
+        b.ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, from_first, more)
+    }
+
+    /// The comparison `d` that ends a check of a value's type by its name
+    /// ([`crate::names`]): `type_of(x) == "int"` is whether the tag of `x`
+    /// is an int's. A constant where the type of `x` is known; one compare
+    /// of the tag in the frame otherwise. Neither the name nor the text is
+    /// read, so it is the same whoever ran the instructions in front of it.
+    ///
+    /// An `eqj` and a `nej` write nothing and fail for nothing. An `eqk`
+    /// writes its bool, over a register the runtime can always free (none
+    /// of a check carries a cell); were it ever not to, the body leaves in
+    /// front of the check, where nothing of it has been written, or in
+    /// front of the comparison where the instructions before it were run.
+    fn name_is(&mut self, b: &mut Builder, d: &DecodedInstr, named: Named) -> Result<(), String> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let holds = match named.of {
+            Operand::Reg(r) => {
+                let r = u32::from(r);
+                match self.operand(b, pc, r) {
+                    Opd::Reg(r) => match named.run() {
+                        Some(run) => {
+                            let tag = self.tag(b, r);
+                            self.one_of(b, tag, run)
+                        }
+                        // A text that is no kind's name.
+                        None => b.ins().iconst(types::I8, 0),
+                    },
+                    x => {
+                        let tag = tag_known(x).ok_or("a known operand with no tag")?;
+                        b.ins().iconst(types::I8, i64::from(named.holds_for(tag)))
+                    }
+                }
+            }
+            Operand::Const(k) => {
+                let k = self.f.constants.get(k as usize);
+                let tag = k.map(names::tag_of_constant);
+                let tag = tag.ok_or("a check of a constant the function does not have")?;
+                b.ins().iconst(types::I8, i64::from(named.holds_for(tag)))
+            }
+        };
+        let join = b.create_block();
+        if d.op != Op::EQK {
+            let jumps = match named.jumps(d, true) {
+                Some(true) => holds,
+                Some(false) => b.ins().bxor_imm_s(holds, 1),
+                None => return Err(format!("{:?} ends no check", d.op)),
+            };
+            self.branch(b, d, jumps, join)?;
+            b.switch_to_block(join);
+            return Ok(());
+        }
+        let out = b.create_block();
+        let v = b.ins().uextend(types::I64, holds);
+        self.over(b, pc, d.a, out);
+        self.write(b, pc, next, d.a, Opd::Bool(v));
+        b.ins().jump(join, &[]);
+        b.switch_to_block(out);
+        b.set_cold_block(out);
+        let back_to = match self.left_out.contains(&named.first) {
+            true => named.first,
+            false => pc,
+        };
+        self.leave(b, back_to);
+        self.filled = false;
+        b.switch_to_block(join);
+        Ok(())
+    }
+
     fn flush_steps(&self, b: &mut Builder) {
         let ctx = b.use_var(self.ctx);
         let s = b.use_var(self.steps);
@@ -5157,6 +5290,17 @@ impl Emit<'_> {
         // cover (an overflow, a zero divisor) the runtime's fast path
         // does not either.
         let proven = class_of(self.f, self.flow, self.types, self.code, d) == Class::Sure;
+        self.fall_back_as(b, d, join, proven)
+    }
+
+    /// [`Emit::fall_back_here`], for a form that is `proven` or not.
+    fn fall_back_as(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        join: Block,
+        proven: bool,
+    ) -> Result<(), String> {
         // What a call in place captured is no business of `quick`'s: it knows
         // the body's own frame.
         let at = self.from(d.pc);
@@ -5310,7 +5454,7 @@ impl Emit<'_> {
     /// wrote was read back and compared where it came back
     /// ([`Emit::after_run`]), so that path goes on past it.
     fn inline(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
-        if self.pushes.dropped.contains(&d.pc) {
+        if self.pushes.dropped.contains(&d.pc) || self.left_out.contains(&d.pc) {
             return Ok(());
         }
         let next = d.pc + d.width;
@@ -5389,6 +5533,14 @@ impl Emit<'_> {
     fn form(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let next = pc + d.width;
+        if let Some(named) = self.flow.names.ended_at(pc).copied() {
+            return self.name_is(b, d, named);
+        }
+        if self.flow.names.ahead_at(pc).is_some() {
+            // In front of a comparison that the interpreter runs: the
+            // runtime's, as with no check.
+            return self.asked_form(b, d);
+        }
         match d.op {
             Op::NOP => Ok(()),
             Op::JMP | Op::LOOP => {
@@ -6522,6 +6674,7 @@ fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
         | Op::INTERP_L
         | Op::LISTOF
         | Op::MAPOF
+        | Op::CLOSURE
         | Op::CELLGET => true,
         _ => false,
     }
@@ -6530,18 +6683,37 @@ fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// Whether the instruction at a pc of the body `plan` lays out finds and
 /// leaves every held register in the frame: what asks the runtime does, and
 /// so does what the interpreter runs, a stretch or what the body leaves to the
-/// VM's own loop. What is left out ahead of a `push` asks nobody.
+/// VM's own loop. What is left out ahead of a `push` asks nobody, nor does
+/// what is left out in front of a check's comparison (`left_out`:
+/// [`checks_left_out`]).
 fn stores_at<'a>(
     f: &'a BcFunction,
     code: &'a [Option<DecodedInstr>],
     plan: &'a Plan,
     pushes: &'a Pushes,
+    left_out: &'a BTreeSet<u32>,
 ) -> impl Fn(u32) -> bool + Copy + 'a {
     move |pc| {
         let d = code.get(pc as usize).copied().flatten();
         let asks = |d| plan.how(pc) != How::Native || asks(f, &d);
-        !pushes.dropped.contains(&pc) && d.is_some_and(asks)
+        !pushes.dropped.contains(&pc) && !left_out.contains(&pc) && d.is_some_and(asks)
     }
+}
+
+/// The instructions in front of a check's comparison that machine code
+/// leaves out ([`crate::names`]): those of each check that the plan has as
+/// machine code whole and in one block. The plan answers an instruction at
+/// a time, so a check can be the interpreter's in part; its `callb` and its
+/// `loadk` are the runtime's then, as they are of no check.
+fn checks_left_out(flow: &Flow, plan: &Plan) -> BTreeSet<u32> {
+    let whole = |named: &&Named| {
+        let behind = named.load.into_iter().chain([named.last]);
+        let native = named.ahead().chain([named.last]);
+        native.into_iter().all(|pc| plan.how(pc) == How::Native)
+            && behind.into_iter().all(|pc| !plan.leaders.contains(&pc))
+    };
+    let checks = flow.names.all().filter(whole);
+    checks.flat_map(Named::ahead).collect()
 }
 
 /// The registers whose place in the frame may not have their value, in the
@@ -6840,6 +7012,15 @@ fn class_of(
     // The runtime runs an instruction where the frame stands when none of
     // the registers it names can carry a cell, which holds here.
     let quick = |moves: bool, direct: bool| Class::Quick { moves, direct };
+    // A check of a value's type by its name ([`crate::names`]): the
+    // comparison is a compare of a tag, which fails for no value, and what
+    // stands in front of it is left out where the check is machine code.
+    if flow.names.at(d.pc).is_some() {
+        return match d.op {
+            Op::EQK => dst(d.a),
+            _ => Class::Sure,
+        };
+    }
     match d.op {
         Op::NOP | Op::JMP | Op::LOOP | Op::STEPS => Class::Sure,
         Op::LOADNULL | Op::LOADBOOL | Op::LOADINT => dst(d.a),
@@ -6986,7 +7167,7 @@ fn class_of(
         // What the function captured, read and written where it lies: most
         // often it owns no memory, or is on the way to a value that does not.
         Op::GETUP | Op::SETUP => Class::Guess(70),
-        Op::NEWLIST | Op::NEWMAP | Op::INTERP => quick(false, false),
+        Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),
         // The square root of a number: most often of one not below
@@ -7180,8 +7361,71 @@ mod scratch {
         let types = typed::infer_with(f, &flow, seeds);
         let live = live::live(f, &flow);
         let pushes = Pushes::default();
-        let stores = stores_at(f, &laid.code, &laid.plan, &pushes);
+        let left_out = checks_left_out(&flow, &laid.plan);
+        let stores = stores_at(f, &laid.code, &laid.plan, &pushes, &left_out);
         unstored_in(&flow, &types, &laid.code, &laid.plan, &live, mode, stores)
+    }
+
+    /// What stands in front of a check's comparison is left out where the
+    /// plan has the whole check as machine code. The plan answers an
+    /// instruction at a time: with any of the three in a stretch nothing is
+    /// left out, and the comparison would read a name nobody made.
+    #[test]
+    fn a_check_is_left_out_whole_or_not_at_all() {
+        // 0 callb.l R1, type_of, [R0]; 1 loadk R2, "int"; 2 eqj R1, R2 -> 5;
+        // 3 loadint R3, 0; 4 ret R3; 5 loadint R3, 1; 6 ret R3.
+        let type_of = cigscript::stdlib::builtin_index("type_of").expect("a builtin") as u8;
+        let mut f = function(
+            4,
+            vec![
+                Instr::abc(Op::CALLB_L, 1, type_of, 0),
+                Instr::abx(Op::LOADK, 2, 0),
+                Instr::abc(Op::EQJ, 1, 2, 2),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("int".into())];
+        f.lists = vec![vec![Operand::Reg(0)]];
+        let flow = flow::flow(&f).expect("flows");
+        assert_eq!(flow.names.all().count(), 1);
+        let (sites, marks) = (Sites::default(), Marks::default());
+        let stands = Stands {
+            top: false,
+            runs: false,
+            seen: false,
+        };
+        let laid = lay_out(
+            &f,
+            &flow,
+            Mode::Promoted,
+            Rule::Every,
+            stands,
+            &sites,
+            &marks,
+        );
+        let plan = laid.expect("lays out").plan;
+        assert_eq!(checks_left_out(&flow, &plan), BTreeSet::from([0, 1]));
+        for pc in [0, 1, 2] {
+            let plan = plan.clone().with_a_stretch_at(pc);
+            assert_eq!(checks_left_out(&flow, &plan), BTreeSet::new(), "pc {pc}");
+        }
+        // Nor where a block starts inside it.
+        let mut cut = plan.clone();
+        cut.leaders.push(2);
+        assert_eq!(checks_left_out(&flow, &cut), BTreeSet::new());
+        // An instruction that is left out stores nothing, and one that is
+        // not asks the runtime as any `callb` and any text does.
+        let pushes = Pushes::default();
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let left_out = checks_left_out(&flow, &plan);
+        let stores = stores_at(&f, &code, &plan, &pushes, &left_out);
+        assert_eq!([0, 1, 2].map(stores), [false, false, false]);
+        let none = BTreeSet::new();
+        let stores = stores_at(&f, &code, &plan, &pushes, &none);
+        assert_eq!([0, 1, 2].map(stores), [true, true, false]);
     }
 
     /// A loop that asks the runtime at each turn (a list made of its

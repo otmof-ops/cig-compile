@@ -152,9 +152,11 @@ One machine is finished before the next is begun. That is what the studies of ot
 
   An emulator cannot say how fast it is, and forgives two things a processor does not: a stack pointer that is not on sixteen bytes, and code that is run before the instruction cache knows of it. So it is made where it is asked for, CI runs it on an ARM machine beside Cranelift's from here on, and section 9's gates decide the switch: `ci/back-ends.py` measures them, and the workflow `back-end-gate.yml` runs it on an ARM machine.
 
+- **Straight code keeps registers too** (2026-12-26, both machines). Section 4's pass gave registers to loops alone, and the code in no loop read each variable from the stack in every block. A processor that hands a store's value to the next load for nothing hides that, and others do not: on an ARM machine three programs that are one long chain of sums took 1.07 to 1.15 of Cranelift's time. A variable that eight blocks in no loop use, for each place the function can be entered at, has a register there now, one that a call leaves as it was and no loop has for another variable. The three take 0.97 to 0.98 of Cranelift's time on that machine and 0.79 to 0.93 of what they took on an Intel one; what has no such code runs the instructions it ran.
+
 ### 9. The gates are #144's
 
-Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them: [0016](0016-our-own-on-x86-64.md). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)), and so has aarch64 Linux ([0023](0023-our-own-on-aarch64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
 
 **What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 

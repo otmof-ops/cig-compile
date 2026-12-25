@@ -117,12 +117,12 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::GETUP
         | Op::SETUP
         | Op::CELLGET
+        | Op::CLOSURE
         | Op::STEPS => Answer::Inline,
         Op::LOADG
         | Op::POW
         | Op::POWK
         | Op::ITERPREP
-        | Op::CLOSURE
         | Op::CELLNEW
         | Op::CELLSET
         | Op::TRY_ENTER

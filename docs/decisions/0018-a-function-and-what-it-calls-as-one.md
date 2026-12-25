@@ -38,7 +38,7 @@ What a call gives is handed over in the same spirit: the callee's register is mo
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no closure, no loop. It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a `try` or a burn, has no calls in place.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a `try` or a burn, has no calls in place.
 
 ### 5. What the plan weighs
 
@@ -54,6 +54,14 @@ Two rules follow, each from a defect the suites found:
 
 - A register that the one function takes to hold a number, and the function by itself does not, is freed where a body is entered. An argument that a call had there would otherwise be written over and never freed.
 - Whether a register is read again is asked by each way a jump goes, and not of the instruction as a whole. A loop's variable is written where the loop goes on and not where it ends. Asked of the whole instruction, a register counts as read again when nobody reads it, and a body would look for a number in it that only a callee's machine code puts there.
+
+### 7. A function that makes functions (2026-12-26)
+
+At first a function with another one declared in it stayed a call. Nothing in its frame asks for that. What a function value captures is a copy of what a register holds: a variable that is written after it was captured lies in a cell, and a function with cells is a call as before. So the runtime makes the value from the registers of a call in place, in its quick way, as it makes a list there. What is captured is shown in its registers first, and that includes an argument that is lent.
+
+One thing only a frame has: what the maker captured itself. A function that hands such a variable on to one it makes stays a call.
+
+`closures` makes a function in each of its 100,000 turns and calls it. Warmed, it takes 0.535 of the cycles and 0.510 of the instructions it took, since both calls are in the loop's machine code now. The seven other programs measured with it are where they were (0.99 to 1.01).
 
 ## What it gives
 
@@ -97,6 +105,7 @@ Its 144 calls in place are nearly all in functions that a run of `help` does not
 
 - `tests/corpus/placed/`: a script for each edge (every way to fail, caught in the caller, further out and by nobody; arguments of other kinds; ways out early; a budget that ends at any step; calls nested to the limit and one past it), through every build the suite makes.
 - `DIFF_PLACED_RANDOM`: random programs whose loops call small functions on lists, maps and texts that change under them.
+- `tests/corpus/through/made.cig` and the loops of `DIFF_THROUGH_RANDOM` make functions, and call them at once, later, and in another loop.
 - Native code that comes at any step of a run, and is left and gone back to after any number of steps: that is where a body meets a frame the bytecode left in the middle of a call.
 - The audited build looks at every register it takes for granted, at every place a store was left out, and at every view it kept. Both rules of section 6 come from it.
 - The one function is bytecode, so the VM runs it in the crate's own tests, beside the functions it was made from.

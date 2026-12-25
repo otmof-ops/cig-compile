@@ -9,13 +9,18 @@
 //! may be others: those are the loops inside. A block belongs to the
 //! innermost one it is in, and the blocks of one loop have the same
 //! variables in the same registers. That is a [`Region`]. Region 0 is the
-//! code in no loop, which keeps none.
+//! code in no loop.
 //!
 //! **Innermost first.** A loop gives its registers to the variables it uses
 //! most, a use in a loop inside counting for more. One that a loop inside
 //! gave a register has it here too where it can be, so that nothing is moved
 //! between the two. A register nobody asked for inside carries what the loop
 //! around has in it.
+//!
+//! **The code in no loop comes last.** It runs once each time the function is
+//! entered, and from the place it is entered at. So a register has to be worth
+//! its store and its load there ([`WORTH`]), and it is one that no loop has
+//! for another variable.
 //!
 //! **What hardly ever runs is no use.** What is counted is what the warm
 //! blocks do. A cold block that only one region leads to has that region's
@@ -64,8 +69,28 @@ impl Machine {
     }
 }
 
+/// [`WORTH`], or what a test says it is on this thread: with one block, most
+/// functions have such registers, and as many as there are.
+fn worth() -> u32 {
+    #[cfg(test)]
+    if let Some(blocks) = tests::WORTH_HERE.get() {
+        return blocks;
+    }
+    WORTH
+}
+
 /// How often a loop inside is taken to turn for one turn of the one around.
 const TURNS: u32 = 8;
+
+/// In how many warm blocks in no loop a variable is used, for each place the
+/// function can be entered at, where it is worth a register there: a store and
+/// a load, against a load in each block that does not have it from the one
+/// before.
+const WORTH: u32 = 8;
+
+/// The same for a register that a loop has the variable in: it is stored and
+/// loaded already.
+const WORTH_KEEPING: u32 = 2;
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Region {
@@ -141,8 +166,8 @@ impl Regions {
             of,
             inner: inner.collect(),
         };
-        if loops.len() > 1 {
-            this.give_out(f, known, &loops, machine);
+        this.give_out(f, known, &loops, machine);
+        if this.all.iter().any(|region| !region.kept.is_empty()) {
             this.cold_ones(f, known);
             this.find_stale(f, known);
         }
@@ -229,19 +254,81 @@ impl Regions {
                     given.push((var, r));
                 }
             }
-            self.all[region].kept = given.clone();
-            // What a loop inside has no use for stays where it is.
-            let mut open = inside;
-            while let Some(n) = open.pop() {
-                open.extend((1..loops.len()).filter(|inner| loops[*inner].around == n));
-                for (var, r) in &given {
-                    let inner = &mut self.all[n];
-                    if inner.register(*var).is_none() && !inner.has(*r) {
-                        inner.kept.push((*var, *r));
-                    }
+            self.give(region, given, loops, inside);
+        }
+        self.give_the_rest(f, known, loops, machine, &touches);
+    }
+
+    /// The registers of `region`, and of the loops `inside` it: what one of
+    /// those has no use for stays where it is.
+    fn give(
+        &mut self,
+        region: usize,
+        given: Vec<(Variable, Any)>,
+        loops: &[Loop],
+        inside: Vec<usize>,
+    ) {
+        let mut open = inside;
+        while let Some(n) = open.pop() {
+            open.extend((1..loops.len()).filter(|inner| loops[*inner].around == n));
+            for (var, r) in &given {
+                let inner = &mut self.all[n];
+                if inner.register(*var).is_none() && !inner.has(*r) {
+                    inner.kept.push((*var, *r));
                 }
             }
         }
+        self.all[region].kept = given;
+    }
+
+    /// Registers for the code in no loop, of those a call leaves as they were.
+    fn give_the_rest(
+        &mut self,
+        f: &Function,
+        known: &Known,
+        loops: &[Loop],
+        machine: &Machine,
+        touches: &[Vec<(Variable, u32)>],
+    ) {
+        let Some(first) = known.order.first() else {
+            return;
+        };
+        let mut places = 0;
+        known.each_way(f, *first, |_| places += 1);
+        let places = places.max(1);
+        let mut blocks = vec![0u32; f.variables().len()];
+        let own = known
+            .order
+            .iter()
+            .filter(|block| self.of[block.index()] == 0);
+        for block in own.filter(|block| !f.is_cold(**block)) {
+            for (var, _) in &touches[block.index()] {
+                blocks[var.index()] += 1;
+            }
+        }
+        let inside: Vec<usize> = (1..loops.len()).filter(|n| loops[*n].around == 0).collect();
+        let mut wanted: Vec<Variable> = (0..blocks.len() as u32)
+            .map(crate::ir::variable)
+            .filter(|var| blocks[var.index()] >= worth().min(WORTH_KEEPING) * places)
+            .collect();
+        wanted.sort_by_key(|var| std::cmp::Reverse(blocks[var.index()]));
+        let mut given: Vec<(Variable, Any)> = Vec::new();
+        for var in wanted {
+            let pool = match f.variables()[var.index()] {
+                Type::F64 => machine.float_kept,
+                _ => machine.kept,
+            };
+            let free = |r: &Any| given.iter().all(|(_, x)| x != r);
+            let same = inside.iter().find_map(|n| self.all[*n].register(var));
+            let same = same.filter(|r| pool.contains(r) && free(r));
+            let alone = |r: &Any| self.all.iter().all(|region| !region.has(*r));
+            let worth = blocks[var.index()] >= worth() * places;
+            let own = || pool.iter().copied().find(|r| free(r) && alone(r));
+            if let Some(r) = same.or_else(|| worth.then(own).flatten()) {
+                given.push((var, r));
+            }
+        }
+        self.give(0, given, loops, inside);
     }
 
     /// A cold block in no loop has the registers of the only region that
@@ -384,9 +471,15 @@ fn circles(f: &Function, known: &Known, blocks: &[Block]) -> Vec<Vec<Block>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ir::{types, Builder, IntCC, Signature};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// What [`worth`] says on this thread, where a test says it.
+        pub static WORTH_HERE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
 
     /// Random functions have loops whose variables are kept, in one another
     /// too, and calls in them: what [`crate::ir`]'s tests of a back end run
@@ -401,6 +494,7 @@ mod tests {
     fn random_functions_have_loops_that_keep_their_variables() {
         for (machine, first_float) in MACHINES {
             let (mut kept, mut inside, mut floats, mut stale) = (0, 0, 0, 0);
+            let mut straight = 0;
             for seed in 0..400 {
                 for f in crate::ir::random::unit(seed) {
                     let known = known(&f);
@@ -411,6 +505,7 @@ mod tests {
                     inside += usize::from(with.clone().count() > 1);
                     floats += usize::from(with.clone().any(float));
                     stale += usize::from(with.clone().any(|region| !region.stale.is_empty()));
+                    straight += usize::from(!regions.all[0].kept.is_empty());
                     // A variable has a register of its kind, and of this
                     // machine's.
                     for (var, r) in regions.all.iter().flat_map(|region| &region.kept) {
@@ -423,7 +518,7 @@ mod tests {
                     }
                 }
             }
-            println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them");
+            println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them, {straight} in no loop");
             let (mut rejoined, mut with) = (0, 0);
             for seed in 0..4000 {
                 for f in crate::ir::random::unit(seed) {
@@ -440,6 +535,7 @@ mod tests {
             }
             println!("{rejoined} blocks rejoined, {with} with values");
             assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
+            assert!(straight > 40, "{straight}");
         }
     }
 
@@ -513,6 +609,68 @@ mod tests {
                 &vars,
                 [first, outer, inner, after, done],
             );
+        }
+    }
+
+    /// `blocks` blocks one after the other that read a variable and may leave,
+    /// in a function that is entered at `places` places.
+    fn straight(blocks: usize, places: usize) -> (Function, [Variable; 2]) {
+        let mut b = Builder::new(Signature::new(&[types::I32, types::I64], &[types::I64]));
+        let first = b.create_block();
+        let [at, n] = b.take_params(first)[..] else {
+            panic!("two of them");
+        };
+        let vars = [b.declare_var(types::I64), b.declare_var(types::I64)];
+        let chain: Vec<Block> = (0..=blocks).map(|_| b.create_block()).collect();
+        let out = b.create_block();
+        b.set_cold_block(out);
+        b.switch_to_block(first);
+        b.def_var(vars[0], n);
+        b.def_var(vars[1], n);
+        match places {
+            1 => {
+                b.ins().jump(chain[0], &[]);
+            }
+            n => b.ins().br_table(at, out, &chain[..n]),
+        }
+        for (block, next) in chain.iter().zip(&chain[1..]) {
+            b.switch_to_block(*block);
+            let v = b.use_var(vars[0]);
+            b.ins().brif(v, *next, out);
+        }
+        b.switch_to_block(chain[blocks]);
+        let v = b.use_var(vars[1]);
+        b.ins().return_(&[v]);
+        b.switch_to_block(out);
+        let v = b.use_var(vars[0]);
+        b.ins().return_(&[v]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        (f, vars)
+    }
+
+    /// A variable that many blocks in no loop read has a register there, one
+    /// that a call leaves as it was, and none where the function is entered at
+    /// so many places that each comes to few of them.
+    #[test]
+    fn code_in_no_loop_keeps_what_is_worth_a_store_and_a_load() {
+        for (machine, _) in MACHINES {
+            let has = |blocks: usize, places: usize| {
+                let (f, [read, once]) = straight(blocks, places);
+                let regions = Regions::of(&f, &known(&f), machine);
+                assert_eq!(regions.all.len(), 1, "there is no loop");
+                assert_eq!(regions.all[0].register(once), None);
+                let r = regions.all[0].register(read);
+                assert!(r.is_none_or(|r| machine.kept.contains(&r)), "{r:?}");
+                r.is_some()
+            };
+            let worth = WORTH as usize;
+            // The block that writes it is one of them.
+            assert!(has(worth - 1, 1));
+            assert!(!has(worth - 2, 1));
+            // Three places, and the way out where it is none of them: four.
+            assert!(!has(worth + 1, 3));
+            assert!(has(4 * worth, 3));
         }
     }
 

@@ -2608,8 +2608,7 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
         );
         // The back ends there are for it, the one that is taken first.
         let made_by = match triple {
-            "x86_64-unknown-linux-musl" => vec!["own", "cranelift"],
-            _ if native => vec!["cranelift", "own"],
+            _ if native => vec!["own", "cranelift"],
             _ => Vec::new(),
         };
         assert_eq!(j["backends"], serde_json::json!(made_by), "{j}");

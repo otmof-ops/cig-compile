@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
 #
-# The auto report (otmof-ops/cig-script#339, phases 1 and 3): is the way a user
+# The auto gate (otmof-ops/cig-script#339, phases 1 and 3): is the way a user
 # gets without asking the fastest way cig has? `cigcompile bench --auto` runs
 # each program's three paths (the VM from a kept module, `cig run` after `cig
 # cherry warm`, a stage c program) and the two things a user gets (`cig run`
@@ -24,18 +24,13 @@
 # from the release that warms by itself: an older cig ignores the variable, and
 # its column is a dash.
 #
-# IT IS A REPORT, NOT YET A GATE. The rows of `bench/auto.toml` were measured
-# on one developer machine, and a ratio between the tree-walker, the VM and
-# native code is not the same on another CPU. So a pull request's job is
-# `continue-on-error`: it says what it found and fails nothing. Nightly and by
-# hand it ends red when a line is unexplained, for a reader to look at.
-# What turns it into a gate (remove `continue-on-error`, then make the check
-# required):
-#   1. the rows of `bench/auto.toml` measured again from each runner's own
-#      artifact (`auto-main.json`, `auto-release.json`; aarch64 rows take
-#      `arch`), by the rule at the head of that file;
-#   2. after that, a week of nights on both machines with no `UNEXPLAINED`,
-#      `OVER` or `DECIDED NOTHING`.
+# IT IS A GATE. A pull request's job fails on a gap that `bench/auto.toml` does not
+# name, on either machine. It was a report until it had passed on every pull request
+# for two weeks and the rows of that file came from these runners: a ratio between the
+# tree-walker, the VM and native code is not the same on another CPU (aarch64 rows
+# have `arch`). Nightly and by hand the whole set runs, and ends red when a line is
+# unexplained. How a row is written is at the head of `bench/auto.toml`; the samples it
+# is written from are in the run's own artifact (`auto-main.json`, `auto-release.json`).
 #
 # Two legs, in one job a machine, on one musl build of this tree (as a
 # release is built):
@@ -94,12 +89,10 @@ env:
   RUNS: "10"
 
 jobs:
-  report:
+  gate:
     name: auto (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # A report until its rows come from the runners (the head of this file).
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +163,16 @@ jobs:
           (cd "$src" && rustup target add "$TARGET" && CARGO_TARGET_DIR="$out" cargo build --release --locked --target "$TARGET" --bin cig)
           cp "$out/$TARGET/release/cig" "$BIN/cig-runtime"
           echo "the main leg runs on cig at $pin: $("$BIN/cig-runtime" --version)"
+      # The chooser made wrong on purpose, in both directions (decision 0021): that cig, this
+      # compiler and the machine's clock have to find it out within the runs the test allows.
+      - name: a model that is wrong is found out
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          TARGET: ${{ matrix.target }}
+        run: |
+          CIG_LEARNS_CIG="$PWD/$BIN/cig-runtime" cargo test --release --locked --target "$TARGET" --test learns -- --nocapture --test-threads=1
       - name: the run before
         if: github.event_name != 'pull_request'
         shell: bash

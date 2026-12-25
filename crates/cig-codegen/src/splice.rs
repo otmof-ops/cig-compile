@@ -233,7 +233,7 @@ impl Bare {
         let holds_registers_alone = f.handlers.is_empty()
             && f.regions.is_empty()
             && f.region_rows.is_empty()
-            && f.children.is_empty()
+            && f.children.iter().all(captures_registers)
             && !f.requires_burn;
         // A `wide` takes a word more.
         if !holds_registers_alone || f.instrs.len() as u32 > 2 * MOST {
@@ -265,6 +265,16 @@ impl Bare {
             code,
         })
     }
+}
+
+/// Whether a closure of `child` takes what it captures from the registers of
+/// the function that makes it: the runtime can make it in a call's place then,
+/// where that function's own closure is nobody's to name.
+fn captures_registers(child: &BcFunction) -> bool {
+    child
+        .upvalues
+        .iter()
+        .all(|up| up.kind == UpvalKind::ParentLocal)
 }
 
 /// The pcs a function's instructions jump to.
@@ -513,6 +523,7 @@ struct Shift {
     constants: u32,
     lists: u32,
     callees: u32,
+    children: u32,
     /// What its captured variables are numbered from.
     captured: u32,
     /// Where its lent arguments are, by their numbers.
@@ -532,6 +543,7 @@ impl Shift {
             OperandKind::Const | OperandKind::StrConst => operand + self.constants,
             OperandKind::List => operand + self.lists,
             OperandKind::Callee => operand + self.callees,
+            OperandKind::Func => operand + self.children,
             OperandKind::Upvalue => operand + self.captured,
             _ => operand,
         }
@@ -927,10 +939,22 @@ impl Splicer<'_, '_> {
             constants,
             callees,
             captured,
-            // A list names registers: each call has its own.
+            // A list names registers, and so does what a closure captures:
+            // each call has its own.
             lists: self.f.lists.len() as u32,
+            children: self.f.children.len() as u32,
             lent,
         };
+        for child in &f.children {
+            let taken = child.upvalues.iter().map(|up| {
+                let index = half(inner.register(u32::from(up.index)))?;
+                Some(UpvalDesc { index, ..*up })
+            });
+            self.f.children.push(BcFunction {
+                upvalues: taken.collect::<Option<_>>()?,
+                ..child.clone()
+            });
+        }
         for list in &f.lists {
             let operands = list.iter().map(|operand| match operand {
                 Operand::Reg(r) => half(inner.register(u32::from(*r))).map(Operand::Reg),

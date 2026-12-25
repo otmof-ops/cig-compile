@@ -97,6 +97,7 @@ mod link;
 pub mod live;
 mod lower;
 mod marks;
+mod names;
 mod ops;
 pub mod own;
 mod paths;
@@ -105,6 +106,7 @@ mod plan;
 mod pushes;
 mod qualify;
 mod splice;
+mod tries;
 pub mod types;
 mod unstored;
 
@@ -119,6 +121,7 @@ pub use guess::{held_guesses, HeldGuess};
 pub use isa::{target as target_isa, triple_of, IsaError};
 pub use pays::{volumes, Figures, Judged, Turns, Weighing, FIGURES};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
+pub use tries::{Asked, Came, Model, Try};
 
 /// This crate's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -541,6 +544,39 @@ pub fn script_section_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<ScriptSection, Error> {
+    section_from(lowered, arch.into(), rule, mode, profile, false)
+}
+
+/// [`script_section_from`], for a profile that is of what a file declares
+/// and not of a run (`cigcompile::declared`, decision 0022).
+///
+/// A profile a run recorded has a record wherever a run came, so the
+/// generator reads things from a record that is missing: a field with no
+/// record met one shape or none, and with a profile at hand a call in a
+/// function's straight code is written in place, since something says the
+/// function runs. A declared profile has a record only where types are
+/// declared, and its missing records say nothing. So here every function
+/// is planned as with no profile, and the profile's records are compiled
+/// into that plan as guesses, each behind its compare. Where the profile
+/// gives no function a guess, the section is [`script_section`]'s own.
+pub fn script_section_declared(
+    lowered: &cigscript::lower::Lowered,
+    arch: impl Into<For>,
+    rule: Rule,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Result<ScriptSection, Error> {
+    section_from(lowered, arch.into(), rule, mode, profile, true)
+}
+
+fn section_from(
+    lowered: &cigscript::lower::Lowered,
+    to: For,
+    rule: Rule,
+    mode: Mode,
+    profile: Option<&Profile>,
+    declared: bool,
+) -> Result<ScriptSection, Error> {
     let Read {
         types,
         index,
@@ -554,14 +590,13 @@ pub fn script_section_from(
     let weighs = rule == Rule::Loops;
     let runs = weighs.then(|| body::runs(&parsed));
     let none = BTreeSet::new();
-    let to: For = arch.into();
     let (cir, runs) = (&lowered.cir, runs.as_ref());
     let made = compile_knowing(cir, &types, &index, module, to, runs, &none)?;
     let entered: BTreeSet<u32> = match weighs {
         true => entered(cir, &types, &index, &made),
         false => BTreeSet::new(),
     };
-    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, &entered)?;
+    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, &entered, declared)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;
@@ -711,7 +746,39 @@ pub fn script_section_running(
     profile: &Profile,
     running: &BTreeSet<u32>,
 ) -> Result<(ScriptSection, Judged), Error> {
-    script_section_kept(lowered, arch.into(), mode, profile, running, None)
+    let asked = Asked {
+        running,
+        tries: None,
+        model: Model::Counted,
+    };
+    script_section_asked(lowered, arch, mode, profile, asked)
+}
+
+/// [`script_section_running`], asked for more than what pays
+/// ([`Asked`]; decision 0021):
+///
+/// - **a function to try** has its body in the answer whatever the rule of
+///   volume or the plan says: the plan's body where the plan has one for
+///   it, with a way in at the first pc of each native loop, and the body
+///   [`Rule::Every`] gives otherwise. It gets no typed entry. Every other
+///   body has the bytes it has without this, and so has the entries' code;
+/// - **a function a trial found faster** ([`cig_native::profile::Tried::Yes`]
+///   in its record) is kept whatever the rule of volume says, with all the
+///   plan has for it, typed entries included, and with the body
+///   [`Rule::Every`] gives where the plan has nothing for it;
+/// - **a model that is wrong on purpose** ([`Model`]) keeps nothing but
+///   those, or everything.
+///
+/// [`Judged::tried`] says what the answer holds for the function to try,
+/// and [`Judged::model`] what the rule went by.
+pub fn script_section_asked(
+    lowered: &cigscript::lower::Lowered,
+    arch: impl Into<For>,
+    mode: Mode,
+    profile: &Profile,
+    asked: Asked<'_>,
+) -> Result<(ScriptSection, Judged), Error> {
+    script_section_kept(lowered, arch.into(), mode, profile, asked, None)
 }
 
 /// [`script_section_auto`] with the rule of volume's answers given and
@@ -737,19 +804,25 @@ pub fn script_section_leaving(
     left_out: &dyn Fn(u32, u32) -> bool,
 ) -> Result<(ScriptSection, Judged), Error> {
     let none = BTreeSet::new();
-    script_section_kept(lowered, arch.into(), mode, profile, &none, Some(left_out))
+    let asked = Asked {
+        running: &none,
+        tries: None,
+        model: Model::Counted,
+    };
+    script_section_kept(lowered, arch.into(), mode, profile, asked, Some(left_out))
 }
 
-/// [`script_section_running`], and [`script_section_leaving`] where `told`
+/// [`script_section_asked`], and [`script_section_leaving`] where `told`
 /// says what is left out.
 fn script_section_kept(
     lowered: &cigscript::lower::Lowered,
     to: For,
     mode: Mode,
     profile: &Profile,
-    running: &BTreeSet<u32>,
+    asked: Asked<'_>,
     told: Option<&dyn Fn(u32, u32) -> bool>,
 ) -> Result<(ScriptSection, Judged), Error> {
+    let running = asked.running;
     let Read {
         types,
         index,
@@ -763,8 +836,22 @@ fn script_section_kept(
             bodies: Vec::new(),
             index,
         };
-        return Ok((nothing, Judged::no_volume()));
+        let why = "the profile has no volume, and nothing is compiled from it";
+        let tried = asked.tries.map(|func| Try {
+            func,
+            came: Came::None(why.to_string()),
+        });
+        let judged = Judged {
+            model: asked.model,
+            tried,
+            ..Judged::no_volume()
+        };
+        return Ok((nothing, judged));
     }
+    // The functions a trial found faster with their machine code: kept
+    // whatever the rule of volume says.
+    let faster = tries::found_faster(profile);
+    let given = |func: u32| tries::given(asked.model, &faster, func);
     let cir = &lowered.cir;
     let runs = body::runs(&parsed);
     let functions = body::functions(&parsed);
@@ -775,11 +862,18 @@ fn script_section_kept(
     let mut barred: BTreeSet<FuncId> = BTreeSet::new();
     let mut made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
     let mut called = entered(cir, &types, &index, &made);
-    let worth = |func: u32, rings: &[plan::Ring]| {
-        told.is_some() || pays::Rule::worth_weighing(&volumes, func, rings)
+    // A body whose answer is given is made, or not, as that answer says.
+    let worth = |func: u32, rings: &[plan::Ring]| match given(func) {
+        _ if told.is_some() => true,
+        Some(stays) => stays,
+        None => pays::Rule::worth_weighing(&volumes, func, rings),
     };
     let bodies_for = |entered: &BTreeSet<u32>| {
-        let frames = body::Frames { entered, running };
+        let frames = body::Frames {
+            entered,
+            running,
+            declared: false,
+        };
         body::bodies_worth(&parsed, to, mode, profile, frames, &worth)
     };
     let mut bodied = bodies_for(&called)?;
@@ -807,7 +901,7 @@ fn script_section_kept(
         let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
         let calls = entry_calls(&types, &index, &made);
         let (judged, alone) = match told {
-            None => rule.judge(&parts, compiled, &calls),
+            None => rule.judge_given(&parts, compiled, &calls, &given),
             Some(left_out) => {
                 rule.judge_told(&parts, compiled, &calls, &|func| left_out(round, func))
             }
@@ -847,8 +941,33 @@ fn script_section_kept(
         }
     }
     judged.functions.sort_by_key(|w| w.func);
+    judged.model = asked.model;
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
+    // What no rule asked for: the function to try, each function a trial
+    // found faster that the plan has nothing for, and under the model
+    // that says everything pays, each function that has nothing. A
+    // function with a typed entry in the answer is compiled already.
+    let entried: BTreeSet<u32> = match judged.pays {
+        true => made.bytes.keys().copied().collect(),
+        false => BTreeSet::new(),
+    };
+    let mut unasked = tries::Unasked::of(&parsed, to, mode, profile);
+    let all = 0..u32::try_from(body::functions(&parsed).len()).unwrap_or(u32::MAX);
+    let wanted = all.filter(|func| match asked.model {
+        Model::All => true,
+        _ => faster.contains(func),
+    });
+    for func in wanted.filter(|func| !entried.contains(func)) {
+        unasked.hold(&mut bodied, func)?;
+    }
+    if let Some(func) = asked.tries {
+        let came = match entried.contains(&func) {
+            true => Came::Had,
+            false => unasked.hold(&mut bodied, func)?,
+        };
+        judged.tried = Some(Try { func, came });
+    }
     let bodies = std::mem::take(&mut bodied.report);
     let mut entries = made.report;
     let mut section = match judged.pays {
@@ -901,6 +1020,26 @@ pub fn body_section_running(
     profile: &Profile,
     running: &BTreeSet<u32>,
 ) -> Result<(BodySection, Judged), Error> {
+    let asked = Asked {
+        running,
+        tries: None,
+        model: Model::Counted,
+    };
+    body_section_asked(module, hash, arch, profile, asked)
+}
+
+/// [`body_section_running`], asked for more than what pays, as
+/// [`script_section_asked`] is: a function to try, the functions a trial
+/// found faster, and a model that is wrong on purpose. There is no typed
+/// entry here to keep or to leave out.
+pub fn body_section_asked(
+    module: &cigscript::cig_bytecode::Verified<'_>,
+    hash: [u8; 32],
+    arch: impl Into<For>,
+    profile: &Profile,
+    asked: Asked<'_>,
+) -> Result<(BodySection, Judged), Error> {
+    let running = asked.running;
     let to: For = arch.into();
     if profile.quantum == 0 {
         let nothing = BodySection {
@@ -908,13 +1047,32 @@ pub fn body_section_running(
             code: 0,
             report: Vec::new(),
         };
-        return Ok((nothing, Judged::no_volume()));
+        let why = "the profile has no volume, and nothing is compiled from it";
+        let tried = asked.tries.map(|func| Try {
+            func,
+            came: Came::None(why.to_string()),
+        });
+        let judged = Judged {
+            model: asked.model,
+            tried,
+            ..Judged::no_volume()
+        };
+        return Ok((nothing, judged));
     }
+    let faster = tries::found_faster(profile);
+    let given = |func: u32| tries::given(asked.model, &faster, func);
     let functions = body::functions(module.module());
     let volumes = pays::Volumes::of(&functions, profile);
-    let worth = |func: u32, rings: &[plan::Ring]| pays::Rule::worth_weighing(&volumes, func, rings);
+    let worth = |func: u32, rings: &[plan::Ring]| match given(func) {
+        Some(stays) => stays,
+        None => pays::Rule::worth_weighing(&volumes, func, rings),
+    };
     let entered = &BTreeSet::new();
-    let frames = body::Frames { entered, running };
+    let frames = body::Frames {
+        entered,
+        running,
+        declared: false,
+    };
     let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, frames, &worth)?;
     let in_place = bodied.in_place();
     let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
@@ -925,9 +1083,24 @@ pub fn body_section_running(
     for func in &bodied.unweighed {
         parts.entry(*func).or_default().body = Some(0);
     }
-    let (judged, _) = rule.judge(&parts, bodied.code.len() as u64, &BTreeMap::new());
+    let none = BTreeMap::new();
+    let (mut judged, _) = rule.judge_given(&parts, bodied.code.len() as u64, &none, &given);
+    judged.model = asked.model;
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
+    let mut unasked = tries::Unasked::of(module.module(), to, Mode::Promoted, profile);
+    let all = 0..u32::try_from(functions.len()).unwrap_or(u32::MAX);
+    let wanted = all.filter(|func| match asked.model {
+        Model::All => true,
+        _ => faster.contains(func),
+    });
+    for func in wanted {
+        unasked.hold(&mut bodied, func)?;
+    }
+    if let Some(func) = asked.tries {
+        let came = unasked.hold(&mut bodied, func)?;
+        judged.tried = Some(Try { func, came });
+    }
     let report = std::mem::take(&mut bodied.report);
     let mut section = empty_section(to.arch, hash);
     bodied.join(&mut section)?;

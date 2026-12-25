@@ -1,0 +1,17 @@
+# Records read in a loop: a list of maps, three fields read each turn.
+pull weigh(ps) {
+  roll t = 0.0
+  for p in ps {
+    t = t + p.x * p.y + p.w
+  }
+  snuff t
+}
+roll ps = []
+for i in 0..1000 {
+  ps.push({x: i * 0.5, y: 2.0, w: i * 0.25})
+}
+roll total = 0.0
+for k in 0..2000 {
+  total = total + weigh(ps)
+}
+exhale math.round(total, 3)

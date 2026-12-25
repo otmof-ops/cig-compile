@@ -83,3 +83,13 @@ impl Backend for Own {
 pub(crate) fn folded(f: &Function) -> Function {
     fold::folded(f).f
 }
+
+/// `f` with a register for each variable of the code in no loop, as far as
+/// there are any: what takes many blocks that use a variable takes one here.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_registers_everywhere<T>(f: impl FnOnce() -> T) -> T {
+    loops::tests::WORTH_HERE.set(Some(1));
+    let out = f();
+    loops::tests::WORTH_HERE.set(None);
+    out
+}

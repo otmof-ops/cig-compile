@@ -1,0 +1,204 @@
+# `type_of(x) == "int"`: every kind of value against the name of every kind, and
+# against names that no kind has. As a value, as a condition, in a loop (where
+# the names are loaded once in front of it), in small functions that a loop
+# calls, and in front of a `cough`.
+pull of_script(x) { snuff x }
+stick lambda = pack(x) => x + 1
+chain steps_of { lambda }
+stick values = [null, true, false, 0, -7, 2.5, 0.0, "", "int", [], [1, "a"], {}, {k: "int"}, of_script, lambda, len, math, steps_of]
+
+# As a value: a bool for each name.
+pull as_values(v) {
+  snuff [type_of(v) == "null", type_of(v) == "bool", type_of(v) == "int", type_of(v) == "float", type_of(v) == "string", type_of(v) == "list", type_of(v) == "map", type_of(v) == "function", type_of(v) == "module", type_of(v) == "chain", type_of(v) == "builtin", type_of(v) == "str", type_of(v) == "number", type_of(v) == "Int", type_of(v) == "", type_of(v) == "nil"]
+}
+# As a condition: equal, not equal, and two of them joined.
+pull as_conditions(v) {
+  roll n = 0
+  if type_of(v) == "null" { n += 1 }
+  if type_of(v) == "bool" { n += 2 }
+  if type_of(v) == "int" { n += 4 }
+  if type_of(v) == "float" { n += 8 }
+  if type_of(v) == "string" { n += 16 }
+  if type_of(v) == "list" { n += 32 }
+  if type_of(v) == "map" { n += 64 }
+  if type_of(v) == "function" { n += 128 }
+  if type_of(v) == "module" { n += 256 }
+  if type_of(v) == "chain" { n += 512 }
+  if type_of(v) == "builtin" { n += 1024 }
+  if type_of(v) == "integer" { n += 2048 }
+  if type_of(v) != "map" { n += 4096 }
+  if type_of(v) != "function" { n += 8192 }
+  if type_of(v) != "object" { n += 16384 }
+  if not (type_of(v) == "float" or type_of(v) == "int") { n += 32768 }
+  if type_of(v) == "null" or type_of(v) == "string" { n += 65536 }
+  if not (type_of(v) == "list" or type_of(v) == "map" or type_of(v) == "chain") { n += 131072 }
+  snuff n
+}
+for v in values {
+  exhale type_of(v), as_values(v), as_conditions(v)
+}
+
+# In a loop: what a list holds, by its turn.
+pull tally(xs, turns) {
+  roll ints = 0
+  roll numbers = 0
+  roll texts = 0
+  roll called = 0
+  roll held = 0
+  roll none = 0
+  for i in 0..turns {
+    stick v = xs[i % xs.len()]
+    if type_of(v) == "int" { ints += 1 }
+    if type_of(v) == "float" or type_of(v) == "int" { numbers += 1 }
+    if type_of(v) != "string" { texts += 1 }
+    if type_of(v) == "function" { called += 1 }
+    if type_of(v) == "list" or type_of(v) == "map" or type_of(v) == "module" or type_of(v) == "chain" { held += 1 }
+    if type_of(v) == "builtin" or type_of(v) == "List" { none += 1 }
+  }
+  snuff [ints, numbers, texts, called, held, none]
+}
+exhale tally(values, 90)
+exhale tally([1, 2, 3], 30), tally([1.5, "a"], 30), tally([null], 7)
+roll by_name = {}
+for v in values {
+  stick name = type_of(v)
+  if name == "function" or name == "int" {
+    if by_name.has(name) { by_name[name] += 1 } else { by_name[name] = 1 }
+  }
+}
+exhale by_name
+
+# Numbers, bools and null that a loop makes: their type is known there. In a
+# function: the top level has a `try` further down, and nothing is known of a
+# register in a function that has one.
+pull of_known_types(n) {
+  roll known = 0
+  roll said = []
+  for i in 0..n {
+    stick f = i * 0.5
+    stick b = i < 7
+    stick z = null
+    if type_of(i) == "int" { known += 1 }
+    if type_of(i) == "float" { known += 1000 }
+    if type_of(i) != "int" { known += 1000 }
+    if type_of(f) == "float" { known += 1 }
+    if type_of(f) != "float" { known += 1000 }
+    if type_of(b) == "bool" { known += 1 }
+    if type_of(b) == "int" { known += 1000 }
+    if type_of(z) == "null" { known += 1 }
+    if type_of(z) == "bool" or type_of(b) == "null" { known += 1000 }
+    if not (type_of(f) == "float" or type_of(f) == "int") { known += 1000 }
+    if type_of(i) == "function" or type_of(f) == "number" { known += 1000 }
+    stick q = i / 2
+    if type_of(q) == "int" { known += 1 }
+    if type_of(q) == "float" { known += 3 }
+    stick whole = type_of(i) == "int"
+    stick broken = type_of(f) == "int"
+    stick nothing = type_of(z) == "null"
+    if i % 16 == 0 { said.push([whole, broken, nothing, type_of(b) == "bool", type_of(i) == "string"]) }
+  }
+  snuff [known, said]
+}
+exhale of_known_types(50), type_of(1) == "int", type_of("int") == "int", type_of(null) != "null", type_of(2.5) == "float"
+
+# Small functions with a check in front, called from a loop.
+pull inc(n) {
+  if not (type_of(n) == "int") { cough "inc: ${type_of(n)}" }
+  snuff n + 1
+}
+pull half(x) {
+  if not (type_of(x) == "float" or type_of(x) == "int") { cough "half: ${type_of(x)}" }
+  snuff x / 2
+}
+pull maybe(x) {
+  if not (type_of(x) == "null" or type_of(x) == "int") { cough "maybe: ${type_of(x)}" }
+  if x == null { snuff 0 }
+  snuff x
+}
+pull is_int(x) { snuff type_of(x) == "int" }
+pull is_whole(x) { snuff type_of(x) == "int" and x >= 0 and x <= 9 }
+pull never(x) {
+  if type_of(x) == "number" { snuff 1 }
+  snuff 0
+}
+pull unlike(x) {
+  if type_of(x) != "float" { snuff x + 100 }
+  snuff x
+}
+pull of_calls(n) {
+  roll t = 0
+  for i in 0..n {
+    t += inc(i) + half(i) + half(i * 1.5) + maybe(i) + never(i) + unlike(i) + unlike(i * 0.25)
+    if is_int(i) { t += 1 }
+    if is_int(i * 0.5) { t += 100 }
+    if is_whole(i) { t += 3 }
+    if is_whole(i * 1.0) { t += 100 }
+    if is_int(i < 3) or is_int(null) { t += 100 }
+  }
+  snuff t
+}
+exhale of_calls(40)
+# A call whose argument fails the check for certain is made, and raises.
+pull of_calls_that_fail(n) {
+  roll t = 0
+  for i in 0..n {
+    t += inc(i)
+    if i == n - 1 { t += inc(i * 0.5) }
+  }
+  snuff t
+}
+exhale of_calls(3)
+
+# And with what they refuse: each kind by turns, after numbers.
+pull run(f, xs) {
+  roll out = []
+  for x in xs {
+    try {
+      out.push(f(x))
+    } ashtray e {
+      out.push("${e.kind}: ${e.message} at ${e.line}")
+    }
+  }
+  snuff out
+}
+for f in [inc, half, maybe, is_int, is_whole, never] {
+  exhale run(f, [1, 2, 3, 4, 5, 6] + values + [7, 8.5])
+}
+pull sum(xs) {
+  roll t = 0
+  for x in xs {
+    t += inc(x) + half(x)
+  }
+  snuff t
+}
+for last in [5, 2.5, null, "text", [1]] {
+  try {
+    exhale sum((0..30).map(pack(i) => i) + [last])
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
+try {
+  exhale of_calls_that_fail(9)
+} ashtray e {
+  exhale e.kind, e.message, e.line
+}
+
+# A name that is read again is a text like any other.
+pull named(v) {
+  stick t = type_of(v)
+  if t == "int" { snuff "an int, said ${t}" }
+  if t == "float" or t == "bool" { snuff t }
+  snuff t + "!"
+}
+for v in values {
+  exhale named(v)
+}
+roll last = ""
+for i in 0..12 {
+  stick v = values[i]
+  stick t = type_of(v)
+  if t == "bool" { last += "b" }
+  last += t[0]
+}
+exhale last

@@ -10,11 +10,11 @@ suite's.
 usage: back-ends.py --bin DIR [--runs N] [--layouts L] [--only A,B] [--json FILE] FOLDER...
 
 DIR holds `cig`, `cig-cherry` and `cigcompile`, built as a release is. Each
-FOLDER holds scripts, and beside a script that says so what it has to print
-(`NAME.expect`).
+FOLDER holds scripts (`.cig`) and typed programs (`.cigar`), and beside one that
+says so what it has to print (`NAME.expect`).
 
-Fast: each script is run with the machine code of both, warmed and as a built
-program, by turns, and what a processor worked for the process is compared.
+Fast: each is run with the machine code of both, as a built program, and a script
+warmed as well, by turns, and what a processor worked for the process is compared.
 Where a program's heap begins depends on the length of its path, and that alone
 moves a program by up to a tenth (`words`), so the runs are spread over L paths
 of different lengths, and each is set against the ones of its own path. A side
@@ -23,7 +23,9 @@ is faster or slower where a Mann-Whitney test says so at p < 0.01 and it is by
 print.
 
 Quick to compile, and small: `cig-cherry entries` from the script's text to the
-section, for what the plan picks and for every function.
+section, for what the plan picks and for every function. A `.cigar` file is none
+of its inputs: `cigcompile` lowers it to a script first, and from there on the two
+are one way.
 """
 import argparse
 import json
@@ -89,9 +91,11 @@ def main():
     a = asked.parse_args()
     tools = pathlib.Path(a.bin).resolve()
     only = set(filter(None, a.only.split(",")))
-    scripts = [p for f in a.folders for p in sorted(pathlib.Path(f).glob("*.cig")) if not only or p.stem in only]
-    if not scripts:
-        sys.exit("no script to run")
+    programs = [p for f in a.folders for p in sorted(pathlib.Path(f).iterdir()) if p.suffix in (".cig", ".cigar") and (not only or p.stem in only)]
+    scripts = [p for p in programs if p.suffix == ".cig"]
+    typed = [p for p in programs if p.suffix == ".cigar"]
+    if not programs:
+        sys.exit("no program to run")
     work = pathlib.Path(tempfile.mkdtemp(prefix="back-ends-"))
     each = max(1, math.ceil(a.runs / a.layouts))
     base = {
@@ -113,7 +117,7 @@ def main():
         for layout in range(a.layouts):
             at = work / f"{way}-{script.stem}-{layout}"
             at.mkdir()
-            name = "x" * (1 + 5 * layout) + ".cig"
+            name = "x" * (1 + 5 * layout) + script.suffix
             (at / name).write_bytes(text)
             run = {}
             for side in SIDES:
@@ -151,9 +155,11 @@ def main():
         return took
 
     rows = {"machine": platform.processor() or platform.machine(), "arch": ARCH, "runs": each * a.layouts, "layouts": a.layouts, "fast": [], "compile": []}
-    for way in ("built", "warmed"):
-        print(f"\n### {way}: our own of Cranelift's time\n\n| script | ms by Cranelift | our own | p | |\n|---|---:|---:|---:|---|")
-        for script in scripts:
+    ways = [(way, of) for way, of in (("built", scripts), ("warmed", scripts), ("typed", typed)) if of]
+    for way, of in ways:
+        said = {"typed": "`.cigar` programs, built"}.get(way, way)
+        print(f"\n### {said}: our own of Cranelift's time\n\n| program | ms by Cranelift | our own | p | |\n|---|---:|---:|---:|---|")
+        for script in of:
             took = compared(script, way)
             if took is None:
                 continue
@@ -163,8 +169,9 @@ def main():
             ms = statistics.median(took["ms"])
             rows["fast"].append({"way": way, "script": script.stem, "ms": ms, "ratio": ratio, "p": p, "verdict": verdict.strip("*"), "own": took["own"], "cranelift": took["cranelift"]})
             print(f"| {script.stem} | {ms:.2f} | {ratio:.3f} | {p:.4f} | {verdict} |", flush=True)
-    print("\n### Compiling, from the text to the section: our own of Cranelift's\n\n| rule | scripts | time | bytes of code |\n|---|---:|---:|---:|")
-    for rule in ("loops", "every"):
+    if scripts:
+        print("\n### Compiling, from the text to the section: our own of Cranelift's\n\n| rule | scripts | time | bytes of code |\n|---|---:|---:|---:|")
+    for rule in ("loops", "every") if scripts else ():
         for script in scripts:
             ms, size = {s: [] for s in SIDES}, {}
             for i in range(a.compiles):
@@ -180,7 +187,7 @@ def main():
         print(f"| {rule} | {len(of)} | {time:.3f} | {code:.3f} |", flush=True)
     print("\n| | programs | faster | same | slower | mean |\n|---|---:|---:|---:|---:|---:|")
     slower = 0
-    for way in ("built", "warmed"):
+    for way, _ in ways:
         of = [r for r in rows["fast"] if r["way"] == way]
         count = {v: sum(r["verdict"] == v for r in of) for v in ("faster", "same", "slower")}
         slower += count["slower"]

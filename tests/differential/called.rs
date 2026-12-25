@@ -40,7 +40,10 @@ macro_rules! corpus {
 
 /// `calls/` is of functions on numbers, which are begun again when machine
 /// code cannot go on in one, and `placed/` of the others, whose frame is made
-/// where it stands. In `through/` the function called is a value. `pushes/` adds
+/// where it stands. In `through/` the function called is a value, and two
+/// scripts there ask values for their types by name (`type_of(x) == "int"`,
+/// which machine code answers from the tag), with cig's `type_of` and with one
+/// of the script's own. `pushes/` adds
 /// to lists, `shapes/` has fields of maps that differ in their keys, and in
 /// `constants/` functions read names that stand for constants.
 const CORPUS: &[(&str, &str)] = corpus![
@@ -79,6 +82,9 @@ const CORPUS: &[(&str, &str)] = corpus![
     "through/calls-out"
     "through/steps"
     "through/depth"
+    "through/made"
+    "through/type-names"
+    "through/type-names-own"
     "pushes/loops"
     "pushes/beside-a-loop"
     "pushes/not-a-list"

@@ -556,6 +556,68 @@ pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
 /// [`infer_with`] without the rows that hold with no guess: what a function
 /// is typed as where its arguments' types are given.
 pub(crate) fn infer_given(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
+    infer_as(f, flow, seeds, false)
+}
+
+/// [`infer_given`] for a small function as a call in place runs it
+/// ([`crate::calls`]): a check of a value's type by its name
+/// ([`crate::names`]) goes the one way the value's type says. What lies
+/// behind the other way is not reached ([`Types::reached`]).
+///
+/// Only there: every type a call in place rests on is one machine code
+/// compared ahead of it, and whatever fails in it makes the call again from
+/// its first instruction. In a body the bytecode can go on in the middle of
+/// a function, so both ways stay reached.
+pub(crate) fn infer_small(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
+    infer_as(f, flow, seeds, true)
+}
+
+/// Whether the comparison `d` of a check ([`crate::names`]) jumps, where
+/// the registers have the types of `row`: known where what is checked has a
+/// type, or is a constant. `None` for an `eqk`, for an instruction that
+/// ends no check, and for a row that is not reached.
+pub(crate) fn way_of(f: &Function, flow: &Flow, d: &DecodedInstr, row: &[Ty]) -> Option<bool> {
+    let named = flow.names.ended_at(d.pc)?;
+    named.jumps(d, checked(f, flow, d, row)?)
+}
+
+/// Whether the name the comparison `d` of a check compares with is the
+/// name of what is checked, where its type says: [`way_of`], for an `eqk`
+/// too.
+pub(crate) fn checked(f: &Function, flow: &Flow, d: &DecodedInstr, row: &[Ty]) -> Option<bool> {
+    let named = flow.names.ended_at(d.pc)?;
+    if row.contains(&Ty::None) {
+        return None;
+    }
+    let tag = match named.of {
+        Operand::Reg(r) => match row.get(usize::from(r))? {
+            Ty::Null => cig_native::value::NULL,
+            Ty::Bool => cig_native::value::BOOL,
+            Ty::Int => cig_native::value::INT,
+            Ty::Float => cig_native::value::FLOAT,
+            Ty::None | Ty::Any => return None,
+        },
+        Operand::Const(k) => crate::names::tag_of_constant(f.constants.get(usize::from(k))?),
+    };
+    Some(named.holds_for(tag))
+}
+
+/// No guess of what an instruction in front of a check's comparison leaves
+/// ([`crate::names`]): machine code leaves the instruction out, and the
+/// guard of its result with it.
+fn without_checks(seeds: &Seeds, flow: &Flow) -> Option<Seeds> {
+    let in_a_check = |pc: &u32| flow.names.ahead_at(*pc).is_some();
+    if !seeds.after.keys().any(|(pc, _)| in_a_check(pc)) {
+        return None;
+    }
+    let mut seeds = seeds.clone();
+    seeds.after.retain(|(pc, _), _| !in_a_check(pc));
+    Some(seeds)
+}
+
+fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
+    let narrowed = without_checks(seeds, flow);
+    let seeds = narrowed.as_ref().unwrap_or(seeds);
     let reg_count = f.reg_count;
     let pcs = flow.pcs.clone();
 
@@ -665,7 +727,19 @@ pub(crate) fn infer_given(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
         let mut edges = flow.succs.get(&pc).cloned().unwrap_or_default();
         edges.sort();
         edges.dedup();
+        // In a small function a check of a known type goes one way.
+        let jumps = match one_way {
+            true => way_of(f, flow, &d, &in_row),
+            false => None,
+        };
+        let taken = jumps.map(|jumps| match jumps {
+            true => crate::flow::target_of(&d).unwrap_or(d.pc + d.width),
+            false => d.pc + d.width,
+        });
         for to in edges {
+            if taken.is_some_and(|taken| taken != to) {
+                continue;
+            }
             let (out_row, _) = seeded_edge(&d, &in_row, to, &kty, &flow.cells, seeds, given);
             if let Ok(j) = pcs.binary_search(&to) {
                 let merged = join_rows(&before[j], &out_row);

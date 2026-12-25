@@ -7,54 +7,11 @@ The whole of what a code generator for stage c has to give on a target before it
 
 **How to read it.** "x86-64" and "aarch64" are Linux, and say what the Cranelift back end gives today: **yes**, **no**, or **n/a**. A back end that says **no** where Cranelift says **yes** is not complete there. A row that is **no** for both is owed by both, and holds no default back until it is made. The last column is what fails when the row is wrong.
 
-**cig's own back end** ([decision 0011](decisions/0011-our-own-back-end.md)) gives on x86-64 what this list says Cranelift gives there, and makes the code there since [decision 0016](decisions/0016-our-own-on-x86-64.md): the differential suite and the tests named here run with it, and the suite with both. On aarch64 it makes code too ([#144](https://github.com/otmof-ops/cig-compile/issues/144), step O4), and `--backend own` chooses it there. Cranelift stays aarch64's default until decision 0016's four gates have been passed on that machine; what has been shown so far is the next section.
+**cig's own back end** ([decision 0011](decisions/0011-our-own-back-end.md)) gives on both machines what this list says Cranelift gives there, and makes the code on both: on x86-64 since [decision 0016](decisions/0016-our-own-on-x86-64.md), on aarch64 since [decision 0023](decisions/0023-our-own-on-aarch64.md). The tests named here build for the machine they run on, with cig's own, and CI runs them on both. The differential suite runs every native build with both back ends, there too.
 
-## cig's own back end on aarch64, row by row
+Under all of the rows lies what holds the back end to the IR (decision 0011, section 3), in `crates/cig-codegen/src/ir/held.rs`: `our_own_does_what_the_ir_says` (random units against the interpreter: what they return, what they leave in memory, every call they make), the same with a register for every variable of straight code, and `what_was_wrong_once_is_right`.
 
-The columns below say what Cranelift gives. This one says what cig's own back end gives on aarch64 Linux, by AAPCS64, and it is stricter than they are: a row is **yes** only where a test that names it has passed with cig's own code running, built for `aarch64-unknown-linux-musl` and run under `qemu-aarch64`. Every other row is **no**, and says which kind: *not made*, which is owed as it is by Cranelift, or *not shown*, where the code is there and nothing has run it yet. No aarch64 processor has run any of it.
-
-Under all of the rows lies what holds the back end to the IR ([decision 0011](decisions/0011-our-own-back-end.md), section 3), in `crates/cig-codegen/src/ir/held.rs`: `our_own_does_what_the_ir_says` (random units against the interpreter: what they return, what they leave in memory, every call they make) and `what_was_wrong_once_is_right` (units written by hand, two of them for this machine: homes that lie further from the stack's top than one instruction says, and more arguments than there are registers for). Its instructions are held to GNU `as` (`every_instruction_is_what_an_assembler_makes_of_it`, 8,028 of them).
-
-The tests of `crates/cig-codegen/tests/bodies.rs` and `generate.rs` build for the machine they run on with `BackEnd::auto`. They were run once with cig's own as aarch64's choice there: 152 of 152 pass and 14 of 14, a timing aside that is for a person to read. "`runs`" below is the 113 tests of `bodies.rs`'s module of that name, which loads bodies and enters them.
-
-| | cig's own, aarch64 | shown by, or owed |
-|---|---|---|
-| M1 | yes | `the_same_input_gives_the_same_bytes_for_each_machine` writes the section, reads it back and compares; `runs` and `generate.rs`'s `runs` map and arm what was written |
-| M2 | yes for typed entries, **no** for bodies (not shown) | `the_bytes_are_the_same_on_every_host` has its row, and the row holds on an x86-64 host and on aarch64 under qemu. Owed: a row for it in `bodies.rs`'s `EACH`, which `the_same_input_gives_the_same_bytes_for_either_machine_on_every_host` goes by, and `determinism` |
-| M3 | yes | it leaves nothing to be told but calls of functions in the same code (`random_functions_have_code`, on any host); the bodies and entries of `runs` are joined, loaded and run |
-| M4 | **no** (not shown) | the name is `BackEnd::generator`'s, the same for both machines. Owed: `versions_are_this_builds_constants` and `a_back_end_is_chosen_and_the_program_names_it` for an aarch64 target |
-| E1 | yes | `functions_return_what_the_tree_walker_computes` |
-| E2 | yes | `steps_and_depth_are_counted_mark_by_mark_and_call_by_call` |
-| E3 | yes for that test, **no** for the suite (not shown) | the same test spends a budget and leaves with `Exit::Budget`. Owed: the budgets of the differential suite |
-| E4 | yes | `what_cannot_give_a_result_leaves_with_its_site_and_its_operands` |
-| E5 | yes | `a_function_whose_frame_is_over_the_bound_is_left_and_so_is_its_caller`; the frame it reports has the frame record in it |
-| B1 | yes | `runs` |
-| B2 | yes for that test, **no** for the suite (not shown) | `a_loop_entered_part_way_goes_on_from_the_frame_it_is_given`. Owed: `every`, which enters each resume point |
-| B3 | **no** (not shown) | owed: the suite's journals and budgets, `every-checked`, audited builds |
-| B4 | yes | `a_register_that_is_not_of_its_proven_type_is_a_defect` |
-| B5 | **no** (not shown) | owed: recursion in the differential suite |
-| B6 | **no** (not shown) | owed: every budget of every script |
-| B7 | yes | the emitter's, the same for both back ends: every body of `bodies.rs` is its work |
-| B8 | **no** (not shown) | the offsets come to it in the IR. Owed: `no_offset_is_taken_from_the_hosts_own_layout` (`tests/layout.rs`) on aarch64 |
-| B9 | **no** (not shown) | it reports its frame, the frame record included, and the generator compares that. Owed: a body over the bound, for it |
-| B10 | **no** (not shown) | owed: `tests/corpus/calls/` and `DIFF_CALLED_RANDOM` |
-| G1 to G4 | **no** (not shown) | owed: the suite under `DIFF_PROFILE=seen,lies`, `each,plan`, `marks` and `some` |
-| V1 to V3, V5 | **no** (not shown) | owed: audited builds and `DIFF_NESTED_RANDOM` |
-| V4 | yes for that test, **no** for the suite (not shown) | `a_loan_that_does_not_hold_is_a_defect_of_an_audited_body`. Owed: `DIFF_NESTED_RANDOM` |
-| V6 | yes | `a_store_over_an_owner_of_memory_is_a_defect_of_an_audited_body` |
-| S1 | yes | the test runtime of `runs` writes over `x0` to `x17`, `v0` to `v7` and `v16` to `v31` in every helper |
-| S2 | yes, by a function of the body's own | `what_is_in_machine_registers_stays_there_over_a_call_that_is_seldom_made`; its keeper saves `x0` to `x15`, `d0` to `d7` and `d16` to `d29`. Owed: the compute set's counts |
-| H1 | yes | the loader's; `runs` maps its code from a file and arms it |
-| H2 | yes, inline | `a_large_frame_touches_every_page`, for each back end, with pages of 4,096 bytes |
-| H3 | **no** (not made) | owed as by Cranelift: `bti` at a function's start and at each way of a table, which is where its `blr` and `br` lead |
-| H4 | **no** (not made) | owed as by Cranelift: the return address signed around the frame record |
-| H5 | yes | every instruction it has is in the encoder's table, which GNU `as` assembles for plain ARMv8.0-A |
-| H6 | yes, in every function | each begins with a frame record and keeps `x29` on it. Owed, as on x86-64: a test that walks through a body |
-| D1 | **no** (not shown) | the interpreter's, at the instruction a body stops at. Owed: the error corpus on aarch64 |
-| D2 to D4 | **no** (not made) | owed as by Cranelift |
-| D5 | **no** (not shown) | not a back end's. Owed: `report_adds_lines_to_standard_error_and_changes_no_byte_of_standard_output` for an aarch64 target |
-
-**What only an aarch64 processor can show.** The differential suite with `--backend own`, which needs `cig` and its loader on that machine and is where every "not shown" above ends; and the gates that are timings, which an emulator cannot give.
+Two rows ask more of aarch64 than of x86-64. **S1**: the test runtime of `bodies.rs` writes over `x0` to `x17`, `v0` to `v7` and `v16` to `v31` in every helper. **H5**: every instruction the back end has is one of plain ARMv8.0-A, held by the encoder's table, which GNU `as` assembles for that.
 
 ## 1. What it makes
 

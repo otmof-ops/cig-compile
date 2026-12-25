@@ -1,0 +1,19 @@
+strength medium
+
+pull double(n: Int) -> Int {
+  snuff n * 2
+}
+
+pull apply(f, v) {
+  snuff f(v)
+}
+
+roll t = 0
+roll k = 0
+while k < 5 {
+  t = t + apply(double, k)
+  k = k + 1
+}
+exhale t
+exhale apply(double, 2.5)
+exhale apply(double, "ab")

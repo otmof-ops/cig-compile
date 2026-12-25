@@ -81,6 +81,50 @@ fn run(module: &Module) -> (String, Option<String>, u64) {
     )
 }
 
+/// How many functions `fs` and what is declared in them are.
+fn count(fs: &[BcFunction]) -> u32 {
+    fs.iter().map(|f| 1 + count(&f.children)).sum()
+}
+
+/// `change` for `f` and every function declared in it.
+fn each(f: &mut BcFunction, change: &mut impl FnMut(&mut BcFunction)) {
+    change(f);
+    for child in &mut f.children {
+        each(child, change);
+    }
+}
+
+/// Writes `one` in the place of function `func` of `module`. The functions it
+/// makes for its calls stand behind its own, so the ones after them have other
+/// numbers: `numbers` says which one each function of the module had first has
+/// now, and every call by number follows.
+fn put(module: &mut Module, numbers: &mut [u32], func: u32, one: &Spliced) {
+    let at = numbers[func as usize];
+    let own = functions(module)[at as usize].children.clone();
+    let mut f = one.f.clone();
+    let mut made = f.children.split_off(own.len());
+    let (first, more) = (at + 1 + count(&own), count(&made));
+    f.children.clear();
+    let mut named = |f: &mut BcFunction| {
+        for callee in &mut f.callees {
+            *callee = numbers[*callee as usize];
+        }
+    };
+    each(&mut f, &mut named);
+    made.iter_mut().for_each(|child| each(child, &mut named));
+    f.children = own.into_iter().chain(made).collect();
+    *function_mut(module, at) = f;
+    let after = |number: &mut u32| {
+        if *number >= first {
+            *number += more;
+        }
+    };
+    each(&mut module.main, &mut |f| {
+        f.callees.iter_mut().for_each(after)
+    });
+    numbers.iter_mut().for_each(after);
+}
+
 /// `source` runs the same with the calls of each function written in place, one
 /// function after the other and all of them at once; and every instruction of
 /// each is where its [`At`] says it is from. How many calls that were.
@@ -90,24 +134,18 @@ fn same_in_place(source: &str) -> usize {
     let mut all = module.clone();
     let mut count = 0;
     let numbered = functions(&module).len() as u32;
+    let first: Vec<u32> = (0..numbered).collect();
+    let mut now = first.clone();
     for func in 0..numbered {
         let Some(one) = spliced(&module, func) else {
             continue;
         };
         count += one.calls.len();
         says_where_it_is_from(&module, func, &one);
-        let mut changed = module.clone();
-        let children = std::mem::take(&mut function_mut(&mut changed, func).children);
-        *function_mut(&mut changed, func) = BcFunction {
-            children,
-            ..one.f.clone()
-        };
+        let (mut changed, mut numbers) = (module.clone(), first.clone());
+        put(&mut changed, &mut numbers, func, &one);
         assert_eq!(run(&changed), want, "fn{func} of {source}");
-        let children = std::mem::take(&mut function_mut(&mut all, func).children);
-        *function_mut(&mut all, func) = BcFunction {
-            children,
-            ..one.f.clone()
-        };
+        put(&mut all, &mut now, func, &one);
     }
     assert_eq!(run(&all), want, "{source}");
     count
@@ -153,6 +191,21 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
                 assert!(d.a == to || read.contains(&lent), "pc {}: {read:?}", d.pc);
             }
         }
+        // A function made there is the one its place makes, and captures what
+        // that one does where the call has it.
+        if d.op == Op::CLOSURE {
+            let theirs = decode(&of.instrs, at.pc).expect("an instruction");
+            let made = &one.f.children[d.b_u as usize];
+            let theirs = &of.children[theirs.b_u as usize];
+            assert_eq!((&made.name, &made.instrs), (&theirs.name, &theirs.instrs));
+            for (has, had) in made.upvalues.iter().zip(&theirs.upvalues) {
+                let to = u32::from(had.index) + firsts[at.within as usize];
+                let from = u32::from(has.index);
+                let read = one.read(d.pc);
+                let is_lent = read.contains(&Lent { to, from });
+                assert!(from == to || is_lent, "pc {}: {read:?}", d.pc);
+            }
+        }
         if one.is_own(d.pc) {
             assert_eq!(one.of_own(at.pc), Some(d.pc));
             assert!(last < Some(at.pc), "its own are in their order");
@@ -196,6 +249,49 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
     assert_eq!(in_place, [7, 1, 4, 1, 2, 2, 1]);
 }
 
+/// A function that makes functions is written in place where each of them takes
+/// what it captures from the registers of the one that makes it.
+#[test]
+fn a_function_that_makes_functions_runs_the_same_in_place() {
+    let calls = [
+        // What it captures is a parameter, one the caller still has in a
+        // register of its own, and a sum of both.
+        "pull adds(by, base) {\n  stick sum = by + base\n  snuff pack(x) => x + sum * by\n}\npull uses(n) {\n  stick f = adds(n, 10)\n  stick g = adds(f(1), n)\n  snuff [f(2), g(3), n]\n}\nfor i in 0..4 {\n  exhale uses(i)\n}\n",
+        // Two of one maker, a maker in a maker, and functions of the file
+        // declared after them that are called by number.
+        "pull inner(x, y) {\n  snuff pack() => [x, y]\n}\npull outer(x) {\n  stick f = inner(x, x + 1)\n  stick g = inner(f, \"t\")\n  snuff {f: f, g: g, h: pack(k) => k * x}\n}\nroll all = []\nfor i in 0..3 {\n  stick m = outer(i)\n  all.push([m.f(), m.g()[1], m.h(3), last(i)])\n}\npull twice(n) {\n  snuff n * 2\n}\npull last(n) {\n  snuff twice(n) + twice(1)\n}\nexhale all\n",
+        // One that captures nothing, one of its own caller's, and the list
+        // both share.
+        "pull zero() {\n  snuff pack() => 0\n}\npull keeps(xs, x) {\n  xs.push(x)\n  snuff pack() => xs.len()\n}\nstick shared = []\nroll t = 0\nfor i in 0..5 {\n  stick at = i\n  stick own = pack() => at * 100\n  stick n = keeps(shared, i)\n  t = t + zero()() + n() + own()\n}\nexhale t, shared\n",
+        // A function made where a call in place gives an error a line later.
+        "pull makes(xs, i) {\n  stick f = pack() => i\n  snuff [f, xs[i]]\n}\npull uses(i) {\n  stick made = makes([1, 2], i)\n  snuff made[0]() + made[1]\n}\npull tried(i) {\n  try {\n    snuff uses(i)\n  } ashtray e {\n    snuff e.message\n  }\n}\nfor i in 0..3 {\n  exhale tried(i)\n}\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(source));
+    }
+    // Two in `uses`, and it with them in the top level; and so on.
+    assert_eq!(in_place, [5, 10, 2, 1]);
+    // What the maker itself captured is its own closure's, which a call in
+    // place has not: it stays a call, where one that reads the same variable
+    // and hands on a value of its own does not.
+    let makers = "pull around(a) {\n  pull hands_on(b) {\n    snuff pack(c) => a + b + c\n  }\n  pull adds(b) {\n    stick s = a + b\n    snuff pack(c) => s + c\n  }\n  snuff [hands_on(1), adds(1)]\n}\nstick both = around(4)\nexhale both[0](5), both[1](5)\n";
+    let module = module(makers);
+    let functions = functions(&module);
+    let number = |name: &str| {
+        let at = functions.iter().position(|f| f.name == name);
+        at.expect("it is there") as u32
+    };
+    let around = number("around");
+    let (_, code) = decode_table(&functions[around as usize].instrs).expect("it decodes");
+    let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+    let seen = calls.map(|d| ((around, d.pc), vec![number("hands_on"), number("adds")]));
+    let bares = Bares::of(&functions, seen);
+    assert!(bares.at(number("adds")).is_some());
+    assert!(bares.at(number("hands_on")).is_none());
+    same_in_place(makers);
+}
+
 /// `source` runs the same with each call through a value written for the
 /// functions `names`, in their order, where every such call goes to the one
 /// named `taken`. The VM knows no question in front of a function, so each is
@@ -224,6 +320,7 @@ fn same_through(source: &str, names: &[&str], taken: &str) -> usize {
     let bares = Bares::of(&functions, seen);
     let mut count = 0;
     let mut all = module.clone();
+    let mut now: Vec<u32> = numbered.clone().collect();
     for func in numbered {
         let mut chosen = calls(functions[func as usize]);
         chosen.extend(through(func));
@@ -242,8 +339,7 @@ fn same_through(source: &str, names: &[&str], taken: &str) -> usize {
                 false => Instr::asbx(Op::JMP, 0, d.b_s as i16),
             };
         }
-        let children = std::mem::take(&mut function_mut(&mut all, func).children);
-        *function_mut(&mut all, func) = BcFunction { children, ..one.f };
+        put(&mut all, &mut now, func, &one);
     }
     assert_eq!(run(&all), want, "{taken} of {names:?} in {source}");
     count
@@ -656,7 +752,7 @@ fn what_holds_more_than_registers_is_a_call() {
     assert_eq!(same_in_place(&control), 1);
     for body in [
         "  try {\n    snuff [x]\n  } ashtray e {\n    snuff 0\n  }\n",
-        "  roll n = x\n  stick g = pack() => n\n  snuff g()\n",
+        "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff [x]\n  }\n",
         "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
     ] {

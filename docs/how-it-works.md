@@ -41,10 +41,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   `--chains`.
 - **Stage `c`** programs are stage `b` programs with a `native` section
   after `bytecode`, made by `crates/cig-codegen` for the program's
-  target: with cig's own back end for x86-64
-  ([decision 0016](decisions/0016-our-own-on-x86-64.md)), with Cranelift
-  for aarch64, or with the one `--backend` names: each makes code for both. It
-  holds two kinds of machine code:
+  target: with cig's own back end
+  ([decision 0011](decisions/0011-our-own-back-end.md)), or with the one
+  `--backend` names: it and Cranelift each make code for x86-64 and for
+  aarch64. It holds two kinds of machine code:
   - **Entries.** `cigscript::lower::lowered_with_cir` gives the IR the
     bytecode was lowered from and `cigscript::lower::cir::infer` the
     types of every function for each row of argument types it is called
@@ -301,7 +301,9 @@ question whether the value is that one
 So the functions come in families that take the same: named ones, lambdas, and
 closures that read and write what they captured, two of them on one variable
 now and then, or on one that the calling function has too. A family has up to
-six, and a record holds four. `tests/corpus/through/` has the scripts by hand.
+six, and a record holds four. The loops make new ones as well, by a function
+that is in place itself, and call them at once, later, or in another loop.
+`tests/corpus/through/` has the scripts by hand.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
@@ -699,6 +701,32 @@ of a medium or full file carries the file and the lowering's map of it
 (section `written`, cig-script's decision 0021), and so does the program
 `cigar run` builds, and each shows the place by itself. The test counts the
 rows whose program showed one and holds them to a floor.
+
+**A declared type that lies.** A stage `c` program of a `.cigar` file is
+compiled from guesses of what the file declares (decision 0022), and the test
+holds that a guess is never relied on:
+
+- every row is run with those guesses in its code, and the test counts the
+  rows that have some, the ones whose runs entered native code and kept every
+  way into it, and the ones that gave a way in back to the bytecode;
+- every program with a guess is built a second time **from types that all
+  lie**: each row of what cigar's checker knows turned into another type
+  (`cigcompile::declared::lying`), the module's native code compiled again
+  from those, and the program made again around it. That goes through the
+  library; the product has no switch for it. Such a program is held to
+  `cigar run` like any other, and a row counts only where the lies changed
+  its code;
+- six programs written for it are among the cases
+  (`tests/cigar_corpus/typed-*`): a text put into a `List<Int>` by a function
+  with untyped parameters in the middle of the typed loop, a record's field
+  changed the same way, a function handed another type through a value, the
+  same inside a small function written where a loop calls it, in the middle
+  of a burn (which is rolled back, and the journals are held), and a typed
+  loop of 3,000 turns whose types are true, for the build from lies.
+
+The floors: rows compiled from a guess, and rows built again from lies. How
+many rows gave a way into their native code back to the bytecode is counted
+and said, with no floor: in programs this short none does, lying or not.
 
 One thing `cigar` says is not a compiled program's, and the test reads it
 out by name: the hints `cigar` gives a `.cig` file about strength medium. A
