@@ -313,12 +313,14 @@ fn versions_are_this_builds_constants() {
         assert!(!name.contains(char::is_whitespace), "{name:?}");
         assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
     }
-    let mut made_by = vec![("backend", format!("cranelift {cranelift}"))];
+    // Both make code for every machine there is a code for; which one is taken
+    // where none is named depends on this one.
+    let made_by = [
+        ("backend", format!("cranelift {cranelift}")),
+        ("backend", format!("own {own}")),
+    ];
     let taken = match cfg!(target_arch = "x86_64") {
-        true => {
-            made_by.push(("backend", format!("own {own}")));
-            own
-        }
+        true => own,
         false => cranelift,
     };
     let want = [
