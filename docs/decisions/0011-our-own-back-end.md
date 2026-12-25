@@ -156,7 +156,18 @@ One machine is finished before the next is begun. That is what the studies of ot
 
 ### 9. The gates are #144's
 
-Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)), and so has aarch64 Linux ([0023](0023-our-own-on-aarch64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+
+**aarch64 Linux passes three of the four** (2026-12-26). It is correct: the suites with both back ends on every row, and 289,500,000 units of random functions in 21 CPU hours on an ARM machine, none different. It is quick to compile: 0.60 of Cranelift's time over 64 scripts, for 0.86 of the code. It is complete. It is not fast enough on every processor:
+
+| our own of Cranelift's time | programs | faster | same | slower | mean |
+|---|---:|---:|---:|---:|---:|
+| Neoverse N2, built | 62 | 37 | 25 | 0 | 0.957 |
+| Neoverse N2, warmed | 62 | 36 | 26 | 0 | 0.956 |
+| Neoverse V3, built | 64 | 33 | 26 | 5 | 0.969 |
+| Neoverse V3, warmed | 64 | 32 | 25 | 7 | 0.975 |
+
+On the newer one `nbody` takes 1.21 of the time, and the others 1.03 to 1.07. One turn of its loop writes 81 words to the stack where Cranelift's code writes 8: section 4 gives a register to one variable for a whole loop, so one that lives for a few instructions has none. The newer processor gets through more instructions at once, so what waits for memory is more of its time. Cranelift stays the default on aarch64 until such variables have registers.
 
 **What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 

@@ -41,10 +41,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   `--chains`.
 - **Stage `c`** programs are stage `b` programs with a `native` section
   after `bytecode`, made by `crates/cig-codegen` for the program's
-  target: with cig's own back end
-  ([decision 0011](decisions/0011-our-own-back-end.md)), or with the one
-  `--backend` names: it and Cranelift each make code for x86-64 and for
-  aarch64. It holds two kinds of machine code:
+  target: with cig's own back end for x86-64
+  ([decision 0016](decisions/0016-our-own-on-x86-64.md)), with Cranelift
+  for aarch64, or with the one `--backend` names: each makes code for both. It
+  holds two kinds of machine code:
   - **Entries.** `cigscript::lower::lowered_with_cir` gives the IR the
     bytecode was lowered from and `cigscript::lower::cir::infer` the
     types of every function for each row of argument types it is called

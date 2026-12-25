@@ -19,10 +19,6 @@ project follows semantic versioning.
     instructions, and is the VM's to raise where an argument fails the check.
   - A script's own `type_of` is called as it was. Steps are counted as they
     were, and a program's bytecode is unchanged.
-- **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
-  decision 0023), as on x86-64. On an ARM machine none of 62 programs is slower
-  than with Cranelift, built or warmed, 37 and 35 are faster, and the mean is
-  0.96 of the time; compiling takes 0.61. `--backend cranelift` is still there.
 - **Straight code keeps its variables in registers** (#144, its O5; decision
   0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
   an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
