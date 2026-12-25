@@ -211,6 +211,7 @@ mod tests {
             pcs: ways.iter().map(|(pc, _)| *pc).collect(),
             reg_count,
             small: BTreeMap::new(),
+            bare: BTreeMap::new(),
         }
     }
 

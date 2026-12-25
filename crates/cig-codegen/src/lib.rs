@@ -103,6 +103,7 @@ mod paths;
 mod pays;
 mod plan;
 mod qualify;
+mod splice;
 pub mod types;
 mod unstored;
 

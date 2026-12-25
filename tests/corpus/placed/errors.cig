@@ -1,0 +1,65 @@
+# Errors in the middle of a function: caught by its caller, further out, and
+# after the function did a part of its work.
+pull at(xs, i) {
+  snuff xs[i]
+}
+pull taken(xs, i) {
+  xs.push(i)
+  stick v = at(xs, i * 2)
+  xs.push(v)
+  snuff v
+}
+pull sum(xs, n) {
+  roll t = 0
+  for i in 0..n {
+    t += taken(xs, i)
+  }
+  snuff t
+}
+pull tried(xs, n) {
+  try {
+    snuff sum(xs, n)
+  } ashtray e {
+    exhale e.message, e.line
+    snuff -1
+  }
+}
+for n in 0..9 {
+  roll xs = [n]
+  exhale tried(xs, n), xs
+}
+pull field(m, by) {
+  m.n = m.n + by
+  m.log = m.log + "${by}"
+  snuff m.need * 2
+}
+roll m = {n: 0, log: "", need: 1}
+roll got = 0
+for i in 0..20 {
+  try {
+    if i == 11 {
+      m = {n: 100, log: "new"}
+    }
+    if i == 14 {
+      m.need = "x"
+    }
+    got += field(m, i)
+  } ashtray e {
+    exhale i, e.message
+  } finally {
+    if i % 9 == 0 {
+      exhale "at", i, m
+    }
+  }
+}
+exhale got, m
+pull half(x) {
+  snuff [x / 2, 10 / x]
+}
+for i in [4, 3, 0, "2", null, 5] {
+  try {
+    exhale half(i)
+  } ashtray e {
+    exhale e.message, e.line
+  }
+}

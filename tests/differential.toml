@@ -122,11 +122,11 @@ gave_up = 14
 # `in_place` and `in_place_by_plan` are the fewest with a call of a small
 # function written where it is made (`crates/cig-codegen/src/calls.rs`), in the
 # build with a body for every function and in the plan's own. A build with none
-# makes every call as it always was and passes every row. Four fifths of the 50
-# and the 20 counted when they were set.
+# makes every call as it always was and passes every row. Four fifths of the 77
+# and the 39 counted when they were set.
 [profiled]
-in_place = 40
-in_place_by_plan = 16
+in_place = 61
+in_place_by_plan = 31
 guessed = 42
 lied = 40
 held = 34

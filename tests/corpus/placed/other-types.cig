@@ -1,0 +1,44 @@
+# What a function is called with changes while the loop runs: once for good,
+# and by turns.
+pull add(xs, i, v) {
+  xs[i] = xs[i] + v
+  snuff xs[i]
+}
+pull show(m) {
+  snuff m.v
+}
+roll ints = [0, 0, 0]
+roll floats = [0.0, 0.5, 0.25]
+roll texts = ["a", "b", "c"]
+roll last = null
+for i in 0..90 {
+  if i < 40 {
+    last = add(ints, i % 3, i)
+  } else if i < 60 {
+    last = add(floats, i % 3, i)
+  } else {
+    last = add(texts, i % 3, "${i % 10}")
+  }
+}
+exhale ints, floats, texts, last
+roll out = ""
+for i in 0..30 {
+  stick m = {v: i}
+  if i % 3 == 1 {
+    m.v = i / 2
+  }
+  if i % 3 == 2 {
+    m.v = "t${i}"
+  }
+  out = out + "${show(m)} "
+}
+exhale out
+# A list, a map and a text by one name.
+pull len_of(x) {
+  snuff x.len()
+}
+roll n = 0
+for i in 0..40 {
+  n += len_of([[1, 2], "three", {a: 1}][math.floor(i / 8) % 3])
+}
+exhale n

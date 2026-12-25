@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! Programs whose loops call small functions: a corpus written by hand, one
-//! script for each edge such a call has (`tests/corpus/calls/`, in every run of
-//! the suite), and random ones.
+//! script for each edge such a call has (`tests/corpus/calls/` and
+//! `tests/corpus/placed/`, in every run of the suite), and random ones.
 //!
 //! Machine code does what a small function does in the place of a call of it
 //! (`crates/cig-codegen/src/calls.rs`), with the types the arguments have
@@ -28,40 +28,43 @@ use super::gen::Rng;
 use super::{words, Case, Run, Step};
 use std::collections::BTreeMap;
 
-/// The corpus: one entry a `.cig` file under `tests/corpus/calls/`.
-const CORPUS: &[(&str, &str)] = &[
-    ("ints", include_str!("../corpus/calls/ints.cig")),
-    ("floats", include_str!("../corpus/calls/floats.cig")),
-    ("truths", include_str!("../corpus/calls/truths.cig")),
-    ("division", include_str!("../corpus/calls/division.cig")),
-    (
-        "one-in-another",
-        include_str!("../corpus/calls/one-in-another.cig"),
-    ),
-    ("depth", include_str!("../corpus/calls/depth.cig")),
-    (
-        "other-types",
-        include_str!("../corpus/calls/other-types.cig"),
-    ),
-    (
-        "types-by-turns",
-        include_str!("../corpus/calls/types-by-turns.cig"),
-    ),
-    (
-        "beside-lists",
-        include_str!("../corpus/calls/beside-lists.cig"),
-    ),
-    ("captured", include_str!("../corpus/calls/captured.cig")),
-    ("steps", include_str!("../corpus/calls/steps.cig")),
-    (
-        "back-to-itself",
-        include_str!("../corpus/calls/back-to-itself.cig"),
-    ),
-    (
-        "many-params",
-        include_str!("../corpus/calls/many-params.cig"),
-    ),
-    ("uncaught", include_str!("../corpus/calls/uncaught.cig")),
+/// The corpus, by the scripts' names under `tests/corpus/`.
+macro_rules! corpus {
+    ($($name:literal)*) => {
+        &[$(($name, include_str!(concat!("../corpus/", $name, ".cig")))),*]
+    };
+}
+
+/// `calls/` is of functions on numbers, which are begun again when machine
+/// code cannot go on in one, and `placed/` of the others, whose frame is made
+/// where it stands.
+const CORPUS: &[(&str, &str)] = corpus![
+    "calls/ints"
+    "calls/floats"
+    "calls/truths"
+    "calls/division"
+    "calls/one-in-another"
+    "calls/depth"
+    "calls/other-types"
+    "calls/types-by-turns"
+    "calls/beside-lists"
+    "calls/captured"
+    "calls/steps"
+    "calls/back-to-itself"
+    "calls/many-params"
+    "calls/uncaught"
+    "placed/lists"
+    "placed/maps"
+    "placed/texts"
+    "placed/one-in-another"
+    "placed/errors"
+    "placed/uncaught"
+    "placed/calls-out"
+    "placed/ways"
+    "placed/other-types"
+    "placed/depth"
+    "placed/steps"
+    "placed/nulls"
 ];
 
 /// Every script of the corpus as a case of the suite.
@@ -70,7 +73,7 @@ pub fn cases() -> Vec<Case> {
         let mut env = BTreeMap::new();
         env.insert("CIG_MAX_STEPS".to_string(), "1000000".to_string());
         Case {
-            script: format!("tests/corpus/calls/{name}.cig"),
+            script: format!("tests/corpus/{name}.cig"),
             inline: Some(text.to_string()),
             files: BTreeMap::new(),
             setup: Vec::new(),

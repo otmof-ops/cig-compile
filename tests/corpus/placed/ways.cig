@@ -1,0 +1,53 @@
+# More than one way out, nothing given, and results nobody reads.
+pull sign(x) {
+  if x > 0 {
+    snuff "+"
+  } else if x < 0 {
+    snuff "-"
+  }
+  snuff "0"
+}
+pull note(log, x) {
+  if x % 3 == 0 {
+    snuff
+  }
+  log.push(x)
+}
+pull pick(xs, k) {
+  if k == 0 {
+    snuff xs[0]
+  }
+  if k == 1 {
+    snuff [k]
+  }
+  if k == 2 {
+    snuff {k: k}
+  }
+  if k == 3 {
+    snuff 1.5
+  }
+  snuff null
+}
+roll log = [7]
+roll signs = ""
+for i in 0..20 {
+  signs = signs + sign(i % 3 - 1)
+  note(log, i)
+  exhale pick(log, i % 5)
+}
+exhale signs, log, note(log, 3)
+# A register the function leaves as it was when it goes one way.
+pull late(xs, i) {
+  roll v = null
+  if i % 2 == 0 {
+    v = xs[i % xs.len()]
+  }
+  roll w = v
+  if w == null {
+    w = "none${i}"
+  }
+  snuff [v, w]
+}
+for i in 0..8 {
+  exhale late(log, i)
+}

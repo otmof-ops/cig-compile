@@ -1,0 +1,18 @@
+# Several statements in a function: a budget may end at each of them.
+pull walk(p, xs) {
+  p.x += 1
+  p.y -= 1
+  if p.x > 5 {
+    p.x = 0
+    xs.push(p.y)
+  }
+  stick n = xs.len()
+  snuff n
+}
+roll p = {x: 0, y: 9}
+roll xs = []
+roll t = 0
+for i in 0..25 {
+  t += walk(p, xs)
+}
+exhale t, p, xs

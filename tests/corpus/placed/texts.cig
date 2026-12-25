@@ -1,0 +1,42 @@
+# Small functions that build texts and ask builtins and methods.
+pull label(name, n) {
+  snuff "${name}: ${n}"
+}
+pull short(s, most) {
+  if s.len() <= most {
+    snuff s
+  }
+  snuff s.slice(0, most) + "..."
+}
+pull loud(s) {
+  snuff s.upper() + "!"
+}
+pull known(m, k) {
+  snuff m.has(k) and m[k] > 1
+}
+pull joined(a, b) {
+  snuff a + "," + b
+}
+roll seen = {}
+roll out = ""
+for i in 0..40 {
+  stick word = label("w${i % 7}", i)
+  stick s = short(word, 4)
+  if not seen.has(s) {
+    seen[s] = 0
+  }
+  seen[s] = seen[s] + 1
+  if known(seen, s) {
+    out = joined(out, loud(s))
+  }
+}
+exhale out
+exhale seen
+pull both(a, b) {
+  stick x = a and b
+  snuff [x, a or b, a == b, not a]
+}
+stick values = [null, 0, "", "a", 2.0, false, [1]]
+for i in 0..14 {
+  exhale both(values[i % 7], values[(i * 3) % 7])
+}

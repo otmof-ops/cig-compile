@@ -42,6 +42,8 @@ The whole of what a code generator for stage c has to give on a target before it
 | B8 | The value's layout by the interface's constants, never by the host's own | `layout` | yes | yes | `no_offset_is_taken_from_the_hosts_own_layout` |
 | B9 | A frame of at most 65,536 bytes | `MAX_BODY_FRAME` | yes | yes | the generator drops the body |
 | B10 | A small function in the place of its call: nothing written before nothing can fail, and the whole call the runtime's where it cannot go on | decision 0017 | yes | yes | `tests/corpus/calls/`, the random programs that call (`DIFF_CALLED_RANDOM`) |
+| B11 | Any other call in place, as the instructions of the function it calls: which call it is in is in the context before a helper is asked in there (`run_in`, `again_in`, `quick_in`) and before a stop in there, with that function's own pc; and its site cells are the ones the context's table has | decision 0018, `Context::within`, `Context::placed` | yes | yes | `tests/corpus/placed/`, the random programs (`DIFF_PLACED_RANDOM`), `bodies` |
+| B12 | An argument that is lent: read where the caller has it, its bits shown to `quick` for one call and gone before anybody else sees the register, and a real copy before the interpreter runs an instruction that reads it or the body stops where one is read | decision 0018, section 3 | yes | yes | `an_error_in_a_call_in_place_is_raised_in_there`, `what_the_interpreter_runs_in_a_call_in_place_has_its_arguments` |
 
 ## 4. Guesses
 
