@@ -80,6 +80,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "through/steps"
     "through/depth"
     "pushes/loops"
+    "pushes/beside-a-loop"
     "pushes/errors"
     "pushes/in-functions"
     "shapes/several"

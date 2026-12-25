@@ -6422,6 +6422,10 @@ impl Emit<'_> {
         self.sync(b, pc);
         let pushed = self.pushes.at.get(&pc).copied();
         let (list, value, gives) = match pushed {
+            // One that is read after the call, or may be by what the bytecode
+            // says, stays in its register, which every other place takes to
+            // have it still.
+            None if !self.unread(pc + d.width, d.a + 1) => (d.a, (d.a + 1) | PUSH_SHARED, d.a),
             None => (d.a, d.a + 1, d.a),
             Some(Pushed { list, adds }) => {
                 let value = match adds {

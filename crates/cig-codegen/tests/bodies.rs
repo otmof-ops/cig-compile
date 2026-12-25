@@ -4835,6 +4835,32 @@ mod runs {
         assert_eq!(host.push_calls, [(5, 6, 5)]);
     }
 
+    /// The call leaves its value where it is. One that something reads after it,
+    /// as far as the bytecode says, is shared with the list, and its register
+    /// goes on holding it: machine code takes it from there no later than the
+    /// bytecode does.
+    #[test]
+    fn a_push_leaves_a_value_that_is_read_again() {
+        let number = Instr::abc(Op::MOV, 6, 4, 0);
+        let element = Instr::abc(Op::GETINDEX, 6, 8, 4);
+        for (load, last) in [(number, "2"), (element, "\"c\"")] {
+            // The function gives what it pushed last.
+            let mut m = push_what(load);
+            m.main.instrs[9] = Instr::abc(Op::RET, 6, 0, 0);
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Checked] {
+                let (code, rows) = load_as(&m, mode);
+                let xs = list_of(vec![]);
+                let mut frame = about_to_push(&xs, 3);
+                let mut host = Recording::default();
+                let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(9), "{mode:?}, {last} last");
+                assert_eq!(elements(&xs).len(), 3);
+                assert_eq!(host.push_calls, [(5, 6 | PUSH_SHARED, 5); 3]);
+                assert_eq!(frame[6].repr(), last, "{mode:?}");
+            }
+        }
+    }
+
     /// A sum that is held on a guess and that nobody reads after the push is in
     /// a machine register alone: machine code puts it where the call has it, and
     /// the runtime reads no older value in the sum's own place.

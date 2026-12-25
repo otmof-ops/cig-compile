@@ -22,6 +22,8 @@ A field of maps with more than one shape was a call every time. Machine code kno
 
 `xs.push(v)` adds to the list where the script has it, when nothing between the copy of the list and the call could tell: the instructions run one after the other, none of them reads the copy or writes the list's register, and nobody reads what the call gives. Then the value is taken from where it is, too: a text from the constants, a register's own value shared, and what an instruction just computed moved. That is one call of the runtime (`crates/cig-codegen/src/pushes.rs`).
 
+A value moves only where nothing reads its register after the call, as far as the bytecode says. The bytecode's own call leaves its arguments where they are, and everything else in a body goes by that: the register may be the variable of a loop that the next turn enters. Where something may read it, the list shares the value.
+
 On a way out between the two, the copies are made: the bytecode goes on there and finds what it left there. The runtime is asked for them as it is for a lent argument ([0018](0018-a-function-and-what-it-calls-as-one.md)).
 
 ### 2. A second look before the runtime is asked
@@ -61,6 +63,7 @@ Built with no profile the game takes 0.70 as well, the loop of pushes 0.76 and `
 - The crate's tests have each copy and each value left out, and made again on each way out; and every reason to keep them, one by one.
 - A site finds a shape it met before, and neither another site's row nor another shape's.
 - The suite's programs push texts, lists and numbers to lists that are read, returned and walked, and read fields of maps that change their shape.
+- A push whose value's register is read again, in a function made by hand and in a loop beside another loop. Machine code that moved it there was caught by the suite's random programs, built from their profiles and audited.
 
 ## What would undo it
 
