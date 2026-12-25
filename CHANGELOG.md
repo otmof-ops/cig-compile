@@ -5,20 +5,61 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **`type_of(x) == "int"` is a compare of a tag in machine code**
-  (otmof-ops/cig-script#339, step C3; decision 0022, section 5). A check that a
-  `.cigar` file's types leave at run time is written out that way, and so is
-  any script's own test of a type. The runtime made a text for it, loaded
-  another and compared the two; a body stored every register it held for each.
-  - The comparison reads the value's tag, and the call of `type_of` is not made
-    where nothing else reads its text. Where the value's type is known the
-    check is a constant. `!=`, `or`, a check as a value and a check in a loop
-    are covered; a name that is kept and read again is a text as before.
-  - A small function with a check in front is written where a loop calls it
-    (decision 0017): the `cough` behind the check is not counted among its
-    instructions, and is the VM's to raise where an argument fails the check.
-  - A script's own `type_of` is called as it was. Steps are counted as they
-    were, and a program's bytecode is unchanged.
+- **A `.cigar` file's declared types reach the back end, as guesses that are
+  checked** (otmof-ops/cig-script#339, steps C2 and C3; #34, S5; decision
+  0022). A program a build makes has no runs behind it, so its machine code
+  asked at each use what a list's element or a record's field is. A `.cigar`
+  file says those types. Each is compiled the way a profile's guess is: the code
+  compares the value's type where the value is made, holds it in a machine
+  register on that type, and goes on in the bytecode at that instruction when
+  it is another. Nothing relies on a declared type: mild code that puts a text
+  into a `List<Int>` through an untyped function, and a checker that is wrong,
+  cost a compare and change no result.
+  - **What it gives.** Over twenty-two programs (the six of `bench/typed/` and
+    the sixteen of cigar-script's systems set) a program with its types takes
+    0.947 of the cycles and 0.929 of the instructions of the same build without
+    them, and prints the same: `nbody` 0.71, `spectral` 0.78, `fannkuch-redux`
+    0.84. None executes more instructions for its types. Two are over 1% in
+    cycles, `binary-trees` (1.013, which is what the place of its stack does to
+    it) and `regex-redux` (1.012, open). The decision has the table: each
+    program as a `.cig`, as a `.cigar`, as a `.cigar` whose types do not reach
+    the back end, and the checks left in it.
+  - **A check that is left at run time is a compare of a tag.** cigar leaves
+    out every check its checker has proven and writes the rest out
+    (`type_of(n) == "int"`, with `or` for a float and for a value that may be
+    null). Machine code reads the value's tag for it, makes no call of
+    `type_of` where nothing else reads its text, and has a constant where the
+    value's type is known; `!=`, a check as a value and a check in a loop are
+    covered, and so is any script's own test of a type written that way. A
+    small function with a check in front is still written where a loop calls
+    it (decision 0017). A script's own `type_of` is called as it was, steps are
+    counted as they were, and a program's bytecode is unchanged.
+  - **A declared type stays a guess for good.** Leaving out every compare of a
+    declared type's guess was built to be measured and not kept: it would save
+    0.35% of the cycles and 0.76% of the instructions over the same programs.
+  - **A build says what it guessed.** `cigcompile build --json` has
+    `native.guessed`, how many functions have a guess from a declared type, and
+    the program's record says `guessed`. Such a program carries the guesses in
+    a section of its own, `guesses`, not required and never read by a runtime,
+    and `cigcompile verify` compiles it again from that. `CIGCOMPILE_DECLARED=0`
+    builds without them, for the compiler's own tests and measurements.
+  - **Held by** `tests/cigar_corpus.rs`: every program of a cigar-script
+    checkout with the guesses in its code, each one with a guess built a second
+    time from types that all lie, and six by-hand programs whose types lie at
+    run time, all held to `cigar run` with both back ends (1,560 rows of 355
+    programs with the pinned cigar-script, none differs). A file that only the
+    tree-walker runs is built as the stage a program it can be and held the
+    same; such files are counted, and one more than there are fails the test.
+    The differential suite has two scripts of checks, cig's `type_of` and a
+    script's own (`tests/corpus/through/type-names*.cig`).
+  - **The gates for `.cigar` programs** are in the decision, beside CigScript's
+    (decision 0016, and 0011 for aarch64). `ci/back-ends.py` takes `.cigar` files as a set
+    of their own: the six of `bench/typed/` and, from a cigar-script checkout
+    (`--cigar-src`, or `CIGARSCRIPT_SRC`), the sixteen of its systems set, each
+    with its argument and its input made, at a size that takes 20 to 200 ms.
+    It times the generator on the text each file lowers to, says what part of
+    a whole build that is, and names every program it left out with the
+    reason. `back-end-gate.yml` clones the pinned cigar-script for it.
 - **Straight code keeps its variables in registers** (#144, its O5; decision
   0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
   an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
@@ -50,59 +91,6 @@ project follows semantic versioning.
     is compiled whatever the rule of volume says, typed entries included.
   - `--versions` has the line `try 1`, and `--report` a line for the function.
     Profiles are format 4.
-- **A profile of declared types is not read as a run's** (otmof-ops/cig-script#339,
-  step C3; decision 0022, section 4). A profile that runs recorded has a record
-  wherever a run came, and the generator takes things from one that is missing.
-  A declared profile has records only where types are declared. Two such
-  readings were wrong for it beside the division fixed before: a field with no
-  record lost the look for earlier shapes that an untyped build gives a field in
-  a loop, and a call in a function's straight code was written in place as if
-  the module's runs were known (four bodies more in each typed port). The build
-  now compiles through `cig_codegen::script_section_declared`, which plans every
-  function as with no profile and compiles the records in as guesses. Test:
-  `a_declared_profile_says_nothing_where_it_has_no_record`. The decision has
-  the table of every place that reads a missing record.
-
-- **What a `.cigar` file declares reaches the back end** (otmof-ops/cig-script#339,
-  step C3; #34, S5; decision 0022). A program a build makes has no runs behind
-  it, so its machine code asked at each use what a list's element or a record's
-  field is. A `.cigar` file says those types, and until now they were checked
-  and lowered away. Now each is compiled as a guess, the way a profile's are:
-  the code compares the value's type where the value is made, holds it in a
-  machine register on that type, and goes on in the bytecode at that
-  instruction when it is another. Nothing relies on a declared type: mild code
-  that puts a text into a `List<Int>` through an untyped function, and a checker
-  that is wrong, cost a compare and change no result.
-  - `cigcompile::declared` writes what cigar's checker knows
-    (`cigarscript::prepare::Prepared::types`) as the operand records of a
-    profile of the module. The code generator learned nothing new: it compiles
-    from that profile as it does from a run's.
-  - A program compiled so carries the profile in a section of its own,
-    `guesses`, not required and never read by a runtime; `cigcompile verify`
-    compiles the program again from it. Where no guess reaches a compiled
-    function there is no section and the code is what no profile gives.
-  - `cigcompile build --json` says `native.guessed`, how many functions have a
-    guess from a declared type, and the program's record says `guessed`.
-  - `CIGCOMPILE_DECLARED=0`, for the compiler's own tests and measurements,
-    builds without them.
-  - **Held by** `tests/cigar_corpus.rs`: every program with the guesses in its
-    code, every program with a guess built a second time from types that all
-    lie (`declared::lying`), and six by-hand programs, five of whose types lie
-    at run time (in a loop, in a function in place, in the middle of a burn),
-    all held to `cigar run`. `src/declared.rs` has the rows-to-records tests, and
-    `tests/cigar.rs` the build, the record, the section and `verify`.
-  - `bench/typed/` has `nbody`, `spectral`, `fannkuch`, `sieve`, `mandel` and a
-    loop over records as `.cigar` files with their types written, each printing
-    what its `.cig` file prints; `tests/typed_bench.rs` builds them for the
-    measurement in the decision.
-  - **What it gives is not settled** (the decision's table). As a `.cigar` file
-    lowers today the guesses change nothing that can be measured, because a
-    typed function's own checks are the whole cost. With those checks taken out
-    by hand, two programs gain (fannkuch 0.89, nbody 0.94 of the same program
-    without the types), one loses (records 1.08), and spectral is 9 times
-    slower: its native code is given up, though every guess in it is true. That
-    is open.
-
 - **A `.cigar` file's program is held to `cigar run`** (otmof-ops/cig-script#339,
   step C1). `cigar run` is the reference for a `.cigar` file as `cig run` is for
   a script, and there is one way into the back end: the file is lowered to what
