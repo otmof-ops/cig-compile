@@ -75,11 +75,15 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), two more (`typed`, `calls`)
-          # on ubuntu-latest, and one (`all`) on macos-latest, so that a run starts five macOS
-          # jobs and no more.
+          # The legs of `test`: two a system (`scripts`, `generated`), four more (`checks`, `typed`,
+          # `calls`, `placed`) on ubuntu-latest, and one (`all`) on macos-latest, so that a run
+          # starts five macOS jobs and no more. `lints` marks the leg that has a system's own.
           test_legs=$(jq -cn --argjson oses "$test_oses" \
-            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"} else ({os: ., part: "scripts"}, {os: ., part: "generated"}, (select(. == "ubuntu-latest") | {os: ., part: "typed"}, {os: ., part: "calls"})) end]')
+            '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
+               elif . == "ubuntu-latest" then
+                 {os: ., part: "checks", lints: true},
+                 ({os: ., part: ("scripts", "generated", "typed", "calls", "placed")})
+               else {os: ., part: "scripts", lints: true}, {os: ., part: "generated"} end]')
           {
             echo "code_changed=$code_changed"
             echo "test_oses=$test_oses"
@@ -92,22 +96,25 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
+  #   checks     on ubuntu-latest what `scripts` does ahead of the suite elsewhere, and what holds
+  #              the suite itself: together they took one runner past its limit of 40 minutes;
   #   generated  the suite on the generated programs alone (100 random, 100 typed, 60 that nest,
   #              60 that call functions on numbers, and on Linux 60 that call functions on
   #              lists and maps), the way differential-random.yml runs a night's;
   #   typed      on ubuntu-latest the typed ones, which its `generated` leaves out: every native
   #              build is made there by two back ends, and one leg with both kinds took 33
   #              minutes on one runner and ran into its limit of 40 on the next;
-  #   calls      and the last three kinds, for the same reason;
+  #   calls      and the ones that nest and that call, for the same reason;
+  #   placed     and the ones that call functions on lists and maps;
   #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
   #              `cargo test --workspace` are in its `build` job.
   # The two Linux systems compare the most by far: native code loads there, so each stage c
   # program is built again from the profiles below, some twenty minutes a leg on a runner.
-  # Between them the two legs run every case: `scripts` sets no seed and no filter, so it runs
-  # all that is not generated; `generated` sets both seeds and filters on `random/`, which
-  # every generated program's name holds. The legs are `changes`' `test_legs`.
+  # Between them the legs run every case: `scripts` sets no seed and no filter, so it runs all
+  # that is not generated; the others set seeds and filter on `random/`, which every generated
+  # program's name holds. The legs are `changes`' `test_legs`.
   test:
     name: test (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
@@ -121,17 +128,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - if: matrix.part == 'scripts'
+      - if: matrix.lints
         run: cargo fmt --all --check
       # The workspace: the compiler and the code generator it builds
       # native code with (crates/cig-codegen).
-      - if: matrix.part == 'scripts'
+      - if: matrix.lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Two tests hold what src/digests.rs and `cigcompile fetch` say of the pinned cig's
       # release to the release's own Linux x86-64 asset. Without the file they have nothing
       # to read, and pass.
       - name: the pinned cig's release asset
-        if: matrix.part == 'scripts' && matrix.os == 'ubuntu-latest'
+        if: matrix.part == 'checks'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -139,7 +146,7 @@ jobs:
           asset="cig-v$version-linux-x86_64"
           gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
           echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
-      - if: matrix.part == 'scripts'
+      - if: matrix.lints
         run: cargo test --workspace
       # The scripts the differential suite compares come from the CigScript
       # the compiler pins: one source, Cargo.toml.
@@ -196,6 +203,7 @@ jobs:
       # function (decision 0008): every inline form and every claim of the
       # type pass, on every script.
       - name: the differential suite (#7)
+        if: matrix.part != 'checks'
         shell: bash
         env:
           PART: ${{ matrix.part }}
@@ -210,7 +218,8 @@ jobs:
               if [ "$OS" = ubuntu-24.04-arm ]; then export DIFF_PLACED_RANDOM=1:60; fi
               ;;
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
-            calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 DIFF_PLACED_RANDOM=1:60 ;;
+            calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
+            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:60 ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
           esac
@@ -255,13 +264,14 @@ jobs:
           case "$PART" in
             generated) compared random 100; [ "$OS" = ubuntu-latest ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
-            calls) compared nested-random 50; compared called-random 50; compared placed-random 50 ;;
+            calls) compared nested-random 50; compared called-random 50 ;;
+            placed) compared placed-random 50 ;;
           esac
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.
       - name: the suite's log is the same side by side
-        if: matrix.os == 'ubuntu-latest' && matrix.part == 'scripts'
+        if: matrix.part == 'checks'
         shell: bash
         run: |
           for jobs in 1 4; do
@@ -274,7 +284,7 @@ jobs:
       # and beside itself, byte for byte. Every run and warmed run of each is held to the
       # interpreter. A change to the suite that no longer compares them fails here by its count.
       - name: the suite holds two back ends to each other
-        if: matrix.os == 'ubuntu-latest' && matrix.part == 'scripts'
+        if: matrix.part == 'checks'
         shell: bash
         run: |
           DIFF_BACKENDS=cranelift,own,own DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
