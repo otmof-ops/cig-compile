@@ -285,14 +285,13 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     let written = Instr::asbx(Op::LOADINT, 1, 9);
     let read = Instr::abc(Op::MOV, 2, 4, 0);
     let above = [Instr::asbx(Op::LOADINT, 7, 5), Instr::abc(Op::MOV, 4, 7, 0)];
-    let cases: [(&[Instr], &[(u32, u32)], &str); 4] = [
-        (&[is_five, copied], &[(4, 1)], "12 5 null"),
-        (&[is_five, copied, written], &[], "12 9 null"),
-        (&[is_five, copied, read], &[], "12 5 5"),
-        (&above, &[], "12 null null"),
-    ];
-    for (ahead, is_lent, says) in cases {
-        let mut instrs = ahead.to_vec();
+    for (ahead, is_lent, says) in [
+        (vec![is_five, copied], vec![(4, 1)], "12 5 null"),
+        (vec![is_five, copied, written], vec![], "12 9 null"),
+        (vec![is_five, copied, read], vec![], "12 5 5"),
+        (above.to_vec(), vec![], "12 null null"),
+    ] {
+        let mut instrs = ahead;
         instrs.extend([
             Instr::abc(Op::CALLF, 3, 1, 0),
             Instr::abc(Op::EXHALE, 3, 1, 0),
