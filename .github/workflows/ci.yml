@@ -76,20 +76,20 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), five more (`checks`, `typed`,
-          # `calls`, `placed`, `counted`) on ubuntu-latest and one (`placed`) on ubuntu-24.04-arm,
+          # The legs of `test`: two a system (`scripts`, `generated`), four more on both Linux
+          # systems (`checks`, `typed`, `calls`, `placed`), one (`counted`) on ubuntu-latest alone,
           # and one (`all`) on macos-latest, so that a run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
             test_legs=$(jq -cn --argjson oses "$test_oses" \
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
-                 elif . == "ubuntu-latest" then
+                 elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "counted")})
+                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed")}),
+                   (select(. == "ubuntu-latest") | {os: ., part: "counted"})
                  else
-                   {os: ., part: "scripts", lints: true}, {os: ., part: "generated"},
-                   (select(. == "ubuntu-24.04-arm") | {os: ., part: "placed"})
+                   {os: ., part: "scripts", lints: true}, {os: ., part: "generated"}
                  end]')
           else
             test_legs='[{"os":"ubuntu-latest","part":"checks","lints":true}]'
@@ -106,13 +106,14 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
-  #   checks     on ubuntu-latest what `scripts` does ahead of the suite elsewhere, and what holds
-  #              the suite itself: together they took one runner past its limit of 40 minutes;
+  #   checks     on both Linux systems what `scripts` does ahead of the suite elsewhere (together
+  #              they took one runner past its limit of 40 minutes), and on ubuntu-latest what
+  #              holds the suite itself;
   #   generated  the suite on the generated programs alone (100 random, 100 typed, 60 that nest,
   #              60 that call functions on numbers), the way differential-random.yml runs a
   #              night's;
-  #   typed      on ubuntu-latest the typed ones, which its `generated` leaves out: every native
-  #              build is made there by two back ends, and one leg with both kinds took 33
+  #   typed      on both Linux systems the typed ones, which their `generated` leaves out: every
+  #              native build is made there by two back ends, and one leg with both kinds took 33
   #              minutes on one runner and ran into its limit of 40 on the next;
   #   calls      and the ones that nest and that call, for the same reason;
   #   placed     on both Linux systems the ones that call functions on lists and maps, and through
@@ -153,7 +154,7 @@ jobs:
       # release to the release's own Linux x86-64 asset. Without the file they have nothing
       # to read, and pass.
       - name: the pinned cig's release asset
-        if: matrix.part == 'checks'
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -222,14 +223,13 @@ jobs:
         shell: bash
         env:
           PART: ${{ matrix.part }}
-          OS: ${{ matrix.os }}
         run: |
           features=()
           case "$PART" in
             scripts) ;;
             generated)
               export DIFF_FILTER=random/ DIFF_RANDOM=1:100
-              if [ "$OS" != ubuntu-latest ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
+              if [ "$RUNNER_OS" != Linux ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
               ;;
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
@@ -263,11 +263,12 @@ jobs:
           # checkout's bench/compute five times with nothing asked of it but `cig run`, and holds
           # each run to the tree-walker (a script left to warm itself; `DIFF_WARMED=self` runs
           # those rows alone).
-          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan,marks,some; fi
-          # Where cig's own back end makes the code (decision 0011), each of those builds and each
-          # warmed script is there twice, by it and by Cranelift. Every one is held to the
-          # tree-walker, and the two to each other, for as long as there are two (#144).
-          if [ "$RUNNER_OS $(uname -m)" = "Linux x86_64" ]; then export DIFF_BACKENDS=own,cranelift; fi
+          # Each of those builds and each warmed script is there twice, by cig's own back end
+          # (decision 0011) and by Cranelift. Every one is held to the tree-walker, and the two to
+          # each other, for as long as there are two (#144).
+          if [ "$RUNNER_OS" = Linux ]; then
+            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=own,cranelift
+          fi
           # DIFF_AUDIT holds each store those builds leave out to the frame.
           DIFF_AUDIT=1 DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release "${features[@]}" --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
@@ -281,7 +282,7 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
           }
           case "$PART" in
-            generated) compared random 100; [ "$OS" = ubuntu-latest ] || compared typed-random 100 ;;
+            generated) compared random 100; [ "$RUNNER_OS" = Linux ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
             placed) compared placed-random 50; compared through-random 50 ;;
@@ -290,7 +291,7 @@ jobs:
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.
       - name: the suite's log is the same side by side
-        if: matrix.part == 'checks'
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           for jobs in 1 4; do
@@ -303,7 +304,7 @@ jobs:
       # and beside itself, byte for byte. Every run and warmed run of each is held to the
       # interpreter. A change to the suite that no longer compares them fails here by its count.
       - name: the suite holds two back ends to each other
-        if: matrix.part == 'checks'
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           DIFF_BACKENDS=cranelift,own,own DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \

@@ -8,9 +8,9 @@
 //! code by itself; which functions lie together, and where, is the callers'
 //! ([`join`]), so nothing about a section is a back end's to know.
 //!
-//! There are two: [`crate::cranelift`], for both machines, and cig's own,
-//! [`crate::own`], for x86-64. Which of them makes the code is said where the
-//! machine is ([`For`]).
+//! There are two, and each makes code for both machines: [`crate::cranelift`],
+//! and cig's own, [`crate::own`]. Which of them does is said where the machine
+//! is ([`For`]).
 
 use cig_native::Arch;
 
@@ -22,9 +22,9 @@ use crate::Error;
 /// Which back end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackEnd {
-    /// Cranelift's, for both machines.
+    /// Cranelift's.
     Cranelift,
-    /// cig's own (decision 0011), for x86-64.
+    /// cig's own (decision 0011).
     Own,
 }
 
@@ -53,11 +53,6 @@ impl BackEnd {
     /// The one with that name.
     pub fn named(name: &str) -> Option<BackEnd> {
         BackEnd::ALL.into_iter().find(|one| one.name() == name)
-    }
-
-    /// Whether it makes code for that machine.
-    pub fn makes(self, arch: Arch) -> bool {
-        self == BackEnd::Cranelift || Own::new(arch).is_some()
     }
 
     /// What makes the code, as one word with no space in it: this crate's
@@ -100,10 +95,7 @@ impl For {
     pub(crate) fn back_end(self, verified: bool) -> Result<Box<dyn Backend>, Error> {
         match self.by {
             BackEnd::Cranelift => Ok(Box::new(Cranelift::new(self.arch, verified)?)),
-            BackEnd::Own => match Own::new(self.arch) {
-                Some(own) => Ok(Box::new(own)),
-                None => Err(Error::NoCode(self)),
-            },
+            BackEnd::Own => Ok(Box::new(Own::new(self.arch))),
         }
     }
 }

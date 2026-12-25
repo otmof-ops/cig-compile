@@ -158,31 +158,9 @@ pub fn back_ends_for(triple: &str) -> Vec<BackEnd> {
         return Vec::new();
     };
     let first = BackEnd::auto(arch);
-    let mut all: Vec<BackEnd> = BackEnd::ALL.into_iter().filter(|b| b.makes(arch)).collect();
+    let mut all = BackEnd::ALL.to_vec();
     all.sort_by_key(|by| *by != first);
     all
-}
-
-/// A back end that is asked for makes code for the target, where a program
-/// for it loads any: one that does not is refused before a runtime is looked
-/// for.
-pub fn it_makes_code_for(ctx: &Ctx, by: Option<BackEnd>, target: &Target) -> Result<(), i32> {
-    let has = back_ends_for(target.triple);
-    match by {
-        Some(by) if !has.is_empty() && !has.contains(&by) => {
-            let names: Vec<&str> = has.iter().map(|by| by.name()).collect();
-            let d = usage(format!(
-                "the back end `{}` makes no machine code for {}: that has {}",
-                by.name(),
-                target.triple,
-                names.join(" and ")
-            ))
-            .with_hint("build with --backend auto, which takes the first of them");
-            cigscript::cli::report(ctx, &d, None, None);
-            Err(exit::USAGE)
-        }
-        _ => Ok(()),
-    }
 }
 
 /// The stage of the program at `path`, from its record.
@@ -375,14 +353,7 @@ pub fn native_of(
         cig_codegen::script_section(&lowered, to, bodies.rule, bodies.mode)
     }))
     .map_err(|_| bug("the code generator panicked".to_string()))?
-    .map_err(|e| match e {
-        cig_codegen::Error::NoCode(_) => NotB {
-            what: e.to_string(),
-            span: None,
-            bug: false,
-        },
-        e => bug(e.to_string()),
-    })?;
+    .map_err(|e| bug(e.to_string()))?;
     let index = &made.index;
     // The functions with a body, by their index in the module.
     let with_body: BTreeSet<u32> = made.section.bodies.iter().map(|b| b.func).collect();

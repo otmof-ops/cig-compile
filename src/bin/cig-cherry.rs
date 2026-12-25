@@ -273,14 +273,6 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     }
     let arch = arch.ok_or_else(|| format!("`{command}` needs `--arch <x86-64|aarch64>`"))?;
     let by: BackEnd = by.unwrap_or(BackEnd::auto(arch));
-    if !by.makes(arch) {
-        let at = ARCHES.iter().find(|(_, known)| *known == arch);
-        return Err(format!(
-            "`--backend {}` makes no code for {}",
-            by.name(),
-            at.map_or("that machine", |(name, _)| name)
-        ));
-    }
     if auto && profile.is_none() {
         return Err(
             "`--auto` needs `--profile <N>`: what pays is read from a profile's volume".to_string(),
@@ -426,7 +418,7 @@ fn versions() -> String {
         ("running", RUNNING.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
-    for by in BackEnd::ALL.into_iter().filter(|by| by.makes(here)) {
+    for by in BackEnd::ALL {
         said.push_str(&format!("backend {} {}\n", by.name(), generator(by)));
     }
     if let Some(image) = image() {
@@ -981,12 +973,6 @@ mod tests {
         assert_eq!(
             asked(&["entries", "--backend", taken, "--arch", "x86-64"]),
             asked(&["entries", "--arch", "x86-64"])
-        );
-        // One that makes no code for the machine is a command line of no
-        // use, and says so.
-        assert_eq!(
-            asked(&["entries", "--backend", "own", "--arch", "aarch64"]).unwrap_err(),
-            "`--backend own` makes no code for aarch64"
         );
     }
 

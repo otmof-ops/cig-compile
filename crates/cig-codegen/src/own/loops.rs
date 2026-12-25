@@ -20,23 +20,49 @@
 //! **What hardly ever runs is no use.** What is counted is what the warm
 //! blocks do. A cold block that only one region leads to has that region's
 //! registers, so that it reads a variable where it is.
+//!
+//! **Which registers there are** is each machine's to say ([`Machine`]), and
+//! nothing else here is any machine's.
 
 use super::known::Known;
-use super::x64::Reg;
 use crate::ir::{Block, Function, Op, Step, Type, Variable};
 
-/// A register of either kind by one number: the float ones from 16 on.
+/// A register of either kind by one number, which is its back end's: the
+/// general ones first, and the float ones behind them.
 pub(super) type Any = u8;
 
-/// Registers a call leaves as they were.
-pub(super) const KEPT_BY_CALLS: [Reg; 5] = [Reg::RBX, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+/// What this pass knows of a machine: the registers its variables may have,
+/// each list with the one that is taken first at its start.
+#[derive(Debug)]
+pub(super) struct Machine {
+    /// General registers a call leaves as they were. One costs the function
+    /// a store and a load.
+    pub kept: &'static [Any],
+    /// General registers that a call may use, and that values live in where
+    /// no variable does. One costs a store and a load around each call.
+    pub lost: &'static [Any],
+    /// Float registers a call leaves as they were.
+    pub float_kept: &'static [Any],
+    /// Float registers that a call may use.
+    pub float_lost: &'static [Any],
+}
 
-/// Registers that a call may use, and that values live in where no variable
-/// does.
-const LOST_BY_CALLS: [Reg; 3] = [Reg::R10, Reg::R9, Reg::R8];
-
-/// The float registers variables live in: a call may use all there are.
-const FLOATS: std::ops::Range<Any> = 21..31;
+impl Machine {
+    /// The registers of one kind in the order a loop takes them: none that a
+    /// call may use where one is made in every turn, the ones it leaves first
+    /// where one is made now and then, and last where none is.
+    fn pool(&self, float: bool, in_every_turn: bool, now_and_then: bool) -> Vec<Any> {
+        let (kept, lost) = match float {
+            true => (self.float_kept, self.float_lost),
+            false => (self.kept, self.lost),
+        };
+        match (in_every_turn, now_and_then) {
+            (true, _) => kept.to_vec(),
+            (_, true) => [kept, lost].concat(),
+            _ => [lost, kept].concat(),
+        }
+    }
+}
 
 /// How often a loop inside is taken to turn for one turn of the one around.
 const TURNS: u32 = 8;
@@ -77,7 +103,7 @@ struct Loop {
 }
 
 impl Regions {
-    pub fn of(f: &Function, known: &Known) -> Regions {
+    pub fn of(f: &Function, known: &Known, machine: &Machine) -> Regions {
         let mut of = vec![0; f.blocks()];
         // Region 0 is no loop, but the loops outermost lie in it.
         let mut loops = vec![Loop {
@@ -116,7 +142,7 @@ impl Regions {
             inner: inner.collect(),
         };
         if loops.len() > 1 {
-            this.give_out(f, known, &loops);
+            this.give_out(f, known, &loops, machine);
             this.cold_ones(f, known);
             this.find_stale(f, known);
         }
@@ -124,7 +150,7 @@ impl Regions {
     }
 
     /// Give each loop's registers out, the innermost loops first.
-    fn give_out(&mut self, f: &Function, known: &Known, loops: &[Loop]) {
+    fn give_out(&mut self, f: &Function, known: &Known, loops: &[Loop], machine: &Machine) {
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
         let mut touches: Vec<Vec<(Variable, u32)>> = vec![Vec::new(); f.blocks()];
@@ -180,17 +206,8 @@ impl Regions {
             // A register that a call leaves as it was costs the function a
             // store and a load. One that it does not costs that around the
             // call, so none where one is made in every turn.
-            let kept = KEPT_BY_CALLS.map(|r| r.0);
-            let lost = LOST_BY_CALLS.map(|r| r.0);
-            let ints = match (in_every_turn, now_and_then) {
-                (true, _) => kept.to_vec(),
-                (_, true) => [&kept[..], &lost[..]].concat(),
-                _ => [&lost[..], &kept[..]].concat(),
-            };
-            let floats: Vec<Any> = match in_every_turn {
-                true => Vec::new(),
-                false => FLOATS.collect(),
-            };
+            let ints = machine.pool(false, in_every_turn, now_and_then);
+            let floats = machine.pool(true, in_every_turn, now_and_then);
             let inside: Vec<usize> = (1..loops.len())
                 .filter(|n| loops[*n].around == region)
                 .collect();
@@ -374,37 +391,72 @@ mod tests {
     /// Random functions have loops whose variables are kept, in one another
     /// too, and calls in them: what [`crate::ir`]'s tests of a back end run
     /// is what this module is for.
+    /// Each machine's registers, and the number its float ones begin at.
+    const MACHINES: [(&Machine, Any); 2] = [
+        (&crate::own::emit::MACHINE, 16),
+        (&crate::own::a64::emit::MACHINE, 32),
+    ];
+
     #[test]
     fn random_functions_have_loops_that_keep_their_variables() {
-        let (mut kept, mut inside, mut floats, mut stale) = (0, 0, 0, 0);
-        for seed in 0..400 {
-            for f in crate::ir::random::unit(seed) {
-                let known = known(&f);
-                let regions = Regions::of(&f, &known);
-                let with = regions.all.iter().filter(|region| !region.kept.is_empty());
-                kept += usize::from(with.clone().count() > 0);
-                inside += usize::from(with.clone().count() > 1);
-                floats += usize::from(with.clone().any(|r| r.kept.iter().any(|(_, r)| *r > 15)));
-                stale += usize::from(with.clone().any(|region| !region.stale.is_empty()));
-            }
-        }
-        println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them");
-        let (mut rejoined, mut with) = (0, 0);
-        for seed in 0..4000 {
-            for f in crate::ir::random::unit(seed) {
-                let mut known = known(&f);
-                let regions = Regions::of(&f, &known);
-                known.connect(&f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
-                for block in known.order.clone() {
-                    rejoined += usize::from(known.rejoined[block.index()]);
-                    with += usize::from(
-                        known.rejoined[block.index()] && !known.needs[block.index()].is_empty(),
-                    );
+        for (machine, first_float) in MACHINES {
+            let (mut kept, mut inside, mut floats, mut stale) = (0, 0, 0, 0);
+            for seed in 0..400 {
+                for f in crate::ir::random::unit(seed) {
+                    let known = known(&f);
+                    let regions = Regions::of(&f, &known, machine);
+                    let with = regions.all.iter().filter(|region| !region.kept.is_empty());
+                    let float = |r: &Region| r.kept.iter().any(|(_, r)| *r >= first_float);
+                    kept += usize::from(with.clone().count() > 0);
+                    inside += usize::from(with.clone().count() > 1);
+                    floats += usize::from(with.clone().any(float));
+                    stale += usize::from(with.clone().any(|region| !region.stale.is_empty()));
+                    // A variable has a register of its kind, and of this
+                    // machine's.
+                    for (var, r) in regions.all.iter().flat_map(|region| &region.kept) {
+                        let float = f.variables()[var.index()] == Type::F64;
+                        let own = match float {
+                            true => [machine.float_kept, machine.float_lost],
+                            false => [machine.kept, machine.lost],
+                        };
+                        assert!(own.concat().contains(r), "{var:?} in {r}");
+                    }
                 }
             }
+            println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them");
+            let (mut rejoined, mut with) = (0, 0);
+            for seed in 0..4000 {
+                for f in crate::ir::random::unit(seed) {
+                    let mut known = known(&f);
+                    let regions = Regions::of(&f, &known, machine);
+                    known.connect(&f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
+                    for block in known.order.clone() {
+                        rejoined += usize::from(known.rejoined[block.index()]);
+                        with += usize::from(
+                            known.rejoined[block.index()] && !known.needs[block.index()].is_empty(),
+                        );
+                    }
+                }
+            }
+            println!("{rejoined} blocks rejoined, {with} with values");
+            assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
         }
-        println!("{rejoined} blocks rejoined, {with} with values");
-        assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
+    }
+
+    #[test]
+    fn a_loop_takes_the_registers_a_call_in_it_leaves() {
+        let machine = Machine {
+            kept: &[1, 2],
+            lost: &[3],
+            float_kept: &[],
+            float_lost: &[9, 8],
+        };
+        assert_eq!(machine.pool(false, true, true), [1, 2]);
+        assert_eq!(machine.pool(false, false, true), [1, 2, 3]);
+        assert_eq!(machine.pool(false, false, false), [3, 1, 2]);
+        assert_eq!(machine.pool(true, true, true), [0; 0]);
+        assert_eq!(machine.pool(true, false, true), [9, 8]);
+        assert_eq!(machine.pool(true, false, false), [9, 8]);
     }
 
     /// What is known of a function as it is.
@@ -453,7 +505,25 @@ mod tests {
         let f = b.finish();
         assert_eq!(f.check(), Ok(()));
         let known = known(&f);
-        let regions = Regions::of(&f, &known);
+        for (machine, _) in MACHINES {
+            three_loops(
+                &f,
+                &known,
+                machine,
+                &vars,
+                [first, outer, inner, after, done],
+            );
+        }
+    }
+
+    fn three_loops(
+        f: &Function,
+        known: &Known,
+        machine: &Machine,
+        vars: &[Variable],
+        [first, outer, inner, after, done]: [Block; 5],
+    ) {
+        let regions = Regions::of(f, known, machine);
         let of = |block: Block| regions.of[block.index()];
         assert_eq!((of(first), of(done)), (0, 0));
         assert_eq!(of(outer), of(after));

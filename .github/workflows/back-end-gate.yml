@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# cig's own back end beside Cranelift on a runner's machine, by ci/back-ends.py: how
+# fast the code of each is, how long each takes to make it, how large it is. These are
+# three of the gates a target's default is switched by (#144; decision 0016 has
+# x86-64's). The fourth, whether the code is right, is asked by ci.yml's differential
+# suite on every pull request, and by differential-random.yml and fuzz.yml at night.
+#
+# By hand: before a target's default is switched, and after a change to the back end. A
+# push to probe/back-ends asks the same of a change that is not on main yet.
+name: back-end-gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "samples a side of each program"
+        default: "101"
+      only:
+        description: "these scripts alone (names, with commas)"
+        default: ""
+  push:
+    branches: [probe/back-ends]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  compare:
+    name: both back ends (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    env:
+      BIN: target/${{ matrix.target }}/release
+      TARGET: ${{ matrix.target }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: musl C toolchain (cig builds C on musl, zstd and mimalloc)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/musl-tools.sh
+          rustup target add "$TARGET"
+      - name: build cigcompile and cig-cherry, as a release is built
+        run: cargo build --release --locked --bin cigcompile --bin cig-cherry --target "$TARGET"
+      - name: the pinned cig, built as its release is, and its programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(sed -nE 's/^cigscript = .*(rev|tag) = "([^"]+)".*/\2/p' Cargo.toml)
+          [ -n "$pin" ] || { echo "::error::Cargo.toml names no commit or tag for cigscript"; exit 1; }
+          src="$RUNNER_TEMP/cig-script" out="$RUNNER_TEMP/cig-target"
+          git clone --quiet --filter=blob:none https://github.com/otmof-ops/cig-script "$src"
+          git -C "$src" -c advice.detachedHead=false checkout --quiet "$pin"
+          (cd "$src" && rustup target add "$TARGET" && CARGO_TARGET_DIR="$out" cargo build --release --locked --target "$TARGET" --bin cig)
+          cp "$out/$TARGET/release/cig" "$BIN/cig"
+          echo "SET=$src/bench/compute" >> "$GITHUB_ENV"
+      - name: both, by turns
+        shell: bash
+        env:
+          RUNS: ${{ inputs.runs || '101' }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          lscpu | grep -E '^(Model name|CPU\(s\)|BIOS Model name)' || true
+          python3 ci/back-ends.py --bin "$BIN" --runs "$RUNS" --only "$ONLY" --json back-ends.json \
+            "$SET" docs/research/data/plan-costs/programs docs/research/data/plan-costs/micro | tee back-ends.md
+          cat back-ends.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: back-ends-${{ matrix.os }}
+          path: |
+            back-ends.json
+            back-ends.md

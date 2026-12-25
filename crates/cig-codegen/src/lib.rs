@@ -161,8 +161,6 @@ pub struct Outcome {
 pub enum Error {
     /// Cranelift's ISA could not be built for `arch`.
     Isa(IsaError),
-    /// The back end that was asked for makes no code for that machine.
-    NoCode(For),
     /// Cranelift refused to compile what the generator fed it: a
     /// verifier failure, an unsupported construction, or regalloc gave
     /// up. The `at` names the specialization.
@@ -231,15 +229,6 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::Isa(e) => write!(f, "cannot build Cranelift ISA: {e}"),
-            Error::NoCode(to) => write!(
-                f,
-                "the back end `{}` makes no code for {} yet",
-                to.by.name(),
-                match to.arch {
-                    Arch::X86_64 => "x86-64",
-                    Arch::Aarch64 => "aarch64",
-                }
-            ),
             Error::Codegen { at, message } => {
                 write!(
                     f,
