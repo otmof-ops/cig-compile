@@ -1167,6 +1167,13 @@ fn our_own_does_what_the_ir_says() {
     does_what_the_ir_says(&own());
 }
 
+/// The same with a register for every variable of the code in no loop. Few
+/// random functions have so much of it that one is worth its store and load.
+#[test]
+fn straight_code_in_registers_does_what_the_ir_says() {
+    crate::own::with_registers_everywhere(|| does_what_the_ir_says(&own()));
+}
+
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
 /// what our own back end makes of each function, in a file to take apart:
 /// `objdump -D -b binary -m i386:x86-64 -M intel FILE`, or `-m aarch64`

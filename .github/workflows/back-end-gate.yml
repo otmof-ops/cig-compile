@@ -4,8 +4,9 @@
 # cig's own back end beside Cranelift on a runner's machine, by ci/back-ends.py: how
 # fast the code of each is, how long each takes to make it, how large it is. These are
 # three of the gates a target's default is switched by (#144; decision 0016 has
-# x86-64's). The fourth, whether the code is right, is asked by ci.yml's differential
-# suite on every pull request, and by differential-random.yml and fuzz.yml at night.
+# x86-64's). The fourth, whether the code is right, has two halves. The differential suite
+# asks one on every pull request (ci.yml) and every night (differential-random.yml). The
+# other is random functions of the IR for hours, where a night has one of them (fuzz.yml).
 #
 # By hand: before a target's default is switched, and after a change to the back end. A
 # push to probe/back-ends asks the same of a change that is not on main yet.
@@ -20,6 +21,9 @@ on:
       only:
         description: "these scripts alone (names, with commas)"
         default: ""
+      minutes:
+        description: "random functions for so many minutes on each machine (0: none)"
+        default: "0"
   push:
     branches: [probe/back-ends]
 
@@ -86,3 +90,59 @@ jobs:
           path: |
             back-ends.json
             back-ends.md
+
+  # Each function is compiled, run, and held to the IR's own interpreter: what it returns,
+  # what it leaves in memory, every call it makes. One process in four gives every variable
+  # of straight code a register, which few functions ask for by themselves; and Cranelift
+  # does the first of the same functions, so the judge of the one is the judge of the other.
+  units:
+    name: random functions (${{ matrix.os }})
+    if: ${{ github.event_name == 'push' || inputs.minutes != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, first: 0 }
+          - { os: ubuntu-24.04-arm, first: 500000000 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: the tests, built once
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p cig-codegen --lib --no-run --message-format=json |
+            jq -r 'select(.executable != null and .target.name == "cig_codegen") | .executable' > units.txt
+          [ "$(wc -l < units.txt)" = 1 ] || { echo "::error::not one test binary: $(cat units.txt)"; exit 1; }
+      - name: functions, until the time is up
+        shell: bash
+        env:
+          MINUTES: ${{ inputs.minutes || '320' }}
+          FIRST: ${{ matrix.first }}
+          RUN: ${{ github.run_number }}
+        run: |
+          bin=$(cat units.txt); from=$(( 5000000000 + RUN * 1000000000 + FIRST )); end=$(( SECONDS + MINUTES * 60 ))
+          # one TEST FIRST: a hundred thousand functions' units at a time, until the time is up or one differs.
+          one() {
+            local at=$2 done=0
+            while [ "$SECONDS" -lt "$end" ]; do
+              CIG_IR_FROM=$at CIG_IR_UNITS=100000 "$bin" --exact "ir::held::$1" --nocapture > "units-$2.log" 2>&1 || return 1
+              grep -q '^test result: ok. 1 passed' "units-$2.log" || return 1
+              at=$(( at + 100000 )); done=$(( done + 100000 )); echo "$1 $done" > "units-$2.done"
+            done
+          }
+          pids=()
+          for n in 0 1 2; do one our_own_does_what_the_ir_says $(( from + n * 100000000 )) & pids+=($!); done
+          one straight_code_in_registers_does_what_the_ir_says $(( from + 300000000 )) & pids+=($!)
+          bad=0; for pid in "${pids[@]}"; do wait "$pid" || bad=1; done
+          CIG_IR_FROM=$from CIG_IR_UNITS=400000 "$bin" --exact ir::held::cranelift_does_what_the_ir_says --nocapture > units-cranelift.log 2>&1 || bad=1
+          { echo "### random functions, $(uname -m): units held to the interpreter in $MINUTES minutes"; echo; sed 's/^/- /' units-*.done; echo "- cranelift_does_what_the_ir_says 400000"; echo "- $(times | tail -n 1) of processor time"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$bad" = 0 ] || { tail -n 6 units-*.log; echo "::error::one differs"; exit 1; }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: units-${{ matrix.os }}
+          path: units-*.log

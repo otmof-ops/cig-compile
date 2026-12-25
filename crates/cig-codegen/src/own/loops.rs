@@ -69,6 +69,16 @@ impl Machine {
     }
 }
 
+/// [`WORTH`], or what a test says it is on this thread: with one block, most
+/// functions have such registers, and as many as there are.
+fn worth() -> u32 {
+    #[cfg(test)]
+    if let Some(blocks) = tests::WORTH_HERE.get() {
+        return blocks;
+    }
+    WORTH
+}
+
 /// How often a loop inside is taken to turn for one turn of the one around.
 const TURNS: u32 = 8;
 
@@ -299,7 +309,7 @@ impl Regions {
         let inside: Vec<usize> = (1..loops.len()).filter(|n| loops[*n].around == 0).collect();
         let mut wanted: Vec<Variable> = (0..blocks.len() as u32)
             .map(crate::ir::variable)
-            .filter(|var| blocks[var.index()] >= WORTH_KEEPING * places)
+            .filter(|var| blocks[var.index()] >= worth().min(WORTH_KEEPING) * places)
             .collect();
         wanted.sort_by_key(|var| std::cmp::Reverse(blocks[var.index()]));
         let mut given: Vec<(Variable, Any)> = Vec::new();
@@ -312,7 +322,7 @@ impl Regions {
             let same = inside.iter().find_map(|n| self.all[*n].register(var));
             let same = same.filter(|r| pool.contains(r) && free(r));
             let alone = |r: &Any| self.all.iter().all(|region| !region.has(*r));
-            let worth = blocks[var.index()] >= WORTH * places;
+            let worth = blocks[var.index()] >= worth() * places;
             let own = || pool.iter().copied().find(|r| free(r) && alone(r));
             if let Some(r) = same.or_else(|| worth.then(own).flatten()) {
                 given.push((var, r));
@@ -461,9 +471,15 @@ fn circles(f: &Function, known: &Known, blocks: &[Block]) -> Vec<Vec<Block>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ir::{types, Builder, IntCC, Signature};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// What [`worth`] says on this thread, where a test says it.
+        pub static WORTH_HERE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
 
     /// Random functions have loops whose variables are kept, in one another
     /// too, and calls in them: what [`crate::ir`]'s tests of a back end run
@@ -478,6 +494,7 @@ mod tests {
     fn random_functions_have_loops_that_keep_their_variables() {
         for (machine, first_float) in MACHINES {
             let (mut kept, mut inside, mut floats, mut stale) = (0, 0, 0, 0);
+            let mut straight = 0;
             for seed in 0..400 {
                 for f in crate::ir::random::unit(seed) {
                     let known = known(&f);
@@ -488,6 +505,7 @@ mod tests {
                     inside += usize::from(with.clone().count() > 1);
                     floats += usize::from(with.clone().any(float));
                     stale += usize::from(with.clone().any(|region| !region.stale.is_empty()));
+                    straight += usize::from(!regions.all[0].kept.is_empty());
                     // A variable has a register of its kind, and of this
                     // machine's.
                     for (var, r) in regions.all.iter().flat_map(|region| &region.kept) {
@@ -500,7 +518,7 @@ mod tests {
                     }
                 }
             }
-            println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them");
+            println!("{kept} keep variables, {inside} in more than one loop, {floats} floats, {stale} write them, {straight} in no loop");
             let (mut rejoined, mut with) = (0, 0);
             for seed in 0..4000 {
                 for f in crate::ir::random::unit(seed) {
@@ -517,6 +535,7 @@ mod tests {
             }
             println!("{rejoined} blocks rejoined, {with} with values");
             assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
+            assert!(straight > 40, "{straight}");
         }
     }
 
@@ -590,6 +609,68 @@ mod tests {
                 &vars,
                 [first, outer, inner, after, done],
             );
+        }
+    }
+
+    /// `blocks` blocks one after the other that read a variable and may leave,
+    /// in a function that is entered at `places` places.
+    fn straight(blocks: usize, places: usize) -> (Function, [Variable; 2]) {
+        let mut b = Builder::new(Signature::new(&[types::I32, types::I64], &[types::I64]));
+        let first = b.create_block();
+        let [at, n] = b.take_params(first)[..] else {
+            panic!("two of them");
+        };
+        let vars = [b.declare_var(types::I64), b.declare_var(types::I64)];
+        let chain: Vec<Block> = (0..=blocks).map(|_| b.create_block()).collect();
+        let out = b.create_block();
+        b.set_cold_block(out);
+        b.switch_to_block(first);
+        b.def_var(vars[0], n);
+        b.def_var(vars[1], n);
+        match places {
+            1 => {
+                b.ins().jump(chain[0], &[]);
+            }
+            n => b.ins().br_table(at, out, &chain[..n]),
+        }
+        for (block, next) in chain.iter().zip(&chain[1..]) {
+            b.switch_to_block(*block);
+            let v = b.use_var(vars[0]);
+            b.ins().brif(v, *next, out);
+        }
+        b.switch_to_block(chain[blocks]);
+        let v = b.use_var(vars[1]);
+        b.ins().return_(&[v]);
+        b.switch_to_block(out);
+        let v = b.use_var(vars[0]);
+        b.ins().return_(&[v]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        (f, vars)
+    }
+
+    /// A variable that many blocks in no loop read has a register there, one
+    /// that a call leaves as it was, and none where the function is entered at
+    /// so many places that each comes to few of them.
+    #[test]
+    fn code_in_no_loop_keeps_what_is_worth_a_store_and_a_load() {
+        for (machine, _) in MACHINES {
+            let has = |blocks: usize, places: usize| {
+                let (f, [read, once]) = straight(blocks, places);
+                let regions = Regions::of(&f, &known(&f), machine);
+                assert_eq!(regions.all.len(), 1, "there is no loop");
+                assert_eq!(regions.all[0].register(once), None);
+                let r = regions.all[0].register(read);
+                assert!(r.is_none_or(|r| machine.kept.contains(&r)), "{r:?}");
+                r.is_some()
+            };
+            let worth = WORTH as usize;
+            // The block that writes it is one of them.
+            assert!(has(worth - 1, 1));
+            assert!(!has(worth - 2, 1));
+            // Three places, and the way out where it is none of them: four.
+            assert!(!has(worth + 1, 3));
+            assert!(has(4 * worth, 3));
         }
     }
 
