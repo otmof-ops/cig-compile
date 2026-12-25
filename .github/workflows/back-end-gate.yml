@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 #
 # cig's own back end beside Cranelift on a runner's machine, by ci/back-ends.py: how
-# fast the code of each is, how long each takes to make it, how large it is. These are
+# fast the code of each is, how long each takes to make it, how large it is, for scripts
+# and for `.cigar` programs (decision 0022, "The gates for `.cigar` programs"). These are
 # three of the gates a target's default is switched by (#144; decision 0016 has
 # x86-64's). The fourth, whether the code is right, has two halves. The differential suite
 # asks one on every pull request (ci.yml) and every night (differential-random.yml). The
@@ -73,6 +74,19 @@ jobs:
           (cd "$src" && rustup target add "$TARGET" && CARGO_TARGET_DIR="$out" cargo build --release --locked --target "$TARGET" --bin cig)
           cp "$out/$TARGET/release/cig" "$BIN/cig"
           echo "SET=$src/bench/compute" >> "$GITHUB_ENV"
+      - name: the pinned cigar-script, for the programs of its systems set
+        shell: bash
+        run: |
+          # No `cigar` is built: cigcompile checks and lowers a `.cigar` file itself, with the
+          # cigar-script it was built with. This checkout is that commit's programs
+          # (bench/systems/programs) and the kit that names them and makes the JSON input.
+          set -euo pipefail
+          pin=$(sed -nE 's/^cigarscript = .*(rev|tag) = "([^"]+)".*/\2/p' Cargo.toml)
+          [ -n "$pin" ] || { echo "::error::Cargo.toml names no commit or tag for cigarscript"; exit 1; }
+          src="$RUNNER_TEMP/cigar-script"
+          git clone --quiet --filter=blob:none https://github.com/otmof-ops/cigar-script "$src"
+          git -C "$src" -c advice.detachedHead=false checkout --quiet "$pin"
+          echo "CIGARSCRIPT_SRC=$src" >> "$GITHUB_ENV"
       - name: both, by turns
         shell: bash
         env:
@@ -81,8 +95,11 @@ jobs:
         run: |
           set -euo pipefail
           lscpu | grep -E '^(Model name|CPU\(s\)|BIOS Model name)' || true
+          # Scripts: cig's compute set and the two folders of the plan's costs. `.cigar` programs:
+          # the six of bench/typed and the sixteen of the pinned cigar-script's systems set.
           python3 ci/back-ends.py --bin "$BIN" --runs "$RUNS" --only "$ONLY" --json back-ends.json \
-            "$SET" docs/research/data/plan-costs/programs docs/research/data/plan-costs/micro | tee back-ends.md
+            --cigar-src "$CIGARSCRIPT_SRC" \
+            "$SET" docs/research/data/plan-costs/programs docs/research/data/plan-costs/micro bench/typed | tee back-ends.md
           cat back-ends.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
