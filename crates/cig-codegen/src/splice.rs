@@ -29,6 +29,10 @@
 //! - A call gives its function null in every register past the arguments. That
 //!   is written where the function may read one before it writes it.
 //! - Every jump is reckoned anew.
+//! - **A call through a value** is written for each function the profile saw it
+//!   call ([`MOST_TARGETS`] at most), one after the other: a question in front of
+//!   each whether the register holds that one ([`Spliced::asks_for`]), and the
+//!   call itself behind the last, for any other function.
 //! - **An argument is lent.** A call copies each argument into a register of
 //!   its own, and a value that owns memory is counted there and freed again:
 //!   as much work as most of these functions do. Where the function only reads
@@ -43,7 +47,9 @@
 //!
 //! A frame of the function has to be its registers and nothing beside them,
 //! since the runtime makes one from the bytecode alone
-//! ([`cig_native::Placed`]): no `try`, no burn, no cell, no closure, no loop.
+//! ([`cig_native::Placed`]): no `try`, no burn, no cell, no loop, and no closure
+//! made in it. What it captured is the closure's, which lies where the call
+//! finds it.
 //! It has [`MOST`] instructions at most; calls nest [`DEEP`] deep; all of them
 //! together add [`SUM`] instructions to a function; and one that calls itself
 //! goes in once.
@@ -52,7 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::Placed;
 use cigscript::cig_bytecode::instr::{decode_table, wide_prefix, DecodedInstr, Instr};
-use cigscript::cig_bytecode::module::{Function as BcFunction, SpanBase};
+use cigscript::cig_bytecode::module::{Function as BcFunction, SpanBase, UpvalDesc, UpvalKind};
 use cigscript::cig_bytecode::opcode::{Fmt, Op, OperandKind};
 use cigscript::cig_bytecode::Operand;
 
@@ -74,6 +80,9 @@ pub(crate) const DEEP: usize = 3;
 /// The registers the one function has at most.
 const REGISTERS: u32 = 1000;
 
+/// The functions one call through a value is written for at most.
+pub(crate) const MOST_TARGETS: usize = cig_native::profile::MAX_CALLEES;
+
 /// A function that can be written where it is called.
 pub(crate) struct Bare {
     pub(crate) code: Vec<Option<DecodedInstr>>,
@@ -90,6 +99,9 @@ pub(crate) struct Bare {
     /// The arguments it only reads, each by its number and as one operand: an
     /// instruction can be given another register for it.
     lendable: Vec<bool>,
+    /// It reads variables it captured: a frame of it holds its closure.
+    captures: bool,
+    arity: u32,
 }
 
 /// The functions of a module, and which of them can be written where they are
@@ -97,22 +109,95 @@ pub(crate) struct Bare {
 pub(crate) struct Bares<'m> {
     functions: Vec<&'m BcFunction>,
     bare: Vec<Option<Bare>>,
+    /// The functions a profile saw called through a value, by the function the
+    /// call is in and its pc there: the ones that can be written there.
+    targets: BTreeMap<Place, Vec<u32>>,
+    /// Whose variable each captured one of each function is: the function that
+    /// has it, and its register there.
+    variables: Vec<Vec<(u32, u32)>>,
+}
+
+/// The variable each captured one of each function is, in the functions' own
+/// order ([`Bares::variables`]): the function around has it in a register, or
+/// captured it itself.
+fn variables(main: &BcFunction) -> Vec<Vec<(u32, u32)>> {
+    fn walk(f: &BcFunction, around: Option<u32>, out: &mut Vec<Vec<(u32, u32)>>) {
+        let func = out.len() as u32;
+        let of = |up: &UpvalDesc| {
+            let around = around.unwrap_or(func);
+            let its = |k: u16| out.get(around as usize)?.get(k as usize).copied();
+            match up.kind {
+                UpvalKind::ParentLocal => (around, u32::from(up.index)),
+                // No verified function names one that is not there.
+                UpvalKind::ParentUpvalue => its(up.index).unwrap_or((u32::MAX, 0)),
+            }
+        };
+        let own = f.upvalues.iter().map(of).collect();
+        out.push(own);
+        for child in &f.children {
+            walk(child, Some(func), out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(main, None, &mut out);
+    out
 }
 
 impl<'m> Bares<'m> {
-    /// Those of `functions`, the module's in the VM's order.
-    pub(crate) fn of(functions: &[&'m BcFunction]) -> Bares<'m> {
-        let named: BTreeSet<u32> = functions.iter().flat_map(|f| &f.callees).copied().collect();
+    /// Those of `functions`, the module's in the VM's order; `seen` are the
+    /// calls through a value that a profile holds, each by the function it is
+    /// in and its pc there, with the functions it saw there.
+    pub(crate) fn of(
+        functions: &[&'m BcFunction],
+        seen: impl Iterator<Item = (Place, Vec<u32>)>,
+    ) -> Bares<'m> {
+        let mut targets: BTreeMap<Place, Vec<u32>> = seen.collect();
+        let through = targets.values().flatten();
+        let named = functions.iter().flat_map(|f| &f.callees);
+        let named: BTreeSet<u32> = named.chain(through).copied().collect();
         let bare = (0u32..)
             .zip(functions)
             .map(|(func, f)| match named.contains(&func) {
                 true => Bare::of(f),
                 false => None,
             });
-        Bares {
-            bare: bare.collect(),
-            functions: functions.to_vec(),
+        let bare: Vec<Option<Bare>> = bare.collect();
+        for ((func, pc), targets) in &mut targets {
+            let f = functions.get(*func as usize);
+            let d = f.and_then(|f| cigscript::cig_bytecode::instr::decode(&f.instrs, *pc).ok());
+            // `C` is how many registers more than one the call gives.
+            let d = d.filter(|d| d.op == Op::CALL && d.c == 0);
+            targets.retain(|target| {
+                let bare = bare.get(*target as usize).and_then(Option::as_ref);
+                bare.is_some_and(|bare| d.as_ref().is_some_and(|d| d.b_u == bare.arity))
+            });
+            targets.truncate(MOST_TARGETS);
         }
+        targets.retain(|_, targets| !targets.is_empty());
+        Bares {
+            bare,
+            variables: functions.first().map_or(Vec::new(), |main| variables(main)),
+            functions: functions.to_vec(),
+            targets,
+        }
+    }
+
+    /// The functions the call through a value at `pc` of function `func` is
+    /// written for.
+    pub(crate) fn targets(&self, func: u32, pc: u32) -> &[u32] {
+        self.targets.get(&(func, pc)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The calls through a value of function `func` that are written for some
+    /// function, by their pcs, each with the functions.
+    pub(crate) fn through(&self, func: u32) -> impl Iterator<Item = (u32, &[u32])> + '_ {
+        let each = self.targets.range((func, 0)..=(func, u32::MAX));
+        each.map(|((_, pc), targets)| (*pc, targets.as_slice()))
+    }
+
+    /// The variables function `func` captured ([`Self::variables`]).
+    fn captured(&self, func: u32) -> &[(u32, u32)] {
+        self.variables.get(func as usize).map_or(&[], Vec::as_slice)
     }
 
     /// What function `func` leaves to the interpreter, whatever its operands
@@ -149,7 +234,6 @@ impl Bare {
             && f.regions.is_empty()
             && f.region_rows.is_empty()
             && f.children.is_empty()
-            && f.upvalues.is_empty()
             && !f.requires_burn;
         // A `wide` takes a word more.
         if !holds_registers_alone || f.instrs.len() as u32 > 2 * MOST {
@@ -176,6 +260,8 @@ impl Bare {
             targets: targets(&code),
             shares: plan::shares(&flow, &code),
             lendable: lendable.collect(),
+            captures: !f.upvalues.is_empty(),
+            arity: u32::from(f.arity),
             code,
         })
     }
@@ -244,9 +330,7 @@ pub(crate) struct At {
 pub(crate) struct Call {
     /// Its row of the body's tables.
     pub(crate) placed: Placed,
-    /// The function it calls.
-    pub(crate) func: u32,
-    /// That one's `R(0)`, in the function's registers.
+    /// Its function's `R(0)`, in the function's registers.
     first: u32,
 }
 
@@ -266,6 +350,14 @@ pub(crate) struct Spliced {
     stands: BTreeMap<Place, u32>,
     due: BTreeMap<u32, Vec<Lent>>,
     read: BTreeMap<u32, Vec<Lent>>,
+    framed: BTreeMap<u32, Vec<Lent>>,
+    /// The questions in front of the functions a call through a value is
+    /// written for, by their pcs in `f`.
+    asks: BTreeMap<u32, u32>,
+    /// The pcs that are reached when no question holds.
+    seldom: BTreeSet<u32>,
+    /// The captured variables `f` names, by their numbers in it.
+    captured: Vec<Captured>,
 }
 
 impl Spliced {
@@ -300,6 +392,36 @@ impl Spliced {
     /// The ones the instruction at `pc` reads, when the runtime runs it.
     pub(crate) fn read(&self, pc: u32) -> &[Lent] {
         self.read.get(&pc).map_or(&[], Vec::as_slice)
+    }
+
+    /// The lent closures that have to be where the calls have them for a frame
+    /// of each call the instruction at `pc` is in.
+    pub(crate) fn framed(&self, pc: u32) -> &[Lent] {
+        self.framed.get(&pc).map_or(&[], Vec::as_slice)
+    }
+
+    /// The function the instruction at `pc` asks for, where it is a question in
+    /// front of one: whether the register it names holds that function. It goes
+    /// on where it does, and jumps where not.
+    pub(crate) fn asks_for(&self, pc: u32) -> Option<u32> {
+        self.asks.get(&pc).copied()
+    }
+
+    /// The registers the questions are about, each once.
+    pub(crate) fn asked(&self) -> BTreeSet<u32> {
+        let at = |pc: &u32| cigscript::cig_bytecode::instr::decode(&self.f.instrs, *pc).ok();
+        self.asks.keys().filter_map(at).map(|d| d.a).collect()
+    }
+
+    /// Whether a run seldom comes to `pc`: a call through a value that the
+    /// profile saw go to none but the functions in front of it.
+    pub(crate) fn is_seldom(&self, pc: u32) -> bool {
+        self.seldom.contains(&pc)
+    }
+
+    /// The captured variables the function names, by their numbers in it.
+    pub(crate) fn captured(&self) -> &[Captured] {
+        &self.captured
     }
 
     /// The instructions that are one of the functions', by their pcs in the
@@ -353,7 +475,7 @@ impl Spliced {
     /// `own`.
     pub(crate) fn function_at(&self, pc: u32, own: u32) -> u32 {
         match self.at(pc).within.checked_sub(1) {
-            Some(call) => self.calls.get(call as usize).map_or(own, |call| call.func),
+            Some(call) => (self.calls.get(call as usize)).map_or(own, |call| call.placed.func),
             None => own,
         }
     }
@@ -370,6 +492,19 @@ impl Spliced {
     }
 }
 
+/// A captured variable an instruction names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Captured {
+    /// The register its closure lies in: `None` for one that the function the
+    /// body is of captured itself.
+    pub(crate) closure: Option<u32>,
+    /// Its number in that closure.
+    pub(crate) up: u32,
+    /// The first of the function's captured variables that may be the same one:
+    /// writing one of them writes the others.
+    pub(crate) same: u32,
+}
+
 /// How the numbers in one function's instructions are read in the one that
 /// holds them.
 #[derive(Clone, Default)]
@@ -378,6 +513,8 @@ struct Shift {
     constants: u32,
     lists: u32,
     callees: u32,
+    /// What its captured variables are numbered from.
+    captured: u32,
     /// Where its lent arguments are, by their numbers.
     lent: BTreeMap<u32, u32>,
 }
@@ -395,13 +532,19 @@ impl Shift {
             OperandKind::Const | OperandKind::StrConst => operand + self.constants,
             OperandKind::List => operand + self.lists,
             OperandKind::Callee => operand + self.callees,
+            OperandKind::Upvalue => operand + self.captured,
             _ => operand,
         }
     }
 }
 
-/// A place in one of the functions: the call it is in, and the pc.
-type Place = (u32, u32);
+/// A place in one of the functions: the call it is in, or the function, and
+/// the pc.
+pub(crate) type Place = (u32, u32);
+
+/// The calls of the places between the functions one call is written for:
+/// those are numbered, and lie in none of them.
+const BETWEEN: u32 = u32::MAX;
 
 /// One instruction on its way into the one function.
 struct Item {
@@ -418,16 +561,46 @@ struct Item {
 }
 
 /// A lent argument of a call, while the function is written.
+#[derive(Clone, Copy)]
 struct Loan {
-    /// The argument's number.
-    p: u32,
+    /// The argument's number; `None` is the function itself, in the register
+    /// below them.
+    p: Option<u32>,
     lent: Lent,
     /// The item that is left out for it.
     since: usize,
 }
 
+/// Where one of the functions a call goes to is written.
+struct There {
+    placed: Placed,
+    /// Its `R(0)`.
+    first: u32,
+    /// What the call has lent, by its place in [`Splicer::loans`].
+    site: usize,
+    /// The register its closure is read in, where it captured variables.
+    closure: Option<u32>,
+    /// What follows the call follows the function here.
+    falls: bool,
+}
+
+/// What one call has lent, whichever functions it is written for.
+struct Loans {
+    each: Vec<Loan>,
+    /// The first item in the call's place.
+    starts: usize,
+    /// The items there that are in none of the functions: the bytecode goes on
+    /// at the call when it goes on at one.
+    spots: BTreeSet<usize>,
+    /// The call is through a value: when it goes on there, any function may be
+    /// called.
+    of_a_value: bool,
+}
+
 struct Splicer<'a, 'm> {
     bares: &'a Bares<'m>,
+    /// The function calls are written into.
+    func: u32,
     /// The function's own calls that are written in place.
     chosen: &'a BTreeSet<u32>,
     f: BcFunction,
@@ -439,9 +612,21 @@ struct Splicer<'a, 'm> {
     pools: BTreeMap<u32, (u32, u32)>,
     /// The instructions the calls have added so far.
     added: u32,
-    /// The lent arguments of each call in place, and the item its function
-    /// starts at.
-    loans: Vec<(Vec<Loan>, usize)>,
+    /// What each call that is written in place has lent; and which of them each
+    /// of `calls` is.
+    loans: Vec<Loans>,
+    sites: Vec<usize>,
+    /// The questions in front of functions, by their items.
+    asks: BTreeMap<usize, u32>,
+    /// The items a run comes to when none holds.
+    seldom: Vec<usize>,
+    /// The captured variables named so far, and the variable each is; by the
+    /// register and the function of a closure, where its own begin.
+    captured: Vec<Captured>,
+    variables: Vec<(u32, u32)>,
+    closures: BTreeMap<(u32, u32), u32>,
+    /// The places [`BETWEEN`] so far.
+    between: u32,
 }
 
 /// Function `func` with its calls at `chosen` written in place, and in those
@@ -456,6 +641,7 @@ pub(crate) fn splice(bares: &Bares<'_>, func: u32, chosen: &BTreeSet<u32>) -> Op
     }
     let mut splicer = Splicer {
         bares,
+        func,
         chosen,
         f: f.clone(),
         items: Vec::with_capacity(2 * code.len()),
@@ -464,9 +650,17 @@ pub(crate) fn splice(bares: &Bares<'_>, func: u32, chosen: &BTreeSet<u32>) -> Op
         pools: BTreeMap::new(),
         added: 0,
         loans: Vec::new(),
+        sites: Vec::new(),
+        asks: BTreeMap::new(),
+        seldom: Vec::new(),
+        captured: Vec::new(),
+        variables: Vec::new(),
+        closures: BTreeMap::new(),
+        between: 0,
     };
     let targets = targets(&code);
-    splicer.function(&code, &targets, &Shift::default(), 0, &mut Vec::new())?;
+    splicer.captured_of(None, func);
+    splicer.function(&code, &targets, &Shift::default(), 0, &mut Vec::new(), true)?;
     (!splicer.calls.is_empty()).then_some(())?;
     splicer.laid_out()
 }
@@ -485,7 +679,8 @@ impl Splicer<'_, '_> {
     /// Write the instructions `code` of the function that call `within` is of
     /// (the function's own where it is 0), with their numbers read as `shift`
     /// says; `targets` are the pcs something in it jumps to. `around` are the
-    /// functions of the calls it is in.
+    /// functions of the calls it is in. What follows its last instruction is
+    /// what follows the call where it `falls` through to that.
     fn function(
         &mut self,
         code: &[Option<DecodedInstr>],
@@ -493,6 +688,7 @@ impl Splicer<'_, '_> {
         shift: &Shift,
         within: u32,
         around: &mut Vec<u32>,
+        falls: bool,
     ) -> Option<()> {
         let last = code.iter().flatten().last()?.pc;
         for d in code.iter().flatten() {
@@ -504,11 +700,16 @@ impl Splicer<'_, '_> {
                 next: d.pc + d.width,
                 added: false,
             };
-            if d.op == Op::CALLF && self.call(d, targets, shift, within, around)? {
+            let written = match d.op {
+                Op::CALLF => self.call(d, targets, shift, within, around)?,
+                Op::CALL => self.call_through(d, targets, shift, within, around)?,
+                _ => false,
+            };
+            if written {
                 continue;
             }
             if d.op == Op::RET && within != 0 {
-                self.ret(d, shift, within, d.pc == last)?;
+                self.ret(d, shift, within, d.pc == last && falls)?;
                 continue;
             }
             let info = d.op.info();
@@ -529,6 +730,19 @@ impl Splicer<'_, '_> {
         Some(())
     }
 
+    /// Whether a call of function `func`, with that one's `R(0)` at `first`, can
+    /// be written where the functions `around` are, `more` instructions behind
+    /// what there is.
+    fn fits(&self, func: u32, first: u32, around: &[u32], more: u32) -> bool {
+        let Some((bare, f)) = self.bares.at(func).zip(self.bares.function(func)) else {
+            return false;
+        };
+        around.len() < DEEP
+            && !around.contains(&func)
+            && self.added + more + bare.size <= SUM
+            && first + f.reg_count <= REGISTERS
+    }
+
     /// The `callf` `d` of the function that call `within` is of, written in
     /// place: `false` where it stays a call.
     fn call(
@@ -541,34 +755,181 @@ impl Splicer<'_, '_> {
     ) -> Option<bool> {
         let func = *self.f.callees.get((shift.callees + d.c) as usize)?;
         let wanted = within != 0 || self.chosen.contains(&d.pc);
-        let Some(bare) = self.bares.at(func).filter(|_| wanted) else {
-            return Some(false);
-        };
         let first = shift.registers + d.a + 1;
-        let f = self.bares.function(func)?;
-        let fits = around.len() < DEEP
-            && !around.contains(&func)
-            && self.added + bare.size <= SUM
-            && first + f.reg_count <= REGISTERS;
-        if !fits {
+        if !wanted || !self.fits(func, first, around, 0) {
             return Some(false);
         }
-        self.added += bare.size;
-        self.f.reg_count = self.f.reg_count.max(first + f.reg_count);
+        let lendable = (0u32..).zip(&self.bares.at(func)?.lendable);
+        let lendable = lendable.filter(|(_, lendable)| **lendable);
+        let lendable: Vec<Option<u32>> = lendable.map(|(p, _)| Some(p)).collect();
         // A way that comes to the call from elsewhere has its arguments where
         // a call has them.
-        let loans = match targets.contains(&d.pc) {
+        let each = match targets.contains(&d.pc) {
             true => Vec::new(),
-            false => self.lend(bare, first, targets, within),
+            false => self.lend(&lendable, first, targets, within),
         };
-        let (constants, callees) = self.pool(func, f);
+        let there = There {
+            placed: Placed {
+                within,
+                pc: d.pc,
+                func,
+            },
+            first,
+            site: self.loans.len(),
+            closure: None,
+            falls: true,
+        };
+        self.loans.push(Loans {
+            each,
+            starts: self.items.len(),
+            spots: BTreeSet::new(),
+            of_a_value: false,
+        });
+        self.write_in(d, &there, around)?;
+        Some(true)
+    }
+
+    /// The `call` `d` of the function that call `within` is of, written in place
+    /// for each function a profile saw it call, a question in front of each and
+    /// the call itself behind them: `false` where none can be.
+    fn call_through(
+        &mut self,
+        d: &DecodedInstr,
+        targets: &BTreeSet<u32>,
+        shift: &Shift,
+        within: u32,
+        around: &mut Vec<u32>,
+    ) -> Option<bool> {
+        let caller = match within.checked_sub(1) {
+            None => self.func,
+            Some(call) => self.calls.get(call as usize)?.placed.func,
+        };
+        let wanted = within != 0 || self.chosen.contains(&d.pc);
+        let first = shift.registers + d.a + 1;
+        let bares = self.bares;
+        let (mut funcs, mut size) = (Vec::new(), 0);
+        for func in bares.targets(caller, d.pc) {
+            if wanted && self.fits(*func, first, around, size) {
+                size += bares.at(*func)?.size;
+                funcs.push(*func);
+            }
+        }
+        if funcs.is_empty() {
+            return Some(false);
+        }
+        // An argument is lent where each of them only reads it; and so is the
+        // function, which nobody but the questions and the call reads.
+        let reads = |p: u32| {
+            let mut each = funcs.iter().filter_map(|func| bares.at(*func));
+            each.all(|bare| bare.lendable.get(p as usize) == Some(&true))
+        };
+        let lendable = (0..d.b_u).filter(|p| reads(*p)).map(Some);
+        let lendable: Vec<Option<u32>> = std::iter::once(None).chain(lendable).collect();
+        let each = match targets.contains(&d.pc) {
+            true => Vec::new(),
+            false => self.lend(&lendable, first, targets, within),
+        };
+        let of_the_function = each.iter().find(|loan| loan.p.is_none());
+        let holds = of_the_function.map_or(first - 1, |loan| loan.lent.from);
+        let lent: Vec<Lent> = each.iter().map(|loan| loan.lent).collect();
+        let site = self.loans.len();
+        self.loans.push(Loans {
+            each,
+            starts: self.items.len(),
+            spots: BTreeSet::new(),
+            of_a_value: true,
+        });
+        let own = At {
+            within,
+            pc: d.pc,
+            next: d.pc + d.width,
+            added: false,
+        };
+        for func in funcs {
+            self.between += 1;
+            let next = (BETWEEN, self.between);
+            self.asks.insert(self.items.len(), func);
+            self.loans.get_mut(site)?.spots.insert(self.items.len());
+            self.items.push(Item {
+                at: At { added: true, ..own },
+                op: Op::TEST,
+                a: holds,
+                b: 0,
+                c: 0,
+                to: Some(next),
+                dropped: false,
+            });
+            let there = There {
+                placed: Placed {
+                    within,
+                    pc: d.pc,
+                    func,
+                },
+                first,
+                site,
+                closure: bares.at(func)?.captures.then_some(holds),
+                falls: false,
+            };
+            self.write_in(d, &there, around)?;
+            self.starts.insert(next, self.items.len());
+        }
+        self.seldom.push(self.items.len());
+        // The call has its arguments where a call has them: what was left out
+        // for the functions in front of it is done here.
+        for lent in &lent {
+            self.loans.get_mut(site)?.spots.insert(self.items.len());
+            self.items.push(Item {
+                at: At { added: true, ..own },
+                op: Op::MOV,
+                a: lent.to,
+                b: lent.from,
+                c: 0,
+                to: None,
+                dropped: false,
+            });
+        }
+        let info = d.op.info();
+        self.items.push(Item {
+            at: own,
+            op: d.op,
+            a: shift.of(info.a, d.a),
+            b: shift.of(info.b, d.b_u),
+            c: shift.of(info.c, d.c),
+            to: None,
+            dropped: false,
+        });
+        Some(true)
+    }
+
+    /// Write a function that the call `d` calls where that is, as `there` says.
+    fn write_in(&mut self, d: &DecodedInstr, there: &There, around: &mut Vec<u32>) -> Option<()> {
+        let There {
+            placed,
+            first,
+            site,
+            closure,
+            falls,
+        } = *there;
+        let bare = self.bares.at(placed.func)?;
+        let f = self.bares.function(placed.func)?;
+        self.added += bare.size;
+        self.f.reg_count = self.f.reg_count.max(first + f.reg_count);
+        let lent = self.loans.get(site)?.each.iter();
+        let lent = lent.filter_map(|loan| Some((loan.p?, loan.lent.from)));
+        let lent = lent.collect();
+        let (constants, callees) = self.pool(placed.func, f);
+        let captured = match closure {
+            Some(reg) => self.captured_of(Some(reg), placed.func),
+            None => 0,
+        };
         let inner = Shift {
             registers: first,
             constants,
             callees,
+            captured,
             // A list names registers: each call has its own.
             lists: self.f.lists.len() as u32,
-            lent: loans.iter().map(|loan| (loan.p, loan.lent.from)).collect(),
+            lent,
         };
         for list in &f.lists {
             let operands = list.iter().map(|operand| match operand {
@@ -577,46 +938,50 @@ impl Splicer<'_, '_> {
             });
             self.f.lists.push(operands.collect::<Option<_>>()?);
         }
-        let placed = Placed { within, pc: d.pc };
-        self.calls.push(Call {
-            placed,
-            func,
-            first,
-        });
+        self.calls.push(Call { placed, first });
+        self.sites.push(site);
         let call = self.calls.len() as u32;
         // In front of these the call has not begun.
         let at = At {
-            within,
+            within: placed.within,
             pc: d.pc,
             next: d.pc + d.width,
             added: true,
         };
-        let null = |r: &u32| Item {
-            at,
-            op: Op::LOADNULL,
-            a: first + r,
-            b: 0,
-            c: 0,
-            to: None,
-            dropped: false,
-        };
-        self.items.extend(bare.nulls.iter().map(null));
-        self.loans.push((loans, self.items.len()));
-        around.push(func);
-        self.function(&bare.code, &bare.targets, &inner, call, around)?;
+        for r in &bare.nulls {
+            self.loans.get_mut(site)?.spots.insert(self.items.len());
+            self.items.push(Item {
+                at,
+                op: Op::LOADNULL,
+                a: first + r,
+                b: 0,
+                c: 0,
+                to: None,
+                dropped: false,
+            });
+        }
+        around.push(placed.func);
+        self.function(&bare.code, &bare.targets, &inner, call, around, falls)?;
         around.pop();
-        Some(true)
+        Some(())
     }
 
-    /// The arguments of a call of `bare` that are lent, in the function that
-    /// call `within` is of: what the instructions in front of the call put in
-    /// its registers, from `first` on, is a copy of one of the caller's own
-    /// that keeps its value until the call is over. The copies are left out.
-    fn lend(&mut self, bare: &Bare, first: u32, targets: &BTreeSet<u32>, within: u32) -> Vec<Loan> {
+    /// The arguments that are lent of `lendable`, by their numbers (`None` is
+    /// the function itself), in the function that call `within` is of: what the
+    /// instructions in front of the call put in its registers, from `first` on,
+    /// is a copy of one of the caller's own that keeps its value until the call
+    /// is over. The copies are left out.
+    fn lend(
+        &mut self,
+        lendable: &[Option<u32>],
+        first: u32,
+        targets: &BTreeSet<u32>,
+        within: u32,
+    ) -> Vec<Loan> {
         let mut loans = Vec::new();
-        for (p, lendable) in (0u32..).zip(&bare.lendable) {
-            let to = first + p;
-            let Some((since, from)) = self.copied(to, targets, within).filter(|_| *lendable) else {
+        for p in lendable {
+            let to = p.map_or(first - 1, |p| first + p);
+            let Some((since, from)) = self.copied(to, targets, within) else {
                 continue;
             };
             // Below the call's registers: the function writes none of those.
@@ -625,7 +990,7 @@ impl Splicer<'_, '_> {
             }
             self.items[since].dropped = true;
             loans.push(Loan {
-                p,
+                p: *p,
                 lent: Lent { to, from },
                 since,
             });
@@ -677,6 +1042,30 @@ impl Splicer<'_, '_> {
         at
     }
 
+    /// Where the variables that function `func` captured begin among the ones
+    /// the function names, with its closure in register `closure` (`None` for
+    /// the function itself).
+    fn captured_of(&mut self, closure: Option<u32>, func: u32) -> u32 {
+        let next = self.captured.len() as u32;
+        if let Some(reg) = closure {
+            if let Some(at) = self.closures.get(&(reg, func)) {
+                return *at;
+            }
+            self.closures.insert((reg, func), next);
+        }
+        let bares = self.bares;
+        for (up, variable) in (0u32..).zip(bares.captured(func)) {
+            let first = self.variables.iter().position(|v| v == variable);
+            self.variables.push(*variable);
+            self.captured.push(Captured {
+                closure,
+                up,
+                same: first.map_or(next + up, |first| first as u32),
+            });
+        }
+        next
+    }
+
     /// The `ret` `d` of call `within`: the register the call's result goes to
     /// takes the value, and it goes on after the call. Nothing jumps where
     /// that follows, after the function's `last` instruction.
@@ -724,7 +1113,7 @@ impl Splicer<'_, '_> {
     fn after(&self, placed: Placed) -> Option<u32> {
         let func = match placed.within.checked_sub(1) {
             None => return next_of(&self.f.instrs, placed.pc),
-            Some(call) => self.calls.get(call as usize)?.func,
+            Some(call) => self.calls.get(call as usize)?.placed.func,
         };
         next_of(&self.bares.function(func)?.instrs, placed.pc)
     }
@@ -762,12 +1151,20 @@ impl Splicer<'_, '_> {
             }
         }
         let (mut due, mut read) = (BTreeMap::new(), BTreeMap::new());
-        for (i, item) in self.items.iter().enumerate().filter(|(_, i)| !i.dropped) {
+        let mut framed = BTreeMap::new();
+        for (i, _) in self.items.iter().enumerate().filter(|(_, i)| !i.dropped) {
             due.insert(pcs[i], self.due(i)?);
-            read.insert(pcs[i], self.read(item)?);
+            read.insert(pcs[i], self.read(i)?);
+            framed.insert(pcs[i], self.framed(i)?);
         }
-        due.retain(|_, lent| !lent.is_empty());
-        read.retain(|_, lent| !lent.is_empty());
+        for lent in [&mut due, &mut read, &mut framed] {
+            lent.retain(|_, lent| !lent.is_empty());
+        }
+        let seldom = self.seldom.iter().map(|item| pcs.get(*item).copied());
+        let seldom = seldom.collect::<Option<_>>()?;
+        let asks = self.asks.iter();
+        let asks = asks.map(|(item, func)| Some((*pcs.get(*item)?, *func)));
+        let asks = asks.collect::<Option<_>>()?;
         let kept = pcs
             .iter()
             .zip(&self.items)
@@ -779,7 +1176,7 @@ impl Splicer<'_, '_> {
         let at = at.collect();
         let mut stands = BTreeMap::new();
         // Ascending, so that the first pc of each place stays.
-        for ((within, pc), item) in &self.starts {
+        for ((within, pc), item) in self.starts.iter().filter(|((w, _), _)| *w != BETWEEN) {
             stands.entry((*within, *pcs.get(*item)?)).or_insert(*pc);
         }
         self.f.instrs = instrs;
@@ -798,64 +1195,84 @@ impl Splicer<'_, '_> {
             stands,
             due,
             read,
+            framed,
+            asks,
+            seldom,
+            captured: self.captured,
         })
     }
 
-    /// The function call `call` is of.
-    fn called(&self, call: u32) -> Option<&Bare> {
-        let func = self.calls.get((call as usize).checked_sub(1)?)?.func;
-        self.bares.at(func)
+    /// The function call `call` is of, and what the call has lent.
+    fn called(&self, call: u32) -> Option<(&Bare, &Loans)> {
+        let call = (call as usize).checked_sub(1)?;
+        let bare = self.bares.at(self.calls.get(call)?.placed.func)?;
+        Some((bare, self.loans.get(*self.sites.get(call)?)?))
+    }
+
+    /// The calls item `i` is in, from the innermost out, each with the pc its
+    /// function goes on at when the bytecode goes on at the item.
+    fn around(&self, i: usize) -> Option<Vec<(u32, u32)>> {
+        let mut around = Vec::new();
+        let (mut within, mut pc) = (self.items[i].at.within, self.items[i].at.pc);
+        while within != 0 {
+            around.push((within, pc));
+            let placed = self.calls.get(within as usize - 1)?.placed;
+            (within, pc) = (placed.within, self.after(placed)?);
+        }
+        Some(around)
     }
 
     /// The lent arguments somebody reads again when the bytecode goes on at
     /// item `i`: in the function it is in, in the ones around that when their
     /// calls have returned, and in one that is about to be called.
     fn due(&self, i: usize) -> Option<Vec<Lent>> {
-        let at = self.items[i].at;
         let mut due = Vec::new();
-        for (call, (loans, begins)) in (1u32..).zip(&self.loans) {
-            let bare = self.called(call)?;
-            for loan in loans
-                .iter()
-                .filter(|loan| (loan.since..*begins).contains(&i))
-            {
-                if bare.live.before(0, loan.p) {
-                    due.push(loan.lent);
-                }
-            }
+        for (site, loans) in self.loans.iter().enumerate() {
+            let ahead =
+                |loan: &&Loan| (loan.since..loans.starts).contains(&i) || loans.spots.contains(&i);
+            // Whichever function it is of: they are lent alike.
+            let call = self.sites.iter().position(|of| *of == site)?;
+            let (bare, _) = self.called(call as u32 + 1)?;
+            let read =
+                |loan: &&Loan| loans.of_a_value || loan.p.is_some_and(|p| bare.live.before(0, p));
+            let due_there = loans.each.iter().filter(ahead).filter(read);
+            due.extend(due_there.map(|loan| loan.lent));
         }
-        let (mut within, mut pc) = (at.within, at.pc);
-        while let Some(n) = within.checked_sub(1) {
-            let bare = self.called(within)?;
-            for loan in &self.loans.get(n as usize)?.0 {
-                if bare.live.before(pc, loan.p) {
-                    due.push(loan.lent);
-                }
-            }
-            let placed = self.calls.get(n as usize)?.placed;
-            (within, pc) = (placed.within, self.after(placed)?);
+        for (call, pc) in self.around(i)? {
+            let (bare, loans) = self.called(call)?;
+            let read = |loan: &&Loan| match loan.p {
+                Some(p) => bare.live.before(pc, p),
+                None => bare.captures,
+            };
+            due.extend(loans.each.iter().filter(read).map(|loan| loan.lent));
         }
         Some(due)
     }
 
-    /// The lent arguments of the function `item` is of that its instruction
-    /// reads there.
-    fn read(&self, item: &Item) -> Option<Vec<Lent>> {
-        let Some(n) = item.at.within.checked_sub(1).filter(|_| !item.at.added) else {
+    /// The lent closures the frames of the calls item `i` is in are made with.
+    fn framed(&self, i: usize) -> Option<Vec<Lent>> {
+        let mut framed = Vec::new();
+        for (call, _) in self.around(i)? {
+            let (bare, loans) = self.called(call)?;
+            let of_the_function = |loan: &&Loan| loan.p.is_none() && bare.captures;
+            framed.extend((loans.each.iter().filter(of_the_function)).map(|loan| loan.lent));
+        }
+        Some(framed)
+    }
+
+    /// The lent arguments item `i` reads: of the function it is of.
+    fn read(&self, i: usize) -> Option<Vec<Lent>> {
+        let at = self.items[i].at;
+        if at.within == 0 || at.added {
             return Some(Vec::new());
-        };
-        let func = self.calls.get(n as usize)?.func;
-        let f = self.bares.function(func)?;
-        let d = self
-            .bares
-            .at(func)?
-            .code
-            .get(item.at.pc as usize)?
-            .as_ref()?;
-        let reads = typed::reads(d, f);
-        let loans = self.loans.get(n as usize)?.0.iter();
-        let read = loans.filter(|loan| reads.contains(&loan.p));
-        Some(read.map(|loan| loan.lent).collect())
+        }
+        let (bare, loans) = self.called(at.within)?;
+        let func = self.calls.get(at.within as usize - 1)?.placed.func;
+        let d = bare.code.get(at.pc as usize)?.as_ref()?;
+        let reads = typed::reads(d, self.bares.function(func)?);
+        let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p));
+        let of_it = loans.each.iter().filter(of_it);
+        Some(of_it.map(|loan| loan.lent).collect())
     }
 
     /// How far item `i` jumps: from the word after its first.

@@ -1,0 +1,54 @@
+# Functions called through values that call others: by name, through a value they
+# captured, themselves, a builtin's function, and one with a loop.
+pull long(xs) {
+  roll t = 0
+  for x in xs {
+    t += x
+  }
+  snuff t
+}
+pull compose(f, g) {
+  snuff pack(x) => f(g(x))
+}
+pull wrap(f, by) {
+  snuff pack(x) => f(x) + by
+}
+stick inc = pack(x) => x + 1
+stick half = pack(x) => x / 2
+stick both = compose(inc, half)
+roll f = inc
+for i in 0..5 {
+  f = wrap(f, i)
+}
+roll out = []
+for i in 0..12 {
+  out.push(both(i))
+  out.push(f(i))
+}
+exhale out
+pull through(g, xs, n) {
+  roll t = 0
+  for i in 0..n {
+    t += g(xs) + g(xs)
+  }
+  snuff t
+}
+exhale through(long, [1, 2, 3], 6)
+exhale through(pack(xs) => long(xs) + xs.len(), [1, 2, 3], 6)
+exhale through(pack(xs) => xs.map(pack(x) => x * 2)[0], [1, 2, 3], 6)
+roll fact = null
+fact = pack(n) {
+  if n < 2 {
+    snuff 1
+  }
+  snuff n * fact(n - 1)
+}
+pull many(g, n) {
+  roll out = []
+  for i in 0..n {
+    out.push(g(i))
+  }
+  snuff out
+}
+exhale many(fact, 10)
+exhale many(pack(i) => many(pack(k) => k * i, 3), 4)

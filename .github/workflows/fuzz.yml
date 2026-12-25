@@ -104,6 +104,8 @@ jobs:
   # every script of the suite. Here it comes at each of the first 300, which is
   # at every turn of every loop there is in them, with a body for every function
   # and a step budget that ends right after: each run is held to the tree-walker.
+  # The runtime counts the lists, maps and scopes each run leaves behind, and it
+  # is to leave as many as one on the bytecode does.
   # Fifteen programs of each kind nobody wrote are among the scripts, others
   # every night; the log names the seed of one that differs.
   every-step:
@@ -128,8 +130,8 @@ jobs:
         run: |
           set -o pipefail
           of="$(( 500000 + NIGHT * 15 )):15"
-          DIFF_LATE=all DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=$of DIFF_TYPED_RANDOM=$of DIFF_NESTED_RANDOM=$of DIFF_CALLED_RANDOM=$of DIFF_PLACED_RANDOM=$of \
-            CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test differential 2>&1 | tee every-step.log |
+          DIFF_LATE=all DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=$of DIFF_TYPED_RANDOM=$of DIFF_NESTED_RANDOM=$of DIFF_CALLED_RANDOM=$of DIFF_PLACED_RANDOM=$of DIFF_THROUGH_RANDOM=$of \
+            CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --features count-values --test differential 2>&1 | tee every-step.log |
             grep -E '^(DIFFERS|differential:|  native code that came|  DIFFERS)'
       - if: failure()
         uses: actions/upload-artifact@v4

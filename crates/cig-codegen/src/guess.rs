@@ -84,6 +84,7 @@ use crate::flow::{self, Flow};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
 use crate::plan::Told;
+use crate::splice::Place;
 use crate::types::{self as typed, Seeds, Ty};
 
 /// A profile's function records, by the function's index in the
@@ -108,6 +109,23 @@ impl<'a> Records<'a> {
         self.0
             .get(&func)
             .map_or_else(Marks::default, |f| Marks::of(f))
+    }
+
+    /// The calls through a value whose every callee is in the profile, each by
+    /// its function and its pc there. One that called more functions than a
+    /// record holds is not among them: any of those may be the next.
+    pub(crate) fn callees(&self) -> impl Iterator<Item = (Place, Vec<u32>)> + '_ {
+        let sites = self.0.iter().flat_map(|(func, f)| {
+            let sites = f.sites.iter();
+            sites.map(move |site| ((*func, site.pc), &site.seen))
+        });
+        sites.filter_map(|(place, seen)| match seen {
+            Seen::Call {
+                callees,
+                more: false,
+            } => Some((place, callees.clone())),
+            _ => None,
+        })
     }
 
     /// The operand sites of function `func`, and what its other
@@ -1307,7 +1325,7 @@ mod tests {
                     Site {
                         pc: 4,
                         seen: Seen::Call {
-                            callee: Some(2),
+                            callees: vec![2],
                             more: false,
                         },
                     },

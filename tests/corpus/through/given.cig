@@ -1,0 +1,59 @@
+# A function that is given to another, which calls it in a loop: a list made of
+# another one, a fold, a filter, a sort with a comparison.
+pull each(xs, f) {
+  roll out = []
+  for x in xs {
+    out.push(f(x))
+  }
+  snuff out
+}
+pull fold(xs, start, f) {
+  roll acc = start
+  for x in xs {
+    acc = f(acc, x)
+  }
+  snuff acc
+}
+pull kept(xs, is) {
+  roll out = []
+  for i in 0..xs.len() {
+    if is(xs[i], i) {
+      out.push(xs[i])
+    }
+  }
+  snuff out
+}
+pull sorted(xs, less) {
+  for i in 1..xs.len() {
+    stick x = xs[i]
+    roll j = i - 1
+    while j >= 0 and less(x, xs[j]) {
+      xs[j + 1] = xs[j]
+      j = j - 1
+    }
+    xs[j + 1] = x
+  }
+  snuff xs
+}
+pull twice(x) {
+  snuff x * 2
+}
+stick xs = [5, 3, 9, 1, 7, 7, 0, 4]
+exhale each(xs, twice)
+exhale each(xs, pack(x) => "<${x}>")
+exhale each(["a", "b"], twice)
+exhale fold(xs, 0, pack(a, x) => a + x)
+exhale fold(xs, "", pack(a, x) => "${a}${x}")
+exhale fold(xs, [], pack(a, x) {
+  if x > 3 {
+    a.push(x)
+  }
+  snuff a
+})
+exhale kept(xs, pack(x, i) => x > i)
+exhale kept(xs, pack(x, i) => i % 2 == 0 and x != 7)
+exhale sorted(xs, pack(a, b) => a < b)
+exhale sorted(["pear", "fig", "apple"], pack(a, b) => a.len() < b.len())
+stick rows = [{n: 3, s: "c"}, {n: 1, s: "a"}, {n: 2, s: "b"}]
+exhale sorted(rows, pack(a, b) => a.n < b.n)
+exhale each(rows, pack(r) => r.s)

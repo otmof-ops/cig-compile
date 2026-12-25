@@ -1342,7 +1342,7 @@ mod tests {
             .to_bytes()
             .expect("a profile");
         assert_eq!(other_format(&bytes), None);
-        for format in [0u16, 1, 3, u16::MAX] {
+        for format in [0, 1, profile::FORMAT + 1, u16::MAX] {
             let mut other = bytes.clone();
             other[8..10].copy_from_slice(&format.to_le_bytes());
             assert_eq!(other_format(&other), Some(format));

@@ -1,0 +1,48 @@
+# What a call through a value raises: in the function, for its arguments, and
+# because the value is none. Caught in the loop, around it, and in the function
+# that calls.
+pull run(f, xs, turns) {
+  roll out = []
+  for i in 0..turns {
+    try {
+      out.push(f(xs, i))
+    } ashtray e {
+      out.push("${e.kind}: ${e.message} at ${e.line}")
+    }
+  }
+  snuff out
+}
+pull all(f, xs, turns) {
+  roll t = 0
+  for i in 0..turns {
+    t += f(xs, i)
+  }
+  snuff t
+}
+stick at = pack(xs, i) => xs[i]
+exhale run(at, [1, 2, 3], 5)
+for f in [at, pack(xs, i) => xs[i] / (i - 1), pack(xs, i) => xs.no(i), pack(xs) => xs, 5, null, "at", {f: at}] {
+  try {
+    exhale all(f, [1, 2, 3], 4)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+  exhale run(f, [4, 5], 2)
+}
+# Half done when it fails: what it did stays done.
+pull half(kept) {
+  snuff pack(xs, i) {
+    kept.push(i)
+    xs[i] = -i
+    snuff xs[i + 1]
+  }
+}
+stick kept = []
+stick xs = [9, 9, 9]
+exhale run(half(kept), xs, 4), kept, xs
+roll n = 0
+stick fails = pack(xs, i) {
+  n = n + 1
+  snuff 9223372036854775807 + n - 1
+}
+exhale run(fails, xs, 3), n

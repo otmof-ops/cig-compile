@@ -1,0 +1,22 @@
+# Calls through values that nest to the limit, with others in place around them.
+roll down = null
+down = pack(m, n) {
+  m.seen = n
+  if n == 0 {
+    snuff 0
+  }
+  snuff down(m, n - 1) + 1
+}
+pull start(f, m, n) {
+  snuff f(m, n)
+}
+pull starts(f, m, ns) {
+  for n in ns {
+    try {
+      exhale start(f, m, n)
+    } ashtray e {
+      exhale n, e.message, m.seen
+    }
+  }
+}
+starts(down, {seen: 0}, [10, 200, 3990, 3994, 3995, 3996, 3997, 3998, 3999, 4000])

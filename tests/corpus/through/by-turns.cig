@@ -1,0 +1,47 @@
+# One place that calls one function, two, four and six of them: a run remembers
+# four. And a variable that takes another function on the way.
+pull run(fs, xs, turns) {
+  roll out = []
+  for i in 0..turns {
+    stick f = fs[i % fs.len()]
+    out.push(f(xs, i))
+  }
+  snuff out
+}
+stick all = [
+  pack(xs, i) => xs[i % xs.len()],
+  pack(xs, i) => xs.len() + i,
+  pack(xs, i) {
+    xs.push(i)
+    snuff xs.len()
+  },
+  pack(xs, i) => "${i}",
+  pack(xs, i) => null,
+  pack(xs, i) => [i, xs[0]]
+]
+for n in [1, 2, 4, 6] {
+  exhale run(all.slice(0, n), [1, 2, 3], 13)
+}
+# Another one from the run that was not seen before.
+exhale run([pack(xs, i) => -i], [0], 5)
+
+pull changes(f, g, xs) {
+  roll h = f
+  roll out = []
+  for i in 0..10 {
+    if i == 4 {
+      h = g
+    }
+    if i == 8 {
+      h = f
+    }
+    out.push(h(xs, i))
+  }
+  snuff out
+}
+exhale changes(all[0], all[1], [7, 8, 9])
+exhale changes(all[3], all[3], [7, 8, 9])
+exhale changes(all[2], pack(xs, i) {
+  xs[0] = i
+  snuff xs[0] * 2
+}, [1])

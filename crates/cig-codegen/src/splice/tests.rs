@@ -49,7 +49,7 @@ fn calls(f: &BcFunction) -> BTreeSet<u32> {
 fn spliced(module: &Module, func: u32) -> Option<Spliced> {
     let functions = functions(module);
     let chosen = calls(functions[func as usize]);
-    splice(&Bares::of(&functions), func, &chosen)
+    splice(&Bares::of(&functions, std::iter::empty()), func, &chosen)
 }
 
 #[derive(Clone, Default)]
@@ -129,11 +129,14 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
         let around = call.placed.within;
         let caller = match around {
             0 => func,
-            n => one.calls[n as usize - 1].func,
+            n => one.calls[n as usize - 1].placed.func,
         };
         let d = decode(&functions[caller as usize].instrs, call.placed.pc).expect("a call");
         assert_eq!(d.op, Op::CALLF);
-        assert_eq!(functions[caller as usize].callees[d.c as usize], call.func);
+        assert_eq!(
+            functions[caller as usize].callees[d.c as usize],
+            call.placed.func
+        );
         firsts.push(firsts[around as usize] + d.a + 1);
     }
     let mut last = None;
@@ -191,6 +194,174 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
         in_place.push(same_in_place(source));
     }
     assert_eq!(in_place, [7, 1, 4, 1, 2, 2, 1]);
+}
+
+/// `source` runs the same with each call through a value written for the
+/// functions `names`, in their order, where every such call goes to the one
+/// named `taken`. The VM knows no question in front of a function, so each is
+/// answered here: on for that one, and to the next for any other. How many
+/// calls through values were written.
+fn same_through(source: &str, names: &[&str], taken: &str) -> usize {
+    let module = module(source);
+    let want = run(&module);
+    let functions = functions(&module);
+    let number = |name: &str| {
+        let at = functions.iter().position(|f| f.name == name);
+        at.unwrap_or_else(|| panic!("no function is {name}")) as u32
+    };
+    let targets: Vec<u32> = names.iter().map(|name| number(name)).collect();
+    let through = |func: u32| {
+        let (_, code) = decode_table(&functions[func as usize].instrs).expect("it decodes");
+        let calls = code.into_iter().flatten().filter(|d| d.op == Op::CALL);
+        calls.map(|d| d.pc).collect::<Vec<u32>>()
+    };
+    let numbered = 0..functions.len() as u32;
+    let seen = numbered.clone().flat_map(|func| {
+        let calls = through(func).into_iter();
+        calls.map(move |pc| (func, pc))
+    });
+    let seen = seen.map(|place| (place, targets.clone()));
+    let bares = Bares::of(&functions, seen);
+    let mut count = 0;
+    let mut all = module.clone();
+    for func in numbered {
+        let mut chosen = calls(functions[func as usize]);
+        chosen.extend(through(func));
+        let Some(mut one) = splice(&bares, func, &chosen) else {
+            continue;
+        };
+        let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+        for d in code.into_iter().flatten() {
+            let Some(asked) = one.asks_for(d.pc) else {
+                continue;
+            };
+            assert_eq!(d.op, Op::TEST);
+            count += usize::from(asked == targets[0]);
+            one.f.instrs[d.pc as usize] = match asked == number(taken) {
+                true => Instr::abc(Op::NOP, 0, 0, 0),
+                false => Instr::asbx(Op::JMP, 0, d.b_s as i16),
+            };
+        }
+        let children = std::mem::take(&mut function_mut(&mut all, func).children);
+        *function_mut(&mut all, func) = BcFunction { children, ..one.f };
+    }
+    assert_eq!(run(&all), want, "{taken} of {names:?} in {source}");
+    count
+}
+
+#[test]
+fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
+    // What the first function calls in place has loans of its own: the second
+    // one's arguments are still the call's.
+    let nested = |taken: &str| {
+        format!(
+            "pull ends(xs) {{\n  snuff [xs[0], xs.len()]\n}}\npull both(a, b) {{\n  snuff [a, b]\n}}\npull one(xs, i) {{\n  snuff ends(both(i, xs.slice(0, 2)))\n}}\npull two(xs, i) {{\n  snuff both(xs.slice(1, 3), ends(xs))\n}}\npull with(f, xs, i) {{\n  snuff f(xs, i)\n}}\nfor i in 0..3 {{\n  exhale with({taken}, [i, 7, 8, 9], i)\n}}\n"
+        )
+    };
+    for taken in ["one", "two"] {
+        let source = nested(taken);
+        for names in [["one", "two"], ["two", "one"]] {
+            assert_eq!(same_through(&source, &names, taken), 2, "{names:?}");
+        }
+    }
+    // Ways on that return early or give nothing, a register the function reads
+    // first, an argument that one of them writes, and an error in the middle.
+    let ways = "pull early(x, y) {\n  if x > 1 {\n    snuff y\n  }\n  x = x + 10\n  snuff x\n}\npull none(x, y) {\n  if x == 0 {\n    snuff\n  }\n  roll z = null\n  if y == 3 {\n    z = x\n  }\n  snuff z\n}\npull apart(x, y) {\n  snuff 10 / (x - 2) + y\n}\npull with(f, x, y) {\n  stick a = f(x, y)\n  snuff [a, x, y, f(y, x)]\n}\nfor i in 0..5 {\n  try {\n    exhale with(TAKEN, i, 3)\n  } ashtray e {\n    exhale e.message\n  }\n}\n";
+    for taken in ["early", "none", "apart"] {
+        let source = ways.replace("TAKEN", taken);
+        let written = same_through(&source, &["early", "none", "apart"], taken);
+        assert_eq!(written, 2, "both calls of `with`, for {taken}");
+    }
+}
+
+/// The functions a place is compiled for take what the call hands over and give
+/// one value back, as a call in place does.
+#[test]
+fn a_call_through_a_value_is_of_functions_it_can_be_a_call_of() {
+    let function = |arity: u16| BcFunction {
+        reg_count: 4,
+        arity,
+        instrs: vec![Instr::abc(Op::RET, 0, 0, 0)],
+        ..empty()
+    };
+    let targets = |handed: u8, more: u8| {
+        let main = BcFunction {
+            reg_count: 8,
+            instrs: vec![
+                Instr::abx(Op::CLOSURE, 0, 0),
+                Instr::abc(Op::CALL, 0, handed, more),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+            ..empty()
+        };
+        let functions = [main, function(1), function(2)];
+        let seen = [((0, 1), vec![1, 2])].into_iter();
+        let functions: Vec<&BcFunction> = functions.iter().collect();
+        Bares::of(&functions, seen).targets(0, 1).to_vec()
+    };
+    assert_eq!(targets(1, 0), [1]);
+    assert_eq!(targets(2, 0), [2]);
+    assert_eq!(targets(3, 0), Vec::<u32>::new());
+    assert_eq!(targets(1, 1), Vec::<u32>::new(), "it gives two registers");
+}
+
+/// The functions of one place count together against what a function may grow
+/// by.
+#[test]
+fn the_functions_of_a_place_add_up() {
+    let long = |name: &str| {
+        let sums = "  t = t + x\n".repeat(16);
+        format!("pull {name}(x) {{\n  roll t = x\n{sums}  snuff t\n}}\n")
+    };
+    let names = ["a", "b", "c", "d"];
+    let functions: String = names.iter().map(|name| long(name)).collect();
+    let source = format!(
+        "{functions}pull with(f, x) {{\n  stick one = f(x)\n  stick two = f(one)\n  snuff two\n}}\nexhale with(a, 1), with(d, 2)\n"
+    );
+    let module = module(&source);
+    let all = super::super::body::functions(&module);
+    let number = |name: &str| {
+        all.iter()
+            .position(|f| f.name == name)
+            .expect("it is there") as u32
+    };
+    let caller = number("with");
+    let (_, code) = decode_table(&all[caller as usize].instrs).expect("it decodes");
+    let through = code.iter().flatten().filter(|d| d.op == Op::CALL);
+    let places: BTreeSet<u32> = through.map(|d| d.pc).collect();
+    assert_eq!(places.len(), 2);
+    let targets = names.map(number).to_vec();
+    let seen = places.iter().map(|pc| ((caller, *pc), targets.clone()));
+    let bares = Bares::of(&all, seen);
+    let size = bares.at(targets[0]).expect("one that can be in place").size;
+    let one = splice(&bares, caller, &places).expect("calls in place");
+    let fit = (SUM / size) as usize;
+    assert!((4..8).contains(&fit), "{size} instructions each");
+    assert_eq!(one.calls.len(), fit, "of eight");
+}
+
+/// Which variable each captured one is, by the function whose register it is:
+/// through a function in between, too.
+#[test]
+fn a_variable_is_followed_to_the_function_it_is_of() {
+    let source = "pull outer(a, b) {\n  roll x = a\n  roll y = b\n  stick near = pack() {\n    x = x + 1\n    snuff x\n  }\n  stick around = pack() {\n    stick deep = pack() {\n      y = y + 1\n      x = x + y\n      snuff x\n    }\n    snuff [deep(), y]\n  }\n  snuff [near, around]\n}\nexhale outer(1, 2)[1]()\n";
+    let module = module(source);
+    let of = variables(&module.main);
+    let all = super::super::body::functions(&module);
+    assert_eq!(of.len(), all.len());
+    let captured: Vec<&Vec<(u32, u32)>> = of.iter().filter(|of| !of.is_empty()).collect();
+    let [near, around, deep] = &captured[..] else {
+        panic!("three closures: {of:?}");
+    };
+    let outer = all.iter().position(|f| f.name == "outer").expect("outer") as u32;
+    assert!(near
+        .iter()
+        .chain(*around)
+        .chain(*deep)
+        .all(|(f, _)| *f == outer));
+    let (x, both) = (near[0], BTreeSet::from_iter(around.iter().copied()));
+    assert!(both.contains(&x) && both.len() == 2, "{both:?}");
+    assert_eq!(BTreeSet::from_iter(deep.iter().copied()), both);
 }
 
 #[test]
@@ -471,7 +642,10 @@ fn a_function_goes_in_so_often_and_so_deep_and_no_further() {
     let many = module(&many);
     let one = spliced(&many, 0).expect("calls in place");
     let bares = functions(&many);
-    let size = Bares::of(&bares).at(1).expect("`f` can be").size;
+    let size = Bares::of(&bares, std::iter::empty())
+        .at(1)
+        .expect("`f` can be")
+        .size;
     assert_eq!(one.calls.len() as u32, SUM / size, "each of {size}");
 }
 
@@ -511,7 +685,7 @@ fn a_call_that_is_not_chosen_stays_one() {
     let source = "pull f(x) {\n  snuff [x]\n}\npull g(x) {\n  snuff [f(x)]\n}\nexhale f(1), g(2)\n";
     let module = module(source);
     let functions = functions(&module);
-    let bares = Bares::of(&functions);
+    let bares = Bares::of(&functions, std::iter::empty());
     let chosen = calls(functions[0]);
     assert_eq!(chosen.len(), 2);
     let second = BTreeSet::from([*chosen.last().expect("two calls")]);

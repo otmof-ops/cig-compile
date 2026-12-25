@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Random programs whose loops call functions through values: a function a loop
+//! is given, one read from a list, closures that read and write what they
+//! captured.
+//!
+//! Machine code of such a call is written for each function a run was seen to
+//! call there, behind a question whether the value is that one
+//! (`crates/cig-codegen/src/splice.rs`; cig-script's decision 0019). What the
+//! programs look for is the question's answer kept too long, a variable read in
+//! another closure than the one that is called, a frame without its closure,
+//! and what one function wrote to a variable that another one, or the loop
+//! itself, has in view.
+//!
+//! So the values come in families, each of functions that take the same: some
+//! have a name, some are written where the family is, and some were made by a
+//! function that gave them variables of their own, now and then two on one
+//! variable. A family has one to six of them, since a run remembers four. The
+//! loops call one that stays, one that changes, and one read from the family in
+//! every turn; a loop may be in a closure itself, on the variable its callees
+//! write; and once in a while the value is no function, or is given an argument
+//! too many.
+//!
+//! `DIFF_THROUGH_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`,
+//! shrunk like `DIFF_RANDOM`'s when one differs.
+
+use super::gen::Rng;
+use super::placed::{self, Gen, Kind, Names, HELD};
+use super::Case;
+
+/// What the functions of a family take, and what they give.
+const TAKES: [(&[Kind], Kind); 6] = [
+    (&[Kind::List, Kind::Number], Kind::Number),
+    (&[Kind::Map, Kind::Number], Kind::Number),
+    (&[Kind::Number], Kind::Number),
+    (&[Kind::Number, Kind::Number], Kind::Number),
+    (&[Kind::Map], Kind::Any),
+    (&[Kind::Any, Kind::List], Kind::Any),
+];
+
+/// The variables a maker gives the functions it makes, each with what it is.
+const KEPT: [(&str, Kind); 4] = [
+    ("c0", Kind::Number),
+    ("c1", Kind::List),
+    ("c2", Kind::Map),
+    ("w", Kind::Number),
+];
+
+/// The statements of program `seed`: dropping any of the last ones leaves a
+/// program.
+pub fn program(seed: u64) -> Vec<String> {
+    let mut g = Gen {
+        rng: Rng::new(seed ^ 0x7B0C_3A11),
+        functions: Vec::new(),
+        locals: 0,
+    };
+    let mut out = Vec::new();
+    for _ in 0..1 + g.rng.below(3) {
+        out.push(g.function());
+    }
+    for k in 0..1 + g.rng.below(2) {
+        let (takes, gives) = TAKES[g.rng.below(TAKES.len() as u64) as usize];
+        family(&mut g, &mut out, k, takes, gives);
+        let caught = g.rng.chance(40);
+        let around = g.rng.chance(25);
+        out.push(work(&mut g, k, takes, gives, caught, around));
+        if around {
+            let (n, l) = (g.rng.below(5), g.list());
+            out.push(format!("stick work{k} = scope{k}({n}, {l})"));
+        }
+        for _ in 0..1 + g.rng.below(3) {
+            let (l, m, n) = (g.list(), g.map(), 1 + g.rng.below(30));
+            out.push(format!(
+                "try {{\nexhale work{k}(fam{k}, {l}, {m}, {n})\n}} ashtray e {{\nexhale \"work{k}\", e.kind, e.message, e.line\n}}"
+            ));
+        }
+    }
+    if g.rng.chance(50) {
+        let (l, m) = (g.list(), g.map());
+        let (takes, gives) = TAKES[g.rng.below(TAKES.len() as u64) as usize];
+        family(&mut g, &mut out, 2, takes, gives);
+        out.push(format!("roll l = {l}"));
+        out.push(format!("roll m = {m}"));
+        out.extend(HELD.map(str::to_string));
+        out.extend(["stick fs = fam2", "stick h = fs[0]", "roll k = h"].map(str::to_string));
+        let n = 1 + g.rng.below(25);
+        let caught = g.rng.chance(70);
+        out.push(turns(&mut g, &n.to_string(), takes, gives, caught));
+        out.push("exhale t, s, g, v, l, m".to_string());
+    }
+    out
+}
+
+/// A random program as a case of the suite.
+pub fn random_case(seed: u64, stmts: &[String]) -> Case {
+    placed::case(format!("through-random/{seed}"), stmts)
+}
+
+/// The parameters of a function that takes `takes`.
+fn params(takes: &[Kind]) -> (Names, String) {
+    let named = takes.iter().enumerate();
+    let names: Names = named.map(|(p, kind)| (format!("p{p}"), *kind)).collect();
+    let listed: Vec<String> = names.iter().map(|(name, _)| name.clone()).collect();
+    (names, listed.join(", "))
+}
+
+/// What is between the braces of a function with `names` in reach.
+fn body(g: &mut Gen, mut names: Names, gives: Kind, kept: bool) -> String {
+    let mut lines = Vec::new();
+    for _ in 0..g.rng.below(4) {
+        lines.push(match kept && g.rng.chance(50) {
+            true => {
+                let by = g.value(Kind::Number, &names, 1);
+                match g.rng.below(6) {
+                    0 => format!("c0 = {by}"),
+                    1 => "c1 = [w, c0, 1]".to_string(),
+                    2 => format!("c2 = {{a: {by}, b: 1, l: c1, s: \"c\"}}"),
+                    3 => format!("w = w * 2 % 1000 + {by}"),
+                    _ => format!("w = w + {by}"),
+                }
+            }
+            false => g.step(&mut names, gives),
+        });
+    }
+    if !g.rng.chance(10) {
+        lines.push(format!("snuff {}", g.value(gives, &names, 2)));
+    }
+    lines.join("\n")
+}
+
+/// The family `k`: a list of functions that take the same, as `fam{k}`.
+fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kind) {
+    let (names, listed) = params(takes);
+    let mut values = Vec::new();
+    let many = match g.rng.below(10) {
+        0..=3 => 1,
+        4..=6 => 2,
+        7 => 3,
+        8 => 4,
+        _ => 6,
+    };
+    while values.len() < many {
+        let at = values.len();
+        match g.rng.below(6) {
+            0 => {
+                let own = body(g, names.clone(), gives, false);
+                out.push(format!("pull h{k}x{at}({listed}) {{\n{own}\n}}"));
+                values.push(format!("h{k}x{at}"));
+            }
+            1 => {
+                let gives = g.value(gives, &names, 2);
+                values.push(format!("pack({listed}) => {gives}"));
+            }
+            // One maker's: on variables of its own, or two of them on the same.
+            n => {
+                let kept = KEPT.map(|(name, kind)| (name.to_string(), kind));
+                let reach: Names = names.iter().cloned().chain(kept).collect();
+                let (one, two) = (n == 2, n == 5);
+                let first = match one {
+                    true => {
+                        let gives = g.value(gives, &reach, 2);
+                        format!("pack({listed}) => {gives}")
+                    }
+                    false => {
+                        let own = body(g, reach.clone(), gives, true);
+                        format!("pack({listed}) {{\n{own}\n}}")
+                    }
+                };
+                let second = match two {
+                    true => {
+                        let own = body(g, reach, gives, true);
+                        format!("pack({listed}) {{\n{own}\n}}")
+                    }
+                    false => "null".to_string(),
+                };
+                out.push(format!(
+                    "pull made{k}x{at}(x0, x1, x2) {{\nroll c0 = x0\nroll c1 = x1\nroll c2 = x2\nroll w = 0\nstick one = {first}\nstick two = {second}\nsnuff [one, two]\n}}"
+                ));
+                let (n, l, m) = (g.number_text(), g.list(), g.map());
+                out.push(format!("stick got{k}x{at} = made{k}x{at}({n}, {l}, {m})"));
+                values.push(format!("got{k}x{at}[0]"));
+                if two {
+                    values.push(format!("got{k}x{at}[1]"));
+                }
+            }
+        }
+    }
+    out.push(format!("stick fam{k} = [{}]", values.join(", ")));
+    // A function that calls what it is given, in the same places.
+    out.push(format!(
+        "pull with{k}(f, {listed}) {{\nsnuff f({listed})\n}}"
+    ));
+}
+
+/// A function that takes a family, a list, a map and a number of turns, and
+/// calls the family's in its loop. With `around` it is a closure, on a variable
+/// that one of the functions it calls writes.
+fn work(g: &mut Gen, k: u64, takes: &[Kind], gives: Kind, caught: bool, around: bool) -> String {
+    let held = HELD.join("\n");
+    let loops = turns(g, "n", takes, gives, caught).replace("with2(", &format!("with{k}("));
+    let first = "stick h = fs[0]\nroll k = fs[fs.len() - 1]";
+    match around {
+        false => format!(
+            "pull work{k}(fs, l, m, n) {{\n{held}\n{first}\n{loops}\nsnuff [t, s, g, v, l, m]\n}}"
+        ),
+        true => format!(
+            "pull scope{k}(x0, x1) {{\nroll w = x0\nroll c1 = x1\nstick note = pack(x) {{\nw = w + x\nc1.push(w)\nif w % 5 == 0 {{\nc1 = [w]\n}}\nsnuff w\n}}\nsnuff pack(fs, l, m, n) {{\n{held}\n{first}\n{}\nsnuff [t, s, g, v, l, m, w, c1]\n}}\n}}",
+            loops.replacen("{\n", "{\nnote(i)\nt = t + w + c1[c1.len() - 1]\n", 1)
+        ),
+    }
+}
+
+/// A loop of `n` turns, with `h`, `k` and `fs` to call; with `caught`, what a
+/// turn raises is caught in it.
+fn turns(g: &mut Gen, n: &str, takes: &[Kind], gives: Kind, caught: bool) -> String {
+    let mut lines = vec![format!("for i in 0..{n} {{")];
+    if caught {
+        lines.push("try {".to_string());
+    }
+    for _ in 0..2 + g.rng.below(4) {
+        lines.push(statement(g, takes, gives, 1));
+    }
+    if caught {
+        lines.push("} ashtray e {\nexhale i, e.message, e.line\n}".to_string());
+    }
+    lines.push("}".to_string());
+    lines.join("\n")
+}
+
+/// A statement of a loop, most often around a call through a value.
+fn statement(g: &mut Gen, takes: &[Kind], gives: Kind, depth: u32) -> String {
+    let names: Names = [
+        ("l", Kind::List),
+        ("m", Kind::Map),
+        ("g", Kind::Grid),
+        ("i", Kind::Number),
+        ("t", Kind::Number),
+        ("s", Kind::Text),
+        ("v", Kind::Any),
+    ]
+    .map(|(name, kind)| (name.to_string(), kind))
+    .to_vec();
+    let call = call(g, &names, takes);
+    match g.rng.below(20) {
+        0..=8 => match gives {
+            Kind::Number => format!("t = {call}"),
+            _ => format!("v = {call}"),
+        },
+        9 | 10 => call,
+        11 if gives == Kind::Number => format!("if {call} > 2 {{\nt = t + 1\n}}"),
+        11 | 12 => format!("v = [{call}, i]"),
+        13 if depth > 0 => format!(
+            "for j in 0..{} {{\n{}\n{}\n}}",
+            1 + g.rng.below(4),
+            statement(g, takes, gives, depth - 1),
+            g.change(&names, 0)
+        ),
+        // Another function from here on, or none.
+        14 | 15 => {
+            let other = g.one_of(&[
+                "fs[i % fs.len()]",
+                "fs[0]",
+                "h",
+                "5",
+                "null",
+                "fs[i % fs.len()]",
+            ]);
+            match g.rng.below(3) {
+                0 => format!("k = {other}"),
+                _ => format!("if i == {} {{\nk = {other}\n}}", g.rng.below(20)),
+            }
+        }
+        16 => {
+            let (turn, name) = (g.rng.below(20), g.one_of(&["t", "l", "m", "v"]));
+            let other = match name {
+                "l" => g.list(),
+                "m" => g.map(),
+                _ => g.one_of(&["0.5", "7", "null", "\"o\"", "[2]"]).to_string(),
+            };
+            format!("if i == {turn} {{\n{name} = {other}\n}}")
+        }
+        17 => format!(
+            "if {} {{\n{}\n}}",
+            g.truth(&names, 1),
+            g.one_of(&["break", "continue"])
+        ),
+        _ => g.change(&names, 1),
+    }
+}
+
+/// A call through a value, with arguments of the kinds its functions take, or
+/// now and then others, or one too many.
+fn call(g: &mut Gen, names: &Names, takes: &[Kind]) -> String {
+    let mut args: Vec<String> = takes
+        .iter()
+        .map(|kind| match (g.rng.below(25), kind) {
+            (0, _) => g.value(Kind::Any, names, 1),
+            (1..=13, Kind::Number) => g.whole(names),
+            _ => g.value(*kind, names, 1),
+        })
+        .collect();
+    if g.rng.chance(2) {
+        args.push("1".to_string());
+    }
+    let args = args.join(", ");
+    match g.rng.below(12) {
+        0..=4 => format!("h({args})"),
+        5 | 6 => format!("k({args})"),
+        7 | 8 => format!("fs[i % fs.len()]({args})"),
+        9 => format!("with2(h, {args})"),
+        _ => format!("with2(fs[i % fs.len()], {args})"),
+    }
+}

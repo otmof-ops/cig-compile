@@ -83,6 +83,8 @@ fn main() {
     #[cfg(feature = "alloc-count")]
     counting::arm();
     let code = cigscript::cli::entry();
+    #[cfg(feature = "count-values")]
+    cigscript::cli::write_what_is_alive();
     #[cfg(all(feature = "alloc-count", not(unix)))]
     counting::report();
     std::process::exit(code);

@@ -212,6 +212,8 @@ mod tests {
             reg_count,
             small: BTreeMap::new(),
             bare: BTreeMap::new(),
+            through: BTreeMap::new(),
+            captured: Vec::new(),
         }
     }
 

@@ -202,6 +202,8 @@ mod placed;
 mod profiled;
 #[path = "differential/real_world.rs"]
 mod real_world;
+#[path = "differential/through.rs"]
+mod through;
 #[path = "differential/typed.rs"]
 mod typed;
 use serde::Deserialize;
@@ -869,6 +871,16 @@ fn suite() {
             jobs.push(Job::PlacedRandom(seed.wrapping_add(k)));
         }
     }
+    // And whose loops call functions through values ([`through`]):
+    // DIFF_THROUGH_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_THROUGH_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::ThroughRandom(seed.wrapping_add(k)));
+        }
+    }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
     // makes `count` typed programs from seed `seed` and compares each
     // like the hand-written corpus. A program that differs is shrunk
@@ -1042,6 +1054,12 @@ fn suite() {
         && filter.is_empty()
         && !only_budgets
         && warmed != WarmedWay::SelfOnly;
+    // The runs of a program say what it closed: under `DIFF_WARMED=only` the
+    // programs are built and none is run.
+    let closing_floor = match warmed {
+        WarmedWay::Only => 0,
+        _ => profile_floors.closing,
+    };
     if profiles_floored {
         for (side, count, floor, did) in [
             (
@@ -1083,7 +1101,7 @@ fn suite() {
             (
                 profiled::Side::Plan,
                 tally.profiled_own.closing,
-                profile_floors.closing,
+                closing_floor,
                 "had a build the plan made from a profile that lies about one held guess close a resume point in a run",
             ),
             (
@@ -1253,7 +1271,7 @@ fn suite() {
                 profile_floors.planned,
                 tally.profiled_own.closed_builds,
                 tally.profiled_own.closing,
-                profile_floors.closing
+                closing_floor
             );
         }
     }
@@ -1340,6 +1358,8 @@ enum Job {
     CalledRandom(u64),
     /// `DIFF_PLACED_RANDOM`'s program of this seed.
     PlacedRandom(u64),
+    /// `DIFF_THROUGH_RANDOM`'s program of this seed.
+    ThroughRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1389,6 +1409,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = placed::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::ThroughRandom(seed) => {
+            let family = ("program through values", through::random_case as MakeCase);
+            let stmts = through::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::TypedRandom(seed) => {
             let family = ("typed program", typed::random_case as MakeCase);
             let stmts = gen::typed_program(seed);
@@ -1419,6 +1444,13 @@ fn run_random(
     let case = case_of(seed, &stmts);
     if !case.script.contains(filter) {
         return;
+    }
+    // DIFF_KEEP=<folder>: the program's text goes there too, to be read or run
+    // by hand.
+    if let Some(folder) = std::env::var_os("DIFF_KEEP") {
+        let name = format!("{}.cig", case.script.replace('/', "-"));
+        let text = case.inline.as_deref().unwrap_or_default();
+        std::fs::write(Path::new(&folder).join(name), text).expect("a program kept");
     }
     let before = tally.failed.len();
     run_case(tools, src, &case, tally);
@@ -3894,7 +3926,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 
 /// Whether a case is a generated program (`DIFF_RANDOM`,
 /// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
-/// `DIFF_PLACED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`) and not one of the suite's own
+/// scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -3902,6 +3935,7 @@ fn generated(case: &Case) -> bool {
         "nested-random/",
         "called-random/",
         "placed-random/",
+        "through-random/",
     ]
     .iter()
     .any(|kind| case.script.starts_with(kind))

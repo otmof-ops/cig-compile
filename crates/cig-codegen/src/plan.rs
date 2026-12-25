@@ -300,6 +300,23 @@ impl Weight {
         all.interp /= WHOLE;
         all
     }
+
+    /// Of a call that goes to one of several functions, `of` each: the mean,
+    /// since nobody counted how often each is called, and a question in front
+    /// of each. `None` of none.
+    pub(crate) fn of_one_of<'a>(of: impl Iterator<Item = &'a Weight>) -> Option<Weight> {
+        let of: Vec<Weight> = of.copied().collect();
+        let n = u32::try_from(of.len()).ok().filter(|n| *n > 0)?;
+        let mean = |cost: fn(&Weight) -> u32| {
+            let sum = of.iter().fold(0u32, |sum, w| sum.saturating_add(cost(w)));
+            sum / n
+        };
+        Some(Weight {
+            native: mean(|w| w.native).saturating_add(n * COSTS.native),
+            interp: mean(|w| w.interp),
+            quiet: of.iter().all(|w| w.quiet),
+        })
+    }
 }
 
 /// What a profile says a site's operands are, where the instruction's
