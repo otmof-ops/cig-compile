@@ -132,10 +132,16 @@ impl Home {
             .prefix("learns-")
             .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
             .expect("a home");
-        let home = Home {
-            dir,
-            cig: cig.to_path_buf(),
-        };
+        // The `cig` has a folder of its own there: it looks for a compiler
+        // beside itself first, and the one the environment names may lie
+        // beside the real one.
+        let alone = dir.path().join("alone");
+        std::fs::create_dir(&alone).expect("its folder");
+        let own = alone.join("cig");
+        if std::fs::hard_link(cig, &own).is_err() {
+            std::fs::copy(cig, &own).expect("a copy of cig");
+        }
+        let home = Home { dir, cig: own };
         home.compiler(model, note);
         home
     }
