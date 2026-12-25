@@ -769,10 +769,8 @@ plain build finds it: a fast subset on a pull request that changes more
 than the docs, the whole set nightly, and cig's release nightly and when
 the pin changes. Only this repository builds cig, `cig-cherry` and
 `cigcompile` together.
-There it is a report and not yet a gate: its rows were measured on one
-machine, and the workflow says what has to be so before it may fail a
-pull request. [Commands](commands.md#cigcompile-bench) has the sides,
-the verdicts and the file.
+It fails a pull request there. [Commands](commands.md#cigcompile-bench)
+has the sides, the verdicts and the file.
 
 ## Where a start goes
 

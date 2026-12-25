@@ -38,13 +38,14 @@
 # Core Ultra 7 255H, Linux 7.0), on a musl build of this tree and of the
 # cig it pins, three runs of the whole set one after another. Every
 # process was held to one performance core at nice -20, with
-# little else on the machine (load average 1 to 3 on 16 cores). The rows of
-# aarch64 are the nightly's of the day before, on GitHub's runner. A ratio
-# between the VM and native code is not the same on another CPU: the
-# nightly measures the whole set on GitHub's runners, on both machines, and
-# `.github/workflows/auto-gate.yml` is a report and not yet a gate until
-# these rows come from those runs, by the rule above (a row of aarch64
-# alone has `arch = "aarch64"`).
+# little else on the machine (load average 1 to 3 on 16 cores). A ratio
+# between the VM and native code is not the same on another CPU, so
+# `.github/workflows/auto-gate.yml` measures the whole set every night on
+# GitHub's two machines (an AMD EPYC and a Neoverse N2), and a row is
+# written or widened from those runs since: aarch64's of 2026-12-23, and of
+# 2026-12-26 `closures`, `dispatch`, `spectral` and `regex-ish`, whose
+# `cig run` had become faster than a build and than a compiled program. A
+# row of one processor alone has `arch`.
 #
 # WHAT THE THREE RUNS SAID. By the geometric mean of the ratio to each one's
 # best path, over the 22 programs that do not live on the disk, `cig run` was
@@ -103,6 +104,14 @@ cause = "the start of `cig run` against a compiled program's: 3.2 ms and 2.8, bo
 
 [[gap]]
 side = "run"
+program = "regex-ish"
+arch = "aarch64"
+cig = "main"
+most = 1.4  # measured 1.06, on GitHub's arm64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 11.7 ms and 11.0, both on native code. `warmed` is where `run` is (11.7 ms)"
+
+[[gap]]
+side = "run"
 program = "richards"
 cig = "main"
 most = 1.5  # measured 1.13
@@ -130,6 +139,40 @@ stage = "c"
 cig = "main"
 most = 1.4  # measured 1.12; 1.07 on GitHub's arm64 runner
 cause = "a build has no profile, as `nbody`'s has none: 6.6 ms, and 6.0 with the one its runs kept"
+
+[[gap]]
+side = "build"
+program = "closures"
+stage = "c"
+cig = "main"
+most = 2.1  # measured 1.61, and 1.56 on GitHub's arm64 runner
+cause = "a build has no profile, as `nbody`'s has none, and what `closures` calls in its loop is a value, which only a run sees. With the profile its runs kept, the function that makes it and the one it makes are both written into the loop: 26 M cycles, and 43 without (decision 0018, section 7)"
+
+[[gap]]
+side = "build"
+program = "dispatch"
+stage = "b"
+cig = "main"
+most = 2.3  # measured 1.77, and 1.72 on GitHub's arm64 runner
+cause = "a build has no profile, as `nbody`'s has none, and every call in `dispatch`'s loop is through a value out of a list. Without having seen which functions those are, machine code gains nothing over the bytecode, and the build says so and stays at stage b: 41 M cycles, and 26 with the profile its runs kept"
+
+[[gap]]
+side = "build"
+program = "spectral"
+arch = "aarch64"
+stage = "c"
+cig = "main"
+most = 2.0  # measured 1.55
+cause = "a build has no profile, as `nbody`'s has none: 20 M cycles, and 15 with the one its runs kept (counted on x86-64)"
+
+[[gap]]
+side = "build"
+program = "spectral"
+arch = "x86_64"
+stage = "c"
+cig = "main"
+most = 1.6  # measured 1.23, and called noisy there; its cause is the row's above
+cause = "a build has no profile, as `nbody`'s has none: 20 M cycles, and 15 with the one its runs kept"
 
 # THE RELEASED LEG'S. cig 1.26.0 is the cig before a short script's first run
 # went to the VM. The figures are 2026-12-22's, three runs on the machine

@@ -528,9 +528,8 @@ sentence) and `deciding_runs`, the programs by state, and `settling_warm` and
 musl build of this tree: a fast subset on a pull request that changes
 more than the docs, the whole set nightly and by hand, and a second
 leg on cig's release nightly and on a pull request that changes
-`src/digests.rs`. It is a report there and fails no pull request until
-its rows have been measured on the runners; the workflow's head says
-what turns it into a gate.
+`src/digests.rs`. It is a gate: a pull request fails on a gap that
+`bench/auto.toml` does not name, on either machine.
 
 ## Reading what a program carries
 
