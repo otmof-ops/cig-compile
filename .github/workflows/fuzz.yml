@@ -116,9 +116,13 @@ jobs:
   # Fifteen programs of each kind nobody wrote are among the scripts, others
   # every night; the log names the seed of one that differs.
   every-step:
-    name: native code that comes at every step
-    runs-on: ubuntu-latest
+    name: native code that comes at every step (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)
@@ -143,5 +147,5 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: every-step
+          name: every-step-${{ matrix.os }}
           path: every-step.log

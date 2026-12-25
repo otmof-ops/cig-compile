@@ -28,8 +28,8 @@ fn named(file: &str) -> Vec<String> {
 
 /// The fuzz crate is a workspace of its own, which no build of the
 /// compiler touches: a pin left behind there shows in the nightly fuzz
-/// run, as two cigs in one binary, and nowhere before it. (Both lockfiles
-/// name an older cig besides, the one CigarScript is built with.)
+/// run, as two cigs in one binary, and nowhere before it. (CigarScript is
+/// built with the same cig, so both lockfiles name one.)
 #[test]
 fn the_fuzz_crate_pins_the_cig_the_compiler_does() {
     let pin = named("Cargo.toml");

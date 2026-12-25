@@ -1,0 +1,41 @@
+# One field instruction and records of two, three and more shapes, by turns.
+pull total(all, turns) {
+  roll t = 0
+  for k in 0..turns {
+    for i in 0..all.len() {
+      stick a = all[i]
+      t = (t * 3 + a.x) % 1000003
+      a.y = t
+      a.n += 1
+    }
+  }
+  snuff t
+}
+stick two = [{x: 1, y: 0, n: 0}, {n: 0, y: 0, x: 2}, {x: 3, y: 0, n: 0}, {n: 5, y: 0, x: 4}]
+exhale total(two, 9), two
+stick three = [{x: 1, y: 0, n: 0}, {z: 9, x: 2, y: 0, n: 0}, {name: "c", n: 0, x: 3, y: 0}]
+exhale total(three, 9), three
+roll many = []
+for i in 0..12 {
+  roll m = {}
+  for k in 0..(i % 6) { m["k${k}"] = k }
+  m.x = i
+  m.y = 0
+  m.n = 0
+  many.push(m)
+}
+exhale total(many, 7), many
+
+# A map that changes its shape while the loop goes over it.
+pull changing(m, n) {
+  roll out = []
+  for i in 0..n {
+    if i % 5 == 2 { m["new${i}"] = i }
+    if i % 7 == 4 { m.remove("x") }
+    if not m.has("x") { m.x = i * 100 }
+    m.x += 1
+    out.push(m.x)
+  }
+  snuff [out, m]
+}
+exhale changing({x: 0, a: 1}, 20)

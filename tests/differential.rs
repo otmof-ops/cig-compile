@@ -179,6 +179,9 @@
 //! floors in tests/differential.toml (`[self_warmed]`). `DIFF_WARMED=self` runs these rows alone, and
 //! `off-native` gives their runs `CIG_NATIVE=0` too: no run asks, and
 //! all three floors must fail.
+//! `DIFF_ALONE=<seed>:<count>` leaves so many generated programs of each kind
+//! alone as well, their calls repeated until a run is worth compiling
+//! ([`alone`]); a third of them at the least have to run native code in the end.
 //!
 //! **Native code that comes while a script runs** (`DIFF_LATE`;
 //! otmof-ops/cig-script#256): wherever the warmed way runs, each script is
@@ -186,6 +189,8 @@
 //! step after another ([`late`]). `0` leaves these runs out, `all` has it come
 //! at each of the first 300 steps.
 
+#[path = "differential/alone.rs"]
+mod alone;
 #[path = "differential/called.rs"]
 mod called;
 #[path = "differential/gen.rs"]
@@ -543,6 +548,9 @@ struct SelfWarmed {
     tried: usize,
     /// Of those, the ones that then ran both ways.
     both: usize,
+    /// The scripts cig does not lower in their first run
+    /// ([`LOWERED_AT_ONCE`]).
+    long: usize,
 }
 
 impl SelfWarmed {
@@ -554,6 +562,7 @@ impl SelfWarmed {
         self.ran += later.ran;
         self.tried += later.tried;
         self.both += later.both;
+        self.long += later.long;
     }
 }
 
@@ -660,8 +669,10 @@ struct Tally {
     /// because every leg of CI that has floors runs exactly those.
     cherry: Cherry,
     cherry_own: Cherry,
-    /// The scripts left to warm themselves.
+    /// The scripts left to warm themselves: `bench/compute`, and the programs
+    /// nobody wrote ([`alone`]).
     left_alone: SelfWarmed,
+    left_alone_made: SelfWarmed,
     /// The scripts native code came to while they ran: all of them, and the
     /// suite's own, which the floor is held to.
     late: late::Late,
@@ -710,6 +721,7 @@ impl Tally {
             cherry,
             cherry_own,
             left_alone,
+            left_alone_made,
             late,
             late_own,
             profiled,
@@ -720,6 +732,7 @@ impl Tally {
         self.late.add(late);
         self.late_own.add(late_own);
         self.left_alone.add(left_alone);
+        self.left_alone_made.add(left_alone_made);
         self.cherry.add(cherry);
         self.cherry_own.add(cherry_own);
         self.profiled.add(profiled);
@@ -784,6 +797,7 @@ fn suite() {
     late::knows_where_it_comes();
     let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
+    alone::knows_a_call_that_is_made_again();
     if warmed != WarmedWay::Out {
         knows_a_warmed_run(&tools);
         knows_a_script_that_warms_itself(&tools, warmed);
@@ -911,7 +925,14 @@ fn suite() {
         jobs.clear();
     }
     if warmed != WarmedWay::Out && !only_budgets {
-        for case in programs_left_to_warm_themselves(&src) {
+        // And programs nobody wrote: DIFF_ALONE=<seed>:<count>, so many of
+        // each kind that can be made to last ([`alone`]).
+        let made = std::env::var("DIFF_ALONE").ok().and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some(alone::cases(a.parse().ok()?, b.parse().ok()?))
+        });
+        let written = programs_left_to_warm_themselves(&src);
+        for case in written.into_iter().chain(made.into_iter().flatten()) {
             if case.script.contains(&filter) {
                 jobs.push(Job::LeftAlone(case));
             }
@@ -962,11 +983,23 @@ fn suite() {
     // every row on its bytecode.
     let self_floors = manifest().self_warmed;
     let self_floored = warmed != WarmedWay::Out && filter.is_empty() && !only_budgets;
-    let left = tally.left_alone;
-    if left.compared != left.scripts * SELF_RUNS {
+    let (left, made) = (tally.left_alone, tally.left_alone_made);
+    for left in [left, made] {
+        if left.compared != left.scripts * SELF_RUNS {
+            tally.failed.push(format!(
+                "every_run_of_a_script_left_to_warm_itself_is_compared: {} runs of {} scripts were held to the tree-walker, and each script has {SELF_RUNS}",
+                left.compared, left.scripts
+            ));
+        }
+    }
+    // The made ones have no floor of their own to look up. They are made to
+    // last, but what a seed's program does may not be worth compiling, or lose
+    // what was compiled of it: a third of them have to run native code in the
+    // end, whatever the seeds.
+    if native_loads_here() && warmed != WarmedWay::OffNative && made.ran * 3 < made.scripts {
         tally.failed.push(format!(
-            "every_run_of_a_script_left_to_warm_itself_is_compared: {} runs of {} scripts were held to the tree-walker, and each script has {SELF_RUNS}",
-            left.compared, left.scripts
+            "programs_nobody_wrote_really_warmed_themselves: {} of the {} left alone ran native code in their fifth run, and a third of them should",
+            made.ran, made.scripts
         ));
     }
     if self_floored {
@@ -1159,6 +1192,12 @@ fn suite() {
             } else {
                 String::new()
             }
+        );
+    }
+    if made.scripts > 0 {
+        println!(
+            "  left to warm themselves: {} programs nobody wrote, {} of them longer than {LOWERED_AT_ONCE} bytes, {} runs held to the tree-walker; {} asked a compiler, {} warmed themselves, {} ran native code in their fifth run; {} had not decided by then, and {} of them went on both ways",
+            made.scripts, made.long, made.compared, made.asked, made.warmed, made.ran, made.tried, made.both
         );
     }
     if tally.late.scripts > 0 {
@@ -4274,11 +4313,20 @@ fn rows_of_a_script_left_alone(
         .filter(|l| l.starts_with("ended Failed"))
         .map(|l| format!("a compiler a run started failed: {l}"))
         .collect();
+    // The last answer the runs before run `k` got: an entry, or nothing. An
+    // empty one takes an entry away whose losses the profile holds (cig-script's
+    // decision 0009), and leaves any other.
+    let answers = |r: &RunSeen| -> Vec<bool> {
+        let log = r.warm_log.iter();
+        let ended = log.filter(|l| *l == "ended Kept" || *l == "ended Nothing");
+        ended.map(|l| l == "ended Kept").collect()
+    };
+    let last_before = |k: usize| runs[..k].iter().flat_map(answers).last();
     for (k, seen) in runs.iter().enumerate() {
         let found = !seen.stats.is_empty();
         let kept = kept_after.map(|at| k.cmp(&at));
         let to_have_it = match kept {
-            Some(std::cmp::Ordering::Greater) => true,
+            Some(std::cmp::Ordering::Greater) => last_before(k) == Some(true) || found,
             // It asked, and went on or was over.
             Some(std::cmp::Ordering::Equal) => found,
             _ => false,
@@ -4328,6 +4376,7 @@ fn counts_of_a_script_left_alone(runs: &[RunSeen], trial: &[RunSeen]) -> SelfWar
         both: usize::from(
             trial.iter().any(|r| r.stats.is_empty()) && trial.iter().any(|r| !r.stats.is_empty()),
         ),
+        long: 0,
     }
 }
 
@@ -4441,12 +4490,17 @@ fn runs_left_alone(
     (reference, runs, trial, kept("modules"))
 }
 
-/// A program of `bench/compute`, left to warm itself: its rows
-/// ([`rows_of_a_script_left_alone`]) and its counts.
+/// A program of `bench/compute`, or one nobody wrote, left to warm itself: its
+/// rows ([`rows_of_a_script_left_alone`]) and its counts.
 fn left_to_warm_itself(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let sb = tempfile::tempdir().expect("tempdir");
     let script_name = case.script.rsplit('/').next().expect("a file name");
-    let source = std::fs::read_to_string(src.join(&case.script)).expect("the script");
+    let written = || std::fs::read_to_string(src.join(&case.script)).expect("the script");
+    let source = case.inline.clone().unwrap_or_else(written);
+    let script_name = match case.inline {
+        Some(_) => "made.cig",
+        None => script_name,
+    };
     let off_native = warmed_way() == WarmedWay::OffNative;
     let (reference, runs, trial, lowered) =
         runs_left_alone(tools, sb.path(), script_name, &source, off_native);
@@ -4463,9 +4517,14 @@ fn left_to_warm_itself(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally
     for (name, same, why) in rows {
         report(tally, &name, same, || why);
     }
-    tally
-        .left_alone
-        .add(counts_of_a_script_left_alone(&runs, &trial));
+    let counts = SelfWarmed {
+        long: usize::from(source.len() > LOWERED_AT_ONCE),
+        ..counts_of_a_script_left_alone(&runs, &trial)
+    };
+    match case.inline {
+        Some(_) => tally.left_alone_made.add(counts),
+        None => tally.left_alone.add(counts),
+    }
 }
 
 /// The suite's own check that a row of a script left to warm itself
@@ -4600,8 +4659,23 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
     let mut during = good();
     during[3].stats = vec![line.to_string()];
     assert_eq!(held(&during, true), [true; 6]);
+    // An entry whose losses a later compiler read goes with its answer, which
+    // is empty: the runs after that find none. Or it stays: they find it.
+    let ended = |what: &str| vec!["started".to_string(), format!("ended {what}")];
+    let mut gone = good();
+    gone[1].warm_log = ended("Kept");
+    gone[2].stats = vec![line.to_string()];
+    gone[2].warm_log = ended("Nothing");
+    for seen in &mut gone[3..] {
+        (seen.warm_log, seen.stats) = (Vec::new(), Vec::new());
+    }
+    assert_eq!(held(&gone, true), [true; 6]);
+    gone[4].stats = vec![line.to_string()];
+    assert_eq!(held(&gone, true), [true; 6]);
     // What the runs said of native code is the sixth row's.
     let sixth = [true, true, true, true, true, false];
+    gone[2].warm_log.clear();
+    assert_eq!(held(&gone, true), sixth, "no answer took it away");
     during[3].stats = vec![line.replace("refused=0", "refused=1")];
     assert_eq!(held(&during, true), sixth, "refused where it came");
     for (what, spoil) in [

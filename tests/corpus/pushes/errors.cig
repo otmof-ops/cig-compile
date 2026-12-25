@@ -1,0 +1,52 @@
+# What is no list, or a list somebody walks: the error is the call's, with the
+# list and the value there for whoever goes on.
+pull onto(xs, n) {
+  roll said = []
+  for i in 0..n {
+    try {
+      xs[i].push("v${i}")
+      said.push("ok")
+    } ashtray e {
+      said.push(e.message)
+    }
+  }
+  snuff said
+}
+stick kinds = [[1], 5, "text", null, {a: 1}, [[]], 2.5, true]
+exhale onto(kinds, kinds.len())
+exhale kinds
+pull straight(x, n) {
+  roll t = 0
+  for i in 0..n {
+    x.push("a")
+    t += 1
+  }
+  snuff t
+}
+for x in [[], 7, null, {push: 1}] {
+  try {
+    exhale straight(x, 3), x
+  } ashtray e {
+    exhale e.message
+  }
+}
+pull walked(xs) {
+  roll seen = 0
+  for x in xs {
+    seen += 1
+    if seen < 4 { xs.push(x) }
+  }
+  snuff [seen, xs]
+}
+try {
+  exhale walked([1, 2])
+} ashtray e {
+  exhale e.message
+}
+pull past(xs, n) {
+  roll out = []
+  for i in 0..n { out.push(xs[i]) }
+  snuff out
+}
+exhale past([1, 2, 3], 3)
+exhale past([1, 2, 3], 5)

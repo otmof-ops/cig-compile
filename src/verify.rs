@@ -513,6 +513,13 @@ mod format2 {
                     "section `native` is marked required, and a build does not mark it".into(),
                 );
             }
+            // A runtime that does not know where a script was written
+            // still runs the program.
+            if id == cigscript::written::SECTION && e.required() {
+                return Some(
+                    "section `written` is marked required, and a build does not mark it".into(),
+                );
+            }
             if native && e.encoding() != Some(Encoding::Stored) {
                 return Some(
                     "section `native` is not stored as it is, and a program maps it from its file"
@@ -525,6 +532,7 @@ mod format2 {
                 "source" => Some(1),
                 "bytecode" => Some(cigscript::cig_bytecode::FORMAT_VERSION),
                 NATIVE_SECTION => Some(cig_native::VERSION as u16),
+                cigscript::written::SECTION => Some(cigscript::written::VERSION),
                 _ => None,
             };
             if version.is_some_and(|v| v != e.version) {
@@ -947,6 +955,18 @@ mod format2 {
             .as_ref()
             .map(|(p, s)| (p.display().to_string(), s.clone()))
             .or_else(|| text.clone().map(|t| ("its source".to_string(), t)));
+        // Where the script was written, for a script lowered from another
+        // file: the body is held to its own rules, as the program holds it
+        // when it shows an error.
+        if let Some(places) = body(cigscript::written::SECTION) {
+            if let Err(e) = cigscript::written::Written::parse(places) {
+                parts.mark(
+                    &format!("section {}", cigscript::written::SECTION),
+                    "differs",
+                    format!("damaged: it does not read: {e}"),
+                );
+            }
+        }
         // The native code: read; then against a fresh compile, for the
         // recorded target, of the script or of the source. Machine code
         // cannot be read as a script can: this is what shows it is the

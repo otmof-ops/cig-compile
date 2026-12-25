@@ -1,0 +1,22 @@
+strength medium
+
+enum Change { rewrite(file: Path, body: Text), drop(file: Path) }
+
+pull apply(c: Change) {
+  match c {
+    Change.rewrite(file, body) => fs.write_text(file, body)
+    Change.drop(file) => fs.rm(file)
+  }
+}
+
+stick changes = [
+  Change.rewrite(file: "config.txt", body: "level = 2\n"),
+  Change.drop(file: "old.txt"),
+  Change.rewrite(file: "new.txt", body: "made by the run\n"),
+]
+burn {
+  for c in changes {
+    apply(c)
+  }
+}
+exhale "changed ${changes.len()} files"

@@ -144,7 +144,12 @@ impl<'a> Records<'a> {
                 Seen::Method { receiver } => {
                     sites.objects.entry(site.pc).or_insert(Some(*receiver));
                 }
-                Seen::Field { .. } | Seen::Call { .. } => {
+                Seen::Field { shapes, more } => {
+                    sites.objects.entry(site.pc).or_insert(None);
+                    let several = *more || shapes.len() > 1;
+                    sites.fields.entry(site.pc).or_insert(several);
+                }
+                Seen::Call { .. } => {
                     sites.objects.entry(site.pc).or_insert(None);
                 }
             }
@@ -163,6 +168,9 @@ pub(crate) struct Sites {
     /// set of the receiver, or `None` for a map and a callee, of which
     /// no set is recorded and neither is ever held.
     objects: BTreeMap<u32, Option<TagSet>>,
+    /// By the pc of a field instruction: whether its maps had more than one
+    /// shape.
+    fields: BTreeMap<u32, bool>,
 }
 
 impl Sites {
@@ -178,6 +186,12 @@ impl Sites {
         self.objects.get(&pc).copied().flatten()
     }
 
+    /// Whether the field instruction at `pc` met maps of more than one shape:
+    /// `None` with no record there.
+    pub(crate) fn several_shapes(&self, pc: u32) -> Option<bool> {
+        self.fields.get(&pc).copied()
+    }
+
     /// No record of any kind.
     pub(crate) fn is_empty(&self) -> bool {
         self.operands.is_empty() && self.objects.is_empty()
@@ -191,6 +205,9 @@ impl Sites {
         }
         if let Some(receiver) = of.objects.get(&from) {
             self.objects.insert(pc, *receiver);
+        }
+        if let Some(several) = of.fields.get(&from) {
+            self.fields.insert(pc, *several);
         }
     }
 

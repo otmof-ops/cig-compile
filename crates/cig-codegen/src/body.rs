@@ -217,6 +217,7 @@ use crate::marks::{self, Marks};
 use crate::ops::{self, Answer};
 use crate::paths::{self, Access, Loan, Path, Paths, Root};
 use crate::plan::{self, Class, How, Plan, Weight};
+use crate::pushes::{self, Adds, Pushed, Pushes};
 use crate::splice::{self, At, Bares, Captured, Lent as LentArgument, Spliced};
 use crate::types::{self as typed, Ty, Types};
 use crate::unstored::{Loop, Step, Unstored};
@@ -235,6 +236,8 @@ const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
 const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
 const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
+use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
+use cig_native::layout::{WAY_BITS, WAY_SIZE, WAY_SPREAD};
 const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
 const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
 const HLP_FIELDS: i32 = cig_native::layout::HELPERS_FIELDS as i32;
@@ -255,6 +258,9 @@ const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;
 const CTX_PLACED: i32 = cig_native::layout::CONTEXT_PLACED as i32;
+const CTX_WAYS: i32 = cig_native::layout::CONTEXT_WAYS as i32;
+const WAY_SITE: i32 = cig_native::layout::WAY_SITE as i32;
+const WAY_CELL: i32 = cig_native::layout::WAY_CELL as i32;
 // The 64-bit layout, whatever the host: the code made here is x86-64 or
 // aarch64 code, and a constant taken from this build's own types would
 // be another layout on a 32-bit host (#132). CI checks this crate for
@@ -1709,7 +1715,39 @@ fn compile_one(
         .into_iter()
         .filter(|l| plan.leaders.contains(&l.start))
         .collect();
-    let unstored = unstored_in(f, flow, &types, &code, &plan, &live, mode);
+    // The copies a `push` can do without ([`crate::pushes`]). The checked build
+    // runs every instruction as it stands. A number held on a guess is in a
+    // machine register as a proven one is, and what lies in its place in the
+    // frame may be older.
+    let is_held_before = |pc: u32, r: u32| {
+        let now = types.before(pc).get(r as usize).copied();
+        now.is_some_and(is_held)
+    };
+    let is_plain = |pc: u32, r: u32| {
+        let proven = types.proven_before(pc).get(r as usize).copied();
+        is_held_before(pc, r) || proven.and_then(tag_of).is_some()
+    };
+    let within = |pc: u32| match one.as_ref().map(|one| one.at(pc)) {
+        None => Some(0),
+        Some(at) => (!at.added).then_some(at.within),
+    };
+    let about = pushes::Asked {
+        native: &|pc| plan.how(pc) == How::Native,
+        plain: &is_plain,
+        within: &within,
+        cells: &|r| flow.cells.contains(&r),
+    };
+    let pushes = match mode {
+        Mode::Checked => Pushes::default(),
+        _ => pushes::pushes(f, &code, &live, &|d| is_push(f, d), &about),
+    };
+    if let Some((pc, r)) = pushes.reads().find(|(pc, r)| is_held_before(*pc, *r)) {
+        return Err(format!(
+            "register {r} is held at pc {pc}, where a push reads the frame"
+        ));
+    }
+    let stores = stores_at(f, &code, &plan, &pushes);
+    let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
 
     // `fn(ctx: *mut Context, at: u32) -> u64`.
     let mut b = Builder::new(Signature::new(&[ADDRESS, types::I32], &[types::I64]));
@@ -1801,6 +1839,13 @@ fn compile_one(
     };
     let Paths { accesses, loans } = paths::paths(f, flow, &code, &live, &asked);
     let accesses: BTreeMap<u32, Access> = accesses.into_iter().map(|a| (a.start(), a)).collect();
+    // Nor does an access take one of them: it has reads and stores, and what
+    // an index is computed with.
+    let of_accesses = accesses.values().chain(loans.iter().map(|l| &l.access));
+    let mut of_accesses = of_accesses.flat_map(|a| a.from.iter().chain(&a.steps));
+    if let Some(d) = of_accesses.find(|d| pushes.dropped.contains(&d.pc)) {
+        return Err(format!("the copy at pc {} is part of an access", d.pc));
+    }
     // What the runtime runs by its nature, and not where a test of machine
     // code fails: a call, a text or a list made, a method.
     let of_the_runtime = code.iter().flatten().filter(|d| {
@@ -1922,6 +1967,9 @@ fn compile_one(
         loans: &loans,
         lent: &lent,
         lent_before: &lent_before,
+        pushes: &pushes,
+        profiled: stands.seen,
+        distance: None,
         broken: None,
         loops: &loops,
         keeper,
@@ -2482,6 +2530,14 @@ struct Emit<'a> {
     lent: &'a [Lent],
     /// The ones that may be lent before an instruction, by its pc.
     lent_before: &'a BTreeMap<u32, Vec<usize>>,
+    /// The copies a `push` does without ([`crate::pushes`]).
+    pushes: &'a Pushes,
+    /// The body is compiled from what runs of the script saw.
+    profiled: bool,
+    /// Where a field lies in its map, in the forms that find it in one of two
+    /// places. All of them have this one: none reads it past its own
+    /// instruction, and each of its own would keep a register for a whole loop.
+    distance: Option<Variable>,
     /// What could not be emitted, where that is found too deep to be said:
     /// the body is given up at its end.
     broken: Option<String>,
@@ -2645,7 +2701,32 @@ impl Emit<'_> {
     /// The lent arguments that have to be in their registers where the
     /// bytecode goes on at `pc`.
     fn due(&self, pc: u32) -> Vec<LentArgument> {
-        self.one.map_or(Vec::new(), |one| one.due(pc).to_vec())
+        let mut due = self.one.map_or(Vec::new(), |one| one.due(pc).to_vec());
+        for late in self.pushes.late.get(&pc).into_iter().flatten() {
+            if !due.contains(late) {
+                due.push(*late);
+            }
+        }
+        due
+    }
+
+    /// The bytecode goes on at `pc`: the registers of what is lent get it, and
+    /// a constant whose load was left out ahead of a push is loaded.
+    fn give_due(&mut self, b: &mut Builder, pc: u32) {
+        let due = self.due(pc);
+        self.give(b, &due);
+        self.load_due(b, pc);
+    }
+
+    /// The constants whose loads were left out ahead of a push, and are to be in
+    /// their registers where the bytecode goes on at `pc`.
+    fn load_due(&mut self, b: &mut Builder, pc: u32) {
+        let pushes = self.pushes;
+        for load in pushes.loads.get(&pc).into_iter().flatten() {
+            let load = self.says_where(b, *load);
+            let load = b.ins().iconst(types::I32, i64::from(load));
+            self.helper(b, HLP_QUICK, self.reg_sig, &[load]);
+        }
     }
 
     /// The ones the instructions of `from..to` read when the runtime runs them.
@@ -2695,8 +2776,7 @@ impl Emit<'_> {
     /// Return `stop` at `pc`.
     fn stops(&mut self, b: &mut Builder, stop: fn(u32) -> Stop, pc: u32) {
         if stop(pc) == Stop::At(pc) {
-            let due = self.due(pc);
-            self.give(b, &due);
+            self.give_due(b, pc);
         }
         let pc = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(pc).bits() as i64);
@@ -3107,6 +3187,10 @@ impl Emit<'_> {
     /// map of `shape` whose first value is at `first`: to `fb` when the
     /// instruction last found its field in a map of another shape, or has
     /// found none.
+    ///
+    /// Where it may meet maps of several shapes ([`Emit::meets_others`]) the
+    /// shapes it met before are looked for too, in the table the runtime
+    /// keeps them in ([`cig_native::Context::ways`]).
     fn field_at(
         &mut self,
         b: &mut Builder,
@@ -3133,10 +3217,59 @@ impl Emit<'_> {
         let of = b.ins().uload32(sites, cell + SITE_SHAPE);
         let same = b.ins().icmp(IntCC::Equal, of, shape);
         let ok = b.create_block();
-        b.ins().brif(same, ok, fb);
+        let Some(likely) = self.meets_others(pc) else {
+            b.ins().brif(same, ok, fb);
+            b.switch_to_block(ok);
+            let distance = b.ins().uload16(sites, cell + SITE_OFFSET);
+            return Ok(Place { first, distance });
+        };
+        let distance = *(self.distance).get_or_insert_with(|| b.declare_var(ADDRESS));
+        let [last, other, before] = [(); 3].map(|()| b.create_block());
+        b.ins().brif(same, last, other);
+        b.switch_to_block(last);
+        let there = b.ins().uload16(sites, cell + SITE_OFFSET);
+        b.def_var(distance, there);
+        b.ins().jump(ok, &[]);
+        // The row the cell and the shape share (`layout::way_at`): whose it is,
+        // and for which shape.
+        b.switch_to_block(other);
+        if !likely {
+            b.set_cold_block(other);
+            b.set_cold_block(before);
+        }
+        let site = b.ins().iadd_imm_s(sites, i64::from(cell));
+        let spread = b.ins().imul_imm_s(shape, i64::from(WAY_SPREAD));
+        let sum = b.ins().iadd(site, spread);
+        let bits = b.ins().iconst(ADDRESS, WAY_BITS as i64);
+        let eights = b.ins().band(sum, bits);
+        let far = b.ins().imul_imm_s(eights, WAY_SIZE as i64 / 8);
+        let ways = b.ins().load(ADDRESS, ctx, CTX_WAYS);
+        let row = b.ins().iadd(ways, far);
+        let whose = b.ins().load(ADDRESS, row, WAY_SITE);
+        let of = b.ins().uload32(row, WAY_CELL + SITE_SHAPE);
+        let ours = b.ins().icmp(IntCC::Equal, whose, site);
+        let same = b.ins().icmp(IntCC::Equal, of, shape);
+        let is_it = b.ins().band(ours, same);
+        b.ins().brif(is_it, before, fb);
+        b.switch_to_block(before);
+        let there = b.ins().uload16(row, WAY_CELL + SITE_OFFSET);
+        b.def_var(distance, there);
+        b.ins().jump(ok, &[]);
         b.switch_to_block(ok);
-        let distance = b.ins().uload16(sites, cell + SITE_OFFSET);
+        let distance = b.use_var(distance);
         Ok(Place { first, distance })
+    }
+
+    /// Whether the field instruction at `pc` is to look for the shapes it met
+    /// before the last one: `Some(true)` where a run saw it meet several, and
+    /// `None` where a run saw one or never came there. With no run to go by it
+    /// is, in a loop, as something that seldom happens.
+    fn meets_others(&self, pc: u32) -> Option<bool> {
+        match self.sites.several_shapes(pc) {
+            Some(several) => several.then_some(true),
+            None if !self.profiled && self.around(pc).is_some() => Some(false),
+            None => None,
+        }
     }
 
     // ----- a value inside a value --------------------------------------------
@@ -4439,6 +4572,7 @@ impl Emit<'_> {
         let due = self.due(from).into_iter();
         let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
+        self.load_due(b, from);
         b.ins().return_(&[stop]);
         Ok(())
     }
@@ -5176,6 +5310,9 @@ impl Emit<'_> {
     /// wrote was read back and compared where it came back
     /// ([`Emit::after_run`]), so that path goes on past it.
     fn inline(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+        if self.pushes.dropped.contains(&d.pc) {
+            return Ok(());
+        }
         let next = d.pc + d.width;
         if self.guessing {
             self.guarded = self.types.guarded_on(d.pc, next);
@@ -6283,13 +6420,33 @@ impl Emit<'_> {
         let join = b.create_block();
         // The runtime reads the value's register: it is in the frame.
         self.sync(b, pc);
-        let list = b.ins().iconst(types::I32, i64::from(d.a));
-        let value = b.ins().iconst(types::I32, i64::from(d.a + 1));
-        let done = self.helper(b, HLP_PUSH, self.push_sig, &[list, value, list]);
+        let pushed = self.pushes.at.get(&pc).copied();
+        let (list, value, gives) = match pushed {
+            None => (d.a, d.a + 1, d.a),
+            Some(Pushed { list, adds }) => {
+                let value = match adds {
+                    Adds::Argument => d.a + 1,
+                    Adds::Constant(number) => number | PUSH_CONSTANT,
+                    Adds::Shared(from) => from | PUSH_SHARED,
+                };
+                (list, value, PUSH_NOWHERE)
+            }
+        };
+        let operands = [list, value, gives].map(|x| b.ins().iconst(types::I32, i64::from(x)));
+        let done = self.helper(b, HLP_PUSH, self.push_sig, &operands);
         // The list's elements may have moved.
         self.forget_views(b);
         b.ins().brif(done, join, fb);
-        self.fall_back(b, d, fb, join)?;
+        if pushed.is_some() {
+            // No list, or one something walks: the interpreter runs the call,
+            // on what the bytecode would have put there for it.
+            b.switch_to_block(fb);
+            b.set_cold_block(fb);
+            self.give_due(b, pc);
+            self.interpret(b, d, join)?;
+        } else {
+            self.fall_back(b, d, fb, join)?;
+        }
         b.switch_to_block(join);
         Ok(())
     }
@@ -6366,23 +6523,35 @@ fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
-/// The registers of `f` whose place in the frame may not have their
-/// value, in the body `plan` lays out ([`crate::unstored`]).
+/// Whether the instruction at a pc of the body `plan` lays out finds and
+/// leaves every held register in the frame: what asks the runtime does, and
+/// so does what the interpreter runs, a stretch or what the body leaves to the
+/// VM's own loop. What is left out ahead of a `push` asks nobody.
+fn stores_at<'a>(
+    f: &'a BcFunction,
+    code: &'a [Option<DecodedInstr>],
+    plan: &'a Plan,
+    pushes: &'a Pushes,
+) -> impl Fn(u32) -> bool + Copy + 'a {
+    move |pc| {
+        let d = code.get(pc as usize).copied().flatten();
+        let asks = |d| plan.how(pc) != How::Native || asks(f, &d);
+        !pushes.dropped.contains(&pc) && d.is_some_and(asks)
+    }
+}
+
+/// The registers whose place in the frame may not have their value, in the
+/// body `plan` lays out ([`crate::unstored`]), whose instructions store as
+/// `stores` says ([`stores_at`]).
 fn unstored_in(
-    f: &BcFunction,
     flow: &Flow,
     types: &Types,
     code: &[Option<DecodedInstr>],
     plan: &Plan,
     live: &Live,
     mode: Mode,
+    stores: impl Fn(u32) -> bool + Copy,
 ) -> Unstored {
-    // The interpreter runs a stretch, and what the body leaves to the
-    // VM's own loop, on a frame that is whole.
-    let stores = |pc: u32| {
-        let d = code.get(pc as usize).copied().flatten();
-        d.is_some_and(|d| plan.how(pc) != How::Native || asks(f, &d))
-    };
     let step = |pc: u32| {
         let Some(d) = code.get(pc as usize).copied().flatten() else {
             return Step::default();
@@ -7006,7 +7175,9 @@ mod scratch {
         let laid = lay_out(f, &flow, mode, Rule::Every, stands, &sites, &marks).expect("lays out");
         let types = typed::infer_with(f, &flow, seeds);
         let live = live::live(f, &flow);
-        unstored_in(f, &flow, &types, &laid.code, &laid.plan, &live, mode)
+        let pushes = Pushes::default();
+        let stores = stores_at(f, &laid.code, &laid.plan, &pushes);
+        unstored_in(&flow, &types, &laid.code, &laid.plan, &live, mode, stores)
     }
 
     /// A loop that asks the runtime at each turn (a list made of its

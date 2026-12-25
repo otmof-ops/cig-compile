@@ -1,0 +1,46 @@
+# Fields of several shapes in small functions that a loop calls, given and
+# captured, and inside another value.
+pull area(s) {
+  if s.kind == "square" { snuff s.side * s.side }
+  if s.kind == "rect" { snuff s.w * s.h }
+  snuff 3 * s.r * s.r
+}
+pull grown(s, by) {
+  s.count = s.count + by
+  snuff s.count
+}
+pull sum(shapes, n) {
+  roll t = 0
+  roll last = null
+  stick again = pack(s) => s.count * 2
+  for i in 0..n {
+    stick s = shapes[i % shapes.len()]
+    t += area(s) + grown(s, i) + again(s)
+    t += shapes[(i + 1) % shapes.len()].count
+    last = s
+  }
+  snuff [t, last]
+}
+stick shapes = [
+  {kind: "square", side: 3, count: 0},
+  {kind: "rect", w: 2, h: 5, count: 1},
+  {count: 2, kind: "round", r: 4},
+  {kind: "square", count: 3, side: 1, name: "tiny"},
+]
+exhale sum(shapes, 4)
+exhale sum(shapes, 41)
+exhale shapes
+
+# One without the field, in the middle.
+pull reads(all, n) {
+  roll t = 0
+  for i in 0..n { t += all[i].v }
+  snuff t
+}
+exhale reads([{v: 1}, {w: 0, v: 2}, {v: 3, u: 0}, {v: 4}], 4)
+try {
+  exhale reads([{v: 1}, {w: 0, v: 2}, {u: 0}, {v: 4}], 4)
+} ashtray e {
+  exhale e.message
+}
+exhale reads([{v: 1}, {w: 0, v: 2}, {v: 1.5}, {v: "s"}], 4)

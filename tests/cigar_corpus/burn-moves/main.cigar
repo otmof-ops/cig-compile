@@ -1,0 +1,20 @@
+strength medium
+
+record Move { from: Path, to: Path }
+
+pull plan(names: List<Text>) -> List<Move> {
+  roll out: List<Move> = []
+  for n in names {
+    out.push(Move { from: n, to: "docs/${n}" })
+  }
+  snuff out
+}
+
+stick moves = plan(args)
+burn {
+  for m in moves {
+    fs.mkdir(path.dir(m.to))
+    fs.mv(m.from, m.to)
+  }
+}
+exhale "moved ${moves.len()} files"

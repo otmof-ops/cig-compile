@@ -1,0 +1,44 @@
+# A push in a small function that a loop calls, onto its argument, onto a field
+# and onto what a closure captured; and a stack made of them.
+pull add(xs, v) {
+  xs.push(v)
+}
+pull put(s, v) {
+  s.items.push(v)
+  s.top = v
+}
+pull both(xs, v) {
+  add(xs, v)
+  add(xs, "after")
+  snuff xs.len()
+}
+pull run(n) {
+  roll xs = []
+  roll s = {items: [], top: null}
+  roll log = []
+  stick note = pack(v) { log.push(v) }
+  roll t = 0
+  for i in 0..n {
+    add(xs, "k")
+    add(xs, i)
+    add(xs, [i])
+    put(s, "t${i}")
+    put(s, xs)
+    note("n")
+    note(i)
+    t += both(xs, "b")
+  }
+  snuff [xs, s.items.len(), s.top.len(), s.items[1], log, t]
+}
+exhale run(1)
+exhale run(5)
+# Every step of a run that ends in the middle of one.
+pull filled(n) {
+  roll xs = []
+  for i in 0..n {
+    xs.push("x")
+    xs.push(i)
+  }
+  snuff xs
+}
+exhale filled(12)

@@ -1,0 +1,19 @@
+strength medium
+
+record Disk { name: Text, free: Int }
+
+pull room(d: Disk, need: Int) -> Int {
+  if d.free < need {
+    cough "no room on ${d.name}: ${d.free} of ${need}"
+  }
+  snuff d.free - need
+}
+
+stick disk = Disk { name: "scratch", free: 3 }
+burn {
+  fs.mkdir("out")
+  fs.write_text("out/first.txt", "kept only if the run ends well\n")
+  fs.write_text("notes.txt", "rewritten\n")
+  exhale room(disk, 5)
+}
+exhale "not reached"
