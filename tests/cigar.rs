@@ -187,6 +187,68 @@ fn a_medium_file_builds_at_its_strength_and_runs() {
     assert_eq!(text(&s.prog("m").stdout), "4\n");
 }
 
+/// A medium file is lowered, and its program carries the file as written
+/// with the lowering's map (section `written`): a run-time error is shown
+/// where the file was written, in text and under `--json`, and `verify`
+/// holds the section with the rest.
+#[test]
+fn a_lowered_files_program_shows_a_run_time_error_as_written() {
+    let s = Sandbox::new();
+    s.write(
+        "m.cigar",
+        "strength medium\n\npull load() { snuff \"seven\" }\n\nstick n: Int = load()\nexhale n\n",
+    );
+    ok(&s.cc(&["build", "m.cigar"]));
+    let out = s.prog("m");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.contains("E1210"), "{err}");
+    // The line as written, and nothing of what it was lowered to.
+    assert!(err.contains("  --> m.cigar:5:"), "{err}");
+    assert!(err.contains("\n5 | stick n: Int = load()\n"), "{err}");
+    assert!(!err.contains("_cg_"), "{err}");
+    // The section is in the program, and is not required.
+    let prog = s
+        .work()
+        .join(format!("m{}", std::env::consts::EXE_SUFFIX))
+        .to_string_lossy()
+        .to_string();
+    let listed: serde_json::Value = {
+        let mut c = guarded(120, &prog);
+        s.env(&mut c);
+        let out = c.args(["--json", "--cig-program"]).output().unwrap();
+        serde_json::from_str(text(&out.stdout).trim()).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    };
+    let written = listed["sections"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["id"] == "written"))
+        .unwrap_or_else(|| panic!("no section `written` in {listed}"));
+    assert_eq!(written["required"], false, "{written}");
+    // The same place under `--json`.
+    let mut c = guarded(120, &prog);
+    s.env(&mut c);
+    let out = c.arg("--json").output().unwrap();
+    let said = text(&out.stdout);
+    let d: serde_json::Value = said
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v.get("code").is_some())
+        .unwrap_or_else(|| panic!("no diagnostic in {said}"));
+    let col = err
+        .split("m.cigar:5:")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .and_then(|c| c.parse::<u64>().ok());
+    assert_eq!(
+        (d["line"].as_u64(), d["col"].as_u64()),
+        (Some(5), col),
+        "{d}"
+    );
+    // `verify` reads the section with the rest.
+    let good = ok(&s.cc(&["verify", &prog, "--runtime", RT]));
+    assert!(good.contains("section written"), "{good}");
+}
+
 #[test]
 fn turning_down_is_checked_and_turning_up_is_not() {
     let s = Sandbox::new();
@@ -311,13 +373,10 @@ fn full_says_nothing_for_a_project_already_answered_and_a_check_never_asks() {
     assert!(!text(&out.stderr).contains("not interactive"));
 }
 
-/// What `cig check` takes and a `.cigar` file's check does not: cigar's has
-/// a copy of cig's as it was at 1.20.0, until cigar-script moves its pin
-/// (otmof-ops/cigar-script#45). A script leaves this list when it is taken.
-const NOT_YET_AS_CIGAR: [&str; 1] = [
-    // A `stick` named as a module of cig's (otmof-ops/cig-script#382).
-    "11-names-of-your-own.cig",
-];
+/// What `cig check` takes and a `.cigar` file's check does not. None: cigar's
+/// check is on the cig this compiler pins (otmof-ops/cigar-script#45). A
+/// script is listed here while the two differ, and leaves when it is taken.
+const NOT_YET_AS_CIGAR: [&str; 0] = [];
 
 /// Every CigScript script in a checkout of the CigScript that cigcompile
 /// pins, named `.cigar` and built as it is: it checks and builds exactly when
@@ -370,4 +429,31 @@ fn every_cigscript_script_builds_as_mild_unchanged() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What cigar's check warns of is said before the notice about full, the
+/// order `cigar run` says the two in, and a build that changes nothing says
+/// it again, once.
+#[test]
+fn a_full_files_warnings_come_before_its_notice_and_once_a_build() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.work().join(".git")).unwrap();
+    s.write(
+        "f.cigar",
+        "strength full\n\nstick spare: Int = 1\nexhale 1\n",
+    );
+    let out = s.cc(&["build", "f.cigar"]);
+    ok(&out);
+    let err = text(&out.stderr);
+    let warning = err.find("warning[W1232").expect("the warning");
+    let notice = err.find("not interactive").expect("the notice");
+    assert!(warning < notice, "{err}");
+    assert_eq!(err.matches("warning[W1232").count(), 1, "{err}");
+    let again = s.cc(&["build", "f.cigar"]);
+    assert!(ok(&again).contains("up to date"));
+    let err = text(&again.stderr);
+    assert_eq!(err.matches("warning[W1232").count(), 1, "{err}");
+    // `--json` says them in the build's record, cigar's first.
+    let json = ok(&s.cc(&["--json", "build", "f.cigar"]));
+    assert_eq!(json.matches("warning[W1232").count(), 1, "{json}");
 }

@@ -4,7 +4,9 @@
 //! Programs whose loops call small functions: a corpus written by hand, one
 //! script for each edge such a call has (`tests/corpus/calls/`,
 //! `tests/corpus/placed/` and `tests/corpus/through/`, in every run of the
-//! suite), and random ones.
+//! suite), and random ones. Two more folders beside them have what loops ask
+//! the runtime for most (`tests/corpus/pushes/`, `tests/corpus/shapes/`), and
+//! one the names that functions have for constants (`tests/corpus/constants/`).
 //!
 //! Machine code does what a small function does in the place of a call of it
 //! (`crates/cig-codegen/src/calls.rs`), with the types the arguments have
@@ -38,7 +40,9 @@ macro_rules! corpus {
 
 /// `calls/` is of functions on numbers, which are begun again when machine
 /// code cannot go on in one, and `placed/` of the others, whose frame is made
-/// where it stands. In `through/` the function called is a value.
+/// where it stands. In `through/` the function called is a value. `pushes/` adds
+/// to lists, `shapes/` has fields of maps that differ in their keys, and in
+/// `constants/` functions read names that stand for constants.
 const CORPUS: &[(&str, &str)] = corpus![
     "calls/ints"
     "calls/floats"
@@ -75,6 +79,14 @@ const CORPUS: &[(&str, &str)] = corpus![
     "through/calls-out"
     "through/steps"
     "through/depth"
+    "pushes/loops"
+    "pushes/beside-a-loop"
+    "pushes/not-a-list"
+    "pushes/errors"
+    "pushes/in-functions"
+    "shapes/several"
+    "shapes/in-functions"
+    "constants/named"
 ];
 
 /// Every script of the corpus as a case of the suite.

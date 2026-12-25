@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
         part: [1, 2, 3, 4, 5, 6, 7, 8]
         # `parts` is how many jobs a system's programs are split over, and
         # `part` counts up to it: a system with fewer than eight leaves the
@@ -60,10 +60,11 @@ jobs:
         #            so about 39 a part (32 to 46 for the range seen).
         #   macOS    four, 12 to 32 minutes a part. The account runs five
         #            macOS jobs at once.
-        #   Linux    four, 17 to 31 minutes a part.
-        # Sixteen jobs start together, of the twenty the account runs at once.
+        #   Linux    four on each of its two machines, 17 to 31 minutes a part.
+        # Twenty jobs start together, which is what the account runs at once.
         include:
           - { os: ubuntu-latest, parts: 4 }
+          - { os: ubuntu-24.04-arm, parts: 4 }
           - { os: macos-latest, parts: 4 }
           - { os: windows-latest, parts: 8 }
         exclude:
@@ -71,6 +72,10 @@ jobs:
           - { os: ubuntu-latest, part: 6 }
           - { os: ubuntu-latest, part: 7 }
           - { os: ubuntu-latest, part: 8 }
+          - { os: ubuntu-24.04-arm, part: 5 }
+          - { os: ubuntu-24.04-arm, part: 6 }
+          - { os: ubuntu-24.04-arm, part: 7 }
+          - { os: ubuntu-24.04-arm, part: 8 }
           - { os: macos-latest, part: 5 }
           - { os: macos-latest, part: 6 }
           - { os: macos-latest, part: 7 }
@@ -129,6 +134,9 @@ jobs:
           fi
           echo "part $PART of $PARTS: $n random, $n typed and $n nested programs, seeds $first to $(( first + n - 1 )), of the night's $COUNT from seed $SEED, and $(( n / 2 )) of each kind that calls from the first of them on"
           export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n" DIFF_NESTED_RANDOM="$first:$n" DIFF_CALLED_RANDOM="$first:$(( n / 2 ))" DIFF_PLACED_RANDOM="$first:$(( n / 2 ))" DIFF_THROUGH_RANDOM="$first:$(( n / 2 ))"
+          # And a few of each kind that calls, made to last and left to choose for themselves what
+          # they run on: where native code loads.
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_ALONE="$first:$(( (n + 49) / 50 ))"; fi
           CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --test differential 2>&1 | tee "differential-${{ matrix.os }}-part-${{ matrix.part }}.log"
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -207,9 +215,9 @@ jobs:
             echo "Tonight's generated programs (#7) found a difference: $RUN"
             echo
             # shellcheck disable=SC2016 # the backticks are Markdown
-            echo 'Replay one with `DIFF_RANDOM=<seed>:1 DIFF_FILTER=random/ CIGSCRIPT_SRC=<checkout> cargo test --release --test differential`, a typed one with `DIFF_TYPED_RANDOM=<seed>:1` in place of `DIFF_RANDOM=<seed>:1`, a nested one with `DIFF_NESTED_RANDOM=<seed>:1`, and one that calls with `DIFF_CALLED_RANDOM=<seed>:1`, a placed one with `DIFF_PLACED_RANDOM=<seed>:1` and one through values with `DIFF_THROUGH_RANDOM=<seed>:1`.'
+            echo 'Replay one with `DIFF_RANDOM=<seed>:1 DIFF_FILTER=random/ CIGSCRIPT_SRC=<checkout> cargo test --release --test differential`, a typed one with `DIFF_TYPED_RANDOM=<seed>:1` in place of `DIFF_RANDOM=<seed>:1`, a nested one with `DIFF_NESTED_RANDOM=<seed>:1`, and one that calls with `DIFF_CALLED_RANDOM=<seed>:1`, a placed one with `DIFF_PLACED_RANDOM=<seed>:1` and one through values with `DIFF_THROUGH_RANDOM=<seed>:1`, and one that was left alone with `DIFF_ALONE=<seed>:1`.'
             for log in "${logs[@]}"; do
-              grep -Eq 'the smallest (typed |nested |called |placed )?program (through values )?that differs' "$log" || continue
+              grep -Eq 'the smallest (typed |nested |called |placed )?program (through values )?that differs|^DIFFERS +alone-random/' "$log" || continue
               found=1
               os=${log##*/differential-}
               os=${os%.log}
@@ -221,7 +229,7 @@ jobs:
               # that closes the pipe early fails the step, and so does a
               # `grep -v` that prints nothing: the issue is then never
               # written.
-              awk '/the smallest (typed |nested |called |placed )?program (through values )?that differs/ { on = 1 }
+              awk '/the smallest (typed |nested |called |placed )?program (through values )?that differs|^DIFFERS +alone-random\// { on = 1 }
                    on { print; if (++n == 150) { print "(cut at 150 lines: the rest is in the log of the run)"; exit } }
                    /^\r?$/ { on = 0 }' "$log"
               awk '/^differential:/ { on = 1 }

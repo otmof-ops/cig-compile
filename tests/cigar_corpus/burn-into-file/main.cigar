@@ -1,0 +1,27 @@
+strength full
+
+record Row { name: Text, n: Int }
+
+pull lines(rows: List<Row>) -> Text {
+  roll out = ""
+  for r in rows {
+    out += "${r.name},${r.n}\n"
+  }
+  snuff out
+}
+
+stick rows = [Row { name: "a", n: 1 }, Row { name: "b", n: 2 }, Row { name: "c", n: 3 }]
+roll tries = 0
+burn {
+  parallel(threads: 4) for r in rows {
+    fs.mkdir(path.join("out", r.name))
+  }
+  within retry(3) {
+    tries += 1
+    if tries < 2 {
+      cough "flaky"
+    }
+    lines(rows) into "out/report.csv"
+  }
+}
+exhale "wrote ${measure rows} rows after ${tries} tries"

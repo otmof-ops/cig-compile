@@ -1,0 +1,71 @@
+# Names for constants, read in functions: an int, a float, a text, a bool, null,
+# and what comes of them.
+stick LIMIT = 1000003
+stick STEP = -3
+stick HALF = 0.5
+stick NAME = "row"
+stick LONG = "a text that is longer than what is put where it is read, sixty-four bytes"
+stick LABEL = NAME + "-" + "end"
+stick ON = true
+stick NONE = null
+stick TWICE = STEP * 2 + 1
+pull next(s) { snuff (s * 48271 + STEP) % LIMIT }
+pull scaled(x) { snuff x * HALF - TWICE }
+pull label(i) {
+  if ON { snuff "${NAME}-${i}-${LABEL}" }
+  snuff NONE
+}
+pull long(i) { snuff LONG.len() + i }
+pull all(n) {
+  roll s = 7
+  roll t = 0.0
+  roll last = NONE
+  for i in 0..n {
+    s = next(s)
+    t += scaled(s % 10)
+    last = label(i)
+  }
+  snuff [s, t, last, long(n), NONE == null]
+}
+exhale all(0), all(1)
+exhale all(500)
+
+# A name inside a function, for the functions in it; one of each turn of a loop;
+# and one that is hidden by another.
+pull outer(n) {
+  stick BASE = 10
+  stick TOP = BASE * BASE
+  pull inner(x) { snuff x % TOP + BASE }
+  roll fs = []
+  for i in 0..n {
+    stick BY = 7
+    fs.push(pack(x) => x * BY + i + inner(x))
+  }
+  roll said = []
+  for f in fs { said.push(f(n)) }
+  if n > 2 {
+    stick BASE = "hidden"
+    pull shown() { snuff BASE }
+    said.push(shown())
+  }
+  snuff said
+}
+exhale outer(1), outer(4)
+
+# What a constant cannot do raises where it stands.
+pull wrong(x) { snuff x / (STEP + 3) }
+pull called(x) { snuff NAME.no_such(x) }
+pull added(x) { snuff NONE + x }
+for f in [wrong, called, added] {
+  try { exhale f(1) } ashtray e { exhale e.kind, e.message, e.line }
+}
+
+# These are variables, and stay so.
+roll counter = 5
+stick shared = [5]
+pull bump() {
+  counter += STEP
+  shared.push(counter)
+  snuff counter
+}
+exhale bump(), bump(), counter, shared

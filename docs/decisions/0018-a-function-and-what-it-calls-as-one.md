@@ -6,6 +6,7 @@
 - Status: accepted, 2026-12-25
 - Issues: otmof-ops/cig-script#339 (step 4b), otmof-ops/cig-script#279 (S5), otmof-ops/cig-script#256
 - Related: [0017](0017-a-small-function-is-written-where-it-is-called.md) (a small function on numbers), [0013](0013-a-value-inside-a-value.md) (views of lists and maps), [0010](0010-guesses-in-the-generator.md) (guesses, and what a mark takes); cig-script's decision 0018 (the runtime's half: a call in place has a frame when somebody looks)
+- Research: cig-script's [calls.md](https://github.com/otmof-ops/cig-script/blob/main/docs/research/calls.md); [study 06](../research/studies/06-swift-ownership-and-arc-roc.md) (a parameter a function only reads needs no share of its own)
 
 ## Context
 

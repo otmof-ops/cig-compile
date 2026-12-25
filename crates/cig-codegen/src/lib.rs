@@ -102,6 +102,7 @@ pub mod own;
 mod paths;
 mod pays;
 mod plan;
+mod pushes;
 mod qualify;
 mod splice;
 pub mod types;

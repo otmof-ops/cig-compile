@@ -2228,6 +2228,7 @@ const SUM_LOOP: [(usize, u64); 4] = [
 ))]
 mod runs {
     use super::*;
+    use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
     use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::collections::BTreeMap;
@@ -2261,6 +2262,10 @@ mod runs {
         clear_calls: Vec<u32>,
         /// `push`, `copy` and `clear` say they cannot, and do nothing.
         refuses: bool,
+        /// `push` alone does.
+        no_push: bool,
+        /// The function's constants, where `push` is told of one.
+        constants: Vec<Value>,
         /// The pcs `quick` was asked to run, in order, and the frame as
         /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
@@ -2285,6 +2290,9 @@ mod runs {
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
+        /// The table of what site cells held before, as the runtime keeps it:
+        /// two numbers a row.
+        ways: Vec<u64>,
         /// What the function captured, one a variable, and which of them
         /// `captured` was asked for, in order.
         captures: Vec<Value>,
@@ -2483,17 +2491,23 @@ mod runs {
         fn push(&mut self, _ctx: &mut Context, list: u32, value: u32, dst: u32) -> bool {
             wreck_registers();
             self.push_calls.push((list, value, dst));
-            if self.refuses {
+            if self.refuses || self.no_push {
                 return false;
             }
-            let regs = self.regs();
-            let Value::List(items) = &regs[list as usize] else {
+            let Value::List(items) = &self.regs()[list as usize] else {
                 return false;
             };
             let items = items.clone();
-            let v = regs[value as usize].clone();
+            let from = (value & !(PUSH_SHARED | PUSH_CONSTANT)) as usize;
+            let v = match value {
+                _ if value & PUSH_CONSTANT != 0 => self.constants[from].clone(),
+                _ if value & PUSH_SHARED != 0 => self.regs()[from].clone(),
+                _ => std::mem::replace(&mut self.regs()[from], Value::Null),
+            };
             items.borrow_mut().push(v);
-            regs[dst as usize] = Value::List(items);
+            if dst != PUSH_NOWHERE {
+                self.regs()[dst as usize] = Value::List(items);
+            }
             true
         }
         fn copy(&mut self, _ctx: &mut Context, dst: u32, src: u32) -> bool {
@@ -2704,6 +2718,8 @@ mod runs {
             host.sites.resize(256, 0);
         }
         ctx.sites = host.sites.as_ptr();
+        host.ways.resize(2 * WAYS, 0);
+        ctx.ways = host.ways.as_ptr();
         let placed: Vec<*const u64> = host.placed.iter().map(|cells| cells.as_ptr()).collect();
         ctx.placed = placed.as_ptr();
         let stop = code
@@ -4727,13 +4743,13 @@ mod runs {
         let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(9));
         assert_eq!(elements(&xs), ["0", "1", "2", "3"]);
-        // The list is moved to the call's register by the runtime (it
-        // is shared, and what the register held is freed), and pushed
-        // to by it; the value, an int, is moved by machine code.
-        assert_eq!(host.copy_calls, vec![(5, 0); 4]);
-        assert_eq!(host.push_calls, vec![(5, 6, 5); 4]);
+        // The list is added to where it is: nobody reads the call's
+        // register, and nothing puts it there. The value, an int, is put
+        // in the call's other register by machine code.
+        assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
+        assert_eq!(host.push_calls, vec![(0, 6, PUSH_NOWHERE); 4]);
         assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
-        assert!(matches!(&frame[5], Value::List(_)), "{}", frame[5].repr());
+        assert!(matches!(&frame[5], Value::Null), "{}", frame[5].repr());
         // Where the runtime cannot (a register carries a cell, the list
         // is being walked), the interpreter runs each instruction.
         let xs = list_of(vec![]);
@@ -4748,16 +4764,214 @@ mod runs {
         ];
         let mut host = Recording {
             refuses: true,
-            again_returns: vec![Stop::At(6), Stop::At(8), Stop::At(6), Stop::At(8)],
+            again_returns: vec![Stop::At(8); 2],
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(9));
-        assert_eq!(host.again_calls, vec![5, 7, 5, 7]);
+        assert_eq!(host.again_calls, vec![7, 7]);
         assert!(
             elements(&xs).is_empty(),
             "the scripted interpreter does nothing"
         );
+    }
+
+    /// [`push_all`]'s loop with `load`, which puts what is pushed into the
+    /// call's second register `R6`: from `R7`, a list in `R8`, or constant 1.
+    fn push_what(load: Instr) -> Module {
+        let mut m = push_all();
+        m.main.reg_count = 9;
+        m.main.instrs[6] = load;
+        m.main.constants.push(Constant::Str("text".into()));
+        m
+    }
+
+    /// The frame of [`push_what`] at the loop's start, with `turns` to go.
+    fn about_to_push(xs: &Value, turns: i64) -> Vec<Value> {
+        let mut frame = vec![xs.clone()];
+        frame.extend(ints(&[0, turns, 1, 0]));
+        frame.extend([Value::Null, Value::Null, Value::str("held")]);
+        frame.push(list_of(["a", "b", "c"].map(Value::str).to_vec()));
+        frame
+    }
+
+    /// What is pushed is shared from the register that goes on holding it, taken
+    /// from the function's constants, or moved out of the call's own register,
+    /// where an instruction put it. Nothing else is asked of the runtime.
+    #[test]
+    fn what_a_push_adds_is_taken_from_where_it_is() {
+        let held = Instr::abc(Op::MOV, 6, 7, 0);
+        let constant = Instr::abx(Op::LOADK, 6, 1);
+        let element = Instr::abc(Op::GETINDEX, 6, 8, 4);
+        for (load, value, want) in [
+            (held, 7 | PUSH_SHARED, ["\"held\""; 3]),
+            (constant, 1 | PUSH_CONSTANT, ["\"text\""; 3]),
+            (element, 6, ["\"a\"", "\"b\"", "\"c\""]),
+        ] {
+            for mode in [Mode::Promoted, Mode::Audited] {
+                let (code, rows) = load_as(&push_what(load), mode);
+                let xs = list_of(vec![]);
+                let mut frame = about_to_push(&xs, 3);
+                let mut host = Recording {
+                    constants: vec![Value::Null, Value::str("text")],
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(9), "{want:?} {mode:?} {:?}", host.push_calls);
+                assert_eq!(elements(&xs), want);
+                assert_eq!(host.push_calls, [(0, value, PUSH_NOWHERE); 3], "{want:?}");
+                assert!(host.copy_calls.is_empty() && host.quick_calls.is_empty());
+                assert!(host.clear_calls.is_empty() && host.again_calls.is_empty());
+                assert_eq!(frame[7].repr(), "\"held\"");
+                assert!(matches!(&frame[5..7], [Value::Null, Value::Null]));
+            }
+        }
+        // The checked build runs every instruction as it stands.
+        let (code, rows) = load_as(&push_what(held), Mode::Checked);
+        let mut frame = about_to_push(&list_of(vec![]), 1);
+        let mut host = Recording::default();
+        enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+        assert_eq!(host.copy_calls, [(5, 0), (6, 7)]);
+        assert_eq!(host.push_calls, [(5, 6, 5)]);
+    }
+
+    /// The call leaves its value where it is. One that something reads after it,
+    /// as far as the bytecode says, is shared with the list, and its register
+    /// goes on holding it: machine code takes it from there no later than the
+    /// bytecode does.
+    #[test]
+    fn a_push_leaves_a_value_that_is_read_again() {
+        let number = Instr::abc(Op::MOV, 6, 4, 0);
+        let element = Instr::abc(Op::GETINDEX, 6, 8, 4);
+        for (load, last) in [(number, "2"), (element, "\"c\"")] {
+            // The function gives what it pushed last.
+            let mut m = push_what(load);
+            m.main.instrs[9] = Instr::abc(Op::RET, 6, 0, 0);
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Checked] {
+                let (code, rows) = load_as(&m, mode);
+                let xs = list_of(vec![]);
+                let mut frame = about_to_push(&xs, 3);
+                let mut host = Recording::default();
+                let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(9), "{mode:?}, {last} last");
+                assert_eq!(elements(&xs).len(), 3);
+                assert_eq!(host.push_calls, [(5, 6 | PUSH_SHARED, 5); 3]);
+                assert_eq!(frame[6].repr(), last, "{mode:?}");
+            }
+        }
+    }
+
+    /// A sum that is held on a guess and that nobody reads after the push is in
+    /// a machine register alone: machine code puts it where the call has it, and
+    /// the runtime reads no older value in the sum's own place.
+    #[test]
+    fn a_number_held_on_a_guess_is_pushed_out_of_its_machine_register() {
+        // [`scale`]'s loop, and `R9.push(R2)`.
+        let mut m = scale();
+        m.main.reg_count = 12;
+        m.main.constants.push(Constant::Str("push".into()));
+        m.main.instrs.splice(
+            11..,
+            [
+                Instr::abc(Op::MOV, 11, 2, 0),
+                Instr::abc(Op::MOV, 10, 9, 0),
+                Instr::abc(Op::CALLM, 10, 1, 1),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load_from(&m, Rule::Every, mode, Some(&scale_seen()));
+            let out = list_of(vec![]);
+            let xs = list_of(floats_of(&[1.0, 2.0, 3.0]));
+            let mut frame = scaling(xs, Value::float(2.0));
+            frame.extend([out.clone(), Value::Null, Value::Null]);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(14), "{mode:?}");
+            assert_eq!(elements(&out), ["12.0"], "{mode:?} {:?}", host.push_calls);
+            assert_eq!(host.push_calls, [(9, 11, PUSH_NOWHERE)]);
+            assert!(host.copy_calls.is_empty() && host.again_calls.is_empty());
+        }
+    }
+
+    fn load_as(m: &Module, mode: Mode) -> (cig_native::Code, Vec<cig_native::Body>) {
+        load(m, Rule::Every, mode)
+    }
+
+    /// Where the bytecode goes on between the copies that were left out and the
+    /// call, or the interpreter runs the call, they are made.
+    #[test]
+    fn what_a_push_left_out_is_made_where_the_bytecode_goes_on() {
+        // No list the runtime can add to: the interpreter has the call, with the
+        // list and the value in its registers.
+        for (load, copied, loaded) in [
+            (Instr::abc(Op::MOV, 6, 7, 0), &[(5, 0), (6, 7)][..], &[][..]),
+            (Instr::abx(Op::LOADK, 6, 1), &[(5, 0)], &[6]),
+        ] {
+            let (code, rows) = load_as(&push_what(load), Mode::Promoted);
+            let mut frame = about_to_push(&list_of(vec![]), 1);
+            let mut host = Recording {
+                no_push: true,
+                quick_returns: vec![(1, Some((6, Value::str("text"))))],
+                again_returns: vec![Stop::At(8)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(9));
+            assert_eq!(host.again_calls, [7]);
+            assert_eq!(host.copy_calls, copied, "the value first or the list");
+            assert_eq!(host.quick_calls, loaded, "the load's own pc");
+            assert_eq!(frame[5].repr(), "[]");
+            assert!(matches!(&frame[6], Value::Str(_)));
+        }
+        // The value cannot be had: the body stops there, with the list copied.
+        let element = Instr::abc(Op::GETINDEX, 6, 8, 4);
+        let (code, rows) = load_as(&push_what(element), Mode::Promoted);
+        let xs = list_of(vec![]);
+        let mut frame = about_to_push(&xs, 9);
+        let mut host = Recording {
+            again_returns: vec![Stop::At(6)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(6), "past the end of the list");
+        assert_eq!(elements(&xs).len(), 3);
+        assert_eq!(host.copy_calls, [(5, 0)]);
+        assert_eq!(frame[5].repr(), xs.repr());
+        // The same with a constant that was to be loaded first, and the list
+        // copied after what stops.
+        let mut m = push_what(Instr::abc(Op::GETINDEX, 9, 8, 4));
+        m.main.reg_count = 10;
+        m.main.instrs.splice(
+            3..9,
+            [
+                Instr::asbx(Op::FORPREP, 1, 6),
+                steps(1, 1),
+                Instr::abx(Op::LOADK, 6, 1),
+                Instr::abc(Op::GETINDEX, 9, 8, 4),
+                Instr::abc(Op::MOV, 5, 0, 0),
+                Instr::abc(Op::CALLM, 5, 0, 1),
+                Instr::asbx(Op::FORLOOP, 1, -6),
+            ],
+        );
+        let (code, rows) = load_as(&m, Mode::Promoted);
+        let xs = list_of(vec![]);
+        let mut frame = about_to_push(&xs, 9);
+        frame.push(Value::Null);
+        let loads = (1, Some((6, Value::str("text"))));
+        let mut host = Recording {
+            constants: vec![Value::Null, Value::str("text")],
+            // The element cannot be had this way, and the constant can.
+            quick_returns: vec![(0, None), loads],
+            again_returns: vec![Stop::At(6)],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(6));
+        assert_eq!(elements(&xs), ["\"text\""; 3]);
+        assert_eq!(host.quick_calls, [6, 5], "the element, then the load");
+        assert_eq!(frame[6].repr(), "\"text\"");
+        assert!(host.copy_calls.is_empty(), "the list is copied behind it");
     }
 
     #[test]
@@ -5628,6 +5842,79 @@ mod runs {
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(10));
         assert_eq!(host.quick_calls, vec![6, 8]);
+    }
+
+    /// What the runtime keeps when the cell at `site` is written over that knew
+    /// the field at `place` of maps of `shape`.
+    fn kept_of(ways: &mut Vec<u64>, site: &u64, shape: u32, place: u16) {
+        ways.resize(2 * WAYS, 0);
+        let site = std::ptr::from_ref(site) as u64;
+        let row = way_at(shape, site) / 8;
+        ways[row..row + 2].copy_from_slice(&[site, found(shape, place)]);
+    }
+
+    /// A site that met a map of another shape last looks for this one's in the
+    /// table of those it met before, unless a run saw it meet one shape alone.
+    #[test]
+    fn a_field_is_found_where_it_was_in_a_map_of_a_shape_met_before() {
+        let m = sum_fields();
+        let of_x = record(&[("x", Value::float(2.5)), ("y", Value::Int(0))]);
+        let shape = shape_of(&of_x);
+        let saw = |several: bool| {
+            let keys = |names: [&str; 2]| names.map(str::to_string).to_vec();
+            let mut shapes = vec![keys(["x", "y"])];
+            shapes.extend(several.then(|| keys(["y", "x"])));
+            let field = Seen::Field {
+                shapes,
+                more: false,
+            };
+            profile_of(0, vec![(6, field.clone()), (8, field)])
+        };
+        let (several, one) = (saw(true), saw(false));
+        for (seen, looks) in [(Some(&several), true), (None, true), (Some(&one), false)] {
+            for mode in [Mode::Promoted, Mode::Audited] {
+                let (code, rows) = load_from(&m, Rule::Loops, mode, seen);
+                // Both sites met maps of another shape last.
+                let sites = vec![found(shape + 1, 1); 256];
+                let mut ways = Vec::new();
+                for (pc, place) in [(6, 0), (8, 1)] {
+                    kept_of(&mut ways, &sites[pc], shape, place);
+                }
+                let turn = [(1, Some((6, Value::float(2.5)))), (1, None)];
+                let mut host = Recording {
+                    sites,
+                    ways,
+                    quick_returns: if looks { Vec::new() } else { turn.to_vec() },
+                    ..Recording::default()
+                };
+                let mut frame = summing_fields(of_x.clone(), Value::Int(0), 3);
+                let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(10), "{mode:?}");
+                assert_eq!(frame[1].repr(), "2.5", "{mode:?}");
+                let asked: &[u32] = if looks { &[] } else { &[6, 8] };
+                assert_eq!(host.quick_calls, asked, "{mode:?} {looks}");
+            }
+        }
+        // A row of another site, or for another shape, is nobody's here.
+        let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&several));
+        for (what, off_by, for_shape) in [("site", 8, shape), ("shape", 0, shape + 1)] {
+            let mut host = Recording {
+                sites: vec![0; 256],
+                ways: vec![0; 2 * WAYS],
+                quick_returns: vec![(1, Some((6, Value::float(2.5)))), (1, None)],
+                ..Recording::default()
+            };
+            for (pc, place) in [(6, 0), (8, 1)] {
+                let site = std::ptr::from_ref(&host.sites[pc]) as u64;
+                let row = way_at(shape, site) / 8;
+                host.ways[row] = site + off_by;
+                host.ways[row + 1] = found(for_shape, place);
+            }
+            let mut frame = summing_fields(of_x.clone(), Value::Int(0), 3);
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(10), "{what}");
+            assert_eq!(host.quick_calls, [6, 8], "{what}");
+        }
     }
 
     #[test]

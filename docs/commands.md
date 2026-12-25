@@ -97,7 +97,19 @@ A `.cig` path builds exactly as before. A folder build takes both kinds.
   it did not ask, and remembers nothing. `strength_full_warning = off` in
   `$XDG_CONFIG_HOME/cigar/config` turns the notice off. `--check` never asks.
 - The program records the file's name (`x.cigar`) and carries the lowered
-  CigScript; `--sbom` names the file as written, by sha256.
+  CigScript; `--sbom` names the file as written, by sha256. The program of a
+  medium or full file also carries the file as written, with the lowering's
+  map of it (section `written`).
+- **The program does what `cigar run x.cigar` does**: the same output, the same
+  errors and exit code, the same files, and for a burn the same journal and the
+  same files after `cig unburn`, at every strength and with either back end
+  ([the comparison](how-it-works.md#the-cigarscript-comparison)). What cigar's
+  check warns of is said by the build, on every build, where `cigar run` says
+  it on every run.
+- **A run-time error is shown where the file was written**, as `cigar run`
+  shows it: the line, the column, the line's text and the caret are the
+  file's, in text and under `--json`. Text the lowering wrote in place of the
+  file's is shown as the whole line it stands for.
 
 Flags:
 

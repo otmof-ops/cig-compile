@@ -305,6 +305,13 @@ six, and a record holds four. `tests/corpus/through/` has the scripts by hand.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
+Two more folders of scripts are of what loops ask the runtime for most, which
+machine code asks once or not at all
+([decision 0020](decisions/0020-a-push-without-copies-and-fields-of-several-shapes.md)):
+`tests/corpus/pushes/` adds texts, numbers, lists and maps to lists that have
+other names, are walked, or are no lists; and `tests/corpus/shapes/` reads and
+writes fields of maps that differ in their keys, or change them on the way.
+
 **Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the
@@ -512,8 +519,19 @@ Two counts have floors in `tests/differential.toml` (`[self_warmed]`):
 the programs that had themselves compiled, and those whose fifth run
 counted steps in native code or ran a typed entry. `DIFF_WARMED=self`
 runs these rows alone; `off-native` gives their runs `CIG_NATIVE=0`
-too, no run asks a compiler, and both floors must fail. Before it
-compares anything the suite leaves four hot scripts of its own to warm
+too, no run asks a compiler, and both floors must fail.
+
+So are **programs nobody wrote** (`DIFF_ALONE=<seed>:<count>`): so many of
+each generated kind whose calls make what they work on (typed, called, placed
+and through random), and as many with one of each in one script, which is longer
+than what cig lowers in a first run. A generated program is over in some hundred
+steps, and nothing would ever be asked about it, so each of its calls is made
+4,000 times ahead of the one that is printed. A third of them have to run native
+code in their fifth run, whatever the seeds. Some lose what was compiled of
+them: a compiler that is asked again reads that in the profile, and where its
+answer is empty the entry goes, and the runs after it find none.
+
+Before it compares anything the suite leaves four hot scripts of its own to warm
 themselves, one for each way there is to that, and holds its own rows to
 made-up runs that differ in the fifth run alone. Before it compares anything the suite warms a script of
 its own, with a loop and a typed function, and reads its stats line,
@@ -639,6 +657,60 @@ it to the module's hash, and calls the same two functions with it
 (`body_section_from`, `script_section_from`; with no profile they are
 the two above). It shares nothing else with `cigcompile
 build` ([its command line](commands.md#cig-cherry)).
+
+## The CigarScript comparison
+
+`cigar run` is the reference for a `.cigar` file, as `cig run` is for a
+script. `tests/cigar_corpus.rs` runs every program of a cigar-script
+checkout under `cigar run` and as the program `cigcompile build --stage c`
+makes of it, and fails on any difference:
+
+```sh
+(cd ../cigar-script && cargo build --release --bin cigar)
+CIGARSCRIPT_SRC=../cigar-script cargo test --release --test cigar_corpus
+```
+
+- **The programs:** the checkout's `tests/corpus/run` and
+  `tests/corpus/runtime` (a case with modules is its folder), the files of
+  `tests/corpus/check`, which the check refuses, every `.cig`
+  and `.cigar` file under `tests/fixtures` and `bench/fixtures`, the
+  benchmarks' generated programs of 100 and 1,000 lines (where `python3`
+  runs their generator), and the burn programs in `tests/cigar_corpus/`.
+- **The strengths:** the one the file declares, and for a mild `.cigar`
+  file also `--strength medium` and `--strength full`.
+- **The builds:** `--backend own` and `--backend cranelift`, each as a build
+  makes the program and with a body for every function
+  (`CIGCOMPILE_BODIES=every`). Programs this short seldom have a loop that
+  pays, so the first is mostly the stage `b` program; the second runs each
+  back end's code for every function.
+- **What is held:** standard output, standard error as each side wrote it
+  (a side's temporary folder, run ids and times apart), the exit code and the
+  files in the work folder, after every step. A burn program is run dry, run, and unburned
+  with `cig unburn`, and the journals the runs left are held too, with the
+  sha256 of the script each record names: both sides ran the same lowered
+  text.
+- **A step is a check and a run on both sides.** `cigar run` checks the
+  file, says its warnings and runs it; the other side is `cigcompile build`
+  (which says the same warnings, on every build) and then the program. A
+  file `cigar run` refuses is held to the build's refusal.
+
+A run-time error's place is the file's as written on both sides: the program
+of a medium or full file carries the file and the lowering's map of it
+(section `written`, cig-script's decision 0021), and so does the program
+`cigar run` builds, and each shows the place by itself. The test counts the
+rows whose program showed one and holds them to a floor.
+
+One thing `cigar` says is not a compiled program's, and the test reads it
+out by name: the hints `cigar` gives a `.cig` file about strength medium. A
+`.cig` script is checked as `cig check` checks it.
+
+The test counts its rows, the rows whose program ran, and the rows whose
+program has native code from each back end, and holds each to a floor, so
+that a wrong folder or a compiler that made no machine code cannot pass.
+Without `CIGARSCRIPT_SRC` it says that it compared nothing and passes; with
+it and no `cigar` (`CIGAR_BIN`, or the checkout's `target/`) it fails.
+`CIGAR_FILTER=<text>` compares the cases whose name holds it, `CIGAR_JOBS`
+says how many at once (four).
 
 ## The tests
 

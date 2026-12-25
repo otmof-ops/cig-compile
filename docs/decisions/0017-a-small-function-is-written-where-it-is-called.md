@@ -6,6 +6,7 @@
 - Status: accepted, 2026-12-25
 - Issues: otmof-ops/cig-script#339 (step 4b), otmof-ops/cig-script#279 (S5), otmof-ops/cig-script#256
 - Related: [0008](0008-native-code-on-the-vms-frame.md) (bodies, and what a call is in one), [0010](0010-guesses-in-the-generator.md) (guesses from a profile, and what a mark takes), [0005](0005-what-goes-native-first.md) (typed entries)
+- Research: cig-script's [calls.md](https://github.com/otmof-ops/cig-script/blob/main/docs/research/calls.md) (what a call costs on every path, and why moving code does not take it off), and a count of every call 37 programs make, which the text gives
 
 ## Context
 

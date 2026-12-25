@@ -6,6 +6,7 @@
 - Status: accepted, 2026-12-25
 - Issues: otmof-ops/cig-script#339 (step 4b), otmof-ops/cig-script#279 (S5), otmof-ops/cig-script#256
 - Related: [0018](0018-a-function-and-what-it-calls-as-one.md) (a function and what it calls, compiled as one); cig-script's decision 0019 (the runtime's half: a function that is called through a value can be in place)
+- Research: cig-script's [calls.md](https://github.com/otmof-ops/cig-script/blob/main/docs/research/calls.md) and [closures.md](https://github.com/otmof-ops/cig-script/blob/main/docs/research/closures.md); [study 04](../research/studies/04-spidermonkey-cacheir-and-warp.md), entry 11, whose census has one callee at 28 of 29 call sites
 
 ## Context
 

@@ -1,0 +1,54 @@
+# What a loop pushes is put together in the register that the loop inside it
+# has for its variable, where the next turn may look for it.
+pull work(rows, by) {
+  roll out = []
+  roll t = 0
+  for i in 0..7 {
+    roll at = i % 3
+    for j in 0..3 {
+      t += rows[at].cells[(j + by) % 3]
+    }
+    out.push(rows[at].n + 1)
+  }
+  snuff [out, t]
+}
+stick rows = [
+  {n: 1, cells: [1, 2, 3]},
+  {n: 3, cells: [4, 5, 6]},
+  {n: 5, cells: [7, 8, 9]}
+]
+exhale work(rows, 0)
+exhale work(rows, 1)
+# The same with a text, and in a function with a handler, where any register
+# may be read again.
+pull texts(rows, by) {
+  roll out = []
+  roll seen = 0
+  for i in 0..7 {
+    roll at = i % 3
+    for j in 0..3 {
+      seen += rows[at].cells[(j + by) % 3]
+    }
+    out.push("n" + "${rows[at].n}")
+  }
+  snuff [out, seen]
+}
+exhale texts(rows, 0)
+exhale texts(rows, 2)
+pull kept(rows, by) {
+  roll out = []
+  try {
+    for i in 0..9 {
+      roll at = i % 4
+      for j in 0..3 {
+        by += j
+      }
+      out.push(rows[at].n + by)
+    }
+  } ashtray e {
+    exhale "stopped: ${e.message}"
+  }
+  snuff [out, by]
+}
+exhale kept(rows, 0)
+exhale kept(rows, 5)

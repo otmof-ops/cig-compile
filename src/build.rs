@@ -898,8 +898,8 @@ pub fn own_flags(source: &str, opts: &Options) -> bool {
 /// A `.cigar` script, checked at its strength by `cigar`'s own checker and
 /// lowered to the CigScript the program carries. A `.cig` script is
 /// untouched. Errors are said here. Returns the script to compile, its
-/// warnings (cigar's, kept to say again like cig's) and, for `.cigar`, the
-/// strength it was checked at.
+/// warnings (cigar's, for the build to say on every build) and, for
+/// `.cigar`, the strength it was checked at.
 pub fn lower_cigar(
     ctx: &Ctx,
     job: &Job,
@@ -1035,13 +1035,20 @@ pub struct Made<'a> {
     pub opt: u8,
     pub target: &'a str,
     pub own_flags: bool,
+    /// For a script that was lowered from another file (a medium or full
+    /// `.cigar` file), the body of section `written`: that file and where
+    /// each place of the script was written in it, as cigar's lowering
+    /// gives it. The program shows a run-time error there (cig's decision
+    /// 0021).
+    pub places: Option<&'a [u8]>,
 }
 
 /// The program's bytes: the runtime with the checked script appended in
 /// format 2, its record's `stage`, `opt`, `target` and `own_flags` filled,
-/// at stage `b` and `c` the `bytecode` section beside `source`, and at
+/// at stage `b` and `c` the `bytecode` section beside `source`, at
 /// stage `c` the `native` section after it, with `backend`, the name of
-/// what made that.
+/// what made that, and last the `written` section of a script that was
+/// lowered from another file.
 pub fn program_bytes(
     job: &Job,
     source: &str,
@@ -1080,6 +1087,12 @@ pub fn program_bytes(
             required: false,
             bytes: native.section.clone(),
         });
+    }
+    if let Some(places) = made.places {
+        // Not required: a runtime that does not know the section runs the
+        // program, and shows its places in the lowered text.
+        b.sections
+            .push(cigscript::written::section_of(places.to_vec()));
     }
     program::append2(runtime.bytes()?, &b).map_err(std::io::Error::other)
 }
@@ -1134,22 +1147,35 @@ pub fn build(
         .inspect_err(|_| {
             progress(serde_json::json!({"event": "failed", "script": job.file}));
         })?;
-        let (source, cigar_warnings) = match lowered {
+        let (source, cigar_warnings, places) = match lowered {
             Some(p) => {
+                // What cigar's check found is said here, on every build and
+                // before the question about full, in the order `cigar run`
+                // says the two: whoever is asked has the warnings by then.
+                say_warnings(ctx, &p.warnings);
                 if runtime.is_some() && p.strength == cigarscript::features::Strength::Full {
                     experience_asked(job, &mut asked)?;
                 }
-                (p.source, Some(p.warnings))
+                (p.source, Some(p.warnings), p.places)
             }
-            None => (as_written.clone(), None),
+            None => (as_written.clone(), None, None),
         };
         let check = |ctx: &Ctx, job: &Job, source: &str| match &cigar_warnings {
-            // cigar's check read the lowered text through cig's own already.
-            Some(w) => {
-                say_warnings(ctx, w);
-                Ok(w.clone())
-            }
+            // cigar's check read the lowered text through cig's own already,
+            // and its warnings are said: none is left to say or to keep.
+            Some(_) => Ok(Vec::new()),
             None => check(ctx, job, source),
+        };
+        // A build's warnings, for whoever reads them from the build: cigar's,
+        // which are found again on every build, and then what is kept with
+        // the program to say again (cig's own, and the note of its stage).
+        let with_cigars = |kept: Vec<String>| -> Vec<String> {
+            cigar_warnings
+                .iter()
+                .flatten()
+                .cloned()
+                .chain(kept)
+                .collect()
         };
         let Some(runtime) = runtime else {
             phase(&job.file, "check", || check(ctx, job, &source)).inspect_err(|_| {
@@ -1176,7 +1202,18 @@ pub fn build(
             &job.file,
             &recorded_file(job),
             &job.name,
-            &hex::encode(Sha256::digest(source.as_bytes())),
+            // A `.cigar` script is the text it lowers to and the file as
+            // written: its warnings and its SBOM are of the second, and so
+            // are the places its program shows (section `written`, which
+            // a program built before it carried one does not have).
+            &match &cigar_warnings {
+                Some(_) => format!(
+                    "{} as written {}, with its places",
+                    hex::encode(Sha256::digest(source.as_bytes())),
+                    hex::encode(Sha256::digest(as_written.as_bytes()))
+                ),
+                None => hex::encode(Sha256::digest(source.as_bytes())),
+            },
             // What a stage asked for means: `best` and `stage 2` are not
             // what an earlier cigcompile noted, when no flag made stage `a`
             // and `--stage c` could make a stage `b` program with a note.
@@ -1221,7 +1258,7 @@ pub fn build(
                     stage: recorded.as_ref().map(|(stage, _)| *stage),
                     native: None,
                     backend: recorded.and_then(|(_, by)| by),
-                    warnings,
+                    warnings: with_cigars(warnings),
                 };
                 if sbom {
                     if let Err(e) =
@@ -1283,6 +1320,7 @@ pub fn build(
             opt: opts.opt,
             target: &crate::runtime::triple_of(target, runtime),
             own_flags: own_flags(&source, &opts),
+            places: places.as_deref(),
         };
         let cannot_write = |e: std::io::Error, what: &str| {
             let d = usage(format!("cannot {what}: {e}"))
@@ -1324,7 +1362,7 @@ pub fn build(
             stage: Some(staged.stage),
             native: staged.native.as_ref().map(|n| n.counted.clone()),
             backend: staged.native.as_ref().map(|n| n.by.name().to_string()),
-            warnings,
+            warnings: with_cigars(warnings),
         };
         say(ctx, &built, target, runtime);
         out.push(built);

@@ -15,6 +15,40 @@ project follows semantic versioning.
     x86-64: what they return, what they leave in memory, every call they make.
   - The differential suite compiles every row on aarch64 with both back ends, as
     it does on x86-64.
+- **A `.cigar` file's program is held to `cigar run`** (otmof-ops/cig-script#339,
+  step C1). `cigar run` is the reference for a `.cigar` file as `cig run` is for
+  a script, and there is one way into the back end: the file is lowered to what
+  a `.cig` script is and goes on from there.
+  - **`tests/cigar_corpus.rs`** runs every program of a cigar-script checkout
+    (`CIGARSCRIPT_SRC`: its `tests/corpus/run`, `tests/corpus/runtime`,
+    `tests/fixtures` and `bench/fixtures`, and the files of `tests/corpus/check`
+    that its check refuses) and four burn programs of its own under `cigar run`
+    and as the program `cigcompile build --stage c` makes, with `--backend own`
+    and `--backend cranelift`, each as a build makes it and with a body for every
+    function. 220 programs in 880 ways, and 0 differ. It holds standard output, standard error, the
+    exit code and the files left, and for a burn the journal and what `cig
+    unburn` puts back; at the strength the file declares, and a mild file also
+    at medium and at full. A file `cigar run` refuses must be refused by the
+    build in the same words. It counts what it compared and has floors on the
+    counts; without `CIGARSCRIPT_SRC` it says that it compared nothing.
+  - **`cigarscript` is cigar-script as it is today**, where it was a commit built
+    on cig 1.20.0, and cigar-script pins the cig this workspace pins: a build
+    holds one cig where it held two (`fuzz/Cargo.lock` too). `11-names-of-your-own.cig`
+    builds as a mild `.cigar` file with it.
+  - **A build says what cigar's check warns of before the notice about `strength
+    full`**, the order `cigar run` says the two in, and finds the warnings again
+    on every build, where a build that changed nothing said the ones kept with
+    the program. Test: `a_full_files_warnings_come_before_its_notice_and_once_a_build`.
+  - **A run-time error is shown where the file was written** (cig-script's
+    decision 0021). A program of a medium or full file carries the file as
+    written and the lowering's map of it in one more section, `written`, after
+    its bytecode and its native code, and cig's runtime shows a run-time
+    error's line, column, text and caret from them, as `cigar run` shows them.
+    The section is not required: a runtime that does not know it runs the
+    program and shows its places in the lowered text. `cigcompile verify`
+    holds the section's version and reads its body. The suite compares
+    standard error as each side wrote it, with nothing read through a map in
+    between, and holds the rows whose program showed such a place to a floor.
 - **A small function is written where a loop calls it** (otmof-ops/cig-script#279,
   its S5; decision 0017). A loop with a call in it had to leave its machine code
   for the call, so it mostly had none. Now machine code does what the function
@@ -53,8 +87,28 @@ project follows semantic versioning.
   - The suite counts what a run leaves behind, in a build that does
     (`--features count-values`): native code that loses a list prints what it
     should, and only the count says so. A leg of CI runs it.
+- **What a loop asks the runtime for costs less** (decision 0020; it needs
+  otmof-ops/cig-script#390, which this pins).
+  - **`xs.push(v)`** is one question where it was three or four: the list is
+    added to where the script has it, and the value taken from where that is.
+  - **A field of maps of several shapes** is found where its instruction found it
+    before, for every shape it met and not for the last one alone.
+  - A loop over records of two to four shapes takes a fifth of the cycles, the
+    game's loop 0.70, one of pushes 0.75 and `strings` 0.86.
+- **A name for a constant is the constant** (cig-script's decision 0022, in what
+  this pins). A function that reads `stick MOD = 1000003` from the top of a script
+  has the number there, captures nothing for it, and can be compiled and called
+  as one that names nothing. A loop that calls a function with two such names
+  takes 0.21 of the cycles once it is warmed.
 - **A value that is copied counts as read by whoever reads the copy**, when a
   profile's records say which type to hold it as.
+- **The differential suite leaves programs nobody wrote to choose for
+  themselves** (`DIFF_ALONE=<seed>:<count>`). Each call of a generated program is
+  made some thousand times, until its runs are worth compiling, and then nothing
+  is asked of it but `cig run`: whatever cig picks, run after run, prints what the
+  tree-walker prints. Every night has new ones, on x86-64 and on aarch64.
+- **Every night's random programs run on aarch64 Linux too,** and so does native
+  code that comes at each of a script's first 300 steps.
 - **The differential suite takes native code away again**
   (otmof-ops/cig-script#386, which this pins): beside code that comes at any
   step, a body is left after any number of steps and gone back to, and a run's

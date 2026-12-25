@@ -1,0 +1,98 @@
+# What a loop pushes: texts, numbers, bools, null, lists and maps, from a
+# constant, a variable, an element and a call; onto lists that others hold too.
+pull many(n) {
+  roll texts = []
+  roll mixed = []
+  roll rows = []
+  stick word = "w${n}"
+  stick shared = [n]
+  stick names = ["a", "b", "c"]
+  for i in 0..n {
+    texts.push("same")
+    texts.push(word)
+    texts.push(names[i % 3])
+    texts.push("${i}")
+    mixed.push(i)
+    mixed.push(i / 2)
+    mixed.push(i % 2 == 0)
+    mixed.push(null)
+    rows.push(shared)
+    rows.push([i, word])
+    rows.push({at: i, word: word})
+  }
+  shared.push("late")
+  snuff [texts, mixed, rows, word, shared, names]
+}
+exhale many(0), many(1)
+exhale many(7)
+
+# Two names for one list, and a list that is its own element.
+pull aliases(n) {
+  stick xs = []
+  stick ys = xs
+  for i in 0..n {
+    xs.push(i)
+    ys.push("y")
+    if i == 2 { xs.push(ys) }
+  }
+  snuff [xs.len(), ys.len(), xs[0], xs[xs.len() - 1], xs[6].len()]
+}
+exhale aliases(5)
+
+# The call's result: read, given back, chained, and pushed.
+pull results(n) {
+  roll xs = []
+  roll last = null
+  for i in 0..n {
+    last = xs.push(i)
+    last.push("then")
+    xs.push(xs.push("in").len())
+  }
+  snuff [xs, last.len(), xs.push("end").len()]
+}
+exhale results(3)
+
+# The value is computed by something that changes the list's variable.
+pull moved(n) {
+  roll xs = [0]
+  roll old = xs
+  for i in 0..n {
+    old = xs
+    xs.push(old.len() * 10 + i)
+    if i % 2 == 1 { xs = [i] }
+  }
+  snuff [xs, old]
+}
+exhale moved(6)
+pull rebound(n) {
+  roll xs = []
+  stick kept = xs
+  stick other = pack(i) {
+    xs = [i]
+    snuff i
+  }
+  for i in 0..n { xs.push(other(i)) }
+  snuff [xs, kept]
+}
+exhale rebound(4)
+
+# Sums and least elements that a run saw to be numbers and nothing proves: each is
+# pushed, and nobody reads it again.
+pull of_rows(rows, by) {
+  roll sums = []
+  roll least = []
+  for row in rows {
+    roll s = 0
+    for x in row { s += x * by }
+    sums.push(s)
+    roll l = row[0]
+    for x in row {
+      if x < l { l = x }
+    }
+    least.push(l)
+  }
+  snuff [sums, least]
+}
+exhale of_rows([[1, 2, 3], [0.5, 2, 4], [7], [9, 8]], 2)
+exhale of_rows([[1.5, 2.5], [2.5, 0.25]], 1.5)
+try { of_rows([[1, 2], [3, null]], 1) } ashtray e { exhale e.message }
