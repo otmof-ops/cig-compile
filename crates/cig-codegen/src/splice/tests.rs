@@ -1,0 +1,535 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! The one function is a function of the format like any other: the bytecode's
+//! own verifier holds it, and the VM runs it. So what it means is tested by
+//! running it: a module whose functions have their calls written in place
+//! prints what the module prints, and counts the steps it counts.
+
+use super::*;
+use cigscript::burn::{Kernel, Mode};
+use cigscript::cig_bytecode::instr::decode;
+use cigscript::cig_bytecode::module::{Constant, FuncKind, Module};
+use cigscript::cig_bytecode::{parse_module, verify_module};
+use cigscript::interp::Interp;
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
+
+fn module(source: &str) -> Module {
+    let program = cigscript::syntax::parse(source).expect("the script parses");
+    let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("it lowers");
+    parse_module(&bytes).expect("a module")
+}
+
+fn functions(module: &Module) -> Vec<&BcFunction> {
+    crate::body::functions(module)
+}
+
+/// The function numbered `func`, to write.
+fn function_mut(module: &mut Module, func: u32) -> &mut BcFunction {
+    fn find<'f>(f: &'f mut BcFunction, left: &mut u32) -> Option<&'f mut BcFunction> {
+        if *left == 0 {
+            return Some(f);
+        }
+        *left -= 1;
+        f.children.iter_mut().find_map(|c| find(c, left))
+    }
+    let mut left = func;
+    find(&mut module.main, &mut left).expect("the function")
+}
+
+/// The calls by index of `f`.
+fn calls(f: &BcFunction) -> BTreeSet<u32> {
+    let (_, code) = decode_table(&f.instrs).expect("it decodes");
+    let calls = code.iter().flatten().filter(|d| d.op == Op::CALLF);
+    calls.map(|d| d.pc).collect()
+}
+
+fn spliced(module: &Module, func: u32) -> Option<Spliced> {
+    let functions = functions(module);
+    let chosen = calls(functions[func as usize]);
+    splice(&Bares::of(&functions), func, &chosen)
+}
+
+#[derive(Clone, Default)]
+struct Out(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Out {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What a run of `module` prints, how it ends, and the steps it counts.
+fn run(module: &Module) -> (String, Option<String>, u64) {
+    let verified = verify_module(module).unwrap_or_else(|e| panic!("it does not verify: {e}"));
+    let program = cigscript::vm::load(verified).expect("it loads");
+    let out = Out::default();
+    let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+    interp.out = Box::new(out.clone());
+    let end = cigscript::vm::run_script(&mut interp, &program).err();
+    let said = String::from_utf8(out.0.borrow().clone()).expect("text");
+    (
+        said,
+        end.map(|e| format!("{} {}", e.code, e.message)),
+        interp.steps(),
+    )
+}
+
+/// `source` runs the same with the calls of each function written in place, one
+/// function after the other and all of them at once; and every instruction of
+/// each is where its [`At`] says it is from. How many calls that were.
+fn same_in_place(source: &str) -> usize {
+    let module = module(source);
+    let want = run(&module);
+    let mut all = module.clone();
+    let mut count = 0;
+    let numbered = functions(&module).len() as u32;
+    for func in 0..numbered {
+        let Some(one) = spliced(&module, func) else {
+            continue;
+        };
+        count += one.calls.len();
+        says_where_it_is_from(&module, func, &one);
+        let mut changed = module.clone();
+        let children = std::mem::take(&mut function_mut(&mut changed, func).children);
+        *function_mut(&mut changed, func) = BcFunction {
+            children,
+            ..one.f.clone()
+        };
+        assert_eq!(run(&changed), want, "fn{func} of {source}");
+        let children = std::mem::take(&mut function_mut(&mut all, func).children);
+        *function_mut(&mut all, func) = BcFunction {
+            children,
+            ..one.f.clone()
+        };
+    }
+    assert_eq!(run(&all), want, "{source}");
+    count
+}
+
+/// Each instruction of the one function that is not added is the one its place
+/// names, on registers as far from it as the call's are.
+fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
+    let functions = functions(module);
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let end = functions[func as usize].instrs.len() as u32;
+    assert_eq!(
+        one.own_at(one.f.instrs.len() as u32),
+        end,
+        "its end is its own"
+    );
+    let mut firsts = vec![0];
+    for call in &one.calls {
+        let around = call.placed.within;
+        let caller = match around {
+            0 => func,
+            n => one.calls[n as usize - 1].func,
+        };
+        let d = decode(&functions[caller as usize].instrs, call.placed.pc).expect("a call");
+        assert_eq!(d.op, Op::CALLF);
+        assert_eq!(functions[caller as usize].callees[d.c as usize], call.func);
+        firsts.push(firsts[around as usize] + d.a + 1);
+    }
+    let mut last = None;
+    for d in code.iter().flatten() {
+        let at = one.at(d.pc);
+        let of = functions[one.function_at(d.pc, func) as usize];
+        if !at.added {
+            let from = decode(&of.instrs, at.pc).expect("an instruction");
+            assert_eq!(d.op, from.op, "pc {} is {at:?}", d.pc);
+            if matches!(d.op.info().a, OperandKind::Reg | OperandKind::RegRange) {
+                let to = from.a + firsts[at.within as usize];
+                let lent = Lent { to, from: d.a };
+                let read = one.read(d.pc);
+                assert!(d.a == to || read.contains(&lent), "pc {}: {read:?}", d.pc);
+            }
+        }
+        if one.is_own(d.pc) {
+            assert_eq!(one.of_own(at.pc), Some(d.pc));
+            assert!(last < Some(at.pc), "its own are in their order");
+            last = Some(at.pc);
+            assert_eq!(one.own_at(d.pc), at.pc);
+        }
+        // Where one is run and the next one is another function's, the runtime
+        // stands at the call that starts there.
+        let next = d.pc + d.width;
+        if !at.added && code.get(next as usize).is_some_and(Option::is_some) {
+            let from = decode(&of.instrs, at.pc).expect("an instruction");
+            assert_eq!(one.stands_at(d.pc, next), at.pc + from.width, "pc {}", d.pc);
+            assert_eq!(at.next, at.pc + from.width, "pc {}", d.pc);
+        }
+    }
+}
+
+#[test]
+fn a_function_with_its_calls_in_place_runs_the_same() {
+    let calls = [
+        // A list read, a map written, a text built, one call in another.
+        "pull at(xs, i) {\n  snuff xs[i]\n}\npull swap(xs, i, j) {\n  stick t = at(xs, i)\n  xs[i] = at(xs, j)\n  xs[j] = t\n}\nroll xs = [5, 3, 9, 1]\nfor i in 0..3 {\n  for j in 0..3 {\n    if at(xs, j) > at(xs, j + 1) {\n      swap(xs, j, j + 1)\n    }\n  }\n}\nexhale xs\n",
+        "pull moved(p, by) {\n  p.x = p.x + by\n  p.log.push(\"{p.x}\")\n  snuff p\n}\nroll p = {x: 1, log: []}\nfor i in 0..5 {\n  p = moved(p, i)\n}\nexhale p\n",
+        // Ways on that return early, one that gives nothing, and a function
+        // that is its own caller.
+        "pull sign(x) {\n  if x > 0 {\n    snuff \"+\"\n  } else if x < 0 {\n    snuff \"-\"\n  }\n  snuff \"0\"\n}\npull nothing(x) {\n  if x == 2 {\n    snuff\n  }\n}\npull down(n) {\n  if n == 0 {\n    snuff [0]\n  }\n  stick under = down(n - 1)\n  under.push(n)\n  snuff under\n}\nroll s = \"\"\nfor x in [-1, 0, 2] {\n  s = s + sign(x)\n  exhale nothing(x)\n}\nexhale s, down(6)\n",
+        // An error in the middle, caught outside and by nobody.
+        "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\npull tried(xs, i) {\n  try {\n    snuff at(xs, i)\n  } ashtray e {\n    snuff e.message\n  }\n}\nfor i in 0..3 {\n  exhale tried([1, 2, 3], i)\n}\npull all(xs) {\n  roll t = 0\n  for i in 0..9 {\n    t = t + at(xs, i)\n  }\n  snuff t\n}\nexhale all([1, 2, 3, 4])\n",
+        // `and`, `or`, `null`, texts that are constants of both, builtins and
+        // methods with lists of operands.
+        "pull named(m, k) {\n  snuff m[k] or \"none\"\n}\npull both(a, b) {\n  stick x = a and b\n  snuff [x, a == null, \"none\", math.min(3, 2), \"{a}/{b}\"]\n}\nstick m = {a: \"none\", b: null}\nfor k in [\"a\", \"b\", \"c\"] {\n  exhale named(m, k), both(m[k], k), \"none\"\n}\n",
+        // An argument the function writes, and one it writes on one way only.
+        "pull up(x, by) {\n  x = x + by\n  snuff [x, by]\n}\npull most(xs, k) {\n  if k > 1 {\n    xs = [k]\n  }\n  xs.push(0)\n  snuff xs\n}\nstick held = [7]\nfor i in 0..3 {\n  stick y = i * 10\n  exhale up(y, 1), y\n  exhale most(held, i), held\n}\n",
+        // An argument that comes to the call on two ways.
+        "pull at(xs, i) {\n  snuff xs[i]\n}\nroll a = null\nstick b = 1\nfor k in 2..4 {\n  exhale at([5, 6, 7, 8], a or b)\n  a = k\n}\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(source));
+    }
+    assert_eq!(in_place, [7, 1, 4, 1, 2, 2, 1]);
+}
+
+#[test]
+fn a_register_the_function_reads_first_is_null_at_every_call() {
+    // `f(x)`: R1 is read before it is written: null in a call, whatever the
+    // last one left there.
+    let f = BcFunction {
+        name: "f".into(),
+        kind: FuncKind::Pull,
+        reg_count: 3,
+        arity: 1,
+        instrs: vec![
+            Instr::abc(Op::MOV, 2, 1, 0),
+            Instr::abc(Op::MOV, 1, 0, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+        ..empty()
+    };
+    // Two calls, one after the other, with one row of registers.
+    let main = BcFunction {
+        reg_count: 8,
+        instrs: vec![
+            Instr::asbx(Op::LOADINT, 3, 7),
+            Instr::abc(Op::CALLF, 2, 1, 0),
+            Instr::abc(Op::EXHALE, 2, 1, 0),
+            Instr::asbx(Op::LOADINT, 3, 8),
+            Instr::abc(Op::CALLF, 2, 1, 0),
+            Instr::abc(Op::EXHALE, 2, 1, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+        callees: vec![1],
+        children: vec![f],
+        ..empty()
+    };
+    let module = Module {
+        source_name: String::new(),
+        main,
+    };
+    let want = run(&module);
+    assert_eq!(want.0, "null\nnull\n");
+    let one = spliced(&module, 0).expect("two calls in place");
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let nulls: Vec<(u32, At)> = code
+        .iter()
+        .flatten()
+        .filter(|d| d.op == Op::LOADNULL)
+        .map(|d| (d.a, one.at(d.pc)))
+        .collect();
+    let at = |pc| At {
+        within: 0,
+        pc,
+        next: pc + 1,
+        added: true,
+    };
+    // In front of each call it has not begun.
+    assert_eq!(nulls, [(4, at(1)), (4, at(4))]);
+    let mut changed = module.clone();
+    changed.main = BcFunction {
+        children: module.main.children.clone(),
+        ..one.f
+    };
+    assert_eq!(run(&changed), want);
+}
+
+/// The arguments `one` has lent, wherever they are read or due.
+fn lent(one: &Spliced) -> Vec<(u32, u32)> {
+    let everywhere = one.read.values().chain(one.due.values()).flatten();
+    let lent: BTreeSet<(u32, u32)> = everywhere.map(|lent| (lent.to, lent.from)).collect();
+    lent.into_iter().collect()
+}
+
+/// An argument is read where the caller has it for as long as that holds what
+/// the call would have. The lowering writes no call of the last three kinds,
+/// and a module may.
+#[test]
+fn an_argument_is_lent_while_the_caller_keeps_its_value() {
+    // `f(x) { t = 7; snuff x + t }`, with `t` in its last register.
+    let f = BcFunction {
+        name: "f".into(),
+        reg_count: 4,
+        arity: 1,
+        instrs: vec![
+            Instr::asbx(Op::LOADINT, 3, 7),
+            Instr::abc(Op::ADD, 1, 0, 3),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+        ..empty()
+    };
+    // `R1 = 5`, then `R3 = f(R4)`: its registers are `R4` to `R7`.
+    let is_five = Instr::asbx(Op::LOADINT, 1, 5);
+    let copied = Instr::abc(Op::MOV, 4, 1, 0);
+    let written = Instr::asbx(Op::LOADINT, 1, 9);
+    let read = Instr::abc(Op::MOV, 2, 4, 0);
+    let above = [Instr::asbx(Op::LOADINT, 7, 5), Instr::abc(Op::MOV, 4, 7, 0)];
+    let cases: [(&[Instr], &[(u32, u32)], &str); 4] = [
+        (&[is_five, copied], &[(4, 1)], "12 5 null"),
+        (&[is_five, copied, written], &[], "12 9 null"),
+        (&[is_five, copied, read], &[], "12 5 5"),
+        (&above, &[], "12 null null"),
+    ];
+    for (ahead, is_lent, says) in cases {
+        let mut instrs = ahead.to_vec();
+        instrs.extend([
+            Instr::abc(Op::CALLF, 3, 1, 0),
+            Instr::abc(Op::EXHALE, 3, 1, 0),
+            Instr::abc(Op::EXHALE, 1, 2, 0),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ]);
+        let main = BcFunction {
+            reg_count: 8,
+            instrs,
+            callees: vec![1],
+            children: vec![f.clone()],
+            ..empty()
+        };
+        let module = Module {
+            source_name: String::new(),
+            main,
+        };
+        let want = run(&module);
+        assert_eq!(
+            want.0.split_whitespace().collect::<Vec<_>>().join(" "),
+            says
+        );
+        let one = spliced(&module, 0).expect("a call in place");
+        assert_eq!(lent(&one), is_lent, "{says}");
+        let mut changed = module.clone();
+        changed.main = BcFunction {
+            children: module.main.children.clone(),
+            ..one.f
+        };
+        assert_eq!(run(&changed), want);
+    }
+}
+
+/// A range names its registers by the first one: none of them can be read
+/// somewhere else.
+#[test]
+fn an_argument_in_a_range_of_registers_is_not_lendable() {
+    let of = |work: Instr| {
+        let f = BcFunction {
+            reg_count: 4,
+            arity: 2,
+            instrs: vec![work, Instr::abc(Op::RET, 3, 0, 0)],
+            ..empty()
+        };
+        let (_, code) = decode_table(&f.instrs).expect("it decodes");
+        [0, 1].map(|p| is_lendable(&f, &code, p))
+    };
+    assert_eq!(of(Instr::abc(Op::ADD, 3, 0, 1)), [true, true]);
+    assert_eq!(of(Instr::abc(Op::EXHALE, 0, 2, 0)), [false, false]);
+    assert_eq!(of(Instr::abc(Op::EXHALE, 1, 1, 0)), [true, false]);
+    assert_eq!(of(Instr::abc(Op::MOV, 1, 0, 0)), [true, false], "written");
+}
+
+/// A function with nothing in it.
+fn empty() -> BcFunction {
+    BcFunction {
+        name: String::new(),
+        kind: FuncKind::Pull,
+        reg_count: 0,
+        arity: 0,
+        requires_burn: false,
+        upvalues: Vec::new(),
+        constants: Vec::new(),
+        callees: Vec::new(),
+        lists: Vec::new(),
+        children: Vec::new(),
+        regions: Vec::new(),
+        handlers: Vec::new(),
+        instrs: Vec::new(),
+        span_base: SpanBase::default(),
+        lines: Vec::new(),
+        region_rows: Vec::new(),
+    }
+}
+
+#[test]
+fn numbers_that_a_word_does_not_hold_take_two() {
+    // Three hundred names in front of the call put its registers past what a
+    // byte holds, and as many constants the callee's.
+    let mut source = String::from(
+        "pull f(a, b) {\n  roll m = {k: a}\n  m.k = m.k + b\n  if m.k < 3 {\n    snuff \"low\"\n  }\n  snuff [m.k, \"high\", b == 1000]\n}\npull g(n) {\n",
+    );
+    for i in 0..300 {
+        source.push_str(&format!("  roll v{i} = n + {i}.5\n"));
+    }
+    source.push_str("  roll out = []\n  for i in 0..4 {\n    if i != 2 {\n      out.push(f(i, v299 - v298))\n    }\n  }\n");
+    source.push_str("  snuff [out, v0, v150, v299]\n}\nexhale g(1)\n");
+    assert_eq!(same_in_place(&source), 1, "`g` has a loop");
+    let module = module(&source);
+    let g = functions(&module).len() as u32 - 1;
+    let one = spliced(&module, g).expect("a call in place");
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let wide = |d: &&DecodedInstr| d.wide && one.at(d.pc).within != 0;
+    assert!(code.iter().flatten().filter(wide).count() > 5);
+}
+
+#[test]
+fn an_items_words_say_what_it_is() {
+    let jumps = [0, 1, -1, 127, 128, -128, -129, 32767, -32768, 32768, -40000];
+    for op in [
+        Op::MOV,
+        Op::LOADK,
+        Op::LOADINT,
+        Op::LTJ,
+        Op::JMP,
+        Op::GETFIELD,
+    ] {
+        for number in [0u32, 1, 255, 256, 0x1234, 0xFFFF, 0x1_0000] {
+            for reach in jumps {
+                let fmt = op.info().fmt;
+                let b = match fmt {
+                    Fmt::AsBx => number.wrapping_neg(),
+                    _ => number,
+                };
+                let to = (op == Op::LTJ || op == Op::JMP).then_some((0, 0));
+                let item = Item {
+                    at: At {
+                        within: 0,
+                        pc: 0,
+                        next: 1,
+                        added: false,
+                    },
+                    op,
+                    a: number,
+                    b,
+                    c: number,
+                    to,
+                    dropped: false,
+                };
+                let narrow = item.is_narrow(reach);
+                let mut words = Vec::new();
+                let holds = item.write(reach, !narrow, &mut words).is_some();
+                let half = number <= 0xFFFF;
+                let far = to.is_none() || fmt != Fmt::ABC || i16::try_from(reach).is_ok();
+                assert_eq!(holds, half && far, "{op:?} {number} {reach}");
+                if !holds {
+                    continue;
+                }
+                let d = decode(&words, 0).expect("it decodes");
+                assert_eq!((d.op, d.a, d.wide), (op, number, !narrow));
+                assert_eq!(words.len(), 2 - usize::from(narrow));
+                match (fmt, to) {
+                    (Fmt::ABC, None) => assert_eq!((d.b_u, d.c), (number, number)),
+                    (Fmt::ABC, Some(_)) => assert_eq!((d.b_u, d.c_s), (number, reach)),
+                    (Fmt::ABx, _) => assert_eq!(d.b_u, number),
+                    (Fmt::AsBx, None) => assert_eq!(d.b_s, b as i32),
+                    (Fmt::AsBx, Some(_)) => assert_eq!(d.b_s, reach),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_function_goes_in_so_often_and_so_deep_and_no_further() {
+    // A chain of five, each calling the next.
+    let chain = "pull a(x) {\n  snuff [x]\n}\npull b(x) {\n  snuff [a(x)]\n}\npull c(x) {\n  snuff [b(x)]\n}\npull d(x) {\n  snuff [c(x)]\n}\nexhale d(1)\n";
+    assert!(same_in_place(chain) > 6);
+    let one = spliced(&module(chain), 0).expect("calls in place");
+    let within: Vec<u32> = one.calls.iter().map(|call| call.placed.within).collect();
+    assert_eq!(within, [0, 1, 2], "three, one in another; `a` is called");
+    // One that calls itself: once, beside its first call.
+    let itself = "pull tree(n) {\n  if n == 0 {\n    snuff null\n  }\n  snuff {l: tree(n - 1), r: tree(n - 1)}\n}\nexhale tree(4)\n";
+    same_in_place(itself);
+    let module_of_it = module(itself);
+    let within = |func: u32| {
+        let one = spliced(&module_of_it, func).expect("calls in place");
+        let within = one.calls.iter().map(|call| call.placed.within);
+        within.collect::<Vec<_>>()
+    };
+    assert_eq!(within(0), [0], "`tree` in the top level, and none in that");
+    assert_eq!(within(1), [0, 0], "two calls of it, and none in either");
+    // Fifty calls of a function of some ten: the sum ends it.
+    let body = "  t = t + f(t, 1)\n".repeat(50);
+    let many = format!("pull f(a, b) {{\n  stick l = [a, b]\n  snuff l[0] + l[1]\n}}\nroll t = 0\n{body}exhale t\n");
+    same_in_place(&many);
+    let many = module(&many);
+    let one = spliced(&many, 0).expect("calls in place");
+    let bares = functions(&many);
+    let size = Bares::of(&bares).at(1).expect("`f` can be").size;
+    assert_eq!(one.calls.len() as u32, SUM / size, "each of {size}");
+}
+
+#[test]
+fn what_holds_more_than_registers_is_a_call() {
+    let f = |body: &str| format!("pull f(x) {{\n{body}}}\nexhale f(3)\n");
+    let control = f("  snuff [x]\n");
+    assert_eq!(same_in_place(&control), 1);
+    for body in [
+        "  try {\n    snuff [x]\n  } ashtray e {\n    snuff 0\n  }\n",
+        "  roll n = x\n  stick g = pack() => n\n  snuff g()\n",
+        "  burn {\n    snuff [x]\n  }\n",
+        "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
+    ] {
+        let source = f(body);
+        assert!(spliced(&module(&source), 0).is_none(), "{body}");
+    }
+    // Forty instructions and no more.
+    let long = f(&format!(
+        "  roll t = [x]\n{}  snuff t\n",
+        "  t.push(1)\n".repeat(20)
+    ));
+    assert!(spliced(&module(&long), 0).is_none());
+    // And a caller whose own frame does.
+    for caller in [
+        "try {\n  exhale f(1)\n} ashtray e {\n  exhale 0\n}\n",
+        "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
+        "burn {\n  exhale f(1)\n}\n",
+    ] {
+        let source = format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
+        assert!(spliced(&module(&source), 0).is_none(), "{caller}");
+    }
+}
+
+#[test]
+fn a_call_that_is_not_chosen_stays_one() {
+    let source = "pull f(x) {\n  snuff [x]\n}\npull g(x) {\n  snuff [f(x)]\n}\nexhale f(1), g(2)\n";
+    let module = module(source);
+    let functions = functions(&module);
+    let bares = Bares::of(&functions);
+    let chosen = calls(functions[0]);
+    assert_eq!(chosen.len(), 2);
+    let second = BTreeSet::from([*chosen.last().expect("two calls")]);
+    let one = splice(&bares, 0, &second).expect("one call in place");
+    // `g`, and the `f` in it: what is inside goes in with it.
+    let rows: Vec<Placed> = one.calls.iter().map(|call| call.placed).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].within, rows[1].within), (0, 1));
+    assert!(second.contains(&rows[0].pc));
+    let left = calls(&one.f);
+    assert_eq!(left.len(), 1, "the first is a call still");
+    assert!(splice(&bares, 0, &BTreeSet::new()).is_none());
+    let constants = |f: &BcFunction| {
+        f.constants
+            .iter()
+            .filter(|k| matches!(k, Constant::Str(_)))
+            .count()
+    };
+    assert_eq!(constants(&one.f), constants(functions[0]));
+}

@@ -221,6 +221,10 @@ pub(crate) enum Class {
     /// ([`crate::calls`]): the instructions it runs there. Left to the VM or
     /// carried, it is the call it was.
     Small(u32),
+    /// `callf` of any other function that can be written in the call's place
+    /// ([`crate::splice`]): what its instructions weigh there. Left to the VM
+    /// or carried, it is the call it was.
+    Placed(Weight),
     /// `ret` and `tailcall`: the frame ends.
     Exit,
     /// An instruction with an inline form, at a site where a profile
@@ -229,6 +233,73 @@ pub(crate) enum Class {
     /// every turn. It has the figures of what it is told to be
     /// ([`Costs::told`]), not an estimate.
     Told(Told),
+}
+
+impl Class {
+    /// The interpreter runs the instruction whatever its operands are, called
+    /// from machine code or with the body left.
+    pub(crate) fn is_left(&self) -> bool {
+        let told = matches!(
+            self,
+            Class::Told(Told::StrEq | Told::StrOrd | Told::ListAdd)
+        );
+        told || matches!(self, Class::Interp | Class::Call | Class::CallIndex)
+    }
+}
+
+/// What a call of a function costs, its instructions written in its place and
+/// on the interpreter.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Weight {
+    native: u32,
+    interp: u32,
+    /// Nothing in it moves a list or a map, or is the interpreter's: what is
+    /// in view before it is in view after it.
+    quiet: bool,
+}
+
+impl Weight {
+    /// Of a function whose instructions are of `classes`, one after the other,
+    /// each with how often a call runs it ([`shares`]). As machine code each is
+    /// what it is in a body, one the interpreter runs a stretch of its own, and
+    /// what it indexes comes into view once until something moves it.
+    pub(crate) fn of(classes: impl Iterator<Item = (Class, u32)>) -> Weight {
+        let c = &COSTS;
+        // In [`WHOLE`]ths until all of it is summed.
+        let mut all = Weight {
+            native: 0,
+            interp: c.call * WHOLE,
+            quiet: true,
+        };
+        let mut viewed = false;
+        for (class, share) in classes {
+            let item = Item::Own(0, class);
+            // A return moves the result.
+            if class == Class::Exit {
+                all.native = all.native.saturating_add(c.native * share);
+                continue;
+            }
+            all.interp = all
+                .interp
+                .saturating_add(item_cost(&item, LEAVE, c).saturating_mul(share));
+            let in_view = item_cost(&item, VIEWED, c);
+            let cost = match (takes_view(&item), viewed) {
+                (true, false) => c.view.saturating_add(in_view),
+                (true, true) => in_view,
+                (false, _) => item_cost(&item, NATIVE, c).min(in_view),
+            };
+            viewed = (viewed || takes_view(&item)) && in_view < NEVER;
+            all.quiet &= in_view < NEVER;
+            let cost = match cost < NEVER {
+                true => cost,
+                false => c.stretch + item_cost(&item, STRETCH, c),
+            };
+            all.native = all.native.saturating_add(cost.saturating_mul(share));
+        }
+        all.native /= WHOLE;
+        all.interp /= WHOLE;
+        all
+    }
 }
 
 /// What a profile says a site's operands are, where the instruction's
@@ -345,6 +416,10 @@ pub(crate) struct Costs {
     /// A call by index and its return in the interpreter: what one costs
     /// beyond the callee's other instructions.
     pub call: u32,
+    /// A call of a function that has a body and does not begin in it, beyond
+    /// a call of one with none: the VM's fast loop hands the frame to the loop
+    /// that enters bodies, and its return is that loop's.
+    pub beside: u32,
     /// How much of a failed guess's call is counted, in a hundred. A
     /// guess that fails at the rate beside it costs that share of a
     /// stretch each time; one that keeps failing is given up by the
@@ -481,6 +556,12 @@ impl Costs {
 /// - **`call` is 150.** A turn that calls a function of one statement runs 492
 ///   machine instructions more than a turn that has the statement itself: the
 ///   `callf` and the `ret`, and beside them a `steps` and a `mov`, 41 each.
+///
+/// The last is of a function whose body a call may never come to, counted on
+/// 2026-12-25 on 60,000 calls of one:
+///
+/// - **`beside` is 130.** Its frame is made and ended by the loop that enters
+///   bodies: 363 machine instructions a call more than with no body.
 pub(crate) const COSTS: Costs = Costs {
     native: 3,
     interp: 15,
@@ -500,6 +581,7 @@ pub(crate) const COSTS: Costs = Costs {
     carry: 40,
     carry_index: CARRY_INDEX,
     call: 150,
+    beside: 130,
     guess: 40,
     turns: 12,
     guard: 1,
@@ -591,6 +673,12 @@ pub(crate) struct Asked {
     /// every call is left to the VM's own loop, so that both ways of
     /// making a call run in the tests' builds.
     pub carry: bool,
+    /// A profile of the module's runs is known. Without one nothing says
+    /// how often a function is called, and calls are written in place
+    /// ([`Class::Placed`]) in its loops alone: a large program has hundreds
+    /// of functions with a call in their straight code, and machine code
+    /// for each would be read at every start.
+    pub seen: bool,
 }
 
 /// A function's plan.
@@ -604,6 +692,9 @@ pub(crate) struct Plan {
     /// block starts, every resume point, and every pc whose answer is
     /// not the one before it.
     pub(crate) leaders: Vec<u32>,
+    /// The pcs no stretch runs over: where another function's instructions
+    /// start ([`crate::splice`]).
+    cuts: BTreeSet<u32>,
     end: u32,
     /// What the search weighed, a ring and a line each ([`Ring`]): what
     /// a saving is set against a run's volume from ([`crate::pays`]).
@@ -683,10 +774,59 @@ impl Plan {
     /// The end of the stretch `pc` is in: the first pc after it whose
     /// answer is not a stretch, or the function's end.
     pub(crate) fn stretch_end(&self, pc: u32) -> u32 {
+        let cut = self.cuts.range(pc + 1..).next();
         self.how
             .range(pc..)
             .find(|(_, how)| **how != How::Stretch)
             .map_or(self.end, |(at, _)| *at)
+            .min(cut.copied().unwrap_or(self.end))
+    }
+
+    /// The plan of a function whose instructions are of `how`, which the
+    /// caller decided, with resume points `resumes`: `flow` and `code` are the
+    /// function's, `end` its length, and `cuts` where no stretch runs over.
+    pub(crate) fn of(
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        mut how: BTreeMap<u32, How>,
+        resumes: Vec<u32>,
+        cuts: BTreeSet<u32>,
+        end: u32,
+    ) -> Plan {
+        let mut leaders: BTreeSet<u32> = flow.leaders.iter().copied().collect();
+        // The interpreter goes on past the `nop`s that follow an index
+        // instruction (they carry its parts' positions), so they are run by
+        // whoever runs it, and the pc after them starts a block: it is
+        // where the bytecode stands when the interpreter ran the
+        // instruction for an inline form that did not cover its operands.
+        for d in code.iter().flatten() {
+            let Some(past) = past_nops(code, d) else {
+                continue;
+            };
+            let answer = how.get(&d.pc).copied().unwrap_or(How::Leave);
+            for (_, h) in how.range_mut(d.pc + d.width..past) {
+                *h = answer;
+            }
+            if past < end {
+                leaders.insert(past);
+            }
+        }
+        leaders.extend(resumes.iter().chain(&cuts).copied());
+        let mut last = None;
+        for (pc, h) in &how {
+            if last.is_some_and(|l| l != *h) {
+                leaders.insert(*pc);
+            }
+            last = Some(*h);
+        }
+        Plan {
+            how,
+            resumes,
+            leaders: leaders.into_iter().collect(),
+            cuts,
+            end,
+            rings: Vec::new(),
+        }
     }
 }
 
@@ -708,52 +848,24 @@ pub(crate) fn plan(
             Vec::new(),
         ),
         Rule::Every => (every(flow, class, asked.carry), Vec::new()),
-        Rule::Loops => loops(flow, code, class, held, asked.straight),
+        Rule::Loops => loops(flow, code, class, held, asked),
     };
-    let mut how = how;
     let mut rings = rings;
     for line in rings.iter_mut().filter(|ring| ring.line) {
         line.end = end;
     }
-    let mut leaders: BTreeSet<u32> = flow.leaders.iter().copied().collect();
-    // The interpreter goes on past the `nop`s that follow an index
-    // instruction (they carry its parts' positions), so they are run by
-    // whoever runs it, and the pc after them starts a block: it is
-    // where the bytecode stands when the interpreter ran the
-    // instruction for an inline form that did not cover its operands.
-    for d in code.iter().flatten() {
-        let Some(past) = past_nops(code, d) else {
-            continue;
-        };
-        let answer = how.get(&d.pc).copied().unwrap_or(How::Leave);
-        for (_, h) in how.range_mut(d.pc + d.width..past) {
-            *h = answer;
-        }
-        if past < end {
-            leaders.insert(past);
-        }
-    }
+    let mut plan = Plan::of(flow, code, how, Vec::new(), BTreeSet::new(), end);
+    plan.rings = rings;
     let resumes = match rule {
         Rule::None => Vec::new(),
         // Every way in the bytecode has.
         Rule::Every => flow.resumes.clone(),
-        Rule::Loops => resumes(flow, &how),
+        Rule::Loops => resumes(flow, &plan.how),
     };
-    leaders.extend(resumes.iter().copied());
-    let mut last = None;
-    for (pc, h) in &how {
-        if last.is_some_and(|l| l != *h) {
-            leaders.insert(*pc);
-        }
-        last = Some(*h);
-    }
-    Plan {
-        how,
-        resumes,
-        leaders: leaders.into_iter().collect(),
-        end,
-        rings,
-    }
+    let leaders = plan.leaders.iter().chain(&resumes).copied();
+    plan.leaders = leaders.collect::<BTreeSet<u32>>().into_iter().collect();
+    plan.resumes = resumes;
+    plan
 }
 
 /// For an index instruction (`getindex`, `setindex`): the pc the
@@ -788,6 +900,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Field(_)
                 | Class::Told(_)
                 | Class::Small(_)
+                | Class::Placed(_)
                 | Class::Quick { .. } => How::Native,
                 Class::Interp => How::Stretch,
                 Class::Call | Class::CallIndex if carry => How::Stretch,
@@ -945,10 +1058,21 @@ fn loops(
     code: &[Option<DecodedInstr>],
     class: &BTreeMap<u32, Class>,
     held: &Held,
-    straight: bool,
+    asked: Asked,
 ) -> (BTreeMap<u32, How>, Vec<Ring>) {
     let outer = loops_of(code);
     let carried = carried_nops(code);
+    // What a line's calls can be ([`Asked::seen`]).
+    let of_a_line = |class: &BTreeMap<u32, Class>| {
+        let mut class = class.clone();
+        if !asked.seen {
+            let calls = class.values_mut();
+            for call in calls.filter(|c| matches!(c, Class::Placed(_))) {
+                *call = Class::CallIndex;
+            }
+        }
+        class
+    };
     let settled = |seconds: &BTreeSet<u32>| {
         let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
         // As the body runs it, and as with no guess held.
@@ -987,9 +1111,10 @@ fn loops(
             }
             rings.append(&mut weighed);
         }
-        if !straight {
+        if !asked.straight {
             return (how, rings);
         }
+        let shares = shares(flow, code);
         if holds && kinds.contains(&Inner::Quiet) {
             // The line holds such a loop: the whole function as with
             // no guess held, so that no loop a guess made native draws
@@ -1000,10 +1125,20 @@ fn loops(
                 .iter()
                 .map(|nest| settle(nest, &unheld, &mut how, &mut rings, true).kind)
                 .collect();
-            rings.push(settle_line(&outer, &kinds, &unheld, &mut how));
+            let class = of_a_line(unheld.class);
+            let unheld = Seen {
+                class: &class,
+                ..unheld
+            };
+            rings.push(settle_line(&outer, &kinds, &unheld, &shares, &mut how));
             return (how, rings);
         }
-        rings.push(settle_line(&outer, &kinds, &as_run, &mut how));
+        let class = of_a_line(as_run.class);
+        let as_run = Seen {
+            class: &class,
+            ..as_run
+        };
+        rings.push(settle_line(&outer, &kinds, &as_run, &shares, &mut how));
         (how, rings)
     };
     // First as the function with no body, whose bytecode the VM reads
@@ -1091,6 +1226,54 @@ fn second_steps(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
             continue;
         }
         out.insert(second.pc);
+    }
+    out
+}
+
+/// What a [`shares`] share is counted in: an instruction every call runs has
+/// all of them.
+pub(crate) const WHOLE: u32 = 64;
+
+/// How often each instruction of a function's own code runs when the function
+/// is called, as far as its shape says: where it can go on at two places, at
+/// one as often as at the other. The instructions of a loop have what comes to
+/// the loop, and what leaves it has as much.
+pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32, u32> {
+    let mut loops = loops_of(code).into_iter().peekable();
+    let mut comes: BTreeMap<u32, u32> = BTreeMap::from([(0, WHOLE)]);
+    let mut out = BTreeMap::new();
+    let mut last: Option<Loop> = None;
+    for pc in flow.pcs.iter().copied() {
+        if let Some(l) = loops.next_if(|l| l.start == pc) {
+            // Every way out of it is taken in its turn.
+            let inside = flow.succs.range(l.start..l.end);
+            let outside = |to: &u32| !(l.start..l.end).contains(to);
+            let ways: BTreeSet<u32> = inside.flat_map(|(_, to)| to).copied().collect();
+            let ways: Vec<u32> = ways.into_iter().filter(outside).collect();
+            let share = comes.get(&pc).copied().unwrap_or(0).clamp(1, WHOLE);
+            for to in &ways {
+                *comes.entry(*to).or_insert(0) += share.div_ceil(ways.len() as u32);
+            }
+            comes.insert(pc, share);
+            last = Some(l);
+        }
+        if let Some(l) = last.as_ref().filter(|l| pc < l.end) {
+            let share = comes.get(&l.start).copied().unwrap_or(1);
+            out.insert(pc, share);
+            continue;
+        }
+        let share = comes.get(&pc).copied().unwrap_or(0).clamp(1, WHOLE);
+        out.insert(pc, share);
+        let Some(to) = flow.succs.get(&pc) else {
+            continue;
+        };
+        // A loop that starts there is taken to run: the way past it is a way
+        // out of it.
+        let starts = |to: &&u32| loops.peek().is_some_and(|l| l.start == **to);
+        let to = to.iter().find(starts).map_or(to.clone(), |to| vec![*to]);
+        for next in &to {
+            *comes.entry(*next).or_insert(0) += share.div_ceil(to.len() as u32);
+        }
     }
     out
 }
@@ -1195,6 +1378,9 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
             let rest = run.saturating_sub(1);
             c.call.saturating_add(c.interp.saturating_mul(rest))
         }
+        (Item::Own(_, Class::Placed(w)), VIEWED) if !w.quiet => NEVER,
+        (Item::Own(_, Class::Placed(w)), NATIVE | VIEWED) => w.native,
+        (Item::Own(_, Class::Placed(w)), _) => w.interp,
         (Item::Own(_, Class::Exit), LEAVE) => 0,
         (Item::Own(_, Class::Exit), _) => NEVER,
         (Item::Loop(_, _, Inner::Native { .. }), NATIVE) => 0,
@@ -1279,12 +1465,27 @@ fn step_cost(from: usize, to: usize, next: &Item, c: &Costs, begins: bool) -> u3
 /// enter.
 #[cfg(test)]
 fn cheapest(items: &[Item], c: &Costs) -> (Vec<usize>, u32) {
-    cheapest_guarded(items, c, &BTreeMap::new())
+    cheapest_guarded(items, c, &BTreeMap::new(), &[])
 }
 
 /// [`cheapest`], with the guards of what the items leave held on a
-/// guess ([`guarded_cost`]).
-fn cheapest_guarded(items: &[Item], c: &Costs, guards: &BTreeMap<u32, u32>) -> (Vec<usize>, u32) {
+/// guess ([`guarded_cost`]); and with how often each item runs in `often`,
+/// where they do not all run each time ([`shares`]): what it costs, and what
+/// going to it does, counts as often. The total is in [`WHOLE`]ths then.
+fn cheapest_guarded(
+    items: &[Item],
+    c: &Costs,
+    guards: &BTreeMap<u32, u32>,
+    often: &[u32],
+) -> (Vec<usize>, u32) {
+    let share = |i: usize| often.get(i).copied().unwrap_or(1);
+    // How often the item that runs most of those from here on does.
+    let mut reach = vec![1; items.len()];
+    let mut most = 0;
+    for (i, reach) in reach.iter_mut().enumerate().rev() {
+        most = share(i).max(most);
+        *reach = most;
+    }
     let mut best: Option<(Vec<usize>, u32)> = None;
     let Some(first) = items.first() else {
         return (Vec::new(), 0);
@@ -1295,20 +1496,28 @@ fn cheapest_guarded(items: &[Item], c: &Costs, guards: &BTreeMap<u32, u32>) -> (
     let own_native = |item: &Item, state: usize| {
         matches!(item, Item::Own(..) | Item::Second(_)) && is_native(state)
     };
+    // A line starts with its end item: the step out of it is the
+    // step into the function.
+    let line = matches!(first, Item::Own(ENDS, _));
+    // A function with a loop that is native has a body whatever its line is.
+    let has_body = items
+        .iter()
+        .any(|item| matches!(item, Item::Loop(_, _, Inner::Native { .. } | Inner::Out)));
     for start in LEFT_FIRST {
         let here = guarded_cost(first, start, c, guards);
         if here >= NEVER {
             continue;
         }
         let mut cost = [[NEVER; 2]; 4];
-        cost[start][usize::from(own_native(first, start))] = here;
+        cost[start][usize::from(own_native(first, start))] = here.saturating_mul(share(0));
         // For each item after the first: where its `[state][native]`
         // came from.
         let mut came: Vec<[[(usize, usize); 2]; 4]> = Vec::with_capacity(items.len());
-        // A line starts with its end item: the step out of it is the
-        // step into the function.
-        let line = matches!(first, Item::Own(ENDS, _));
         for (at, item) in items[1..].iter().enumerate() {
+            let often = share(at + 1);
+            // A step in a part that few calls run is made by the others where
+            // the two ways meet again: as often as what follows is run.
+            let goes = reach[at + 1];
             let mut next = [[NEVER; 2]; 4];
             let mut from = [[(LEAVE, 0); 2]; 4];
             for to in STATES {
@@ -1316,17 +1525,28 @@ fn cheapest_guarded(items: &[Item], c: &Costs, guards: &BTreeMap<u32, u32>) -> (
                 if here >= NEVER {
                     continue;
                 }
+                let here = here.saturating_mul(often);
                 for prev in STATES {
                     let step = step_cost(prev, to, item, c, line && at == 0);
                     if step >= NEVER {
                         continue;
                     }
+                    let step = step.saturating_mul(goes);
                     for flag in [0, 1] {
                         if cost[prev][flag] >= NEVER {
                             continue;
                         }
-                        let total = cost[prev][flag].saturating_add(step).saturating_add(here);
                         let now = flag | usize::from(own_native(item, to));
+                        // The first of a line that is native makes a body, and
+                        // one that does not begin in it costs every call.
+                        let beside = match line && at > 0 && flag < now && !has_body {
+                            true => c.beside.saturating_mul(share(0)),
+                            false => 0,
+                        };
+                        let total = cost[prev][flag]
+                            .saturating_add(step)
+                            .saturating_add(here)
+                            .saturating_add(beside);
                         if total < next[to][now] {
                             next[to][now] = total;
                             from[to][now] = (prev, flag);
@@ -1348,7 +1568,7 @@ fn cheapest_guarded(items: &[Item], c: &Costs, guards: &BTreeMap<u32, u32>) -> (
                     continue;
                 }
                 let total = cost[last][flag]
-                    .saturating_add(back)
+                    .saturating_add(back.saturating_mul(share(items.len() - 1)))
                     .saturating_add(if flag == 1 { tax } else { 0 });
                 // Strictly less, or it is not taken: a tie stays with
                 // the candidate found first, and that is "everything
@@ -1396,19 +1616,26 @@ pub(crate) struct Weighed {
 }
 
 /// [`Weighed`] of a ring whose cheapest states are `states`, at the
-/// total `compared`.
+/// total `compared`, each item run as often as `often` says
+/// ([`cheapest_guarded`]).
 fn weighed(
     items: &[Item],
     states: &[usize],
     compared: u32,
     c: &Costs,
     guards: &BTreeMap<u32, u32>,
+    often: &[u32],
 ) -> Weighed {
+    let unit = if often.is_empty() { 1 } else { WHOLE };
+    let compared = compared / unit;
     let left = items
         .iter()
-        .map(|item| guarded_cost(item, LEAVE, c, guards))
-        .filter(|cost| *cost < NEVER)
-        .fold(0u32, u32::saturating_add);
+        .enumerate()
+        .map(|(i, item)| (guarded_cost(item, LEAVE, c, guards), often.get(i)))
+        .filter(|(cost, _)| *cost < NEVER)
+        .map(|(cost, often)| cost.saturating_mul(often.copied().unwrap_or(1)))
+        .fold(0u32, u32::saturating_add)
+        / unit;
     let own_native = items
         .iter()
         .zip(states)
@@ -1475,8 +1702,8 @@ fn settle(
         }
         items.extend(seen.item(pc));
     }
-    let (states, compared) = cheapest_guarded(&items, &COSTS, seen.guards);
-    let weighed = weighed(&items, &states, compared, &COSTS, seen.guards);
+    let (states, compared) = cheapest_guarded(&items, &COSTS, seen.guards, &[]);
+    let weighed = weighed(&items, &states, compared, &COSTS, seen.guards, &[]);
     let (any_native, whole) = answer(&items, &states, how);
     let kind = if how.get(&l.start) == Some(&How::Native) {
         Inner::Native { whole }
@@ -1558,7 +1785,13 @@ const ENDS: u32 = u32::MAX;
 /// first native item is and leaving once after the last, and nothing
 /// is spread over turns. Returns the line as a [`Ring`]: its totals a
 /// call, the ways in and out among what is planned.
-fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<u32, How>) -> Ring {
+fn settle_line(
+    outer: &[Loop],
+    kinds: &[Inner],
+    seen: &Seen,
+    shares: &BTreeMap<u32, u32>,
+    how: &mut BTreeMap<u32, How>,
+) -> Ring {
     let mut items = vec![Item::Own(ENDS, Class::Exit)];
     let mut loops = outer.iter().zip(kinds).peekable();
     let mut skip_to = 0;
@@ -1574,8 +1807,15 @@ fn settle_line(outer: &[Loop], kinds: &[Inner], seen: &Seen, how: &mut BTreeMap<
         }
         items.extend(seen.item(pc));
     }
-    let (states, compared) = cheapest_guarded(&items, &LINE, seen.guards);
-    let weighed = weighed(&items, &states, compared, &LINE, seen.guards);
+    let often: Vec<u32> = items
+        .iter()
+        .map(|item| {
+            let (Item::Own(pc, _) | Item::Second(pc) | Item::Loop(pc, ..)) = item;
+            shares.get(pc).copied().unwrap_or(WHOLE)
+        })
+        .collect();
+    let (states, compared) = cheapest_guarded(&items, &LINE, seen.guards, &often);
+    let weighed = weighed(&items, &states, compared, &LINE, seen.guards, &often);
     answer(&items, &states, how);
     Ring {
         start: 0,
@@ -1660,6 +1900,25 @@ mod tests {
         classes.push(Class::Call);
         let (states, _) = cheapest(&own(&classes), &COSTS);
         assert_eq!(states, vec![LEAVE; 7]);
+    }
+
+    /// A loop whose one call is written in place is weighed against the call
+    /// as well: what else is the interpreter's costs less than that saves.
+    #[test]
+    fn a_call_in_place_saves_the_call() {
+        let ring = |call: Class| {
+            let items = own(&[Class::Interp, call, Class::Sure]);
+            cheapest(&items, &COSTS).0
+        };
+        assert_eq!(ring(Class::Small(2)), [STRETCH, NATIVE, NATIVE]);
+        let placed = Weight::of([(Class::Sure, WHOLE); 2].into_iter());
+        assert_eq!(ring(Class::Placed(placed)), [STRETCH, NATIVE, NATIVE]);
+        assert_eq!(ring(Class::CallIndex), [LEAVE; 3]);
+        // And so is what few calls run of it: an eighth of a stretch.
+        let seldom = [(Class::Sure, WHOLE), (Class::Interp, WHOLE / 8)];
+        let weight = Weight::of(seldom.into_iter());
+        assert_eq!(weight.interp, COSTS.call + COSTS.interp);
+        assert_eq!(weight.native, COSTS.native + COSTS.stretch / 8);
     }
 
     #[test]
@@ -1937,6 +2196,107 @@ mod tests {
     }
 
     /// The totals [`settle`] returns for the loop of a top level
+    /// The shares of a function of `instrs`, in the order of its instructions.
+    fn shares_of(instrs: Vec<Instr>) -> Vec<u32> {
+        let f = top_level(instrs);
+        let flow = flow::flow(&f).expect("flows");
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        shares(&flow, &code).into_values().collect()
+    }
+
+    #[test]
+    fn a_test_shares_what_comes_to_it_and_its_two_ways_meet_again() {
+        let work = Instr::abc(Op::ADD, 1, 1, 1);
+        let back = Instr::abc(Op::RET, 0, 0, 0);
+        let half = WHOLE / 2;
+        // `if R0 { work } work; return`.
+        let meets = vec![Instr::abx(Op::TEST, 0, 1), work, work, back];
+        assert_eq!(shares_of(meets), [WHOLE, half, WHOLE, WHOLE]);
+        // `if R0 { return } if R0 { work } work; return`: what a return ended
+        // comes to nothing after it.
+        let ends = vec![
+            Instr::abx(Op::TEST, 0, 1),
+            back,
+            Instr::abx(Op::TEST, 0, 1),
+            work,
+            work,
+            back,
+        ];
+        assert_eq!(shares_of(ends), [WHOLE, half, half, half / 2, half, half]);
+        // `if R0 { work } else { work }`.
+        let either = vec![
+            Instr::abx(Op::TEST, 0, 2),
+            work,
+            Instr::asbx(Op::JMP, 0, 1),
+            work,
+            back,
+        ];
+        assert_eq!(shares_of(either), [WHOLE, half, half, half, WHOLE]);
+    }
+
+    #[test]
+    fn a_loop_has_what_comes_to_it_and_leaves_as_much() {
+        let work = Instr::abc(Op::ADD, 0, 0, 0);
+        let number = |r| Instr::asbx(Op::LOADINT, r, 1);
+        // `if R0 { for .. { if R0 { work } work } work } return`.
+        let shares = shares_of(vec![
+            Instr::abx(Op::TEST, 0, 9),
+            number(1),
+            number(2),
+            number(3),
+            Instr::asbx(Op::FORPREP, 1, 4),
+            Instr::abx(Op::TEST, 0, 1),
+            work,
+            work,
+            Instr::asbx(Op::FORLOOP, 1, -4),
+            work,
+            Instr::abc(Op::RET, 0, 0, 0),
+        ]);
+        let half = WHOLE / 2;
+        assert_eq!(shares[0], WHOLE);
+        assert_eq!(&shares[1..10], [half; 9], "in the loop and after it");
+        assert_eq!(shares[10], WHOLE);
+    }
+
+    /// A function's own code that is worth machine code when every call runs
+    /// it is not when few do: each call pays for the body.
+    #[test]
+    fn work_that_few_calls_come_to_makes_no_body() {
+        let line = |often: u32| {
+            let mut items = vec![Item::Own(ENDS, Class::Exit), Item::Own(0, Class::Interp)];
+            items.extend((1..=40).map(|pc| Item::Own(pc, Class::Sure)));
+            let mut shares = vec![WHOLE; 2];
+            shares.extend([often; 40]);
+            let (states, _) = cheapest_guarded(&items, &LINE, &NO_GUARDS, &shares);
+            states[41]
+        };
+        assert_eq!(line(WHOLE), NATIVE);
+        assert_eq!(line(WHOLE / 2), NATIVE);
+        // An eighth of 40 instructions, 12 cheaper each, less a way in and out:
+        // 37 a call, and a body costs 130.
+        assert_eq!(line(WHOLE / 8), LEAVE);
+        // A function with a loop that is native has its body anyway.
+        let mut items = vec![Item::Own(ENDS, Class::Exit)];
+        items.push(Item::Loop(0, 1, Inner::Out));
+        items.extend((1..=40).map(|pc| Item::Own(pc, Class::Sure)));
+        let mut shares = vec![WHOLE; 2];
+        shares.extend([WHOLE / 8; 40]);
+        let (states, _) = cheapest_guarded(&items, &LINE, &NO_GUARDS, &shares);
+        assert_eq!(states[41], NATIVE);
+    }
+
+    /// After a part that few calls run, what every call runs is left as often
+    /// as it is run: leaving in front of it is no cheaper.
+    #[test]
+    fn where_two_ways_meet_both_have_left_the_body() {
+        let mut items = vec![Item::Own(ENDS, Class::Exit)];
+        items.extend((0..60).map(|pc| Item::Own(pc, Class::Sure)));
+        let mut shares = vec![WHOLE; 61];
+        shares[50..60].fill(WHOLE / 2);
+        let (states, _) = cheapest_guarded(&items, &LINE, &NO_GUARDS, &shares);
+        assert_eq!(&states[1..], [NATIVE; 60]);
+    }
+
     /// `for i in 0..4 { BODY }`, with `class` for the body's
     /// instructions. `paired`: weighed as the function with no body,
     /// the second of two `steps` in a row counted with the first.
@@ -2049,6 +2409,7 @@ mod tests {
         let asked = Asked {
             straight: false,
             carry: true,
+            seen: false,
         };
         plan(
             Rule::Loops,
@@ -2100,7 +2461,7 @@ mod tests {
         // The ring's search reads the guards: the same ring costs a
         // guard more a turn.
         let ring = [Item::Own(4, Class::Sure), read, add];
-        let (states, with) = cheapest_guarded(&ring, &COSTS, &one);
+        let (states, with) = cheapest_guarded(&ring, &COSTS, &one, &[]);
         let (_, without) = cheapest(&ring, &COSTS);
         assert!(states.iter().all(|s| is_native(*s)), "{states:?}");
         assert_eq!(with, without + guard);

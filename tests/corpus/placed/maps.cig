@@ -1,0 +1,62 @@
+# Small functions on maps: fields read, written, added and missing.
+pull moved(p, dx, dy) {
+  p.x = p.x + dx
+  p.y += dy
+  snuff p
+}
+pull dist(a, b) {
+  stick dx = a.x - b.x
+  stick dy = a.y - b.y
+  snuff math.sqrt(dx * dx + dy * dy)
+}
+pull hurt(e, by) {
+  if e.hp <= by {
+    e.hp = 0
+    e.dead = true
+    snuff "gone"
+  }
+  e.hp -= by
+  snuff e.hp
+}
+pull make(name, x, y) {
+  snuff {name: name, x: x, y: y, hp: 10 + x}
+}
+roll all = []
+for i in 0..8 {
+  all.push(make("e${i}", i * 3, 20 - i))
+}
+roll far = 0.0
+for turn in 0..25 {
+  for i in 0..8 {
+    stick e = all[i]
+    moved(e, 1, -0.5)
+    far += dist(e, all[(i + 1) % 8])
+    if turn % 6 == i % 6 {
+      roll said = hurt(e, turn % 5)
+      if said == "gone" {
+        exhale turn, e.name
+      }
+    }
+  }
+}
+exhale math.floor(far * 1000)
+for e in all {
+  exhale e
+}
+# Maps of other shapes at one place, and one that grows a key inside the call.
+pull total(m) {
+  snuff m.a + m.b
+}
+pull noted(m, k, v) {
+  m[k] = v
+  snuff m.a
+}
+stick shapes = [{a: 1, b: 2}, {b: 3, a: 4}, {c: 9, a: 5, b: 6}, {a: 1.5, b: 2}]
+roll t = 0
+for i in 0..60 {
+  t += total(shapes[i % 4])
+  if i % 15 == 7 {
+    t += noted(shapes[i % 4], "k${i}", i)
+  }
+}
+exhale t, shapes

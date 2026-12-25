@@ -1,0 +1,105 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0018: A function and what it calls are compiled as one
+
+- Status: accepted, 2026-12-25
+- Issues: otmof-ops/cig-script#339 (step 4b), otmof-ops/cig-script#279 (S5), otmof-ops/cig-script#256
+- Related: [0017](0017-a-small-function-is-written-where-it-is-called.md) (a small function on numbers), [0013](0013-a-value-inside-a-value.md) (views of lists and maps), [0010](0010-guesses-in-the-generator.md) (guesses, and what a mark takes); cig-script's decision 0018 (the runtime's half: a call in place has a frame when somebody looks)
+
+## Context
+
+A small function on numbers is written where a loop calls it ([0017](0017-a-small-function-is-written-where-it-is-called.md)). It can be, because nobody sees what it does before it returns: where machine code cannot go on, it forgets all of it and the runtime makes the call.
+
+Most functions that programs call in a loop are not like that. They read a list, look into a map, append, build a text. Half done, such a function has done something, so its machine code has to be left in the middle, and the bytecode has to go on there: in the callee, on a frame the call would have made, at the instruction that could not be done.
+
+## The decision
+
+### 1. One function, on one row of registers
+
+A `callf`'s callee has its `R(0)` in the caller's `R(A + 1)`, inside the caller's own frame. So the instructions of the callee can stand where the call was and work on the registers the call would have given them, and the two are one function with one row of registers.
+
+**That one function is made as bytecode** (`splice.rs`): registers, constants and jumps numbered anew, a `ret` as a move to the call's `R(A)` and a jump behind it, nulls written where the callee may read a register it has not written. Then every pass reads it as it reads any function: types, guesses, views, the plan, the generator. None of them has a case for calls. What a caller knows goes into the callee by itself (a list in view stays in view, an argument's type is known), and what the callee makes comes out the same way.
+
+Two things have to know better. A pc that the runtime is told is the callee's own, so each instruction has the place it is from beside it. And the interpreter runs no stretch across a call's edge.
+
+### 2. What the runtime is told
+
+The body's tables have a row for each call in place, and the machine code says which one it is in before it has the runtime do anything there, or stops there. The runtime makes the frames then, and only then. All of that is cig-script's decision 0018. On its fast way, a call in place costs nothing.
+
+### 3. An argument is lent
+
+A call copies its arguments. For a list, a map or a text that is a count up and a count down again, each a call of the runtime: as much as most of these functions do. So where the callee only reads an argument, and a `mov` put it there, the `mov` is left out and the instructions read the caller's register.
+
+The runtime knows nothing of it. For the one instruction it runs in its quick way, the argument's register shows the caller's value: the same bits, counted by the caller's register alone, there while the runtime reads them and gone right after. For whatever may end the frame (an instruction the interpreter runs, a stop in the middle) the register gets a real copy first.
+
+What a call gives is handed over in the same spirit: the callee's register is moved from, not copied and freed.
+
+### 4. Which functions
+
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no closure, no loop. It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a `try` or a burn, has no calls in place.
+
+### 5. What the plan weighs
+
+A call in place weighs what the callee's instructions weigh, one by one, each as often as a call comes to it. That is new: **a function's straight code is weighed by how often each part runs**, both ways of a test alike, where all of it used to count as run. With it goes a price for having a body at all (`Costs::beside`, 130 units): a call of a function whose body it never comes to costs the VM 363 machine instructions more than with none.
+
+**With no profile, only loops have calls in place.** Nothing says then how often a function is called, and a large program has hundreds with a call in their straight code. cig-orchestrator's native code would be 711 KB for it, with 96 bodies, and each start reads all of it.
+
+### 6. What a body may take for granted where it is entered
+
+The VM hands a frame to a body at a loop's start and after a call, and the bytecode may have run the calls of that function until then. So **where a body is entered, only what the function's own bytecode proves is taken for granted.** The one function knows more: that a callee left a number in a register, say. The bytecode left something else there, or nothing.
+
+Two rules follow, each from a defect the suites found:
+
+- A register that the one function takes to hold a number, and the function by itself does not, is freed where a body is entered. An argument that a call had there would otherwise be written over and never freed.
+- Whether a register is read again is asked by each way a jump goes, and not of the instruction as a whole. A loop's variable is written where the loop goes on and not where it ends. Asked of the whole instruction, a register counts as read again when nobody reads it, and a body would look for a number in it that only a callee's machine code puts there.
+
+## What it gives
+
+User cycles against the build before, one performance core of an Intel Core Ultra 7 255H, medians of three. The first six are small programs written to measure this, each a loop that calls functions of a line or a few:
+
+| | warmed | built with no profile |
+|---|---:|---:|
+| a bubble sort whose loop asks `at(xs, j)` | 0.043 | 0.045 |
+| a field of cells: `near` reads its four neighbors by `cell(grid, x, y)` | 0.039 | 0.049 |
+| records that move, bounce and are compared | 0.192 | 0.199 |
+| a stack in a map, by `push` and `peek` | 0.239 | 0.232 |
+| vectors: `plus`, `dot` and `scaled` on lists of three numbers | 0.353 | 0.382 |
+| words counted in a map: `bump(m, label(w, i))` | 0.973 | 0.892 |
+| a function that gets ints in one half of its loop and floats in the other | 0.353 | 0.346 |
+| `spectral` | 0.980 | 0.166 |
+
+`spectral`'s two functions had their machine code in place already where a profile said what a quotient is (0017). Now they have it without one.
+
+The other 43 programs measured, `bench/compute`'s among them, hold no such call where their time goes. They run the same instructions within 1%, and cycles between 0.96 and 1.03.
+
+What it costs shows in the largest program there is, cig-orchestrator, where it gains nothing yet:
+
+| | before | after |
+|---|---:|---:|
+| functions with machine code, of 740 | 28 | 73 |
+| their machine code | 140 KB | 414 KB |
+| `cigcompile build`, instructions | 2,241 M | 3,157 M |
+| the program | 20.0 MB | 20.3 MB |
+| `cigo help`, instructions | 19.8 M | 20.7 M |
+
+Its 144 calls in place are nearly all in functions that a run of `help` does not come to. A script that is warmed is compiled from what its runs did, and has none of those.
+
+## What was considered
+
+- **A machine call to a body of the callee.** Each side keeps its own registers and guards, and what the caller knows ends at the call. For functions as short as these that is most of the work. It is what remains for functions too long to be in place, and for recursion.
+- **A form for each kind of function**, as 0017 has for functions on numbers. A form can only do what can be begun again, and none of these can. 0017's form stays for now: it holds what a loop adds up in a machine register across the call, where the one function writes it to the frame. With it, `spectral` takes 0.85 of the cycles it takes without. It goes when values stay in registers over the frame (cig-compile#144's O5).
+- **Copying every argument**, as the runtime does. It is right without a rule, and it costs two calls of the runtime for each list, map and text: a function that reads two fields took more for its argument than for its work.
+- **Calls in place everywhere, with no profile.** It gains nothing measurable on programs that spend their time in loops, and doubles a large program's native code.
+
+## How it is held
+
+- `tests/corpus/placed/`: a script for each edge (every way to fail, caught in the caller, further out and by nobody; arguments of other kinds; ways out early; a budget that ends at any step; calls nested to the limit and one past it), through every build the suite makes.
+- `DIFF_PLACED_RANDOM`: random programs whose loops call small functions on lists, maps and texts that change under them.
+- Native code that comes at any step of a run, and is left and gone back to after any number of steps: that is where a body meets a frame the bytecode left in the middle of a call.
+- The audited build looks at every register it takes for granted, at every place a store was left out, and at every view it kept. Both rules of section 6 come from it.
+- The one function is bytecode, so the VM runs it in the crate's own tests, beside the functions it was made from.
+
+## What would undo it
+
+A row that differs and cannot be put right in the same release. Then `Bares::of` finds none, and every call is made as it was.

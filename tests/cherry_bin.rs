@@ -218,6 +218,13 @@ fn body_codes(s: &Section) -> Vec<(u32, Vec<u32>, Vec<u8>)> {
         .collect()
 }
 
+/// The bytes of a body, of what a line of the report says after `body`: more
+/// of it, the calls it has in place say, is behind a semicolon.
+fn body_bytes(said: &str) -> u32 {
+    let (bytes, _) = said.split_once("; ").unwrap_or((said, ""));
+    bytes.parse().unwrap_or_else(|_| panic!("{said:?}"))
+}
+
 /// The sha256 of the file at `path`, in hex.
 fn hash_of(path: &str) -> String {
     let bytes = std::fs::read(path).expect("reads");
@@ -612,8 +619,8 @@ fn report_adds_lines_to_standard_error_and_changes_no_byte_of_standard_output() 
                 .strip_prefix(&format!("fn{i} "))
                 .unwrap_or_else(|| panic!("{line:?}"));
             match rest.strip_prefix("body ") {
-                Some(bytes) => {
-                    assert!(bytes.parse::<u32>().unwrap() > 0, "{line:?}");
+                Some(said) => {
+                    assert!(body_bytes(said) > 0, "{line:?}");
                     reported.push(i as u32);
                 }
                 None => {
@@ -1213,8 +1220,8 @@ fn entries_reports_when_asked_and_only_then() {
             last = func;
             if rest.starts_with("entry ") {
                 entry.push(line.to_string());
-            } else if let Some(bytes) = rest.strip_prefix("body ") {
-                assert!(bytes.parse::<u32>().unwrap() > 0, "{line:?}");
+            } else if let Some(said) = rest.strip_prefix("body ") {
+                assert!(body_bytes(said) > 0, "{line:?}");
                 body.push(func);
             } else {
                 let why = rest
@@ -1889,8 +1896,9 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
 
 /// A body from a profile differs from the body with no profile only
 /// where the profile gives a guess: a record of one function's sites
-/// changes that function's code and no other body's, every body is
-/// entered where it was, and a profile whose records are all past the
+/// changes that function's code and that of whoever has it in place on a
+/// guess of its own, and no other body's, every body is entered where it
+/// was, and a profile whose records are all past the
 /// cap, of pairs with no inline form, or a field's, a call's or a
 /// method's changes no byte.
 #[test]
@@ -1906,7 +1914,9 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
         let r = bodies(&input, host(), &["--rule", "every", "--profile", &count]);
         answer(&r).to_vec()
     };
-    // One function's record at a time: `add` (1), `scale` (2), `at` (3).
+    // One function's record at a time: `add` (1), `scale` (2), `at` (3). The
+    // top level has all three in place. The first two take their types from its
+    // arguments, and `at` takes a list, which only the record says.
     for only in 1u32..=3 {
         let bytes = from(&profile_of(&module, |f| f == only, ints_everywhere));
         let codes = body_codes(&Section::parse(&bytes).expect("a section"));
@@ -1920,7 +1930,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
             );
             assert_eq!(
                 ours.2 != theirs.2,
-                ours.0 == only,
+                ours.0 == only || (ours.0 == 0 && only == 3),
                 "fn{}'s code, with a record of fn{only} alone",
                 ours.0
             );
@@ -2085,7 +2095,7 @@ fn the_report_says_what_a_mark_took_and_where() {
     let plain = report(&seen);
     for (i, line) in plain.iter().take(4).enumerate() {
         let said = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
-        let size = said.strip_suffix("; 2 calls in place").filter(|_| i == 0);
+        let size = said.strip_suffix("; 3 calls in place").filter(|_| i == 0);
         let size = size.unwrap_or(said);
         assert!(size.bytes().all(|b| b.is_ascii_digit()), "{line}");
         assert_eq!(size == said, i != 0, "{line}");

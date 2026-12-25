@@ -75,6 +75,7 @@ use cigscript::cig_bytecode::module::{Function, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::calls::Small;
+use crate::plan::Weight;
 
 /// One handler of a function, as [`Flow`] reports it: the body's range, the
 /// catch's entry (equal to the finally's entry when the handler has no
@@ -124,6 +125,10 @@ pub struct Flow {
     /// place in the function's `callees` ([`crate::calls`]). Empty from
     /// [`flow`], which sees one function alone.
     pub(crate) small: BTreeMap<u32, Arc<Small>>,
+    /// And the other functions they name that can be written in the call's
+    /// place ([`crate::splice`]), with what one weighs there. Empty as
+    /// `small` is, and once they are written.
+    pub(crate) bare: BTreeMap<u32, Weight>,
 }
 
 /// Build the flow of `f`.
@@ -277,6 +282,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         pcs,
         reg_count: f.reg_count,
         small: BTreeMap::new(),
+        bare: BTreeMap::new(),
     })
 }
 

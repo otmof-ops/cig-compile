@@ -18,6 +18,18 @@ project follows semantic versioning.
     that ends in it), the runtime makes the whole call from its first
     instruction, so errors and steps are what they were.
   - `cig-cherry --report` says how many calls a function's body has in place.
+- **So is one that works on lists, maps and texts** (decision 0018; it needs
+  otmof-ops/cig-script#387, which this pins). The function and what it calls are
+  compiled as one: what the loop knows of a list or a map holds inside the
+  function too, and an argument that is only read is not copied.
+  - A bubble sort whose loop reads by `at(xs, j)` takes 0.04 of the cycles it
+    took, records that a function moves 0.19, and sums of vectors 0.35. A loop
+    that calls nothing takes what it took.
+  - It also holds in a program that is built without a profile, for the calls in
+    loops: `spectral` built that way takes 0.17 of the cycles.
+  - Where machine code cannot go on inside the function, the bytecode goes on
+    there, in the function, at that instruction. Errors, steps and traces are
+    what they were.
 - **A value that is copied counts as read by whoever reads the copy**, when a
   profile's records say which type to hold it as.
 - **The differential suite takes native code away again**

@@ -196,6 +196,8 @@ mod late;
 mod log;
 #[path = "differential/nested.rs"]
 mod nested;
+#[path = "differential/placed.rs"]
+mod placed;
 #[path = "differential/profiled.rs"]
 mod profiled;
 #[path = "differential/real_world.rs"]
@@ -857,6 +859,16 @@ fn suite() {
             jobs.push(Job::CalledRandom(seed.wrapping_add(k)));
         }
     }
+    // And whose loops call small functions on lists, maps and texts
+    // ([`placed`]): DIFF_PLACED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_PLACED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::PlacedRandom(seed.wrapping_add(k)));
+        }
+    }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
     // makes `count` typed programs from seed `seed` and compares each
     // like the hand-written corpus. A program that differs is shrunk
@@ -1326,6 +1338,8 @@ enum Job {
     NestedRandom(u64),
     /// `DIFF_CALLED_RANDOM`'s program of this seed.
     CalledRandom(u64),
+    /// `DIFF_PLACED_RANDOM`'s program of this seed.
+    PlacedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1368,6 +1382,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::CalledRandom(seed) => {
             let family = ("called program", called::random_case as MakeCase);
             let stmts = called::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::PlacedRandom(seed) => {
+            let family = ("placed program", placed::random_case as MakeCase);
+            let stmts = placed::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::TypedRandom(seed) => {
@@ -3874,14 +3893,15 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 }
 
 /// Whether a case is a generated program (`DIFF_RANDOM`,
-/// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`) and not
-/// one of the suite's own scripts.
+/// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
+/// `DIFF_PLACED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
         "typed-random/",
         "nested-random/",
         "called-random/",
+        "placed-random/",
     ]
     .iter()
     .any(|kind| case.script.starts_with(kind))

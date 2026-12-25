@@ -105,8 +105,9 @@ pub fn live(f: &Function, flow: &Flow) -> Live {
 ///
 /// [`live`] keeps such a register alive there, which is the safe side
 /// for freeing what it holds. This is the exact side, for telling two
-/// values that use one register apart ([`crate::guess`]): nothing is
-/// freed or stored on its word.
+/// values that use one register apart: in a web a guess is held for
+/// ([`crate::guess`]), and in a function that is compiled with the ones it
+/// calls ([`crate::splice`]), whose registers a call leaves undefined.
 pub fn live_by_way(f: &Function, flow: &Flow) -> Live {
     live_as(f, flow, true)
 }

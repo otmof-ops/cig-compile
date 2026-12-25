@@ -1,0 +1,64 @@
+# Calls in calls, three deep and deeper, and functions that call themselves.
+pull first(xs) {
+  snuff xs[0]
+}
+pull second(xs) {
+  snuff xs[1]
+}
+pull span(xs) {
+  snuff second(xs) - first(xs)
+}
+pull wide(xs, by) {
+  if span(xs) < by {
+    snuff [first(xs) - by, second(xs) + by]
+  }
+  snuff xs
+}
+pull grown(xs, by) {
+  stick w = wide(xs, by)
+  snuff [first(w), second(w), span(w)]
+}
+roll at = [3, 4]
+for i in 0..30 {
+  at = grown(at, i % 5)
+  if span(at) > 40 {
+    at = [i, i + 1]
+  }
+}
+exhale at
+pull tree(n) {
+  if n == 0 {
+    snuff null
+  }
+  snuff {l: tree(n - 1), r: tree(n - 1), n: n}
+}
+pull count(t) {
+  if t == null {
+    snuff 0
+  }
+  snuff t.n + count(t.l) + count(t.r)
+}
+roll total = 0
+for n in 0..8 {
+  total += count(tree(n))
+}
+exhale total
+# Two that call each other.
+pull even(xs, n) {
+  xs.push("e${n}")
+  if n == 0 {
+    snuff true
+  }
+  snuff odd(xs, n - 1)
+}
+pull odd(xs, n) {
+  if n == 0 {
+    snuff false
+  }
+  snuff even(xs, n - 1)
+}
+roll log = []
+for n in 0..9 {
+  log.push(even(log, n))
+}
+exhale log

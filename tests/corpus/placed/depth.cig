@@ -1,0 +1,19 @@
+# Calls that nest to the limit, with others in place around them.
+pull down(m, n) {
+  m.seen = n
+  if n == 0 {
+    snuff 0
+  }
+  snuff down(m, n - 1) + 1
+}
+pull start(m, n) {
+  snuff down(m, n)
+}
+roll m = {seen: 0}
+for n in [10, 200, 3990, 3996, 3997, 3998, 3999, 4000] {
+  try {
+    exhale start(m, n)
+  } ashtray e {
+    exhale n, e.message, m.seen
+  }
+}

@@ -1,0 +1,74 @@
+# Small functions on lists, called in loops: what they read, write and give.
+pull at(xs, i) {
+  snuff xs[i]
+}
+pull put(xs, i, v) {
+  xs[i] = v
+}
+pull swap(xs, i, j) {
+  stick t = at(xs, i)
+  xs[i] = at(xs, j)
+  xs[j] = t
+}
+pull add(xs, v) {
+  xs.push(v)
+  snuff xs
+}
+pull pair(a, b) {
+  snuff [a, b]
+}
+roll xs = []
+for i in 0..40 {
+  xs = add(xs, (i * 17 + 5) % 23)
+}
+for i in 0..39 {
+  for j in 0..(39 - i) {
+    if at(xs, j) > at(xs, j + 1) {
+      swap(xs, j, j + 1)
+    }
+  }
+}
+exhale xs
+roll grid = []
+for y in 0..6 {
+  roll row = []
+  for x in 0..6 {
+    add(row, x * y)
+  }
+  add(grid, row)
+}
+pull cell(grid, x, y) {
+  snuff grid[y][x]
+}
+pull mark(grid, x, y, v) {
+  grid[y][x] = v
+}
+roll sum = 0
+for turn in 0..20 {
+  for y in 0..6 {
+    for x in 0..6 {
+      sum += cell(grid, x, y)
+      if (x + y + turn) % 7 == 0 {
+        mark(grid, x, y, turn)
+      }
+    }
+  }
+}
+exhale sum, grid
+roll pairs = []
+for i in 0..12 {
+  roll p = pair(i, "n${i}")
+  put(p, 0, at(p, 1))
+  pairs.push(at(p, 0))
+}
+exhale pairs
+# The list is another one in the middle, and the element another kind.
+roll mixed = [1, 2.5, "three", null, [5], true]
+roll kinds = ""
+for turn in 0..30 {
+  kinds = kinds + type_of(at(mixed, turn % 6))[0]
+  if turn == 13 {
+    mixed = [[0], "one", 2, 3.0, null, false]
+  }
+}
+exhale kinds

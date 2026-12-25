@@ -1,0 +1,18 @@
+# Arguments a function writes, arguments it never reads, and a call whose
+# result goes where an argument was.
+pull changed(xs, i) {
+  i = i + 1
+  xs = [i, xs]
+  snuff xs
+}
+pull third(a, b, c) {
+  snuff [c]
+}
+roll keep = [1]
+roll r = 0
+for i in 0..12 {
+  r = changed(keep, i)
+  keep.push(third(r, "never", i)[0])
+  r = third(r, r, r)
+}
+exhale r, keep

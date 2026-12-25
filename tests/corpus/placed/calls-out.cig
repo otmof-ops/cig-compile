@@ -1,0 +1,39 @@
+# Functions in place that call others: a value, a builtin with a lambda, a
+# function with a loop of its own, and one that is too long to be in place.
+pull long(xs) {
+  roll t = 0
+  for x in xs {
+    t += x
+  }
+  snuff t
+}
+pull with(f, xs) {
+  snuff f(xs) + 1
+}
+pull doubled(xs) {
+  snuff xs.map(pack(x) => x * 2)
+}
+pull through(xs) {
+  stick a = long(xs)
+  xs.push(a % 10)
+  snuff a + long(xs)
+}
+roll xs = [1, 2, 3]
+roll t = 0
+for i in 0..12 {
+  t += with(long, xs)
+  t += with(pack(ys) => ys.len() * i, xs)
+  t += through(xs)
+  if i % 4 == 0 {
+    xs = doubled(xs).slice(0, 3)
+  }
+}
+exhale t, xs
+pull made(n) {
+  snuff pack(x) => x + n
+}
+roll s = 0
+for i in 0..10 {
+  s += made(i)(s % 7)
+}
+exhale s

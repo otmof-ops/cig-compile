@@ -1,0 +1,21 @@
+# An error nobody takes, three calls deep in the last turn.
+pull at(m, k) {
+  snuff m.rows[k].v
+}
+pull both(m, k) {
+  snuff at(m, k) + at(m, k + 1)
+}
+pull all(m, n) {
+  roll t = 0
+  for i in 0..n {
+    t += both(m, i)
+  }
+  snuff t
+}
+roll rows = []
+for i in 0..12 {
+  rows.push({v: i})
+}
+rows[10] = {w: 1}
+exhale all({rows: rows}, 8)
+exhale all({rows: rows}, 11)

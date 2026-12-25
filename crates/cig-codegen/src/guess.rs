@@ -165,6 +165,17 @@ impl Sites {
         self.operands.is_empty() && self.objects.is_empty()
     }
 
+    /// Take the records `of` has at `from` for this function's instruction at
+    /// `pc`: it is that function's, written here ([`crate::splice`]).
+    pub(crate) fn take(&mut self, pc: u32, of: &Sites, from: u32) {
+        if let Some(seen) = of.operands.get(&from) {
+            self.operands.insert(pc, *seen);
+        }
+        if let Some(receiver) = of.objects.get(&from) {
+            self.objects.insert(pc, *receiver);
+        }
+    }
+
     /// The same records, less the operand record of every pc `barred`
     /// says: no operand guess is compiled there. A method's, a field's
     /// and a call's record give none anyway, and stay.

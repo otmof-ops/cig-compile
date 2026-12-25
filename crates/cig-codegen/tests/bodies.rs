@@ -2289,6 +2289,12 @@ mod runs {
         run_captures: Vec<(usize, Value)>,
         /// The frame the body runs on: where `list` finds a register.
         frame: Option<(*mut Value, usize)>,
+        /// The calls in place it was asked to run an instruction in, by the
+        /// numbers the context named them by, in order.
+        within: Vec<u32>,
+        /// The site cells of the functions of the calls in place, a function
+        /// after the other.
+        placed: Vec<Vec<u64>>,
     }
 
     impl Recording {
@@ -2509,6 +2515,18 @@ mod runs {
             }
             answer
         }
+        fn step_in(&mut self, ctx: &mut Context) -> bool {
+            wreck_registers();
+            self.within.push(ctx.within);
+            ctx.within != 0
+        }
+        fn step_out(&mut self, _ctx: &mut Context) {
+            wreck_registers();
+        }
+        fn quick_in(&mut self, ctx: &mut Context, pc: u32) -> u32 {
+            self.within.push(ctx.within);
+            self.quick(ctx, pc)
+        }
         fn take(&mut self, _ctx: &mut Context, dst: u32, value: Value) -> bool {
             wreck_registers();
             self.take_calls.push((dst, value.repr()));
@@ -2630,6 +2648,8 @@ mod runs {
             host.sites.resize(256, 0);
         }
         ctx.sites = host.sites.as_ptr();
+        let placed: Vec<*const u64> = host.placed.iter().map(|cells| cells.as_ptr()).collect();
+        ctx.placed = placed.as_ptr();
         let stop = code
             .enter(0, at as u32, &mut ctx, host)
             .expect("a body and a resume point it has");
@@ -2932,6 +2952,458 @@ mod runs {
         };
         assert_eq!(turns(0), [8]);
         assert_eq!(turns(-2), Vec::<u32>::new());
+    }
+
+    /// `for i in 0..10 { total += f(held, i) }` with `callee` as `f`: the
+    /// loop's registers as in [`sum_loop`], `held` in `R5`, the call's result in
+    /// `R6` and its arguments in `R7` and `R8`.
+    fn loop_that_gives(callee: Function) -> Module {
+        let mut main = function(
+            12,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 10),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 6),
+                steps(1, 1),
+                Instr::abc(Op::MOV, 7, 5, 0),
+                Instr::abc(Op::MOV, 8, 4, 0),
+                Instr::abc(Op::CALLF, 6, 2, 0),
+                Instr::abc(Op::ADD, 0, 0, 6),
+                Instr::asbx(Op::FORLOOP, 1, -6),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        main.children = vec![callee];
+        main.callees = vec![1];
+        module(main)
+    }
+
+    /// The frame of [`loop_that_gives`] at the loop's start, in its first
+    /// turn.
+    fn about_to_give(held: Value) -> Vec<Value> {
+        let mut frame = at_the_loop(0, 0);
+        frame.push(held);
+        // Room for a call in the call.
+        frame.resize(16, Value::Null);
+        frame
+    }
+
+    /// `pull f(xs, i) { snuff xs[i] }`.
+    fn element() -> Function {
+        small(vec![Instr::abc(Op::GETINDEX, 2, 0, 1)], Vec::new())
+    }
+
+    #[test]
+    fn a_function_on_a_list_is_written_where_a_loop_calls_it() {
+        let m = loop_that_gives(element());
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            for rule in [Rule::Loops, Rule::Every] {
+                let (code, rows) = load(&m, rule, mode);
+                let placed = cig_native::Placed { within: 0, pc: 8 };
+                assert_eq!(rows[0].calls, [placed], "what the runtime is told");
+                let xs = list_of(ints(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+                let mut frame = about_to_give(xs);
+                let mut host = Recording::default();
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(11), "{mode:?}");
+                assert_eq!(frame[0].repr(), "55", "{mode:?}");
+                assert_eq!(ctx.steps_left, 980, "a step of each, ten times");
+                assert_eq!(ctx.within, 0);
+                // The list was looked for once, where the caller has it (an
+                // audited body holds each look to a new one): no argument was
+                // copied, and nobody asked for anything else.
+                let looks = if mode == Mode::Audited { 10 } else { 1 };
+                assert_eq!(host.list_calls, vec![5; looks], "{mode:?}");
+                assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
+                assert!(host.within.is_empty() && host.again_calls.is_empty());
+                assert!(matches!(frame[7], Value::Null), "{}", frame[7].repr());
+            }
+        }
+        // The checked build leaves every call to the VM.
+        let (code, rows) = load(&m, Rule::Every, Mode::Checked);
+        assert!(rows[0].calls.is_empty());
+        let mut frame = about_to_give(list_of(ints(&[1])));
+        let (stop, _) = enter(
+            &code,
+            &rows,
+            5,
+            &mut frame,
+            1_000,
+            &mut Recording::default(),
+        );
+        assert_eq!(stop, Stop::At(8));
+    }
+
+    /// The runtime is told the callee's own pc, and which call it is in. For
+    /// its quick way the argument's register shows the caller's value, and
+    /// holds nothing afterwards.
+    #[test]
+    fn an_error_in_a_call_in_place_is_raised_in_there() {
+        let (code, rows) = load(&loop_that_gives(element()), Rule::Loops, Mode::Promoted);
+        let xs = list_of(ints(&[1, 2, 3]));
+        let mut frame = about_to_give(xs.clone());
+        let mut host = Recording {
+            quick_returns: vec![(2, None)],
+            ..Recording::default()
+        };
+        // The fourth turn's element is past the end.
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::Raised(1), 1));
+        assert_eq!((host.quick_calls, host.within), (vec![1], vec![1]));
+        assert_eq!(host.quick_frames[0][7..9], ["[1, 2, 3]", "3"]);
+        assert_eq!(frame[0].repr(), "6");
+        assert!(matches!(frame[7], Value::Null), "{}", frame[7].repr());
+        assert!(host.copy_calls.is_empty());
+        let Value::List(xs) = &xs else {
+            panic!("a list")
+        };
+        // This one and the frame's: the shown one was nobody's.
+        drop(frame);
+        assert_eq!(std::rc::Rc::strong_count(xs), 1);
+    }
+
+    /// The interpreter gets the argument itself: whatever it runs may end the
+    /// frame that is made for it.
+    #[test]
+    fn what_the_interpreter_runs_in_a_call_in_place_has_its_arguments() {
+        let (code, rows) = load(&loop_that_gives(element()), Rule::Loops, Mode::Promoted);
+        // The runtime's quick way has nothing for the fourth turn, and the
+        // interpreter has: the turn goes on after it, and the fifth is ended
+        // in there.
+        let mut frame = about_to_give(list_of(ints(&[1, 2, 3])));
+        let mut host = Recording {
+            again_returns: vec![Stop::At(2), Stop::At(0)],
+            again_writes: vec![(9, Value::Int(100))],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(0), 1));
+        assert_eq!(host.again_calls, vec![1, 1]);
+        assert_eq!(host.within, vec![1; 4], "each asked for both ways");
+        assert_eq!(frame[0].repr(), "106", "what it gave went on");
+        // Both arguments' registers had their copies each time, and once more
+        // where the body stopped. The first were gone again when it went on:
+        // nothing in it reads those registers.
+        assert_eq!(host.copy_calls, [(7, 5), (8, 4)].repeat(3));
+        assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
+        assert_eq!(frame[7].repr(), "[1, 2, 3]");
+        assert_eq!(frame[8].repr(), "4", "and the number is there too");
+    }
+
+    /// What a function makes is handed to its caller, not shared with a
+    /// register nobody reads again.
+    #[test]
+    fn what_a_call_in_place_gives_is_moved_to_its_caller() {
+        // `f(a, b) { snuff [] }`, and the caller keeps the last.
+        let mut m = loop_that_gives(small(vec![Instr::abc(Op::NEWLIST, 2, 0, 0)], Vec::new()));
+        m.main.instrs[9] = Instr::abc(Op::MOV, 5, 6, 0);
+        let (code, rows) = load(&m, Rule::Every, Mode::Promoted);
+        assert_eq!(rows[0].calls.len(), 1);
+        let made = |n: i64| (1, Some((9, list_of(ints(&[n])))));
+        let mut frame = about_to_give(Value::Null);
+        let mut host = Recording {
+            quick_returns: (0..10).map(made).collect(),
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert_eq!(host.quick_calls, vec![1; 10]);
+        assert!(matches!(frame[9], Value::Null), "{}", frame[9].repr());
+        let from_there = |(_, from): &&(u32, u32)| *from == 9;
+        assert_eq!(host.copy_calls.iter().filter(from_there).count(), 0);
+        let Value::List(last) = &frame[5] else {
+            panic!("{}", frame[5].repr())
+        };
+        let others = usize::from(matches!(frame[6], Value::List(_)));
+        assert_eq!(std::rc::Rc::strong_count(last), 1 + others);
+    }
+
+    /// A field's site is the callee's own: the context's table has its cells.
+    #[test]
+    fn a_field_read_in_a_call_in_place_knows_the_callees_site() {
+        // `f(m, i) { snuff m.x }`.
+        let field = small(
+            vec![Instr::abc(Op::GETFIELD, 2, 0, 0)],
+            vec![Constant::Str("x".to_string())],
+        );
+        let (code, rows) = load(&loop_that_gives(field), Rule::Loops, Mode::Promoted);
+        let map = record(&[("x", Value::Int(7)), ("y", Value::Int(0))]);
+        let mut cells = vec![0; 256];
+        cells[1] = found(shape_of(&map), 0);
+        let mut host = Recording {
+            placed: vec![cells],
+            ..Recording::default()
+        };
+        let mut frame = about_to_give(map);
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(11));
+        assert_eq!(frame[0].repr(), "70");
+        assert_eq!(host.fields_calls, vec![5], "where the caller has it");
+        assert!(host.quick_calls.is_empty() && host.copy_calls.is_empty());
+    }
+
+    /// `f(xs, i) { snuff g(xs, i) }` and `g(xs, i) { snuff xs[i] }`: the calls
+    /// are numbered from the outer one, and a stop in the inner one names that.
+    #[test]
+    fn a_call_in_a_call_in_place_is_named_by_its_own_number() {
+        let mut f = function(
+            6,
+            2,
+            vec![
+                steps(0, 1),
+                Instr::abc(Op::MOV, 3, 0, 0),
+                Instr::abc(Op::MOV, 4, 1, 0),
+                Instr::abc(Op::CALLF, 2, 2, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.kind = FuncKind::Pull;
+        f.callees = vec![2];
+        let mut m = loop_that_gives(f);
+        m.main.children.push(element());
+        let (code, rows) = load(&m, Rule::Loops, Mode::Promoted);
+        let row = |within, pc| cig_native::Placed { within, pc };
+        assert_eq!(rows[0].calls, [row(0, 8), row(1, 3)]);
+        let mut frame = about_to_give(list_of(ints(&[1, 2, 3])));
+        let mut host = Recording {
+            quick_returns: vec![(2, None)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::Raised(1), 2));
+        assert_eq!(host.within, vec![2]);
+        // Its registers start after the outer call's `R2`: `R7 + 3`.
+        assert_eq!(host.quick_frames[0][10..12], ["[1, 2, 3]", "3"]);
+        assert_eq!(frame[0].repr(), "6");
+        // The step of each of the three functions, four times.
+        assert_eq!(ctx.steps_left, 1_000 - 12);
+    }
+
+    /// The budget ends in the call: the body stops there, and the bytecode goes
+    /// on with the arguments the call would have.
+    #[test]
+    fn a_budget_that_ends_in_a_call_in_place_stops_the_body_in_there() {
+        let (code, rows) = load(&loop_that_gives(element()), Rule::Loops, Mode::Promoted);
+        let mut frame = about_to_give(list_of(ints(&[1, 2, 3])));
+        let mut host = Recording::default();
+        // Three steps: the loop's, the function's, the loop's.
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 3, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(0), 1));
+        assert_eq!(ctx.steps_left, 0);
+        assert_eq!(
+            frame[7..9].iter().map(Value::repr).collect::<Vec<_>>(),
+            ["[1, 2, 3]", "1"]
+        );
+        assert_eq!(host.copy_calls, vec![(7, 5), (8, 4)]);
+    }
+
+    /// `f(x) { x.map(x); snuff x }`, called on `R5` once, with an instruction of
+    /// the interpreter's alone in front of the call and as its first one.
+    fn a_call_among_the_interpreters() -> Module {
+        let mut main = function(
+            10,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 0),
+                Instr::asbx(Op::LOADINT, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 1),
+                Instr::asbx(Op::LOADINT, 3, 1),
+                Instr::asbx(Op::FORPREP, 1, 5),
+                steps(1, 1),
+                Instr::abc(Op::MOV, 7, 5, 0),
+                Instr::abc(Op::EXHALE, 5, 1, 0),
+                Instr::abc(Op::CALLF, 6, 1, 0),
+                Instr::asbx(Op::FORLOOP, 1, -5),
+                Instr::abc(Op::RET, 6, 0, 0),
+            ],
+        );
+        let maps = Instr::abc(Op::CALLM_L, 1, 0, 0);
+        let mut f = function(2, 1, vec![maps, Instr::abc(Op::RET, 0, 0, 0)]);
+        f.kind = FuncKind::Pull;
+        f.constants = vec![Constant::Str("map".into())];
+        f.lists = vec![vec![Operand::Reg(0), Operand::Reg(0)]];
+        main.children = vec![f];
+        main.callees = vec![1];
+        module(main)
+    }
+
+    /// The interpreter runs to the edge of a call and no further, and is told in
+    /// which function it runs. The argument is there for as long as it does, and
+    /// what the function gives back is the caller's still.
+    #[test]
+    fn the_interpreter_runs_up_to_a_call_in_place_and_then_in_it() {
+        let m = a_call_among_the_interpreters();
+        let (code, rows) = load(&m, Rule::Every, Mode::Promoted);
+        assert_eq!(rows[0].calls.len(), 1);
+        let xs = list_of(ints(&[1, 2]));
+        let mut frame = ints(&[0, 0, 1, 1, 0]);
+        frame.push(xs.clone());
+        frame.resize(10, Value::Null);
+        let mut host = Recording {
+            run_returns: vec![Stop::At(8), Stop::At(1)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(10), 0), "it is in no call");
+        assert_eq!(host.run_calls, [(7, 8), (0, 1)]);
+        assert_eq!(host.within, [1], "the second one is in the call");
+        assert_eq!(host.run_frames[1][7], "[1, 2]", "with its argument");
+        assert_eq!(host.copy_calls, [(7, 5), (6, 5)], "and what it gives");
+        assert_eq!(host.clear_calls, [7]);
+        let held: Vec<_> = frame[5..8].iter().map(Value::repr).collect();
+        assert_eq!(held, ["[1, 2]", "[1, 2]", "null"]);
+        let Value::List(xs) = &xs else {
+            panic!("a list")
+        };
+        assert_eq!(std::rc::Rc::strong_count(xs), 3, "this one and those two");
+    }
+
+    /// The copy of an argument that was left out is made where the bytecode goes
+    /// on between it and the call.
+    #[test]
+    fn a_lent_argument_is_there_where_the_body_stops_ahead_of_the_call() {
+        let m = a_call_among_the_interpreters();
+        let (code, rows) = load(&m, Rule::Every, Mode::Promoted);
+        let mut frame = ints(&[0, 0, 1, 1, 0]);
+        frame.push(list_of(ints(&[1, 2])));
+        frame.resize(10, Value::Null);
+        let mut host = Recording {
+            run_returns: vec![Stop::At(7)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(7), 0));
+        assert_eq!(host.copy_calls, [(7, 5)]);
+        assert_eq!(frame[7].repr(), "[1, 2]");
+    }
+
+    /// A stop in a call in a call has the arguments of both, where the outer
+    /// function reads its own again.
+    #[test]
+    fn a_stop_has_the_arguments_of_every_call_it_is_in() {
+        // `f(xs, i) { snuff xs[g(xs, i)] }` and `g(xs, i) { snuff xs[i] }`.
+        let work = vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 3, 0, 0),
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::CALLF, 2, 2, 0),
+            Instr::abc(Op::GETINDEX, 2, 0, 2),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ];
+        let mut f = function(6, 2, work);
+        f.kind = FuncKind::Pull;
+        f.callees = vec![2];
+        let mut m = loop_that_gives(f);
+        m.main.children.push(element());
+        let (code, rows) = load(&m, Rule::Loops, Mode::Promoted);
+        assert_eq!(rows[0].calls.len(), 2);
+        let mut frame = about_to_give(list_of(ints(&[0, 1])));
+        let mut host = Recording::default();
+        // Two steps: the loop's and the outer function's.
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 2, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(0), 2));
+        let held: Vec<_> = frame[7..12].iter().map(Value::repr).collect();
+        assert_eq!(held, ["[0, 1]", "null", "null", "[0, 1]", "0"]);
+        assert_eq!(host.copy_calls, [(10, 5), (11, 4), (7, 5)]);
+    }
+
+    /// The register of a lent argument still has what an earlier call had there.
+    /// The copy that is left out would have freed it, so it is freed before the
+    /// argument is shown to the runtime.
+    #[test]
+    fn what_lay_in_a_lent_arguments_register_is_freed_before_it_is_shown() {
+        // `R7` is the call's `xs`, which nothing in the loop writes.
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load(&loop_that_gives(element()), Rule::Loops, mode);
+            let older = list_of(ints(&[7; 8]));
+            // The runtime's quick way has the fourth turn's element, and the
+            // fifth is an error.
+            let mut frame = about_to_give(list_of(ints(&[1, 2, 3])));
+            frame[7] = older.clone();
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((9, Value::Int(100)))), (2, None)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!((stop, ctx.within), (Stop::Raised(1), 1), "{mode:?}");
+            assert_eq!(frame[0].repr(), "106", "{mode:?}");
+            assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
+            let Value::List(older) = &older else {
+                panic!("a list")
+            };
+            let held = std::rc::Rc::strong_count(older);
+            assert_eq!(held, 1, "{mode:?}: nobody else has it");
+        }
+    }
+
+    /// The bytecode finished a call the body left, and an argument is still
+    /// where the call had it. Machine code takes the register to hold what it
+    /// left there itself, so the list is freed where the body is entered.
+    #[test]
+    fn what_a_call_left_in_its_registers_is_freed_where_the_body_is_entered() {
+        // `total += f(4, i)`.
+        let mut m = loop_that_gives(element());
+        m.main.instrs[6] = Instr::asbx(Op::LOADINT, 7, 4);
+        let (code, rows) = load(&m, Rule::Every, Mode::Promoted);
+        assert!(rows[0].resumes.contains(&9), "{:?}", rows[0].resumes);
+        let left = list_of(ints(&[1, 2, 3]));
+        let mut frame = about_to_give(Value::Null);
+        (frame[6], frame[7]) = (Value::Int(5), left.clone());
+        let mut host = Recording {
+            again_returns: vec![Stop::Raised(1)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 9, &mut frame, 1_000, &mut host);
+        // The next turn's call reads an element of a number.
+        assert_eq!((stop, ctx.within), (Stop::Raised(1), 1));
+        assert_eq!(frame[0].repr(), "5");
+        assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
+        let Value::List(left) = &left else {
+            panic!("a list")
+        };
+        assert_eq!(std::rc::Rc::strong_count(left), 1, "nobody else has it");
+    }
+
+    /// A loop after the call keeps its variable in a register the function
+    /// called had: nobody reads what that left there. The bytecode has nothing
+    /// in it where the body is entered after a call it made, and machine code
+    /// asks for nothing.
+    #[test]
+    fn what_a_call_leaves_in_a_register_is_not_looked_for_where_the_body_is_entered() {
+        // `f(xs, i) { xs[i]; snuff 9 }`: its `R2` is the caller's `R9`.
+        let work = vec![
+            Instr::abc(Op::GETINDEX, 3, 0, 1),
+            Instr::asbx(Op::LOADINT, 2, 9),
+        ];
+        let mut m = loop_that_gives(small(work, Vec::new()));
+        m.main.instrs.truncate(11);
+        // `for j in 0..3 { total += j }`, with `R9` for `j`.
+        m.main.instrs.extend([
+            Instr::asbx(Op::LOADINT, 6, 0),
+            Instr::asbx(Op::LOADINT, 7, 3),
+            Instr::asbx(Op::LOADINT, 8, 1),
+            Instr::asbx(Op::FORPREP, 6, 3),
+            steps(1, 1),
+            Instr::abc(Op::ADD, 0, 0, 9),
+            Instr::asbx(Op::FORLOOP, 6, -3),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ]);
+        for mode in [Mode::Promoted, Mode::Audited] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            assert!(rows[0].resumes.contains(&9), "{:?}", rows[0].resumes);
+            assert_eq!(rows[0].calls.len(), 1);
+            // The eighth turn's call has returned.
+            let mut frame = at_the_loop(63, 7);
+            frame.extend([list_of(ints(&[0; 10])), Value::Int(9)]);
+            frame.resize(16, Value::Null);
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 9, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(18), "{mode:?}");
+            assert_eq!(frame[0].repr(), "93", "{mode:?}");
+        }
     }
 
     /// Two values printed, then a number loaded, then a return.
@@ -8218,6 +8690,115 @@ fn a_mark_takes_a_call_that_is_written_in_place() {
         of_the_caller.left = vec![profile::Left { pc: 9, count: 1 }];
         assert_eq!(built(m, &marks).in_place, Vec::<u32>::new(), "fn{func}");
     }
+}
+
+/// A call that no loop holds is in place where a run was seen to come to the
+/// function it is in. With no run to go by, one in a loop is, and no other:
+/// nothing else says that its function is called at all.
+#[test]
+fn a_call_in_a_line_is_in_place_where_a_run_was_seen() {
+    // `g(xs, i) { f(xs, i); f(xs, i) ... }`, eight times.
+    let mut work = vec![steps(0, 1)];
+    for _ in 0..8 {
+        work.extend([
+            Instr::abc(Op::MOV, 3, 0, 0),
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::CALLF, 2, 2, 0),
+        ]);
+    }
+    work.push(Instr::abc(Op::RET, 2, 0, 0));
+    let mut g = function(6, 2, work);
+    g.kind = FuncKind::Pull;
+    g.callees = vec![2];
+    let mut m = loop_that_calls(g);
+    let element = small(vec![Instr::abc(Op::GETINDEX, 2, 0, 1)], Vec::new());
+    m.main.children.push(element);
+    let calls = |seen: Option<&Profile>| {
+        let built = cig_codegen::built_from(&m, Rule::Loops, Mode::Promoted, seen);
+        [0, 1].map(|func: usize| built[func].placed.len())
+    };
+    // In the loop it is `g`, and the eight in it.
+    assert_eq!(calls(Some(&profile_of(0, Vec::new()))), [9, 8]);
+    assert_eq!(calls(None), [9, 0]);
+}
+
+/// A function that is compiled with its caller goes by its own records: by what
+/// a run saw at its instructions, and by the guesses that left there.
+#[test]
+fn a_call_in_place_goes_by_the_records_of_its_function() {
+    // `f(xs, i) { snuff xs[i] + 1 }`.
+    let work = vec![
+        Instr::abc(Op::GETINDEX, 2, 0, 1),
+        Instr::abc(Op::ADDK, 2, 2, 0),
+    ];
+    let m = loop_that_calls(small(work, vec![Constant::Int(1)]));
+    let arch = Arch::host().unwrap_or(Arch::X86_64);
+    let of_the_loop = |seen: &Profile| {
+        let made = bodies_from(&m, Rule::Every, arch, Mode::Promoted, Some(seen));
+        let made = made.expect("bodies");
+        assert_eq!(made.bodies[0].calls.len(), 1, "the call is in place");
+        made.code[..made.bodies[1].offset as usize].to_vec()
+    };
+    let sum = || vec![(2, operands(TagSet::INT, TagSet::INT))];
+    let nothing_seen = of_the_loop(&profile_of(0, Vec::new()));
+    let seen = of_the_loop(&profile_of(1, sum()));
+    assert!(seen != nothing_seen, "its record is a guess in the loop");
+    // The caller's own at the same pc is of another instruction.
+    assert!(of_the_loop(&profile_of(0, sum())) == nothing_seen);
+    // The element is held on that guess. Where it left, it is not.
+    let left = marked(profile_of(1, sum()), &[2], &[], 0);
+    assert!(of_the_loop(&left) != seen, "a guess that left is made");
+}
+
+/// So does one that is compiled with its caller, whatever it works on.
+#[test]
+fn a_mark_takes_a_call_that_is_compiled_with_its_caller() {
+    let mut m = loop_that_calls(small(vec![Instr::abc(Op::GETINDEX, 2, 0, 1)], Vec::new()));
+    // `total = f(R7, i)`: what R7 holds is nobody's to know.
+    m.main.instrs[6] = Instr::abc(Op::MOV, 6, 7, 0);
+    let built = |seen: &Profile| {
+        cig_codegen::built_from(&m, Rule::Every, Mode::Promoted, Some(seen)).remove(0)
+    };
+    let nothing_seen = || profile_of(0, Vec::new());
+    let calls = |seen: &Profile| built(seen).placed.len();
+    assert_eq!(calls(&nothing_seen()), 1, "the control");
+    for closed in [0, 5, 9] {
+        let marks = marked(nothing_seen(), &[], &[closed], 0);
+        assert_eq!(calls(&marks), 0, "{closed}");
+    }
+    assert_eq!(calls(&marked(nothing_seen(), &[], &[], 2)), 0);
+}
+
+/// A value that is copied counts as read by whoever reads the copy: a
+/// quotient's type is what a sum saw of the variable it went into.
+#[test]
+fn a_copy_is_read_for_what_it_is_of() {
+    // `R2 = R0 / 2; R3 = R2; snuff R3 + 1`.
+    let mut f = function(
+        5,
+        1,
+        vec![
+            Instr::abc(Op::DIVK, 2, 0, 0),
+            Instr::abc(Op::MOV, 3, 2, 0),
+            Instr::abc(Op::ADDK, 4, 3, 1),
+            Instr::abc(Op::RET, 4, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Int(2), Constant::Int(1)];
+    let m = module(f);
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let held = |sites| {
+        let guesses = cig_codegen::held_guesses(&m, &profile_of(0, sites));
+        guesses.iter().map(|g| (g.reg, g.tag)).collect::<Vec<_>>()
+    };
+    let int = cig_native::value::INT;
+    assert_eq!(
+        held(vec![(0, ints()), (2, ints())]),
+        [(0, int), (2, int)],
+        "the argument, and the quotient"
+    );
+    // Nobody saw what the copy is read as.
+    assert_eq!(held(vec![(0, ints())]), [(0, int)]);
 }
 
 /// `lost` 2: no guess anywhere in the function, and every closed

@@ -280,6 +280,18 @@ fail in the middle, and a variable or an element changes its type now and
 then. `tests/corpus/calls/` has a script by hand for each edge such a call
 has, which every run of the suite compares.
 
+A **placed random mode** (`DIFF_PLACED_RANDOM=<seed>:<count>`) makes
+programs whose loops call small functions on lists, maps and texts. Machine
+code has those in the call's place too
+([decision 0018](decisions/0018-a-function-and-what-it-calls-as-one.md)), but
+such a function cannot be begun again once it has written a field or pushed
+an element: where machine code stops in the middle, the bytecode goes on
+there, in a frame that is made for it. So the functions fail in the middle, at
+an index past the end, a field that is not there, a value of another type;
+they return early, call one another and themselves; the loops hand them lists
+that change under them; and errors are caught inside the loop, outside of it,
+or by nobody. `tests/corpus/placed/` has the scripts by hand.
+
 **Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the

@@ -128,7 +128,7 @@ jobs:
         run: |
           set -o pipefail
           of="$(( 500000 + NIGHT * 15 )):15"
-          DIFF_LATE=all DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=$of DIFF_TYPED_RANDOM=$of DIFF_NESTED_RANDOM=$of DIFF_CALLED_RANDOM=$of \
+          DIFF_LATE=all DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=$of DIFF_TYPED_RANDOM=$of DIFF_NESTED_RANDOM=$of DIFF_CALLED_RANDOM=$of DIFF_PLACED_RANDOM=$of \
             CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test differential 2>&1 | tee every-step.log |
             grep -E '^(DIFFERS|differential:|  native code that came|  DIFFERS)'
       - if: failure()
