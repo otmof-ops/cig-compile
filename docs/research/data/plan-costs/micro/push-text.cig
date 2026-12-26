@@ -1,0 +1,15 @@
+# A text pushed to a list: the list is added to where the script has it and shares the text.
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+roll ys = []
+for i in 0..100000 {
+  t += 1
+  ys.push(u)
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

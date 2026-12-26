@@ -5,7 +5,7 @@
            [--only a,b] [--label L] [--cpu N] [--runs 5] [--steps 0] [--sudo]
            [--event instructions:u] [--build-env K=V ...] [--keep DIR]
 
-Every `NAME.cig` of DIR is built twice with CIGCOMPILE on the runtime CIG (`--stage b` and `--stage c`),
+Every `NAME.cig` and `NAME.cigar` of DIR is built twice with CIGCOMPILE on the runtime CIG (`--stage b` and `--stage c`),
 and counted on three sides: `b`, `c`, and `off` (the stage c program started with `CIG_NATIVE=0`, so it
 runs its bytecode and never loads its native code). Each side gets a scratch home, is run once to warm,
 then counted RUNS times under `perf stat` held to one CPU; the least count is the figure and the most is
@@ -97,15 +97,17 @@ def main():
     a = ap.parse_args()
     cc, rt, progs = os.path.abspath(a.cc), os.path.abspath(a.runtime), os.path.abspath(a.programs)
     only = [x for x in a.only.split(",") if x]
-    names = sorted(f[:-4] for f in os.listdir(progs) if f.endswith(".cig"))
-    names = [n for n in names if not only or n in only]
+    # A program is NAME.cig or, in CigarScript, NAME.cigar: the compiler takes either.
+    ext = {os.path.splitext(f)[0]: os.path.splitext(f)[1] for f in os.listdir(progs)
+           if os.path.splitext(f)[1] in (".cig", ".cigar")}
+    names = [n for n in sorted(ext) if not only or n in only]
     work = os.path.abspath(a.keep) if a.keep else tempfile.mkdtemp(prefix="count-")
     os.makedirs(work, exist_ok=True)
     sides = a.sides.split(",")
     rows = []
     try:
         for name in names:
-            src = os.path.join(progs, name + ".cig")
+            src = os.path.join(progs, name + ext[name])
             want = None
             if os.path.isfile(os.path.join(progs, name + ".expect")):
                 with open(os.path.join(progs, name + ".expect")) as f:

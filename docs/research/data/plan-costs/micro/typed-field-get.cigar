@@ -1,0 +1,16 @@
+# A field of a declared record: against `field-get`.
+strength medium
+record P { x: Int, y: Int }
+roll t: Int = 0
+roll a: Int = 0
+roll s: Text = ""
+roll u: Text = "u"
+roll xs: List<Int> = [1, 2, 3, 4]
+roll b: P = P { x: 1, y: 2 }
+roll f: Float = 7.5
+roll rows: List<P> = [P { x: 1, y: 2 }, P { x: 3, y: 4 }, P { x: 5, y: 6 }, P { x: 7, y: 8 }]
+for i in 0..100000 {
+  t += 1
+  a = b.x
+}
+exhale t, a, s, u, xs.len(), b.x, f, rows.len()

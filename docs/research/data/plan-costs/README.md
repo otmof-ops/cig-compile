@@ -515,6 +515,139 @@ The same laptop, core and kit; decision 0013, its amendment, on the cig of otmof
 
 Programs (`results/programs-lent-2026-12-24.tsv`), in cycles over the bytecode's: `nbody` 0.70 to 0.59, `richards` 0.37 to 0.34, `fannkuch` 0.33 to 0.30, `matmul` 0.33 to 0.30, `lcs` 0.35 to 0.32, `particles` 1.59 to 0.32. No other program executes more than 0.1% more.
 
+## Measured on 2026-12-26: every figure again, function by function, and a rule for declared types
+
+cig-compile#171. The figures were last measured before the generator learned to push without copies, to read fields of several shapes,
+to write a call in place, to compare a type as a tag and to take declared types as guesses. Three typed programs of cigar-script's
+`bench/systems` got next to no machine code (ray-tracer, tail, reverse-complement), and the question was whether the figures keep them
+out. cig at 063b51f, cigcompile at afb8592 and this change; one x86-64 laptop, loaded, so instructions (`perf stat`, user, pinned to one
+performance core, least of the runs) and cycles as a second opinion.
+
+### The figures (`results/micro-2026-12-26.tsv`, `count.py` with `CIGCOMPILE_BODIES=every`; 62 micro programs, 16 of them new)
+
+A unit is 2.756 machine instructions (a plain interpreter instruction is 41.34, as on every date since 2026-12-03).
+A turn of the base loop: 126.0 in the interpreter (126.0 on 2026-12-23), 15.9 as machine code (25.0).
+
+| figure | in COSTS | measured 2026-12-23 (12-20, 12-22 or 12-25 where that is the last) | 2026-12-26 | read from |
+|---|---:|---:|---:|---|
+| native | 3 | 2.7 (7.4 instructions) | **1.5** (4.12) | arith over its nine |
+| interp | 15 | 15 | 15 | the unit |
+| two steps in a row, interpreter | 15 / 30 | 16.3 | 15.7 | base less two plain |
+| quick | 12 | 18.3 | 17.9 | constant |
+| quick_call, a string built | 25 | 17.2 | 26.9 | build (its loop is now a steps and one interp.l: no loadk, no mov) |
+| quick_call, a method of a map | 25 | 30.1 | 39.7 | has less constant and move |
+| a mov of a string, beyond the interpreter | 2 | 8.8 (16 on values of 16 bytes) | 14.9 | move |
+| an index by a string, beyond: read, write | -1 to 4 | 55, 53 | 43.3, **4.1** | map-get, map-set |
+| stretch | 120 | 108 | 105.7 | stretch |
+| index_interp, index_native | 30, 10 | 30.3, 11.0 | 27.6, 7.3 | list-get less list-mod |
+| field_interp, field_native | 24, 8 | 19, 10 (values of 16 bytes) | 18.0, 6.9 | field-get less its steps |
+| push_interp, push_native | 80, 40 (native less interp: -40) | -48.4 | 94.1, 37.8 (**-56.3**) | push less its steps and movs; the copies are left out as machine code |
+| view | 100 | 11 | 17.4 | view less stretch less list-get |
+| call (callf and ret, interpreter) | 150 | 149 (2026-12-25) | 162 | call-small less mul less two mov |
+| a callf carried (stretch + carry_index) | 120 + 0 | 93 | 82.3 | callf-stays (NEW: `callf.cig`'s callee is written in place now, so it no longer measures this) |
+| a call through a value (stretch + carry), less the move | 120 + 40 | 170 | 214 | call-value less move |
+| entry, entry_instr | 113, 13 | 113, 13 (2026-12-22) | a call into an entry: +248 instructions (callee of one line), +190 (`sq`), -548 (20 operations): the line 310 - 37 an instruction still holds | micro-entries.tsv |
+| beside | 130 | 132 (363 instructions) | 383 instructions a call = 139 | beside as built (the body the call never begins in) against its stage b |
+| told StrEq: left, native | 27, 152 | 27, 152 | 19.1, 170 | str-eq |
+| told StrOrd | 23, 146 | 23, 146 | 22.4, 168 | str-lt |
+| told StrAdd | 120, 178 | 120, 178 | **80, 136** | str-add |
+| told ListAdd | 493, 642 | 493, 642 | **242, 310** | list-add |
+| told KeyGet | 55, 110 | 55, 110 | 41.6, 85 | map-get |
+| told KeySet | 85, 138 | 85, 138 | **67, 71** | map-set |
+| told MapMethod | 119, 149 | 119, 149 | 92, 132 | has less constant, move and plain |
+| begin + out, enter + out | 124 + 50, 137 + 50 | 174, 187 | not read again: both need the README's two trial builds (a call left to the VM's loop where a build carries it), and `enter.cig`'s callee is written in place now | |
+| guard, leave, held | 1, 280, 9,860 | (2026-12-20, from warmed profiles) | not read again here: they are of a profile's guesses | |
+| turns | 12 | fit | not fit again | |
+
+New statements (machine instructions a turn beyond the base loop: interpreter, machine code):
+| statement | program | interpreter | machine code | what it says |
+|---|---|---:|---:|---|
+| `a = sq(i)`, a small pull on numbers | call-small | 598.3 | 18.4 | written in place: 10 instructions over `a = i * i` itself (69.0, 8.0) |
+| `one(i)` | callf | 501.3 | 12.3 | the same: it was a stretch of 759 on 2026-12-22 |
+| `a = at(xs, i % 4)`, a pull that reads a list | call-list | 712.4 | 55.4 | written in place: 23 over `a = xs[i % 4]` (159.1, 32.1) |
+| `f = part(f)`, the pull is `x % 3.25` | call-leaves | 628.4 | **843.4** | a call in place whose function holds an instruction of the interpreter's: 490 over the stretch itself (99.1, 353.1), 215 over the whole call interpreted |
+| `w(xs, i)`, the pull has a loop of one turn | callf-stays | 1,144.6 | 1,259.7 | a callf that stays a call, carried: 82 units beyond the interpreter |
+| `if type_of(i) == "int" { a = i }` | type-check | 485.9 | **9.1** | callb.l and nej in the bytecode, one compare of a tag as machine code |
+| the same on a text (does not hold) | type-check-other | 393.0 | 7.2 | |
+| `xs.push(i)`, `ys.push(u)` | push, push-text | 383.4, 409.5 | 108.4, 118.5 | (256.6 on 2026-12-20) |
+| `a = rows[i % 4].x`, two shapes | shape-get | 278.9 | 85.5 | 8 over one shape (row-get 246.3, 77.4) |
+| `a = xs[i % 4]`, `List<Int>` declared | typed-list-get | 159.1 | 32.1 | the same as list-get with every instruction machine code |
+| `a = b.x`, a declared record | typed-field-get | 91.1 | 23.1 | the same as field-get |
+| `a = rows[i % 4].x`, `List<P>` | typed-row-get | 246.1 | 77.1 | the same as row-get |
+| `s = w[i % 4]`, a character of a text | char-get | 317.9 | **444.0** | no inline form covers a text: 126 worse as machine code; the plan weighs a getindex as an index form (10 against 30) |
+| `s = rows[i % 4][1]`, a text in a list | text-char | 415.2 | 563.4 | the same |
+
+As a build makes them (`results/micro-as-built-2026-12-26.tsv`), stage c over stage b in instructions: nine micro programs are slower built than as bytecode:
+beside 1.403 (a body beside a call that never begins in it: +383 a call), call-leaves 1.133, str-eq 1.104, str-lt 1.085, callf-stays 1.068
+(a loop of one turn entered at every call), text-char 1.043, list-add 1.035, char-get 1.022, empty 1.010 (25,000 instructions in 2.5 M).
+`view` and `stretch` get no machine code (1.000), `call-value` none. Everything else is 0.06 to 0.91.
+
+In short: **the interpreter's side has not moved; machine code got cheaper.** A plain instruction is half of what `native`
+says (1.5 for 3), an index, a field and a push are under their figures, a map written by a string is level with the interpreter where it
+was 53 units over, and three forms have no statement in the table at all: a call in place (10 to 23 instructions over the statement
+itself, against a call of 600), a check of a type (9 against 486), and a call in place that leaves (worse than the call).
+Where machine code is dearer than its figure: a mov of a text (15 for 2), a method of a map (40 for 25), a character of a text (no figure).
+
+### Function by function (`results/functions-2026-12-26.tsv`, `results/functions-cigo-2026-12-26.tsv`)
+
+47 programs (the 25 of cig's `bench/compute`, its six typed ports, the sixteen of cigar-script's `bench/systems`) and cigo's thirteen
+cases, each built as bytecode, as the plan makes it and with a body for every function; then once a function with the plan's choice
+for that function turned round (a trial build: a switch leaves one function's body out or adds the one `every` gives; the switch is not
+kept). Every row is held to the bytecode's output. Of 230 functions tried in the 47 programs, 10 are wrong by 1% of their program or more; of cigo's 96 bodies, one.
+
+- **Compute set and typed ports: the plan is right.** A body for every function is level or worse on all but `trees` (0.928) and `json`
+  (0.984): closures 1.142, dispatch 1.354, json-deep 1.119, lists 1.123, strbuild 1.296.
+- **Left, and a body wins:** ray-tracer `hit` 0.718, `trace` 0.912, `unit` 0.972; reverse-complement `flush_sequence` 0.844; a loop of
+  tail's top level (0.821 with every body); `trees` `check` 0.926; `json`'s top level 0.984.
+- **A body given, and it loses:** bench/systems' json `skip_space` 0.982, `parse_text` 0.986, `parse_value` 0.990 with the body left
+  out (loops that turn once or twice a call, in functions called for every value); `trees`' top level 0.983; cigo's
+  `hook_line_canonical` 0.981 in its two long hook cases.
+- **cigo is over its bytecode in all thirteen cases** (1.012 to 1.053 in instructions), and most of it is not the code: **a byte of
+  machine code costs 3.0 to 3.4 instructions at every start.** The plan's 544,064 bytes cost 1,748,107 in `--version`, a body for
+  every function's 10,181,824 bytes 30,718,531; hello with every body: 316,640 bytes, 1,013,963. The runtime reads the section and takes
+  its SHA-256 before it maps it (`read_image`, cig-script's `src/native.rs`). The plan weighs no bytes.
+
+### What keeps the three programs out
+
+The plan weighs these functions with the generator's own classes (a declared field is `Field(85)`, a call in place `Placed` at 213 to
+242 against 354 to 384 left): it is not short of knowledge.
+
+- **ray-tracer: a rule.** With no run seen, `of_a_line` turned every call in a function's straight code back into a carried call
+  (decision 0018), and decision 0022 made a declared profile count as no run. `hit` is straight code with three calls.
+- **tail and reverse-complement: the figure `view`.** Their loops read a list and then call something that ends the view (a text's
+  `len`, a map's `get`, a `push`), so a view is paid every turn: at 100 the loops lose, at the 17.4 a view measures they are planned
+  at 90 against 180 and at 199 against 275.
+- `trees`' `check` needs both.
+
+### The rule that is in (`Stands::told`, decision 0022 section 4)
+
+Under a declared profile, a function the profile has a record in keeps its line's calls in place. Tried over the 47 programs
+(`results/trial-sets-2026-12-26.tsv`, set `T`): ray-tracer **0.659** of the plan before it in instructions and 0.777 in cycles (0.666 of
+its bytecode, where it was 1.011), `hit` and `trace` with bodies, 89,760 bytes more; json of bench/systems 1,824 bytes more and level;
+every other program the same bytes. cigo and the compute set have no declared profile and cannot change.
+
+### The figures that are not changed, and why (`results/trial-sets-2026-12-26.tsv`)
+
+| set | wins (÷ the plan) | over the bar of 1% |
+|---|---|---|
+| `V`: view 17 | tail 0.821, reverse-complement 0.844 | regex-redux **1.168**, words **1.031**, hello (systems) 1.014, json (systems) 1.013 |
+| `M1`: `V` and stretch 106, index 28/7, field 18/7, push 94/38, quick 18, quick_call 27, call 162, beside 139 | the same; json (compute) 0.979, closures 0.945 | regex-redux 1.300, words 1.031, hello 1.015, json 1.013 |
+| `M2`: `M1` and native 2 | as `M1` | as `M1` |
+| `VT`, `M2T`: with the rule | ray-tracer 0.641, 0.617 | regex-redux 1.125, json 1.044, words 1.031; `M2T` binary-trees 1.163 |
+
+`view` at 100 is wrong as a cost and right as a guard. It stands in for three things the plan does not weigh:
+
+- **How few turns a loop makes a call.** regex-redux's 1.168 is one body: `match_here`'s `while end < len and takes(atom, text[end])`,
+  planned at 215 against 408 once a view is 17; with that one body left out the program is the plan's again. `turns` spreads entering
+  and leaving over 12 turns; this loop makes a few, in a function called for every place of the text. The three losing bodies of json
+  are the same shape.
+- **A read of a map where a list was guessed.** words counts with `counts[w]`, classed `Index(60)` with no record; as machine code that
+  read is 85 against 42 left. Charging the miss what it costs over a list's read (64 for 48) does not move the loop.
+- **Bytes.** hello's 1.014 is 13,408 bytes of loops in three `_cg_` helpers it never runs: 39 K instructions at a start of 2.8 M.
+
+So no figure moves on this date. What would let `view` move: a loop's turns from something better than one number, a told form or a
+proven type for a map's read, and a weight for a body's bytes at a start.
+
 ## Measured on 2026-12-23: how far a prediction is over the count
 
 `cig-cherry --auto` believes a saving that is more than `1 + E` times its cost. `E` was 0.57, the 90th percentile of the prediction's error either way. With the access forms `richards` saves 32.5 million instructions a run of 43.9, is predicted at 23.8, and was refused: 16 runs at 23.5 million are 376 million, against 1.57 times the 258 million of its compile.

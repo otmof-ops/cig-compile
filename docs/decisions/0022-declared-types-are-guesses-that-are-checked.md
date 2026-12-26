@@ -40,7 +40,7 @@ A profile a run recorded has a record wherever a run came, and the generator rea
 |---|---|---|
 | `calls.rs`, a division's quotient | with no recorded reader it is what the function gives back, and has the caller's type | not taken from the missing record: `is_given` asks whether a `ret` hands the quotient on. `x / 2 + 1` has no record where nobody declared `x` |
 | `body.rs`, `meets_others` (a field's form, decision 0020) | a field with no record met one shape or none, and gets no look for earlier shapes | not taken: a declared profile has no field record at all, and a field in a loop gets the look it has with no profile |
-| `body.rs` to `plan.rs`, `Asked::seen` | the module's runs are known, and a call in a function's straight code is written in place | not taken: nothing declared says how often anything runs |
+| `body.rs` to `plan.rs`, `Asked::seen` | the module's runs are known, and a call in a function's straight code is written in place | not taken: nothing declared says how often anything runs. But for a function it has a record in (`Stands::told`, below) |
 | `guess.rs`, the webs: a read with no record joins nothing | an unrecorded reader takes any value | the same, and right: a held register is compared where it is made, and an unrecorded reader reads that same value |
 | `guess.rs`, `held_webs`: each guarded definition must reach a recorded read on every way | else the web is not held | the same. It costs speed only: with fewer records fewer registers are held |
 | `guess.rs` `pair`, `given`, `negated`, `indexed`; `plan.rs` `told` | no record, no guess, nothing told | the same |
@@ -48,6 +48,8 @@ A profile a run recorded has a record wherever a run came, and the generator rea
 | `marks.rs` | no mark, nothing taken away | the same |
 | `paths.rs` | reads no record | |
 | `pays.rs` (the adaptive tier's weighing, never the build's) | a loop with no sample has no volume and does not pay | never handed a declared profile |
+
+**A function with a record keeps its line's calls in place** (cig-compile#171). Turned off whole, the third row left a typed program's hot functions on bytecode. A ray tracer's `hit` is 49 instructions of straight code with three calls of functions on records, each weighed at 213 to 242 in place against 354 to 384 left, and each was turned back into a carried call because no run was seen. A declared record doesn't say how often a function runs, and doesn't have to: it says what the function and its callees are compiled from, which is what a call's weight in place is made of. So `Stands::told` is `frames.declared && !sites.is_empty()`, and a line keeps its `Placed` calls where `seen` or `told`. A function the profile has no record in stands as with no profile, which is the case this section guards. Measured on the 47 programs of `docs/research/data/plan-costs` ("Measured on 2026-12-26"): ray-tracer takes 0.659 of the instructions it took and 0.777 of the cycles, with 89,760 bytes more machine code; `json` has 1,824 bytes more and is level; the six typed ports, the compute programs and cigo are the same programs byte for byte.
 
 `a_declared_profile_says_nothing_where_it_has_no_record` (`src/declared.rs`) holds the three that are not taken: where no compiled function has a record, the section compiled as declared is the one no profile gives, byte for byte, and the same records read as a run's change the code.
 
