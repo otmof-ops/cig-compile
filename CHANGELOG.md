@@ -18,6 +18,11 @@ project follows semantic versioning.
     compiler by itself, which the suite asks of cig; its log says where it
     starts none.
   - Tests and CI: nothing a build or a program does is changed.
+- **`cig-cherry` is released for macOS and for Windows** (otmof-ops/cig-script#349):
+  `cig-cherry-<version>-macos-aarch64`, `-macos-x86_64` and
+  `-windows-x86_64.exe`, each with its `.sha256` and its attestation, beside
+  the two for Linux. `cig cherry warm` on those systems, and a run that warms
+  its script by itself, start that file.
 - **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
   decision 0024), as on x86-64: on Linux and on Apple silicon. Of 76 built
   programs 49 are faster than with Cranelift on a Neoverse N2 and none is

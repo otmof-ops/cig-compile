@@ -192,8 +192,11 @@ each with a `.sha256`), the `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`
 and the SBOM beside them; they are what the installer reads.
 
 **`cig-cherry`,** the compiler `cig cherry warm` starts, is an asset of its
-own since 0.6.0, `cig-cherry-<version>-<machine>`, for the two machines cig
-loads native code on: Linux on x86-64 and aarch64. cig looks for it on `PATH`
+own, `cig-cherry-<version>-<machine>` (with `.exe` for Windows), for every
+machine cig loads native code on: Linux on x86-64 and aarch64 since 0.6.0,
+and macOS on both and Windows on x86-64 from the release after it. A run
+that warms its script by itself starts it too, so that happens where this
+file is. cig looks for it on `PATH`
 and then in the `bin` folder of its home, and it works with the one cig its
 release pins (`cig-cherry --versions` names it). ciginstaller does not
 install it yet
