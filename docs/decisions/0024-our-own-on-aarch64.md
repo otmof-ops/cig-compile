@@ -18,7 +18,7 @@ Everything here ran on GitHub's ARM machines (`ubuntu-24.04-arm`, four cores). T
 ### Correct
 
 - **The differential suite, with both back ends on every row**, in CI on that machine: every script of the corpora and the generated programs, as decision 0016 says it for x86-64, and every `.cigar` program of CigarScript's own corpora. None differs. So do the tests of the bodies, the generator, the command line and the compiler's own program.
-- **Random functions of the IR, for HOURS CPU hours: UNITS units, and none differs.** Each is compiled, run and held to the interpreter of the IR: what it returns, what it leaves in memory, and every call it makes. One process in four gave every variable of straight code a register, which few functions ask for by themselves. (As many ran before variables shared registers, 289,500,000, and none differed there either.)
+- **Random functions of the IR, for hours, on ARM machines, and none may differ.** Each is compiled, run and held to the interpreter of the IR: what it returns, what it leaves in memory, and every call it makes. One process in four gives every variable of straight code a register, which few functions ask for by themselves. Before variables shared registers 289,500,000 units ran in 21 CPU hours and none differed. The code as it is now had as long a run before the switch went in.
 
 To be 95% sure that what is left is rarer than one in ten million, thirty million have to pass.
 
