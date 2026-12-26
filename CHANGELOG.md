@@ -5,6 +5,16 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The Linux releases for ARM are loaded at another address each time**
+  (otmof-ops/cig-script#339; cig's decision 0026). `cigcompile` and
+  `cig-cherry` for 64-bit and 32-bit ARM Linux lay at a fixed address, where
+  every other release is position-independent: Rust links a static program
+  that way for x86-64 only. `ci/static-pie.sh` links theirs, and a release
+  reads each Linux build's own bytes for it.
+- **The speed gate times what ships**: the static runtime, with the allocator a
+  release has, and each round from files written anew. It timed a build nobody
+  has, which was 11% slower on `maps` for a reason no release had
+  (otmof-ops/cig-script#406).
 - **cig's own back end has a name: cig Flint** (otmof-ops/cig-script#339, step
   4d). It's asked for by it, `--backend flint` or `CIG_BACKEND=flint`, and
   `cigcompile targets`, a program's record, `cig-cherry --versions` and the
