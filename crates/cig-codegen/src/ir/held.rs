@@ -1242,7 +1242,7 @@ fn by_hand() -> Vec<Vec<Function>> {
 }
 
 /// How many of [`by_hand`]'s units [`short_lives`] makes, the last ones.
-const SHORT_LIVES: usize = 10;
+const SHORT_LIVES: usize = 11;
 
 /// A loop of nine turns for the functions below: `turns` counts them, `sum`
 /// is what the function gives back, and `body` fills the turn from the block
@@ -1380,6 +1380,31 @@ fn short_lives() -> Vec<Vec<Function>> {
         add_to(b, sum, now);
         let next = b.ins().iadd(now, params[1]);
         let next = b.ins().iadd(next, t);
+        b.def_var(one, next);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // What was read of a variable is given back on a way out of the loop, and
+    // a cold way, whose code lies behind that one's, writes it to another
+    // variable. That is its last use there, whatever the way out used it for:
+    // one register, and that write is no code.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        // The first turn reads what nothing wrote: zero.
+        let was = b.use_var(one);
+        let (out, on) = (b.create_block(), b.create_block());
+        let c = b.ins().icmp_imm_s(IntCC::Equal, t, 2);
+        b.ins().brif(c, out, on);
+        b.switch_to_block(out);
+        b.ins().return_(&[was]);
+        b.switch_to_block(on);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 5, two, other, was);
+        let now = b.use_var(two);
+        add_to(b, sum, now);
+        let next = b.ins().iadd(now, t);
+        let next = b.ins().imul_imm_s(next, 1_000_003);
         b.def_var(one, next);
         let last = b.create_block();
         b.ins().jump(last, &[]);
@@ -1556,7 +1581,7 @@ fn short_lives() -> Vec<Vec<Function>> {
 }
 
 /// The functions by hand of [`short_lives`] are what they say they are, on
-/// both machines: in the first three two variables have one register in the
+/// both machines: in the first four two variables have one register in the
 /// loop, and in the last five, where the lives meet by a value alone, none
 /// have; and what a block took is a variable's in the two that have such.
 #[test]
@@ -1568,13 +1593,13 @@ fn the_functions_by_hand_have_short_lives() {
             .iter()
             .map(|unit| crate::flint::shared_registers(&unit[0], arch))
             .collect();
-        assert_eq!(shared, [1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
+        assert_eq!(shared, [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
     }
     let taken: Vec<usize> = own
         .iter()
         .map(|unit| crate::flint::taken(&unit[0]))
         .collect();
-    assert_eq!(taken, [0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(taken, [0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
 }
 
 /// What the product asks for code, as a back end of its own: a function our
@@ -1605,7 +1630,7 @@ impl Backend for ToKeep {
 #[test]
 fn a_refused_function_is_an_error_here_and_code_for_the_product() {
     let units = by_hand();
-    let apart = &units[units.len() - SHORT_LIVES + 5..];
+    let apart = &units[units.len() - 5..];
     let numbered = || {
         apart
             .iter()
@@ -1770,6 +1795,30 @@ fn flint_does_what_the_ir_says() {
 #[test]
 fn straight_code_in_registers_does_what_the_ir_says() {
     crate::flint::with_registers_everywhere(|| does_what_the_ir_says(&flint()));
+}
+
+/// Flint refuses no function, for either machine: both are asked whichever
+/// one this is, because a refusal comes while the code is made and nothing of
+/// it has to run. What it makes is held to the IR above, for the machine the
+/// tests run on alone.
+#[test]
+fn flint_makes_every_unit_for_both_machines() {
+    let units = number("CIG_IR_UNITS", 400);
+    let from = number("CIG_IR_FROM", 0);
+    let all = || {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let flint = crate::flint::Flint::new(arch);
+            for n in from..from + units {
+                for (at, f) in random::unit(n).iter().enumerate() {
+                    if let Err(what) = flint.compile(f) {
+                        panic!("{arch:?}, unit {n}, function {at}: {what}");
+                    }
+                }
+            }
+        }
+    };
+    all();
+    crate::flint::with_registers_everywhere(all);
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and

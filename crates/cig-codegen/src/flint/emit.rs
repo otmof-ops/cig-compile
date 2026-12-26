@@ -1088,6 +1088,25 @@ impl Making<'_> {
             };
             done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
         }
+        #[cfg(test)]
+        self.all_uses_done(block)?;
+        Ok(())
+    }
+
+    /// Each use the block counted ([`Making::count_uses`]) is done at its end.
+    /// One that is not would have a block made later take the value for one
+    /// that is still needed. Nothing is wrong with the code then, but that
+    /// block keeps it, and may refuse to write over it ([`together`]).
+    #[cfg(test)]
+    fn all_uses_done(&self, block: Block) -> Result<(), Defect> {
+        for at in self.f.steps_of(block).filter(|at| !self.known.idle[*at]) {
+            let step = self.f.step(at).0;
+            let mut left = None;
+            step.each_use(|v| left = left.or((self.here[v.index()] > 0).then_some(v)));
+            if let Some(v) = left {
+                return Err(format!("step {at}, {step:?}: a use of {v:?} is never done"));
+            }
+        }
         Ok(())
     }
 
@@ -1551,6 +1570,9 @@ impl Making<'_> {
             .into_iter()
             .partition(|(_, from)| matches!(from, Place::Int(_)));
         self.moves(moves)?;
+        for v in with {
+            self.used(*v);
+        }
         for (r, from) in known {
             self.part();
             match from {
