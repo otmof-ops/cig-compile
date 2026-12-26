@@ -101,6 +101,8 @@ By the count above such a way takes 40 bytes and a stub of 10, where it takes ab
 
 A way aside is its arguments then, and a call or two. The size is 0.43 of Cranelift's, what the data was estimated to give. It is code like the rest, so whatever walks through a stack, takes a sample or reads a listing has nothing to learn.
 
+**Amended 2026-12-26: in a loop only a long run is called.** What the generator calls cold is not always seldom. A list of records takes three ways aside for every element: the register that held the last one owns memory and is given back, the element is handed over, and its fields are looked for anew. Each was a few pieces of runs, and a turn of `bench/typed/records.cigar` made five calls and five returns for them: 1.15 of Cranelift's cycles on one processor, 1.19 on another, and 0.97 with no run called at all. A run that lies in a loop is called now only where it has 24 bytes, about what the call and the return take. The scripts' code grows by 3.0% for it (by 1.2% at 16 bytes, where `records` keeps a quarter of its calls, and by 19% with nothing in a loop called). What stays is the generator's: a way that every turn takes is not a cold one, and with a declared list of records it could know.
+
 ### 6. Own encoders
 
 About 60 instructions a machine, one function for each shape. They are tested against tables that an assembler made once, every register in every place and the edges of every immediate, and that are checked in. No crate for encoding ships.
