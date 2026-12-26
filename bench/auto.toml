@@ -44,8 +44,9 @@
 # GitHub's two machines (an AMD EPYC and a Neoverse N2), and a row is
 # written or widened from those runs since: aarch64's of 2026-12-23, and of
 # 2026-12-26 `closures`, `dispatch`, `spectral` and `regex-ish`, whose
-# `cig run` had become faster than a build and than a compiled program. A
-# row of one processor alone has `arch`.
+# `cig run` had become faster than a build and than a compiled program, and
+# `mandel`, whose compiled program had become short enough for the start to
+# show. A row of one processor alone has `arch`.
 #
 # WHAT THE THREE RUNS SAID. By the geometric mean of the ratio to each one's
 # best path, over the 22 programs that do not live on the disk, `cig run` was
@@ -101,6 +102,14 @@ arch = "aarch64"
 cig = "main"
 most = 1.4  # measured 1.13, on GitHub's arm64 runner in one run
 cause = "the start of `cig run` against a compiled program's: 3.2 ms and 2.8, both on native code. `warmed` is where `run` is (3.0 ms)"
+
+[[gap]]
+side = "run"
+program = "mandel"
+arch = "aarch64"
+cig = "main"
+most = 1.4  # measured 1.12, on GitHub's arm64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 4.2 ms and 3.8, both on native code. `warmed` is where `run` is (4.2 ms). Counted on x86-64, the two differ by 0.7 M instructions, 0.6 M of them in the kernel, and 49 page faults, and so do `loop`'s and `fib`'s two sides"
 
 [[gap]]
 side = "run"
