@@ -1,6 +1,6 @@
 name: differential-random
 
-# #7: every night a thousand programs nobody wrote run under cig and as
+# #7: every night a thousand programs nobody wrote (540 on Linux) run under cig and as
 # programs, from a new seed each night, on three systems that share it,
 # a thousand typed ones, whose arithmetic sits in functions stage c
 # compiles to native code, a thousand nested ones, which read and
@@ -15,12 +15,16 @@ name: differential-random
 #
 # A system's programs are compared in parts, a job each with its share of
 # the seeds: one job compared them one after another for 3 to 5.7 hours,
-# within 18 minutes of the limit of six on Windows (#119). Linux and macOS
-# have four parts of 250 and Windows eight of 125: with four, a Windows part
-# took 56 to 79 minutes over fourteen nights and three ran into the limit;
-# with eight, about 40. The suite also compares its cases side by side
-# (DIFF_JOBS; unset, one a core). No job is to pass 90 minutes: the step
-# that compares fails at 80, and the job stops at 90.
+# within 18 minutes of the limit of six on Windows (#119). macOS has four
+# parts of 250 and Windows eight of 125: with four, a Windows part took 56 to
+# 79 minutes over fourteen nights and three ran into the limit; with eight,
+# about 40. Linux has six parts of 90 on each of its two machines. A program is
+# built there by two back ends, from four kinds of profile and with a body for
+# every function, some twenty builds where it was three when its parts held
+# 250, and all four parts of 2026-12-25 ran into the limit with nothing found.
+# The suite also compares its cases side by side (DIFF_JOBS; unset, one a
+# core). No job is to pass 90 minutes: the step that compares fails at 80, and
+# the job stops at 90.
 #
 # A part no runner took (cancelled with no steps: GitHub's capacity, most
 # often for macOS) is run again, at most twice, by differential-random-rerun.yml,
@@ -31,8 +35,8 @@ on:
   workflow_dispatch:
     inputs:
       count:
-        description: programs to run
-        default: "1000"
+        description: programs to run on each machine (none, the night's own numbers)
+        default: ""
 
 permissions:
   contents: read
@@ -60,20 +64,19 @@ jobs:
         #            so about 39 a part (32 to 46 for the range seen).
         #   macOS    four, 12 to 32 minutes a part. The account runs five
         #            macOS jobs at once.
-        #   Linux    four on each of its two machines, 17 to 31 minutes a part.
-        # Twenty jobs start together, which is what the account runs at once.
+        #   Linux    six on each of its two machines, about 60 minutes a part by
+        #            what CI's legs take (100 random programs 25 minutes, 100
+        #            typed 16, 60 that nest and 60 that call 15, 120 of the
+        #            other two kinds 28).
+        # `count` is a night's programs of each kind on that machine.
         include:
-          - { os: ubuntu-latest, parts: 4 }
-          - { os: ubuntu-24.04-arm, parts: 4 }
-          - { os: macos-latest, parts: 4 }
-          - { os: windows-latest, parts: 8 }
+          - { os: ubuntu-latest, parts: 6, count: 540 }
+          - { os: ubuntu-24.04-arm, parts: 6, count: 540 }
+          - { os: macos-latest, parts: 4, count: 1000 }
+          - { os: windows-latest, parts: 8, count: 1000 }
         exclude:
-          - { os: ubuntu-latest, part: 5 }
-          - { os: ubuntu-latest, part: 6 }
           - { os: ubuntu-latest, part: 7 }
           - { os: ubuntu-latest, part: 8 }
-          - { os: ubuntu-24.04-arm, part: 5 }
-          - { os: ubuntu-24.04-arm, part: 6 }
           - { os: ubuntu-24.04-arm, part: 7 }
           - { os: ubuntu-24.04-arm, part: 8 }
           - { os: macos-latest, part: 5 }
@@ -105,7 +108,7 @@ jobs:
           # Each store those builds leave out is held to the frame.
           DIFF_AUDIT: "1"
           SEED: ${{ github.run_id }}
-          COUNT: ${{ inputs.count || '1000' }}
+          COUNT: ${{ inputs.count || matrix.count }}
           PART: ${{ matrix.part }}
           PARTS: ${{ matrix.parts }}
         run: |
