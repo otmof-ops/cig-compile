@@ -11,6 +11,12 @@ name: bench-gate
 # What each program executes is counted too (`bench --count`). A row over the
 # limit that does no more work than main's lies otherwise in memory, and is said
 # and not gated.
+#
+# What is timed is what ships: the static runtime, with the allocator a release has.
+# On glibc's, whose large blocks come from the system one by one, a map's new index
+# cost `maps` 11% that no release had (#174, otmof-ops/cig-script#406). And each round
+# runs files of its own, written anew: where a file comes to lie in memory is worth up
+# to 9% for as long as it lies there (#161).
 on:
   pull_request:
     branches: [main]
@@ -28,6 +34,8 @@ env:
   # behind it, and one that is the same to the last byte then lies otherwise within its lines: the
   # tree-walker's `closures` was 5% slower twice (#161), by the same instructions.
   RUSTFLAGS: "-C llvm-args=-align-all-functions=6"
+  RUNTIME: x86_64-unknown-linux-musl
+  CC_x86_64_unknown_linux_musl: musl-gcc
   # The fast set: each runs in well under half a second interpreted.
   FAST: "hello,loop,fib,strings,maps,lists,json,csv,closures,dispatch,words,regex-ish,json-deep,strbuild,startup-0,startup-1,startup-10"
   ROUNDS: "3"
@@ -43,16 +51,22 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: main-src
       - name: Install Rust (pinned by rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$RUNTIME"
+      - name: musl C toolchain (cig builds C on musl, zstd and mimalloc)
+        run: bash ci/musl-tools.sh
       - name: build this pull request
         run: |
-          cargo build --release --bin cigcompile --bin cig-runtime
+          cargo build --release --bin cigcompile
+          cargo build --release --bin cig-runtime --target "$RUNTIME"
           cargo build --release --bin cig-runtime --features alloc-count --target-dir target-alloc
       - name: build main
         id: main
         shell: bash
         run: |
-          cargo build --release --manifest-path main-src/Cargo.toml --target-dir main-src/target --bin cigcompile --bin cig-runtime
+          cargo build --release --manifest-path main-src/Cargo.toml --target-dir main-src/target --bin cigcompile
+          cargo build --release --manifest-path main-src/Cargo.toml --target-dir main-src/target --bin cig-runtime --target "$RUNTIME"
           # Before this gate landed, main has no `--against`: there is
           # nothing to compare with, and the job says so rather than pass.
           if main-src/target/release/cigcompile bench --help | grep -q -- '--against'; then
@@ -69,18 +83,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir rounds
+          main_cig="main-src/target/$RUNTIME/release/cig-runtime" pr_cig="target/$RUNTIME/release/cig-runtime"
           # What a program executes hardly varies: one count of each side, beside its rounds. Where main
           # cannot count yet, this side counts main's `cig`; a compiled program of main's needs main's
           # compiler, so those rows have no count then.
           sudo apt-get update -qq && sudo apt-get install -y -qq valgrind > /dev/null
           count() { "$1" bench --only "$FAST" --runs 1 --json --count "$(command -v valgrind)" --runtime "$2"; }
           if main-src/target/release/cigcompile bench --help | grep -q -- '--count'; then
-            count main-src/target/release/cigcompile main-src/target/release/cig-runtime > rounds/main-0.json
+            count main-src/target/release/cigcompile "$main_cig" > rounds/main-0.json
           else
-            count target/release/cigcompile main-src/target/release/cig-runtime |
+            count target/release/cigcompile "$main_cig" |
               jq 'del(.programs[].compiled)' > rounds/main-0.json
           fi
-          count target/release/cigcompile target/release/cig-runtime > rounds/pr-0.json
+          count target/release/cigcompile "$pr_cig" > rounds/pr-0.json
           for r in $(seq 1 "$ROUNDS"); do
             # Allocation counts do not vary: one round has them.
             if [ "$r" = 1 ]; then
@@ -92,10 +107,12 @@ jobs:
             # Each side's programs run on the cig of its own source. On cig's release one side's could
             # be stage a programs and the other's not, where the pin is ahead of it (E1012), and a
             # slower cig would not be seen before its release.
+            cp "$main_cig" "rounds/main-cig-$r"
+            cp "$pr_cig" "rounds/this-cig-$r"
             # shellcheck disable=SC2086
-            main-src/target/release/cigcompile bench --only "$FAST" --runs 5 --json --runtime main-src/target/release/cig-runtime $main_alloc > "rounds/main-$r.json"
+            main-src/target/release/cigcompile bench --only "$FAST" --runs 5 --json --runtime "rounds/main-cig-$r" $main_alloc > "rounds/main-$r.json"
             # shellcheck disable=SC2086
-            target/release/cigcompile bench --only "$FAST" --runs 5 --json --runtime target/release/cig-runtime $pr_alloc > "rounds/pr-$r.json"
+            target/release/cigcompile bench --only "$FAST" --runs 5 --json --runtime "rounds/this-cig-$r" $pr_alloc > "rounds/pr-$r.json"
           done
       - name: the gate
         if: steps.main.outputs.gated == '1'

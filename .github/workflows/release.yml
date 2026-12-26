@@ -181,10 +181,21 @@ jobs:
             done
             sleep $((i * 15))
           done
+      # rustc links a static program for ARM Linux at a fixed address; ci/static-pie.sh links one that
+      # may lie anywhere, as the other systems' do (cig's decision 0026; Cross.toml has it for armv7).
+      - name: this target is linked by ci/static-pie.sh
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        shell: bash
+        run: |
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$GITHUB_WORKSPACE/ci/static-pie.sh" >> "$GITHUB_ENV"
+          echo "CIG_STATIC_PIE_CC=cc" >> "$GITHUB_ENV"
       - run: ${{ matrix.tool }} build --release --bin cigcompile --target ${{ matrix.target }}
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+      - name: a Linux build is loaded at another address each time
+        if: contains(matrix.target, 'linux')
+        run: python3 ci/check-static-pie.py "target/${{ matrix.target }}/release/cigcompile"
       - name: name and checksum the asset
         shell: bash
         run: |
@@ -218,6 +229,9 @@ jobs:
             *-linux-musl) export CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc ;;
           esac
           cargo build --release --bin cig-cherry --target ${{ matrix.target }}
+          case "${{ matrix.target }}" in
+            *-linux-musl) python3 ci/check-static-pie.py "target/${{ matrix.target }}/release/cig-cherry" ;;
+          esac
           name="cig-cherry-${GITHUB_REF_NAME//\//-}-${{ matrix.asset }}${{ matrix.ext }}"
           cp "target/${{ matrix.target }}/release/cig-cherry${{ matrix.ext }}" "$name"
           if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
