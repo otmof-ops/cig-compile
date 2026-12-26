@@ -18,6 +18,11 @@ project follows semantic versioning.
     compiler by itself, which the suite asks of cig; its log says where it
     starts none.
   - Tests and CI: nothing a build or a program does is changed.
+- **`cig-cherry` is released for macOS and for Windows** (otmof-ops/cig-script#349):
+  `cig-cherry-<version>-macos-aarch64`, `-macos-x86_64` and
+  `-windows-x86_64.exe`, each with its `.sha256` and its attestation, beside
+  the two for Linux. `cig cherry warm` on those systems, and a run that warms
+  its script by itself, start that file.
 
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
