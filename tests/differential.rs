@@ -8,7 +8,8 @@
 //!
 //! `CIGSCRIPT_SRC` names the checkout (the version cigcompile pins; checked).
 //! The interpreter is this build's `cig-runtime`: `cig` of that version.
-//! `DIFF_FILTER=<text>` runs only the cases whose name holds it.
+//! `DIFF_FILTER=<text>` runs only the cases whose name holds it. A run that
+//! compares nothing fails, whatever left it nothing to compare.
 //! Without `CIGSCRIPT_SRC` the suite says so and passes: CI always sets it.
 //! `DIFF_AS=cigar` builds each script as a mild `.cigar` file (the same text,
 //! named `.cigar`, cigar-script#7) and holds the program to the same
@@ -976,6 +977,18 @@ fn suite() {
             "{stopped} command(s) still ran at the limit of {} seconds and were stopped",
             LIMIT.as_secs()
         ));
+    }
+    // A filter that no name holds, or a corpus that is not there, leaves a
+    // run in which nothing differs because nothing was compared.
+    if tally.passed == 0 && tally.failed.is_empty() {
+        tally.failed.push(if tally.skipped.is_empty() {
+            format!("nothing was compared: no case's name holds {filter:?} (DIFF_FILTER)")
+        } else {
+            format!(
+                "nothing was compared: all {} cases were skipped",
+                tally.skipped.len()
+            )
+        });
     }
     // The typed programs are what holds native code to the tree-walker.
     // A build that stopped making any would leave them comparing stage b

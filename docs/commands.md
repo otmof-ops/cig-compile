@@ -229,8 +229,8 @@ this one:
 ```
 x86_64-unknown-linux-musl        linux-x86_64     stage C  flint or cranelift  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
 aarch64-unknown-linux-musl       linux-aarch64    stage C  flint or cranelift  run on its own runner
-armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
-aarch64-apple-darwin             macos-aarch64    stage B                      run on its own runner  no box (E777, E763)
+armv7-unknown-linux-musleabihf   linux-arm        stage B                      built, not run
+aarch64-apple-darwin             macos-aarch64    stage B  flint or cranelift  run on its own runner  no box (E777, E763)
 ...
 ```
 
