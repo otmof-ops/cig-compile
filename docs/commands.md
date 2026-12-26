@@ -244,9 +244,9 @@ built and not run where there is no runner), and what a program there
 lacks (`no box` on every target that isn't Linux; see [how it
 works](how-it-works.md#the-box-is-linuxs)).
 
-The stage is `C` where a program loads native code (Linux on x86-64
-and aarch64) and its runtime runs stage `c` programs, and `B`
-everywhere else. For this machine the runtime is the one a build here
+The stage is `C` where a program loads native code (Linux and macOS on
+x86-64 and aarch64, Windows on x86-64) and its runtime runs stage
+`c` programs, and `B` everywhere else. For this machine the runtime is the one a build here
 would use; for every other machine, and for this one when a build
 would fetch, it is cig's release of the pinned version. cig 1.26.0's
 release runs stage `c`; a runtime found here that does not makes this
