@@ -249,6 +249,11 @@ jobs:
             Windows)
               mkdir -p "$RUNNER_TEMP/suite"
               new=$(cygpath -w "$RUNNER_TEMP/suite")
+              # A folder on the work drive lets every user add files to it, and a run starts a
+              # compiler by itself only from a place nobody else can write (cig-script's decision
+              # 0024). So this one is this user's, the system's and the administrators'.
+              MSYS_NO_PATHCONV=1 icacls "$new" /inheritance:r /grant:r "$USERNAME:(OI)(CI)F" \
+                "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
               ;;
             macOS)
               # 3 GiB, counted in sectors of 512 bytes. Memory is taken as the disk is written:
