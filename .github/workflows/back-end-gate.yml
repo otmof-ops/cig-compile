@@ -26,7 +26,7 @@ on:
         description: "random functions for so many minutes on each machine (0: none)"
         default: "0"
   push:
-    branches: [probe/back-ends]
+    branches: ["probe/back-ends*"]
 
 permissions:
   contents: read
@@ -36,15 +36,18 @@ env:
 
 jobs:
   compare:
-    name: both back ends (${{ matrix.os }})
+    name: both back ends (${{ matrix.os }}, ${{ matrix.n }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, n: 1 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, n: 2 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, n: 1 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, n: 2 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, n: 3 }
     env:
       BIN: target/${{ matrix.target }}/release
       TARGET: ${{ matrix.target }}
@@ -103,7 +106,7 @@ jobs:
           cat back-ends.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: back-ends-${{ matrix.os }}
+          name: back-ends-${{ matrix.os }}-${{ matrix.n }}
           path: |
             back-ends.json
             back-ends.md
@@ -137,7 +140,7 @@ jobs:
       - name: functions, until the time is up
         shell: bash
         env:
-          MINUTES: ${{ inputs.minutes || '320' }}
+          MINUTES: ${{ inputs.minutes || '150' }}
           FIRST: ${{ matrix.first }}
           RUN: ${{ github.run_number }}
         run: |
