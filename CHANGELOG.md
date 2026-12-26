@@ -5,6 +5,19 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
+  decision 0024), as on x86-64: on Linux and on Apple silicon. Of 76 built
+  programs 49 are faster than with Cranelift on a Neoverse N2 and none is
+  slower, 41 are faster on a Neoverse V3, and the mean is 0.95 and 0.96 of the
+  time; programs with declared types take 0.93 and 0.92. Compiling takes 0.67
+  and 0.65. `--backend cranelift` is still there.
+- **A variable that lives for a few instructions has a register** (decision
+  0011, section 4). A loop gave each register to one variable for all of its
+  turn, so values made and used at once went through the stack: 81 words a turn
+  in `nbody`, 9 now. Variables that are never wanted at the same place share a
+  register, and one that no call finds alive may have a register calls use. On
+  a Neoverse V3 `nbody` went from 1.21 of Cranelift's time to 0.92. On x86-64
+  it executes 2.8% fewer instructions, the typed one 4.8%.
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop
