@@ -5,6 +5,35 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
+  #144, O6; decision 0023). A build makes machine code for Windows on
+  x86-64 and for both Macs, where it made a stage `b` program: a hot loop
+  runs there as it does on Linux. The machine code is the same bytes on
+  every system of a processor. `--stage c` for those targets is no longer
+  refused, a build with no `--stage` makes it wherever the runtime runs it
+  (cig's next release will; 1.26.0's does on Linux), and `cigcompile
+  targets` says so. Windows on ARM, `universal2-apple-darwin`, 32-bit ARM
+  and FreeBSD stay at stage `b`.
+  - A function with a frame of exactly a page touches it before it is
+    taken, as larger ones did: on Windows a page of the stack that is
+    stepped over is a fault.
+  - The suite asks every stage `c` program whether it loaded its machine
+    code, and fails where most didn't. A runtime that loads none runs the
+    bytecode and says the same things, so comparing alone couldn't tell.
+- **A typed function's straight code has its calls written in place** (#171;
+  decision 0022, section 4). With no run seen, a call outside a loop was always
+  a carried call, so a function such as a ray tracer's `hit` (three calls of
+  small functions on records and no loop) got no machine code at all. Where a
+  `.cigar` file's declared types give the function a record, the plan now
+  weighs those calls as the callee's instructions, as it does with a run's
+  profile. A function no declared type reaches, and every `.cig` script, is
+  planned as before.
+  - The systems set's ray-tracer runs in 0.66 of the instructions and 0.78 of
+    the cycles; its machine code grows from 16 KB to 106 KB. Of 46 other
+    programs measured one changes (1,824 bytes, the same speed).
+  - The plan's cost figures were measured again on this generator
+    (`docs/research/data/plan-costs`, "Measured on 2026-12-26"). None is
+    changed: the one that is far off, `view`, cannot move alone.
 - **A `.cigar` file's declared types reach the back end, as guesses that are
   checked** (otmof-ops/cig-script#339, steps C2 and C3; #34, S5; decision
   0022). A program a build makes has no runs behind it, so its machine code

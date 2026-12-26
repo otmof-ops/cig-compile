@@ -786,7 +786,12 @@ fn bodies_knowing(
             &target,
             mode,
             rule,
-            Stands { top, runs, seen },
+            Stands {
+                top,
+                runs,
+                seen,
+                told: frames.declared && !sites.is_empty(),
+            },
             &sites,
             &marks,
             &worth_it,
@@ -996,6 +1001,7 @@ pub fn built_from(
                         top,
                         runs: false,
                         seen: profile.is_some(),
+                        told: false,
                     };
                     lay_out(f, &flow, mode, rule, stands, &records.sites(func), &marks)
                         .ok()
@@ -1413,6 +1419,11 @@ struct Stands {
     /// a record wherever a run came. A profile of declared types is not
     /// one ([`Frames::declared`]).
     seen: bool,
+    /// A profile of declared types has a record in this function: its
+    /// operands are declared, and what its body is compiled from is what
+    /// the plan weighs ([`plan::Asked::told`]). A function such a profile
+    /// has no record in stands as with no profile.
+    told: bool,
 }
 
 /// Lay one function out ([`Laid`]): everything of its build that is
@@ -1443,6 +1454,7 @@ fn lay_out(
         // the tests then run both ways of making one on every script.
         carry: mode != Mode::Checked,
         seen: stands.seen,
+        told: stands.told,
     };
     let guards = known.guards(&code);
     let held = plan::Held {
@@ -7356,6 +7368,7 @@ mod scratch {
             top: false,
             runs: false,
             seen: false,
+            told: false,
         };
         let laid = lay_out(f, &flow, mode, Rule::Every, stands, &sites, &marks).expect("lays out");
         let types = typed::infer_with(f, &flow, seeds);
@@ -7396,6 +7409,7 @@ mod scratch {
             top: false,
             runs: false,
             seen: false,
+            told: false,
         };
         let laid = lay_out(
             &f,

@@ -142,10 +142,11 @@ name that shows as it is.
 
 ```
 error[E1011 usage]: tool.cig cannot be a stage c program: native code is built
-  for Linux on x86-64 and aarch64, not for aarch64-apple-darwin
-  = hint: leave out --stage c: a build for aarch64-apple-darwin makes a stage b
-    program, the fastest there is for it, or a stage a program from a script
-    that does not lower
+  for Linux and macOS on x86-64 and aarch64 and for Windows on x86-64, not for
+  aarch64-pc-windows-msvc
+  = hint: leave out --stage c: a build for aarch64-pc-windows-msvc makes a
+    stage b program, the fastest there is for it, or a stage a program from a
+    script that does not lower
 ```
 
 `--stage c` asks for native code, and the build makes it or stops:
@@ -153,16 +154,19 @@ it never hands back a stage `b` program in its place. Nothing was
 written, and a program already at `--out` is as it was. There are two
 causes, and the message says which.
 
-**The target loads no native code.** Native code is built for Linux on
-x86-64 and aarch64; the message names the target (macOS, Windows,
-FreeBSD, 32-bit ARM). No runtime changes that, and this refusal comes
+**The target loads no native code.** Native code is built for Linux and
+macOS on x86-64 and aarch64, and for Windows on x86-64; the message names
+the target (Windows on ARM, `universal2-apple-darwin`, FreeBSD, 32-bit
+ARM). No runtime changes that, and this refusal comes
 before any runtime is fetched. Leave out `--stage c`: the build makes
 the stage `b` program, which is the fastest there is for that machine.
 
 **The runtime runs no stage `c` program.** A cig says in its own bytes
-which stages it runs. cig 1.26.0's release runs all three on Linux, so
-this is a cig of your own, given with `--runtime` or found on this
-machine, and the message says which. Pass cig's release instead
+which stages it runs. cig 1.26.0's release runs all three on Linux and
+the first two on Windows and macOS, where the next release is the first
+to run stage `c`. On Linux, then, this is a cig of your own, given with
+`--runtime` or found on this machine, and the message says which. Pass
+cig's release instead
 (`cigcompile fetch` keeps it, and prints where it is and what it runs).
 Or leave out `--stage c`: the build then makes the stage `b` program,
 and says in a note that the runtime is why.

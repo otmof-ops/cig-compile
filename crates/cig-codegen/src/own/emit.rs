@@ -473,17 +473,28 @@ impl Making<'_> {
         self.finish()?;
         let bytes = self.frame() as i32;
         self.asm.code[frame..frame + 4].copy_from_slice(&bytes.to_le_bytes());
-        if bytes > PAGE {
+        if bytes >= PAGE {
             self.touch_the_pages(frame, bytes)?;
         }
         Ok(())
     }
 
-    /// A frame of more than a page is touched page by page from the top on,
+    /// A frame of a page or more is touched page by page from the top on,
     /// before it is taken: the page behind a stack's end is met and not
     /// stepped over. That is done behind the function's code, and costs a
     /// function with a smaller frame nothing. It writes to no register: a
     /// function that keeps them all has not saved one yet.
+    ///
+    /// A page, and not only more than one. Windows commits a stack a page
+    /// at a time, through the one guard page below what is committed, so
+    /// every page has to be met in order, not only the last. A function
+    /// whose frame is exactly a page, entered with its frame pointer at a
+    /// page's start, would have its first call write the return address
+    /// eight bytes below the guard page, which is a fault and not a
+    /// growth. Below a page it cannot happen: a frame is a multiple of
+    /// sixteen bytes, so from one return address to the next is 4,088
+    /// bytes at most. Cranelift's inline probe has the same rule (a probe
+    /// for each whole page of the frame).
     fn touch_the_pages(&mut self, frame: usize, bytes: i32) -> Result<(), Defect> {
         let there = self.asm.code.len();
         for n in 1..=bytes / PAGE {

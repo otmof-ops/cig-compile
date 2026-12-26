@@ -1,0 +1,373 @@
+program	case	variant	function	name	plan	bytes	instructions	cycles	status	why
+closures	-	b				0	188871222	34855162	ok	
+closures	-	plan				2496	173214940	35984776	ok	
+closures	-	every				7872	197824197	39907788	ok	
+closures	-	-0	0	<anonymous>	body	0	188871027	34942644	ok	native 8 stretch 2 leave 21 | 12..22 left 315 planned 266 compared 281
+closures	-	+1	1	counter	none	3328	173217699	36846329	ok	it would not run faster as machine code | native 0 stretch 0 leave 5 | 0..5 line left 45 planned 45 compared 45
+closures	-	+2	2	<anonymous>	none	3584	207217007	45124977	ok	it would not run faster as machine code | native 0 stretch 0 leave 3 | 0..3 line left 30 planned 30 compared 30
+csv	-	b				0	139109324	33902271	ok	
+csv	-	plan				1696	134020894	32409152	ok	
+csv	-	every				7904	137185406	33429478	ok	
+csv	-	-0	0	<anonymous>	body	0	139110261	34004568	ok	native 9 stretch 0 leave 49 | 10..19 left 170 planned 123 compared 138 | 37..44 left 114 planned 114 compared 114
+deltablue	-	b				0	10152688	3692054	ok	
+deltablue	-	plan				9088	4411844	2760574	ok	
+deltablue	-	every				18272	4437882	2779820	ok	
+deltablue	-	-0	0	<anonymous>	body	0	10151301	3673999	ok	native 47 stretch 0 leave 60 | 22..28 left 155 planned 70 compared 85 | 50..72 left 315 planned 119 compared 134 | 39..74 left 180 planned 48 compared 63 | 80..86 left 105 planned 42 compared 57
+dispatch	-	b				0	180875789	31729106	ok	
+dispatch	-	plan				0	180875794	31066101	ok	
+dispatch	-	every				10336	244935161	39125263	ok	
+dispatch	-	+0	0	<anonymous>	none	7456	203716434	34741609	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 44 | 17..33 left 210 planned 210 compared 210
+dispatch	-	+1	1	<anonymous>	none	864	205699934	35391132	ok	it would not run faster as machine code | native 0 stretch 0 leave 2 | 0..2 line left 15 planned 15 compared 15
+dispatch	-	+2	2	<anonymous>	none	864	205700048	35861033	ok	it would not run faster as machine code | native 0 stretch 0 leave 2 | 0..2 line left 15 planned 15 compared 15
+dispatch	-	+3	3	<anonymous>	none	1152	204007208	35523569	ok	it would not run faster as machine code | native 0 stretch 0 leave 3 | 0..3 line left 30 planned 30 compared 30
+fannkuch	-	b				0	506070206	95987707	ok	
+fannkuch	-	plan				16064	141098050	28195891	ok	
+fannkuch	-	every				24608	141222750	27934992	ok	
+fannkuch	-	-0	0	<anonymous>	body	0	506069798	96425421	ok	native 142 stretch 0 leave 57 | 11..17 left 155 planned 70 compared 85 | 26..32 left 155 planned 70 compared 85 | 50..60 left 135 planned 36 compared 51 | 80..101 left 285 planned 137 compared 152 | 72..107 left 210 planned 65 compared 80 | 139..152 left 180 planned 58 compared 73 | 123..173 left 525 planned 164 compared 179 | 46..176 left 510 planned 266 compared 281
+fib	-	b				0	155635247	24336352	ok	
+fib	-	plan				448	10829293	4904252	ok	
+fib	-	every				10112	10866405	5068569	ok	
+fib	-	none				448	10829703	5094282	ok	
+fib	-	+0	0	<anonymous>	none	4224	10846563	4915330	ok	it has no loop
+fib	-	+1	1	fib	none	6336	10849374	5081583	ok	every call of it in the module goes to its typed entry, so it gets no body
+hello	-	b				0	2408779	2395648	ok	
+hello	-	plan				0	2410141	2386511	ok	
+hello	-	every				1024	2432890	2419706	ok	
+hello	-	+0	0	<anonymous>	none	1024	2432513	2390315	ok	it has no loop
+json-deep	-	b				0	9708805	4417703	ok	
+json-deep	-	plan				0	9710259	4358633	ok	
+json-deep	-	every				15296	10865333	4561719	ok	
+json-deep	-	+0	0	<anonymous>	none	7232	9781069	4440661	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 54 | 26..34 left 75 planned 75 compared 75
+json-deep	-	+1	1	mkdoc	none	3904	9866958	4435523	ok	it would not run faster as machine code | native 0 stretch 0 leave 27 | 15..24 left 170 planned 170 compared 170 | 0..27 line left 120 planned 120 compared 120
+json-deep	-	+2	2	walk	none	4160	10727351	4607729	ok	it would not run faster as machine code | native 0 stretch 0 leave 26 | 15..22 left 90 planned 90 compared 90 | 0..26 line left 141 planned 141 compared 141
+json	-	b				0	220446115	55215660	ok	
+json	-	plan				0	220446521	55103473	ok	
+json	-	every				4928	216899625	54320117	ok	
+json	-	+0	0	<anonymous>	none	4928	216897346	54222035	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 39 | 10..20 left 155 planned 155 compared 155
+lists	-	b				0	147791470	26955985	ok	
+lists	-	plan				1568	126818383	23855701	ok	
+lists	-	every				9568	142449424	27357576	ok	
+lists	-	-0	0	<anonymous>	body	0	147791391	27137035	ok	native 7 stretch 0 leave 47 | 10..17 left 170 planned 74 compared 89
+lists	-	+1	1	<anonymous>	none	2624	136949010	26501458	ok	it would not run faster as machine code | native 0 stretch 0 leave 3 | 0..3 line left 30 planned 30 compared 30
+lists	-	+2	2	<anonymous>	none	2336	132297201	24942406	ok	it would not run faster as machine code | native 0 stretch 0 leave 2 | 0..2 line left 15 planned 15 compared 15
+loop	-	b				0	89955650	14123033	ok	
+loop	-	plan				1600	15258196	4066797	ok	
+loop	-	every				4704	15268230	4103136	ok	
+loop	-	-0	0	<anonymous>	body	0	89955852	14138875	ok	native 6 stretch 0 leave 17 | 10..16 left 90 planned 20 compared 35
+mandel	-	b				0	487322913	78415981	ok	
+mandel	-	plan				6656	32320049	8748198	ok	
+mandel	-	every				17120	32429120	8744314	ok	
+mandel	-	-0	0	<anonymous>	body	0	487322944	78590848	ok	native 58 stretch 0 leave 28 | 43..68 left 375 planned 79 compared 94 | 24..73 left 360 planned 78 compared 93 | 17..75 left 135 planned 31 compared 46
+maps	-	b				0	137356762	33677855	ok	
+maps	-	plan				0	137358615	33512255	ok	
+maps	-	every				6592	136903880	36461419	ok	
+maps	-	+0	0	<anonymous>	none	6592	136913972	36373728	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 46 | 10..17 left 60 planned 60 compared 60 | 27..37 left 105 planned 105 compared 105
+nbody	-	b				0	882815500	155766685	ok	
+nbody	-	plan				106432	438533929	84844209	ok	
+nbody	-	every				128480	437393695	83347224	ok	
+nbody	-	-0	0	<anonymous>	body	101504	436134725	83903899	ok	native 18 stretch 0 leave 132 | 61..79 left 339 planned 205 compared 220 | 116..122 left 75 planned 75 compared 75
+nbody	-	-1	1	energy	body	67136	438434994	85239607	ok	native 73 stretch 0 leave 1 | 40..70 left 522 planned 254 compared 269 | 12..72 left 513 planned 233 compared 248 | 0..74 line left 195 planned 222 compared 222
+nbody	-	-2	2	advance	body	44224	889974017	156333136	ok	native 118 stretch 3 leave 1 | 21..91 left 1266 planned 676 compared 691 | 9..93 left 210 planned 69 compared 84 | 98..119 left 411 planned 271 compared 286 | 0..122 line left 225 planned 371 compared 371
+regex-ish	-	b				0	132433177	28066641	ok	
+regex-ish	-	plan				1280	111979596	23777112	ok	
+regex-ish	-	every				8384	112006072	22833641	ok	
+regex-ish	-	-0	0	<anonymous>	body	0	132434170	28163144	ok	native 6 stretch 0 leave 61 | 17..23 left 140 planned 91 compared 106
+richards	-	b				0	44723580	10069786	ok	
+richards	-	plan				23808	12060740	3768400	ok	
+richards	-	every				31776	12093282	3780745	ok	
+richards	-	-0	0	<anonymous>	body	0	44723469	10061191	ok	native 83 stretch 0 leave 58 | 16..24 left 170 planned 99 compared 114 | 46..58 left 198 planned 80 compared 95 | 37..100 left 846 planned 392 compared 407 | 112..124 left 198 planned 84 compared 99
+sieve	-	b				0	318873336	56769012	ok	
+sieve	-	plan				4512	103484694	23843878	ok	
+sieve	-	every				9376	103505915	23656305	ok	
+sieve	-	-0	0	<anonymous>	body	0	318880998	56935543	ok	native 39 stretch 0 leave 48 | 12..18 left 155 planned 70 compared 85 | 47..57 left 135 planned 35 compared 50 | 35..61 left 240 planned 61 compared 76 | 67..74 left 120 planned 41 compared 56
+spectral	-	b				0	478850566	70469571	ok	
+spectral	-	plan				28128	77132619	12401964	ok	
+spectral	-	every				43840	77169190	12415376	ok	
+spectral	-	-0	0	<anonymous>	body	23520	77180829	12349817	ok	native 22 stretch 0 leave 81 | 17..23 left 155 planned 70 compared 85 | 33..51 left 210 planned 210 compared 210 | 62..78 left 240 planned 96 compared 111
+spectral	-	+1	1	a	none	31712	77143548	12361253	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 150 planned 150 compared 150
+spectral	-	-2	2	mulav	body	16448	280583815	41301951	ok	native 35 stretch 0 leave 1 | 19..29 left 435 planned 111 compared 126 | 10..34 left 275 planned 128 compared 143 | 0..36 line left 150 planned 251 compared 251
+spectral	-	-3	3	mulatv	body	16288	280183743	41517133	ok	native 35 stretch 0 leave 1 | 19..29 left 435 planned 111 compared 126 | 10..34 left 275 planned 128 compared 143 | 0..36 line left 150 planned 251 compared 251
+startup-0	-	b				0	2401680	2414981	ok	
+startup-0	-	plan				0	2403452	2348974	ok	
+startup-0	-	every				1024	2426947	2451135	ok	
+startup-0	-	+0	0	<anonymous>	none	1024	2427430	2454019	ok	it has no loop
+startup-1	-	b				0	2400137	2419835	ok	
+startup-1	-	plan				0	2401498	2421428	ok	
+startup-1	-	every				1344	2427611	2561555	ok	
+startup-1	-	+0	0	<anonymous>	none	1344	2428124	2452579	ok	it has no loop
+startup-10	-	b				0	2471555	2472937	ok	
+startup-10	-	plan				0	2470907	2425446	ok	
+startup-10	-	every				4992	2515192	2549525	ok	
+startup-10	-	+0	0	<anonymous>	none	4992	2516750	2556720	ok	it has no loop
+strbuild	-	b				0	6826773	4212737	ok	
+strbuild	-	plan				0	6826907	4311631	ok	
+strbuild	-	every				4960	8845494	4739684	ok	
+strbuild	-	+0	0	<anonymous>	none	4960	8844811	4878505	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 34 | 18..22 left 30 planned 30 compared 30
+strings	-	b				0	64641259	15432690	ok	
+strings	-	plan				1216	49305347	11889749	ok	
+strings	-	every				4448	49324016	11437516	ok	
+strings	-	-0	0	<anonymous>	body	0	64641926	15362690	ok	native 6 stretch 0 leave 25 | 10..16 left 140 planned 91 compared 106
+trees	-	b				0	1318243554	242539300	ok	
+trees	-	plan				10976	1340354458	247608577	ok	
+trees	-	every				42912	1243365076	235033972	ok	
+trees	-	-0	0	<anonymous>	body	0	1318235099	242465836	ok	native 29 stretch 6 leave 43 | 41..49 left 690 planned 546 compared 561 | 24..59 left 345 planned 286 compared 301
+trees	-	+1	1	make	none	17088	1335242645	243944001	ok	it would not run faster as machine code | native 0 stretch 0 leave 15 | 0..15 line left 90 planned 90 compared 90
+trees	-	+2	2	check	none	21152	1241139761	232669889	ok	it would not run faster as machine code | native 0 stretch 0 leave 22 | 0..22 line left 180 planned 180 compared 180
+words	-	b				0	134607932	29034136	ok	
+words	-	plan				4448	126610748	26949941	ok	
+words	-	every				13120	130645619	26954043	ok	
+words	-	-0	0	<anonymous>	body	0	134609377	28856229	ok	native 26 stretch 0 leave 74 | 10..18 left 170 planned 99 compared 114 | 33..53 left 270 planned 270 compared 270 | 62..80 left 285 planned 163 compared 178
+typed-fannkuch	-	b				0	506510765	95692285	ok	
+typed-fannkuch	-	plan				29216	127104196	25002420	ok	
+typed-fannkuch	-	every				343840	128336867	25390323	ok	
+typed-fannkuch	-	-0	0	<anonymous>	body	6752	506559448	95935593	ok	native 142 stretch 0 leave 277 | 121..127 left 155 planned 70 compared 85 | 136..142 left 155 planned 70 compared 85 | 160..170 left 135 planned 36 compared 51 | 190..211 left 285 planned 99 compared 114 | 182..217 left 210 planned 54 compared 69 | 249..262 left 180 planned 58 compared 73 | 233..283 left 525 planned 156 compared 171 | 156..286 left 510 planned 268 compared 283
+typed-fannkuch	-	+51	51	send	none	32000	127113143	24974680	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-fannkuch	-	+52	52	receive	none	35072	127124965	24948318	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-fannkuch	-	+53	53	close	none	30816	127109943	24995244	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-fannkuch	-	+54	54	closed	none	30720	127110114	24926517	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-fannkuch	-	+57	57	<anonymous>	none	31392	127111944	24876356	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+typed-mandel	-	b				0	487764948	78687647	ok	
+typed-mandel	-	plan				13600	32818743	8963823	ok	
+typed-mandel	-	every				335424	33798832	9438459	ok	
+typed-mandel	-	-0	0	<anonymous>	body	6752	487829604	79874307	ok	native 58 stretch 0 leave 248 | 153..178 left 375 planned 79 compared 94 | 134..183 left 360 planned 78 compared 93 | 127..185 left 135 planned 31 compared 46
+typed-mandel	-	+51	51	send	none	16384	32825677	8968651	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-mandel	-	+52	52	receive	none	19456	32834837	8945555	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-mandel	-	+53	53	close	none	15200	32822407	8956134	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-mandel	-	+54	54	closed	none	15104	32821707	8942661	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-mandel	-	+57	57	<anonymous>	none	15776	32824314	8946986	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+typed-nbody	-	b				0	866450617	150268846	ok	
+typed-nbody	-	plan				117600	272603850	58418131	ok	
+typed-nbody	-	every				456832	273955640	58125092	ok	
+typed-nbody	-	-0	0	<anonymous>	body	112224	270779349	57755383	ok	native 18 stretch 0 leave 366 | 177..195 left 339 planned 194 compared 209 | 234..240 left 75 planned 75 compared 75
+typed-nbody	-	-1	1	energy	body	78176	272509686	58424081	ok	native 71 stretch 0 leave 1 | 39..68 left 507 planned 214 compared 229 | 12..70 left 498 planned 196 compared 211 | 0..72 line left 195 planned 222 compared 222
+typed-nbody	-	-2	2	advance	body	58816	870013543	149252611	ok	native 116 stretch 2 leave 1 | 20..89 left 1251 planned 546 compared 561 | 9..91 left 195 planned 52 compared 67 | 95..116 left 411 planned 239 compared 254 | 0..119 line left 210 planned 356 compared 356
+typed-nbody	-	+55	55	send	none	120384	272611225	58347279	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-nbody	-	+56	56	receive	none	123456	272620241	58184317	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-nbody	-	+57	57	close	none	119200	272608151	58307389	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-nbody	-	+58	58	closed	none	119104	272607962	58090884	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-nbody	-	+61	61	<anonymous>	none	119776	272609638	58064409	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+typed-records	-	b				0	943601326	155978051	ok	
+typed-records	-	plan				16800	574464446	101211658	ok	
+typed-records	-	every				340640	575579443	99370579	ok	
+typed-records	-	-0	0	<anonymous>	body	15168	574576114	99729619	ok	native 8 stretch 0 leave 274 | 128..136 left 170 planned 99 compared 114 | 146..152 left 75 planned 75 compared 75
+typed-records	-	-1	1	weigh	body	13440	943718385	158019608	ok	native 12 stretch 0 leave 6 | 6..16 left 192 planned 128 compared 143 | 0..18 line left 90 planned 253 compared 253
+typed-records	-	+54	54	send	none	19584	574473197	100351564	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-records	-	+55	55	receive	none	22656	574479525	99664113	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-records	-	+56	56	close	none	18400	574470734	101094762	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-records	-	+57	57	closed	none	18304	574469645	100532685	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-records	-	+60	60	<anonymous>	none	18976	574471701	101135842	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+typed-sieve	-	b				0	319326754	57233418	ok	
+typed-sieve	-	plan				11584	103986791	24017324	ok	
+typed-sieve	-	every				327264	104948637	24122576	ok	
+typed-sieve	-	-0	0	<anonymous>	body	6752	319385575	56951525	ok	native 39 stretch 0 leave 268 | 122..128 left 155 planned 70 compared 85 | 157..167 left 135 planned 35 compared 50 | 145..171 left 240 planned 61 compared 76 | 177..184 left 120 planned 41 compared 56
+typed-sieve	-	+51	51	send	none	14368	103991212	24138145	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-sieve	-	+52	52	receive	none	17440	104003573	24329997	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-sieve	-	+53	53	close	none	13184	103990253	24237061	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-sieve	-	+54	54	closed	none	13088	103990568	24247719	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-sieve	-	+57	57	<anonymous>	none	13760	103992272	24246649	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+typed-spectral	-	b				0	479319691	70151517	ok	
+typed-spectral	-	plan				39104	60005092	9725608	ok	
+typed-spectral	-	every				363392	60990948	10141589	ok	
+typed-spectral	-	-0	0	<anonymous>	body	33760	60051542	9661937	ok	native 22 stretch 0 leave 301 | 127..133 left 155 planned 70 compared 85 | 143..161 left 210 planned 210 compared 210 | 172..188 left 240 planned 89 compared 104
+typed-spectral	-	+1	1	a	none	42304	60016471	9697607	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 150 planned 150 compared 150
+typed-spectral	-	-2	2	mulav	body	25600	272275507	40075182	ok	native 35 stretch 0 leave 1 | 19..29 left 435 planned 89 compared 104 | 10..34 left 275 planned 115 compared 130 | 0..36 line left 150 planned 251 compared 251
+typed-spectral	-	-3	3	mulatv	body	25600	271875028	39953386	ok	native 35 stretch 0 leave 1 | 19..29 left 435 planned 89 compared 104 | 10..34 left 275 planned 115 compared 130 | 0..36 line left 150 planned 251 compared 251
+typed-spectral	-	+54	54	send	none	41888	60014850	9721937	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+typed-spectral	-	+55	55	receive	none	44960	60023826	9717085	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+typed-spectral	-	+56	56	close	none	40704	60011469	9779850	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+typed-spectral	-	+57	57	closed	none	40608	60011340	9722979	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+typed-spectral	-	+60	60	<anonymous>	none	41280	60012681	9686448	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-hello	-	b				0	2799130	2564292	ok	
+sys-hello	-	plan				6752	2857184	2608497	ok	
+sys-hello	-	every				316640	3813093	3084018	ok	
+sys-hello	-	+0	0	<anonymous>	none	30656	2932118	2667599	ok	it has no loop
+sys-hello	-	+51	51	send	none	9536	2866286	2618729	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-hello	-	+52	52	receive	none	12608	2875557	2555110	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-hello	-	+53	53	close	none	8352	2862209	2646771	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-hello	-	+54	54	closed	none	8256	2862331	2572692	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-hello	-	+57	57	<anonymous>	none	8928	2864117	2618557	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-nbody	-	b				0	2215108167	365016664	ok	
+sys-nbody	-	plan				130688	680833210	139094574	ok	
+sys-nbody	-	every				471456	680873634	138381427	ok	
+sys-nbody	-	-0	0	<anonymous>	body	121280	676298043	137434627	ok	native 20 stretch 0 leave 375 | 187..207 left 354 planned 153 compared 168 | 244..250 left 75 planned 75 compared 75
+sys-nbody	-	-1	1	energy	body	91264	680741764	139143281	ok	native 71 stretch 0 leave 1 | 39..68 left 507 planned 214 compared 229 | 12..70 left 498 planned 196 compared 211 | 0..72 line left 195 planned 222 compared 222
+sys-nbody	-	-2	2	advance	body	62848	2223719999	361772786	ok	native 133 stretch 0 leave 1 | 20..95 left 1341 planned 623 compared 638 | 9..97 left 195 planned 52 compared 67 | 105..131 left 471 planned 234 compared 249 | 0..134 line left 285 planned 238 compared 238
+sys-nbody	-	+55	55	send	none	133472	680840436	139117122	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-nbody	-	+56	56	receive	none	136544	680850968	138960700	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-nbody	-	+57	57	close	none	132288	680838756	139148921	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-nbody	-	+58	58	closed	none	132192	680837591	139113589	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-nbody	-	+61	61	<anonymous>	none	132864	680840158	139274679	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-spectral-norm	-	b				0	2222021078	343303043	ok	
+sys-spectral-norm	-	plan				36704	758332821	168932690	ok	
+sys-spectral-norm	-	every				362176	759330485	138082884	ok	
+sys-spectral-norm	-	-0	0	<anonymous>	body	30752	758543792	169112918	ok	native 30 stretch 0 leave 314 | 135..149 left 405 planned 196 compared 211 | 157..179 left 270 planned 270 compared 270 | 190..206 left 240 planned 89 compared 104
+sys-spectral-norm	-	+1	1	a	none	40192	758342630	169146737	ok	it would not run faster as machine code | native 0 stretch 0 leave 12 | 0..12 line left 150 planned 150 compared 150
+sys-spectral-norm	-	-2	2	times	body	24704	1499705099	259526578	ok	native 34 stretch 0 leave 1 | 17..27 left 435 planned 213 compared 228 | 8..32 left 195 planned 68 compared 83 | 0..35 line left 150 planned 226 compared 226
+sys-spectral-norm	-	-3	3	times_transposed	body	24704	1499704097	254440880	ok	native 34 stretch 0 leave 1 | 17..27 left 435 planned 213 compared 228 | 8..32 left 195 planned 68 compared 83 | 0..35 line left 150 planned 226 compared 226
+sys-spectral-norm	-	+54	54	send	none	39488	758341293	169320376	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-spectral-norm	-	+55	55	receive	none	42560	758350451	169195743	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-spectral-norm	-	+56	56	close	none	38304	758337904	169064000	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-spectral-norm	-	+57	57	closed	none	38208	758337764	168800516	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-spectral-norm	-	+60	60	<anonymous>	none	38880	758339578	169233140	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-fannkuch-redux	-	b				0	5799430631	1049638395	ok	
+sys-fannkuch-redux	-	plan				36000	1045467166	147782077	ok	
+sys-fannkuch-redux	-	every				349312	1046433351	145093055	ok	
+sys-fannkuch-redux	-	+0	0	<anonymous>	none	63616	1045560813	144446715	ok	it has no loop
+sys-fannkuch-redux	-	-1	1	fannkuch	body	6752	5799486093	1045121971	ok	native 167 stretch 0 leave 8 | 13..27 left 405 planned 196 compared 211 | 44..54 left 135 planned 63 compared 78 | 60..68 left 105 planned 42 compared 57 | 83..104 left 285 planned 99 compared 114 | 75..110 left 210 planned 53 compared 68 | 142..151 left 120 planned 46 compared 61 | 126..170 left 495 planned 273 compared 288 | 40..172 left 525 planned 136 compared 151 | 0..175 line left 375 planned 337 compared 337
+sys-fannkuch-redux	-	+52	52	send	none	38784	1045476732	147076607	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-fannkuch-redux	-	+53	53	receive	none	41856	1045486019	146859946	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-fannkuch-redux	-	+54	54	close	none	37600	1045473541	147066234	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-fannkuch-redux	-	+55	55	closed	none	37504	1045472808	146607058	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-fannkuch-redux	-	+58	58	<anonymous>	none	38176	1045475195	146346361	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-mandelbrot	-	b				0	4237228530	635546286	ok	
+sys-mandelbrot	-	plan				16672	356386671	81568881	ok	
+sys-mandelbrot	-	every				336960	357363829	82018493	ok	
+sys-mandelbrot	-	-0	0	<anonymous>	body	6752	4237283886	637685573	ok	native 91 stretch 0 leave 263 | 168..190 left 330 planned 70 compared 85 | 150..208 left 525 planned 137 compared 152 | 212..220 left 120 planned 24 compared 39 | 134..225 left 360 planned 103 compared 118
+sys-mandelbrot	-	+51	51	send	none	19456	356395083	81492328	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-mandelbrot	-	+52	52	receive	none	22528	356401593	81551418	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-mandelbrot	-	+53	53	close	none	18272	356391772	81502327	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-mandelbrot	-	+54	54	closed	none	18176	356391639	81552926	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-mandelbrot	-	+57	57	<anonymous>	none	18848	356393653	81568131	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-binary-trees	-	b				0	1795324009	348038658	ok	
+sys-binary-trees	-	plan				16512	1814239150	350577199	ok	
+sys-binary-trees	-	every				362112	2231830549	428023610	ok	
+sys-binary-trees	-	-0	0	<anonymous>	body	9632	1812328304	349725539	ok	native 28 stretch 23 leave 298 | 169..173 left 60 planned 12 compared 27 | 181..191 left 120 planned 120 compared 120 | 156..207 left 435 planned 303 compared 318
+sys-binary-trees	-	+1	1	build	none	23296	2102582287	408183423	ok	it would not run faster as machine code | native 0 stretch 0 leave 15 | 0..15 line left 90 planned 90 compared 90
+sys-binary-trees	-	+2	2	count	none	23008	1943026332	370341126	ok	it would not run faster as machine code | native 0 stretch 0 leave 53 | 0..53 line left 222 planned 222 compared 222
+sys-binary-trees	-	+55	55	send	none	19296	1814246795	350448935	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-binary-trees	-	+56	56	receive	none	22368	1814253289	348842145	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-binary-trees	-	+57	57	close	none	18112	1814243871	351057197	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-binary-trees	-	+58	58	closed	none	18016	1814243412	349664564	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-binary-trees	-	+61	61	<anonymous>	none	18688	1814245561	350930274	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-fasta	-	b				0	3780329308	764543354	ok	
+sys-fasta	-	plan				27808	1670885398	384153452	ok	
+sys-fasta	-	every				346400	1671366689	383962996	ok	
+sys-fasta	-	+0	0	<anonymous>	none	59264	1670992596	385585806	ok	it has no loop
+sys-fasta	-	+51	51	send	none	30592	1670894437	385607298	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-fasta	-	+52	52	receive	none	33664	1670897685	385317743	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-fasta	-	+53	53	close	none	29408	1670891458	386267473	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-fasta	-	+54	54	closed	none	29312	1670890691	384840591	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-fasta	-	+57	57	<anonymous>	none	29984	1670892445	386270995	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-fasta	-	-61	61	repeat	body	22624	1822097838	415213680	ok	native 37 stretch 5 leave 12 | 29..42 left 260 planned 198 compared 213 | 14..51 left 285 planned 308 compared 323 | 0..54 line left 195 planned 323 compared 323
+sys-fasta	-	-62	62	draw	body	11936	3631496331	730235162	ok	native 81 stretch 7 leave 5 | 13..23 left 215 planned 192 compared 207 | 65..76 left 165 planned 44 compared 59 | 48..82 left 395 planned 301 compared 316 | 33..91 left 285 planned 308 compared 323 | 0..93 line left 315 planned 457 compared 457
+sys-pidigits	-	b				0	988941500	173478361	ok	
+sys-pidigits	-	plan				62752	300435639	52351546	ok	
+sys-pidigits	-	every				420224	302929986	53005801	ok	
+sys-pidigits	-	+0	0	<anonymous>	none	109344	301568944	52606737	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 389 | 156..224 left 792 planned 792 compared 792
+sys-pidigits	-	-18	18	compare	body	54432	299860557	51993306	ok	native 39 stretch 0 leave 12 | 22..48 left 360 planned 113 compared 128 | 0..51 line left 123 planned 163 compared 163
+sys-pidigits	-	-19	19	top	body	58656	301880659	52723003	ok	native 29 stretch 0 leave 1 | 7..28 left 285 planned 219 compared 234 | 0..30 line left 120 planned 201 compared 201
+sys-pidigits	-	+55	55	send	none	65536	300442168	52457420	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-pidigits	-	+56	56	receive	none	68608	300451408	52388954	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-pidigits	-	+57	57	close	none	64352	300439072	52464165	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-pidigits	-	+58	58	closed	none	64256	300438597	52413681	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-pidigits	-	+61	61	<anonymous>	none	64928	300441336	52317529	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-pidigits	-	-65	65	scale	body	56192	439142523	73653797	ok	native 34 stretch 0 leave 1 | 10..26 left 225 planned 85 compared 100 | 0..35 line left 257 planned 302 compared 302
+sys-pidigits	-	-66	66	scaled	body	56288	397607260	71992906	ok	native 35 stretch 0 leave 7 | 17..33 left 305 planned 240 compared 255 | 0..42 line left 196 planned 218 compared 218
+sys-pidigits	-	-67	67	scale_add	body	54592	473801927	83819287	ok	native 56 stretch 5 leave 26 | 17..63 left 680 planned 503 compared 518 | 73..84 left 120 planned 120 compared 120 | 0..87 line left 377 planned 432 compared 432
+sys-pidigits	-	-68	68	take	body	52768	410718615	73242482	ok	native 51 stretch 0 leave 13 | 16..48 left 545 planned 322 compared 337 | 51..62 left 120 planned 120 compared 120 | 0..64 line left 255 planned 336 compared 336
+sys-pidigits	-	-69	69	sum	body	55232	469210772	82945739	ok	native 50 stretch 5 leave 9 | 19..55 left 545 planned 443 compared 458 | 0..64 line left 332 planned 402 compared 402
+sys-pidigits	-	+70	70	divide	none	70016	301287947	52817380	ok	it would not run faster as machine code | native 0 stretch 0 leave 60 | 23..34 left 120 planned 120 compared 120 | 43..57 left 165 planned 165 compared 165 | 0..60 line left 210 planned 210 compared 210
+sys-hashmap	-	b				0	358904607	274367038	ok	
+sys-hashmap	-	plan				27264	343209147	269924746	ok	
+sys-hashmap	-	every				483392	368605398	274529733	ok	
+sys-hashmap	-	-0	0	<anonymous>	body	6752	360068780	273106560	ok	native 51 stretch 7 leave 423 | 193..204 left 790 planned 520 compared 535 | 225..259 left 1129 planned 698 compared 713 | 275..288 left 375 planned 184 compared 199
+sys-hashmap	-	+1	1	next_key	none	28480	343497347	269783357	ok	it would not run faster as machine code | native 0 stretch 0 leave 5 | 0..5 line left 60 planned 60 compared 60
+sys-hashmap	-	+84	84	send	none	30048	343333727	270122038	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-hashmap	-	+85	85	receive	none	33120	343196942	270466505	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-hashmap	-	+86	86	close	none	28864	343462571	269390564	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-hashmap	-	+87	87	closed	none	28768	343343554	271043432	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-hashmap	-	+90	90	<anonymous>	none	29440	343250173	270786694	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-sort	-	b				0	310594990	63432936	ok	
+sys-sort	-	plan				10720	216834597	47530128	ok	
+sys-sort	-	every				326784	217798117	47845192	ok	
+sys-sort	-	-0	0	<anonymous>	body	6752	310649035	63084031	ok	native 20 stretch 0 leave 281 | 127..137 left 215 planned 83 compared 98 | 145..155 left 150 planned 40 compared 55
+sys-sort	-	+51	51	send	none	13504	216842928	47707244	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-sort	-	+52	52	receive	none	16576	216851103	47509119	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-sort	-	+53	53	close	none	12320	216839130	47651295	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-sort	-	+54	54	closed	none	12224	216838999	47592910	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-sort	-	+57	57	<anonymous>	none	12896	216841847	47611054	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-ray-tracer	-	b				0	1159044987	226315093	ok	
+sys-ray-tracer	-	plan				16288	1171380184	227408034	ok	
+sys-ray-tracer	-	every				511712	708054257	164105058	ok	
+sys-ray-tracer	-	+0	0	<anonymous>	none	63264	1174176134	228271208	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 386 | 185..226 left 492 planned 492 compared 492 | 178..228 left 120 planned 120 compared 120
+sys-ray-tracer	-	+1	1	add	none	20768	1177000087	232114553	ok	it would not run faster as machine code | native 0 stretch 0 leave 12 | 0..12 line left 204 planned 204 compared 204
+sys-ray-tracer	-	+2	2	sub	none	20768	1223286888	244602715	ok	it would not run faster as machine code | native 0 stretch 0 leave 12 | 0..12 line left 204 planned 204 compared 204
+sys-ray-tracer	-	+3	3	scale	none	19488	1199313118	237474672	ok	it would not run faster as machine code | native 0 stretch 0 leave 9 | 0..9 line left 132 planned 132 compared 132
+sys-ray-tracer	-	+4	4	dot	none	20320	1229676990	245534198	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 234 planned 234 compared 234
+sys-ray-tracer	-	+5	5	unit	none	26176	1138687575	226559353	ok	it would not run faster as machine code | native 0 stretch 0 leave 10 | 0..10 line left 105 planned 105 compared 105
+sys-ray-tracer	-	+6	6	hit	none	38560	840911159	186420646	ok	it would not run faster as machine code | native 0 stretch 0 leave 49 | 0..49 line left 456 planned 456 compared 456
+sys-ray-tracer	-	+7	7	shade_of	none	18400	1176341075	237239409	ok	it would not run faster as machine code | native 0 stretch 0 leave 9 | 0..9 line left 90 planned 90 compared 90
+sys-ray-tracer	-	+62	62	send	none	19072	1171388170	228647432	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-ray-tracer	-	+63	63	receive	none	22144	1171400635	229708144	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-ray-tracer	-	+64	64	close	none	17888	1171385741	232329255	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-ray-tracer	-	+65	65	closed	none	17792	1171385061	230703852	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-ray-tracer	-	+68	68	<anonymous>	none	18464	1171387716	228481814	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-ray-tracer	-	+72	72	trace	none	109248	1067792626	220310428	ok	it would not run faster as machine code | native 0 stretch 0 leave 161 | 14..32 left 240 planned 240 compared 240 | 99..113 left 180 planned 180 compared 180 | 0..161 line left 792 planned 792 compared 792
+sys-tail	-	b				0	1307842044	231085526	ok	
+sys-tail	-	plan				12672	1178977874	208268292	ok	
+sys-tail	-	every				330048	967904357	166392451	ok	
+sys-tail	-	-0	0	<anonymous>	body	6752	1308981110	230124638	ok	native 24 stretch 18 leave 247 | 137..145 left 170 planned 99 compared 114 | 151..164 left 180 planned 180 compared 180 | 128..170 left 255 planned 225 compared 240
+sys-tail	-	+51	51	send	none	15456	1178986343	207621202	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-tail	-	+52	52	receive	none	18528	1178996232	208206407	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-tail	-	+53	53	close	none	14272	1178982834	207668839	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-tail	-	+54	54	closed	none	14176	1178983222	206997799	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-tail	-	+57	57	<anonymous>	none	14848	1178984791	208678176	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-k-nucleotide	-	b				0	1278690804	174648368	ok	
+sys-k-nucleotide	-	plan				6752	1278527478	174721288	ok	
+sys-k-nucleotide	-	every				351200	1303744867	178500753	ok	
+sys-k-nucleotide	-	+0	0	<anonymous>	none	49216	1278555499	173689564	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 319 | 141..160 left 290 planned 290 compared 290
+sys-k-nucleotide	-	+1	1	count_windows	none	12384	1302677334	179176610	ok	it would not run faster as machine code | native 0 stretch 0 leave 24 | 12..22 left 105 planned 105 compared 105 | 0..24 line left 165 planned 165 compared 165
+sys-k-nucleotide	-	+2	2	print_all	none	11744	1278533969	173774481	ok	it would not run faster as machine code | native 0 stretch 0 leave 37 | 19..31 left 135 planned 135 compared 135 | 0..37 line left 225 planned 225 compared 225
+sys-k-nucleotide	-	+3	3	<anonymous>	none	7936	1278577842	174818901	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 45 planned 45 compared 45
+sys-k-nucleotide	-	+4	4	<anonymous>	none	8512	1278626532	175095676	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 75 planned 75 compared 75
+sys-k-nucleotide	-	+5	5	print_one	none	9184	1278500335	174154164	ok	it would not run faster as machine code | native 0 stretch 0 leave 16 | 0..16 line left 135 planned 135 compared 135
+sys-k-nucleotide	-	+56	56	send	none	9536	1278493098	175472814	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-k-nucleotide	-	+57	57	receive	none	12608	1278513269	173983795	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-k-nucleotide	-	+58	58	close	none	8352	1278555149	174316163	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-k-nucleotide	-	+59	59	closed	none	8256	1278541598	173897831	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-k-nucleotide	-	+62	62	<anonymous>	none	8928	1278576155	174623686	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-reverse-complement	-	b				0	3312613811	744033920	ok	
+sys-reverse-complement	-	plan				6752	3314861864	741714033	ok	
+sys-reverse-complement	-	every				334432	2793365495	687475232	ok	
+sys-reverse-complement	-	+0	0	<anonymous>	none	36672	3310010672	736310399	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 292 | 142..164 left 320 planned 320 compared 320
+sys-reverse-complement	-	+1	1	table	none	11968	3314891741	743915264	ok	it would not run faster as machine code | native 0 stretch 0 leave 35 | 14..33 left 225 planned 225 compared 225 | 0..35 line left 165 planned 165 compared 165
+sys-reverse-complement	-	+52	52	send	none	9536	3314868166	740865772	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-reverse-complement	-	+53	53	receive	none	12608	3314880904	745161185	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-reverse-complement	-	+54	54	close	none	8352	3314864494	739397431	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-reverse-complement	-	+55	55	closed	none	8256	3314864169	745198380	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-reverse-complement	-	+58	58	<anonymous>	none	8928	3314865915	743169922	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-reverse-complement	-	+62	62	flush_sequence	none	13312	2797201248	684511138	ok	it would not run faster as machine code | native 0 stretch 0 leave 50 | 25..40 left 260 planned 260 compared 260 | 10..47 left 240 planned 240 compared 240 | 0..50 line left 120 planned 120 compared 120
+sys-regex-redux	-	b				0	1256963235	249623834	ok	
+sys-regex-redux	-	plan				31648	1274562255	242118681	ok	
+sys-regex-redux	-	every				386336	1424382165	270466714	ok	
+sys-regex-redux	-	+0	0	<anonymous>	none	70944	1274737272	243742357	ok	none of its loops would run faster as machine code | native 0 stretch 0 leave 376 | 160..172 left 215 planned 215 compared 215 | 183..199 left 135 planned 135 compared 135 | 205..216 left 150 planned 150 compared 150
+sys-regex-redux	-	-1	1	compile	body	22464	1274424310	242632724	ok	native 76 stretch 0 leave 17 | 58..69 left 165 planned 62 compared 77 | 17..87 left 999 planned 858 compared 873 | 0..93 line left 260 planned 375 compared 375
+sys-regex-redux	-	+2	2	takes	none	33728	1492017388	285296523	ok	it would not run faster as machine code | native 0 stretch 0 leave 8 | 0..8 line left 108 planned 108 compared 108
+sys-regex-redux	-	+3	3	match_here	none	44352	1328102663	276695191	ok	it would not run faster as machine code | native 0 stretch 0 leave 68 | 17..28 left 393 planned 393 compared 393 | 31..47 left 195 planned 195 compared 195 | 0..68 line left 155 planned 155 compared 155
+sys-regex-redux	-	+4	4	match_at	none	35328	1418272544	261180038	ok	it would not run faster as machine code | native 0 stretch 0 leave 21 | 4..18 left 180 planned 180 compared 180 | 0..21 line left 75 planned 75 compared 75
+sys-regex-redux	-	-5	5	count_matches	body	27488	1269307854	244019348	ok	native 27 stretch 1 leave 7 | 13..33 left 285 planned 207 compared 222 | 0..35 line left 180 planned 274 compared 274
+sys-regex-redux	-	-6	6	replace_all	body	25152	1272238043	243063793	ok	native 42 stretch 1 leave 18 | 15..47 left 500 planned 396 compared 411 | 0..61 line left 300 planned 374 compared 374
+sys-regex-redux	-	+59	59	send	none	34432	1274561145	243767005	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-regex-redux	-	+60	60	receive	none	37504	1274573501	243829900	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-regex-redux	-	+61	61	close	none	33248	1274556765	242650943	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-regex-redux	-	+62	62	closed	none	33152	1274565208	244933286	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-regex-redux	-	+65	65	<anonymous>	none	33824	1274559192	242738355	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-json	-	b				0	426803553	98441882	ok	
+sys-json	-	plan				92352	460533959	111623306	ok	
+sys-json	-	every				694624	647353379	141969854	ok	
+sys-json	-	+0	0	<anonymous>	none	136448	460654743	111535727	ok	it has no loop
+sys-json	-	-1	1	skip_space	body	87136	452296397	107679480	ok	native 25 stretch 0 leave 9 | 9..31 left 375 planned 185 compared 200 | 0..34 line left 99 planned 251 compared 251
+sys-json	-	+9	9	starts	none	95392	460804672	111752247	ok	it would not run faster as machine code | native 0 stretch 0 leave 12 | 0..12 line left 144 planned 144 compared 144
+sys-json	-	+71	71	send	none	95136	460543410	111703227	ok	it would not run faster as machine code | native 0 stretch 0 leave 13 | 0..13 line left 146 planned 146 compared 146
+sys-json	-	+72	72	receive	none	98208	460552652	111545887	ok	it would not run faster as machine code | native 0 stretch 0 leave 23 | 0..23 line left 210 planned 210 compared 210
+sys-json	-	+73	73	close	none	93952	460540258	111775182	ok	it would not run faster as machine code | native 0 stretch 0 leave 6 | 0..6 line left 84 planned 84 compared 84
+sys-json	-	+74	74	closed	none	93856	460539915	111475660	ok	it would not run faster as machine code | native 0 stretch 0 leave 4 | 0..4 line left 54 planned 54 compared 54
+sys-json	-	+77	77	<anonymous>	none	94528	460542418	111816812	ok	it would not run faster as machine code | native 0 stretch 0 leave 11 | 0..11 line left 105 planned 105 compared 105
+sys-json	-	-81	81	escapes	body	85280	460476167	111639091	ok	native 32 stretch 0 leave 43 | 12..31 left 270 planned 146 compared 161 | 0..75 line left 465 planned 574 compared 574
+sys-json	-	-82	82	unescapes	body	85216	460492988	110991640	ok	native 32 stretch 0 leave 1 | 12..31 left 270 planned 146 compared 161 | 0..33 line left 150 planned 259 compared 259
+sys-json	-	+83	83	write_text	none	101824	466321946	112795514	ok	it would not run faster as machine code | native 0 stretch 0 leave 66 | 19..49 left 545 planned 545 compared 545 | 0..66 line left 555 planned 555 compared 555
+sys-json	-	+84	84	write_value	none	127008	469308722	113447641	ok	it would not run faster as machine code | native 0 stretch 0 leave 170 | 96..110 left 230 planned 230 compared 230 | 138..164 left 463 planned 463 compared 463 | 0..170 line left 723 planned 723 compared 723
+sys-json	-	-85	85	parse_text	body	81408	453967153	108465171	ok	native 41 stretch 102 leave 17 | 23..43 left 363 planned 199 compared 214 | 17..157 left 4883 planned 4880 compared 4895 | 0..160 line left 237 planned 377 compared 377
+sys-json	-	+86	86	parse_object	none	136992	463204569	112078585	ok	it would not run faster as machine code | native 0 stretch 0 leave 138 | 37..135 left 4207 planned 4207 compared 4207 | 0..138 line left 353 planned 353 compared 353
+sys-json	-	-87	87	parse_value	body	77472	455908475	109842457	ok	native 62 stretch 0 leave 124 | 110..139 left 501 planned 371 compared 386 | 0..186 line left 274 planned 282 compared 282
+sys-json	-	+88	88	parse_list	none	118112	461298046	111910750	ok	it would not run faster as machine code | native 0 stretch 0 leave 86 | 35..83 left 2103 planned 2103 compared 2103 | 0..86 line left 353 planned 353 compared 353
