@@ -72,11 +72,44 @@ impl Backend for Own {
 
     fn compile(&self, f: &Function) -> Result<Made, String> {
         debug_assert_eq!(f.check(), Ok(()));
-        match self.0 {
-            Arch::X86_64 => emit::made(f),
-            Arch::Aarch64 => a64::emit::made(f),
+        self.made(f, true)
+    }
+
+    /// Variables whose lives never meet have one register in a loop
+    /// (`loops`), and each emitter refuses a function where it finds two of
+    /// them together after all. Such a function is made once more with a
+    /// register for each variable alone, which is what every function had
+    /// before registers were shared: slower code in the loops that shared,
+    /// and right.
+    fn compile_to_keep(&self, f: &Function) -> Result<Made, String> {
+        match self.compile(f) {
+            Err(refused) if loops::is_together(&refused) => {
+                let mut made = self.made(f, false)?;
+                made.second = Some(refused);
+                Ok(made)
+            }
+            other => other,
         }
     }
+}
+
+impl Own {
+    fn made(&self, f: &Function, shared: bool) -> Result<Made, String> {
+        match self.0 {
+            Arch::X86_64 => emit::made(f, shared),
+            Arch::Aarch64 => a64::emit::made(f, shared),
+        }
+    }
+}
+
+/// `f` with a defect planted in how a loop's registers are shared: variables
+/// have one whether their lives meet or not, which the emitters refuse.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_variables_together<T>(f: impl FnOnce() -> T) -> T {
+    loops::tests::MEET_AND_SHARE.set(true);
+    let out = f();
+    loops::tests::MEET_AND_SHARE.set(false);
+    out
 }
 
 /// `f` with what is known before it runs said in its place, for the test that

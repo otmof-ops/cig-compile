@@ -18,6 +18,11 @@ project follows semantic versioning.
   register, and one that no call finds alive may have a register calls use. On
   a Neoverse V3 `nbody` went from 1.21 of Cranelift's time to 0.92. On x86-64
   it executes 2.8% fewer instructions, the typed one 4.8%.
+  - Where the back end finds two such variables wanted together after all, it
+    refuses the function before any code of it runs, and makes it once more
+    with a register for each variable alone. `cig-cherry --report` says so in
+    the function's line (`made the second way, ...`): that is a defect to
+    report, and the code is right.
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop

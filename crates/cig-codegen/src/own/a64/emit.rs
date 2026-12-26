@@ -55,7 +55,7 @@ use crate::ir::{
 use crate::own::emit::{narrow, reciprocal, turned};
 use crate::own::fold::folded;
 use crate::own::known::{Known, Same};
-use crate::own::loops::{Any, Machine, Regions};
+use crate::own::loops::{together, Any, Machine, Regions};
 
 /// The general registers values live in, but for those a region gave to
 /// variables, which are among the last ones. A call may use each of them.
@@ -265,11 +265,16 @@ enum To {
 /// What cannot be: a function the checker would not pass, or a defect here.
 type Defect = String;
 
-pub(in crate::own) fn made(f: &Function) -> Result<Made, Defect> {
+/// The code of `f`. With `shared`, variables whose lives never meet have one
+/// register in a loop; without, each has its own.
+pub(in crate::own) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
     let folded = folded(f);
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
-    let regions = Regions::of(f, &known, &MACHINE);
+    let regions = match shared {
+        true => Regions::of(f, &known, &MACHINE),
+        false => Regions::apart(f, &known, &MACHINE),
+    };
     known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
     let blocks = f.blocks();
     let mut making = Making {
@@ -313,6 +318,7 @@ pub(in crate::own) fn made(f: &Function) -> Result<Made, Defect> {
         calls,
         stray: Vec::new(),
         faults: making.faults,
+        second: None,
     })
 }
 
@@ -1086,7 +1092,8 @@ impl Making<'_> {
                 // asked for at the most.
                 let other = |(x, s): &(Variable, Any)| s == r && needed(self, *x);
                 if new.kept[..n].iter().any(other) {
-                    return Err(format!("{var:?} and another are asked for in one register"));
+                    let what = format!("{var:?} and another are asked for there");
+                    return Err(together(what));
                 }
                 moves.push((*r, self.variable(*var)));
             }
@@ -1181,9 +1188,9 @@ impl Making<'_> {
                     let kept = self.kept(var);
                     let shares = |x: &Variable| kept.is_some() && self.kept(*x) == kept;
                     if self.known.changed[to.index()].iter().any(shares) {
-                        return Err(format!(
-                            "{var:?} has a register with a variable that one way wrote"
-                        ));
+                        return Err(together(format!(
+                            "{var:?} has it with a variable that one way wrote"
+                        )));
                     }
                 }
                 At::Home if everywhere => {}
@@ -1555,9 +1562,9 @@ impl Making<'_> {
                 its && self.left(e.v) > 0 && !(e.v == v && last)
             };
             if self.state.values.iter().any(another) {
-                return Err(format!(
-                    "{var:?} is written to a register that a value of another variable is in"
-                ));
+                return Err(together(format!(
+                    "{var:?} is written where a value of another variable is"
+                )));
             }
             let from = self.place(v)?;
             if from != register(r) {
@@ -2341,7 +2348,7 @@ mod tests {
         let (mut bytes, mut calls, mut stops) = (0, 0, 0);
         for seed in 0..1500 {
             for (n, f) in random::unit(seed).iter().enumerate() {
-                let made = made(f).unwrap_or_else(|what| panic!("unit {seed}, {n}: {what}"));
+                let made = made(f, true).unwrap_or_else(|what| panic!("unit {seed}, {n}: {what}"));
                 assert_eq!(made.code.len() % 4, 0);
                 assert_eq!(made.frame_bytes % 16, 0);
                 assert!(made.stray.is_empty());

@@ -140,8 +140,34 @@ struct Loop {
     blocks: Vec<Block>,
 }
 
+/// What every refusal begins with where an emitter finds that variables with
+/// one register are not apart after all: a defect of [`Known::lives`], found
+/// before any code of it ran.
+pub(super) const TOGETHER: &str = "two variables in one register: ";
+
+/// Such a refusal.
+pub(super) fn together(what: String) -> String {
+    format!("{TOGETHER}{what}")
+}
+
+/// Whether a defect is one, however much was said in front of it.
+pub(super) fn is_together(defect: &str) -> bool {
+    defect.contains(TOGETHER)
+}
+
 impl Regions {
     pub fn of(f: &Function, known: &Known, machine: &Machine) -> Regions {
+        Regions::with(f, known, machine, true)
+    }
+
+    /// The same with a register for each variable alone: what there is to
+    /// fall back on where registers that are shared were refused
+    /// ([`TOGETHER`]). No such refusal can come of it.
+    pub fn apart(f: &Function, known: &Known, machine: &Machine) -> Regions {
+        Regions::with(f, known, machine, false)
+    }
+
+    fn with(f: &Function, known: &Known, machine: &Machine, shared: bool) -> Regions {
         let mut of = vec![0; f.blocks()];
         // Region 0 is no loop, but the loops outermost lie in it.
         let mut loops = vec![Loop {
@@ -179,7 +205,7 @@ impl Regions {
             of,
             inner: inner.collect(),
         };
-        this.give_out(f, known, &loops, machine);
+        this.give_out(f, known, &loops, machine, shared);
         if this.all.iter().any(|region| !region.kept.is_empty()) {
             this.cold_ones(f, known);
             this.find_stale(f, known);
@@ -188,7 +214,14 @@ impl Regions {
     }
 
     /// Give each loop's registers out, the innermost loops first.
-    fn give_out(&mut self, f: &Function, known: &Known, loops: &[Loop], machine: &Machine) {
+    fn give_out(
+        &mut self,
+        f: &Function,
+        known: &Known,
+        loops: &[Loop],
+        machine: &Machine,
+        shared: bool,
+    ) {
         let lives = known.lives(f);
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
@@ -253,7 +286,12 @@ impl Regions {
                 let over_a_call = lives.over_a_call(var);
                 let alone = known.steady[var.index()];
                 let fits = |set: &Shared| {
-                    !alone
+                    #[cfg(test)]
+                    if shared && tests::MEET_AND_SHARE.get() {
+                        return set.float == float && set.over_a_call == over_a_call;
+                    }
+                    shared
+                        && !alone
                         && !set.alone
                         && set.float == float
                         && set.over_a_call == over_a_call
@@ -555,6 +593,9 @@ pub(super) mod tests {
     thread_local! {
         /// What [`worth`] says on this thread, where a test says it.
         pub static WORTH_HERE: Cell<Option<u32>> = const { Cell::new(None) };
+        /// A defect, planted on this thread: where registers are shared,
+        /// variables have one whether their lives meet or not.
+        pub static MEET_AND_SHARE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Random functions have loops whose variables are kept, in one another

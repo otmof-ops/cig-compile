@@ -732,6 +732,11 @@ function gets a body it writes nothing at all.
   <bytes>` or `fn<i> none: <why>` (`fn0` is the top level), and then
   `total bodies <n> functions <m> bytes <b>`. Without it a run that
   succeeds writes nothing there.
+- A body's line ends with `; made the second way, each variable with a
+  register of its own: <what>` where cig's own back end refused the
+  function with registers that variables share, and made it once more
+  with none shared. The code is right and its loops are slower; the
+  refusal is a defect of the back end, and `<what>` is what to report.
 
 With no profile, a body here is, byte for byte, the body `cigcompile
 build --stage c` makes of the same module. Bodies are all `bodies`

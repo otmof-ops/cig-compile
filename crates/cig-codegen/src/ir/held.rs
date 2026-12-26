@@ -1574,6 +1574,68 @@ fn the_functions_by_hand_have_short_lives() {
     assert_eq!(taken, [0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
 }
 
+/// What the product asks for code, as a back end of its own: a function our
+/// own refuses for its shared registers is made once more with none shared.
+struct ToKeep(crate::own::Own);
+
+impl Backend for ToKeep {
+    fn arch(&self) -> Arch {
+        self.0.arch()
+    }
+
+    fn round(&self) -> usize {
+        self.0.round()
+    }
+
+    fn compile(&self, f: &Function) -> Result<Made, String> {
+        self.0.compile_to_keep(f)
+    }
+}
+
+/// A function that our own back end refuses because variables are together
+/// in a register is an error to whoever asks `compile`, as every test here
+/// does: no run of random functions takes a refusal for code. What a person
+/// is given is asked for by `compile_to_keep`: the function is made once
+/// more with a register for each variable alone, says so, and does what the
+/// IR says. The defect is planted: every one of the functions by hand whose
+/// variables may not share is refused with it.
+#[test]
+fn a_refused_function_is_an_error_here_and_code_for_the_product() {
+    let units = by_hand();
+    let apart = &units[units.len() - SHORT_LIVES + 5..];
+    let numbered = || {
+        apart
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(n, unit)| (n as u64, unit))
+    };
+    crate::own::with_variables_together(|| {
+        for unit in apart {
+            let refused = own().compile(&unit[0]).expect_err("refused");
+            assert!(
+                refused.contains("two variables in one register: "),
+                "{refused}"
+            );
+            let made = own()
+                .compile_to_keep(&unit[0])
+                .expect("made the second way");
+            assert_eq!(made.second, Some(refused));
+        }
+        assert!(hold_these(&own(), numbered()).is_err());
+        let units =
+            numbered().flat_map(|(n, unit)| (0..64).map(move |m| (64 * n + m, unit.clone())));
+        hold_these(&ToKeep(own()), units).unwrap_or_else(|e| panic!("{e}"));
+    });
+    // With no defect nothing is made the second way.
+    for unit in &units {
+        for f in unit {
+            let made = own().compile_to_keep(f).expect("made");
+            assert_eq!(made.second, None);
+        }
+    }
+}
+
 #[test]
 fn what_was_wrong_once_is_right() {
     for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
