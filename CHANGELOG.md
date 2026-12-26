@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The differential suite runs scripts warmed on macOS and on Windows**
+  (otmof-ops/cig-script#349). `DIFF_WARMED` was Linux's, because cig kept a
+  script's native code there alone. It now runs wherever a stage `c` program
+  loads native code: Linux and macOS on x86-64 and aarch64, Windows on x86-64.
+  - CI runs every script warmed on all three systems, on Windows the generated
+    programs made for native code as well, with code that comes in the middle
+    of a run (`DIFF_LATE`); the workflow says which rows are left out on which
+    system, and why. A leg that is to run warmed rows fails where none ran,
+    and the suite fails wherever scripts were warmed and none loaded its code.
+  - Scripts are left to warm themselves where the pinned cig starts a
+    compiler by itself, which the suite asks of cig; its log says where it
+    starts none.
+  - Tests and CI: nothing a build or a program does is changed.
+
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop
