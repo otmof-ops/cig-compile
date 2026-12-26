@@ -166,8 +166,9 @@ jobs:
           asset="cig-v$version-linux-x86_64"
           gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
           echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
+      # Every test file, whatever the one before it said: a round names all that fails.
       - if: matrix.lints
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       # The scripts the differential suite compares come from the CigScript
       # the compiler pins: one source, Cargo.toml.
       - name: the pinned CigScript
@@ -397,7 +398,7 @@ jobs:
       - if: matrix.os == 'macos-latest'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - if: matrix.os == 'macos-latest'
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       # Nothing below reads the debug build. Removing it keeps it off the disk while the
       # release build and cig-script's own debug build (the burn tests) are made.
       - if: matrix.os == 'macos-latest'

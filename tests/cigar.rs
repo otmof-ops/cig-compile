@@ -293,6 +293,13 @@ fn section<'a>(listed: &'a serde_json::Value, id: &str) -> Option<&'a serde_json
         .and_then(|a| a.iter().find(|x| x["id"] == id))
 }
 
+/// Where `cigcompile build --stage c` makes native code (`native_arch`
+/// in `src/build.rs`).
+const NATIVE: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
 /// What a `.cigar` file declares is compiled as guesses (decision 0022):
 /// the build and the program's record say how many functions have one,
 /// the program carries what was guessed in a section of its own, which
@@ -300,6 +307,9 @@ fn section<'a>(listed: &'a serde_json::Value, id: &str) -> Option<&'a serde_json
 /// The program says what the one built without the types says.
 #[test]
 fn a_typed_file_is_compiled_from_what_it_declares() {
+    if !NATIVE {
+        return;
+    }
     let s = Sandbox::new();
     s.write("typed.cigar", TYPED);
     s.write("plain.cigar", TYPED);

@@ -313,13 +313,16 @@ fn versions_are_this_builds_constants() {
         assert!(!name.contains(char::is_whitespace), "{name:?}");
         assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
     }
-    // Both make code for every machine there is a code for, and cig's own is
-    // taken where none is named.
+    // Both make code for every machine there is a code for; which one is taken
+    // where none is named depends on this one.
     let made_by = [
         ("backend", format!("cranelift {cranelift}")),
         ("backend", format!("own {own}")),
     ];
-    let taken = own;
+    let taken = match cfg!(target_arch = "x86_64") {
+        true => own,
+        false => cranelift,
+    };
     let want = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
