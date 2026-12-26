@@ -621,8 +621,8 @@ pub(super) mod tests {
     /// is what this module is for.
     /// Each machine's registers, and the number its float ones begin at.
     const MACHINES: [(&Machine, Any); 2] = [
-        (&crate::own::emit::MACHINE, 16),
-        (&crate::own::a64::emit::MACHINE, 32),
+        (&crate::flint::emit::MACHINE, 16),
+        (&crate::flint::a64::emit::MACHINE, 32),
     ];
 
     #[test]
@@ -684,7 +684,7 @@ pub(super) mod tests {
             let (mut all, mut shared, mut sets, mut most, mut lost) = (0, 0, 0, 0, 0);
             for seed in 0..400 {
                 for f in crate::ir::random::unit(seed) {
-                    let f = crate::own::fold::folded(&f).f;
+                    let f = crate::flint::fold::folded(&f).f;
                     let known = known(&f);
                     let regions = Regions::of(&f, &known, machine);
                     let lives = known.lives(&f);

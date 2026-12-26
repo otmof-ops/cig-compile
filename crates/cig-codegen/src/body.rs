@@ -7669,7 +7669,7 @@ mod scratch {
 
 #[cfg(all(test, target_os = "linux"))]
 mod second_way {
-    //! A body that our own back end refuses for its shared registers is made
+    //! A body that Flint refuses for its shared registers is made
     //! once more with none shared, and the function's outcome says so.
 
     use super::SECOND_WAY;
@@ -7699,7 +7699,7 @@ exhale sums(9)
         let lowered = lowered.unwrap_or_else(|stop| panic!("{}", stop.what));
         let to = For {
             arch,
-            by: BackEnd::Own,
+            by: BackEnd::Flint,
         };
         let made = script_section_from(&lowered, to, Rule::Every, Mode::Promoted, None);
         let made = made.unwrap_or_else(|e| panic!("{e}"));
@@ -7714,7 +7714,7 @@ exhale sums(9)
             assert_eq!(clauses(arch), none, "{arch:?}: the first way");
             // The defect is planted: variables share a register whether
             // their lives meet or not, and the emitter refuses the loop.
-            let said = crate::own::with_variables_together(|| clauses(arch));
+            let said = crate::flint::with_variables_together(|| clauses(arch));
             let second: Vec<&String> = said.iter().flatten().collect();
             assert!(!second.is_empty(), "{arch:?}: {said:?}");
             for clause in second {

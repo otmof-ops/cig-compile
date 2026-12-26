@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! cig's own back end (decision 0011): machine code from the IR in one pass,
-//! for x86-64 and for aarch64.
+//! cig Flint, cig's own back end (decision 0011): machine code from the IR in
+//! one pass, for x86-64 and for aarch64.
 //!
 //! What every machine has:
 //!
@@ -45,18 +45,18 @@ use cig_native::Arch;
 use crate::backend::{Backend, Made};
 use crate::ir::Function;
 
-/// cig's own back end, for one machine.
+/// cig Flint, for one machine.
 #[derive(Clone, Copy, Debug)]
-pub struct Own(Arch);
+pub struct Flint(Arch);
 
-impl Own {
+impl Flint {
     /// For `arch`.
-    pub fn new(arch: Arch) -> Own {
-        Own(arch)
+    pub fn new(arch: Arch) -> Flint {
+        Flint(arch)
     }
 }
 
-impl Backend for Own {
+impl Backend for Flint {
     fn arch(&self) -> Arch {
         self.0
     }
@@ -93,7 +93,7 @@ impl Backend for Own {
     }
 }
 
-impl Own {
+impl Flint {
     fn made(&self, f: &Function, shared: bool) -> Result<Made, String> {
         match self.0 {
             Arch::X86_64 => emit::made(f, shared),

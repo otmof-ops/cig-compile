@@ -1690,7 +1690,7 @@ impl Making<'_> {
         }
         if let Some(r) = kept {
             // Variables whose lives never meet may have this register
-            // together (`own::loops`). Then nothing of another one is in it
+            // together (`flint::loops`). Then nothing of another one is in it
             // any more, but what is written now, where this is its last use.
             let last = self.left(v) == 1;
             let another = |e: &Entry| {

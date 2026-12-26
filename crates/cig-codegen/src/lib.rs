@@ -88,6 +88,7 @@ pub mod backend;
 mod body;
 mod calls;
 pub mod cranelift;
+pub mod flint;
 pub mod flow;
 mod guess;
 pub mod ir;
@@ -99,7 +100,6 @@ mod lower;
 mod marks;
 mod names;
 mod ops;
-pub mod own;
 mod paths;
 mod pays;
 mod plan;
@@ -130,7 +130,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// is taken where nothing is said first. The differential suite asks for each
 /// it is told to by these names, and holds what they make to one another
 /// (`DIFF_BACKENDS`).
-pub const BACK_ENDS: [&str; 2] = [BackEnd::Cranelift.name(), BackEnd::Own.name()];
+pub const BACK_ENDS: [&str; 2] = [BackEnd::Cranelift.name(), BackEnd::Flint.name()];
 
 /// What [`compile`] gives back.
 pub struct Output {

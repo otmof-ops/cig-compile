@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig's own back end has a name: cig Flint** (otmof-ops/cig-script#339, step
+  4d). It's asked for by it, `--backend flint` or `CIG_BACKEND=flint`, and
+  `cigcompile targets`, a program's record, `cig-cherry --versions` and the
+  tin's entries say it. `own`, its name for some days on `main` and in no
+  release, is refused with the new one and what to type. A script's kept
+  machine code is made again once, as after any change of its maker.
 - **The differential suite runs scripts warmed on macOS and on Windows**
   (otmof-ops/cig-script#349). `DIFF_WARMED` was Linux's, because cig kept a
   script's native code there alone. It now runs wherever a stage `c` program
@@ -177,7 +183,7 @@ project follows semantic versioning.
     (`CIGARSCRIPT_SRC`: its `tests/corpus/run`, `tests/corpus/runtime`,
     `tests/fixtures` and `bench/fixtures`, and the files of `tests/corpus/check`
     that its check refuses) and four burn programs of its own under `cigar run`
-    and as the program `cigcompile build --stage c` makes, with `--backend own`
+    and as the program `cigcompile build --stage c` makes, with `--backend flint`
     and `--backend cranelift`, each as a build makes it and with a body for every
     function. 220 programs in 880 ways, and 0 differ. It holds standard output, standard error, the
     exit code and the files left, and for a burn the journal and what `cig

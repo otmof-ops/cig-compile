@@ -343,11 +343,11 @@ jobs:
           # checkout's bench/compute five times with nothing asked of it but `cig run`, and holds
           # each run to the tree-walker (a script left to warm itself; `DIFF_WARMED=self` runs
           # those rows alone).
-          # Each of those builds and each warmed script is there twice, by cig's own back end
+          # Each of those builds and each warmed script is there twice, by cig Flint
           # (decision 0011) and by Cranelift. Every one is held to the tree-walker, and the two to
           # each other, for as long as there are two (#144).
           if [ "$RUNNER_OS" = Linux ]; then
-            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=own,cranelift
+            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint,cranelift
           fi
           # On macOS one more build of each stage c program and not two: the machine code is
           # byte for byte what Linux's is (cig-script's decision 0024), so what is asked there is
@@ -425,16 +425,16 @@ jobs:
           done
           grep -c '^same ' log-1.txt
           diff log-1.txt log-4.txt
-      # Two back ends on one row (#144, P3), on CigScript's examples: cig's own beside Cranelift,
+      # Two back ends on one row (#144, P3), on CigScript's examples: cig Flint beside Cranelift,
       # and beside itself, byte for byte. Every run and warmed run of each is held to the
       # interpreter. A change to the suite that no longer compares them fails here by its count.
       - name: the suite holds two back ends to each other
         if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          DIFF_BACKENDS=cranelift,own,own DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
+          DIFF_BACKENDS=cranelift,flint,flint DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
             cargo test --release --test differential 2>/dev/null > two.txt || { grep '^DIFFERS\|^differential:' two.txt; exit 1; }
-          for by in 'by own (2)' 'by own (3)'; do
+          for by in 'by flint (2)' 'by flint (3)'; do
             n=$(grep -c "^same .*$by" two.txt)
             echo "$n rows $by"
             [ "$n" -ge 200 ]

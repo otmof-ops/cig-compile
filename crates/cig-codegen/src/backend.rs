@@ -9,14 +9,14 @@
 //! ([`join`]), so nothing about a section is a back end's to know.
 //!
 //! There are two, and each makes code for both machines: [`crate::cranelift`],
-//! and cig's own, [`crate::own`]. Which of them does is said where the machine
+//! and cig Flint, cig's own, [`crate::flint`]. Which of them does is said where the machine
 //! is ([`For`]).
 
 use cig_native::Arch;
 
 use crate::cranelift::Cranelift;
+use crate::flint::Flint;
 use crate::ir::{Callee, Function};
-use crate::own::Own;
 use crate::Error;
 
 /// Which back end.
@@ -24,20 +24,20 @@ use crate::Error;
 pub enum BackEnd {
     /// Cranelift's.
     Cranelift,
-    /// cig's own (decision 0011).
-    Own,
+    /// cig Flint, cig's own (decision 0011).
+    Flint,
 }
 
 impl BackEnd {
     /// Every one.
-    pub const ALL: [BackEnd; 2] = [BackEnd::Cranelift, BackEnd::Own];
+    pub const ALL: [BackEnd; 2] = [BackEnd::Cranelift, BackEnd::Flint];
 
     /// The one that is taken for a machine where nothing is said, or `auto`.
-    /// cig's own takes a machine over once it has passed decision 0011's
+    /// Flint takes a machine over once it has passed decision 0011's
     /// gates there: x86-64 (decision 0016) and aarch64 (decision 0024).
     pub const fn auto(arch: Arch) -> BackEnd {
         match arch {
-            Arch::X86_64 | Arch::Aarch64 => BackEnd::Own,
+            Arch::X86_64 | Arch::Aarch64 => BackEnd::Flint,
         }
     }
 
@@ -45,7 +45,7 @@ impl BackEnd {
     pub const fn name(self) -> &'static str {
         match self {
             BackEnd::Cranelift => "cranelift",
-            BackEnd::Own => "own",
+            BackEnd::Flint => "flint",
         }
     }
 
@@ -65,7 +65,7 @@ impl BackEnd {
                 let cranelift = cranelift_codegen::VERSION;
                 format!("cig-codegen-{this}+cranelift-{cranelift}")
             }
-            BackEnd::Own => format!("cig-codegen-{this}+own"),
+            BackEnd::Flint => format!("cig-codegen-{this}+flint"),
         }
     }
 }
@@ -94,7 +94,7 @@ impl For {
     pub(crate) fn back_end(self, verified: bool) -> Result<Box<dyn Backend>, Error> {
         match self.by {
             BackEnd::Cranelift => Ok(Box::new(Cranelift::new(self.arch, verified)?)),
-            BackEnd::Own => Ok(Box::new(Own::new(self.arch))),
+            BackEnd::Flint => Ok(Box::new(Flint::new(self.arch))),
         }
     }
 }

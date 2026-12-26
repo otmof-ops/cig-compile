@@ -41,7 +41,7 @@ has every byte; cig-compile's record 0004 has the reasons):
   `--chains`.
 - **Stage `c`** programs are stage `b` programs with a `native` section
   after `bytecode`, made by `crates/cig-codegen` for the program's
-  target: with cig's own back end
+  target: with cig Flint, cig's own back end
   ([decision 0011](decisions/0011-our-own-back-end.md)), or with the one
   `--backend` names: it and Cranelift each make code for x86-64 and for
   aarch64. It holds two kinds of machine code:
@@ -97,7 +97,7 @@ part. The same inputs give the same bytes at either stage.
 
 Why a runtime and a payload is in
 [the first decision](decisions/0001-backend.md), and what makes the
-machine code after it in [cig's own back end](decisions/0011-our-own-back-end.md).
+machine code after it in [cig Flint](decisions/0011-our-own-back-end.md), cig's own back end.
 
 ## The runtime search
 
@@ -684,7 +684,7 @@ CIGARSCRIPT_SRC=../cigar-script cargo test --release --test cigar_corpus
   runs their generator), and the burn programs in `tests/cigar_corpus/`.
 - **The strengths:** the one the file declares, and for a mild `.cigar`
   file also `--strength medium` and `--strength full`.
-- **The builds:** `--backend own` and `--backend cranelift`, each as a build
+- **The builds:** `--backend flint` and `--backend cranelift`, each as a build
   makes the program and with a body for every function
   (`CIGCOMPILE_BODIES=every`). Programs this short seldom have a loop that
   pays, so the first is mostly the stage `b` program; the second runs each

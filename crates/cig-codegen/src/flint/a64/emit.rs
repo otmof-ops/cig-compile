@@ -4,7 +4,7 @@
 //! aarch64's code for a function, in one pass from its first block to its
 //! last (decision 0011, section 4).
 //!
-//! **Where things are** is decided as it is for x86-64 ([`crate::own::emit`]
+//! **Where things are** is decided as it is for x86-64 ([`crate::flint::emit`]
 //! says it at length), from the same looks at the function. A variable has a
 //! home, a word of the frame. A value lives in a register for as long as
 //! what the registers hold is known: from its making on along every block
@@ -13,7 +13,7 @@
 //! one brings them there ([`Known::rejoined`]). A value that is used where
 //! nothing is known has a home too ([`Known::far`]). Each loop has given
 //! registers of its own to the variables it uses most
-//! ([`crate::own::loops`]), and on a way from one region to another the
+//! ([`crate::flint::loops`]), and on a way from one region to another the
 //! variables go to where they are there.
 //!
 //! **What is other here.** An instruction names the register its result
@@ -48,14 +48,14 @@ use std::ops::Range;
 use super::lay::{laid, Loose};
 use super::{Alu, Asm, Cc, Fop, Mem, Reg, Shift, Size, D};
 use crate::backend::{Call, Fault, Made};
+use crate::flint::emit::{narrow, reciprocal, turned};
+use crate::flint::fold::folded;
+use crate::flint::known::{Known, Same};
+use crate::flint::loops::{together, Any, Machine, Regions};
 use crate::ir::{
     value, Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
     Signature, Slot, Step, Type, Value, Variable,
 };
-use crate::own::emit::{narrow, reciprocal, turned};
-use crate::own::fold::folded;
-use crate::own::known::{Known, Same};
-use crate::own::loops::{together, Any, Machine, Regions};
 
 /// The general registers values live in, but for those a region gave to
 /// variables, which are among the last ones. A call may use each of them.
@@ -104,10 +104,10 @@ const FLOATS: [D; 22] = [
     D(29),
 ];
 
-/// The registers a loop's variables may have ([`crate::own::loops`]): `x19`
+/// The registers a loop's variables may have ([`crate::flint::loops`]): `x19`
 /// to `x28` and `d8` to `d15`, which a call leaves as they were, and the
 /// last seven and eight of the ones values live in.
-pub(in crate::own) const MACHINE: Machine = Machine {
+pub(in crate::flint) const MACHINE: Machine = Machine {
     kept: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
     lost: &[15, 14, 13, 12, 11, 10, 9],
     float_kept: &[40, 41, 42, 43, 44, 45, 46, 47],
@@ -267,7 +267,7 @@ type Defect = String;
 
 /// The code of `f`. With `shared`, variables whose lives never meet have one
 /// register in a loop; without, each has its own.
-pub(in crate::own) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
+pub(in crate::flint) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
     let folded = folded(f);
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
@@ -1556,7 +1556,7 @@ impl Making<'_> {
         }
         if let Some(r) = kept {
             // Variables whose lives never meet may have this register
-            // together (`own::loops`). Then nothing of another one is in it
+            // together (`flint::loops`). Then nothing of another one is in it
             // any more, but what is written now, where this is its last use.
             let last = self.left(v) == 1;
             let another = |e: &Entry| {

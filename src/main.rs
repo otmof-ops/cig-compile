@@ -38,6 +38,7 @@ mod verify;
 
 use build::exit;
 use cigscript::cli::Ctx;
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -255,6 +256,15 @@ struct BenchArgs {
     known: Option<PathBuf>,
 }
 
+/// What `--backend` may be: `auto`, and each back end by its name. `own` is
+/// read too and shown nowhere, so that [`build::back_end_asked`] can say what
+/// it is called now.
+fn back_ends_typed() -> PossibleValuesParser {
+    let shown = ["auto", "flint", "cranelift"].map(PossibleValue::new);
+    let before = PossibleValue::new(build::FLINT_BEFORE).hide(true);
+    PossibleValuesParser::new(shown.into_iter().chain([before]))
+}
+
 #[derive(Args)]
 struct BuildArgs {
     /// A .cig script or a .cigar file, or a folder of them (default: this folder).
@@ -286,8 +296,8 @@ struct BuildArgs {
     /// Without it a build makes the fastest program it can: stage c where the target loads native code (Linux and macOS on x86-64 and aarch64, Windows on x86-64), its runtime runs it and something of the script compiles to it, else stage b, else stage a for a script that does not lower. `c`: native code, or an error: refused where the target loads none or the runtime runs none (E1011); a script with nothing that would run faster as native code is the stage b program, with a note. `b`: the program runs its bytecode on cig's VM, and a script that does not lower is refused (E1010). `a`: it runs its script on the tree-walker.
     #[arg(long, value_name = "a|b|c", value_parser = ["a", "b", "c"])]
     stage: Option<String>,
-    /// What makes a stage c program's machine code: `auto` (the one that is taken for the target; `cigcompile targets` lists it first), `cranelift`, or `own` (cig's own). The program's record names it. Without the flag CIG_BACKEND says it.
-    #[arg(long, value_name = "NAME", value_parser = ["auto", "cranelift", "own"])]
+    /// What makes a stage c program's machine code: `auto` (the one that is taken for the target; `cigcompile targets` lists it first), `flint` (cig Flint, cig's own), or `cranelift`. The program's record names it. Without the flag CIG_BACKEND says it.
+    #[arg(long, value_name = "NAME", value_parser = back_ends_typed())]
     backend: Option<String>,
     /// `direct`: every argument on the program's command line is its script's, flags included, and the program takes no run flags (as a script's `pack { own_flags: true }` says).
     #[arg(long, value_name = "direct", value_parser = ["direct"])]
@@ -1772,7 +1782,7 @@ fn targets(ctx: &Ctx) -> i32 {
                 _ => String::new(),
             };
             let line = format!(
-                "{:<32} {:<16} stage {}  {:<17} {:<22} {:<20}{note}",
+                "{:<32} {:<16} stage {}  {:<19} {:<22} {:<20}{note}",
                 t.triple,
                 t.asset,
                 stage.to_uppercase(),

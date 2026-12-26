@@ -798,7 +798,7 @@ fn a_large_frame_touches_every_page() {
     let unit = [vec![b.finish()]];
     let all = [
         ("cranelift", Box::new(right()) as Box<dyn Backend>),
-        ("own", Box::new(own())),
+        ("flint", Box::new(flint())),
     ];
     for (n, (name, back_end)) in all.into_iter().enumerate() {
         let native = Sent(loaded(&*back_end, &unit).expect("machine code"));
@@ -832,13 +832,13 @@ fn a_large_frame_touches_every_page() {
 }
 
 /// A frame of exactly a page is touched before it is taken, as a larger one
-/// is: on x86-64 the own back end's `sub rsp, 4096` never stands without the
+/// is: on x86-64 Flint's `sub rsp, 4096` never stands without the
 /// `test` of the page it steps onto before it. It is held on the bytes, for
 /// every system: where a stack is committed a page at a time (Windows), a
 /// page taken untouched is a fault at the function's first call.
 #[test]
 fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
-    let own = crate::own::Own::new(Arch::X86_64);
+    let own = crate::flint::Flint::new(Arch::X86_64);
     // `sub rsp, 4096`, and `test [rsp - 4096], eax`.
     const TAKEN: [u8; 7] = [0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00];
     const TOUCHED: [u8; 7] = [0x85, 0x84, 0x24, 0x00, 0xF0, 0xFF, 0xFF];
@@ -870,7 +870,7 @@ fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
     assert!(met > 0, "no slot of these gave a frame of exactly a page");
 }
 
-/// What our own back end says in a function's place before it makes code of it
+/// What Flint says in a function's place before it makes code of it
 /// does what the function does.
 #[test]
 fn a_folded_function_does_what_it_did() {
@@ -883,7 +883,7 @@ fn a_folded_function_does_what_it_did() {
     });
     for number in from..from + units {
         let unit = random::unit(number);
-        let folded: Vec<Function> = unit.iter().map(crate::own::folded).collect();
+        let folded: Vec<Function> = unit.iter().map(crate::flint::folded).collect();
         for f in &folded {
             assert_eq!(f.check(), Ok(()), "unit {number}");
         }
@@ -1303,8 +1303,8 @@ fn either(b: &mut Builder, about: Value, is: i64, var: super::Variable, warm: Va
 }
 
 /// Variables that live for a few steps, in loops: what can go wrong where
-/// those whose lives never meet have one register (`own::loops`), and where
-/// what a block takes is a variable's (`own::taken`). Each unit is one
+/// those whose lives never meet have one register (`flint::loops`), and where
+/// what a block takes is a variable's (`flint::taken`). Each unit is one
 /// function, but for the one that calls.
 fn short_lives() -> Vec<Vec<Function>> {
     let mut all = Vec::new();
@@ -1318,7 +1318,7 @@ fn short_lives() -> Vec<Vec<Function>> {
         let a = b.use_var(one);
         add_to(b, sum, a);
         // A block of its own for the second question: a write that goes
-        // before its question (`own::early`) goes no further up than that.
+        // before its question (`flint::early`) goes no further up than that.
         let next = b.create_block();
         b.ins().jump(next, &[]);
         b.switch_to_block(next);
@@ -1566,17 +1566,20 @@ fn the_functions_by_hand_have_short_lives() {
     for arch in [Arch::X86_64, Arch::Aarch64] {
         let shared: Vec<usize> = own
             .iter()
-            .map(|unit| crate::own::shared_registers(&unit[0], arch))
+            .map(|unit| crate::flint::shared_registers(&unit[0], arch))
             .collect();
         assert_eq!(shared, [1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
     }
-    let taken: Vec<usize> = own.iter().map(|unit| crate::own::taken(&unit[0])).collect();
+    let taken: Vec<usize> = own
+        .iter()
+        .map(|unit| crate::flint::taken(&unit[0]))
+        .collect();
     assert_eq!(taken, [0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
 }
 
 /// What the product asks for code, as a back end of its own: a function our
 /// own refuses for its shared registers is made once more with none shared.
-struct ToKeep(crate::own::Own);
+struct ToKeep(crate::flint::Flint);
 
 impl Backend for ToKeep {
     fn arch(&self) -> Arch {
@@ -1592,7 +1595,7 @@ impl Backend for ToKeep {
     }
 }
 
-/// A function that our own back end refuses because variables are together
+/// A function that Flint refuses because variables are together
 /// in a register is an error to whoever asks `compile`, as every test here
 /// does: no run of random functions takes a refusal for code. What a person
 /// is given is asked for by `compile_to_keep`: the function is made once
@@ -1610,27 +1613,27 @@ fn a_refused_function_is_an_error_here_and_code_for_the_product() {
             .enumerate()
             .map(|(n, unit)| (n as u64, unit))
     };
-    crate::own::with_variables_together(|| {
+    crate::flint::with_variables_together(|| {
         for unit in apart {
-            let refused = own().compile(&unit[0]).expect_err("refused");
+            let refused = flint().compile(&unit[0]).expect_err("refused");
             assert!(
                 refused.contains("two variables in one register: "),
                 "{refused}"
             );
-            let made = own()
+            let made = flint()
                 .compile_to_keep(&unit[0])
                 .expect("made the second way");
             assert_eq!(made.second, Some(refused));
         }
-        assert!(hold_these(&own(), numbered()).is_err());
+        assert!(hold_these(&flint(), numbered()).is_err());
         let units =
             numbered().flat_map(|(n, unit)| (0..64).map(move |m| (64 * n + m, unit.clone())));
-        hold_these(&ToKeep(own()), units).unwrap_or_else(|e| panic!("{e}"));
+        hold_these(&ToKeep(flint()), units).unwrap_or_else(|e| panic!("{e}"));
     });
     // With no defect nothing is made the second way.
     for unit in &units {
         for f in unit {
-            let made = own().compile_to_keep(f).expect("made");
+            let made = flint().compile_to_keep(f).expect("made");
             assert_eq!(made.second, None);
         }
     }
@@ -1662,7 +1665,7 @@ fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Vari
 }
 
 /// x86-64's cold code is laid small: a run of it that is there often is
-/// there once, and called (`own::tight`). In a loop only a long run is: cold
+/// there once, and called (`flint::tight`). In a loop only a long run is: cold
 /// code there comes back into the loop, and a typed list's records go that
 /// way for every element, a call and a return for each few instructions.
 /// The same four short ways aside are one run that is called where no loop
@@ -1703,24 +1706,27 @@ fn a_short_run_of_cold_code_in_a_loop_is_not_called() {
         })
     };
     // Whatever machine this is: the code that is looked at is x86-64's.
-    assert!(crate::own::runs_below(&straight) > 0, "outside of a loop");
+    assert!(crate::flint::runs_below(&straight) > 0, "outside of a loop");
     assert_eq!(
-        crate::own::runs_below(&looped(false)),
+        crate::flint::runs_below(&looped(false)),
         0,
         "short, in a loop"
     );
-    assert!(crate::own::runs_below(&looped(true)) > 0, "long, in a loop");
+    assert!(
+        crate::flint::runs_below(&looped(true)) > 0,
+        "long, in a loop"
+    );
     let units = [straight, looped(false), looped(true)].map(|f| vec![f, called.clone()]);
     let units = units.into_iter().enumerate();
     let units = units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
-    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(flint())] {
         hold_these(&*back_end, units.clone()).unwrap_or_else(|e| panic!("{e}"));
     }
 }
 
 #[test]
 fn what_was_wrong_once_is_right() {
-    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(flint())] {
         let units = by_hand().into_iter().enumerate();
         // Each with arguments enough to go every way.
         let units =
@@ -1729,9 +1735,9 @@ fn what_was_wrong_once_is_right() {
     }
 }
 
-/// Our own back end for the machine the tests run on.
-fn own() -> crate::own::Own {
-    crate::own::Own::new(Arch::host().expect("a machine with a loader"))
+/// Flint for the machine the tests run on.
+fn flint() -> crate::flint::Flint {
+    crate::flint::Flint::new(Arch::host().expect("a machine with a loader"))
 }
 
 /// This test binary once more, as a process of its own.
@@ -1755,25 +1761,25 @@ fn patience(seconds: u64) -> Duration {
 }
 
 #[test]
-fn our_own_does_what_the_ir_says() {
-    does_what_the_ir_says(&own());
+fn flint_does_what_the_ir_says() {
+    does_what_the_ir_says(&flint());
 }
 
 /// The same with a register for every variable of the code in no loop. Few
 /// random functions have so much of it that one is worth its store and load.
 #[test]
 fn straight_code_in_registers_does_what_the_ir_says() {
-    crate::own::with_registers_everywhere(|| does_what_the_ir_says(&own()));
+    crate::flint::with_registers_everywhere(|| does_what_the_ir_says(&flint()));
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
-/// what our own back end makes of each function, in a file to take apart:
+/// what Flint makes of each function, in a file to take apart:
 /// `objdump -D -b binary -m i386:x86-64 -M intel FILE`, or `-m aarch64`
 /// alone. With `CIG_IR_HAND` it is the one of [`by_hand`] with that number,
 /// and with `CIG_IR_MACHINE=aarch64` or `x86-64` the code is that machine's,
 /// whichever one this is. `CIG_IR_TO` names the folder the files go to,
 /// where the one for temporary files does not stay. With `CIG_IR_PASSES`
-/// each function is shown a second time as our own passes leave it, with
+/// each function is shown a second time as Flint's passes leave it, with
 /// the variables whose lives meet and the registers of each loop.
 #[test]
 #[ignore = "shows one unit"]
@@ -1801,14 +1807,14 @@ fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
     unit.iter().all(|f| f.check().is_ok()).then_some(unit)
 }
 
-/// The same of a unit that our own back end gets wrong, made as small as it
+/// The same of a unit that Flint gets wrong, made as small as it
 /// can be with the difference still there. Wrong code may do anything, so
 /// each try is a process of its own.
 #[test]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
     let number = number("CIG_IR_FROM", 0);
-    let own = own();
+    let own = flint();
     if let Ok(less) = std::env::var(LESS) {
         let Some(unit) = unit_with(number, &less) else {
             return println!("NONE");
@@ -1942,9 +1948,9 @@ fn with_less(f: &Function, at: usize) -> Vec<Function> {
 
 fn show(number: u64, unit: &[Function]) {
     let own = match std::env::var("CIG_IR_MACHINE").as_deref() {
-        Ok("aarch64") => crate::own::Own::new(Arch::Aarch64),
-        Ok("x86-64") => crate::own::Own::new(Arch::X86_64),
-        _ => own(),
+        Ok("aarch64") => crate::flint::Flint::new(Arch::Aarch64),
+        Ok("x86-64") => crate::flint::Flint::new(Arch::X86_64),
+        _ => flint(),
     };
     // The last one is what the first is called through.
     let last = wrapper(&unit[0].signature);
@@ -1958,7 +1964,7 @@ fn show(number: u64, unit: &[Function]) {
             );
         }
         if std::env::var_os("CIG_IR_PASSES").is_some() {
-            println!("{}", crate::own::shown(f, own.arch()));
+            println!("{}", crate::flint::shown(f, own.arch()));
         }
         let to = std::env::var_os("CIG_IR_TO").map(std::path::PathBuf::from);
         let to = to.unwrap_or_else(std::env::temp_dir);

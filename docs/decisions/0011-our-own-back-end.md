@@ -3,6 +3,7 @@
 
 # 0011: Our own back end: a small IR, one pass with registers by loop, and what hardly ever runs as data
 
+- Name: cig Flint since 2026-12-26 (otmof-ops/cig-script#339, step 4d): `--backend flint`, and `crates/cig-codegen/src/flint/` where this record says `own/`
 - Status: accepted, 2026-12-24
 - Issues: #144 (the back end), otmof-ops/cig-script#339 (its place in the order), #32, #40, #38
 - Supersedes: [0001](0001-backend.md)'s choice of Cranelift for stage C. Its reasons stand as the record of why cig began there.

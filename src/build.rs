@@ -153,9 +153,14 @@ impl Bodies {
     }
 }
 
+/// What cig Flint was called before it had a name (otmof-ops/cig-script#339,
+/// step 4d). As a back end's name it names none any more.
+pub const FLINT_BEFORE: &str = "own";
+
 /// The back end `--backend` names, or `CIG_BACKEND` for one that is not
 /// given: `None` for `auto`, and for nothing. A name that none has is
-/// refused: a build must not pass for one it is not.
+/// refused: a build must not pass for one it is not. The name Flint had
+/// before ([`FLINT_BEFORE`]) is refused with the one it has.
 pub fn back_end_asked(flag: Option<&str>) -> Result<Option<BackEnd>, Diagnostic> {
     let (from, name) = match flag {
         Some(name) => ("--backend", name.to_string()),
@@ -166,6 +171,13 @@ pub fn back_end_asked(flag: Option<&str>) -> Result<Option<BackEnd>, Diagnostic>
     };
     if matches!(name.as_str(), "" | "auto") {
         return Ok(None);
+    }
+    if name == FLINT_BEFORE {
+        let instead = match flag {
+            Some(_) => "type --backend flint",
+            None => "set CIG_BACKEND=flint",
+        };
+        return Err(usage("the back end `own` is called `flint` now").with_hint(instead));
     }
     let known = cig_codegen::BACK_ENDS;
     BackEnd::named(&name).map(Some).ok_or_else(|| {
