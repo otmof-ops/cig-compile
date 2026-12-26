@@ -18,12 +18,12 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 //! ```
 //!
 //! **What makes the machine code** (`--backend`, decision 0011):
-//! Cranelift, or the back end of cig's own. Without it the one that is
+//! cig Flint, which is cig's own, or Cranelift. Without it the one that is
 //! taken for that machine makes it. `--versions` has a line `backend
 //! <name> <generator>` for each that makes code for the machine this
 //! runs on, and its `generator` line is of the one that is taken there.
@@ -173,11 +173,11 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 
-`--backend`: what makes the machine code, Cranelift or the back end of cig's
-own; without it, the one that is taken for that machine.
+`--backend`: what makes the machine code, cig Flint (cig's own) or Cranelift;
+without it, the one that is taken for that machine.
 
 `--profile <N>`: the last N bytes of standard input are a profile of the module
 (what earlier runs saw, in cig-native's profile bytes), and the module or the
@@ -299,7 +299,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         match arg {
             "--backend" => {
                 let known = BackEnd::ALL.map(|by| (by.name(), by));
-                set(&mut by, "--backend", rest.next(), &known)?;
+                let name = rest.next();
+                if name == Some("own") {
+                    let now = "the back end `own` is called `flint` now: `--backend flint`";
+                    return Err(now.to_string());
+                }
+                set(&mut by, "--backend", name, &known)?;
             }
             "--arch" => set(&mut arch, "--arch", rest.next(), &ARCHES)?,
             "--rule" => set(&mut rule, "--rule", rest.next(), &RULES)?,
@@ -1080,6 +1085,7 @@ mod tests {
             &["bodies", "--arch=x86-64"],
             &["--versions", "--report"],
             &["bodies", "--arch", "x86-64", "--backend", "llvm"],
+            &["bodies", "--arch", "x86-64", "--backend", "own"],
             &["bodies", "--arch", "x86-64", "--backend"],
         ] {
             assert!(asked(refused).is_err(), "{refused:?}");

@@ -58,7 +58,7 @@ const CC: &str = env!("CARGO_BIN_EXE_cigcompile");
 
 /// What makes a stage c program's machine code here (`cigcompile build
 /// --backend`).
-const BACK_ENDS: [&str; 2] = ["own", "cranelift"];
+const BACK_ENDS: [&str; 2] = ["flint", "cranelift"];
 
 /// How a program's bodies are chosen: as a build chooses them, and one for
 /// every function (`CIGCOMPILE_BODIES`).
@@ -1172,7 +1172,7 @@ struct Tally {
     wrong: Vec<String>,
 }
 
-/// How a row's program was built, in words: `own`, or `own, a body for
+/// How a row's program was built, in words: `flint`, or `flint, a body for
 /// every function`.
 fn built_as(back_end: &str, bodies: Option<&str>) -> String {
     match bodies {

@@ -750,7 +750,17 @@ impl Making<'_> {
         // Mostly there are two ways to what lies behind it. A value may come
         // by either, and then each has a block of its own to say so.
         let takes = self.random.percent(25);
-        let warm = if takes { self.b.create_block() } else { on };
+        // Or a variable of its own, which each way writes and which is read
+        // right behind them, once: as cig's code has one at every use of a
+        // record's field, for what the way that runs reads and the way aside
+        // has a helper find. It is nobody's after that, so the next one's
+        // life never meets it.
+        let short = (!takes && self.random.percent(45)).then(|| {
+            let ty = self.random.of(&[I64, I64, I64, F64]);
+            (self.b.declare_var(ty), ty)
+        });
+        let apart = takes || short.is_some();
+        let warm = if apart { self.b.create_block() } else { on };
         match self.random.percent(50) {
             true => self.ins().brif(c, cold, warm),
             false => self.ins().brif(c, warm, cold),
@@ -768,6 +778,10 @@ impl Making<'_> {
             true => vec![this.value(I64)],
             false => Vec::new(),
         };
+        if let Some((var, ty)) = short {
+            let v = self.value(ty);
+            self.b.def_var(var, v);
+        }
         match self.random.below(10) {
             0 => self.ins().jump(out, &[]),
             1 if !takes => {
@@ -781,18 +795,76 @@ impl Making<'_> {
         }
         self.there.truncate(known);
         let given = takes.then(|| self.b.append_block_param(on, I64));
-        if takes {
+        if apart {
             self.b.switch_to_block(warm);
+            if let Some((var, ty)) = short {
+                let v = self.value(ty);
+                self.b.def_var(var, v);
+            }
             let with = with(self);
             self.ins().jump(on, &with);
             self.there.truncate(known);
         }
         self.b.switch_to_block(on);
         self.there.extend(given);
+        if let Some((var, ty)) = short {
+            let v = self.b.use_var(var);
+            let w = self.value(ty);
+            let both = match ty {
+                F64 => self.ins().fadd(v, w),
+                _ => self.ins().iadd(v, w),
+            };
+            self.keep(both);
+            // And more of them right behind it, as one use of a field comes
+            // behind another: each has its life to itself.
+            for _ in 0..self.random.below(4) {
+                self.short();
+            }
+        }
         // What was there before is asked for again.
         for _ in 0..self.random.below(3) {
             self.step();
         }
+    }
+
+    /// A question, a cold block for one of its answers that calls and a warm
+    /// one for the other, a variable of this place's own that each of them
+    /// writes, and its one read behind them.
+    fn short(&mut self) {
+        let c = self.holds();
+        let (cold, warm, on) = (
+            self.b.create_block(),
+            self.b.create_block(),
+            self.b.create_block(),
+        );
+        self.b.set_cold_block(cold);
+        let ty = self.random.of(&[I64, I64, I64, F64]);
+        let var = self.b.declare_var(ty);
+        match self.random.percent(50) {
+            true => self.ins().brif(c, cold, warm),
+            false => self.ins().brif(c, warm, cold),
+        }
+        let known = self.there.len();
+        for (block, aside) in [(cold, true), (warm, false)] {
+            self.b.switch_to_block(block);
+            match (aside, self.random.percent(60)) {
+                (true, true) => self.call(),
+                (true, false) => self.step(),
+                _ => {}
+            }
+            let v = self.value(ty);
+            self.b.def_var(var, v);
+            self.ins().jump(on, &[]);
+            self.there.truncate(known);
+        }
+        self.b.switch_to_block(on);
+        let v = self.b.use_var(var);
+        let w = self.value(ty);
+        let both = match ty {
+            F64 => self.ins().fadd(v, w),
+            _ => self.ins().iadd(v, w),
+        };
+        self.keep(both);
     }
 
     /// A variable that counts, as cig's loops do: the new number is made and

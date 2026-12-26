@@ -8,7 +8,8 @@
 //!
 //! `CIGSCRIPT_SRC` names the checkout (the version cigcompile pins; checked).
 //! The interpreter is this build's `cig-runtime`: `cig` of that version.
-//! `DIFF_FILTER=<text>` runs only the cases whose name holds it.
+//! `DIFF_FILTER=<text>` runs only the cases whose name holds it. A run that
+//! compares nothing fails, whatever left it nothing to compare.
 //! Without `CIGSCRIPT_SRC` the suite says so and passes: CI always sets it.
 //! `DIFF_AS=cigar` builds each script as a mild `.cigar` file (the same text,
 //! named `.cigar`, cigar-script#7) and holds the program to the same
@@ -136,16 +137,25 @@
 //! whose first run loaded native code, those whose first run counted
 //! steps in a loop's code, and those with a run in which a call ran a
 //! typed entry are held to three floors in tests/differential.toml.
-//! Unset or `1`, the way runs where native code loads (Linux on x86-64
-//! and aarch64; unset under `DIFF_AS`, it is left out: it runs the
-//! `.cig`, as a run without `DIFF_AS` does). `0` leaves it out. `only`
+//! Unset or `1`, the way runs where native code loads (Linux and macOS
+//! on x86-64 and aarch64, Windows on x86-64: wherever a stage c program's
+//! does; unset under `DIFF_AS`, it is left out: it runs the `.cig`, as a
+//! run without `DIFF_AS` does). `0` leaves it out. `only`
 //! runs it alone: the programs are built and none is run. `off-native`
 //! gives the warmed runs `CIG_NATIVE=0`: every row still passes and all
 //! three floors must fail, which is how the floors are seen to fail.
 //!
 //! **Left to warm itself** (otmof-ops/cig-script#339, phase 3). Wherever
-//! the warmed way runs, each program of the checkout's `bench/compute`
-//! (a script beside its `.expect`) is also run as a user runs it who
+//! the warmed way runs and cig starts a compiler by itself, each program
+//! of the checkout's `bench/compute` is also run with nothing asked of it.
+//! Whether cig does is its own to say, and the suite asks it: on Linux
+//! every cig the suite has known does, and one that does not fails the
+//! suite's own check; on macOS and Windows a script of the suite's own is
+//! left alone for five runs first, and where none of them started a
+//! compiler these rows are left out, with a line that says so
+//! ([`warms_itself_here`]). So the rows come there with the cig that
+//! brings them, and no date is written here. Each such program
+//! (a script beside its `.expect`) is run as a user runs it who
 //! types `cig run` and nothing else: five runs, one after another, in one
 //! home that starts empty, each told to wait for what it leaves behind
 //! (`CIG_AUTO_LOWER=wait`, `CIG_WARM=wait`). A script of up to 4 KiB is
@@ -802,9 +812,22 @@ fn suite() {
     let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
     alone::knows_a_call_that_is_made_again();
+    // Whether scripts are left to warm themselves: where the warmed way
+    // runs and this cig starts a compiler by itself on this system.
+    let alone = warmed != WarmedWay::Out && warms_itself_here(&tools);
     if warmed != WarmedWay::Out {
         knows_a_warmed_run(&tools);
-        knows_a_script_that_warms_itself(&tools, warmed);
+        if alone {
+            knows_a_script_that_warms_itself(&tools, warmed);
+        } else {
+            assert!(
+                warmed != WarmedWay::SelfOnly,
+                "DIFF_WARMED is `self`, and this cig starts no compiler by itself on this system: no script would warm itself"
+            );
+            println!(
+                "differential: this cig starts no compiler by itself on this system (five runs of the suite's own hot script started none): the scripts left to warm themselves are left out"
+            );
+        }
     }
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
     // Every job, in the order the log shows them: a job's number in this
@@ -928,7 +951,7 @@ fn suite() {
     if warmed == WarmedWay::SelfOnly {
         jobs.clear();
     }
-    if warmed != WarmedWay::Out && !only_budgets {
+    if alone && !only_budgets {
         // And programs nobody wrote: DIFF_ALONE=<seed>:<count>, so many of
         // each kind that can be made to last ([`alone`]).
         let made = std::env::var("DIFF_ALONE").ok().and_then(|v| {
@@ -955,6 +978,18 @@ fn suite() {
             LIMIT.as_secs()
         ));
     }
+    // A filter that no name holds, or a corpus that is not there, leaves a
+    // run in which nothing differs because nothing was compared.
+    if tally.passed == 0 && tally.failed.is_empty() {
+        tally.failed.push(if tally.skipped.is_empty() {
+            format!("nothing was compared: no case's name holds {filter:?} (DIFF_FILTER)")
+        } else {
+            format!(
+                "nothing was compared: all {} cases were skipped",
+                tally.skipped.len()
+            )
+        });
+    }
     // The typed programs are what holds native code to the tree-walker.
     // A build that stopped making any would leave them comparing stage b
     // twice, and this suite passing: where native code can be had, most
@@ -979,6 +1014,19 @@ fn suite() {
             tally.typed_loaded, tally.typed_native
         ));
     }
+    // The same question of the warmed way, which has floors of its own
+    // only where no filter is set: a cig that keeps a script's native code
+    // and loads none of it runs the bytecode in every warmed run, and every
+    // warmed row passes. `cig cherry warm` said for how many scripts it
+    // kept some; where it did for any, one of them at the least loaded it
+    // in its first warmed run. (Told to load nothing, none does.)
+    let runs_warmed = !only_budgets && matches!(warmed, WarmedWay::Beside | WarmedWay::Only);
+    if runs_warmed && tally.cherry.warmed > 0 && tally.cherry.loaded == 0 {
+        tally.failed.push(format!(
+            "warmed: cig cherry warm kept native code for {} scripts, and none of them loaded it in a warmed run",
+            tally.cherry.warmed
+        ));
+    }
     // The warmed way's rows hold a warmed run to the tree-walker, and a
     // warmed run that loaded nothing passes them on its bytecode. So the
     // scripts whose first run loaded native code, those whose first run
@@ -997,7 +1045,7 @@ fn suite() {
     // warmed way's have: a script that never had itself compiled passes
     // every row on its bytecode.
     let self_floors = manifest().self_warmed;
-    let self_floored = warmed != WarmedWay::Out && filter.is_empty() && !only_budgets;
+    let self_floored = alone && filter.is_empty() && !only_budgets;
     let (left, made) = (tally.left_alone, tally.left_alone_made);
     for left in [left, made] {
         if left.compared != left.scripts * SELF_RUNS {
@@ -1011,7 +1059,7 @@ fn suite() {
     // last, but what a seed's program does may not be worth compiling, or lose
     // what was compiled of it: a third of them have to run native code in the
     // end, whatever the seeds.
-    if native_loads_here() && warmed != WarmedWay::OffNative && made.ran * 3 < made.scripts {
+    if alone && warmed != WarmedWay::OffNative && made.ran * 3 < made.scripts {
         tally.failed.push(format!(
             "programs_nobody_wrote_really_warmed_themselves: {} of the {} left alone ran native code in their fifth run, and a third of them should",
             made.ran, made.scripts
@@ -1081,7 +1129,12 @@ fn suite() {
             ),
             (
                 tally.late_own.gave_up,
-                late_floors.gave_up,
+                // A run tries its functions by the clock, and gives one up,
+                // where cig times its runs on this system: which came, on
+                // macOS and on Windows, with the cig that starts a compiler
+                // by itself there. So this floor is asked where that one is
+                // found ([`warms_itself_here`]), and nowhere by a date.
+                if alone { late_floors.gave_up } else { 0 },
                 "had a run that gave a function up",
             ),
         ] {
@@ -3681,13 +3734,32 @@ fn which(program: &str) -> Option<PathBuf> {
 }
 
 /// Whether a script's kept native code loads on this machine, which is
-/// what a warmed run uses: Linux, on x86-64 and aarch64. A compiled
-/// program's loads on more ([`NATIVE_HERE`]).
+/// what a warmed run uses: wherever a compiled program's does
+/// ([`NATIVE_HERE`]), since cig keeps and loads native code on macOS and
+/// on Windows (cig-script's decision 0024). The two were apart while cig
+/// kept a script's native code on Linux alone.
 fn native_loads_here() -> bool {
-    cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))
+    NATIVE_HERE
+}
+
+/// Whether this cig starts a compiler by itself on this system, for a
+/// script that is left alone (cig-script's decision 0009): asked of cig.
+///
+/// On Linux it does, and the suite's own check holds it to every way
+/// there is to that ([`knows_a_script_that_warms_itself`]). On macOS and
+/// Windows it came later than the native code a typed `cig cherry warm`
+/// keeps, in a cig of its own for each. So there the suite's own hot
+/// script is left alone for its five runs, as any is, and the answer is
+/// whether one of them started the process that asks a compiler
+/// (`CIG_INTERNAL_WARM_LOG`). A cig that starts none has nothing to hold
+/// in these rows; one that starts it is held to all of them from then on.
+fn warms_itself_here(tools: &Tools) -> bool {
+    if cfg!(target_os = "linux") {
+        return true;
+    }
+    let sb = tempfile::tempdir().expect("tempdir");
+    let (_, runs, _, _) = runs_left_alone(tools, sb.path(), "hot.cig", OWN_HOT, false);
+    runs.iter().any(|run| !run.warm_log.is_empty())
 }
 
 /// `DIFF_WARMED`: whether each script is also run warmed, and how.
@@ -3717,7 +3789,7 @@ fn warmed_way() -> WarmedWay {
         let needs_native = |way: WarmedWay, word: &str| {
             assert!(
                 here,
-                "DIFF_WARMED is `{word}`, and native code does not load on this machine: the warmed way runs on Linux, on x86-64 and aarch64"
+                "DIFF_WARMED is `{word}`, and native code does not load on this machine: the warmed way runs on Linux and macOS, on x86-64 and aarch64, and on Windows on x86-64"
             );
             way
         };

@@ -137,14 +137,15 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Guesses in the generator](docs/decisions/0010-guesses-in-the-generator.md) | see which guesses native code is compiled with from what a script was seen to do, where a held one leaves, and how a profile comes in |
 | [A value inside a value](docs/decisions/0013-a-value-inside-a-value.md) | see how native code reads `rows[i].x` and `grid[y][x]` where they lie, what it keeps of a row from one statement to the next, and what ends that |
 | [A call that is seldom made](docs/decisions/0014-a-seldom-call-keeps-the-registers.md) | see why native code keeps its values in registers over the calls it hardly ever makes, and which calls those are |
-| [cig's own back end](docs/decisions/0011-our-own-back-end.md) | see how cig came to make its own machine code, what each step of it showed, and what was tried and is not there |
-| [cig's own back end on x86-64](docs/decisions/0016-our-own-on-x86-64.md) | see the gates it passed against Cranelift before it became the default there, with their measurements |
+| [cig Flint, cig's own back end](docs/decisions/0011-our-own-back-end.md) | see how cig came to make its own machine code, what each step of it showed, and what was tried and is not there |
+| [Flint on x86-64](docs/decisions/0016-our-own-on-x86-64.md) | see the gates it passed against Cranelift before it became the default there, with their measurements |
 | [A small function where it is called](docs/decisions/0017-a-small-function-is-written-where-it-is-called.md) | see which calls native code writes out where they are made, what that gives a loop, and who makes the call when it cannot go on |
 | [A function and what it calls as one](docs/decisions/0018-a-function-and-what-it-calls-as-one.md) | see how a function that works on lists and maps is compiled where a loop calls it, how its arguments are lent to it, and how the bytecode goes on in the middle of one |
 | [A call through a value](docs/decisions/0019-a-call-through-a-value-is-written-for-the-functions-it-had.md) | see how a call of a function that is a value is compiled for the functions a run saw there, and how machine code reads what a closure captured |
 | [A push, and fields of several shapes](docs/decisions/0020-a-push-without-copies-and-fields-of-several-shapes.md) | see how a push hands its value over without a copy, and how a field is read where records of several shapes meet |
 | [Machine code that no rule asked for](docs/decisions/0021-machine-code-no-rule-asked-for.md) | see how a script's runs try a function the compiler's own rule left out, and keep it where it's faster |
 | [Declared types](docs/decisions/0022-declared-types-are-guesses-that-are-checked.md) | see how a `.cigar` file's types reach the machine code: as guesses, each behind a compare, so that a type that lies is caught |
+| [Flint on aarch64](docs/decisions/0024-our-own-on-aarch64.md) | see what it took on two kinds of ARM processor, with the measurements of both |
 | [Stage `c` on Windows and macOS](docs/decisions/0023-stage-c-on-windows-and-macos.md) | see why the machine code is the same bytes on every system, what Windows asks of it, and how each system is held to that |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
@@ -192,8 +193,11 @@ each with a `.sha256`), the `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`
 and the SBOM beside them; they are what the installer reads.
 
 **`cig-cherry`,** the compiler `cig cherry warm` starts, is an asset of its
-own since 0.6.0, `cig-cherry-<version>-<machine>`, for the two machines cig
-loads native code on: Linux on x86-64 and aarch64. cig looks for it on `PATH`
+own, `cig-cherry-<version>-<machine>` (with `.exe` for Windows), for every
+machine cig loads native code on: Linux on x86-64 and aarch64 since 0.6.0,
+and macOS on both and Windows on x86-64 from the release after it. A run
+that warms its script by itself starts it too, so that happens where this
+file is. cig looks for it on `PATH`
 and then in the `bin` folder of its home, and it works with the one cig its
 release pins (`cig-cherry --versions` names it). ciginstaller does not
 install it yet

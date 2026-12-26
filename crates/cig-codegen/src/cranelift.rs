@@ -100,6 +100,7 @@ impl Cranelift {
             calls,
             stray,
             faults: faults.collect(),
+            second: None,
         })
     }
 }

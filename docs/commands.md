@@ -132,7 +132,7 @@ Flags:
 | `--check` | parse and check; write nothing, need no runtime |
 | `--emit cir \| cir-opt` | the verified IR instead of a program; see [IR and passes](#ir-and-passes) |
 | `--stage a \| b \| c` | Without the flag a build makes the fastest program it can: stage `c` where the target loads native code, its runtime runs it and something of the script compiles to it, else stage `b`, else stage `a` for a script that does not lower. `c`: native code, or an error. It is refused (`E1011`) where the target loads no native code or the runtime runs none; a script with nothing that would run faster as native code is the stage `b` program, with a note. `b`: the program runs the bytecode its script lowers to on cig's VM, and a script that does not lower is refused (`E1010`) naming the construct and its line. `a`: it runs its script on the tree-walker. See [stages](#stages) |
-| `--backend auto \| cranelift \| own` | what makes a stage `c` program's machine code: the back end of cig's own ([decision 0011](decisions/0011-our-own-back-end.md)) or Cranelift, each for x86-64 and for aarch64. `auto`, the default, takes the one `cigcompile targets` lists first for the target: cig's own on x86-64 ([decision 0016](decisions/0016-our-own-on-x86-64.md)), Cranelift on aarch64 until cig's own has passed the same gates there. The program's record names it, and [`verify`](#cigcompile-verify) compiles again with it. Without the flag `CIG_BACKEND` says it, for one run |
+| `--backend auto \| flint \| cranelift` | what makes a stage `c` program's machine code: cig Flint, cig's own back end ([decision 0011](decisions/0011-our-own-back-end.md)), or Cranelift, each for x86-64 and for aarch64. `auto`, the default, takes the one `cigcompile targets` lists first for the target: Flint, on x86-64 ([decision 0016](decisions/0016-our-own-on-x86-64.md)) and on aarch64 ([decision 0024](decisions/0024-our-own-on-aarch64.md)). The program's record names it, and [`verify`](#cigcompile-verify) compiles again with it. Without the flag `CIG_BACKEND` says it, for one run |
 | `--args direct` | every argument on the program's command line is its script's, flags included (`tool --version`), and the program takes no run flags: the build's name for what a script says with `pack { ".", own_flags: true }`. A script that says it needs no flag |
 | `--emit bc` | the bytecode the IR lowers to, verified and disassembled: what a stage `b` program carries; see [IR and passes](#ir-and-passes) |
 | `--emit oci` | the program, and beside it an OCI image of it; Linux targets only |
@@ -227,10 +227,10 @@ Every machine cig is released for, and the runtime cigcompile found for
 this one:
 
 ```
-x86_64-unknown-linux-musl        linux-x86_64     stage C  own or cranelift  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift or own  run on its own runner
-armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
-aarch64-apple-darwin             macos-aarch64    stage B                    run on its own runner  no box (E777, E763)
+x86_64-unknown-linux-musl        linux-x86_64     stage C  flint or cranelift  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
+aarch64-unknown-linux-musl       linux-aarch64    stage C  flint or cranelift  run on its own runner
+armv7-unknown-linux-musleabihf   linux-arm        stage B                      built, not run
+aarch64-apple-darwin             macos-aarch64    stage B  flint or cranelift  run on its own runner  no box (E777, E763)
 ...
 ```
 
@@ -679,13 +679,13 @@ bytecode 3
 section 2
 interface 6
 profile 2
-generator cigcompile-0.6.0+cig-codegen-0.3.0+own
+generator cigcompile-0.6.0+cig-codegen-0.3.0+flint
 arch x86-64 aarch64
 auto 1
 running 1
 try 1
 backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
-backend own cigcompile-0.6.0+cig-codegen-0.3.0+own
+backend flint cigcompile-0.6.0+cig-codegen-0.3.0+flint
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 
@@ -720,10 +720,10 @@ function gets a body it writes nothing at all.
 
 - `--arch` names the machine the code is for. Either is compiled on
   any machine.
-- `--backend` names what makes the machine code: the back end of cig's
-  own, which makes it on x86-64 without the option, or Cranelift, which
-  does on aarch64. `cig cherry warm --backend` hands its name
-  over, and so do cig's setting `backend` and `CIG_BACKEND`.
+- `--backend` names what makes the machine code: `flint`, cig's own back
+  end, which makes it without the option, or `cranelift`. `cig cherry warm
+  --backend` hands its name over, and so do cig's setting `backend` and
+  `CIG_BACKEND`.
 - `--rule loops`, the default, is what a stage `c` build uses: a
   function gets a body when one of its loops is faster as machine
   code. `--rule every` gives every function a body, for tests and
@@ -732,6 +732,11 @@ function gets a body it writes nothing at all.
   <bytes>` or `fn<i> none: <why>` (`fn0` is the top level), and then
   `total bodies <n> functions <m> bytes <b>`. Without it a run that
   succeeds writes nothing there.
+- A body's line ends with `; made the second way, each variable with a
+  register of its own: <what>` where Flint refused the
+  function with registers that variables share, and made it once more
+  with none shared. The code is right and its loops are slower; the
+  refusal is a defect of the back end, and `<what>` is what to report.
 
 With no profile, a body here is, byte for byte, the body `cigcompile
 build --stage c` makes of the same module. Bodies are all `bodies`
@@ -893,7 +898,8 @@ in one line on standard error.
 
 What it compiles is held to the tree-walker by the differential suite,
 which runs every script warmed (`cig cherry warm`, then `cig run`) where
-native code loads: [how it works](how-it-works.md#the-differential-suite).
+native code loads, on Linux, macOS and Windows:
+[how it works](how-it-works.md#the-differential-suite).
 
 ## Exit codes
 
@@ -954,7 +960,7 @@ message.
   fetched: a runtime not kept here already exits `E1001`, and the
   message says `CIGCOMPILE_OFFLINE forbids fetching it`.
 - `CIG_BACKEND` — what makes the machine code of a stage `c` build, for
-  one run: `auto`, `cranelift` or `own`, as `--backend`, which goes
+  one run: `auto`, `flint` or `cranelift`, as `--backend`, which goes
   before it. cig takes the same variable for what `cig cherry warm`
   compiles. A build does not read cig's own `backend` setting: what a
   program is made with is said where it is built.

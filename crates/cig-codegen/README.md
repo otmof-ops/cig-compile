@@ -22,12 +22,12 @@ test holds each back end to the interpreter over them. `CIG_IR_UNITS=100000
 cargo test --release -p cig-codegen ir::held` holds them over more. Where unit
 `N` differs, `CIG_IR_FROM=N cargo test -p cig-codegen a_unit_is_made_small --
 --ignored --nocapture` shows the least of it that still does. **A back end**
-(`backend::Backend`) turns a function of it into machine code. There are two:
-Cranelift's (`cranelift`), for both machines and what everybody gets, and
-cig's own (`own`), for x86-64 and for who asks for it: `For { arch, by }` where
-a machine is named. The same tests hold both. `own/x64.table` is what GNU `as`
-makes of the encoder's instructions, and is made again with `cargo test -p
-cig-codegen own::x64 -- --ignored`.
+(`backend::Backend`) turns a function of it into machine code. There are two,
+each for both machines: cig Flint, cig's own (`flint`), which is what everybody
+gets, and Cranelift's (`cranelift`), for who asks for it: `For { arch, by }`
+where a machine is named. The same tests hold both. `flint/x64.table` is what
+GNU `as` makes of the encoder's instructions, and is made again with `cargo
+test -p cig-codegen flint::x64 -- --ignored`.
 
 `compile` takes the module (`cigscript::lower::cir`), its inference
 (`cigscript::lower::cir::infer`), each function's index in the bytecode

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
 #
-# cig's own back end beside Cranelift on a runner's machine, by ci/back-ends.py: how
+# cig Flint beside Cranelift on a runner's machine, by ci/back-ends.py: how
 # fast the code of each is, how long each takes to make it, how large it is, for scripts
 # and for `.cigar` programs (decision 0022, "The gates for `.cigar` programs"). These are
 # three of the gates a target's default is switched by (#144; decision 0016 has
@@ -152,7 +152,7 @@ jobs:
             done
           }
           pids=()
-          for n in 0 1 2; do one our_own_does_what_the_ir_says $(( from + n * 100000000 )) & pids+=($!); done
+          for n in 0 1 2; do one flint_does_what_the_ir_says $(( from + n * 100000000 )) & pids+=($!); done
           one straight_code_in_registers_does_what_the_ir_says $(( from + 300000000 )) & pids+=($!)
           bad=0; for pid in "${pids[@]}"; do wait "$pid" || bad=1; done
           CIG_IR_FROM=$from CIG_IR_UNITS=400000 "$bin" --exact ir::held::cranelift_does_what_the_ir_says --nocapture > units-cranelift.log 2>&1 || bad=1

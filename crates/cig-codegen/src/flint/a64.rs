@@ -1252,7 +1252,7 @@ mod tests {
     }
 
     /// Makes `a64.table` with GNU `as`, for a person who changed [`shapes`]:
-    /// `cargo test -p cig-codegen own::a64::tests -- --ignored`.
+    /// `cargo test -p cig-codegen flint::a64::tests -- --ignored`.
     #[test]
     #[ignore = "writes the table, with GNU as for aarch64"]
     fn the_table_is_made() {
@@ -1283,7 +1283,7 @@ mod tests {
             table += &format!("{name}\t{}\n", hex(&words.collect::<Vec<_>>()));
         }
         std::fs::remove_dir_all(&dir).unwrap();
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/own/a64.table");
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/flint/a64.table");
         std::fs::write(file, table).unwrap();
     }
 

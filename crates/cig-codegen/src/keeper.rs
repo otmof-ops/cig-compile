@@ -89,7 +89,7 @@ pub(crate) struct Keeper(Made);
 
 impl Keeper {
     pub fn new(back_end: &dyn Backend) -> Result<Keeper, String> {
-        let made = back_end.compile(&function())?;
+        let made = back_end.compile_to_keep(&function())?;
         if !made.calls.is_empty() || !made.stray.is_empty() || !made.faults.is_empty() {
             return Err("the keeper calls the runtime alone, and cannot fault".to_string());
         }

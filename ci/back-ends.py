@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""cig's own back end beside Cranelift on the machine this runs on: how fast the
+"""cig Flint beside Cranelift on the machine this runs on: how fast the
 code of each is, how long each takes to make it, and how large it is. These are
 three of the four gates a target's default is switched by (#144; decision 0016
 has x86-64's). The fourth, whether the code is right, is the differential
@@ -57,7 +57,7 @@ import sys
 import tempfile
 import zlib
 
-SIDES = ("cranelift", "own")
+SIDES = ("cranelift", "flint")
 # The size each program of a cigar-script checkout's systems set is run at: the argument it is given, or the
 # argument of what makes its input. Chosen so that a run takes 20 to 200 ms on the machines this runs on, start-up
 # included, and a hundred samples a side of all of them stay well inside a job's time. The kit's own two sizes are
@@ -290,7 +290,7 @@ def main():
                         sys.exit(f"{script.name}, {way}, by {side}: it printed something else\n{out[:300]}\n{printed[:300]}")
                     if i:
                         here[side].append(ms)
-            middle = statistics.median(here["cranelift"] + here["own"])
+            middle = statistics.median(here["cranelift"] + here["flint"])
             for side in SIDES:
                 took[side] += [ms / middle for ms in here[side]]
             took.setdefault("ms", []).append(statistics.median(here["cranelift"]))
@@ -301,21 +301,21 @@ def main():
     ways = [(way, of) for way, of in (("built", scripts), ("warmed", scripts), ("typed", typed)) if of]
     for way, of in ways:
         said = {"typed": "`.cigar` programs, built"}.get(way, way)
-        print(f"\n### {said}: our own of Cranelift's time\n\n| program | ms by Cranelift | our own | p | |\n|---|---:|---:|---:|---|")
+        print(f"\n### {said}: Flint's of Cranelift's time\n\n| program | ms by Cranelift | Flint | p | |\n|---|---:|---:|---:|---|")
         for script in of:
             took = compared(script, way)
             if took is None:
                 continue
-            ratio = statistics.median(took["own"]) / statistics.median(took["cranelift"])
-            p = lower_by_chance(took["own"], took["cranelift"])
+            ratio = statistics.median(took["flint"]) / statistics.median(took["cranelift"])
+            p = lower_by_chance(took["flint"], took["cranelift"])
             verdict = "same" if p >= 0.01 or abs(ratio - 1) < 0.02 else "faster" if ratio < 1 else "**slower**"
             ms = statistics.median(took["ms"])
-            rows["fast"].append({"way": way, "script": name_of(script), "ms": ms, "ratio": ratio, "p": p, "verdict": verdict.strip("*"), "own": took["own"], "cranelift": took["cranelift"]})
+            rows["fast"].append({"way": way, "script": name_of(script), "ms": ms, "ratio": ratio, "p": p, "verdict": verdict.strip("*"), "flint": took["flint"], "cranelift": took["cranelift"]})
             print(f"| {name_of(script)} | {ms:.2f} | {ratio:.3f} | {p:.4f} | {verdict} |", flush=True)
     # What is compiled: a script's own text, and for a typed program the script it was lowered to.
     texts = [("scripts", script, script) for script in scripts] + [("typed", script, lowered[script]) for script in typed if script in lowered]
     if texts:
-        print("\n### Compiling, from the text to the section: our own of Cranelift's\n\n| rule | | texts | time | bytes of code |\n|---|---|---:|---:|---:|")
+        print("\n### Compiling, from the text to the section: Flint's of Cranelift's\n\n| rule | | texts | time | bytes of code |\n|---|---|---:|---:|---:|")
     for rule in ("loops", "every") if texts else ():
         for kind, script, text in texts:
             ms, size = {s: [] for s in SIDES}, {}
@@ -327,25 +327,25 @@ def main():
                     size[side] = int.from_bytes(out[-FOOTER + 20:-FOOTER + 24], "little") if len(out) >= FOOTER else 0
             rows["compile"].append({"rule": rule, "kind": kind, "script": name_of(script), "ms": {s: statistics.median(ms[s]) for s in SIDES}, "bytes": size})
         for kind in ("scripts", "typed"):
-            of = [r for r in rows["compile"] if r["rule"] == rule and r["kind"] == kind and r["bytes"]["own"] and r["bytes"]["cranelift"]]
+            of = [r for r in rows["compile"] if r["rule"] == rule and r["kind"] == kind and r["bytes"]["flint"] and r["bytes"]["cranelift"]]
             if of:
-                time = mean([r["ms"]["own"] / r["ms"]["cranelift"] for r in of])
-                code = mean([r["bytes"]["own"] / r["bytes"]["cranelift"] for r in of])
+                time = mean([r["ms"]["flint"] / r["ms"]["cranelift"] for r in of])
+                code = mean([r["bytes"]["flint"] / r["bytes"]["cranelift"] for r in of])
                 print(f"| {rule} | {kind} | {len(of)} | {time:.3f} | {code:.3f} |", flush=True)
     # What part of a whole build of a `.cigar` file the generator is: the file checked, lowered, compiled and
     # written as a program, beside the generator alone on the lowered text (the plan's rule, as a build has it).
     built = [script for script in typed if script in lowered]
     if built:
-        print("\n### A build of a `.cigar` file, and the generator's part of it (our own back end)\n\n| program | ms a build | ms the generator | its part |\n|---|---:|---:|---:|")
+        print("\n### A build of a `.cigar` file, and the generator's part of it (cig Flint)\n\n| program | ms a build | ms the generator | its part |\n|---|---:|---:|---:|")
         rows["build"] = []
         for script in built:
             at = work / f"build-{name_of(script).replace('/', '-')}"
             at.mkdir()
             (at / f"x{script.suffix}").write_bytes(script.read_bytes())
-            command = [str(tools / "cigcompile"), "build", "--stage", "c", "--backend", "own", "--runtime", str(tools / "cig"), "-o", "program", f"x{script.suffix}"]
+            command = [str(tools / "cigcompile"), "build", "--stage", "c", "--backend", "flint", "--runtime", str(tools / "cig"), "-o", "program", f"x{script.suffix}"]
             whole = statistics.median([worked(command, home(f"{at.name}/home-{i}"), at)[0] for i in range(a.compiles)])
             shutil.rmtree(at)
-            alone = next(r["ms"]["own"] for r in rows["compile"] if r["rule"] == "loops" and r["kind"] == "typed" and r["script"] == name_of(script))
+            alone = next(r["ms"]["flint"] for r in rows["compile"] if r["rule"] == "loops" and r["kind"] == "typed" and r["script"] == name_of(script))
             rows["build"].append({"script": name_of(script), "ms": whole, "generator_ms": alone, "part": alone / whole})
             print(f"| {name_of(script)} | {whole:.1f} | {alone:.1f} | {alone / whole:.3f} |", flush=True)
         print(f"| mean | | | {mean([r['part'] for r in rows['build']]):.3f} |")

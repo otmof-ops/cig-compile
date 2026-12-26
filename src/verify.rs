@@ -1034,10 +1034,14 @@ mod format2 {
                 // program from before a record did, when there was no other.
                 let by = r.backend.as_deref().unwrap_or("cranelift");
                 let Some(by) = cig_codegen::BackEnd::named(by) else {
+                    let but = match by == crate::build::FLINT_BEFORE {
+                        true => "which is called `flint` now: build the program again, and its machine code can be held to its script",
+                        false => "which this cigcompile does not have",
+                    };
                     break 'native (
                         "unchecked",
                         format!(
-                            "it reads; it was made by the back end `{}`, which this cigcompile does not have",
+                            "it reads; it was made by the back end `{}`, {but}",
                             by.escape_debug()
                         ),
                     );

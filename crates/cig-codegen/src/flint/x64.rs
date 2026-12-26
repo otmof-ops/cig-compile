@@ -1193,7 +1193,7 @@ mod tests {
     }
 
     /// Makes `x64.table` with GNU `as`, for a person who changed [`shapes`]:
-    /// `cargo test -p cig-codegen own::x64 -- --ignored`.
+    /// `cargo test -p cig-codegen flint::x64 -- --ignored`.
     #[test]
     #[ignore = "writes the table, with GNU as"]
     fn the_table_is_made() {
@@ -1224,7 +1224,7 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/own/x64.table");
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/flint/x64.table");
         std::fs::write(file, table).unwrap();
     }
 }

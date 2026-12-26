@@ -263,7 +263,23 @@ fn versions_name_the_executable_behind_a_launcher() {
     let ask = |behind: &str| {
         std::fs::write(at("which"), behind).expect("writes");
         let mut asked = Command::new(at("cig-cherry"));
-        let out = asked.arg("--versions").output().expect("runs");
+        asked.arg("--versions");
+        // A program another test of this process starts holds a copy of every
+        // open file until it is that program, and one of them can be a file
+        // that was just written here: it is busy for that moment.
+        let busy = |out: &std::io::Result<std::process::Output>| match out {
+            Ok(out) => String::from_utf8_lossy(&out.stderr).contains("Text file busy"),
+            Err(e) => e.kind() == std::io::ErrorKind::ExecutableFileBusy,
+        };
+        let mut out = asked.output();
+        for _ in 0..500 {
+            if !busy(&out) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            out = asked.output();
+        }
+        let out = out.expect("runs");
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).expect("text")
     };
@@ -311,22 +327,19 @@ fn versions_are_this_builds_constants() {
         locked("cig-codegen")
     );
     let cranelift = format!("{this}+cranelift-{}", locked("cranelift-codegen"));
-    let own = format!("{this}+own");
+    let flint = format!("{this}+flint");
     // An entry's header holds a generator of up to 64 bytes, with no space.
-    for name in [&cranelift, &own] {
+    for name in [&cranelift, &flint] {
         assert!(!name.contains(char::is_whitespace), "{name:?}");
         assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
     }
-    // Both make code for every machine there is a code for; which one is taken
-    // where none is named depends on this one.
+    // Both make code for every machine there is a code for, and Flint is taken
+    // where none is named.
     let made_by = [
         ("backend", format!("cranelift {cranelift}")),
-        ("backend", format!("own {own}")),
+        ("backend", format!("flint {flint}")),
     ];
-    let taken = match cfg!(target_arch = "x86_64") {
-        true => own,
-        false => cranelift,
-    };
+    let taken = flint;
     let want = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),

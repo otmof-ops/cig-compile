@@ -5,6 +5,56 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **cig's own back end has a name: cig Flint** (otmof-ops/cig-script#339, step
+  4d). It's asked for by it, `--backend flint` or `CIG_BACKEND=flint`, and
+  `cigcompile targets`, a program's record, `cig-cherry --versions` and the
+  tin's entries say it. `own`, its name for some days on `main` and in no
+  release, is refused with the new one and what to type. A script's kept
+  machine code is made again once, as after any change of its maker.
+- **The differential suite runs scripts warmed on macOS and on Windows**
+  (otmof-ops/cig-script#349). `DIFF_WARMED` was Linux's, because cig kept a
+  script's native code there alone. It now runs wherever a stage `c` program
+  loads native code: Linux and macOS on x86-64 and aarch64, Windows on x86-64.
+  - CI runs every script warmed on all three systems, on Windows the generated
+    programs made for native code as well, with code that comes in the middle
+    of a run (`DIFF_LATE`); the workflow says which rows are left out on which
+    system, and why. A leg that is to run warmed rows fails where none ran,
+    and the suite fails wherever scripts were warmed and none loaded its code.
+  - Scripts are left to warm themselves where the pinned cig starts a
+    compiler by itself, which the suite asks of cig; its log says where it
+    starts none.
+  - Tests and CI: nothing a build or a program does is changed.
+- **`cig-cherry` is released for macOS and for Windows** (otmof-ops/cig-script#349):
+  `cig-cherry-<version>-macos-aarch64`, `-macos-x86_64` and
+  `-windows-x86_64.exe`, each with its `.sha256` and its attestation, beside
+  the two for Linux. `cig cherry warm` on those systems, and a run that warms
+  its script by itself, start that file.
+- **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
+  decision 0024), as on x86-64: on Linux and on Apple silicon. Of 76 built
+  programs 49 are faster than with Cranelift on a Neoverse N2 and none is
+  slower, 41 are faster on a Neoverse V3, and the mean is 0.95 and 0.96 of the
+  time; programs with declared types take 0.93 and 0.92. Compiling takes
+  0.65 and 0.63. `--backend cranelift` is still there.
+- **A variable that lives for a few instructions has a register** (decision
+  0011, section 4). A loop gave each register to one variable for all of its
+  turn, so values made and used at once went through the stack: 81 words a turn
+  in `nbody`, 9 now. Variables that are never wanted at the same place share a
+  register, and one that no call finds alive may have a register calls use. On
+  a Neoverse V3 `nbody` went from 1.21 of Cranelift's time to 0.92. On x86-64
+  it executes 2.8% fewer instructions, the typed one 4.9%.
+  - Where the back end finds two such variables wanted together after all, it
+    refuses the function before any code of it runs, and makes it once more
+    with a register for each variable alone. `cig-cherry --report` says so in
+    the function's line (`made the second way, ...`): that is a defect to
+    report, and the code is right.
+- **A short run of cold code in a loop is not called any more** (#144; decision
+  0011, section 5), on x86-64. Cold code is laid small: a run of steps that is
+  there often is there once, and called. But what the generator calls cold is
+  not always seldom. A list of records takes the way aside for every element,
+  and a turn of `bench/typed/records.cigar` made five calls and five returns
+  for a few instructions each: up to 1.19 of Cranelift's time. In a loop a run
+  is called now only where it has 24 bytes or more. The scripts' code is 3%
+  longer for it, 0.64 of Cranelift's size.
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop
@@ -92,6 +142,11 @@ project follows semantic versioning.
 - **Straight code keeps its variables in registers** (#144, its O5; decision
   0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
   an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
+- **The nightly's random programs fit their limit on Linux again:** 540 of each
+  kind a night on each of its two machines, in six jobs, where it was a
+  thousand in four. Since they're built by two back ends and from four kinds
+  of profile, each of the four had taken over 80 minutes and was stopped, with
+  nothing found.
 - **`back-end-gate.yml` measures a back end where its default is decided**: how
   fast its code is and how long it takes to make, on an x86-64 and an ARM runner,
   and hours of random functions on both.
@@ -128,7 +183,7 @@ project follows semantic versioning.
     (`CIGARSCRIPT_SRC`: its `tests/corpus/run`, `tests/corpus/runtime`,
     `tests/fixtures` and `bench/fixtures`, and the files of `tests/corpus/check`
     that its check refuses) and four burn programs of its own under `cigar run`
-    and as the program `cigcompile build --stage c` makes, with `--backend own`
+    and as the program `cigcompile build --stage c` makes, with `--backend flint`
     and `--backend cranelift`, each as a build makes it and with a body for every
     function. 220 programs in 880 ways, and 0 differ. It holds standard output, standard error, the
     exit code and the files left, and for a burn the journal and what `cig

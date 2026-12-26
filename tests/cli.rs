@@ -1692,9 +1692,26 @@ fn a_back_end_is_chosen_and_the_program_names_it() {
     let refused = run(&["-o", "other"], "llvm");
     let err = text(&refused.stderr);
     assert_eq!(refused.status.code(), Some(3), "{err}");
-    let why = "CIG_BACKEND is `llvm`, and this cigcompile has cranelift and own";
+    let why = "CIG_BACKEND is `llvm`, and this cigcompile has cranelift and flint";
     assert!(err.contains(why) && !err.contains("E1001"), "{err}");
     assert!(!s.path().join("other").exists());
+    // What cig Flint was called before it had a name says the name, and what
+    // to type where it was typed. It is in no list of what there is.
+    let flag = ["-o", "other", "--backend", "own"];
+    for (args, by, instead) in [
+        (&flag[..], "", "type --backend flint"),
+        (&flag[..2], "own", "set CIG_BACKEND=flint"),
+    ] {
+        let refused = run(args, by);
+        let err = text(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(3), "{err}");
+        let why = "the back end `own` is called `flint` now";
+        assert!(err.contains(why) && err.contains(instead), "{err}");
+        assert!(!s.path().join("other").exists());
+    }
+    let help = text(&s.cc(&["build", "--help"]).stdout);
+    let names = "[possible values: auto, flint, cranelift]";
+    assert!(help.contains(names), "{help}");
     let Some(here) = cig_native::Arch::host().filter(|_| NATIVE) else {
         // A program with no machine code names nothing that made some.
         ok(&run(&["--backend", "cranelift"], ""));
@@ -2612,8 +2629,7 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
         );
         // The back ends there are for it, the one that is taken first.
         let made_by = match triple {
-            _ if native && triple.starts_with("x86_64") => vec!["own", "cranelift"],
-            _ if native => vec!["cranelift", "own"],
+            _ if native => vec!["flint", "cranelift"],
             _ => Vec::new(),
         };
         assert_eq!(j["backends"], serde_json::json!(made_by), "{j}");

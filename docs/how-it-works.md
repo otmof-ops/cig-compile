@@ -41,10 +41,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   `--chains`.
 - **Stage `c`** programs are stage `b` programs with a `native` section
   after `bytecode`, made by `crates/cig-codegen` for the program's
-  target: with cig's own back end for x86-64
-  ([decision 0016](decisions/0016-our-own-on-x86-64.md)), with Cranelift
-  for aarch64, or with the one `--backend` names: each makes code for both. It
-  holds two kinds of machine code:
+  target: with cig Flint, cig's own back end
+  ([decision 0011](decisions/0011-our-own-back-end.md)), or with the one
+  `--backend` names: it and Cranelift each make code for x86-64 and for
+  aarch64. It holds two kinds of machine code:
   - **Entries.** `cigscript::lower::lowered_with_cir` gives the IR the
     bytecode was lowered from and `cigscript::lower::cir::infer` the
     types of every function for each row of argument types it is called
@@ -97,7 +97,7 @@ part. The same inputs give the same bytes at either stage.
 
 Why a runtime and a payload is in
 [the first decision](decisions/0001-backend.md), and what makes the
-machine code after it in [cig's own back end](decisions/0011-our-own-back-end.md).
+machine code after it in [cig Flint](decisions/0011-our-own-back-end.md), cig's own back end.
 
 ## The runtime search
 
@@ -225,8 +225,9 @@ Beyond the pinned scripts, the suite reads a generator: `DIFF_RANDOM=
 loops, `try`/`ashtray`/`finally`, pipelines, and burns under `out/`
 that cough and roll back), runs each one, and shrinks a differ to the
 fewest statements that still differ. Every pull request runs 100 from
-a fixed seed; nightly runs a thousand on Linux, macOS and Windows, in
-four jobs of 250 on Linux and macOS and eight of 125 on Windows. A job no
+a fixed seed; nightly runs a thousand on macOS and Windows, in four jobs
+of 250 and eight of 125, and 540 on each of two Linux machines, where a
+program is built some twenty ways, in six jobs of 90. A job no
 runner took is run again, at most twice, by a workflow that starts when
 the night's has ended.
 
@@ -434,8 +435,9 @@ the other way round.
 typed entries (a function compiled whole for a row of argument types)
 and its planned loops once, with [`cig-cherry`](commands.md#cig-cherry),
 and keeps them in cig's tin, where every later `cig run` of the script
-loads them. Where native code loads (Linux on x86-64 and aarch64) the
-suite runs every script that way as well: `cig cherry warm` in a home
+loads them. Where native code loads (Linux and macOS on x86-64 and
+aarch64, Windows on x86-64) the suite runs every script that way as
+well: `cig cherry warm` in a home
 laid out for the case, with this build's `cig-cherry` first on its
 `PATH`, then every run of the case as `cig run` on its default engine
 in that home, put back as `warm` left it before each run. A warmed run
@@ -499,7 +501,9 @@ passes and all three floors must fail, which is how the floors are
 seen to fail.
 
 **Left to warm itself.** A script's own runs have it compiled
-(otmof-ops/cig-script#339): wherever the warmed way runs, each program
+(otmof-ops/cig-script#339): wherever the warmed way runs and cig starts
+a compiler by itself (the suite asks cig, with five runs of a script of
+its own, and its log says where it starts none), each program
 of the checkout's `bench/compute` is also run five times in one home
 that starts empty, with nothing asked of it but `cig run`, each run
 waiting for what it leaves behind (`CIG_AUTO_LOWER=wait`,
@@ -680,7 +684,7 @@ CIGARSCRIPT_SRC=../cigar-script cargo test --release --test cigar_corpus
   runs their generator), and the burn programs in `tests/cigar_corpus/`.
 - **The strengths:** the one the file declares, and for a mild `.cigar`
   file also `--strength medium` and `--strength full`.
-- **The builds:** `--backend own` and `--backend cranelift`, each as a build
+- **The builds:** `--backend flint` and `--backend cranelift`, each as a build
   makes the program and with a body for every function
   (`CIGCOMPILE_BODIES=every`). Programs this short seldom have a loop that
   pays, so the first is mostly the stage `b` program; the second runs each

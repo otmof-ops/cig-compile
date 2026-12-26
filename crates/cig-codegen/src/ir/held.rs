@@ -798,7 +798,7 @@ fn a_large_frame_touches_every_page() {
     let unit = [vec![b.finish()]];
     let all = [
         ("cranelift", Box::new(right()) as Box<dyn Backend>),
-        ("own", Box::new(own())),
+        ("flint", Box::new(flint())),
     ];
     for (n, (name, back_end)) in all.into_iter().enumerate() {
         let native = Sent(loaded(&*back_end, &unit).expect("machine code"));
@@ -832,13 +832,13 @@ fn a_large_frame_touches_every_page() {
 }
 
 /// A frame of exactly a page is touched before it is taken, as a larger one
-/// is: on x86-64 the own back end's `sub rsp, 4096` never stands without the
+/// is: on x86-64 Flint's `sub rsp, 4096` never stands without the
 /// `test` of the page it steps onto before it. It is held on the bytes, for
 /// every system: where a stack is committed a page at a time (Windows), a
 /// page taken untouched is a fault at the function's first call.
 #[test]
 fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
-    let own = crate::own::Own::new(Arch::X86_64);
+    let own = crate::flint::Flint::new(Arch::X86_64);
     // `sub rsp, 4096`, and `test [rsp - 4096], eax`.
     const TAKEN: [u8; 7] = [0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00];
     const TOUCHED: [u8; 7] = [0x85, 0x84, 0x24, 0x00, 0xF0, 0xFF, 0xFF];
@@ -870,7 +870,7 @@ fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
     assert!(met > 0, "no slot of these gave a frame of exactly a page");
 }
 
-/// What our own back end says in a function's place before it makes code of it
+/// What Flint says in a function's place before it makes code of it
 /// does what the function does.
 #[test]
 fn a_folded_function_does_what_it_did() {
@@ -883,7 +883,7 @@ fn a_folded_function_does_what_it_did() {
     });
     for number in from..from + units {
         let unit = random::unit(number);
-        let folded: Vec<Function> = unit.iter().map(crate::own::folded).collect();
+        let folded: Vec<Function> = unit.iter().map(crate::flint::folded).collect();
         for f in &folded {
             assert_eq!(f.check(), Ok(()), "unit {number}");
         }
@@ -1237,12 +1237,563 @@ fn by_hand() -> Vec<Vec<Function>> {
         b.ins().return_(&[sum, floats]);
     }
     all.push(vec![caller.0.finish(), called.finish()]);
+    // A value lies in the frame over a call, and one way out gives it back:
+    // its word is free there. On the way whose code lies behind that one's it
+    // is the value's home as before, and what is saved over a call there has
+    // a word of its own.
+    let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    {
+        let first = called.create_block();
+        let params = called.take_params(first);
+        called.switch_to_block(first);
+        let word = called.ins().load(I64, params[0], arena::INTS.start);
+        let both = called.ins().iadd(word, params[1]);
+        let both = called.ins().imul_imm_s(both, 31);
+        called.ins().return_(&[both]);
+    }
+    let mut caller = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    {
+        let b = &mut caller;
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        let (out, on) = (b.create_block(), b.create_block());
+        let kept = b.ins().imul_imm_s(params[1], 1_000_003);
+        let one = b.ins().call(func, &[params[0], params[1]])[0];
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[2], 0);
+        b.ins().brif(c, out, on);
+        b.switch_to_block(out);
+        b.ins().return_(&[kept]);
+        b.switch_to_block(on);
+        let saved = b.ins().imul_imm_s(one, 7);
+        let two = b.ins().call(func, &[params[0], saved])[0];
+        let sum = b.ins().iadd(two, saved);
+        let sum = b.ins().imul_imm_s(sum, 5);
+        let sum = b.ins().iadd(sum, kept);
+        b.ins().return_(&[sum]);
+    }
+    all.push(vec![caller.finish(), called.finish()]);
+    all.extend(short_lives());
     all
+}
+
+/// How many of [`by_hand`]'s units [`short_lives`] makes, the last ones.
+const SHORT_LIVES: usize = 11;
+
+/// A loop of nine turns for the functions below: `turns` counts them, `sum`
+/// is what the function gives back, and `body` fills the turn from the block
+/// it is handed to the block it gives back, which goes on to the next turn.
+fn nine_turns(
+    body: impl FnOnce(&mut Builder, &[Value], Value, super::Variable) -> super::Block,
+) -> Function {
+    let mut b = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    let (turns, sum) = (b.declare_var(I64), b.declare_var(I64));
+    let (turn, end) = (b.create_block(), b.create_block());
+    let few = b.ins().iconst(I64, 9);
+    b.def_var(turns, few);
+    b.def_var(sum, params[2]);
+    b.ins().jump(turn, &[]);
+    b.switch_to_block(turn);
+    let t = b.use_var(turns);
+    let last = body(&mut b, &params, t, sum);
+    b.switch_to_block(last);
+    let left = b.ins().iadd_imm_s(t, -1);
+    b.def_var(turns, left);
+    let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+    b.ins().brif(more, turn, end);
+    b.switch_to_block(end);
+    let all = b.use_var(sum);
+    b.ins().return_(&[all]);
+    b.finish()
+}
+
+/// `sum` and `v` together are `sum` from here on.
+fn add_to(b: &mut Builder, sum: super::Variable, v: Value) {
+    let so_far = b.use_var(sum);
+    let more = b.ins().iadd(so_far, v);
+    b.def_var(sum, more);
+}
+
+/// A question about `about`, and a variable that the way that runs writes
+/// `warm` to and the cold way `cold`: the block where the two meet, which is
+/// the one being filled then.
+fn either(b: &mut Builder, about: Value, is: i64, var: super::Variable, warm: Value, cold: Value) {
+    let (aside, on, behind) = (b.create_block(), b.create_block(), b.create_block());
+    b.set_cold_block(aside);
+    let c = b.ins().icmp_imm_s(IntCC::Equal, about, is);
+    b.ins().brif(c, aside, on);
+    b.switch_to_block(aside);
+    b.def_var(var, cold);
+    b.ins().jump(behind, &[]);
+    b.switch_to_block(on);
+    b.def_var(var, warm);
+    b.ins().jump(behind, &[]);
+    b.switch_to_block(behind);
+}
+
+/// Variables that live for a few steps, in loops: what can go wrong where
+/// those whose lives never meet have one register (`flint::loops`), and where
+/// what a block takes is a variable's (`flint::taken`). Each unit is one
+/// function, but for the one that calls.
+fn short_lives() -> Vec<Vec<Function>> {
+    let mut all = Vec::new();
+    // Two variables, each written on a way that runs and on a cold one and
+    // read once behind them, one after the other in a turn: one register.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        let far = b.ins().imul_imm_s(t, 1_000_003);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 4, one, far, other);
+        let a = b.use_var(one);
+        add_to(b, sum, a);
+        // A block of its own for the second question: a write that goes
+        // before its question (`flint::early`) goes no further up than that.
+        let next = b.create_block();
+        b.ins().jump(next, &[]);
+        b.switch_to_block(next);
+        let again = b.ins().isub(params[2], t);
+        either(b, t, 7, two, t, again);
+        let c = b.use_var(two);
+        let c = b.ins().imul_imm_s(c, 3);
+        add_to(b, sum, c);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // The same where the cold way calls between the write and the read: a
+    // variable that no call that runs finds asked for has a register the
+    // call may use, and the call on the cold way saves it and brings it back.
+    {
+        let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+        let first = called.create_block();
+        let params = called.take_params(first);
+        called.switch_to_block(first);
+        let word = called.ins().load(I64, params[0], arena::INTS.start);
+        let both = called.ins().iadd(word, params[1]);
+        let both = called.ins().imul_imm_s(both, 31);
+        called.ins().return_(&[both]);
+        let caller = nine_turns(|b, params, t, sum| {
+            let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+            let func = b.import_function(Callee::Unit(1), sig);
+            let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+            for (var, is) in [(one, 3), (two, 6)] {
+                let far = b.ins().imul_imm_s(t, 1_000_003 + is);
+                b.def_var(var, far);
+                let (aside, behind) = (b.create_block(), b.create_block());
+                b.set_cold_block(aside);
+                let c = b.ins().icmp_imm_s(IntCC::Equal, t, is);
+                b.ins().brif(c, aside, behind);
+                b.switch_to_block(aside);
+                let made = b.ins().call(func, &[params[0], params[1]]);
+                add_to(b, sum, made[0]);
+                b.ins().jump(behind, &[]);
+                b.switch_to_block(behind);
+                let v = b.use_var(var);
+                add_to(b, sum, v);
+            }
+            let last = b.create_block();
+            b.ins().jump(last, &[]);
+            last
+        });
+        all.push(vec![caller, called.finish()]);
+    }
+    // One variable is read for the last time where the other is written, on
+    // the way that runs: their lives touch and never meet, they have one
+    // register, and that write is no code.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        // The first turn reads what nothing wrote: zero.
+        let was = b.use_var(one);
+        either(b, t, 3, two, was, params[1]);
+        let now = b.use_var(two);
+        add_to(b, sum, now);
+        let next = b.ins().iadd(now, params[1]);
+        let next = b.ins().iadd(next, t);
+        b.def_var(one, next);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // What was read of a variable is given back on a way out of the loop, and
+    // a cold way, whose code lies behind that one's, writes it to another
+    // variable. That is its last use there, whatever the way out used it for:
+    // one register, and that write is no code.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        // The first turn reads what nothing wrote: zero.
+        let was = b.use_var(one);
+        let (out, on) = (b.create_block(), b.create_block());
+        let c = b.ins().icmp_imm_s(IntCC::Equal, t, 2);
+        b.ins().brif(c, out, on);
+        b.switch_to_block(out);
+        b.ins().return_(&[was]);
+        b.switch_to_block(on);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 5, two, other, was);
+        let now = b.use_var(two);
+        add_to(b, sum, now);
+        let next = b.ins().iadd(now, t);
+        let next = b.ins().imul_imm_s(next, 1_000_003);
+        b.def_var(one, next);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // A loop's first block takes two values, and the way back brings them the
+    // other way round: each is written while the other is still to be read.
+    {
+        let mut b = Builder::new(Signature {
+            params: vec![I64; 3],
+            returns: vec![I64],
+            keeps_registers: false,
+        });
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let (turn, end) = (b.create_block(), b.create_block());
+        let x = b.append_block_param(turn, I64);
+        let y = b.append_block_param(turn, I64);
+        let n = b.append_block_param(turn, I64);
+        let few = b.ins().iconst(I64, 9);
+        b.ins().jump(turn, &[params[1], params[2], few]);
+        b.switch_to_block(turn);
+        let more = b.ins().iadd_imm_s(x, 1);
+        let left = b.ins().iadd_imm_s(n, -1);
+        let go = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        let (again, out) = (b.create_block(), b.create_block());
+        b.ins().brif(go, again, out);
+        b.switch_to_block(again);
+        b.ins().jump(turn, &[y, more, left]);
+        b.switch_to_block(out);
+        b.ins().jump(end, &[]);
+        b.switch_to_block(end);
+        let both = b.ins().imul_imm_s(x, 1_000_003);
+        let both = b.ins().iadd(both, y);
+        b.ins().return_(&[both]);
+        all.push(vec![b.finish()]);
+    }
+    // A value that a block takes on two ways is used behind another block
+    // that two ways lead to, of which one is a loop's way back: nothing is
+    // known there of where it was, and it is read from where it lies.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (cold, warm, takes) = (b.create_block(), b.create_block(), b.create_block());
+        b.set_cold_block(cold);
+        let given = b.append_block_param(takes, I64);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, t, 5);
+        b.ins().brif(c, cold, warm);
+        b.switch_to_block(cold);
+        let other = b.ins().iadd(params[1], t);
+        b.ins().jump(takes, &[other]);
+        b.switch_to_block(warm);
+        let far = b.ins().imul_imm_s(t, 1_000_003);
+        b.ins().jump(takes, &[far]);
+        b.switch_to_block(takes);
+        // A loop inside, whose first block is reached from here and from its
+        // own end.
+        let (inner, behind) = (b.create_block(), b.create_block());
+        let k = b.declare_var(I64);
+        let three = b.ins().iconst(I64, 3);
+        b.def_var(k, three);
+        b.ins().jump(inner, &[]);
+        b.switch_to_block(inner);
+        add_to(b, sum, given);
+        let left = b.use_var(k);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(k, left);
+        b.ins().brif(left, inner, behind);
+        behind
+    })]);
+    // A value is made in a variable's register and used again behind the
+    // write, on a way where the variable itself is asked for no more and
+    // another one is written. The two are not in one register: the value is
+    // in the first one's place for as long as it is used.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        let far = b.ins().imul_imm_s(t, 1_000_003);
+        b.def_var(one, far);
+        let (reads, writes, last) = (b.create_block(), b.create_block(), b.create_block());
+        let c = b.ins().icmp_imm_s(IntCC::Equal, t, 7);
+        b.ins().brif(c, reads, writes);
+        // This way reads the first variable, behind a cold way that wrote
+        // it: so it is a variable, and what it has is not known.
+        b.switch_to_block(reads);
+        either(b, params[1], 1, one, far, params[2]);
+        let a = b.use_var(one);
+        add_to(b, sum, a);
+        b.ins().jump(last, &[]);
+        // And this one writes the second, and then uses the value.
+        b.switch_to_block(writes);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 2, two, other, params[2]);
+        let c = b.use_var(two);
+        add_to(b, sum, c);
+        add_to(b, sum, far);
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // A variable is read at the top of the turn and written at its end, and
+    // what was read is used behind the write of another one, whose own life
+    // lies between the two. They are not in one register either.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        let was = b.use_var(one);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 2, two, other, params[2]);
+        let c = b.use_var(two);
+        add_to(b, sum, c);
+        add_to(b, sum, was);
+        let next = b.ins().imul_imm_s(t, 1_000_003);
+        b.def_var(one, next);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // The same where what was read is used behind the variable's own next
+    // write: the write moves it out of the register, and until then it is
+    // there, over the write of the other one.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        let was = b.use_var(one);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 2, two, other, params[2]);
+        let c = b.use_var(two);
+        add_to(b, sum, c);
+        let next = b.ins().imul_imm_s(t, 1_000_003);
+        b.def_var(one, next);
+        add_to(b, sum, was);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // What is narrowed of a variable's word is the same word in the same
+    // place: it is used behind the write of another one, where what was read
+    // is used no more.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I64));
+        let was = b.use_var(one);
+        let low = b.ins().ireduce(I32, was);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 2, two, other, params[2]);
+        let c = b.use_var(two);
+        add_to(b, sum, c);
+        let low = b.ins().uextend(I64, low);
+        add_to(b, sum, low);
+        let next = b.ins().imul_imm_s(t, 1_000_003);
+        b.def_var(one, next);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    // And a value in two variables' places, one after the other: narrowed of
+    // the first one's word, written to the second by the next step, and used
+    // again behind that write. The second one's own life ends before the
+    // first is written, so only this value says that the two meet.
+    all.push(vec![nine_turns(|b, params, t, sum| {
+        let (one, two) = (b.declare_var(I64), b.declare_var(I32));
+        // The first turn reads what nothing wrote: zero.
+        let was = b.use_var(two);
+        let was = b.ins().uextend(I64, was);
+        add_to(b, sum, was);
+        let other = b.ins().iadd(params[1], t);
+        either(b, t, 2, one, other, params[2]);
+        let word = b.use_var(one);
+        let low = b.ins().ireduce(I32, word);
+        b.def_var(two, low);
+        let wide = b.ins().uextend(I64, low);
+        add_to(b, sum, wide);
+        let last = b.create_block();
+        b.ins().jump(last, &[]);
+        last
+    })]);
+    debug_assert_eq!(all.len(), SHORT_LIVES);
+    all
+}
+
+/// The functions by hand of [`short_lives`] are what they say they are, on
+/// both machines: in the first four two variables have one register in the
+/// loop, and in the last five, where the lives meet by a value alone, none
+/// have; and what a block took is a variable's in the two that have such.
+#[test]
+fn the_functions_by_hand_have_short_lives() {
+    let units = by_hand();
+    let own = &units[units.len() - SHORT_LIVES..];
+    for arch in [Arch::X86_64, Arch::Aarch64] {
+        let shared: Vec<usize> = own
+            .iter()
+            .map(|unit| crate::flint::shared_registers(&unit[0], arch))
+            .collect();
+        assert_eq!(shared, [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], "{arch:?}");
+    }
+    let taken: Vec<usize> = own
+        .iter()
+        .map(|unit| crate::flint::taken(&unit[0]))
+        .collect();
+    assert_eq!(taken, [0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0]);
+}
+
+/// What the product asks for code, as a back end of its own: a function our
+/// own refuses for its shared registers is made once more with none shared.
+struct ToKeep(crate::flint::Flint);
+
+impl Backend for ToKeep {
+    fn arch(&self) -> Arch {
+        self.0.arch()
+    }
+
+    fn round(&self) -> usize {
+        self.0.round()
+    }
+
+    fn compile(&self, f: &Function) -> Result<Made, String> {
+        self.0.compile_to_keep(f)
+    }
+}
+
+/// A function that Flint refuses because variables are together
+/// in a register is an error to whoever asks `compile`, as every test here
+/// does: no run of random functions takes a refusal for code. What a person
+/// is given is asked for by `compile_to_keep`: the function is made once
+/// more with a register for each variable alone, says so, and does what the
+/// IR says. The defect is planted: every one of the functions by hand whose
+/// variables may not share is refused with it.
+#[test]
+fn a_refused_function_is_an_error_here_and_code_for_the_product() {
+    let units = by_hand();
+    let apart = &units[units.len() - 5..];
+    let numbered = || {
+        apart
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(n, unit)| (n as u64, unit))
+    };
+    crate::flint::with_variables_together(|| {
+        for unit in apart {
+            let refused = flint().compile(&unit[0]).expect_err("refused");
+            assert!(
+                refused.contains("two variables in one register: "),
+                "{refused}"
+            );
+            let made = flint()
+                .compile_to_keep(&unit[0])
+                .expect("made the second way");
+            assert_eq!(made.second, Some(refused));
+        }
+        assert!(hold_these(&flint(), numbered()).is_err());
+        let units =
+            numbered().flat_map(|(n, unit)| (0..64).map(move |m| (64 * n + m, unit.clone())));
+        hold_these(&ToKeep(flint()), units).unwrap_or_else(|e| panic!("{e}"));
+    });
+    // With no defect nothing is made the second way.
+    for unit in &units {
+        for f in unit {
+            let made = flint().compile_to_keep(f).expect("made");
+            assert_eq!(made.second, None);
+        }
+    }
+}
+
+/// Four ways aside, one behind the other, that do the same: each calls a
+/// function with the same two arguments and adds what it gives to `sum`, and
+/// with `long` reckons on with it for some thirty instructions more.
+fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Variable, long: bool) {
+    let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+    let func = b.import_function(Callee::Unit(1), sig);
+    for is in [2, 4, 6, 8] {
+        let (aside, behind) = (b.create_block(), b.create_block());
+        b.set_cold_block(aside);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, about, is);
+        b.ins().brif(c, aside, behind);
+        b.switch_to_block(aside);
+        let mut x = b.ins().call(func, &[params[0], params[1]])[0];
+        add_to(b, sum, x);
+        for n in 0..if long { 10 } else { 0 } {
+            x = b.ins().imul_imm_s(x, 1_000_003 + n);
+            add_to(b, sum, x);
+            x = b.ins().iadd(x, params[1]);
+            add_to(b, sum, x);
+        }
+        b.ins().jump(behind, &[]);
+        b.switch_to_block(behind);
+    }
+}
+
+/// x86-64's cold code is laid small: a run of it that is there often is
+/// there once, and called (`flint::tight`). In a loop only a long run is: cold
+/// code there comes back into the loop, and a typed list's records go that
+/// way for every element, a call and a return for each few instructions.
+/// The same four short ways aside are one run that is called where no loop
+/// is around them, and are not in a loop; four long ones are called there
+/// too; and all three do what the IR says.
+#[test]
+fn a_short_run_of_cold_code_in_a_loop_is_not_called() {
+    let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    let first = called.create_block();
+    let params = called.take_params(first);
+    called.switch_to_block(first);
+    let word = called.ins().load(I64, params[0], arena::INTS.start);
+    let both = called.ins().iadd(word, params[1]);
+    called.ins().return_(&[both]);
+    let called = called.finish();
+    // Straight: the question is about an argument.
+    let mut b = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    let sum = b.declare_var(I64);
+    b.def_var(sum, params[2]);
+    four_asides(&mut b, &params, params[1], sum, false);
+    let all = b.use_var(sum);
+    b.ins().return_(&[all]);
+    let straight = b.finish();
+    // In a loop: about the turn.
+    let looped = |long: bool| {
+        nine_turns(|b, params, t, sum| {
+            four_asides(b, params, t, sum, long);
+            let last = b.create_block();
+            b.ins().jump(last, &[]);
+            last
+        })
+    };
+    // Whatever machine this is: the code that is looked at is x86-64's.
+    assert!(crate::flint::runs_below(&straight) > 0, "outside of a loop");
+    assert_eq!(
+        crate::flint::runs_below(&looped(false)),
+        0,
+        "short, in a loop"
+    );
+    assert!(
+        crate::flint::runs_below(&looped(true)) > 0,
+        "long, in a loop"
+    );
+    let units = [straight, looped(false), looped(true)].map(|f| vec![f, called.clone()]);
+    let units = units.into_iter().enumerate();
+    let units = units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(flint())] {
+        hold_these(&*back_end, units.clone()).unwrap_or_else(|e| panic!("{e}"));
+    }
 }
 
 #[test]
 fn what_was_wrong_once_is_right() {
-    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(flint())] {
         let units = by_hand().into_iter().enumerate();
         // Each with arguments enough to go every way.
         let units =
@@ -1251,9 +1802,9 @@ fn what_was_wrong_once_is_right() {
     }
 }
 
-/// Our own back end for the machine the tests run on.
-fn own() -> crate::own::Own {
-    crate::own::Own::new(Arch::host().expect("a machine with a loader"))
+/// Flint for the machine the tests run on.
+fn flint() -> crate::flint::Flint {
+    crate::flint::Flint::new(Arch::host().expect("a machine with a loader"))
 }
 
 /// This test binary once more, as a process of its own.
@@ -1277,24 +1828,50 @@ fn patience(seconds: u64) -> Duration {
 }
 
 #[test]
-fn our_own_does_what_the_ir_says() {
-    does_what_the_ir_says(&own());
+fn flint_does_what_the_ir_says() {
+    does_what_the_ir_says(&flint());
 }
 
 /// The same with a register for every variable of the code in no loop. Few
 /// random functions have so much of it that one is worth its store and load.
 #[test]
 fn straight_code_in_registers_does_what_the_ir_says() {
-    crate::own::with_registers_everywhere(|| does_what_the_ir_says(&own()));
+    crate::flint::with_registers_everywhere(|| does_what_the_ir_says(&flint()));
+}
+
+/// Flint refuses no function, for either machine: both are asked whichever
+/// one this is, because a refusal comes while the code is made and nothing of
+/// it has to run. What it makes is held to the IR above, for the machine the
+/// tests run on alone.
+#[test]
+fn flint_makes_every_unit_for_both_machines() {
+    let units = number("CIG_IR_UNITS", 400);
+    let from = number("CIG_IR_FROM", 0);
+    let all = || {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let flint = crate::flint::Flint::new(arch);
+            for n in from..from + units {
+                for (at, f) in random::unit(n).iter().enumerate() {
+                    if let Err(what) = flint.compile(f) {
+                        panic!("{arch:?}, unit {n}, function {at}: {what}");
+                    }
+                }
+            }
+        }
+    };
+    all();
+    crate::flint::with_registers_everywhere(all);
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
-/// what our own back end makes of each function, in a file to take apart:
+/// what Flint makes of each function, in a file to take apart:
 /// `objdump -D -b binary -m i386:x86-64 -M intel FILE`, or `-m aarch64`
 /// alone. With `CIG_IR_HAND` it is the one of [`by_hand`] with that number,
 /// and with `CIG_IR_MACHINE=aarch64` or `x86-64` the code is that machine's,
 /// whichever one this is. `CIG_IR_TO` names the folder the files go to,
-/// where the one for temporary files does not stay.
+/// where the one for temporary files does not stay. With `CIG_IR_PASSES`
+/// each function is shown a second time as Flint's passes leave it, with
+/// the variables whose lives meet and the registers of each loop.
 #[test]
 #[ignore = "shows one unit"]
 fn a_unit_is_shown() {
@@ -1321,14 +1898,14 @@ fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
     unit.iter().all(|f| f.check().is_ok()).then_some(unit)
 }
 
-/// The same of a unit that our own back end gets wrong, made as small as it
+/// The same of a unit that Flint gets wrong, made as small as it
 /// can be with the difference still there. Wrong code may do anything, so
 /// each try is a process of its own.
 #[test]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
     let number = number("CIG_IR_FROM", 0);
-    let own = own();
+    let own = flint();
     if let Ok(less) = std::env::var(LESS) {
         let Some(unit) = unit_with(number, &less) else {
             return println!("NONE");
@@ -1462,9 +2039,9 @@ fn with_less(f: &Function, at: usize) -> Vec<Function> {
 
 fn show(number: u64, unit: &[Function]) {
     let own = match std::env::var("CIG_IR_MACHINE").as_deref() {
-        Ok("aarch64") => crate::own::Own::new(Arch::Aarch64),
-        Ok("x86-64") => crate::own::Own::new(Arch::X86_64),
-        _ => own(),
+        Ok("aarch64") => crate::flint::Flint::new(Arch::Aarch64),
+        Ok("x86-64") => crate::flint::Flint::new(Arch::X86_64),
+        _ => flint(),
     };
     // The last one is what the first is called through.
     let last = wrapper(&unit[0].signature);
@@ -1476,6 +2053,9 @@ fn show(number: u64, unit: &[Function]) {
                 "{at:5}  {makes:?}  {step:?}{}",
                 if cold { "  cold" } else { "" }
             );
+        }
+        if std::env::var_os("CIG_IR_PASSES").is_some() {
+            println!("{}", crate::flint::shown(f, own.arch()));
         }
         let to = std::env::var_os("CIG_IR_TO").map(std::path::PathBuf::from);
         let to = to.unwrap_or_else(std::env::temp_dir);

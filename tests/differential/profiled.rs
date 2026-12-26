@@ -204,7 +204,7 @@ pub fn sides(native_loads_here: bool, as_cigar: bool) -> Vec<Side> {
     }
     assert!(
         native_loads_here,
-        "DIFF_PROFILE is `{asked}`, and native code does not load on this machine: a build from a profile runs on Linux, on x86-64 and aarch64"
+        "DIFF_PROFILE is `{asked}`, and native code does not load on this machine: a build from a profile runs on Linux and macOS, on x86-64 and aarch64, and on Windows on x86-64"
     );
     assert!(
         !as_cigar,

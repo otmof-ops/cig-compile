@@ -4,7 +4,7 @@
 //! aarch64's code for a function, in one pass from its first block to its
 //! last (decision 0011, section 4).
 //!
-//! **Where things are** is decided as it is for x86-64 ([`crate::own::emit`]
+//! **Where things are** is decided as it is for x86-64 ([`crate::flint::emit`]
 //! says it at length), from the same looks at the function. A variable has a
 //! home, a word of the frame. A value lives in a register for as long as
 //! what the registers hold is known: from its making on along every block
@@ -13,7 +13,7 @@
 //! one brings them there ([`Known::rejoined`]). A value that is used where
 //! nothing is known has a home too ([`Known::far`]). Each loop has given
 //! registers of its own to the variables it uses most
-//! ([`crate::own::loops`]), and on a way from one region to another the
+//! ([`crate::flint::loops`]), and on a way from one region to another the
 //! variables go to where they are there.
 //!
 //! **What is other here.** An instruction names the register its result
@@ -48,14 +48,14 @@ use std::ops::Range;
 use super::lay::{laid, Loose};
 use super::{Alu, Asm, Cc, Fop, Mem, Reg, Shift, Size, D};
 use crate::backend::{Call, Fault, Made};
+use crate::flint::emit::{narrow, reciprocal, turned};
+use crate::flint::fold::folded;
+use crate::flint::known::{Known, Same};
+use crate::flint::loops::{together, Any, Machine, Regions};
 use crate::ir::{
     value, Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
     Signature, Slot, Step, Type, Value, Variable,
 };
-use crate::own::emit::{narrow, reciprocal, turned};
-use crate::own::fold::folded;
-use crate::own::known::{Known, Same};
-use crate::own::loops::{Any, Machine, Regions};
 
 /// The general registers values live in, but for those a region gave to
 /// variables, which are among the last ones. A call may use each of them.
@@ -104,10 +104,10 @@ const FLOATS: [D; 22] = [
     D(29),
 ];
 
-/// The registers a loop's variables may have ([`crate::own::loops`]): `x19`
+/// The registers a loop's variables may have ([`crate::flint::loops`]): `x19`
 /// to `x28` and `d8` to `d15`, which a call leaves as they were, and the
 /// last seven and eight of the ones values live in.
-pub(in crate::own) const MACHINE: Machine = Machine {
+pub(in crate::flint) const MACHINE: Machine = Machine {
     kept: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
     lost: &[15, 14, 13, 12, 11, 10, 9],
     float_kept: &[40, 41, 42, 43, 44, 45, 46, 47],
@@ -265,11 +265,16 @@ enum To {
 /// What cannot be: a function the checker would not pass, or a defect here.
 type Defect = String;
 
-pub(in crate::own) fn made(f: &Function) -> Result<Made, Defect> {
+/// The code of `f`. With `shared`, variables whose lives never meet have one
+/// register in a loop; without, each has its own.
+pub(in crate::flint) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
     let folded = folded(f);
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
-    let regions = Regions::of(f, &known, &MACHINE);
+    let regions = match shared {
+        true => Regions::of(f, &known, &MACHINE),
+        false => Regions::apart(f, &known, &MACHINE),
+    };
     known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
     let blocks = f.blocks();
     let mut making = Making {
@@ -313,6 +318,7 @@ pub(in crate::own) fn made(f: &Function) -> Result<Made, Defect> {
         calls,
         stray: Vec::new(),
         faults: making.faults,
+        second: None,
     })
 }
 
@@ -983,6 +989,9 @@ impl Making<'_> {
     fn block(&mut self, block: Block, next: Option<Block>) -> Result<(), Defect> {
         self.starts[block.index()] = self.asm.words.len();
         self.held = 0;
+        // What the last step of another block freed was free there. Here the
+        // word may be some value's.
+        self.freed.clear();
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
@@ -1021,6 +1030,75 @@ impl Making<'_> {
                 Step::Params(_) | Step::Param(..) | Step::To(_) => Ok(()),
             };
             done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
+            #[cfg(test)]
+            self.books_are_right()
+                .map_err(|what| format!("behind step {at}, {step:?}: {what}"))?;
+        }
+        #[cfg(test)]
+        self.all_uses_done(block)?;
+        Ok(())
+    }
+
+    /// What the state says of itself is so, behind each step: how many values
+    /// a register has, which words of the frame nothing has, that a value is
+    /// there once and only for as long as it is used, and that no two
+    /// variables' words are in one register. A count that is wrong by one is
+    /// no wrong code yet. It is found here at the first function that has it,
+    /// and by what comes of it at one in millions.
+    #[cfg(test)]
+    fn books_are_right(&self) -> Result<(), Defect> {
+        let values = &self.state.values;
+        for (r, count) in self.state.count.iter().enumerate() {
+            let is = |e: &&Entry| e.at == At::Register(r as Any);
+            let there = values.iter().filter(is).count();
+            if there != usize::from(*count) {
+                return Err(format!("register {r} has {there} values and not {count}"));
+            }
+        }
+        let free: Vec<i32> = [&self.state.free[..], &self.freed[..]].concat();
+        for (n, word) in free.iter().enumerate() {
+            if free[..n].contains(word) {
+                return Err(format!("the word {word} of the frame is free twice"));
+            }
+            if let Some(e) = values.iter().find(|e| e.home == *word) {
+                return Err(format!("the word {word} is free and the home of {:?}", e.v));
+            }
+        }
+        for (n, e) in values.iter().enumerate() {
+            if values[..n].iter().any(|x| x.v == e.v) {
+                return Err(format!("{:?} is there twice", e.v));
+            }
+            if self.left(e.v) == 0 {
+                return Err(format!("{:?} is kept, and nobody uses it", e.v));
+            }
+            let At::Variable(var) = e.at else {
+                continue;
+            };
+            let together = |x: &&Entry| {
+                matches!(x.at, At::Variable(other) if other != var
+                    && self.kept(var).is_some()
+                    && self.kept(other) == self.kept(var))
+            };
+            if let Some(x) = values[..n].iter().find(together) {
+                return Err(format!("{:?} and {:?} are in one register", x.v, e.v));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each use the block counted ([`Making::count_uses`]) is done at its end.
+    /// One that is not would have a block made later take the value for one
+    /// that is still needed. Nothing is wrong with the code then, but that
+    /// block keeps it, and may refuse to write over it ([`together`]).
+    #[cfg(test)]
+    fn all_uses_done(&self, block: Block) -> Result<(), Defect> {
+        for at in self.f.steps_of(block).filter(|at| !self.known.idle[*at]) {
+            let step = self.f.step(at).0;
+            let mut left = None;
+            step.each_use(|v| left = left.or((self.here[v.index()] > 0).then_some(v)));
+            if let Some(v) = left {
+                return Err(format!("step {at}, {step:?}: a use of {v:?} is never done"));
+            }
         }
         Ok(())
     }
@@ -1080,8 +1158,16 @@ impl Making<'_> {
             }
         }
         let mut moves = Vec::new();
+        let mut asked = 0u64;
         for (var, r) in &new.kept {
             if needed(self, *var) {
+                // Of the variables that have one register there, one is
+                // asked for at the most.
+                if asked >> r & 1 != 0 {
+                    let what = format!("{var:?} and another are asked for there");
+                    return Err(together(what));
+                }
+                asked |= 1 << r;
                 moves.push((*r, self.variable(*var)));
             }
         }
@@ -1170,7 +1256,17 @@ impl Making<'_> {
             }
             match entry.at {
                 At::Register(_) => {}
-                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {}
+                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {
+                    // Nor was a variable written that has its register here.
+                    let region = &self.regions.all[self.region];
+                    let kept = region.register(var).filter(|r| region.shares(*r));
+                    let shares = |x: &Variable| kept.is_some() && self.kept(*x) == kept;
+                    if self.known.changed[to.index()].iter().any(shares) {
+                        return Err(together(format!(
+                            "{var:?} has it with a variable that one way wrote"
+                        )));
+                    }
+                }
                 At::Home if everywhere => {}
                 _ => {
                     let from = self.place(v)?;
@@ -1416,6 +1512,9 @@ impl Making<'_> {
             moves.push((to.ok_or("more results than two")?, self.place(*v)?));
         }
         self.moves(moves)?;
+        for v in with {
+            self.used(*v);
+        }
         // One way out for all, where it is long, and for whatever hardly
         // ever runs: a jump is one word of the three.
         let long = self.saved.len() > 1 || self.f.is_cold(block);
@@ -1531,6 +1630,20 @@ impl Making<'_> {
             }
         }
         if let Some(r) = kept {
+            // Variables whose lives never meet may have this register
+            // together (`flint::loops`). Then nothing of another one is in it
+            // any more, but what is written now, where this is its last use.
+            let last = self.left(v) == 1;
+            let another = |e: &Entry| {
+                let its = matches!(e.at, At::Variable(x) if x != var && self.kept(x) == Some(r));
+                its && self.left(e.v) > 0 && !(e.v == v && last)
+            };
+            let shared = self.regions.all[self.region].shares(r);
+            if shared && self.state.values.iter().any(another) {
+                return Err(together(format!(
+                    "{var:?} is written where a value of another variable is"
+                )));
+            }
             let from = self.place(v)?;
             if from != register(r) {
                 self.move_any(r, from)?;
@@ -2313,7 +2426,7 @@ mod tests {
         let (mut bytes, mut calls, mut stops) = (0, 0, 0);
         for seed in 0..1500 {
             for (n, f) in random::unit(seed).iter().enumerate() {
-                let made = made(f).unwrap_or_else(|what| panic!("unit {seed}, {n}: {what}"));
+                let made = made(f, true).unwrap_or_else(|what| panic!("unit {seed}, {n}: {what}"));
                 assert_eq!(made.code.len() % 4, 0);
                 assert_eq!(made.frame_bytes % 16, 0);
                 assert!(made.stray.is_empty());

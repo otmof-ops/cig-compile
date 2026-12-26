@@ -1602,11 +1602,11 @@ const EACH: [For; 4] = [
     by_cranelift(Arch::Aarch64),
     For {
         arch: Arch::X86_64,
-        by: BackEnd::Own,
+        by: BackEnd::Flint,
     },
     For {
         arch: Arch::Aarch64,
-        by: BackEnd::Own,
+        by: BackEnd::Flint,
     },
 ];
 
@@ -2196,7 +2196,7 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
         made_by[0].starts_with(&format!("{this}cranelift-")),
         "{made_by:?}"
     );
-    assert_eq!(made_by[1], format!("{this}own"));
+    assert_eq!(made_by[1], format!("{this}flint"));
     // The version before the generator read a profile names other code.
     assert_ne!(GENERATOR, "0.1.0");
     let m = two_args(Op::ADD);

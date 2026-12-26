@@ -89,8 +89,8 @@ jobs:
           bin=$(cat units.txt); from=$(( 1000000000 + NIGHT * 20000000 + FIRST ))
           # one TEST FIRST COUNT: one process, its log beside the others.
           one() { CIG_IR_FROM=$2 CIG_IR_UNITS=$3 "$bin" --exact "ir::held::$1" --nocapture > "units-$1-$2.log" 2>&1 & }
-          # cig's own back end three times, and the passes before it.
-          for n in 0 1 2; do one our_own_does_what_the_ir_says $(( from + n * 2500000 )) 2500000; done
+          # cig Flint three times, and the passes before it.
+          for n in 0 1 2; do one flint_does_what_the_ir_says $(( from + n * 2500000 )) 2500000; done
           one a_folded_function_does_what_it_did $(( from + 7500000 )) 2500000
           wait
           # Cranelift, the reference, takes three times as long for one.
