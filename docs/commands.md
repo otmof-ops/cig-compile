@@ -244,13 +244,14 @@ built and not run where there is no runner), and what a program there
 lacks (`no box` on every target that isn't Linux; see [how it
 works](how-it-works.md#the-box-is-linuxs)).
 
-The stage is `C` where a program loads native code (Linux on x86-64
-and aarch64) and its runtime runs stage `c` programs, and `B`
-everywhere else. For this machine the runtime is the one a build here
-would use; for every other machine, and for this one when a build
-would fetch, it is cig's release of the pinned version. cig 1.26.0's
-release runs stage `c`; a runtime found here that does not makes this
-machine's row say `B`.
+The stage is `C` where a program loads native code (Linux and macOS on
+x86-64 and aarch64, Windows on x86-64) and its runtime runs stage
+`c` programs, and `B` everywhere else. For this machine the runtime is
+the one a build here would use; for every other machine, and for this one
+when a build would fetch, it is cig's release of the pinned version. cig
+1.26.0's release runs stage `c` on Linux, and the next one on Windows and
+macOS too; a runtime found here that does not makes this machine's row
+say `B`.
 
 `--json` prints the same as objects, with the stage as a build's own
 `--json` says it (`"stage": "b"`), the back ends as `backends` and the
@@ -932,7 +933,7 @@ message.
 | `E1008` | the runtime would tie programs to this machine's libc: the only cig here is dynamically linked, so a program made from it would start only where the same glibc is |
 | `E1009` | a script whose name is not printable: the name holds a control or an invisible character, and cig would refuse to run such a program (`E1050`) |
 | `E1010` | a script that cannot be a stage b (or c) program: `--stage b` or `--stage c`, and the script holds a construct the lowering to bytecode does not cover (today a `pack` root that runs a pull or a function), or needs an instruction the pinned runtime's VM does not run. The message names it and its line; without `--stage` the build makes stage a |
-| `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux on x86-64 and aarch64), or the runtime runs no stage c program (a cig says which stages it runs; cig's release has run stage c on Linux since 1.26.0). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
+| `E1011` | a stage c program that cannot be had: `--stage c`, and the target loads no native code (it is built for Linux and macOS on x86-64 and aarch64, and for Windows on x86-64), or the runtime runs no stage c program (a cig says which stages it runs; cig's release has run stage c on Linux since 1.26.0, and the next one runs it on Windows and macOS). Nothing is written. The message names the script and the runtime or the target; the hint names a runtime that runs stage c where one helps, and what a build without `--stage` makes |
 | `E1012` | the runtime reads another bytecode: `--stage b` or `--stage c`, and the runtime, a cig of the pinned version, reads another bytecode than this cigcompile writes. It happens to a cigcompile built from its source between two releases of cig, on the release's own cig. Nothing is written; without `--stage` the program is a stage a one |
 
 **A compiled program at runtime** (`E1050`-`E1053`):
@@ -1148,8 +1149,8 @@ error[E1011 usage]: tool.cig cannot be a stage c program: its runtime, cig 1.26.
 ```
 
 ```
-error[E1011 usage]: tool.cig cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for aarch64-apple-darwin
-  = hint: leave out --stage c: a build for aarch64-apple-darwin makes a stage b program, the fastest there is for it, or a stage a program from a script that does not lower
+error[E1011 usage]: tool.cig cannot be a stage c program: native code is built for Linux and macOS on x86-64 and aarch64 and for Windows on x86-64, not for aarch64-pc-windows-msvc
+  = hint: leave out --stage c: a build for aarch64-pc-windows-msvc makes a stage b program, the fastest there is for it, or a stage a program from a script that does not lower
 ```
 
 The second is said before any runtime is fetched. A script that does

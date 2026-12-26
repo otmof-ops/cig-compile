@@ -21,10 +21,14 @@ use wait_timeout::ChildExt;
 
 const CHERRY: &str = env!("CARGO_BIN_EXE_cig-cherry");
 
-/// Where `cigcompile build --stage c` makes native code.
-const NATIVE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+/// Where `cigcompile build --stage c` makes native code (`native_arch`
+/// in `src/build.rs`).
+const NATIVE: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_arch = "x86_64", windows)
 ));
 
 /// A loop at the top level and a loop in a function: two bodies under
@@ -697,7 +701,8 @@ fn built(script: &str, source: &str) -> (Vec<u8>, Vec<u8>) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let mut f = std::fs::File::open(at.join(script)).unwrap();
+    let program = format!("{script}{}", std::env::consts::EXE_SUFFIX);
+    let mut f = std::fs::File::open(at.join(program)).unwrap();
     let program = cigscript::program::read(&mut f)
         .expect("the program reads")
         .expect("a program");
@@ -714,7 +719,7 @@ fn built(script: &str, source: &str) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn bodies_of_a_module_are_the_stage_c_bodies_byte_for_byte() {
     if !NATIVE {
-        println!("skipped: `cigcompile build --stage c` makes native code on Linux x86-64 and aarch64 only");
+        println!("skipped: `cigcompile build --stage c` makes no native code for this machine");
         return;
     }
     let scripts = [
@@ -989,7 +994,7 @@ fn ty(t: cig_native::Ty) -> &'static str {
 #[test]
 fn entries_of_a_script_are_the_stage_c_section() {
     if !NATIVE {
-        println!("skipped: `cigcompile build --stage c` makes native code on Linux x86-64 and aarch64 only");
+        println!("skipped: `cigcompile build --stage c` makes no native code for this machine");
         return;
     }
     let (mut with_entries, mut with_bodies, mut with_both) = (0, 0, 0);

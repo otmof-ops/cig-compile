@@ -295,9 +295,12 @@ fn section<'a>(listed: &'a serde_json::Value, id: &str) -> Option<&'a serde_json
 
 /// Where `cigcompile build --stage c` makes native code (`native_arch`
 /// in `src/build.rs`).
-const NATIVE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+const NATIVE: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_arch = "x86_64", windows)
 ));
 
 /// What a `.cigar` file declares is compiled as guesses (decision 0022):

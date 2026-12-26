@@ -142,6 +142,10 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [A small function where it is called](docs/decisions/0017-a-small-function-is-written-where-it-is-called.md) | see which calls native code writes out where they are made, what that gives a loop, and who makes the call when it cannot go on |
 | [A function and what it calls as one](docs/decisions/0018-a-function-and-what-it-calls-as-one.md) | see how a function that works on lists and maps is compiled where a loop calls it, how its arguments are lent to it, and how the bytecode goes on in the middle of one |
 | [A call through a value](docs/decisions/0019-a-call-through-a-value-is-written-for-the-functions-it-had.md) | see how a call of a function that is a value is compiled for the functions a run saw there, and how machine code reads what a closure captured |
+| [A push, and fields of several shapes](docs/decisions/0020-a-push-without-copies-and-fields-of-several-shapes.md) | see how a push hands its value over without a copy, and how a field is read where records of several shapes meet |
+| [Machine code that no rule asked for](docs/decisions/0021-machine-code-no-rule-asked-for.md) | see how a script's runs try a function the compiler's own rule left out, and keep it where it's faster |
+| [Declared types](docs/decisions/0022-declared-types-are-guesses-that-are-checked.md) | see how a `.cigar` file's types reach the machine code: as guesses, each behind a compare, so that a type that lies is caught |
+| [Stage `c` on Windows and macOS](docs/decisions/0023-stage-c-on-windows-and-macos.md) | see why the machine code is the same bytes on every system, what Windows asks of it, and how each system is held to that |
 | [Research notes](docs/research/README.md) | read what 17 studies of other compilers propose for cigcompile, and what cig's own VM was measured doing |
 
 ## Get help, ask for things, pitch in
@@ -215,19 +219,18 @@ not run. The compiler itself is released for the same machines.
   with no `--stage` makes the fastest program it can
   ([how fast](#how-fast-a-program-runs)): the script's bytecode on cig's
   VM, and native code beside it where the target loads it and the
-  runtime runs stage `c` programs, as cig's release has since 1.26.0.
-  On a runtime of your own that does not, the build makes a stage `b`
-  program and says so in a note. Where native code cannot be had,
+  runtime runs stage `c` programs, as cig's release has on Linux since
+  1.26.0 and will on macOS and Windows from the next one on. On a runtime
+  that does not, the build makes a stage `b` program and says so in a
+  note. Where native code cannot be had,
   `--stage c` is refused (`E1011`), never answered with a stage `b`
   program ([stages](docs/commands.md#stages)).
-- **Native code is for arithmetic and lists of numbers, so far.**
-  Stage `c` (since 0.6.0) compiles two things on
-  Linux: a loop whose work is arithmetic and reads and writes of a list's
-  elements by an int, wherever it stands (the top level included), and a
-  function whose every value is an int, a float, a bool or null. A loop
-  that reads a map or a string each turn, or calls a function, is left to
-  the bytecode, which runs it faster than native code that has to hand
-  every other instruction back; it runs as stage `b` does
+- **Native code is for what it makes faster.** Stage `c` (since 0.6.0)
+  compiles the loops and functions that work on numbers, lists, records
+  and maps, with a small function written in where it's called, on Linux
+  and macOS and on Windows on x86-64. A loop that mostly has the runtime
+  work for it (it builds text, matches a pattern, runs a command) is left
+  to the bytecode, which runs it as fast; it runs as stage `b` does
   ([#32](https://github.com/otmof-ops/cig-compile/issues/32),
   [native code on the VM's frame](docs/decisions/0008-native-code-on-the-vms-frame.md)).
 - **The box is Linux's.** A program's boxed hop is refused or falls back

@@ -1172,11 +1172,15 @@ fn a_stage_b_program_refuses_a_damaged_bytecode_section_and_still_answers_cig_pr
     assert_eq!(text(&s.prog(&exe_name("b"), &[]).stdout), "ran\n");
 }
 
-/// Where a stage c program can be had: Linux on x86-64 and aarch64 (the
+/// Where a stage c program can be had: Linux and macOS on x86-64 and
+/// aarch64, and Windows on x86-64 (`native_arch` in `src/build.rs`; the
 /// runtime these tests build with is this build's, which runs stage c).
-const NATIVE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+const NATIVE: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_arch = "x86_64", windows)
 ));
 
 /// A copy of this build's runtime that says it runs stages a and b, as
@@ -1209,7 +1213,7 @@ fn refused_here(o: &Output) {
     assert!(
         err.contains("E1011")
             && err.contains(
-                " cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for "
+                " cannot be a stage c program: native code is built for Linux and macOS on x86-64 and aarch64 and for Windows on x86-64, not for "
             ),
         "{err}"
     );
@@ -2287,7 +2291,7 @@ fn stage_c_for_a_target_without_native_code_is_refused_before_anything_is_fetche
             .output()
             .expect("run cigcompile")
     };
-    for triple in ["aarch64-apple-darwin", "armv7-unknown-linux-musleabihf"] {
+    for triple in ["aarch64-pc-windows-msvc", "armv7-unknown-linux-musleabihf"] {
         let refused = run(&[
             "build",
             "typed.cig",
@@ -2303,7 +2307,7 @@ fn stage_c_for_a_target_without_native_code_is_refused_before_anything_is_fetche
         assert!(
             err.contains("E1011")
                 && err.contains(&format!(
-                    "typed.cig cannot be a stage c program: native code is built for Linux on x86-64 and aarch64, not for {triple}\n"
+                    "typed.cig cannot be a stage c program: native code is built for Linux and macOS on x86-64 and aarch64 and for Windows on x86-64, not for {triple}\n"
                 )),
             "{err}"
         );
@@ -2578,10 +2582,10 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
         ("x86_64-unknown-linux-musl", true),
         ("aarch64-unknown-linux-musl", true),
         ("armv7-unknown-linux-musleabihf", false),
-        ("aarch64-apple-darwin", false),
-        ("x86_64-apple-darwin", false),
+        ("aarch64-apple-darwin", true),
+        ("x86_64-apple-darwin", true),
         ("universal2-apple-darwin", false),
-        ("x86_64-pc-windows-msvc", false),
+        ("x86_64-pc-windows-msvc", true),
         ("aarch64-pc-windows-msvc", false),
         ("x86_64-unknown-freebsd", false),
     ];
@@ -2608,7 +2612,7 @@ fn targets_say_the_best_stage_how_ci_proves_them_and_what_is_missing() {
         );
         // The back ends there are for it, the one that is taken first.
         let made_by = match triple {
-            "x86_64-unknown-linux-musl" => vec!["own", "cranelift"],
+            _ if native && triple.starts_with("x86_64") => vec!["own", "cranelift"],
             _ if native => vec!["cranelift", "own"],
             _ => Vec::new(),
         };

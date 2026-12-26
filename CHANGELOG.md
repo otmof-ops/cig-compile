@@ -5,6 +5,21 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
+  #144, O6; decision 0023). A build makes machine code for Windows on
+  x86-64 and for both Macs, where it made a stage `b` program: a hot loop
+  runs there as it does on Linux. The machine code is the same bytes on
+  every system of a processor. `--stage c` for those targets is no longer
+  refused, a build with no `--stage` makes it wherever the runtime runs it
+  (cig's next release will; 1.26.0's does on Linux), and `cigcompile
+  targets` says so. Windows on ARM, `universal2-apple-darwin`, 32-bit ARM
+  and FreeBSD stay at stage `b`.
+  - A function with a frame of exactly a page touches it before it is
+    taken, as larger ones did: on Windows a page of the stack that is
+    stepped over is a fault.
+  - The suite asks every stage `c` program whether it loaded its machine
+    code, and fails where most didn't. A runtime that loads none runs the
+    bytecode and says the same things, so comparing alone couldn't tell.
 - **A typed function's straight code has its calls written in place** (#171;
   decision 0022, section 4). With no run seen, a call outside a loop was always
   a carried call, so a function such as a ray tracer's `hit` (three calls of

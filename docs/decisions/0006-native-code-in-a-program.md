@@ -131,5 +131,5 @@ Mapping a file as code and calling into it cannot be written in safe Rust. **The
 
 ## What would change it
 
-- A target where a program cannot map its own file as code and `--stage c` is still wanted: that target gets its own record (macOS and Windows are known to need one).
+- A target where a program cannot map its own file as code and `--stage c` is still wanted: that target gets its own record. Windows and macOS have theirs: [0023](0023-stage-c-on-windows-and-macos.md).
 - Measurements: the cost of the per-mark charge against the per-block charge on the compute programs, once both can be built, decides how far the optimization in 6 goes.

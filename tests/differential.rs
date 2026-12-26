@@ -213,7 +213,7 @@ mod through;
 mod typed;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -660,10 +660,12 @@ struct Tally {
     /// program is compared for.
     native: usize,
     /// The typed cases (the corpus under `typed/` and the typed random
-    /// programs) that were built at stage c, and those of them whose
-    /// build held native code.
+    /// programs) that were built at stage c, those of them whose build
+    /// held native code, and those of these with a run that said it
+    /// loaded it.
     typed: usize,
     typed_native: usize,
+    typed_loaded: usize,
     /// The warmed way's scripts: all of them, and the suite's own (every
     /// case but the generated programs), which the three floors are held to
     /// because every leg of CI that has floors runs exactly those.
@@ -718,6 +720,7 @@ impl Tally {
             native,
             typed,
             typed_native,
+            typed_loaded,
             cherry,
             cherry_own,
             left_alone,
@@ -743,6 +746,7 @@ impl Tally {
         self.native += native;
         self.typed += typed;
         self.typed_native += typed_native;
+        self.typed_loaded += typed_loaded;
         self.unwritten.extend(unwritten);
     }
 }
@@ -954,14 +958,25 @@ fn suite() {
     // The typed programs are what holds native code to the tree-walker.
     // A build that stopped making any would leave them comparing stage b
     // twice, and this suite passing: where native code can be had, most
-    // of them must have had some.
-    if native_loads_here()
-        && std::env::var_os("DIFF_AS").is_none()
-        && tally.typed_native * 2 < tally.typed
+    // of them must have had some. That is wherever a program loads native
+    // code, which is more than where a warmed script does.
+    if NATIVE_HERE && std::env::var_os("DIFF_AS").is_none() && tally.typed_native * 2 < tally.typed
     {
         tally.failed.push(format!(
             "stage c: {} of the {} typed programs had native code, and most of them should",
             tally.typed_native, tally.typed
+        ));
+    }
+    // And a runtime that loads none of it runs the bytecode, which says
+    // the same of every program: the suite would pass with no machine code
+    // run on this system at all. A program says when it loaded its own.
+    // (The two ways that run no program, or none without a budget, have
+    // none that could say it.)
+    let runs_programs = !only_budgets && !matches!(warmed, WarmedWay::Only | WarmedWay::SelfOnly);
+    if runs_programs && tally.typed_loaded * 2 < tally.typed_native {
+        tally.failed.push(format!(
+            "stage c: {} of the {} typed programs with native code loaded it, and most of them should",
+            tally.typed_loaded, tally.typed_native
         ));
     }
     // The warmed way's rows hold a warmed run to the tree-walker, and a
@@ -1160,12 +1175,14 @@ fn suite() {
         )
     };
     println!(
-        "\ndifferential: {} same, {} skipped, {} differ, in {:.0} s ({} programs with native code at stage c{cherry})",
+        "\ndifferential: {} same, {} skipped, {} differ, in {:.0} s ({} programs with native code at stage c, {} of the {} typed ones loaded it{cherry})",
         tally.passed,
         tally.skipped.len(),
         tally.failed.len(),
         started.elapsed().as_secs_f64(),
-        tally.native
+        tally.native,
+        tally.typed_loaded,
+        tally.typed_native
     );
     if left.scripts > 0 {
         println!(
@@ -2163,9 +2180,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     // The builds the plan made from a profile that lies about one held
     // guess (`DIFF_PROFILE=plan`), by the first back end. Their runs name a
     // stats file, and a build whose run says it closed a resume point is kept
-    // in `closing`. With more than one back end every stage c program's run
-    // names one, and what they say is kept in `native` until the row is over
-    // ([`the_back_ends_ran_the_same`]); no other program's run does.
+    // in `closing`. So does every stage c program's run: with more than one
+    // back end what they say is kept in `native` until the row is over
+    // ([`the_back_ends_ran_the_same`]), and `loaded` is whether a run of the
+    // plain one loaded its native code. No other program's run names one.
     let planned: Vec<PathBuf> = programs
         .iter()
         .filter(|(stage, _)| profiled::PLAN.iter().any(|(name, _)| name == stage))
@@ -2174,14 +2192,20 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     let program_stats = sb.path().join("program-stats");
     let closing: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
     let native: RefCell<BTreeMap<PathBuf, Vec<String>>> = RefCell::default();
-    let asked = |at: &Path| {
-        planned.iter().any(|p| p == at) || back_ends.len() > 1 && made_by.iter().any(|m| m.at == at)
-    };
+    let loaded = Cell::new(false);
+    let plain_c = made_by
+        .iter()
+        .find(|m| m.build == "c" && m.back_end.nth == 0)
+        .map(|m| m.at.clone());
+    let asked = |at: &Path| planned.iter().any(|p| p == at) || made_by.iter().any(|m| m.at == at);
     let run_asked = |c: &mut Command, at: &Path| -> Outcome {
         let _ = std::fs::remove_file(&program_stats);
         c.env("CIG_INTERNAL_NATIVE_STATS", &program_stats);
         let out = run(c);
         let lines = std::fs::read_to_string(&program_stats).unwrap_or_default();
+        if plain_c.as_deref() == Some(at) && lines.lines().any(says_it_loaded) {
+            loaded.set(true);
+        }
         let closed = lines.lines().filter_map(closed_in).any(|n| n > 0);
         let planned = planned.iter().any(|p| p == at);
         if planned && closed && !closing.borrow().iter().any(|q| q == at) {
@@ -2367,6 +2391,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             native.borrow_mut().clear();
         }
     }
+    tally.typed_loaded += usize::from(case.script.contains("typed") && loaded.get());
     if !planned.is_empty() {
         let closed_builds = closing.borrow().len();
         let closes = Profiled {
@@ -2461,10 +2486,14 @@ enum Way<'a> {
 }
 
 /// Where a program loads native code, so `--stage c` is not refused:
-/// Linux on x86-64 and aarch64 (`native_arch` in `src/build.rs`).
-const NATIVE_HERE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+/// Linux and macOS on x86-64 and aarch64, and Windows on x86-64
+/// (`native_arch` in `src/build.rs`).
+const NATIVE_HERE: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_arch = "x86_64", windows)
 ));
 
 /// The compiler's test builds `DIFF_BODIES` names: what
@@ -3651,7 +3680,9 @@ fn which(program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Whether native code loads on this machine: Linux, on x86-64 and aarch64.
+/// Whether a script's kept native code loads on this machine, which is
+/// what a warmed run uses: Linux, on x86-64 and aarch64. A compiled
+/// program's loads on more ([`NATIVE_HERE`]).
 fn native_loads_here() -> bool {
     cfg!(all(
         target_os = "linux",
@@ -3760,6 +3791,12 @@ fn counted(text: &str, one: &str) -> Option<u64> {
     (word == one || word.strip_suffix('s') == Some(one))
         .then(|| n.parse().ok())
         .flatten()
+}
+
+/// Whether a run took its native code, from the line it appended to the
+/// file `CIG_INTERNAL_NATIVE_STATS` names.
+fn says_it_loaded(line: &str) -> bool {
+    line.split_whitespace().any(|field| field == "loaded=yes")
 }
 
 /// How many resume points a run closed, from a line it appended to the
