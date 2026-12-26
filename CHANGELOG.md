@@ -5,6 +5,32 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **On aarch64 the machine code is made by cig's own back end** (#144, its O7;
+  decision 0024), as on x86-64: on Linux and on Apple silicon. Of 76 built
+  programs 49 are faster than with Cranelift on a Neoverse N2 and none is
+  slower, 41 are faster on a Neoverse V3, and the mean is 0.95 and 0.96 of the
+  time; programs with declared types take 0.93 and 0.92. Compiling takes 0.67
+  and 0.65. `--backend cranelift` is still there.
+- **A variable that lives for a few instructions has a register** (decision
+  0011, section 4). A loop gave each register to one variable for all of its
+  turn, so values made and used at once went through the stack: 81 words a turn
+  in `nbody`, 9 now. Variables that are never wanted at the same place share a
+  register, and one that no call finds alive may have a register calls use. On
+  a Neoverse V3 `nbody` went from 1.21 of Cranelift's time to 0.92. On x86-64
+  it executes 2.8% fewer instructions, the typed one 4.9%.
+  - Where the back end finds two such variables wanted together after all, it
+    refuses the function before any code of it runs, and makes it once more
+    with a register for each variable alone. `cig-cherry --report` says so in
+    the function's line (`made the second way, ...`): that is a defect to
+    report, and the code is right.
+- **A short run of cold code in a loop is not called any more** (#144; decision
+  0011, section 5), on x86-64. Cold code is laid small: a run of steps that is
+  there often is there once, and called. But what the generator calls cold is
+  not always seldom. A list of records takes the way aside for every element,
+  and a turn of `bench/typed/records.cigar` made five calls and five returns
+  for a few instructions each: up to 1.19 of Cranelift's time. In a loop a run
+  is called now only where it has 24 bytes or more. The scripts' code is 3%
+  longer for it, 0.64 of Cranelift's size.
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop
@@ -92,6 +118,11 @@ project follows semantic versioning.
 - **Straight code keeps its variables in registers** (#144, its O5; decision
   0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
   an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
+- **The nightly's random programs fit their limit on Linux again:** 540 of each
+  kind a night on each of its two machines, in six jobs, where it was a
+  thousand in four. Since they're built by two back ends and from four kinds
+  of profile, each of the four had taken over 80 minutes and was stopped, with
+  nothing found.
 - **`back-end-gate.yml` measures a back end where its default is decided**: how
   fast its code is and how long it takes to make, on an x86-64 and an ARM runner,
   and hours of random functions on both.

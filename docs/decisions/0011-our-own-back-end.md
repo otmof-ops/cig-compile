@@ -74,6 +74,12 @@ Cranelift's side turns a variable into a variable of its frontend, and a marked 
 
 - **Values have registers too.** What one instruction of cig's loads the next one mostly wants. A value lives in a register along every block that has one way in, and a register that holds what a variable does is known to hold it. Only a value that is used behind a block several ways lead to has a home as well.
 - **A way aside costs the way that runs nothing.** Behind nearly every instruction of cig's a cold way comes back in. Were nothing known there any more, everything would go home in every instruction. So the first way in that is not cold says where things are, and each other one brings them there before it goes on. That holds for every block whose ways all come from where the same was known.
+- **Variables that live for a few instructions share registers** (2026-12-26). One variable a register for a whole loop leaves out the ones a turn makes and uses at once, and a hot loop has more of those than of any other kind: `nbody`'s turn hands 49 values to the blocks behind its field reads, and wrote 81 words to the stack where Cranelift's code writes 8. An x86-64 core hides that behind its store buffer. A Neoverse V3 took 1.21 of Cranelift's time. Three things together give them registers:
+  - *What a block takes is a variable's* (`own/taken.rs`): each way writes it in place of naming a value, so there is one kind of thing to give a register to.
+  - *Two variables that are never both asked for share a register* in a loop, and weigh together (`own/loops.rs`).
+  - *A variable nobody asks for behind a call may have a register the call uses,* also in a loop that makes a call in every turn, where those registers were given to nobody.
+
+  Who is asked for where is one analysis (`Known::lives`), and three places in both emitters check it as they go: a function in which two sharers turn out to be wanted at once is refused, so a hole in the analysis can't become wrong code. For a person's program it is then made once more with nothing shared, and the report says so (`Backend::compile_to_keep`); every test asks the strict way, where a refusal is the error it is. `nbody` writes 9 words a turn now. The three pay together: with the first alone it takes 1% longer. Two other ways were weighed. A block that starts out with its first way's registers would add a kind of entry to the state where every defect of the pass has been. And a generator that makes no such values would change every byte Cranelift gives, since the IR is the same.
 - **Four passes from IR to IR go first.** An emitter says what is right for any operand, in the order that is easiest to say, and the same IR goes to both back ends. What our own does better with less is these passes' work, and each is held to the function it was given by the interpreter alone:
   - *a question that has parts is asked part by part*: "both are ints" is two branches, and so is "there is another turn, and the counter did not overflow";
   - *what is known is said*: constants, what was made before on the same values, what a branch has answered, a store of what lies there already;
@@ -94,6 +100,8 @@ By the count above such a way takes 40 bytes and a stub of 10, where it takes ab
 - **A last pass lays the finished code down tight.** Where it is cold, ways that end alike have one end, and a run of steps that is there often is there once and is called, the runtime's call in it included. Everywhere a jump is as short as its way.
 
 A way aside is its arguments then, and a call or two. The size is 0.43 of Cranelift's, what the data was estimated to give. It is code like the rest, so whatever walks through a stack, takes a sample or reads a listing has nothing to learn.
+
+**Amended 2026-12-26: in a loop only a long run is called.** What the generator calls cold is not always seldom. A list of records takes three ways aside for every element: the register that held the last one owns memory and is given back, the element is handed over, and its fields are looked for anew. Each was a few pieces of runs, and a turn of `bench/typed/records.cigar` made five calls and five returns for them: 1.15 of Cranelift's cycles on one processor, 1.19 on another, and 0.97 with no run called at all. A run that lies in a loop is called now only where it has 24 bytes, about what the call and the return take. The scripts' code grows by 3.0% for it (by 1.2% at 16 bytes, where `records` keeps a quarter of its calls, and by 19% with nothing in a loop called). What stays is the generator's: a way that every turn takes is not a cold one, and with a declared list of records it could know.
 
 ### 6. Own encoders
 
@@ -152,22 +160,13 @@ One machine is finished before the next is begun. That is what the studies of ot
 
   An emulator cannot say how fast it is, and forgives two things a processor does not: a stack pointer that is not on sixteen bytes, and code that is run before the instruction cache knows of it. So it is made where it is asked for, CI runs it on an ARM machine beside Cranelift's from here on, and section 9's gates decide the switch: `ci/back-ends.py` measures them, and the workflow `back-end-gate.yml` runs it on an ARM machine.
 
+- **A variable that lives for a few instructions has a register** (2026-12-26, both machines; section 4). `nbody`'s turn on aarch64 writes 9 words to the stack where it wrote 81, and reads 83 where it read 155. On x86-64 it executes 2.8% fewer instructions, the typed one 4.9%; over 134 runs of the compute set, the plan's programs and the typed ones the mean is 0.995, and three have more, by 0.2% at the most. The random functions had to learn the shape first: a way aside that writes a variable of its own on both ways and reads it once behind them, several in a row, with a call on the cold way. In 70 functions of 655 variables share a register then, up to 8 in one. The first long run stopped within seconds, each of its sixteen processes at a function where a check refused the code: three ways a value comes to lie in a variable's place had been taken too short, and 400 units, the tests' own number, had not met one. None of it ran. Eighteen faults planted one at a time are each found, three of them only by a function written by hand. The checks cost a compile a fifth and more at first, since they looked through every value at every write. They look only where a register is shared now, and a compile takes 1 to 10% more instructions than before.
+
 - **Straight code keeps registers too** (2026-12-26, both machines). Section 4's pass gave registers to loops alone, and the code in no loop read each variable from the stack in every block. A processor that hands a store's value to the next load for nothing hides that, and others do not: on an ARM machine three programs that are one long chain of sums took 1.07 to 1.15 of Cranelift's time. A variable that eight blocks in no loop use, for each place the function can be entered at, has a register there now, one that a call leaves as it was and no loop has for another variable. The three take 0.97 to 0.98 of Cranelift's time on that machine and 0.79 to 0.93 of what they took on an Intel one; what has no such code runs the instructions it ran.
 
 ### 9. The gates are #144's
 
-Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
-
-**aarch64 Linux passes three of the four** (2026-12-26). It is correct: the suites with both back ends on every row, and 289,500,000 units of random functions in 21 CPU hours on an ARM machine, none different. It is quick to compile: 0.60 of Cranelift's time over 64 scripts, for 0.86 of the code. It is complete. It is not fast enough on every processor:
-
-| our own of Cranelift's time | programs | faster | same | slower | mean |
-|---|---:|---:|---:|---:|---:|
-| Neoverse N2, built | 62 | 37 | 25 | 0 | 0.957 |
-| Neoverse N2, warmed | 62 | 36 | 26 | 0 | 0.956 |
-| Neoverse V3, built | 64 | 33 | 26 | 5 | 0.969 |
-| Neoverse V3, warmed | 64 | 32 | 25 | 7 | 0.975 |
-
-On the newer one `nbody` takes 1.21 of the time, and the others 1.03 to 1.07. One turn of its loop writes 81 words to the stack where Cranelift's code writes 8: section 4 gives a register to one variable for a whole loop, so one that lives for a few instructions has none. The newer processor gets through more instructions at once, so what waits for memory is more of its time. Cranelift stays the default on aarch64 until such variables have registers.
+Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)), and so has aarch64 Linux ([0024](0024-our-own-on-aarch64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
 
 **What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 

@@ -34,11 +34,10 @@ impl BackEnd {
 
     /// The one that is taken for a machine where nothing is said, or `auto`.
     /// cig's own takes a machine over once it has passed decision 0011's
-    /// gates there: x86-64 has (decision 0016).
+    /// gates there: x86-64 (decision 0016) and aarch64 (decision 0024).
     pub const fn auto(arch: Arch) -> BackEnd {
         match arch {
-            Arch::X86_64 => BackEnd::Own,
-            Arch::Aarch64 => BackEnd::Cranelift,
+            Arch::X86_64 | Arch::Aarch64 => BackEnd::Own,
         }
     }
 
