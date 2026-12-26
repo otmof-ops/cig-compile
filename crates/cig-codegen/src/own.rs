@@ -102,6 +102,14 @@ impl Own {
     }
 }
 
+/// How many bytes the runs that are called take below `f`'s frame in
+/// x86-64's code (`tight`): none where no run is called.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn runs_below(f: &Function) -> usize {
+    emit::made(f, true).expect("code");
+    emit::tests::BELOW.get()
+}
+
 /// `f` with a defect planted in how a loop's registers are shared: variables
 /// have one whether their lives meet or not, which the emitters refuse.
 #[cfg(all(test, target_os = "linux"))]

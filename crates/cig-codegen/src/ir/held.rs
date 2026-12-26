@@ -1636,6 +1636,88 @@ fn a_refused_function_is_an_error_here_and_code_for_the_product() {
     }
 }
 
+/// Four ways aside, one behind the other, that do the same: each calls a
+/// function with the same two arguments and adds what it gives to `sum`, and
+/// with `long` reckons on with it for some thirty instructions more.
+fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Variable, long: bool) {
+    let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+    let func = b.import_function(Callee::Unit(1), sig);
+    for is in [2, 4, 6, 8] {
+        let (aside, behind) = (b.create_block(), b.create_block());
+        b.set_cold_block(aside);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, about, is);
+        b.ins().brif(c, aside, behind);
+        b.switch_to_block(aside);
+        let mut x = b.ins().call(func, &[params[0], params[1]])[0];
+        add_to(b, sum, x);
+        for n in 0..if long { 10 } else { 0 } {
+            x = b.ins().imul_imm_s(x, 1_000_003 + n);
+            add_to(b, sum, x);
+            x = b.ins().iadd(x, params[1]);
+            add_to(b, sum, x);
+        }
+        b.ins().jump(behind, &[]);
+        b.switch_to_block(behind);
+    }
+}
+
+/// x86-64's cold code is laid small: a run of it that is there often is
+/// there once, and called (`own::tight`). In a loop only a long run is: cold
+/// code there comes back into the loop, and a typed list's records go that
+/// way for every element, a call and a return for each few instructions.
+/// The same four short ways aside are one run that is called where no loop
+/// is around them, and are not in a loop; four long ones are called there
+/// too; and all three do what the IR says.
+#[test]
+fn a_short_run_of_cold_code_in_a_loop_is_not_called() {
+    let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    let first = called.create_block();
+    let params = called.take_params(first);
+    called.switch_to_block(first);
+    let word = called.ins().load(I64, params[0], arena::INTS.start);
+    let both = called.ins().iadd(word, params[1]);
+    called.ins().return_(&[both]);
+    let called = called.finish();
+    // Straight: the question is about an argument.
+    let mut b = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    let sum = b.declare_var(I64);
+    b.def_var(sum, params[2]);
+    four_asides(&mut b, &params, params[1], sum, false);
+    let all = b.use_var(sum);
+    b.ins().return_(&[all]);
+    let straight = b.finish();
+    // In a loop: about the turn.
+    let looped = |long: bool| {
+        nine_turns(|b, params, t, sum| {
+            four_asides(b, params, t, sum, long);
+            let last = b.create_block();
+            b.ins().jump(last, &[]);
+            last
+        })
+    };
+    // Whatever machine this is: the code that is looked at is x86-64's.
+    assert!(crate::own::runs_below(&straight) > 0, "outside of a loop");
+    assert_eq!(
+        crate::own::runs_below(&looped(false)),
+        0,
+        "short, in a loop"
+    );
+    assert!(crate::own::runs_below(&looped(true)) > 0, "long, in a loop");
+    let units = [straight, looped(false), looped(true)].map(|f| vec![f, called.clone()]);
+    let units = units.into_iter().enumerate();
+    let units = units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
+    for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {
+        hold_these(&*back_end, units.clone()).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 #[test]
 fn what_was_wrong_once_is_right() {
     for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(own())] {

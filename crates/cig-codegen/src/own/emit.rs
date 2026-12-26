@@ -237,6 +237,7 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         cold: None,
         cuts: Vec::new(),
         may: May::Run,
+        turns: false,
         stops: Vec::new(),
         below: 0,
         tables: Vec::new(),
@@ -244,6 +245,8 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         faults: Vec::new(),
     };
     making.function()?;
+    #[cfg(test)]
+    tests::BELOW.set(making.below);
     Ok(Made {
         // The return address and `RBP` lie above the frame, and what a run
         // goes back to below it.
@@ -327,6 +330,8 @@ struct Making<'a> {
     cold: Option<usize>,
     cuts: Vec<(usize, May)>,
     may: May,
+    /// What is being made lies in a loop, or on a way into or out of one.
+    turns: bool,
     stops: Vec<usize>,
     /// The bytes that runs which are called take below the frame.
     below: usize,
@@ -550,6 +555,7 @@ impl Making<'_> {
                 continue;
             }
             across.push((to, self.asm.code.len()));
+            self.turns = region != 0 || self.regions.of[block.index()] != 0;
             self.cut(May::Run);
             self.state = State::default();
             self.region = region;
@@ -559,6 +565,7 @@ impl Making<'_> {
         }
         for (n, (state, region, block)) in std::mem::take(&mut self.back).into_iter().enumerate() {
             across.push((To::Back(n), self.asm.code.len()));
+            self.turns = region != 0 || self.regions.of[block.index()] != 0;
             self.cut(May::Run);
             (self.state, self.region) = (state, region);
             self.stamp += 1;
@@ -605,8 +612,20 @@ impl Making<'_> {
     }
 
     /// Something begins here, that may be in a run that is called or not.
+    ///
+    /// In a loop it says so. Cold code there comes back into the loop, and
+    /// what the generator calls cold is not always seldom: a list of records
+    /// takes the way aside for every element, where a call and a return for
+    /// each run of a few instructions were a tenth of the turn
+    /// (`bench/typed/records.cigar`). So a run in a loop is called only
+    /// where it is long ([`super::tight`]).
     fn cut(&mut self, may: May) {
         if self.cold.is_some() {
+            let may = match (self.turns, may) {
+                (true, May::Run) => May::Turn,
+                (true, May::Call) => May::TurnCall,
+                _ => may,
+            };
             self.may = may;
             self.cuts.push((self.asm.code.len(), may));
         }
@@ -1024,6 +1043,7 @@ impl Making<'_> {
         if self.f.is_cold(block) {
             self.cold.get_or_insert(self.asm.code.len());
         }
+        self.turns = self.regions.of[block.index()] != 0;
         self.cut(May::Run);
         self.held = 0;
         // Whoever comes here by another way has other flags.
@@ -2661,8 +2681,14 @@ pub(super) fn reciprocal(by: i64) -> (i64, u8) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    thread_local! {
+        /// What the function made last on this thread has below its frame
+        /// for the runs that are called.
+        pub static BELOW: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// The quotient as the code reckons it.
     fn by_product(x: i64, by: i64) -> i64 {

@@ -23,6 +23,14 @@ project follows semantic versioning.
     with a register for each variable alone. `cig-cherry --report` says so in
     the function's line (`made the second way, ...`): that is a defect to
     report, and the code is right.
+- **A short run of cold code in a loop is not called any more** (#144; decision
+  0011, section 5), on x86-64. Cold code is laid small: a run of steps that is
+  there often is there once, and called. But what the generator calls cold is
+  not always seldom. A list of records takes the way aside for every element,
+  and a turn of `bench/typed/records.cigar` made five calls and five returns
+  for a few instructions each: up to 1.19 of Cranelift's time. In a loop a run
+  is called now only where it has 24 bytes or more. The scripts' code is 3%
+  longer for it, 0.64 of Cranelift's size.
 - **Stage `c` programs on Windows and macOS** (otmof-ops/cig-script#349;
   #144, O6; decision 0023). A build makes machine code for Windows on
   x86-64 and for both Macs, where it made a stage `b` program: a hot loop
