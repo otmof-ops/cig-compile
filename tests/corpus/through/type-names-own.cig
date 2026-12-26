@@ -1,0 +1,45 @@
+# A script's own `type_of` is the script's: what it gives is compared as a
+# text, whatever cig's would have said.
+pull type_of(x) {
+  if x == 1 { snuff "one" }
+  if x == null { snuff "int" }
+  snuff "map"
+}
+roll n = 0
+for i in 0..30 {
+  if type_of(i) == "int" { n += 1 }
+  if type_of(i) == "map" { n += 10 }
+  if type_of(i) == "one" { n += 1000 }
+  if type_of(null) == "int" { n += 100000 }
+  if not (type_of(i * 0.5) == "float" or type_of(i) == "null") { n += 10000000 }
+}
+exhale n, type_of(null), type_of([]), type_of(2) == "int", type_of(2) != "map"
+pull inc(n) {
+  if not (type_of(n) == "int") { cough "inc: ${type_of(n)}" }
+  snuff n + 1
+}
+roll caught = 0
+for i in 0..20 {
+  try {
+    caught += inc(i)
+  } ashtray e {
+    caught += 100
+  }
+}
+exhale caught
+try {
+  exhale inc(null)
+} ashtray e {
+  exhale e.kind, e.message, e.line
+}
+# And one that a function has for itself, as a value.
+pull inner(v) {
+  stick type_of = pack(x) => "list"
+  roll t = 0
+  for i in 0..10 {
+    if type_of(v) == "list" { t += 1 }
+    if type_of(i) == "int" { t += 100 }
+  }
+  snuff t
+}
+exhale inner(3), inner([])

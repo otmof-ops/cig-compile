@@ -1,0 +1,21 @@
+strength medium
+
+record P { x: Float, n: Int }
+
+pull bend(p) {
+  p.x = "wide"
+}
+
+pull width(ps: List<P>) -> Float {
+  roll w = 0.0
+  for p in ps {
+    w = w + p.x
+  }
+  snuff w
+}
+
+roll ps: List<P> = [P { x: 1.5, n: 1 }, P { x: 2.5, n: 2 }, P { x: 4.0, n: 3 }]
+exhale width(ps)
+bend(ps[1])
+exhale ps[1].x
+exhale width(ps)

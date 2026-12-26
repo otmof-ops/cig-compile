@@ -106,6 +106,16 @@ A `.cig` path builds exactly as before. A folder build takes both kinds.
   ([the comparison](how-it-works.md#the-cigarscript-comparison)). What cigar's
   check warns of is said by the build, on every build, where `cigar run` says
   it on every run.
+- **What the file declares is compiled as guesses** (stage `c`; decision
+  0022). The types cigar's checker knows (a parameter's, a `stick`'s, a
+  list's element, a record's field) tell the machine code what to expect
+  where the bytecode alone does not say: it compares the value's type where
+  the value is made and goes on in the bytecode when it is another. A type
+  that does not hold at run time costs that compare and changes no result.
+  The program carries what was guessed in a section of its own (`guesses`),
+  which `verify` compiles it again from and nothing that runs it reads;
+  `--json` says how many functions have such a guess (`native.guessed`), and
+  so does the program's record (`guessed`).
 - **A run-time error is shown where the file was written**, as `cigar run`
   shows it: the line, the column, the line's text and the caret are the
   file's, in text and under `--json`. Text the lowering wrote in place of the
@@ -218,7 +228,7 @@ this one:
 
 ```
 x86_64-unknown-linux-musl        linux-x86_64     stage C  own or cranelift  run on its own runner                        this machine; runtime /home/you/.cigscript/cigcompile/runtimes/1.26.0/linux-x86_64/cig
-aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift         run on its own runner
+aarch64-unknown-linux-musl       linux-aarch64    stage C  cranelift or own  run on its own runner
 armv7-unknown-linux-musleabihf   linux-arm        stage B                    built, not run
 aarch64-apple-darwin             macos-aarch64    stage B                    run on its own runner  no box (E777, E763)
 ...
@@ -518,9 +528,8 @@ sentence) and `deciding_runs`, the programs by state, and `settling_warm` and
 musl build of this tree: a fast subset on a pull request that changes
 more than the docs, the whole set nightly and by hand, and a second
 leg on cig's release nightly and on a pull request that changes
-`src/digests.rs`. It is a report there and fails no pull request until
-its rows have been measured on the runners; the workflow's head says
-what turns it into a gate.
+`src/digests.rs`. It is a gate: a pull request fails on a gap that
+`bench/auto.toml` does not name, on either machine.
 
 ## Reading what a program carries
 
@@ -653,8 +662,8 @@ or a script's text going in and a section of machine code coming out.
 
 ```
 cig-cherry --versions
-cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
-cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 ```
 
 **`--versions`** prints what the executable was built from, a name and
@@ -673,6 +682,7 @@ generator cigcompile-0.6.0+cig-codegen-0.3.0+own
 arch x86-64 aarch64
 auto 1
 running 1
+try 1
 backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
 backend own cigcompile-0.6.0+cig-codegen-0.3.0+own
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
@@ -687,7 +697,13 @@ format of the profiles `--profile` reads. `generator` is one word for
 what makes the code (this package's version, the code generator's, and
 which back end, with its own version where it is Cranelift), `arch` lists the machines `--arch` takes, `auto` is the
 number of the rule `--auto` answers by (a compiler without the line
-has no `--auto`), and `running` says the same of `--running`. There is a `backend` line for each back end that
+has no `--auto`), and `running` and `try` say the same of `--running` and `--try`.
+`--try <I>`, with `--auto`, puts the body of function I into the answer whatever
+pays, for a run to time it against its bytecode: the body the plan gives where
+the plan has one, and the body `--rule every` gives otherwise, with no typed
+entry. Everything else in the answer is what it is without it, and an index the
+module has no function for is refused with status 3
+([decision 0021](decisions/0021-machine-code-no-rule-asked-for.md)). There is a `backend` line for each back end that
 makes code for the machine this runs on: its name, as `--backend` takes
 it, and the `generator` of what it makes; the `generator` line above
 them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
@@ -941,6 +957,10 @@ message.
   before it. cig takes the same variable for what `cig cherry warm`
   compiles. A build does not read cig's own `backend` setting: what a
   program is made with is said where it is built.
+- `CIGCOMPILE_DECLARED` — for the compiler's own tests and measurements:
+  `0` builds a `.cigar` file without the guesses from what it declares
+  (decision 0022). The program is then the one its lowered text alone gives,
+  and carries no section `guesses`.
 - `CIGCOMPILE_BODIES` — for the compiler's own tests: which functions
   a stage `c` build gives a body. `loops` (what a build makes without
   it): the loops that pay. `none`: entries alone. `every`: a body for
@@ -1152,7 +1172,9 @@ note: tool.cig is a stage b program: none of its loops would run faster as nativ
   elements by an int** (`xs[i]`, `xs[i] = v`); **`for x in xs`**,
   whatever the items are; **`xs.push(v)`**; **reads and writes of a
   record's fields** (`b.vx`, `b.vx = v`) where the field holds a
-  number; and **`math.sqrt`**. The loop's native code runs on the
+  number; **`math.sqrt`**; and **a check of a value's type by its name**
+  (`type_of(x) == "int"`, `type_of(x) != "map"`), which is a compare of
+  the value's tag. The loop's native code runs on the
   function's own registers, so it may sit beside anything. What it has
   no machine code for, cig's runtime most often runs one instruction
   at a time without its interpreter's loop (a string, a field that

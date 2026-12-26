@@ -249,6 +249,148 @@ fn a_lowered_files_program_shows_a_run_time_error_as_written() {
     assert!(good.contains("section written"), "{good}");
 }
 
+/// A medium file with its types written: a loop over a list of floats.
+const TYPED: &str = "strength medium\n\
+    \n\
+    pull total(xs: List<Float>, k: Float) -> Float {\n\
+    \x20 roll sum: Float = 0.0\n\
+    \x20 roll i = 0\n\
+    \x20 while i < xs.len() {\n\
+    \x20   sum = sum + xs[i] * k\n\
+    \x20   i = i + 1\n\
+    \x20 }\n\
+    \x20 snuff sum\n\
+    }\n\
+    exhale total([1.5, 2.5, 4.0], 2.0)\n";
+
+/// `cigcompile args` with the compiler's own test switches: a body for
+/// every function, and the declared types compiled from or not.
+fn cc_with(s: &Sandbox, args: &[&str], declared: bool) -> Output {
+    let mut c = guarded(120, env!("CARGO_BIN_EXE_cigcompile"));
+    s.env(&mut c);
+    c.env("CIGCOMPILE_BODIES", "every");
+    match declared {
+        true => c.env_remove("CIGCOMPILE_DECLARED"),
+        false => c.env("CIGCOMPILE_DECLARED", "0"),
+    };
+    c.args(args).output().expect("run cigcompile")
+}
+
+/// What a program's own `--cig-program --json` says.
+fn listed(s: &Sandbox, name: &str) -> serde_json::Value {
+    let exe = s
+        .work()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let mut c = guarded(120, exe);
+    s.env(&mut c);
+    let out = c.args(["--json", "--cig-program"]).output().unwrap();
+    serde_json::from_str(text(&out.stdout).trim()).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+fn section<'a>(listed: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
+    listed["sections"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["id"] == id))
+}
+
+/// Where `cigcompile build --stage c` makes native code (`native_arch`
+/// in `src/build.rs`).
+const NATIVE: bool = cfg!(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+));
+
+/// What a `.cigar` file declares is compiled as guesses (decision 0022):
+/// the build and the program's record say how many functions have one,
+/// the program carries what was guessed in a section of its own, which
+/// nothing that runs it reads, and `verify` compiles it again from that.
+/// The program says what the one built without the types says.
+#[test]
+fn a_typed_file_is_compiled_from_what_it_declares() {
+    if !NATIVE {
+        return;
+    }
+    let s = Sandbox::new();
+    s.write("typed.cigar", TYPED);
+    s.write("plain.cigar", TYPED);
+    let built = ok(&cc_with(
+        &s,
+        &["--json", "build", "typed.cigar", "--stage", "c"],
+        true,
+    ));
+    let built: serde_json::Value = built
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v.get("native").is_some())
+        .unwrap_or_else(|| panic!("no build line in {built}"));
+    let guessed = built["native"]["guessed"].as_u64().unwrap_or(0);
+    assert!(guessed >= 1, "{built}");
+    let said = listed(&s, "typed");
+    assert_eq!(said["guessed"].as_u64(), Some(guessed), "{said}");
+    let guesses = section(&said, "guesses").unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(guesses["required"], false, "{guesses}");
+    // Without the types: no section, no count, other code, the same answer.
+    ok(&cc_with(
+        &s,
+        &["build", "plain.cigar", "--stage", "c"],
+        false,
+    ));
+    let plain = listed(&s, "plain");
+    assert!(section(&plain, "guesses").is_none(), "{plain}");
+    assert!(plain.get("guessed").is_none(), "{plain}");
+    assert_ne!(
+        section(&said, "native").map(|n| n["sha256"].clone()),
+        section(&plain, "native").map(|n| n["sha256"].clone()),
+        "the types change the code"
+    );
+    let (typed, untyped) = (s.prog("typed"), s.prog("plain"));
+    assert_eq!(typed.status.code(), Some(0), "{}", text(&typed.stderr));
+    assert_eq!(text(&typed.stdout), text(&untyped.stdout));
+    assert_eq!(text(&typed.stdout), "16.0\n");
+    // `verify` compiles the program again from the guesses it carries.
+    let prog = s
+        .work()
+        .join(format!("typed{}", std::env::consts::EXE_SUFFIX));
+    let name = prog.to_string_lossy().to_string();
+    let good = ok(&cc_with(&s, &["verify", &name, "--runtime", RT], true));
+    for part in ["section guesses", "section native"] {
+        assert!(
+            good.lines()
+                .any(|l| l.trim_start().starts_with(part) && l.contains(" ok ")),
+            "{part}: {good}"
+        );
+    }
+    // A byte of the section changed: `verify` names it, and the program
+    // runs as it did, since it never reads the section.
+    let mut bytes = fs::read(&prog).unwrap();
+    let at = {
+        let loaded = cigscript::program::read(&mut std::io::Cursor::new(&bytes))
+            .unwrap()
+            .unwrap();
+        let e = loaded.entry("guesses").unwrap();
+        (loaded.start + e.offset + e.length / 2) as usize
+    };
+    bytes[at] ^= 0x10;
+    fs::remove_file(&prog).unwrap();
+    fs::write(&prog, &bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bad = cc_with(&s, &["verify", &name, "--runtime", RT], true);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stdout));
+    assert!(
+        text(&bad.stdout)
+            .lines()
+            .any(|l| l.trim_start().starts_with("section guesses") && l.contains("DIFFERS")),
+        "{}",
+        text(&bad.stdout)
+    );
+    let ran = s.prog("typed");
+    assert_eq!(text(&ran.stdout), "16.0\n", "{}", text(&ran.stderr));
+}
+
 #[test]
 fn turning_down_is_checked_and_turning_up_is_not() {
     let s = Sandbox::new();

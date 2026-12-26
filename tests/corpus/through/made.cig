@@ -1,0 +1,183 @@
+# Functions that make functions, called in loops: a call of the maker is
+# written in place, and what it captures is a copy of what the maker's register
+# held where it was made.
+
+pull counter(start) {
+  roll n = start
+  snuff pack() => n + 1
+}
+pull count_up(turns) {
+  roll total = 0
+  for i in 0..turns {
+    stick f = counter(i)
+    total += f()
+  }
+  snuff total
+}
+exhale "one", count_up(60)
+
+# Two captures, a text and a list: the list is shared, the text is not.
+pull tagged(name, xs) {
+  stick label = "<${name}>"
+  snuff pack(v) {
+    xs.push(v)
+    snuff "${label}${xs.len()}"
+  }
+}
+pull tag_all(shared, turns) {
+  roll last = ""
+  for i in 0..turns {
+    stick add = tagged("t${i % 3}", shared)
+    last = add(i)
+  }
+  snuff last
+}
+stick shared = []
+exhale "two", tag_all(shared, 40), shared.len(), shared[39]
+
+# What it captures was computed just before, and may be nowhere but in a
+# machine register: a sum, a float, a comparison.
+pull later(a, b) {
+  stick sum = a * 3 + b
+  stick half = sum / 2.0
+  stick big = sum > 50
+  snuff pack(k) => sum + k * half + if_true(big)
+}
+pull if_true(b) {
+  if b { snuff 1000 }
+  snuff 0
+}
+pull sum_later(turns) {
+  roll s = 0.0
+  for i in 0..turns {
+    stick f = later(i, i % 7)
+    s += f(2)
+  }
+  snuff s
+}
+exhale "three", sum_later(50)
+
+# Made two calls deep, and kept: called later, in another order.
+pull inner(x, y) {
+  snuff pack() => x * 100 + y
+}
+pull outer(x) {
+  stick y = x + 1
+  stick f = inner(y, x)
+  snuff f
+}
+pull keep(turns) {
+  stick kept = []
+  for i in 0..turns { kept.push(outer(i)) }
+  snuff kept
+}
+pull call_back(kept) {
+  roll check = 0
+  for i in 0..kept.len() { check = check * 3 % 1000003 + kept[kept.len() - 1 - i]() }
+  snuff check
+}
+exhale "kept", call_back(keep(30))
+
+# One that hands on what it captured itself is the runtime's to make.
+pull adder(a) {
+  snuff pack(b) {
+    snuff pack(c) => a + b + c
+  }
+}
+pull hand_on(turns) {
+  stick five = adder(5)
+  roll deep = 0
+  for i in 0..turns {
+    stick more = five(i)
+    deep += more(1) + adder(i)(1)(2)
+  }
+  snuff deep
+}
+exhale "handed on", hand_on(40)
+
+# A variable that is written after a function took it is shared between them.
+pull shares(start) {
+  roll n = start
+  stick get = pack() => n
+  n += 10
+  snuff get
+}
+pull share_all(turns) {
+  roll both = 0
+  for i in 0..turns {
+    stick g = shares(i)
+    both += g()
+  }
+  snuff both
+}
+exhale "shared", share_all(40)
+
+# Several functions of one maker, on one table.
+pull table(k) {
+  snuff {add: pack(v) => v + k, times: pack(v) => v * k, k: k}
+}
+pull use_tables(turns) {
+  roll t = 1
+  for i in 1..turns {
+    stick ops = table(i % 5 + 1)
+    t = ops.times(ops.add(t)) % 1000003
+  }
+  snuff t
+}
+exhale "table", use_tables(40)
+
+# A maker that makes one only sometimes, and one that captures nothing.
+pull zero() { snuff 0 }
+pull gives(i) {
+  if i % 2 == 0 { snuff pack() => 7 }
+  if i % 5 == 0 { snuff pack() => i }
+  snuff zero
+}
+pull either(turns) {
+  roll sevens = 0
+  for i in 0..turns {
+    stick f = gives(i)
+    sevens += f()
+  }
+  snuff sevens
+}
+exhale "either", either(40)
+
+# What the caller has under the same name is another variable, and it goes on.
+pull same_name(turns) {
+  roll x = 0
+  stick made = []
+  for i in 0..turns {
+    x += i
+    made.push(inner(x, i))
+    x += 1
+  }
+  snuff [x, made[0](), made[turns - 1]()]
+}
+exhale "names", same_name(40)
+
+# An error in one that was made there names its own line, caught and not.
+pull breaks(d) {
+  snuff pack(n) => n / d
+}
+pull tried(f) {
+  try { snuff f(100) > 0 and 1 or 0 } ashtray e { snuff "${e.message} at ${e.line}" }
+}
+pull break_some(turns) {
+  stick said = []
+  for i in 0..turns {
+    stick got = tried(breaks(20 - i))
+    if got != 1 { said.push(got) }
+  }
+  snuff "${said.len()} ${said[0]}"
+}
+exhale break_some(30)
+pull break_all(turns) {
+  roll got = 0
+  for i in 0..turns {
+    stick f = breaks(25 - i)
+    got += f(100)
+  }
+  snuff got
+}
+exhale break_all(30)

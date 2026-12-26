@@ -17,6 +17,16 @@
 //! where it pays, which in programs this short is seldom; the second build
 //! is what runs each back end's code for every function of every program.
 //!
+//! **A file that only the tree-walker runs** is not refused: a name that is
+//! read before its declaration is looked up as the script runs, the lowering
+//! has no bytecode for that, and `--stage c` says so (E1010). `cigar run`
+//! runs such a file, so the build is asked again for the stage the file can
+//! have, and that program is held to `cigar run` as any other is. Those files
+//! are counted in a line of their own and may be no more than
+//! [`MOST_WALKED`]: a file that stopped lowering would otherwise go on
+//! passing with no machine code looked at. A file the build refuses for any
+//! other reason is a row that both sides have to refuse in the same words.
+//!
 //! `CIGARSCRIPT_SRC` names the checkout: the commit cigcompile's
 //! `cigarscript` dependency is. Its `cigar` is `CIGAR_BIN`, or
 //! `target/release/cigar` in the checkout, or `target/debug/cigar`. Without
@@ -76,6 +86,27 @@ const FLOOR_NATIVE: usize = 95;
 /// with an error that has a place (84 when counted). A comparison without
 /// one would say nothing about places as written.
 const FLOOR_PLACED: usize = 70;
+
+/// The fewest rows whose program was compiled from a guess of a declared
+/// type (70 when counted), and the fewest that were built again from
+/// types that all lie, with other native code than the build's (68 when
+/// counted, 60 since a row counts only where the lies changed its code).
+/// A comparison without those rows would say nothing about a declared type
+/// that lies. How many gave a way into their native code back to the
+/// bytecode is counted and said, and has no floor: in the programs of this
+/// corpus none does, lying or not (a body made for every function is
+/// entered whatever its guesses do, and the plan's own bodies of programs
+/// this short hold none of the lies).
+const FLOOR_GUESSED: usize = 55;
+const FLOOR_LIED: usize = 45;
+
+/// The most programs that may be ones only the tree-walker runs (a program
+/// is a case at a strength: 2 when counted, both of
+/// `tests/corpus/runtime/stops-*`, whose function reads a name that is
+/// declared after the function can first run). More than that, and a file
+/// stopped lowering that did before: look at which
+/// ([`Tally::walked_programs`]).
+const MOST_WALKED: usize = 2;
 
 /// The seconds one command may take.
 const LIMIT: u32 = 180;
@@ -143,6 +174,10 @@ fn without_cigars_hints(stderr: &str) -> String {
 struct Built {
     /// The build was refused: there is no program.
     refused: bool,
+    /// `--stage c` was refused because only the tree-walker runs the file
+    /// (E1010), and the program is the one a build with no stage asked for
+    /// makes: a stage a program.
+    walked: bool,
     /// The stage the program is (`a`, `b`, `c`), as its own record says.
     stage: String,
     /// The sha256 of the script the program carries.
@@ -153,6 +188,25 @@ struct Built {
     placed: bool,
     /// The program carries section `written`.
     mapped: bool,
+    /// The program carries section `guesses`: its native code was
+    /// compiled from a guess of a type the file declares.
+    guessed: bool,
+    /// A run of the program entered a body of its native code.
+    entered: bool,
+    /// A run of the program closed a way into a body: guesses in it kept
+    /// failing, and the bytecode had that loop or function back.
+    closed: bool,
+    /// The program's native code was made again from types that all lie
+    /// ([`lied`]).
+    lied: bool,
+    /// There was nothing to lie about: no row, no guess of the lies in a
+    /// body. Such a row is not counted.
+    skipped: bool,
+    /// Why the program could not be made again from lies, where it
+    /// should have been.
+    broken: Option<String>,
+    /// What the runs said their native code did, as they wrote it.
+    stats: String,
 }
 
 /// A side's folders: the work folder, the person's home and cig's home.
@@ -181,6 +235,11 @@ impl Side {
 
     fn cig_home(&self) -> PathBuf {
         self.dir.path().join("cig-home")
+    }
+
+    /// Where a program says what its native code did.
+    fn native_stats(&self) -> PathBuf {
+        self.dir.path().join("native-stats")
     }
 
     /// The program a build makes: outside the work folder, so that the
@@ -216,6 +275,9 @@ impl Side {
             )
             .env("CIGCOMPILE_RUNTIME", RT)
             .env("CIGCOMPILE_OFFLINE", "1")
+            // What a program's native code did, for the tally: a program
+            // that loaded some appends a line here when its run ends.
+            .env("CIG_INTERNAL_NATIVE_STATS", self.native_stats())
             .env_remove("CI")
             .env_remove("CIG_ENGINE")
             .env_remove("CIG_BACKEND")
@@ -590,6 +652,14 @@ fn unburn(side: &Side) -> Outcome {
     }
 }
 
+/// Whether a build that was asked for stage c refused the file because only
+/// the tree-walker runs it: E1010, with the lowering's reason behind it.
+fn only_walked(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|l| l.starts_with("error[E1010 ") && l.contains("cannot be a stage c program"))
+}
+
 /// A build's standard error without what is the compiler's own to say,
 /// which `cigar run` has no word for: which stage the program is, when it is
 /// not the one asked for, and what a runtime that is not cig's static
@@ -606,11 +676,17 @@ fn what_the_check_said(stderr: &str, file: &str) -> String {
 
 /// The other side: `cigcompile build --stage c --backend <back end>` and
 /// then the program, step by step.
+///
+/// With `lies`, the program's native code is made again from types that
+/// all lie before each run ([`lied`]): a declared type is a guess that
+/// machine code checks, so the program must still say what `cigar run`
+/// says.
 fn compiled(
     case: &Case,
     strength: Option<&str>,
     back_end: &str,
     bodies: Option<&str>,
+    lies: bool,
 ) -> (Seen, Built) {
     let side = Side::new(case);
     let mut seen = Seen::default();
@@ -633,7 +709,23 @@ fn compiled(
         let out = if step == "unburn" {
             unburn(&side)
         } else {
-            let made = side.run_with(CC, &build, bodies);
+            let mut made = side.run_with(CC, &build, bodies);
+            if made.code != Some(0) && !lies && only_walked(&made.stderr) {
+                // The stage the file can have: the same build with no
+                // stage asked for.
+                let any_stage: Vec<String> = build
+                    .iter()
+                    .filter(|word| !["--stage", "c"].contains(&word.as_str()))
+                    .cloned()
+                    .collect();
+                made = side.run_with(CC, &any_stage, bodies);
+                built.walked = true;
+            }
+            if made.code != Some(0) && lies {
+                // A file the build refuses has no program to make again.
+                built.skipped = true;
+                return (seen, built);
+            }
             if made.code != Some(0) {
                 // Refused: what the build said is the step, and it wrote
                 // nothing to standard output.
@@ -643,10 +735,29 @@ fn compiled(
                     ..made
                 }
             } else {
+                if lies {
+                    // Every build writes the program again, so every step
+                    // makes its lies again.
+                    match lied(&side, case, strength, back_end, &program) {
+                        Ok(true) => built.lied = true,
+                        Ok(false) => {
+                            built.skipped = true;
+                            return (seen, built);
+                        }
+                        Err(why) => {
+                            built.broken = Some(why);
+                            return (seen, built);
+                        }
+                    }
+                }
                 if built.stage.is_empty() {
                     let said = side.run(&program, &["--cig-program".to_string()]);
                     built.stage = word_after(&said.stdout, ", stage ");
                     built.script = word_after(&said.stdout, "(sha256 ");
+                    built.guessed = said
+                        .stdout
+                        .lines()
+                        .any(|l| l.trim_start().starts_with("guesses "));
                     built.mapped = said
                         .stdout
                         .lines()
@@ -678,7 +789,167 @@ fn compiled(
             .push((step.to_string(), side.said(out), tree(&side.work())));
     }
     seen.journals = journals(&side);
+    // What the runs' native code did: `entered=N` bodies, `closed=N` ways in.
+    let stats = fs::read_to_string(side.native_stats()).unwrap_or_default();
+    let more_than_none = |key: &str| {
+        stats
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix(key))
+            .any(|n| n.parse::<u64>().is_ok_and(|n| n > 0))
+    };
+    built.entered = more_than_none("entered=");
+    built.closed = more_than_none("closed=");
+    built.stats = stats;
     (seen, built)
+}
+
+/// The program at `program`, a stage `c` program `cigcompile build` just
+/// made of the case, with its native code made again from types that all
+/// lie: every row of what the file declares turned into another type
+/// (`cigcompile::declared::lying`), a profile made of those, and the
+/// module's section compiled from it by the back end and with the rule
+/// the build used. This goes through the library, as
+/// `tests/differential/profiled.rs` makes its lying profiles: the product
+/// has no switch for it.
+///
+/// `Ok(false)` where there is nothing to lie about: a file that is not
+/// lowered from `.cigar`, one with no row, a program that is not stage
+/// `c`, or lies that reach no body.
+fn lied(
+    side: &Side,
+    case: &Case,
+    strength: Option<&str>,
+    back_end: &str,
+    program: &Path,
+) -> Result<bool, String> {
+    use cigscript::program as cig;
+    if !case.file.ends_with(".cigar") {
+        return Ok(false);
+    }
+    let path = side.work().join(&case.file);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let render = cigarscript::prepare::Render {
+        json: false,
+        plain: true,
+        color: false,
+    };
+    let strength = strength.and_then(cigarscript::features::Strength::parse);
+    let Ok(prepared) = cigarscript::prepare::prepare(&path, &case.file, &text, strength, render)
+    else {
+        return Ok(false);
+    };
+    let rows = cigcompile::declared::lying(&prepared.types);
+    let bytes = fs::read(program).map_err(|e| e.to_string())?;
+    let mut at = std::io::Cursor::new(&bytes);
+    let mut loaded = cig::read(&mut at)?.ok_or("the build made no program")?;
+    loaded.check(&mut at)?;
+    let Some(record) = loaded.record().cloned() else {
+        return Ok(false);
+    };
+    if record.stage != cig::Stage::C {
+        return Ok(false);
+    }
+    let module = loaded.body(&mut at, "bytecode")?;
+    let Some(profile) = cigcompile::declared::profile(&rows, &module) else {
+        return Ok(false);
+    };
+    let native = loaded.body(&mut at, cig::NATIVE_SECTION)?;
+    let rule = cig_native::Tables::parse(&native)
+        .map_err(|e| e.to_string())?
+        .rule;
+    // The same text lowered as the build lowered it is the program's own
+    // module: the section made here is of that one.
+    let parsed = cigscript::syntax::parse(&prepared.source).map_err(|d| d.message)?;
+    let level: u8 = record
+        .opt
+        .parse()
+        .map_err(|_| format!("the program's level is `{}`", record.opt))?;
+    let lowered = cigscript::lower::lowered_with_cir(&parsed, &record.file, level)
+        .map_err(|stop| stop.what)?;
+    if lowered.bytes != module {
+        return Err("the file lowers to another module than its program carries".to_string());
+    }
+    let arch = if cfg!(target_arch = "aarch64") {
+        cig_native::Arch::Aarch64
+    } else {
+        cig_native::Arch::X86_64
+    };
+    let by =
+        cig_codegen::BackEnd::named(back_end).ok_or_else(|| format!("no back end `{back_end}`"))?;
+    let to = cig_codegen::For { arch, by };
+    let mode = cig_codegen::Mode::Promoted;
+    let made = cig_codegen::script_section_declared(&lowered, to, rule, mode, Some(&profile))
+        .map_err(|e| e.to_string())?;
+    let with_body: std::collections::BTreeSet<u32> =
+        made.section.bodies.iter().map(|b| b.func).collect();
+    if !profile
+        .functions
+        .iter()
+        .any(|f| with_body.contains(&f.index))
+    {
+        return Ok(false);
+    }
+    let lying_code = made.section.to_bytes().map_err(|e| e.to_string())?;
+    if lying_code == native {
+        // The lies changed no code: this program has none to run.
+        return Ok(false);
+    }
+    let lying_guesses = profile.to_bytes().map_err(|e| e.to_string())?;
+    let source = loaded.source(&mut at)?;
+    let mut b = cig::Build::new(
+        &record.name,
+        &record.file,
+        &source,
+        &record.compiler,
+        &record.target,
+    );
+    b.cig = record.cig.clone();
+    b.stage = record.stage;
+    b.opt = record.opt.clone();
+    b.own_flags = record.own_flags;
+    b.backend = record.backend.clone();
+    b.guessed = record.guessed;
+    for e in loaded.table().iter().skip(1) {
+        let id = e.id().to_string();
+        if id == cig::GUESSES_SECTION {
+            continue;
+        }
+        let mut section = cig::Section {
+            id: id.clone(),
+            version: e.version,
+            encoding: e.encoding().unwrap_or(cig::Encoding::Stored),
+            required: e.required(),
+            bytes: Vec::new(),
+        };
+        if id == cig::NATIVE_SECTION {
+            // What the code was guessed from goes before it, as a build
+            // writes the two.
+            b.sections.push(cig::Section {
+                id: cig::GUESSES_SECTION.to_string(),
+                version: cig_native::profile::FORMAT,
+                encoding: cig::Encoding::Stored,
+                required: false,
+                bytes: lying_guesses.clone(),
+            });
+            section.bytes = lying_code.clone();
+        } else {
+            section.bytes = loaded.body(&mut at, &id)?;
+        }
+        b.sections.push(section);
+    }
+    let whole = cig::append2(&bytes[..loaded.start as usize], &b)?;
+    // A new file, never one written over.
+    fs::remove_file(program).map_err(|e| e.to_string())?;
+    fs::write(program, whole).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(true)
 }
 
 /// The word that follows `before` in `text`: up to a space, a `)` or the
@@ -843,9 +1114,10 @@ fn own_cases(out: &mut Vec<Case>) {
         out.push(Case {
             name: format!("own/{}", p.file_name().unwrap().to_string_lossy()),
             file: "main.cigar".to_string(),
-            from: p,
             args,
-            burns: true,
+            // A case that burns is also run dry first and unburned after.
+            burns: fs::read_to_string(p.join("main.cigar")).is_ok_and(|t| t.contains("burn {")),
+            from: p,
         });
     }
 }
@@ -878,8 +1150,25 @@ struct Tally {
     /// Rows whose program showed a run-time error's place from the map
     /// it carries (section `written`).
     placed: usize,
+    /// Rows whose program's native code was compiled from a guess of a
+    /// declared type (section `guesses`), as the build made it: how many,
+    /// how many of those ran native code and closed no way into it (the
+    /// guesses held), and how many closed one (a function or a loop was
+    /// given back to the bytecode).
+    guessed: usize,
+    held: usize,
+    gave_up: usize,
+    /// The same three, of the rows built again from types that all lie.
+    lied: usize,
+    lied_held: usize,
+    lied_gave_up: usize,
     /// The programs: cases at a strength, however many ways each was built.
     programs: usize,
+    /// Rows of a program that only the tree-walker runs, and the programs
+    /// they are of, by name: built with no stage asked for, a stage a
+    /// program each, and held to `cigar run` like the rest.
+    walked: usize,
+    walked_programs: Vec<String>,
     wrong: Vec<String>,
 }
 
@@ -908,7 +1197,7 @@ fn rows_of(cigar: &Path, case: &Case, strength: Option<&str>) -> Vec<Row> {
         .iter()
         .flat_map(|b| BODIES.iter().map(move |bodies| (*b, *bodies)))
     {
-        let (got, built) = compiled(case, strength, back_end, bodies);
+        let (got, built) = compiled(case, strength, back_end, bodies, false);
         let mut wrong = differs(&want, &got);
         // Both ran the same text: the script a run's record names is the
         // one the program says it carries.
@@ -927,6 +1216,25 @@ fn rows_of(cigar: &Path, case: &Case, strength: Option<&str>) -> Vec<Row> {
         }
         rows.push(Row {
             how: built_as(back_end, bodies),
+            wrong,
+            built,
+        });
+    }
+    // And each way again, with native code made from types that all lie.
+    for (back_end, bodies) in BACK_ENDS
+        .iter()
+        .flat_map(|b| BODIES.iter().map(move |bodies| (*b, *bodies)))
+    {
+        let (got, mut built) = compiled(case, strength, back_end, bodies, true);
+        if built.skipped {
+            continue;
+        }
+        let mut wrong = built.broken.take().or_else(|| differs(&want, &got));
+        if let Some(why) = &mut wrong {
+            why.push_str(&whose(cigar, case, strength, &want));
+        }
+        rows.push(Row {
+            how: format!("{}, from types that lie", built_as(back_end, bodies)),
             wrong,
             built,
         });
@@ -1031,6 +1339,11 @@ fn compare(cigar: &Path, cases: &[Case]) -> Tally {
             None => "as declared".to_string(),
         };
         for row in rows {
+            // With a filter, what each row's native code did is said too.
+            if std::env::var_os("CIGAR_FILTER").is_some() {
+                let stats = row.built.stats.trim_end().replace('\n', " | ");
+                eprintln!("{} ({at}; {}): {stats}", case.name, row.how);
+            }
             tally.rows += 1;
             *tally.by_strength.entry(at.clone()).or_default() += 1;
             if let Some(why) = row.wrong {
@@ -1043,8 +1356,34 @@ fn compare(cigar: &Path, cases: &[Case]) -> Tally {
                 tally.refused += 1;
                 continue;
             }
+            if row.built.walked {
+                tally.walked += 1;
+                let name = format!("{} ({at})", case.name);
+                if !tally.walked_programs.contains(&name) {
+                    tally.walked_programs.push(name);
+                }
+                // The program has to be what the build said it would be.
+                if row.built.stage != "a" {
+                    tally.wrong.push(format!(
+                        "{} ({at}; {}): refused as a stage c program, and built with no stage asked for it is stage {:?}",
+                        case.name, row.how, row.built.stage
+                    ));
+                    continue;
+                }
+            }
             *tally.ran.entry(row.how.clone()).or_default() += 1;
             tally.placed += usize::from(row.built.placed);
+            let b = &row.built;
+            let (held, gave_up) = (b.entered && !b.closed, b.closed);
+            if b.lied {
+                tally.lied += 1;
+                tally.lied_held += usize::from(held);
+                tally.lied_gave_up += usize::from(gave_up);
+            } else if b.guessed {
+                tally.guessed += 1;
+                tally.held += usize::from(held);
+                tally.gave_up += usize::from(gave_up);
+            }
             if row.built.stage == "c" {
                 *tally.native.entry(row.how).or_default() += 1;
             }
@@ -1063,7 +1402,7 @@ fn said(tally: &Tally) -> String {
             .join("; ")
     };
     format!(
-        "compared {} rows of {} programs ({}): {} differ\n  ran on both sides: {}\n  with native code: {}\n  refused alike: {}\n  showed a place from the map the program carries: {}",
+        "compared {} rows of {} programs ({}): {} differ\n  ran on both sides: {}\n  with native code: {}\n  refused alike: {}\n  only the tree-walker runs them (stage a programs): {} rows of {} programs{}\n  showed a place from the map the program carries: {}\n  compiled from a guess of a declared type: {} (ran native code and kept every way into it: {}; gave a way in back to the bytecode: {})\n  built again from types that all lie: {} (kept every way in: {}; gave a way in back: {})",
         tally.rows,
         tally.programs,
         tally
@@ -1076,7 +1415,19 @@ fn said(tally: &Tally) -> String {
         per(&tally.ran),
         per(&tally.native),
         tally.refused,
+        tally.walked,
+        tally.walked_programs.len(),
+        match tally.walked_programs.is_empty() {
+            true => String::new(),
+            false => format!(": {}", tally.walked_programs.join(", ")),
+        },
         tally.placed,
+        tally.guessed,
+        tally.held,
+        tally.gave_up,
+        tally.lied,
+        tally.lied_held,
+        tally.lied_gave_up,
     )
 }
 
@@ -1120,6 +1471,13 @@ fn every_cigar_program_runs_compiled_as_cigar_run_runs_it() {
         tally.wrong.join("\n\n"),
         said(&tally)
     );
+    // Asked with a filter too: fewer files cannot be more of these.
+    assert!(
+        tally.walked_programs.len() <= MOST_WALKED,
+        "{} programs are ones only the tree-walker runs, and {MOST_WALKED} were when this was counted: {}",
+        tally.walked_programs.len(),
+        said(&tally)
+    );
     if filter.is_some() {
         return;
     }
@@ -1127,6 +1485,11 @@ fn every_cigar_program_runs_compiled_as_cigar_run_runs_it() {
     assert!(
         tally.rows >= FLOOR_ROWS && ran >= FLOOR_RAN,
         "the floors are {FLOOR_ROWS} rows and {FLOOR_RAN} that ran: {}",
+        said(&tally)
+    );
+    assert!(
+        tally.guessed >= FLOOR_GUESSED && tally.lied >= FLOOR_LIED,
+        "the floors are {FLOOR_GUESSED} rows compiled from a guess and {FLOOR_LIED} built again from lies: {}",
         said(&tally)
     );
     assert!(

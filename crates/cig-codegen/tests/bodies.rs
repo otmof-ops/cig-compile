@@ -5612,6 +5612,338 @@ mod runs {
         assert_eq!(asked.run_calls.len(), 1);
     }
 
+    /// The names a kind of value has for `type_of`, and names that none has.
+    const NAMES: [&str; 16] = [
+        "null", "bool", "int", "float", "string", "list", "map", "function", "module", "chain",
+        "builtin", "str", "Int", "number", "", "int ",
+    ];
+
+    /// A value of each kind a test can make.
+    fn of_each_kind() -> Vec<Value> {
+        vec![
+            Value::Null,
+            Value::bool(false),
+            Value::Int(0),
+            Value::float(2.5),
+            Value::str("int"),
+            Value::list(vec![Value::Int(1)]),
+            record(&[("k", Value::Int(1))]),
+            of_the_prelude("len"),
+            of_the_prelude("math"),
+        ]
+    }
+
+    /// What the name `name` is in every script: a builtin (a `function` to
+    /// `type_of`, by a tag of its own) or a module.
+    fn of_the_prelude(name: &str) -> Value {
+        let all = cigscript::stdlib::prelude();
+        let found = all.into_iter().find(|(known, _)| *known == name);
+        found.expect("a name of the prelude").1
+    }
+
+    /// `type_of(R0) == name`, written in each shape a check has. A comparison
+    /// that leaves a bool has it in the register named; one that jumps
+    /// returns at pc 6 where it jumped and at pc 4 where it did not, which
+    /// it does for a value of that name or for any other, and `R3` has
+    /// whether the value is of that name either way.
+    fn checks_of(name: &str) -> Vec<(&'static str, Module, Result<bool, u32>)> {
+        let type_of = builtin("type_of");
+        let make = |instrs: Vec<Instr>| {
+            let mut f = function(4, 1, instrs);
+            f.constants = vec![Constant::Str(name.into())];
+            f.lists = vec![vec![Operand::Reg(0)]];
+            module(f)
+        };
+        let call = Instr::abc(Op::CALLB_L, 1, type_of, 0);
+        let ways = |test: Instr, yes: u8| {
+            vec![
+                test,
+                Instr::abc(Op::LOADBOOL, 3, 1 - yes, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+                Instr::abc(Op::LOADBOOL, 3, yes, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ]
+        };
+        let load = Instr::abx(Op::LOADK, 2, 0);
+        let as_value = vec![
+            call,
+            Instr::abc(Op::EQK, 2, 1, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ];
+        let in_a_window = vec![
+            Instr::abc(Op::MOV, 2, 0, 0),
+            Instr::abc(Op::CALLB, 1, type_of, 1),
+            Instr::abc(Op::EQK, 3, 1, 0),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ];
+        let equal = [vec![call, load], ways(Instr::abc(Op::EQJ, 1, 2, 2), 1)].concat();
+        let unequal = [vec![call, load], ways(Instr::abc(Op::NEJ, 2, 1, 2), 0)].concat();
+        let loaded_ahead = [vec![load, call], ways(Instr::abc(Op::EQJ, 2, 1, 2), 1)].concat();
+        vec![
+            ("as a value", make(as_value), Err(2)),
+            ("in a window", make(in_a_window), Err(3)),
+            ("equal", make(equal), Ok(true)),
+            ("unequal", make(unequal), Ok(false)),
+            ("loaded ahead", make(loaded_ahead), Ok(true)),
+        ]
+    }
+
+    /// A check of a value's type by its name is the answer cig's own table
+    /// gives, for every kind of value and every name, and the runtime is
+    /// asked for nothing: no `type_of`, no text loaded, no texts compared.
+    /// (A text that was loaded ahead of the check is no part of it.)
+    #[test]
+    fn a_check_of_a_type_by_its_name_is_a_compare_of_the_tag() {
+        for name in NAMES {
+            for (shape, m, said) in checks_of(name) {
+                for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                    let (code, rows) = load(&m, Rule::Every, mode);
+                    for v in of_each_kind() {
+                        let is = v.type_name() == name;
+                        let at = format!("{} as {name:?}, {shape}, {mode:?}", v.repr());
+                        let mut frame = vec![v, Value::Null, Value::Null, Value::Null];
+                        let ahead = shape == "loaded ahead";
+                        let mut host = Recording {
+                            quick_returns: match ahead {
+                                true => vec![(1, Some((2, Value::str(name))))],
+                                false => Vec::new(),
+                            },
+                            ..Recording::default()
+                        };
+                        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+                        match said {
+                            Ok(jumps_for_it) => {
+                                let jumped = is == jumps_for_it;
+                                assert_eq!(stop, Stop::At(if jumped { 6 } else { 4 }), "{at}");
+                                assert_eq!(frame[3].repr(), is.to_string(), "{at}");
+                            }
+                            Err(register) => {
+                                let gave = frame[register as usize].repr();
+                                assert_eq!(gave, is.to_string(), "{at}");
+                            }
+                        }
+                        assert_eq!(host.quick_calls, vec![0; usize::from(ahead)], "{at}");
+                        assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+                        // The name was never made.
+                        assert_eq!(frame[1].repr(), "null", "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the type of what is checked is known, the check is a constant:
+    /// a number, a bool and null that machine code made itself.
+    #[test]
+    fn a_check_of_a_known_type_asks_nobody_and_reads_no_tag() {
+        let type_of = builtin("type_of");
+        let made = [
+            (Instr::asbx(Op::LOADINT, 0, 5), "int"),
+            (Instr::abx(Op::LOADK, 0, 1), "float"),
+            (Instr::abc(Op::LOADBOOL, 0, 1, 0), "bool"),
+            (Instr::abc(Op::LOADNULL, 0, 0, 0), "null"),
+        ];
+        for (make, its) in made {
+            for name in NAMES {
+                let mut f = function(
+                    4,
+                    0,
+                    vec![
+                        make,
+                        Instr::abc(Op::CALLB_L, 1, type_of, 0),
+                        Instr::abc(Op::EQK, 2, 1, 0),
+                        Instr::abc(Op::RET, 2, 0, 0),
+                    ],
+                );
+                f.constants = vec![Constant::Str(name.into()), Constant::Float(1.5)];
+                f.lists = vec![vec![Operand::Reg(0)]];
+                let m = module(f);
+                for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                    let (code, rows) = load(&m, Rule::Every, mode);
+                    let mut frame = vec![Value::Null; 4];
+                    let mut host = Recording::default();
+                    let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+                    assert_eq!(stop, Stop::At(3), "{its} as {name:?}, {mode:?}");
+                    let is = (its == name).to_string();
+                    assert_eq!(frame[2].repr(), is, "{its} as {name:?}, {mode:?}");
+                    assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
+                }
+            }
+        }
+    }
+
+    /// The bool of a check goes over what its register held: a text there is
+    /// the runtime's to free, and where it cannot the body leaves in front
+    /// of the check with nothing of it written, so that the bytecode runs
+    /// all of it.
+    #[test]
+    fn a_check_that_cannot_write_its_bool_leaves_in_front_of_itself() {
+        let (_, m, _) = checks_of("int").remove(0);
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let frame = || vec![Value::Int(1), Value::Null, Value::str("held"), Value::Null];
+            let mut freed = frame();
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 0, &mut freed, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert_eq!(host.clear_calls, [2], "{mode:?}");
+            assert_eq!(freed[2].repr(), "true", "{mode:?}");
+            let mut kept = frame();
+            let mut host = Recording {
+                refuses: true,
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut kept, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(0), "{mode:?}");
+            assert_eq!(kept[1].repr(), "null", "{mode:?}");
+            assert_eq!(kept[2].repr(), "\"held\"", "{mode:?}");
+            assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
+        }
+    }
+
+    /// A check as a value in a function that a loop calls: the bool is a
+    /// constant where the call is written, by the argument's type and the
+    /// name asked for.
+    #[test]
+    fn a_check_as_a_value_is_a_constant_in_a_call_in_place() {
+        // `pull f(a, b) { if type_of(b) == NAME { snuff a + b }; snuff a }`:
+        // 0 steps; 1 callb.l R2, type_of, [R1]; 2 eqk R3, R2, NAME;
+        // 3 testn R3 -> 6; 4 add R2, R0, R1; 5 ret R2; 6 ret R0
+        let callee = |name: &str| {
+            let mut f = function(
+                4,
+                2,
+                vec![
+                    steps(0, 1),
+                    Instr::abc(Op::CALLB_L, 2, builtin("type_of"), 0),
+                    Instr::abc(Op::EQK, 3, 2, 0),
+                    Instr::asbx(Op::TESTN, 3, 2),
+                    Instr::abc(Op::ADD, 2, 0, 1),
+                    Instr::abc(Op::RET, 2, 0, 0),
+                    Instr::abc(Op::RET, 0, 0, 0),
+                ],
+            );
+            f.kind = FuncKind::Pull;
+            f.constants = vec![Constant::Str(name.into())];
+            f.lists = vec![vec![Operand::Reg(1)]];
+            f
+        };
+        for (name, total) in [("int", 45), ("float", 0), ("number", 0)] {
+            let m = loop_that_calls(callee(name));
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+                let (code, rows) = load(&m, Rule::Loops, mode);
+                let mut frame = at_the_call(0, 0);
+                let mut host = Recording::default();
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(11), "{name} {mode:?}");
+                assert_eq!(ctx.steps_left, 980, "{name} {mode:?}");
+                assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
+                assert!(host.quick_calls.is_empty(), "{name} {mode:?}");
+                assert_eq!(frame[0].repr(), total.to_string(), "{name} {mode:?}");
+            }
+        }
+    }
+
+    /// A check asks nobody, so a number that machine code holds is not
+    /// stored for it: the next instruction that does ask finds it in the
+    /// frame all the same.
+    #[test]
+    fn a_held_register_is_stored_for_what_asks_behind_a_check() {
+        // 0 loadint R0, 5; 1 callb.l R1, type_of, [R2]; 2 eqk R3, R1, "int";
+        // 3 callb.l R1, len, [R2]; 4 add R0, R0, R1; 5 ret R0
+        let mut f = function(
+            4,
+            0,
+            vec![
+                Instr::asbx(Op::LOADINT, 0, 5),
+                Instr::abc(Op::CALLB_L, 1, builtin("type_of"), 0),
+                Instr::abc(Op::EQK, 3, 1, 0),
+                Instr::abc(Op::CALLB_L, 1, builtin("len"), 0),
+                Instr::abc(Op::ADD, 0, 0, 1),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("int".into())];
+        f.lists = vec![vec![Operand::Reg(2)]];
+        let m = module(f);
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let list = Value::list(vec![Value::Int(1); 3]);
+            let mut frame = vec![Value::Null, Value::Null, list, Value::Null];
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((1, Value::Int(3))))],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(5), "{mode:?}");
+            assert_eq!(host.quick_calls, [3], "{mode:?}");
+            assert_eq!(host.quick_frames[0][0], "5", "{mode:?}");
+            assert_eq!(frame[0].repr(), "8", "{mode:?}");
+        }
+    }
+
+    /// `pull f(a, b) { if not (type_of(b) == NAME) { cough "no" }; snuff a + b }`.
+    fn checked_add(name: &str) -> Function {
+        let mut f = function(
+            4,
+            2,
+            vec![
+                steps(0, 1),
+                Instr::abc(Op::CALLB_L, 2, builtin("type_of"), 0),
+                Instr::abx(Op::LOADK, 3, 0),
+                Instr::abc(Op::EQJ, 2, 3, 3), // pc 3 -> 7
+                steps(0, 1),
+                Instr::abx(Op::LOADK, 3, 1),
+                Instr::abc(Op::THROW, 3, 0, 0),
+                steps(0, 1),
+                Instr::abc(Op::ADD, 2, 0, 1),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.kind = FuncKind::Pull;
+        f.constants = vec![Constant::Str(name.into()), Constant::Str("no".into())];
+        f.lists = vec![vec![Operand::Reg(1)]];
+        f
+    }
+
+    /// A small function with a check in front is written where a loop calls
+    /// it, with nothing left of the check: the argument is the loop's
+    /// number. The steps are those of the way the check lets through.
+    #[test]
+    fn a_function_with_a_check_is_written_where_a_loop_calls_it() {
+        let m = loop_that_calls(checked_add("int"));
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            for rule in [Rule::Loops, Rule::Every] {
+                let (code, rows) = load(&m, rule, mode);
+                let mut frame = at_the_call(0, 0);
+                let mut host = Recording::default();
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(11), "{mode:?}");
+                // Ten turns: a step of the loop's and two of the function's.
+                assert_eq!(ctx.steps_left, 970, "{mode:?}");
+                assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
+                assert!(host.quick_calls.is_empty(), "{mode:?}");
+                assert!(matches!(frame[0], Value::Int(45)), "{}", frame[0].repr());
+            }
+        }
+        // A check that the argument's type fails is not passed: the call is
+        // the VM's, or the `cough` behind the check is the interpreter's to
+        // raise, and nothing was added.
+        let m = loop_that_calls(checked_add("float"));
+        for rule in [Rule::Loops, Rule::Every] {
+            let (code, rows) = load(&m, rule, Mode::Promoted);
+            let mut frame = at_the_call(0, 3);
+            let mut host = Recording {
+                run_returns: vec![Stop::Raised(5)],
+                again_returns: vec![Stop::Raised(5)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert!(matches!(stop, Stop::At(8) | Stop::Raised(5)), "{stop:?}");
+            assert!(matches!(frame[0], Value::Int(0)), "{}", frame[0].repr());
+        }
+    }
+
     /// A list form that names a register with a cell is the
     /// interpreter's: the runtime does not follow a cell where the frame
     /// stands. One that names none, beside it, is the runtime's.

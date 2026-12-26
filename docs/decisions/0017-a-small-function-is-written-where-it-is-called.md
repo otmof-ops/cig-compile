@@ -22,6 +22,7 @@ What such calls go to was counted over the compute set and four larger programs:
 
 - It has 40 instructions at most, with those of the small functions it calls counted in, and no loop.
 - Every instruction works on numbers, bools and null alone: constants, moves, arithmetic, comparisons, jumps ahead, `math.sqrt`, and calls of other small functions, three deep at most.
+- A check of a value's type by its name (`type_of(n) == "int"`) is such an instruction too (since 2026-12-26; decision 0022, section 5): what it comes to is known from the argument's type where the call is written. A function with one may have anything on a way that only raises, the `cough` behind a check that failed, and that way is not counted among its 40. A call is written in place where the arguments' types say that no such way is taken.
 - It has no `try`, no burn and no closure. A `callf`'s callee captures nothing.
 
 Such a function has no effect but its result. That is what the rest stands on.

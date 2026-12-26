@@ -515,6 +515,13 @@ mod format2 {
             }
             // A runtime that does not know where a script was written
             // still runs the program.
+            // Nothing that runs a program reads what its code was guessed
+            // from.
+            if id == program::GUESSES_SECTION && e.required() {
+                return Some(
+                    "section `guesses` is marked required, and a build does not mark it".into(),
+                );
+            }
             if id == cigscript::written::SECTION && e.required() {
                 return Some(
                     "section `written` is marked required, and a build does not mark it".into(),
@@ -533,6 +540,7 @@ mod format2 {
                 "bytecode" => Some(cigscript::cig_bytecode::FORMAT_VERSION),
                 NATIVE_SECTION => Some(cig_native::VERSION as u16),
                 cigscript::written::SECTION => Some(cigscript::written::VERSION),
+                program::GUESSES_SECTION => Some(cig_native::profile::FORMAT),
                 _ => None,
             };
             if version.is_some_and(|v| v != e.version) {
@@ -1034,9 +1042,34 @@ mod format2 {
                         ),
                     );
                 };
+                // From the guesses the program carries, where it carries
+                // some: a profile of this program's own module.
+                let kept = match body(program::GUESSES_SECTION) {
+                    None => None,
+                    Some(bytes) => match cig_codegen::Profile::from_bytes(bytes) {
+                        Ok(profile) if Some(profile.module) == module => Some(profile),
+                        Ok(_) => {
+                            break 'native (
+                                "differs",
+                                "its section `guesses` is of another module than its bytecode"
+                                    .to_string(),
+                            )
+                        }
+                        Err(e) => {
+                            break 'native (
+                                "differs",
+                                format!("its section `guesses` does not read: {e}"),
+                            )
+                        }
+                    },
+                };
+                let guesses = match &kept {
+                    Some(profile) => crate::build::Guesses::Kept(profile),
+                    None => crate::build::Guesses::None,
+                };
                 // With the rule the section says it was built with.
                 let bodies = crate::build::Bodies::as_recorded(t.rule, by);
-                match crate::build::native_of(&s, &r.file, level, arch, bodies) {
+                match crate::build::native_of(&s, &r.file, level, arch, bodies, guesses) {
                     Ok((_, fresh)) if fresh.section == *code => (
                         "ok",
                         format!(
@@ -1141,6 +1174,7 @@ mod format2 {
             b.opt = r.opt.clone();
             b.own_flags = r.own_flags;
             b.backend = r.backend.clone();
+            b.guessed = r.guessed;
             for (e, body) in entries.iter().zip(&bodies).skip(1) {
                 b.sections.push(program::Section {
                     id: e.id().to_string(),

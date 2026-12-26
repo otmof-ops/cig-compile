@@ -75,6 +75,7 @@ use cigscript::cig_bytecode::module::{Function, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::calls::Small;
+use crate::names::{self, Names};
 use crate::plan::Weight;
 use crate::splice::Captured;
 
@@ -137,6 +138,9 @@ pub struct Flow {
     /// The captured variables the function names, by their numbers, where it
     /// is one with others in it: empty where they are its own upvalues.
     pub(crate) captured: Vec<Captured>,
+    /// The checks of a value's type by its name ([`crate::names`]): each
+    /// `type_of(x) == "int"` that is a compare of a tag to machine code.
+    pub(crate) names: Names,
 }
 
 impl Flow {
@@ -291,7 +295,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         .filter(|pc| pcs.binary_search(pc).is_ok())
         .collect();
 
-    Ok(Flow {
+    let mut flow = Flow {
         leaders,
         succs,
         resumes,
@@ -305,7 +309,12 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         bare: BTreeMap::new(),
         through: BTreeMap::new(),
         captured: Vec::new(),
-    })
+        names: Names::default(),
+    };
+    // Last: a check is read from the flow itself, and from what is read
+    // again in it.
+    flow.names = names::names(f, &code, &flow);
+    Ok(flow)
 }
 
 /// Whether `op` makes a frame the VM comes back from at the next pc: a

@@ -519,6 +519,11 @@ impl Making<'_> {
         for var in self.known.zero.clone() {
             let at = self.home_of_variable(var);
             self.asm.store(Size::X, at, Reg::ZR);
+            // Where the code in no loop has a register for it, it has that from
+            // the first instruction on.
+            if let Some(r) = self.kept(var) {
+                self.load_any(r, at);
+            }
         }
         self.count_uses(self.known.order[0]);
         self.arguments();

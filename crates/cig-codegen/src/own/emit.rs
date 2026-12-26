@@ -456,6 +456,11 @@ impl Making<'_> {
         for var in self.known.zero.clone() {
             let at = self.home_of_variable(var);
             self.asm.store_i(Size::Q, at, 0);
+            // Where the code in no loop has a register for it, it has that from
+            // the first instruction on.
+            if let Some(r) = self.kept(var) {
+                self.asm.zero(Reg(r));
+            }
         }
         self.count_uses(self.known.order[0]);
         self.arguments();
@@ -1281,15 +1286,23 @@ impl Making<'_> {
 
     fn end(&mut self, block: Block, end: &End, next: Option<Block>) -> Result<(), Defect> {
         let end = self.going(end);
-        let mut flags = None;
+        let (mut flags, mut by) = (None, None);
         match &end {
             End::Jump(to, with) => self.pass(*to, with)?,
             End::Branch(c, ..) => flags = Some(self.flags(*c)?),
             End::Return(with) => return self.leave(with),
-            End::Table(n, ..) => self.table(*n)?,
+            End::Table(n, ..) => {
+                by = Some(self.reg(*n)?);
+                self.used(*n);
+            }
         }
-        // Moves from here on touch no flags.
+        // Moves from here on touch no flags, and the register that a table is
+        // gone by stays as it is: it is read behind them. `SPARE` would not
+        // do, some of them go through it.
         self.held = 0;
+        if let Some(r) = by {
+            self.hold(r.0);
+        }
         self.state.free.append(&mut self.freed);
         let mut on = Vec::new();
         end.each_way(|to| {
@@ -1309,13 +1322,13 @@ impl Making<'_> {
                 self.there[to.index()] = Some((self.state.clone(), self.region));
             }
         }
-        let last = match (&end, flags) {
-            (End::Jump(to, _), _) => Some(*to),
-            (End::Branch(_, then, other), Some(flags)) => {
+        let last = match (&end, flags, by) {
+            (End::Jump(to, _), ..) => Some(*to),
+            (End::Branch(_, then, other), Some(flags), _) => {
                 self.branch(flags, block, *then, *other, next)
             }
-            (End::Table(_, default, to), _) => {
-                self.by_table(block, *default, to);
+            (End::Table(_, default, to), _, Some(by)) => {
+                self.by_table(by, block, *default, to);
                 None
             }
             _ => None,
@@ -1439,20 +1452,9 @@ impl Making<'_> {
         Ok(())
     }
 
-    /// Which way of a table is meant, in a register of its own.
-    fn table(&mut self, n: Value) -> Result<(), Defect> {
-        // It is gone before anything else is moved: `R11` has it.
-        match self.place(n)? {
-            Place::Reg(r) => self.asm.widen_d(SPARE, r),
-            Place::Mem(at) => self.asm.load(Size::D, SPARE, at),
-            Place::Int(n) => self.asm.mov_i(SPARE, i64::from(n as u32)),
-            _ => return Err("a table by a float".to_string()),
-        }
-        self.used(n);
-        Ok(())
-    }
-
-    fn by_table(&mut self, block: Block, default: Block, to: &[Block]) {
+    /// The way of a table that the `i32` in `by` counts to.
+    fn by_table(&mut self, by: Reg, block: Block, default: Block, to: &[Block]) {
+        self.asm.widen_d(SPARE, by);
         self.asm.alu_i(Alu::Cmp, Size::D, SPARE, to.len() as i32);
         let default = self.way(block, default);
         self.jump_if(Cc::Ae, default);

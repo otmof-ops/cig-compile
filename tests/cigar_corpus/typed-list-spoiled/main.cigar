@@ -1,0 +1,22 @@
+strength medium
+
+pull spoil(xs: Any, at: Any) {
+  xs[at] = "seven"
+}
+
+pull total(xs: List<Int>, after: Int) -> Int {
+  roll sum = 0
+  roll i = 0
+  while i < xs.len() {
+    if i == after {
+      spoil(xs, i + 1)
+    }
+    sum = sum + xs[i]
+    i = i + 1
+  }
+  snuff sum
+}
+
+roll xs: List<Int> = [1, 2, 3, 4, 5, 6]
+exhale total(xs, 99)
+exhale total(xs, 3)

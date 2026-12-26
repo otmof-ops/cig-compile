@@ -22,6 +22,8 @@ One performance core of an Intel Core Ultra 7 255H, the static release builds, `
 
 The number of hours was #144's to set. The last defect these functions found was in unit 5,266,141. To be 95% sure that what is left is rarer than one in ten million, thirty million have to pass, which is some three and a half hours. 24 is what a day has, and 209 million say that what is left is rarer than one in seventy million.
 
+**One more was found after the switch** (2026-12-26): 320 minutes on one of GitHub's machines, 248,600,000 units, and one of them differs. A block that ends in a table put the table's number into the register that moves from memory to memory go through, and then made such a move, where no register was free for what a way out needed. A body has one table, at its entry, where next to nothing is live, so no program is known that meets it. The number stays in a register of its own now until those moves are done, as it always did on aarch64, and a function written by hand fails without that.
+
 ### Fast
 
 `cig bench`, 101 samples a side, the two sides interleaved, a Mann–Whitney test, slower or faster at p < 0.01 and 2% of the median. The time is that of the whole run, its start included.

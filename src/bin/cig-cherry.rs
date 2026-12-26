@@ -18,8 +18,8 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 //! ```
 //!
 //! **What makes the machine code** (`--backend`, decision 0011):
@@ -75,6 +75,24 @@
 //! `running 1` where this is understood. An index the module has no function
 //! for is refused.
 //!
+//! **A function to try** (`--try <I>`, with `--auto`; decision 0021,
+//! cig-script's decision 0023): the rule of volume is a model's, and a
+//! function it refuses may be faster compiled all the same. Only a run can
+//! tell. So `cig` names one function, by its index in the module, and the
+//! answer holds that function's body whatever the rule or the plan says of
+//! it: the body the plan gives where the plan has one for it, with a way
+//! in at each loop, and the body `--rule every` gives otherwise. It gets
+//! no typed entry. Everything else in the answer is what it is without
+//! `--try`: every other body's bytes, and the entries' code. `--report`
+//! adds a line `fn<I> try ...` that says which body it is, or why there is
+//! none. `--versions` has the line `try 1` where this is understood. An
+//! index the module has no function for is refused.
+//!
+//! **What a trial found** is in the profile: a function whose record says
+//! that a trial found its machine code faster is compiled whatever the
+//! rule of volume says, with everything the plan has for it, typed entries
+//! included. No other stage of a trial is read.
+//!
 //! The profile is read by `cig-native`'s reader and must be of the
 //! module: for `bodies` the module on standard input, for `entries`
 //! the module the text lowers to, the one whose hash the section's
@@ -110,7 +128,7 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
-use cig_codegen::{BackEnd, For};
+use cig_codegen::{BackEnd, Came, For, Model};
 use cig_native::profile::{self, Profile};
 use cig_native::{Arch, Rule};
 use cigscript::cig_bytecode as bc;
@@ -133,6 +151,15 @@ const AUTO: u32 = 1;
 /// a way into its loops.
 const RUNNING: u32 = 1;
 
+/// What `--try` means, as `--versions` names it: one function's body is in
+/// the answer whatever the rule says.
+const TRY: u32 = 1;
+
+/// What `--model` takes. The option is for tests, and the help does not
+/// name it: a model that is wrong on purpose, so that what corrects the
+/// model can be seen to (decision 0021).
+const MODELS: [(&str, Model); 2] = [("none", Model::None), ("all", Model::All)];
+
 /// The machines it compiles for, by the names `--arch` takes.
 const ARCHES: [(&str, Arch); 2] = [("x86-64", Arch::X86_64), ("aarch64", Arch::Aarch64)];
 /// The rules `--rule` takes: the plan, and a body for every function.
@@ -146,8 +173,8 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>]] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 
 `--backend`: what makes the machine code, Cranelift or the back end of cig's
 own; without it, the one that is taken for that machine.
@@ -164,6 +191,9 @@ where nothing pays, with status 0.
 
 `--running <I,J,...>` (with `--auto`): the functions a run has a frame of while
 the code is made, by their index in the module. They get a way into each loop.
+
+`--try <I>` (with `--auto`): the body of function I is in the answer whatever
+pays, for a run to time it against its bytecode.
 ";
 
 /// What a command line asks for.
@@ -191,6 +221,23 @@ struct Compile {
     auto: bool,
     /// `--running <I,J,...>`: the functions a run has a frame of now.
     running: BTreeSet<u32>,
+    /// `--try <I>`: the function whose body is in the answer whatever
+    /// pays.
+    tries: Option<u32>,
+    /// `--model <none|all>`: what the rule of volume goes by, where a test
+    /// says so.
+    model: Model,
+}
+
+impl Compile {
+    /// What `--auto` is asked beside the profile.
+    fn asked(&self) -> cig_codegen::Asked<'_> {
+        cig_codegen::Asked {
+            running: &self.running,
+            tries: self.tries,
+            model: self.model,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -245,6 +292,8 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     let (mut arch, mut rule, mut report, mut profile) = (None, None, false, None);
     let mut auto = false;
     let mut running = None;
+    let mut tries = None;
+    let mut model = None;
     let mut by = None;
     while let Some(arg) = rest.next() {
         match arg {
@@ -268,6 +317,13 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                     return Err("`--running` is given twice".to_string());
                 }
             }
+            "--try" => {
+                let of = function(rest.next())?;
+                if tries.replace(of).is_some() {
+                    return Err("`--try` is given twice".to_string());
+                }
+            }
+            "--model" => set(&mut model, "--model", rest.next(), &MODELS)?,
             other => return Err(format!("`{command}` takes no `{other}`")),
         }
     }
@@ -290,6 +346,15 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                 .to_string(),
         );
     }
+    if tries.is_some() && !auto {
+        return Err(
+            "`--try` needs `--auto`: a function is tried beside what pays, and nothing else"
+                .to_string(),
+        );
+    }
+    if model.is_some() && !auto {
+        return Err("`--model` needs `--auto`: it is the rule of volume's".to_string());
+    }
     let ask = Compile {
         arch,
         by,
@@ -298,6 +363,8 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         profile,
         auto,
         running: running.unwrap_or_default(),
+        tries,
+        model: model.unwrap_or_default(),
     };
     Ok(match command {
         "entries" => Ask::Entries(ask),
@@ -328,6 +395,17 @@ fn functions(value: Option<&str>) -> Result<BTreeSet<u32>, String> {
     all.ok_or_else(|| format!("`--running {value}` is not functions by their index"))
 }
 
+/// The value of `--try`: one function by its index in the module, in
+/// decimal digits and nothing else.
+fn function(value: Option<&str>) -> Result<u32, String> {
+    let value = value.ok_or("`--try` needs a value: a function by its index")?;
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    digits
+        .then(|| value.parse::<u32>().ok())
+        .flatten()
+        .ok_or_else(|| format!("`--try {value}` is not a function by its index"))
+}
+
 /// How many functions `module` has, its top level among them.
 fn functions_of(module: &bc::module::Module) -> usize {
     let mut count = 0;
@@ -344,6 +422,14 @@ fn not_of(running: &BTreeSet<u32>, functions: usize) -> Option<String> {
     let other = running.iter().find(|index| **index as usize >= functions)?;
     Some(format!(
         "`--running` names function {other}, and the module has {functions}"
+    ))
+}
+
+/// Why `tries` is refused for a module of `functions` functions, or `None`.
+fn not_one_of(tries: Option<u32>, functions: usize) -> Option<String> {
+    let other = tries.filter(|index| *index as usize >= functions)?;
+    Some(format!(
+        "`--try` names function {other}, and the module has {functions}"
     ))
 }
 
@@ -397,7 +483,7 @@ fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
     // The machine this runs on, which is the one `cig` asks for.
     let here = Arch::host().unwrap_or(Arch::X86_64);
-    let lines: [(&str, String); 12] = [
+    let lines: [(&str, String); 13] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
         ("lowering", cigscript::lower::VERSION.to_string()),
@@ -416,6 +502,8 @@ fn versions() -> String {
         ("auto", AUTO.to_string()),
         // And one that knows what `--running` asks has this one.
         ("running", RUNNING.to_string()),
+        // And one that puts in a body no rule asked for, this one.
+        ("try", TRY.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     for by in BackEnd::ALL {
@@ -557,12 +645,13 @@ fn bodies(ask: &Compile) -> ExitCode {
         Some(Ok(profile)) => Some(profile),
         Some(Err(what)) => return fail(REFUSED, &what),
     };
-    if let Some(what) = not_of(&ask.running, functions_of(&module)) {
+    let functions = functions_of(&module);
+    if let Some(what) = not_of(&ask.running, functions).or(not_one_of(ask.tries, functions)) {
         return fail(REFUSED, &what);
     }
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
         (true, Some(profile)) => {
-            cig_codegen::body_section_running(&verified, hash, to, profile, &ask.running)
+            cig_codegen::body_section_asked(&verified, hash, to, profile, ask.asked())
                 .map(|(m, j)| (m, Some(j)))
         }
         _ => cig_codegen::body_section_from(&verified, hash, rule, to, profile.as_ref())
@@ -644,13 +733,14 @@ fn entries(ask: &Compile) -> ExitCode {
         },
         _ => None,
     };
-    if let Some(what) = not_of(&ask.running, lowered.funcs.len()) {
+    let functions = lowered.funcs.len();
+    if let Some(what) = not_of(&ask.running, functions).or(not_one_of(ask.tries, functions)) {
         return fail(REFUSED, &what);
     }
     let mode = cig_codegen::Mode::Promoted;
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
         (true, Some(profile)) => {
-            cig_codegen::script_section_running(&lowered, to, mode, profile, &ask.running)
+            cig_codegen::script_section_asked(&lowered, to, mode, profile, ask.asked())
                 .map(|(m, j)| (m, Some(j)))
         }
         _ => cig_codegen::script_section_from(&lowered, to, rule, mode, profile.as_ref())
@@ -765,10 +855,11 @@ fn told_auto(judged: &cig_codegen::Judged) -> String {
     if judged.no_volume {
         let said = "auto: the profile was measured with a quantum of 0 and has no volume: \
                     nothing is compiled\n";
-        return said.to_string();
+        return said.to_string() + &told_try(judged);
     }
     if judged.nothing_planned {
-        return "auto: the plan names nothing to compile: nothing is weighed\n".to_string();
+        let said = "auto: the plan names nothing to compile: nothing is weighed\n";
+        return said.to_string() + &told_try(judged);
     }
     let mut text = String::new();
     for w in &judged.functions {
@@ -793,6 +884,28 @@ fn told_auto(judged: &cig_codegen::Judged) -> String {
             false => "does not pay",
         }
     ));
+    text + &told_try(judged)
+}
+
+/// The lines after `--auto`'s own: one where the rule went by a model a
+/// test gave it, and one for the function that was to be tried, with the
+/// body the answer holds for it or why it holds none.
+fn told_try(judged: &cig_codegen::Judged) -> String {
+    let mut text = String::new();
+    match judged.model {
+        Model::Counted => {}
+        Model::None => text.push_str("auto: told that nothing pays (`--model none`)\n"),
+        Model::All => text.push_str("auto: told that everything pays (`--model all`)\n"),
+    }
+    if let Some(tried) = &judged.tried {
+        let came = match &tried.came {
+            Came::Had => "it is compiled without being asked for".to_string(),
+            Came::ByThePlan(bytes) => format!("body {bytes}, as the plan gives it"),
+            Came::AsEvery(bytes) => format!("body {bytes}, as `--rule every` gives it"),
+            Came::None(why) => format!("none, {}", line(why)),
+        };
+        text.push_str(&format!("fn{} try: {came}\n", tried.func));
+    }
     text
 }
 
@@ -941,6 +1054,8 @@ mod tests {
                 profile: None,
                 auto: false,
                 running: BTreeSet::new(),
+                tries: None,
+                model: Model::Counted,
             }))
         );
         assert_eq!(
@@ -953,6 +1068,8 @@ mod tests {
                 profile: None,
                 auto: false,
                 running: BTreeSet::new(),
+                tries: None,
+                model: Model::Counted,
             }))
         );
         for refused in [
@@ -988,6 +1105,8 @@ mod tests {
                 profile: None,
                 auto: false,
                 running: BTreeSet::new(),
+                tries: None,
+                model: Model::Counted,
             }))
         );
         assert_eq!(
@@ -1000,6 +1119,8 @@ mod tests {
                 profile: None,
                 auto: false,
                 running: BTreeSet::new(),
+                tries: None,
+                model: Model::Counted,
             }))
         );
         for refused in [
@@ -1019,6 +1140,120 @@ mod tests {
         assert_eq!(
             asked(&["bodies"]).unwrap_err(),
             "`bodies` needs `--arch <x86-64|aarch64>`"
+        );
+    }
+
+    /// `--try` takes one function by its index, once, with `--auto`, and
+    /// `--model` one of two names.
+    #[test]
+    fn try_takes_one_function_and_model_one_of_two_names() {
+        let with = |more: &[&str]| {
+            asked(&[&["entries", "--arch", "x86-64", "--profile", "5"], more].concat())
+        };
+        let read = |more: &[&str]| match with(more) {
+            Ok(Ask::Entries(ask)) => Some((ask.tries, ask.model)),
+            _ => None,
+        };
+        assert_eq!(read(&["--auto"]), Some((None, Model::Counted)));
+        assert_eq!(
+            read(&["--auto", "--try", "0"]),
+            Some((Some(0), Model::Counted))
+        );
+        assert_eq!(
+            read(&["--try", "4294967295", "--auto"]),
+            Some((Some(u32::MAX), Model::Counted))
+        );
+        assert_eq!(
+            read(&["--auto", "--model", "none", "--try", "7"]),
+            Some((Some(7), Model::None))
+        );
+        assert_eq!(
+            read(&["--auto", "--model", "all"]),
+            Some((None, Model::All))
+        );
+        for refused in [
+            &["--auto", "--try"][..],
+            &["--auto", "--try", ""],
+            &["--auto", "--try", "x"],
+            &["--auto", "--try", "1,2"],
+            &["--auto", "--try", "+1"],
+            &["--auto", "--try", "4294967296"],
+            &["--auto", "--try", "1", "--try", "1"],
+            &["--auto", "--model"],
+            &["--auto", "--model", "counted"],
+            &["--auto", "--model", "none", "--model", "all"],
+        ] {
+            assert!(with(refused).is_err(), "{refused:?}");
+        }
+        assert_eq!(
+            with(&["--try", "1"]).unwrap_err(),
+            "`--try` needs `--auto`: a function is tried beside what pays, and nothing else"
+        );
+        assert_eq!(
+            with(&["--model", "all"]).unwrap_err(),
+            "`--model` needs `--auto`: it is the rule of volume's"
+        );
+        // An index the module does not have is said with how many it has.
+        assert_eq!(not_one_of(None, 0), None);
+        assert_eq!(not_one_of(Some(2), 3), None);
+        assert_eq!(
+            not_one_of(Some(3), 3).as_deref(),
+            Some("`--try` names function 3, and the module has 3")
+        );
+        // The help names `--try` and not `--model`, and the versions say
+        // that `--try` is understood.
+        assert!(HELP.contains("--try <I>") && !HELP.contains("--model"));
+        assert!(versions().contains("\ntry 1\n"));
+    }
+
+    /// The line for a function that was to be tried says which body the
+    /// answer holds for it, after the lines `--auto` has without it.
+    #[test]
+    fn the_try_line_says_which_body_it_is() {
+        let judged = |model: Model, came: Option<Came>| cig_codegen::Judged {
+            functions: Vec::new(),
+            saves: 0,
+            carries: 0,
+            costs: 9,
+            pays: false,
+            no_volume: false,
+            nothing_planned: false,
+            model,
+            tried: came.map(|came| cig_codegen::Try { func: 4, came }),
+        };
+        let script = "auto saves 0 carries 0 costs 9: does not pay\n";
+        assert_eq!(told_auto(&judged(Model::Counted, None)), script);
+        for (came, line) in [
+            (
+                Came::Had,
+                "fn4 try: it is compiled without being asked for\n",
+            ),
+            (
+                Came::ByThePlan(120),
+                "fn4 try: body 120, as the plan gives it\n",
+            ),
+            (
+                Came::AsEvery(96),
+                "fn4 try: body 96, as `--rule every` gives it\n",
+            ),
+            (
+                Came::None("its body's frame\nis too large".to_string()),
+                "fn4 try: none, its body's frame is too large\n",
+            ),
+        ] {
+            let said = told_auto(&judged(Model::Counted, Some(came)));
+            assert_eq!(said, format!("{script}{line}"));
+        }
+        assert_eq!(
+            told_auto(&judged(Model::None, Some(Came::ByThePlan(8)))),
+            format!(
+                "{script}auto: told that nothing pays (`--model none`)\n\
+                 fn4 try: body 8, as the plan gives it\n"
+            )
+        );
+        assert_eq!(
+            told_auto(&judged(Model::All, None)),
+            format!("{script}auto: told that everything pays (`--model all`)\n")
         );
     }
 
@@ -1082,6 +1317,8 @@ mod tests {
             profile,
             auto: false,
             running: BTreeSet::new(),
+            tries: None,
+            model: Model::Counted,
         };
         assert_eq!(
             asked(&["bodies", "--arch", "x86-64", "--profile", "96"]),
@@ -1156,6 +1393,8 @@ mod tests {
             profile: Some(96),
             auto: true,
             running: BTreeSet::new(),
+            tries: None,
+            model: Model::Counted,
         };
         assert_eq!(
             asked(&["entries", "--arch", "x86-64", "--profile", "96", "--auto"]),
@@ -1237,6 +1476,8 @@ mod tests {
             pays: true,
             no_volume: false,
             nothing_planned: false,
+            model: Model::Counted,
+            tried: None,
         };
         assert_eq!(
             told_auto(&judged),

@@ -1069,6 +1069,81 @@ fn by_hand() -> Vec<Vec<Function>> {
     let alone = [held, twice, flags, far];
     let mut all: Vec<Vec<Function>> = alone.map(|(b, _)| vec![b.finish()]).into();
 
+    // A way out of a table that other blocks go to as well, and that needs
+    // more than there are registers for. An argument that came on the stack
+    // was in one and lost it, so it goes from memory to memory there, while
+    // the table's number waits: that must not be in the register it goes
+    // through.
+    const WAYS: i64 = 4;
+    let mut caller = takes(3);
+    {
+        let (b, params) = (&mut caller.0, &caller.1);
+        let takes: Vec<Type> = [ADDRESS].into_iter().chain([I64; MANY]).collect();
+        let sig = b.import_signature(Signature::new(&takes, &[I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        let sum = b.declare_var(I64);
+        let nothing = b.ins().iconst(I64, 0);
+        b.def_var(sum, nothing);
+        // Every way of the table, and past its end.
+        for way in 0..=WAYS {
+            let mut with = vec![params[0], b.ins().iconst(I64, way)];
+            for n in 1..MANY as i64 {
+                let v = b.ins().imul_imm_s(params[1], 2 * n + 1);
+                with.push(b.ins().iadd(v, params[2]));
+            }
+            let made = b.ins().call(func, &with);
+            let so_far = b.use_var(sum);
+            let so_far = b.ins().imul_imm_s(so_far, 31);
+            let so_far = b.ins().iadd(so_far, made[0]);
+            b.def_var(sum, so_far);
+        }
+        let all = b.use_var(sum);
+        b.ins().return_(&[all]);
+    }
+    let wide: Vec<Type> = [ADDRESS].into_iter().chain([I64; MANY]).collect();
+    let mut called = Builder::new(Signature::new(&wide, &[I64]));
+    {
+        let b = &mut called;
+        let (first, join) = (b.create_block(), b.create_block());
+        let ways: Vec<super::Block> = (1..WAYS).map(|_| b.create_block()).collect();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let var = b.declare_var(I64);
+        b.def_var(var, params[MANY]);
+        let which = b.ins().ireduce(Type::I32, params[1]);
+        // Every one is in a register once, and what is made of them is asked
+        // for here and behind the table.
+        let mut all = b.ins().iconst(I64, 0);
+        for v in &params[2..] {
+            all = b.ins().iadd(all, *v);
+        }
+        b.ins().store(all, params[0], arena::INTS.start);
+        let made: Vec<Value> = (1..WAYS + 1)
+            .map(|n| {
+                let v = b.ins().imul_imm_s(all, 2 * n + 1);
+                b.ins()
+                    .store(v, params[0], arena::INTS.start + 8 * n as i32);
+                v
+            })
+            .collect();
+        let to: Vec<super::Block> = [join].into_iter().chain(ways.iter().copied()).collect();
+        b.ins().br_table(which, join, &to);
+        for (n, way) in ways.iter().enumerate() {
+            b.switch_to_block(*way);
+            let v = b.ins().iadd_imm_s(params[MANY - 1], 1000 * (n as i64 + 1));
+            b.def_var(var, v);
+            b.ins().jump(join, &[]);
+        }
+        b.switch_to_block(join);
+        let mut sum = b.use_var(var);
+        for (n, v) in made.iter().chain(&params[1..]).enumerate() {
+            let v = b.ins().imul_imm_s(*v, 5 * n as i64 + 1);
+            sum = b.ins().iadd(sum, v);
+        }
+        b.ins().return_(&[sum]);
+    }
+    all.push(vec![caller.0.finish(), called.finish()]);
+
     // More arguments than there are registers for, of both kinds: the rest
     // lies on the stack, where the caller put it and the function called
     // finds it. Each goes into the result with a weight of its own, so that
@@ -1165,6 +1240,13 @@ fn patience(seconds: u64) -> Duration {
 #[test]
 fn our_own_does_what_the_ir_says() {
     does_what_the_ir_says(&own());
+}
+
+/// The same with a register for every variable of the code in no loop. Few
+/// random functions have so much of it that one is worth its store and load.
+#[test]
+fn straight_code_in_registers_does_what_the_ir_says() {
+    crate::own::with_registers_everywhere(|| does_what_the_ir_says(&own()));
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and

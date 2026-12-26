@@ -22,6 +22,10 @@
 //! write; and once in a while the value is no function, or is given an argument
 //! too many.
 //!
+//! A loop makes new ones as well, by a function that is written in place when
+//! what the new one captures are its registers. The programs call what was made
+//! at once, later, or in another loop, when those registers are another call's.
+//!
 //! `DIFF_THROUGH_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`,
 //! shrunk like `DIFF_RANDOM`'s when one differs.
 
@@ -46,6 +50,9 @@ const KEPT: [(&str, Kind); 4] = [
     ("c2", Kind::Map),
     ("w", Kind::Number),
 ];
+
+/// What a function that is called in a loop to make one takes.
+const MAKES: [(&str, Kind); 3] = [("x0", Kind::Number), ("x1", Kind::List), ("x2", Kind::Map)];
 
 /// The statements of program `seed`: dropping any of the last ones leaves a
 /// program.
@@ -191,6 +198,48 @@ fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kin
     out.push(format!(
         "pull with{k}(f, {listed}) {{\nsnuff f({listed})\n}}"
     ));
+    out.push(maker(g, k, takes, gives));
+}
+
+/// The function `make{k}`, which makes one that takes what the family's do, for
+/// a loop to call. Most often nobody writes again what the new one captures.
+fn maker(g: &mut Gen, k: u64, takes: &[Kind], gives: Kind) -> String {
+    let (names, listed) = params(takes);
+    let mut own: Names = MAKES.map(|(name, kind)| (name.to_string(), kind)).to_vec();
+    let mut lines = Vec::new();
+    for _ in 0..g.rng.below(4) {
+        lines.push(match g.rng.below(6) {
+            0 => g.step(&mut own, Kind::Any),
+            1 => g.change(&own, 1),
+            n => {
+                g.locals += 1;
+                let name = format!("v{}", g.locals);
+                let kind = [Kind::Number, Kind::Number, Kind::Text, Kind::Any][n as usize - 2];
+                let line = format!("stick {name} = {}", g.value(kind, &own, 2));
+                own.push((name, kind));
+                line
+            }
+        });
+    }
+    let reach: Names = names.iter().cloned().chain(own.clone()).collect();
+    let made = |g: &mut Gen| format!("pack({listed}) => {}", g.value(gives, &reach, 2));
+    lines.push(match g.rng.below(8) {
+        // One on each of two ways, and one whose captured variable changes.
+        0 => {
+            let (one, two) = (made(g), made(g));
+            format!("if {} {{\nsnuff {one}\n}}\nsnuff {two}", g.truth(&own, 1))
+        }
+        1 => {
+            let gives = g.value(gives, &reach, 1);
+            format!("snuff pack({listed}) {{\nx0 = x0 + 1\nsnuff {gives}\n}}")
+        }
+        2 => {
+            let own = body(g, reach.clone(), gives, false);
+            format!("snuff pack({listed}) {{\n{own}\n}}")
+        }
+        _ => format!("snuff {}", made(g)),
+    });
+    format!("pull make{k}(x0, x1, x2) {{\n{}\n}}", lines.join("\n"))
 }
 
 /// A function that takes a family, a list, a map and a number of turns, and
@@ -198,7 +247,9 @@ fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kin
 /// that one of the functions it calls writes.
 fn work(g: &mut Gen, k: u64, takes: &[Kind], gives: Kind, caught: bool, around: bool) -> String {
     let held = HELD.join("\n");
-    let loops = turns(g, "n", takes, gives, caught).replace("with2(", &format!("with{k}("));
+    let loops = turns(g, "n", takes, gives, caught)
+        .replace("with2(", &format!("with{k}("))
+        .replace("make2(", &format!("make{k}("));
     let first = "stick h = fs[0]\nroll k = fs[fs.len() - 1]";
     match around {
         false => format!(
@@ -242,7 +293,7 @@ fn statement(g: &mut Gen, takes: &[Kind], gives: Kind, depth: u32) -> String {
     .map(|(name, kind)| (name.to_string(), kind))
     .to_vec();
     let call = call(g, &names, takes);
-    match g.rng.below(20) {
+    match g.rng.below(25) {
         0..=8 => match gives {
             Kind::Number => format!("t = {call}"),
             _ => format!("v = {call}"),
@@ -285,13 +336,40 @@ fn statement(g: &mut Gen, takes: &[Kind], gives: Kind, depth: u32) -> String {
             g.truth(&names, 1),
             g.one_of(&["break", "continue"])
         ),
+        18 | 19 => format!("k = {}", made(g, &names)),
+        20 => format!("fs[i % fs.len()] = {}", made(g, &names)),
+        21 | 22 => {
+            let args = args(g, &names, takes);
+            format!("v = {}({args})", made(g, &names))
+        }
         _ => g.change(&names, 1),
     }
+}
+
+/// A function that is made here.
+fn made(g: &mut Gen, names: &Names) -> String {
+    let takes = MAKES.map(|(_, kind)| match (g.rng.below(25), kind) {
+        (0, _) => g.value(Kind::Any, names, 1),
+        (1..=13, Kind::Number) => g.whole(names),
+        _ => g.value(kind, names, 1),
+    });
+    format!("make2({})", takes.join(", "))
 }
 
 /// A call through a value, with arguments of the kinds its functions take, or
 /// now and then others, or one too many.
 fn call(g: &mut Gen, names: &Names, takes: &[Kind]) -> String {
+    let args = args(g, names, takes);
+    match g.rng.below(12) {
+        0..=4 => format!("h({args})"),
+        5 | 6 => format!("k({args})"),
+        7 | 8 => format!("fs[i % fs.len()]({args})"),
+        9 => format!("with2(h, {args})"),
+        _ => format!("with2(fs[i % fs.len()], {args})"),
+    }
+}
+
+fn args(g: &mut Gen, names: &Names, takes: &[Kind]) -> String {
     let mut args: Vec<String> = takes
         .iter()
         .map(|kind| match (g.rng.below(25), kind) {
@@ -303,12 +381,5 @@ fn call(g: &mut Gen, names: &Names, takes: &[Kind]) -> String {
     if g.rng.chance(2) {
         args.push("1".to_string());
     }
-    let args = args.join(", ");
-    match g.rng.below(12) {
-        0..=4 => format!("h({args})"),
-        5 | 6 => format!("k({args})"),
-        7 | 8 => format!("fs[i % fs.len()]({args})"),
-        9 => format!("with2(h, {args})"),
-        _ => format!("with2(fs[i % fs.len()], {args})"),
-    }
+    args.join(", ")
 }

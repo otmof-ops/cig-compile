@@ -213,6 +213,7 @@ mod tests {
             small: BTreeMap::new(),
             bare: BTreeMap::new(),
             through: BTreeMap::new(),
+            names: crate::names::Names::default(),
             captured: Vec::new(),
         }
     }

@@ -216,6 +216,30 @@ impl Emit<'_> {
     ) -> Result<bool, String> {
         let (pc, next, otherwise) = (d.pc, d.pc + d.width, here.otherwise);
         let f = here.call.f();
+        // A check of a value's type by its name ([`crate::names`]): what it
+        // comes to is known from the type, so its comparison is a constant
+        // or the one way on, and nothing is written for what stands in front
+        // of it.
+        if let Some(named) = here.call.flow().names.at(pc).copied() {
+            if pc != named.last {
+                return Ok(true);
+            }
+            let row = here.call.types.before(pc);
+            let holds = typed::checked(f, here.call.flow(), d, row);
+            let holds = holds.ok_or("a check of no known type in a call in place")?;
+            let Some(jumps) = named.jumps(d, holds) else {
+                let v = b.ins().iconst(types::I64, i64::from(holds));
+                here.set(b, d.a, Opd::Bool(v));
+                return Ok(true);
+            };
+            here.settle(b);
+            let on = match jumps {
+                true => here.target(d)?,
+                false => here.block(next)?,
+            };
+            b.ins().jump(on, &[]);
+            return Ok(false);
+        }
         // The second operand: a register, or a constant.
         let second = |b: &mut Builder, here: &mut Here<'_>| match d.op {
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {

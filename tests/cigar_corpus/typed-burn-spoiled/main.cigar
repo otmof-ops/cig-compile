@@ -1,0 +1,23 @@
+strength medium
+
+record P { x: Float, n: Int }
+
+pull bend(p: Any) {
+  p.n = "three"
+}
+
+pull weight(ps: List<P>) -> Int {
+  roll w = 0
+  for p in ps {
+    w = w + p.n
+  }
+  snuff w
+}
+
+roll ps: List<P> = [P { x: 1.5, n: 1 }, P { x: 2.5, n: 2 }, P { x: 4.0, n: 3 }]
+burn {
+  fs.mkdir(path.join("out", "w${weight(ps)}"))
+  bend(ps[2])
+  fs.mkdir(path.join("out", "w${weight(ps)}"))
+}
+exhale "not reached"

@@ -154,6 +154,13 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         for r in reads(d, f) {
             set(&mut uses[i], r);
         }
+        // The comparison of a check of a value's type reads that value's
+        // tag as machine code ([`crate::names`]): the bytecode's reads the
+        // name `type_of` made of it.
+        let asked = flow.names.ended_at(*pc).and_then(|named| named.of.reg());
+        if let Some(r) = asked {
+            set(&mut uses[i], r);
+        }
         let w = writes(d);
         // These write on one of their ways out only (the turn taken,
         // the item found): on the other the register is what it was.
