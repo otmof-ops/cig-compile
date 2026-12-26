@@ -898,7 +898,8 @@ in one line on standard error.
 
 What it compiles is held to the tree-walker by the differential suite,
 which runs every script warmed (`cig cherry warm`, then `cig run`) where
-native code loads: [how it works](how-it-works.md#the-differential-suite).
+native code loads, on Linux, macOS and Windows:
+[how it works](how-it-works.md#the-differential-suite).
 
 ## Exit codes
 

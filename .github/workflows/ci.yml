@@ -77,9 +77,10 @@ jobs:
             test_oses='["ubuntu-latest"]'
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
-          # both Linux systems (`typed`, `calls`), three more on the Linux ones (`checks`,
-          # `placed`, `cigar`), one (`counted`) on ubuntu-latest alone, and one (`all`) on
-          # macos-latest, so that a run starts five macOS jobs and no more.
+          # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
+          # `warmed-random`), three more on the Linux ones (`checks`, `placed`, `cigar`), one
+          # (`counted`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a run
+          # starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -90,7 +91,8 @@ jobs:
                    ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "cigar")}),
                    (select(. == "ubuntu-latest") | {os: ., part: "counted"})
                  elif startswith("windows") then
-                   {os: ., part: "scripts", lints: true}, ({os: ., part: ("generated", "typed", "calls")})
+                   {os: ., part: "scripts", lints: true},
+                   ({os: ., part: ("generated", "typed", "calls", "warmed", "warmed-random")})
                  else
                    {os: ., part: "scripts", lints: true}, {os: ., part: "generated"}
                  end]')
@@ -128,6 +130,13 @@ jobs:
   #              forgets to free changes nothing a script prints: only the count says so;
   #   cigar      on both Linux systems, every program of the CigarScript this pins, under `cigar run`
   #              and compiled by both back ends (tests/cigar_corpus.rs), in place of the suite;
+  #   warmed     on Windows, every script the warmed way and no program run (`DIFF_WARMED=only`):
+  #              `cig cherry warm` and then `cig run` in the home that left, with native code
+  #              that comes in the middle of a run besides (`DIFF_LATE`). A leg of its own
+  #              because Windows' runners are plentiful and its `scripts` leg took 20 minutes of
+  #              its 40 before there was a warmed row;
+  #   warmed-random  on Windows, the same for the generated programs that have native code: the
+  #              typed ones, the ones that nest and the ones that call;
   #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
@@ -137,6 +146,43 @@ jobs:
   # Between them the legs run every case: `scripts` sets no seed and no filter, so it runs all
   # that is not generated; the others set seeds and filter on `random/`, which every generated
   # program's name holds. The legs are `changes`' `test_legs`.
+  #
+  # The warmed way (a script's native code kept in the tin by `cig cherry warm`, and what hangs on
+  # it) runs wherever cig keeps and loads native code: Linux and macOS on both processors, Windows
+  # on x86-64 (otmof-ops/cig-script#349). Which of its rows run on which system:
+  #
+  #                             Linux   Windows                    macos-15-intel   macos-latest
+  #   warmed, every script      yes     yes (`warmed`)             yes (`scripts`)  yes (`all`)
+  #   warmed, generated         yes     typed, nested, called;     no               no
+  #                                     not the plain ones
+  #                                     (`warmed-random`)
+  #   code that comes in a run  yes     yes, with both of those    no               no
+  #   (`DIFF_LATE`)
+  #   left to warm itself       yes     when cig does              when cig does    when cig does
+  #   from a profile, and by    yes     no                         no               no
+  #   two back ends
+  #
+  # Why a row is left out where it is:
+  #   - A Mac has to show that its system loads and runs what is, byte for byte, the machine code
+  #     Linux runs (cig-script's decision 0024). Every script warmed shows that: a warmed run goes
+  #     through the tin's loader, which a program's own section does not. The generated programs
+  #     warmed, and code that comes while a script runs, try the code and the runtime around it,
+  #     which Linux's legs and Windows' do; they are left out on the Macs for their time. The
+  #     account runs five macOS jobs at once for everything it owns, so no job is added there:
+  #     macos-15-intel's `generated` took 47 of its 60 minutes before there was a warmed row.
+  #   - Windows has to show the same and its own besides: how its exceptions pass frames of
+  #     native code and where its stack ends. So it runs the warmed way on every script and on
+  #     the generated programs that have native code, and has code come in the middle of both.
+  #     The plain random programs (`generated`) are left out for their time: one takes seven
+  #     times as long as a typed one, and the three kinds that are run are the ones made for
+  #     native code: arithmetic in typed functions, calls that nest, functions that call.
+  #   - A script left to warm itself needs a cig that starts a compiler by itself on that system.
+  #     The suite asks cig (five runs of a script of its own) and says in its log which it found;
+  #     the rows come with the pinned cig that brings them, and no leg has to change for it.
+  #   - Builds from a profile (`DIFF_PROFILE`) and a second back end (`DIFF_BACKENDS`) multiply
+  #     every native build. They hold the compiler's choices, which do not differ by system.
+  #
+  # A leg that is to run warmed rows fails where none ran (`warmed`, in the suite's step).
   test:
     name: test (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
@@ -257,6 +303,11 @@ jobs:
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:60 DIFF_THROUGH_RANDOM=1:60 ;;
+            warmed) export DIFF_WARMED=only ;;
+            warmed-random)
+              export DIFF_WARMED=only DIFF_FILTER=random/
+              export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60
+              ;;
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
@@ -297,8 +348,48 @@ jobs:
           # whether that system loads and runs it, and the Macs are the slowest of the machines.
           bodies=every-checked,every
           if [ "$RUNNER_OS" = macOS ]; then bodies=every-checked; fi
+          # Which of the warmed way's rows this leg runs (the table above the job). Unset, the
+          # suite runs all of them wherever native code loads, which is what the Linux legs do.
+          # `warmed_floor` is how many scripts have to load native code in a warmed run here.
+          warmed_floor=
+          case "$RUNNER_OS:$PART" in
+            Linux:*) ;;
+            # Windows: the warmed way in two legs of its own, which run no program and so build
+            # none again with a body for every function; no warmed row in the others.
+            Windows:warmed) bodies=; warmed_floor=30 ;;
+            Windows:warmed-random) bodies=; warmed_floor=50 ;;
+            Windows:*) export DIFF_WARMED=0 ;;
+            # macos-15-intel: every script warmed, beside its programs; nothing else of the way.
+            macOS:scripts) export DIFF_LATE=0; warmed_floor=30 ;;
+            macOS:generated) export DIFF_WARMED=0 ;;
+            # macos-latest: the suite as it was, and then every script warmed (below).
+            macOS:all) export DIFF_WARMED=0 ;;
+          esac
           # DIFF_AUDIT holds each store those builds leave out to the frame.
           DIFF_AUDIT=1 DIFF_BODIES="$bodies" CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release "${features[@]}" --test differential 2>&1 | tee suite.log
+          # The warmed way has floors of its own in the suite where no filter is set. Under a
+          # filter it has none; and a leg whose warmed rows were left out altogether (a switch
+          # that is misread, a system the suite stops taking for one that loads native code)
+          # would pass on what is left. The suite's last line says how many scripts loaded
+          # native code in a warmed run: a leg that is to run warmed rows holds that to a floor.
+          warmed() { # LOG LEAST
+            local n
+            n=$(sed -nE 's/^differential: .*; [0-9]+ scripts warmed, ([0-9]+) loaded, .*/\1/p' "$1" | tail -1)
+            echo "${n:-no count of} scripts loaded native code in a warmed run ($1)"
+            if [ -z "$n" ] || [ "$n" -lt "$2" ]; then
+              echo "::error::${n:-no count of} scripts loaded native code in a warmed run, and at least $2 should ($1)"
+              exit 1
+            fi
+          }
+          if [ -n "$warmed_floor" ]; then warmed suite.log "$warmed_floor"; fi
+          # macos-latest has one leg for the whole suite: every script warmed is a second run of
+          # it, with no generated program (no seed is set for it) and no program run.
+          if [ "$RUNNER_OS:$PART" = macOS:all ]; then
+            env -u DIFF_RANDOM -u DIFF_TYPED_RANDOM -u DIFF_NESTED_RANDOM -u DIFF_CALLED_RANDOM \
+              DIFF_WARMED=only DIFF_LATE=0 CIGSCRIPT_SRC="$PWD/cigscript-src" \
+              cargo test --release --test differential 2>&1 | tee suite-warmed.log
+            warmed suite-warmed.log 30
+          fi
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
           # count the programs that have one. A generated program that nests or calls now and then

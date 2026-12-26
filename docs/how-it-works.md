@@ -435,8 +435,9 @@ the other way round.
 typed entries (a function compiled whole for a row of argument types)
 and its planned loops once, with [`cig-cherry`](commands.md#cig-cherry),
 and keeps them in cig's tin, where every later `cig run` of the script
-loads them. Where native code loads (Linux on x86-64 and aarch64) the
-suite runs every script that way as well: `cig cherry warm` in a home
+loads them. Where native code loads (Linux and macOS on x86-64 and
+aarch64, Windows on x86-64) the suite runs every script that way as
+well: `cig cherry warm` in a home
 laid out for the case, with this build's `cig-cherry` first on its
 `PATH`, then every run of the case as `cig run` on its default engine
 in that home, put back as `warm` left it before each run. A warmed run
@@ -500,7 +501,9 @@ passes and all three floors must fail, which is how the floors are
 seen to fail.
 
 **Left to warm itself.** A script's own runs have it compiled
-(otmof-ops/cig-script#339): wherever the warmed way runs, each program
+(otmof-ops/cig-script#339): wherever the warmed way runs and cig starts
+a compiler by itself (the suite asks cig, with five runs of a script of
+its own, and its log says where it starts none), each program
 of the checkout's `bench/compute` is also run five times in one home
 that starts empty, with nothing asked of it but `cig run`, each run
 waiting for what it leaves behind (`CIG_AUTO_LOWER=wait`,

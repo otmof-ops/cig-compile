@@ -127,9 +127,16 @@ fn next_stop(before: u64, stop: u64, each: u64) -> (u64, u64) {
 /// real one's path, and what the real one is asked.
 const AS_THE_COMPILER: &str = "--as-the-compiler";
 
+/// The file beside a launcher that is this binary under another name
+/// (Windows), which names the real compiler.
+#[cfg(not(unix))]
+const REAL_COMPILER: &str = "the-real-compiler";
+
 /// A `cig-cherry` in `folder` that gives every function a body
-/// ([`as_the_compiler`]).
-fn every(tools: &Tools, folder: &Path) {
+/// ([`as_the_compiler`]): on Unix a line of shell that starts this binary
+/// with [`AS_THE_COMPILER`] and the real compiler's path.
+#[cfg(unix)]
+fn every(tools: &Tools, folder: &Path) -> std::path::PathBuf {
     std::fs::create_dir_all(folder).expect("a folder for the compiler");
     let me = std::env::current_exe().expect("this binary");
     let script = format!(
@@ -140,13 +147,66 @@ fn every(tools: &Tools, folder: &Path) {
     let (at, new) = (folder.join("cig-cherry"), folder.join("new"));
     // Renamed in, so that it is never open for writing when it is started.
     std::fs::write(&new, script).expect("the compiler's launcher");
-    // These rows are made where native code loads, which is on Linux.
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     std::fs::rename(&new, &at).expect("the compiler's launcher in its place");
+    folder.to_path_buf()
+}
+
+/// [`every`] where the system starts no line of shell (Windows): the
+/// launcher is this binary itself under the compiler's name: a second name
+/// for the same file, in a folder beside it, so that it is on its volume
+/// and nothing is copied. It is one for every case and made once a run of
+/// the suite; one left by an earlier build of the suite is another file
+/// and is made again. cig starts a compiler with an empty environment and
+/// with its own arguments, so what tells this binary that it is the
+/// launcher is its name, and what tells it the real compiler is a file
+/// beside it ([`REAL_COMPILER`]).
+#[cfg(not(unix))]
+fn every(tools: &Tools, _folder: &Path) -> std::path::PathBuf {
+    static MADE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let me = std::env::current_exe().expect("this binary");
+        let folder = me
+            .parent()
+            .expect("this binary's folder")
+            .join("late-launcher");
+        std::fs::create_dir_all(&folder).expect("a folder for the compiler");
+        let real = tools.cherry.to_str().expect("the compiler's path as text");
+        std::fs::write(folder.join(REAL_COMPILER), real).expect("the real compiler's path");
+        let at = folder.join(format!("cig-cherry{}", std::env::consts::EXE_SUFFIX));
+        let stamp = |file: &Path| {
+            let meta = std::fs::metadata(file).ok()?;
+            Some((meta.len(), meta.modified().ok()?))
+        };
+        if stamp(&at).is_none() || stamp(&at) != stamp(&me) {
+            let _ = std::fs::remove_file(&at);
+            if std::fs::hard_link(&me, &at).is_err() {
+                std::fs::copy(&me, &at).expect("the compiler's launcher");
+            }
+        }
+        folder
+    })
+    .clone()
+}
+
+/// The real compiler's path, where this binary was started under the
+/// compiler's name with [`REAL_COMPILER`] beside it.
+#[cfg(not(unix))]
+fn named_as_the_compiler() -> Option<std::ffi::OsString> {
+    let me = std::env::current_exe().ok()?;
+    if me.file_stem()? != "cig-cherry" {
+        return None;
+    }
+    let real = std::fs::read_to_string(me.parent()?.join(REAL_COMPILER)).ok()?;
+    Some(real.into())
+}
+
+#[cfg(unix)]
+fn named_as_the_compiler() -> Option<std::ffi::OsString> {
+    None
 }
 
 /// This binary was started as [`every`]'s compiler: ask the real one, with a
@@ -154,10 +214,15 @@ fn every(tools: &Tools, folder: &Path) {
 /// its section under the plan's rule. `None` where it was started as the suite.
 pub fn as_the_compiler() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    if args.next()? != AS_THE_COMPILER {
-        return None;
-    }
-    let real = args.next().expect("the real compiler's path");
+    let real = match named_as_the_compiler() {
+        Some(real) => real,
+        None => {
+            if args.next()? != AS_THE_COMPILER {
+                return None;
+            }
+            args.next().expect("the real compiler's path")
+        }
+    };
     let asked: Vec<_> = args.collect();
     let makes = asked
         .first()
@@ -181,6 +246,25 @@ pub fn as_the_compiler() -> Option<ExitCode> {
     };
     std::io::stdout().write_all(&said).expect("standard output");
     Some(ExitCode::from(code.unwrap_or(1)))
+}
+
+/// The `PATH` `cig cherry warm` is given to find [`every`]'s compiler: its
+/// folder first. On Unix the system's two folders follow, as they always
+/// did here; the launcher asks `PATH` for nothing. Elsewhere what follows
+/// is the `PATH` there is, by the system's own rule for joining one.
+fn path_with(launcher: &Path) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        let mut path = launcher.to_path_buf().into_os_string();
+        path.push(":/usr/bin:/bin");
+        path
+    }
+    #[cfg(not(unix))]
+    {
+        let rest = std::env::var_os("PATH").unwrap_or_default();
+        let all = std::iter::once(launcher.to_path_buf()).chain(std::env::split_paths(&rest));
+        std::env::join_paths(all).expect("a PATH with the launcher's folder first")
+    }
 }
 
 /// What one run came to, all of it compared.
@@ -213,10 +297,10 @@ pub fn native_code_comes_at_any_step(
         return;
     };
     let (work, home) = (root.join("work"), root.join("home"));
-    let (stats, launcher) = (root.join("late-stats"), root.join("late-cherry"));
+    let stats = root.join("late-stats");
     let recorded = root.join("late.cigprof");
     let left = root.join("late-left");
-    every(tools, &launcher);
+    let launcher = every(tools, &root.join("late-cherry"));
     // `cig` in this case's sandbox, as a user runs it.
     let cig = || {
         let mut c = Command::new(&tools.cig);
@@ -255,9 +339,7 @@ pub fn native_code_comes_at_any_step(
         (sandbox.lay_out)();
         let mut c = cig();
         as_a_user_runs_it(&mut c, case);
-        let mut path = launcher.clone().into_os_string();
-        path.push(":/usr/bin:/bin");
-        c.env("PATH", path).args(["cherry", "warm"]);
+        c.env("PATH", path_with(&launcher)).args(["cherry", "warm"]);
         if let Some(at) = profile {
             c.arg("--profile").arg(at);
         }
