@@ -1,0 +1,23 @@
+# A call of a pull that has a loop the call never comes to: a body the call does not begin in. Built with the body and without it (the trial switch), the difference is what having a body costs a call.
+pull w(q, n) {
+  roll k = n
+  if n < 0 {
+    for j in 0..3 {
+      k += j
+    }
+  }
+  snuff k
+}
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  w(xs, i)
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f

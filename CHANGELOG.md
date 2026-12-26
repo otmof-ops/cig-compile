@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A typed function's straight code has its calls written in place** (#171;
+  decision 0022, section 4). With no run seen, a call outside a loop was always
+  a carried call, so a function such as a ray tracer's `hit` (three calls of
+  small functions on records and no loop) got no machine code at all. Where a
+  `.cigar` file's declared types give the function a record, the plan now
+  weighs those calls as the callee's instructions, as it does with a run's
+  profile. A function no declared type reaches, and every `.cig` script, is
+  planned as before.
+  - The systems set's ray-tracer runs in 0.66 of the instructions and 0.78 of
+    the cycles; its machine code grows from 16 KB to 106 KB. Of 46 other
+    programs measured one changes (1,824 bytes, the same speed).
+  - The plan's cost figures were measured again on this generator
+    (`docs/research/data/plan-costs`, "Measured on 2026-12-26"). None is
+    changed: the one that is far off, `view`, cannot move alone.
 - **A `.cigar` file's declared types reach the back end, as guesses that are
   checked** (otmof-ops/cig-script#339, steps C2 and C3; #34, S5; decision
   0022). A program a build makes has no runs behind it, so its machine code

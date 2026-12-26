@@ -696,6 +696,14 @@ pub(crate) struct Asked {
     /// of functions with a call in their straight code, and machine code
     /// for each would be read at every start.
     pub seen: bool,
+    /// The function's operands are declared (a profile of declared types
+    /// has a record in it): the calls of its straight code are written in
+    /// place as with [`Asked::seen`]. The records say what the callee is
+    /// compiled from, so the call's weight is the body's; they do not say
+    /// how often the function runs, and a function with no record is
+    /// planned as with no profile (measured on 2026-12-26: ray-tracer's
+    /// `hit` and `trace`, 0.659 of the plan without it).
+    pub told: bool,
 }
 
 /// A function's plan.
@@ -1092,7 +1100,7 @@ fn loops(
     // What a line's calls can be ([`Asked::seen`]).
     let of_a_line = |class: &BTreeMap<u32, Class>| {
         let mut class = class.clone();
-        if !asked.seen {
+        if !asked.seen && !asked.told {
             let calls = class.values_mut();
             for call in calls.filter(|c| matches!(c, Class::Placed(_))) {
                 *call = Class::CallIndex;
@@ -2437,6 +2445,7 @@ mod tests {
             straight: false,
             carry: true,
             seen: false,
+            told: false,
         };
         plan(
             Rule::Loops,
@@ -2450,6 +2459,46 @@ mod tests {
             f.instrs.len() as u32,
             asked,
         )
+    }
+
+    /// The plan of a function that is not the top level: forty `add`s
+    /// with a call in place among them, and a `ret`.
+    fn a_line_with_a_call_in_place(seen: bool, told: bool) -> How {
+        let mut instrs = vec![Instr::abc(Op::ADD, 1, 1, 1); 41];
+        instrs.push(Instr::abc(Op::RET, 1, 0, 0));
+        let f = top_level(instrs);
+        let flow = flow::flow(&f).expect("flows");
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let weight = Weight {
+            native: 30,
+            interp: 300,
+            quiet: true,
+        };
+        let mut class: BTreeMap<u32, Class> = (0u32..41).map(|pc| (pc, Class::Sure)).collect();
+        class.insert(20, Class::Placed(weight));
+        class.insert(41, Class::Exit);
+        let asked = Asked {
+            straight: true,
+            carry: true,
+            seen,
+            told,
+        };
+        let held = Held {
+            guards: &BTreeMap::new(),
+            unheld: &class,
+        };
+        plan(Rule::Loops, &flow, &code, &class, &held, 42, asked).how(20)
+    }
+
+    #[test]
+    fn a_lines_call_is_in_place_where_a_run_or_a_declared_type_says_what_it_is() {
+        // With no profile nothing says how often the function runs: the
+        // call is carried.
+        assert_eq!(a_line_with_a_call_in_place(false, false), How::Stretch);
+        // A run's profile, or a declared profile's record in the
+        // function: the call is the callee's instructions.
+        assert_eq!(a_line_with_a_call_in_place(true, false), How::Native);
+        assert_eq!(a_line_with_a_call_in_place(false, true), How::Native);
     }
 
     #[test]

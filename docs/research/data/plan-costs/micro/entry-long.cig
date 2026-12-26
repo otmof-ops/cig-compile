@@ -1,0 +1,20 @@
+# A call of a pull of twenty operations on numbers, from a loop the VM runs: with typed entries alone (CIGCOMPILE_BODIES=none) against stage b, what a call into an entry costs and saves. `callf` is the same with a callee of one line.
+pull long(n) {
+  roll k = n + 1
+  k = k + n - 3 + n - 3 + n - 3 + n - 3
+  k = k + n - 3 + n - 3 + n - 3 + n - 3
+  snuff k
+}
+roll t = 0
+roll a = 0
+roll s = ""
+roll u = "u"
+roll m = {k: 1, u: 2}
+roll xs = [1, 2, 3, 4]
+roll b = {x: 1, y: 2}
+roll f = 7.5
+for i in 0..100000 {
+  t += 1
+  a = long(i)
+}
+exhale t, a, s, u, m.len(), xs.len(), b.x, f
