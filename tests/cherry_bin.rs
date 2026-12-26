@@ -698,7 +698,8 @@ fn built(script: &str, source: &str) -> (Vec<u8>, Vec<u8>) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let mut f = std::fs::File::open(at.join(script)).unwrap();
+    let program = format!("{script}{}", std::env::consts::EXE_SUFFIX);
+    let mut f = std::fs::File::open(at.join(program)).unwrap();
     let program = cigscript::program::read(&mut f)
         .expect("the program reads")
         .expect("a program");
