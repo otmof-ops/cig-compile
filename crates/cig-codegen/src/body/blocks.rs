@@ -79,6 +79,12 @@ impl Emit<'_> {
         }
     }
 
+    /// The map whose block is at `at` has no entry.
+    pub(super) fn has_no_entry(&self, b: &mut Builder, at: Value) -> Value {
+        let entries = b.ins().load(types::I64, at, LEN);
+        b.ins().icmp_imm_s(IntCC::Equal, entries, 0)
+    }
+
     /// One holder more of the block at `at`.
     fn share(&mut self, b: &mut Builder, at: Value) {
         let holders = b.ins().load(types::I64, at, COUNT);

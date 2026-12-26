@@ -3061,7 +3061,8 @@ impl Emit<'_> {
             let reg = b.ins().iconst(types::I32, i64::from(r));
             let given = self.helper(b, is.asked_with(), self.reg_sig, &[reg]);
             let was = (view.first(b), view.of(b));
-            self.has_to_hold(b, pc, given, was, have);
+            let held = (self.tag(b, r), self.bits(b, r));
+            self.has_to_hold(b, pc, (is, held), given, was, have);
         }
         b.switch_to_block(ask);
         b.set_cold_block(ask);
@@ -3091,7 +3092,8 @@ impl Emit<'_> {
         if self.mode == Mode::Audited {
             let reg = b.ins().iconst(types::I32, i64::from(r));
             let given = self.helper(b, is.asked_with(), self.reg_sig, &[reg]);
-            self.as_the_runtime_has_it(b, pc, given, view);
+            let held = (self.tag(b, r), at);
+            self.as_the_runtime_has_it(b, pc, (is, held), given, view);
         }
         view
     }
@@ -3789,7 +3791,8 @@ impl Emit<'_> {
                 .ins()
                 .icmp_imm_s(IntCC::Equal, got, i64::from(is.answer()));
             let was = (view.first(b), view.of(b));
-            self.has_to_hold(b, d.pc, found, was, have);
+            let held = self.what_lies_at(b, at);
+            self.has_to_hold(b, d.pc, (is, held), found, was, have);
             self.defect(b, lost, d.pc);
         }
         b.switch_to_block(ask);
@@ -3828,7 +3831,8 @@ impl Emit<'_> {
             let found = b
                 .ins()
                 .icmp_imm_s(IntCC::Equal, got, i64::from(is.answer()));
-            self.as_the_runtime_has_it(b, pc, found, view);
+            let held = self.what_lies_at(b, at);
+            self.as_the_runtime_has_it(b, pc, (is, held), found, view);
         }
         view
     }
@@ -3955,57 +3959,66 @@ impl Emit<'_> {
         (self.mode == Mode::Audited).then(|| b.create_block())
     }
 
+    /// The tag of the value at `at`, and the block it points to if it does.
+    fn what_lies_at(&self, b: &mut Builder, at: Value) -> (Value, Value) {
+        let tag = b.ins().load(types::I8, at, value::TAG as i32);
+        (tag, b.ins().load(ADDRESS, at, value::PAYLOAD as i32))
+    }
+
     /// In [`Mode::Audited`], where machine code read a view by itself: the
     /// runtime was asked for it too and answered `given`. The body stops with
-    /// `Defect(pc)` unless that is `view`.
+    /// `Defect(pc)` unless that is `view` ([`Emit::has_to_hold`]).
     fn as_the_runtime_has_it(
         &mut self,
         b: &mut Builder,
         pc: u32,
+        of: (Is, (Value, Value)),
         given: Value,
         view: (Value, Value),
     ) {
         let have = b.create_block();
-        self.has_to_hold(b, pc, given, view, have);
+        self.has_to_hold(b, pc, of, given, view, have);
         b.switch_to_block(have);
     }
 
     /// The end of such a block: the runtime answered `given`, and it goes
     /// on in `have` when that is a view and the one that `was` kept, and
-    /// stops with `Defect(pc)` when it is not.
+    /// stops with `Defect(pc)` when it is not. What it was asked of is a list
+    /// or a map (`is`), as a value of this tag and this block.
+    ///
+    /// The runtime has no place to give of a field in a map with no entry.
+    /// Machine code has the map's shape in view all the same: no site knows a
+    /// field of it, so nobody reads where it says the first one lies.
     fn has_to_hold(
         &mut self,
         b: &mut Builder,
         pc: u32,
+        (is, (tag, block)): (Is, (Value, Value)),
         given: Value,
-        was: (Value, Value),
+        (first, of): (Value, Value),
         have: Block,
     ) {
-        let lost = b.create_block();
-        self.still_in_view(b, given, was, lost);
-        b.ins().jump(have, &[]);
-        self.defect(b, lost, pc);
-    }
-
-    /// In [`Mode::Audited`]: the runtime was asked again for what machine
-    /// code took to be in view, and answered `found`. To `lost` unless it
-    /// gave a view, and the same one.
-    fn still_in_view(
-        &mut self,
-        b: &mut Builder,
-        found: Value,
-        (first, of): (Value, Value),
-        lost: Block,
-    ) {
+        let (gave, none, lost) = (b.create_block(), b.create_block(), b.create_block());
+        b.ins().brif(given, gave, none);
+        b.switch_to_block(gave);
         let (now, now_of) = self.given(b);
         let same = b.ins().icmp(IntCC::Equal, now, first);
         let same_of = b.ins().icmp(IntCC::Equal, now_of, of);
         let both = b.ins().band(same, same_of);
-        let none = b.ins().iconst(types::I8, 0);
-        let ok = b.ins().select(found, both, none);
-        let on = b.create_block();
-        b.ins().brif(ok, on, lost);
-        b.switch_to_block(on);
+        b.ins().brif(both, have, lost);
+        b.switch_to_block(none);
+        match is {
+            Is::List => {
+                b.ins().jump(lost, &[]);
+            }
+            Is::Map => {
+                let is_map = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::MAP));
+                self.only_if(b, is_map, lost);
+                let is_empty = self.has_no_entry(b, block);
+                b.ins().brif(is_empty, have, lost);
+            }
+        }
+        self.defect(b, lost, pc);
     }
 
     /// Fill `bad`: the body stops with `Defect(pc)`.

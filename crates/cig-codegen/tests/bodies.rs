@@ -6388,6 +6388,28 @@ mod runs {
         }
     }
 
+    /// An object with no field has a shape, which machine code finds, and no
+    /// place a field lies at for the runtime to give. No site knows a field of
+    /// it, so each one is the runtime's, and an audited body goes on.
+    #[test]
+    fn an_object_with_no_field_is_no_defect() {
+        for mode in EACH {
+            let (code, rows) = load(&sum_fields(), Rule::Loops, mode);
+            let empty = Value::record(cigscript::shape::Entries::new());
+            assert_ne!(shape_of(&empty), cigscript::shape::NONE);
+            // Two turns: the second finds it in view, where a mode keeps views.
+            let mut frame = summing_fields(empty, Value::Int(0), 2);
+            let read = (1, Some((6, Value::Int(3))));
+            let mut host = Recording {
+                quick_returns: vec![read.clone(), (1, None), read, (1, None)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(10), "{mode:?}");
+            assert_eq!(host.quick_calls, [6, 8, 6, 8], "{mode:?}");
+        }
+    }
+
     #[test]
     fn what_a_field_form_does_not_cover_is_the_runtimes_and_then_the_interpreters() {
         let (code, rows) = load(&sum_fields(), Rule::Loops, Mode::Promoted);
