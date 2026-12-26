@@ -954,10 +954,9 @@ fn suite() {
     // The typed programs are what holds native code to the tree-walker.
     // A build that stopped making any would leave them comparing stage b
     // twice, and this suite passing: where native code can be had, most
-    // of them must have had some.
-    if native_loads_here()
-        && std::env::var_os("DIFF_AS").is_none()
-        && tally.typed_native * 2 < tally.typed
+    // of them must have had some. That is wherever a program loads native
+    // code, which is more than where a warmed script does.
+    if NATIVE_HERE && std::env::var_os("DIFF_AS").is_none() && tally.typed_native * 2 < tally.typed
     {
         tally.failed.push(format!(
             "stage c: {} of the {} typed programs had native code, and most of them should",
@@ -2461,10 +2460,14 @@ enum Way<'a> {
 }
 
 /// Where a program loads native code, so `--stage c` is not refused:
-/// Linux on x86-64 and aarch64 (`native_arch` in `src/build.rs`).
-const NATIVE_HERE: bool = cfg!(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+/// Linux and macOS on x86-64 and aarch64, and Windows on x86-64
+/// (`native_arch` in `src/build.rs`).
+const NATIVE_HERE: bool = cfg!(any(
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_arch = "x86_64", windows)
 ));
 
 /// The compiler's test builds `DIFF_BODIES` names: what
@@ -3651,7 +3654,9 @@ fn which(program: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Whether native code loads on this machine: Linux, on x86-64 and aarch64.
+/// Whether a script's kept native code loads on this machine, which is
+/// what a warmed run uses: Linux, on x86-64 and aarch64. A compiled
+/// program's loads on more ([`NATIVE_HERE`]).
 fn native_loads_here() -> bool {
     cfg!(all(
         target_os = "linux",

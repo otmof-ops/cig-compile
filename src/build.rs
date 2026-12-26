@@ -494,12 +494,21 @@ pub fn native_of(
 }
 
 /// The machine native code is compiled for, when a program for `triple`
-/// can load it: Linux on x86-64 and aarch64.
+/// can load it: Linux on x86-64 and aarch64, and Windows and macOS on
+/// x86-64. It is the compiler's side of what the runtime says for its own
+/// target (`cig_native::loader::LOADS`): the same systems, by their
+/// triples. The code is the same bytes for a processor whatever the
+/// system, since it is made for one calling convention a processor
+/// (`cig_native::loader::CONVENTION`).
+///
+/// Not yet: aarch64 on Windows, which has no loader.
 pub fn native_arch(triple: &str) -> Option<cig_native::Arch> {
     let linux = triple.contains("-linux-");
+    let windows = triple.contains("-pc-windows-");
+    let macos = triple.ends_with("-apple-darwin");
     match triple.split('-').next() {
-        Some("x86_64") if linux => Some(cig_native::Arch::X86_64),
-        Some("aarch64") if linux => Some(cig_native::Arch::Aarch64),
+        Some("x86_64") if linux || windows || macos => Some(cig_native::Arch::X86_64),
+        Some("aarch64") if linux || macos => Some(cig_native::Arch::Aarch64),
         _ => None,
     }
 }
@@ -600,7 +609,7 @@ impl NoNative {
     pub fn said(&self) -> String {
         match self {
             NoNative::Target { triple } => {
-                format!("native code is built for Linux on x86-64 and aarch64, not for {triple}")
+                format!("native code is built for Linux and macOS on x86-64 and aarch64 and for Windows on x86-64, not for {triple}")
             }
             NoNative::Runtime {
                 path,
@@ -1602,6 +1611,37 @@ mod tests {
         assert_eq!(stages_said(""), "no stage");
     }
 
+    /// Native code is made for the targets the runtime loads it on, and
+    /// for the processor of each: x86-64 on Linux, Windows and macOS,
+    /// aarch64 on Linux.
+    #[test]
+    fn native_code_is_made_for_the_targets_that_load_it() {
+        use cig_native::Arch;
+        for (triple, arch) in [
+            ("x86_64-unknown-linux-musl", Some(Arch::X86_64)),
+            ("x86_64-unknown-linux-gnu", Some(Arch::X86_64)),
+            ("aarch64-unknown-linux-musl", Some(Arch::Aarch64)),
+            ("x86_64-pc-windows-msvc", Some(Arch::X86_64)),
+            ("x86_64-pc-windows-gnu", Some(Arch::X86_64)),
+            ("x86_64-apple-darwin", Some(Arch::X86_64)),
+            ("aarch64-apple-darwin", Some(Arch::Aarch64)),
+            ("aarch64-pc-windows-msvc", None),
+            ("universal2-apple-darwin", None),
+            ("armv7-unknown-linux-musleabihf", None),
+            ("x86_64-unknown-freebsd", None),
+            ("", None),
+        ] {
+            assert_eq!(native_arch(triple), arch, "{triple}");
+        }
+        // Every target cigcompile builds for is one of the two.
+        for target in crate::runtime::TARGETS {
+            let made = native_arch(target.triple).is_some();
+            let said = target.triple.starts_with("x86_64-") && !target.triple.contains("freebsd")
+                || target.triple.starts_with("aarch64-") && !target.triple.contains("-windows-");
+            assert_eq!(made, said, "{}", target.triple);
+        }
+    }
+
     /// With no flag: stage `c` only where the target loads native code
     /// and the runtime runs it, stage `b` everywhere else.
     #[test]
@@ -1611,8 +1651,13 @@ mod tests {
             ("aarch64-unknown-linux-gnu", "abc", Stage::C),
             ("x86_64-unknown-linux-musl", "ab", Stage::B),
             ("armv7-unknown-linux-musleabihf", "abc", Stage::B),
-            ("aarch64-apple-darwin", "abc", Stage::B),
-            ("x86_64-pc-windows-msvc", "abc", Stage::B),
+            ("aarch64-apple-darwin", "abc", Stage::C),
+            ("x86_64-pc-windows-msvc", "abc", Stage::C),
+            ("x86_64-pc-windows-gnu", "abc", Stage::C),
+            ("x86_64-apple-darwin", "abc", Stage::C),
+            ("x86_64-pc-windows-msvc", "ab", Stage::B),
+            ("aarch64-pc-windows-msvc", "abc", Stage::B),
+            ("universal2-apple-darwin", "abc", Stage::B),
             ("x86_64-unknown-freebsd", "abc", Stage::B),
             // A runtime that reads another bytecode runs stage a alone.
             ("x86_64-unknown-linux-musl", "a", Stage::A),
@@ -1652,15 +1697,15 @@ mod tests {
             ", or leave out --stage c for a stage b program, the best this runtime runs"
         ));
         // A target without native code: no runtime helps, and none is named.
-        let mac = crate::runtime::target(Some("aarch64-apple-darwin")).unwrap();
+        let arm = crate::runtime::target(Some("aarch64-pc-windows-msvc")).unwrap();
         let none = NoNative::Target {
-            triple: mac.triple.to_string(),
+            triple: arm.triple.to_string(),
         };
-        assert_eq!(none.a_way_to_native(mac, "abc"), None);
-        let hint = none.hint(mac, "abc");
+        assert_eq!(none.a_way_to_native(arm, "abc"), None);
+        let hint = none.hint(arm, "abc");
         assert!(
             hint.starts_with(
-                "leave out --stage c: a build for aarch64-apple-darwin makes a stage b program"
+                "leave out --stage c: a build for aarch64-pc-windows-msvc makes a stage b program"
             ) && !hint.contains("--runtime")
                 && !hint.contains("fetch"),
             "{hint}"
