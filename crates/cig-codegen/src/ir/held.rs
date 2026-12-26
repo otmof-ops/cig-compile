@@ -1237,6 +1237,48 @@ fn by_hand() -> Vec<Vec<Function>> {
         b.ins().return_(&[sum, floats]);
     }
     all.push(vec![caller.0.finish(), called.finish()]);
+    // A value lies in the frame over a call, and one way out gives it back:
+    // its word is free there. On the way whose code lies behind that one's it
+    // is the value's home as before, and what is saved over a call there has
+    // a word of its own.
+    let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    {
+        let first = called.create_block();
+        let params = called.take_params(first);
+        called.switch_to_block(first);
+        let word = called.ins().load(I64, params[0], arena::INTS.start);
+        let both = called.ins().iadd(word, params[1]);
+        let both = called.ins().imul_imm_s(both, 31);
+        called.ins().return_(&[both]);
+    }
+    let mut caller = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    {
+        let b = &mut caller;
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        let (out, on) = (b.create_block(), b.create_block());
+        let kept = b.ins().imul_imm_s(params[1], 1_000_003);
+        let one = b.ins().call(func, &[params[0], params[1]])[0];
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[2], 0);
+        b.ins().brif(c, out, on);
+        b.switch_to_block(out);
+        b.ins().return_(&[kept]);
+        b.switch_to_block(on);
+        let saved = b.ins().imul_imm_s(one, 7);
+        let two = b.ins().call(func, &[params[0], saved])[0];
+        let sum = b.ins().iadd(two, saved);
+        let sum = b.ins().imul_imm_s(sum, 5);
+        let sum = b.ins().iadd(sum, kept);
+        b.ins().return_(&[sum]);
+    }
+    all.push(vec![caller.finish(), called.finish()]);
     all.extend(short_lives());
     all
 }

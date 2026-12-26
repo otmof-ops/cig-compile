@@ -1046,6 +1046,9 @@ impl Making<'_> {
         self.turns = self.regions.of[block.index()] != 0;
         self.cut(May::Run);
         self.held = 0;
+        // What the last step of another block freed was free there. Here the
+        // word may be some value's.
+        self.freed.clear();
         // Whoever comes here by another way has other flags.
         self.told = None;
         if block != self.known.order[0] {

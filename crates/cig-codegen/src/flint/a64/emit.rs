@@ -989,6 +989,9 @@ impl Making<'_> {
     fn block(&mut self, block: Block, next: Option<Block>) -> Result<(), Defect> {
         self.starts[block.index()] = self.asm.words.len();
         self.held = 0;
+        // What the last step of another block freed was free there. Here the
+        // word may be some value's.
+        self.freed.clear();
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
