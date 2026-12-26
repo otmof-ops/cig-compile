@@ -28,9 +28,10 @@
 # name, on either machine. It was a report until twelve pull requests in a row had
 # passed it on both (2026-12-24 and 25) and the rows of that file came from these
 # runners: a ratio between the tree-walker, the VM and native code is not the same on
-# another CPU (aarch64 rows have `arch`). Nightly and by hand the whole set runs, and ends red when a line is
-# unexplained. How a row is written is at the head of `bench/auto.toml`; the samples it
-# is written from are in the run's own artifact (`auto-main.json`, `auto-release.json`).
+# another CPU (aarch64 rows have `arch`). Nightly and by hand the whole set runs, and
+# ends red when a line is unexplained. How a row is written is at the head of
+# `bench/auto.toml`; the samples it is written from are in the run's own artifact
+# (`auto-main.json`, `auto-release.json`).
 #
 # Two legs, in one job a machine, on one musl build of this tree (as a
 # release is built):

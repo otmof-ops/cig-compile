@@ -1121,7 +1121,8 @@ fn by_hand() -> Vec<Vec<Function>> {
         let made: Vec<Value> = (1..WAYS + 1)
             .map(|n| {
                 let v = b.ins().imul_imm_s(all, 2 * n + 1);
-                b.ins().store(v, params[0], arena::INTS.start + 8 * n as i32);
+                b.ins()
+                    .store(v, params[0], arena::INTS.start + 8 * n as i32);
                 v
             })
             .collect();
