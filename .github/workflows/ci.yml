@@ -76,10 +76,10 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), five more on both Linux
-          # systems (`checks`, `typed`, `calls`, `placed`, `cigar`), one (`counted`) on
-          # ubuntu-latest alone, and one (`all`) on macos-latest, so that a run starts five macOS
-          # jobs and no more.
+          # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
+          # both Linux systems (`typed`, `calls`), three more on the Linux ones (`checks`,
+          # `placed`, `cigar`), one (`counted`) on ubuntu-latest alone, and one (`all`) on
+          # macos-latest, so that a run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -89,6 +89,8 @@ jobs:
                    {os: ., part: "checks", lints: true},
                    ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "cigar")}),
                    (select(. == "ubuntu-latest") | {os: ., part: "counted"})
+                 elif startswith("windows") then
+                   {os: ., part: "scripts", lints: true}, ({os: ., part: ("generated", "typed", "calls")})
                  else
                    {os: ., part: "scripts", lints: true}, {os: ., part: "generated"}
                  end]')
@@ -113,9 +115,10 @@ jobs:
   #   generated  the suite on the generated programs alone (100 random, 100 typed, 60 that nest,
   #              60 that call functions on numbers), the way differential-random.yml runs a
   #              night's;
-  #   typed      on both Linux systems the typed ones, which their `generated` leaves out: every
-  #              native build is made there by two back ends, and one leg with both kinds took 33
-  #              minutes on one runner and ran into its limit of 40 on the next;
+  #   typed      on both Linux systems and on Windows the typed ones, which their `generated`
+  #              leaves out: on Linux every native build is made by two back ends, and one leg with
+  #              both kinds took 33 minutes on one runner and ran into its limit of 40 on the next;
+  #              on Windows all four kinds together took the suite alone 22 minutes;
   #   calls      and the ones that nest and that call, for the same reason;
   #   placed     on both Linux systems the ones that call functions on lists and maps, and through
   #              values: they try native code that is left in the middle of a call, where it loads;
@@ -249,7 +252,7 @@ jobs:
             scripts) ;;
             generated)
               export DIFF_FILTER=random/ DIFF_RANDOM=1:100
-              if [ "$RUNNER_OS" != Linux ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
+              if [ "$RUNNER_OS" = macOS ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
               ;;
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
@@ -289,8 +292,13 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=own,cranelift
           fi
+          # On macOS one more build of each stage c program and not two: the machine code is
+          # byte for byte what Linux's is (cig-script's decision 0024), so what is asked there is
+          # whether that system loads and runs it, and the Macs are the slowest of the machines.
+          bodies=every-checked,every
+          if [ "$RUNNER_OS" = macOS ]; then bodies=every-checked; fi
           # DIFF_AUDIT holds each store those builds leave out to the frame.
-          DIFF_AUDIT=1 DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release "${features[@]}" --test differential 2>&1 | tee suite.log
+          DIFF_AUDIT=1 DIFF_BODIES="$bodies" CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release "${features[@]}" --test differential 2>&1 | tee suite.log
           # Under a filter the suite has no floor on its rows, and a filter that matched nothing
           # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
           # count the programs that have one. A generated program that nests or calls now and then
@@ -302,7 +310,7 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
           }
           case "$PART" in
-            generated) compared random 100; [ "$RUNNER_OS" = Linux ] || compared typed-random 100 ;;
+            generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
             placed) compared placed-random 50; compared through-random 50 ;;
