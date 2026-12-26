@@ -1027,9 +1027,59 @@ impl Making<'_> {
                 Step::Params(_) | Step::Param(..) | Step::To(_) => Ok(()),
             };
             done.map_err(|what| format!("step {at}, {step:?}: {what}"))?;
+            #[cfg(test)]
+            self.books_are_right()
+                .map_err(|what| format!("behind step {at}, {step:?}: {what}"))?;
         }
         #[cfg(test)]
         self.all_uses_done(block)?;
+        Ok(())
+    }
+
+    /// What the state says of itself is so, behind each step: how many values
+    /// a register has, which words of the frame nothing has, that a value is
+    /// there once and only for as long as it is used, and that no two
+    /// variables' words are in one register. A count that is wrong by one is
+    /// no wrong code yet. It is found here at the first function that has it,
+    /// and by what comes of it at one in millions.
+    #[cfg(test)]
+    fn books_are_right(&self) -> Result<(), Defect> {
+        let values = &self.state.values;
+        for (r, count) in self.state.count.iter().enumerate() {
+            let is = |e: &&Entry| e.at == At::Register(r as Any);
+            let there = values.iter().filter(is).count();
+            if there != usize::from(*count) {
+                return Err(format!("register {r} has {there} values and not {count}"));
+            }
+        }
+        let free: Vec<i32> = [&self.state.free[..], &self.freed[..]].concat();
+        for (n, word) in free.iter().enumerate() {
+            if free[..n].contains(word) {
+                return Err(format!("the word {word} of the frame is free twice"));
+            }
+            if let Some(e) = values.iter().find(|e| e.home == *word) {
+                return Err(format!("the word {word} is free and the home of {:?}", e.v));
+            }
+        }
+        for (n, e) in values.iter().enumerate() {
+            if values[..n].iter().any(|x| x.v == e.v) {
+                return Err(format!("{:?} is there twice", e.v));
+            }
+            if self.left(e.v) == 0 {
+                return Err(format!("{:?} is kept, and nobody uses it", e.v));
+            }
+            let At::Variable(var) = e.at else {
+                continue;
+            };
+            let together = |x: &&Entry| {
+                matches!(x.at, At::Variable(other) if other != var
+                    && self.kept(var).is_some()
+                    && self.kept(other) == self.kept(var))
+            };
+            if let Some(x) = values[..n].iter().find(together) {
+                return Err(format!("{:?} and {:?} are in one register", x.v, e.v));
+            }
+        }
         Ok(())
     }
 
