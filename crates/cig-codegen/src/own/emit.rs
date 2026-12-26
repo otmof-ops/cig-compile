@@ -1120,8 +1120,14 @@ impl Making<'_> {
             }
         }
         let mut moves = Vec::new();
-        for (var, r) in &new.kept {
+        for (n, (var, r)) in new.kept.iter().enumerate() {
             if needed(self, *var) {
+                // Of the variables that have one register there, one is
+                // asked for at the most.
+                let other = |(x, s): &(Variable, Any)| s == r && needed(self, *x);
+                if new.kept[..n].iter().any(other) {
+                    return Err(format!("{var:?} and another are asked for in one register"));
+                }
                 moves.push((*r, self.variable(*var)));
             }
         }
@@ -1206,7 +1212,16 @@ impl Making<'_> {
             }
             match entry.at {
                 At::Register(_) => {}
-                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {}
+                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {
+                    // Nor was a variable written that has its register here.
+                    let kept = self.kept(var);
+                    let shares = |x: &Variable| kept.is_some() && self.kept(*x) == kept;
+                    if self.known.changed[to.index()].iter().any(shares) {
+                        return Err(format!(
+                            "{var:?} has a register with a variable that one way wrote"
+                        ));
+                    }
+                }
                 At::Home if everywhere => {}
                 _ => {
                     let from = self.place(v)?;
@@ -1645,6 +1660,19 @@ impl Making<'_> {
             }
         }
         if let Some(r) = kept {
+            // Variables whose lives never meet may have this register
+            // together (`own::loops`). Then nothing of another one is in it
+            // any more, but what is written now, where this is its last use.
+            let last = self.left(v) == 1;
+            let another = |e: &Entry| {
+                let its = matches!(e.at, At::Variable(x) if x != var && self.kept(x) == Some(r));
+                its && self.left(e.v) > 0 && !(e.v == v && last)
+            };
+            if self.state.values.iter().any(another) {
+                return Err(format!(
+                    "{var:?} is written to a register that a value of another variable is in"
+                ));
+            }
             let from = self.place(v)?;
             if from != register(r) {
                 self.move_any(r, from)?;

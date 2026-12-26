@@ -49,6 +49,9 @@ pub(super) struct Folded {
     /// How many writes went before a question.
     #[allow(dead_code)] // asked by a test
     pub early: usize,
+    /// How many values that a block took are a variable's.
+    #[allow(dead_code)] // asked by a test
+    pub taken: usize,
 }
 
 /// How many operations are remembered: what is asked again is asked soon.
@@ -157,6 +160,7 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
         constants: this.constants,
         f: out,
         early: 0,
+        taken: 0,
     };
     (folded, this.idle)
 }
@@ -489,6 +493,7 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut parts, mut before, mut after) = (0, 0, 0, 0);
+        let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
         let stores = |f: &Function| {
             let is = |at: &usize| matches!(f.step(*at).0, Step::Op(Op::SlotStore(..)));
@@ -497,6 +502,13 @@ mod tests {
         for f in (0..400).flat_map(random::unit) {
             let folded = folded(&f);
             early += folded.early;
+            taken += folded.taken;
+            // But for the first block's, nothing is taken behind them.
+            let first = folded.f.filled().next();
+            let still = folded.f.filled().filter(|block| Some(*block) != first);
+            takes += still
+                .map(|block| folded.f.takes(block).len())
+                .sum::<usize>();
             parts += parted(f.clone()).blocks() - f.blocks();
             before += f.len();
             after += folded.f.len();
@@ -505,6 +517,9 @@ mod tests {
         }
         println!("{early} writes early, {parts} parts more, {before} steps are {after}");
         println!("{slots} stores to slots are {left}");
+        println!("{taken} values that a block took are variables, {takes} are not");
+        assert!(taken > 200, "{taken}");
+        assert_eq!(takes, 0);
         assert!(4 * left < 3 * slots, "{left} of {slots}");
         assert!(early > 200, "{early}");
         assert!(parts > 400, "{parts}");
