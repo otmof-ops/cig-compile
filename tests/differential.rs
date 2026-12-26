@@ -1077,9 +1077,17 @@ fn suite() {
                 self_floors.ran,
                 "counted steps in native code or ran a typed entry in their fifth run",
             ),
+            // Where the native code is plainly faster nothing has to be drawn, and
+            // on a slow machine that can be so for every program (a Mac with an
+            // Intel processor, twice). That a script that goes on goes both ways
+            // is held by its own row ([`row_of_a_trial`]).
             (
                 left.both,
-                self_floors.both,
+                if cfg!(target_os = "linux") {
+                    self_floors.both
+                } else {
+                    0
+                },
                 "then ran with their native code and without it, to be timed both ways",
             ),
         ] {
@@ -4330,7 +4338,7 @@ fn differs_from_the_tree_walker(
 /// The row of the runs a script went on for because its first ones had not
 /// decided ([`TRIAL_RUNS`]), where it did: each is held to `reference` as
 /// those are, on the VM, and one that found native code found it with
-/// nothing refused.
+/// nothing refused. A script that went on to the last of them went both ways.
 fn row_of_a_trial(
     script: &str,
     reference: &RunSeen,
@@ -4355,6 +4363,9 @@ fn row_of_a_trial(
         }
     }
     let native = trial.iter().filter(|r| !r.stats.is_empty()).count();
+    if trial.len() >= TRIAL_RUNS && (native == 0 || native == trial.len()) {
+        wrong.push("nothing was decided, and every run went the same way".to_string());
+    }
     Some((
         format!("{script} timed with its native code and without it runs as before"),
         wrong.is_empty(),
@@ -4846,6 +4857,12 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
         )
     );
     assert_eq!(why, "3 runs more, 2 of them with native code:\n");
+    let one_way = vec![native.clone(); TRIAL_RUNS];
+    let (_, same, why) = row(&one_way).expect("a row");
+    assert!(!same && why.contains("went the same way"), "{why}");
+    let mut last = one_way.clone();
+    last[TRIAL_RUNS - 1] = on_vm(said("7\n"));
+    assert!(row(&last).expect("a row").1);
     let counts = counts_of_a_script_left_alone(&good(), &trial);
     assert_eq!((counts.tried, counts.both), (1, 1));
     let counts = counts_of_a_script_left_alone(&good(), &trial[..1]);
