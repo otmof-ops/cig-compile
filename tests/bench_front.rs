@@ -1377,11 +1377,11 @@ fn auto_timed_runs_start_no_compiler() {
     any(
         all(target_os = "linux", not(target_env = "musl")),
         not(all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "macos"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))
     ),
-    ignore = "needs native code (Linux on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+    ignore = "needs native code (Linux or macOS on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: on Linux run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
 )]
 fn auto_counts_the_state_that_was_timed() {
     let s = Sandbox::new();
@@ -1495,11 +1495,11 @@ fn the_same_program_at(from: &Path, to: &Path) {
     any(
         all(target_os = "linux", not(target_env = "musl")),
         not(all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "macos"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))
     ),
-    ignore = "needs native code (Linux on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
+    ignore = "needs native code (Linux or macOS on x86-64 or aarch64) and a runtime beside the compiler a plain build takes: on Linux run with --target x86_64-unknown-linux-musl (auto-gate.yml does)"
 )]
 fn auto_puts_cig_cherry_in_the_run_sides_home() {
     let s = Sandbox::new();
