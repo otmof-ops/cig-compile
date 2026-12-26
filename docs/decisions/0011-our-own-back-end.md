@@ -152,9 +152,22 @@ One machine is finished before the next is begun. That is what the studies of ot
 
   An emulator cannot say how fast it is, and forgives two things a processor does not: a stack pointer that is not on sixteen bytes, and code that is run before the instruction cache knows of it. So it is made where it is asked for, CI runs it on an ARM machine beside Cranelift's from here on, and section 9's gates decide the switch: `ci/back-ends.py` measures them, and the workflow `back-end-gate.yml` runs it on an ARM machine.
 
+- **Straight code keeps registers too** (2026-12-26, both machines). Section 4's pass gave registers to loops alone, and the code in no loop read each variable from the stack in every block. A processor that hands a store's value to the next load for nothing hides that, and others do not: on an ARM machine three programs that are one long chain of sums took 1.07 to 1.15 of Cranelift's time. A variable that eight blocks in no loop use, for each place the function can be entered at, has a register there now, one that a call leaves as it was and no loop has for another variable. The three take 0.97 to 0.98 of Cranelift's time on that machine and 0.79 to 0.93 of what they took on an Intel one; what has no such code runs the instructions it ran.
+
 ### 9. The gates are #144's
 
-Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them: [0016](0016-our-own-on-x86-64.md). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+Correct, fast, quick to compile, complete. On a target where one of them fails Cranelift stays the default. x86-64 Linux has passed them ([0016](0016-our-own-on-x86-64.md)). After a switch `--backend cranelift` stays for as long as the suites run it, and it is what a user can fall back to.
+
+**aarch64 Linux passes three of the four** (2026-12-26). It is correct: the suites with both back ends on every row, and 289,500,000 units of random functions in 21 CPU hours on an ARM machine, none different. It is quick to compile: 0.60 of Cranelift's time over 64 scripts, for 0.86 of the code. It is complete. It is not fast enough on every processor:
+
+| our own of Cranelift's time | programs | faster | same | slower | mean |
+|---|---:|---:|---:|---:|---:|
+| Neoverse N2, built | 62 | 37 | 25 | 0 | 0.957 |
+| Neoverse N2, warmed | 62 | 36 | 26 | 0 | 0.956 |
+| Neoverse V3, built | 64 | 33 | 26 | 5 | 0.969 |
+| Neoverse V3, warmed | 64 | 32 | 25 | 7 | 0.975 |
+
+On the newer one `nbody` takes 1.21 of the time, and the others 1.03 to 1.07. One turn of its loop writes 81 words to the stack where Cranelift's code writes 8: section 4 gives a register to one variable for a whole loop, so one that lives for a few instructions has none. The newer processor gets through more instructions at once, so what waits for memory is more of its time. Cranelift stays the default on aarch64 until such variables have registers.
 
 **What would make us stop**: if O3d's code is not under half of Cranelift's size, or O3c's is slower than Cranelift's on the compute set after its own loops have been looked at, this record is opened again before O4.
 

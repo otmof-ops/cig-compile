@@ -1,0 +1,24 @@
+strength medium
+
+record P { x: Float, n: Int }
+
+pull scaled(p: P, k: Float) -> Float {
+  snuff p.x * k
+}
+
+pull bend(p: Any) {
+  p.x = "wide"
+}
+
+roll ps: List<P> = [P { x: 1.5, n: 1 }, P { x: 2.5, n: 2 }, P { x: 4.0, n: 3 }]
+roll t = 0.0
+roll k = 0
+while k < 9 {
+  if k == 7 {
+    bend(ps[2])
+  }
+  t = t + scaled(ps[k % 3], 2.0)
+  k = k + 1
+  exhale t
+}
+exhale "not reached"

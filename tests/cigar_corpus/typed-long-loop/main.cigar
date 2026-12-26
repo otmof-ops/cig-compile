@@ -1,0 +1,22 @@
+strength medium
+
+pull total(xs: List<Int>, ws: List<Float>) -> Float {
+  roll sum = 0
+  roll w = 0.0
+  roll i = 0
+  while i < xs.len() {
+    sum = sum + xs[i]
+    w = w + ws[i] * 2.0
+    i = i + 1
+  }
+  snuff w + sum * 1.0
+}
+
+roll xs: List<Int> = []
+roll ws: List<Float> = []
+for i in 0..3000 {
+  xs.push(i)
+  ws.push(i * 0.5)
+}
+exhale total(xs, ws)
+exhale total(xs, ws)

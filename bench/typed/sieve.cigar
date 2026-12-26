@@ -1,0 +1,28 @@
+strength medium
+
+# Sieve of Eratosthenes: index writes into a big list, with its type written.
+stick n = 300000
+roll is: List<Bool> = []
+for i in 0..(n + 1) {
+  is.push(true)
+}
+is[0] = false
+is[1] = false
+roll p = 2
+while p * p <= n {
+  if is[p] {
+    roll m = p * p
+    while m <= n {
+      is[m] = false
+      m += p
+    }
+  }
+  p += 1
+}
+roll c = 0
+for b in is {
+  if b {
+    c += 1
+  }
+}
+exhale c

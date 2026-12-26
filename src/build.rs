@@ -74,6 +74,10 @@ pub struct Counted {
     /// The top level is one of them: it has a loop, and none of its
     /// loops would run faster as native code.
     pub top_weighed: bool,
+    /// How many functions have a body with a guess from a declared type
+    /// (decision 0022): the functions the program's section `guesses`
+    /// holds a record of that have a body.
+    pub guessed: usize,
 }
 
 /// Which functions a build gives a body, how a body keeps its registers,
@@ -85,6 +89,25 @@ pub struct Bodies {
     /// The back end that was asked for. Without one it is the one that is
     /// taken for the machine the code is for ([`BackEnd::auto`]).
     pub by: Option<BackEnd>,
+    /// What a `.cigar` file declares is compiled as guesses
+    /// ([`cigcompile::declared`]). `CIGCOMPILE_DECLARED=0` turns it off,
+    /// for the compiler's own tests and measurements: the program is then
+    /// the one the lowered text alone gives.
+    pub declared: bool,
+}
+
+/// What a build's machine code is guessed from, beside what the generator
+/// proves.
+#[derive(Clone, Copy)]
+pub enum Guesses<'a> {
+    /// Nothing: a `.cig` script, and a `.cigar` file with nothing declared.
+    None,
+    /// What a `.cigar` file declares, as its checker gives it
+    /// (`cigarscript::prepare::Prepared::types`).
+    Declared(&'a [cigarscript::prepare::TypeRow]),
+    /// The profile a program carries in its section `guesses`: what
+    /// `verify` compiles the program again with.
+    Kept(&'a cig_codegen::Profile),
 }
 
 impl Bodies {
@@ -110,7 +133,13 @@ impl Bodies {
             Ok("every-audited") => (Rule::Every, Mode::Audited),
             _ => (Rule::Loops, Mode::Promoted),
         };
-        Bodies { rule, mode, by }
+        let declared = std::env::var("CIGCOMPILE_DECLARED").map_or(true, |v| v != "0");
+        Bodies {
+            rule,
+            mode,
+            by,
+            declared,
+        }
     }
 
     /// The rule a section was built with, the back end its program's record
@@ -300,6 +329,10 @@ pub struct Native {
     pub counted: Counted,
     /// What made it.
     pub by: BackEnd,
+    /// The profile the bodies were guessed from, as its bytes: the
+    /// program's section `guesses`. `None` where no guess came of what
+    /// was declared, and the code is then what no profile gives.
+    pub guesses: Option<Vec<u8>>,
 }
 
 /// The bytecode and the native code of a stage `c` program: the script
@@ -311,12 +344,21 @@ pub struct Native {
 /// bodies from the bytecode itself, and the section names that module
 /// by its hash. `section` is empty when nothing was compiled; `why`
 /// then says why no row of argument types got an entry, one by one.
+///
+/// `guesses` is what the bodies are guessed from (decision 0022). What a
+/// `.cigar` file declares becomes a profile of the module
+/// ([`cigcompile::declared::profile`]) and the bodies are compiled from
+/// it, each guess behind its compare. Where no function with a body has
+/// a record in that profile, the section is compiled with no profile and
+/// none is kept: a program says it was guessed from something only where
+/// it was.
 pub fn native_of(
     source: &str,
     file: &str,
     opt: u8,
     arch: cig_native::Arch,
     bodies: Bodies,
+    guesses: Guesses<'_>,
 ) -> Result<(Vec<u8>, Native), NotB> {
     let said = |d: cigscript::diagnostics::Diagnostic| NotB {
         what: d.message,
@@ -348,12 +390,39 @@ pub fn native_of(
     // The generator's own defects are errors it returns; a panic under it
     // (Cranelift's) is one too, and is said as one.
     let by = bodies.by.unwrap_or(BackEnd::auto(arch));
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let to = cig_codegen::For { arch, by };
-        cig_codegen::script_section(&lowered, to, bodies.rule, bodies.mode)
-    }))
-    .map_err(|_| bug("the code generator panicked".to_string()))?
-    .map_err(|e| bug(e.to_string()))?;
+    let compiled_from = |profile: Option<&cig_codegen::Profile>| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let to = cig_codegen::For { arch, by };
+            // The only profile a build compiles from is one of declared
+            // types (what a `.cigar` file says, or what a program keeps of
+            // it), which is no run's.
+            cig_codegen::script_section_declared(&lowered, to, bodies.rule, bodies.mode, profile)
+        }))
+        .map_err(|_| bug("the code generator panicked".to_string()))?
+        .map_err(|e| bug(e.to_string()))
+    };
+    let mut profile = match guesses {
+        Guesses::None => None,
+        Guesses::Declared(rows) => cigcompile::declared::profile(rows, &lowered.bytes),
+        Guesses::Kept(kept) => Some(kept.clone()),
+    };
+    let mut made = compiled_from(profile.as_ref())?;
+    // The functions with a body that the profile holds a record of.
+    let guessed_in = |made: &cig_codegen::ScriptSection, profile: &cig_codegen::Profile| {
+        let with_body: BTreeSet<u32> = made.section.bodies.iter().map(|b| b.func).collect();
+        let recorded = profile.functions.iter();
+        recorded.filter(|f| with_body.contains(&f.index)).count()
+    };
+    let mut guessed = profile.as_ref().map_or(0, |p| guessed_in(&made, p));
+    if guessed == 0 && matches!(guesses, Guesses::Declared(_)) && profile.is_some() {
+        // What was declared reaches no body: the code is the one no
+        // profile gives, and the program keeps none.
+        profile = None;
+        made = compiled_from(None)?;
+    }
+    if profile.is_none() {
+        guessed = 0;
+    }
     let index = &made.index;
     // The functions with a body, by their index in the module.
     let with_body: BTreeSet<u32> = made.section.bodies.iter().map(|b| b.func).collect();
@@ -399,6 +468,7 @@ pub fn native_of(
         bytes: made.section.code.len(),
         weighed,
         top_weighed,
+        guessed,
     };
     let section = match made.section.entries.is_empty() && made.section.bodies.is_empty() {
         true => Vec::new(),
@@ -407,10 +477,18 @@ pub fn native_of(
             .to_bytes()
             .map_err(|e| bug(format!("the native section is not one: {e}")))?,
     };
+    let guesses = match &profile {
+        Some(p) => Some(
+            p.to_bytes()
+                .map_err(|e| bug(format!("the guesses are not a profile: {e}")))?,
+        ),
+        None => None,
+    };
     let native = Native {
         section,
         counted,
         by,
+        guesses,
     };
     Ok((lowered.bytes, native))
 }
@@ -736,8 +814,14 @@ pub fn stage_of(
     opts: &Options,
     target: &Target,
     runs: &Runs,
+    declared: &[cigarscript::prepare::TypeRow],
 ) -> Result<Staged, i32> {
     let bodies = Bodies::made_by(opts.backend);
+    // What a `.cigar` file declares, as guesses for the native code.
+    let guesses = match bodies.declared && !declared.is_empty() {
+        true => Guesses::Declared(declared),
+        false => Guesses::None,
+    };
     let a = |note: Option<String>| Staged {
         stage: Stage::A,
         bytecode: None,
@@ -798,7 +882,7 @@ pub fn stage_of(
             let arch = native
                 .as_ref()
                 .map_err(|why| no_stage_c(ctx, &job.file, why, target))?;
-            match native_of(source, &file, opts.opt, *arch, bodies) {
+            match native_of(source, &file, opts.opt, *arch, bodies, guesses) {
                 Err(n) => Err(refused(&n, Stage::C)),
                 Ok((code, native)) if native.section.is_empty() => {
                     // No loop of the top level got native code (there
@@ -840,7 +924,8 @@ pub fn stage_of(
                 Ok(arch) => Some(*arch),
                 Err(_) => native_arch(target.triple),
             };
-            let compiled = arch.map(|arch| native_of(source, &file, opts.opt, arch, bodies));
+            let compiled =
+                arch.map(|arch| native_of(source, &file, opts.opt, arch, bodies, guesses));
             match (compiled, native) {
                 // Native code, on a runtime that runs it.
                 (Some(Ok((code, made))), Ok(_)) if !made.section.is_empty() => Ok(c(code, made)),
@@ -1047,7 +1132,9 @@ pub struct Made<'a> {
 /// format 2, its record's `stage`, `opt`, `target` and `own_flags` filled,
 /// at stage `b` and `c` the `bytecode` section beside `source`, at
 /// stage `c` the `native` section after it, with `backend`, the name of
-/// what made that, and last the `written` section of a script that was
+/// what made that, before it the `guesses` section where the code was
+/// guessed from what a `.cigar` file declares (with `guessed`, how many
+/// functions), and last the `written` section of a script that was
 /// lowered from another file.
 pub fn program_bytes(
     job: &Job,
@@ -1079,6 +1166,23 @@ pub fn program_bytes(
             bytes: code.clone(),
         });
     }
+    if let Some(guesses) = made.staged.native.as_ref().and_then(|n| n.guesses.as_ref()) {
+        // What the native code was guessed from, for `verify` to compile
+        // it again. Nothing that runs the program reads it.
+        b.sections.push(Section {
+            id: program::GUESSES_SECTION.to_string(),
+            version: cig_native::profile::FORMAT,
+            encoding: program::Encoding::Stored,
+            required: false,
+            bytes: guesses.clone(),
+        });
+    }
+    b.guessed = made
+        .staged
+        .native
+        .as_ref()
+        .map(|n| n.counted.guessed as u32)
+        .filter(|n| *n > 0);
     if let Some(native) = &made.staged.native {
         b.sections.push(Section {
             id: program::NATIVE_SECTION.to_string(),
@@ -1147,7 +1251,7 @@ pub fn build(
         .inspect_err(|_| {
             progress(serde_json::json!({"event": "failed", "script": job.file}));
         })?;
-        let (source, cigar_warnings, places) = match lowered {
+        let (source, cigar_warnings, places, types) = match lowered {
             Some(p) => {
                 // What cigar's check found is said here, on every build and
                 // before the question about full, in the order `cigar run`
@@ -1156,9 +1260,9 @@ pub fn build(
                 if runtime.is_some() && p.strength == cigarscript::features::Strength::Full {
                     experience_asked(job, &mut asked)?;
                 }
-                (p.source, Some(p.warnings), p.places)
+                (p.source, Some(p.warnings), p.places, p.types)
             }
-            None => (as_written.clone(), None, None),
+            None => (as_written.clone(), None, None, Vec::new()),
         };
         let check = |ctx: &Ctx, job: &Job, source: &str| match &cigar_warnings {
             // cigar's check read the lowered text through cig's own already,
@@ -1208,7 +1312,7 @@ pub fn build(
             // a program built before it carried one does not have).
             &match &cigar_warnings {
                 Some(_) => format!(
-                    "{} as written {}, with its places",
+                    "{} as written {}, with its places and its types",
                     hex::encode(Sha256::digest(source.as_bytes())),
                     hex::encode(Sha256::digest(as_written.as_bytes()))
                 ),
@@ -1304,7 +1408,7 @@ pub fn build(
             return Err(exit::USAGE);
         }
         let staged = phase(&job.file, "bytecode", || {
-            stage_of(ctx, job, &source, &opts, target, runs)
+            stage_of(ctx, job, &source, &opts, target, runs, &types)
         })
         .inspect_err(|_| {
             progress(serde_json::json!({"event": "failed", "script": job.file}));
@@ -1386,7 +1490,7 @@ fn say(ctx: &Ctx, b: &Built, target: &Target, runtime: &Runtime) {
                 "sha256": b.sha256,
                 "written": b.written,
                 "stage": b.stage.map(Stage::as_str),
-                "native": b.native.as_ref().map(|n| serde_json::json!({"compiled": n.compiled, "left": n.left, "why": n.why, "top": n.top, "bodies": n.bodies, "typed": n.typed, "bytes": n.bytes, "weighed": n.weighed})),
+                "native": b.native.as_ref().map(|n| serde_json::json!({"compiled": n.compiled, "left": n.left, "why": n.why, "top": n.top, "bodies": n.bodies, "typed": n.typed, "bytes": n.bytes, "weighed": n.weighed, "guessed": n.guessed})),
                 "backend": b.backend,
                 "warnings": b.warnings.iter().map(|w| w.trim_end()).collect::<Vec<_>>(),
             })

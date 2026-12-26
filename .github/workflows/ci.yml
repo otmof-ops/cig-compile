@@ -76,8 +76,8 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), four more on both Linux
-          # systems (`checks`, `typed`, `calls`, `placed`), two (`counted`, `cigar`) on
+          # The legs of `test`: two a system (`scripts`, `generated`), five more on both Linux
+          # systems (`checks`, `typed`, `calls`, `placed`, `cigar`), one (`counted`) on
           # ubuntu-latest alone, and one (`all`) on macos-latest, so that a run starts five macOS
           # jobs and no more.
           # `lints` marks the leg that has a system's own.
@@ -87,8 +87,8 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed")}),
-                   (select(. == "ubuntu-latest") | {os: ., part: ("counted", "cigar")})
+                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "cigar")}),
+                   (select(. == "ubuntu-latest") | {os: ., part: "counted"})
                  else
                    {os: ., part: "scripts", lints: true}, {os: ., part: "generated"}
                  end]')
@@ -123,8 +123,8 @@ jobs:
   #              leaves behind (`--features count-values`): every script and some programs of each
   #              kind, with native code that comes while they run. A value that machine code
   #              forgets to free changes nothing a script prints: only the count says so;
-  #   cigar      on ubuntu-latest, every program of the CigarScript this pins, under `cigar run` and
-  #              compiled by both back ends (tests/cigar_corpus.rs), in place of the suite;
+  #   cigar      on both Linux systems, every program of the CigarScript this pins, under `cigar run`
+  #              and compiled by both back ends (tests/cigar_corpus.rs), in place of the suite;
   #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
@@ -138,7 +138,8 @@ jobs:
     name: test (${{ matrix.os }}, ${{ matrix.part }})
     needs: changes
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # A Mac can take twice as long as the next one: one was ended here with every step green.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:

@@ -1,0 +1,22 @@
+strength medium
+
+# Records read in a loop: a list of records, three fields read each turn,
+# with their types written.
+record P { x: Float, y: Float, w: Float }
+
+pull weigh(ps: List<P>) -> Float {
+  roll t = 0.0
+  for p in ps {
+    t = t + p.x * p.y + p.w
+  }
+  snuff t
+}
+roll ps: List<P> = []
+for i in 0..1000 {
+  ps.push(P { x: i * 0.5, y: 2.0, w: i * 0.25 })
+}
+roll total = 0.0
+for k in 0..2000 {
+  total = total + weigh(ps)
+}
+exhale math.round(total, 3)

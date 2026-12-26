@@ -47,7 +47,7 @@
 //!
 //! An entry that compiled code calls is weighed with what calls it:
 //! what it saves and carries is added to its caller's, and it goes
-//! when its last compiled caller does ([`Rule::judge`]).
+//! when its last compiled caller does ([`Rule::judge_given`]).
 //!
 //! Nothing here changes what is compiled into a body that is kept: the
 //! rule leaves functions out, whole. Typed entries are linked to one
@@ -61,6 +61,7 @@ use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::plan::{self, Ring, COSTS};
+use crate::tries::{Model, Try};
 
 /// What the rule of volume reckons with, beside [`plan::COSTS`]. Each
 /// figure says where it was measured; the rows are in
@@ -188,6 +189,12 @@ pub struct Judged {
     /// was nothing to weigh: another "no" than a script whose machine
     /// code does not pay.
     pub nothing_planned: bool,
+    /// What the rule went by: its figures, or a model that is wrong on
+    /// purpose ([`crate::tries::Model`]).
+    pub model: Model,
+    /// The function whose body was to be in the answer whatever the rule
+    /// says, and what the answer holds for it ([`crate::tries`]).
+    pub tried: Option<Try>,
 }
 
 impl Judged {
@@ -202,6 +209,8 @@ impl Judged {
             pays: false,
             no_volume: true,
             nothing_planned: false,
+            model: Model::Counted,
+            tried: None,
         }
     }
 }
@@ -699,6 +708,23 @@ impl<'a> Rule<'a> {
         body.into_iter().chain(entries).max().unwrap_or(0)
     }
 
+    /// [`Rule::judge_given`], with each root's answer given and not weighed:
+    /// `left_out` says of a root whether it goes. What compiled code
+    /// calls stays with a root that reaches it, the roots that go are
+    /// given back, and the whole counts as paying wherever any code is
+    /// kept. The figures are the profile's all the same, and say
+    /// nothing where it has no volume
+    /// ([`crate::script_section_leaving`]).
+    pub(crate) fn judge_told(
+        &self,
+        parts: &BTreeMap<u32, Parts>,
+        compiled: u64,
+        calls: &BTreeMap<u32, BTreeSet<u32>>,
+        left_out: &dyn Fn(u32) -> bool,
+    ) -> (Judged, BTreeSet<u32>) {
+        self.judge_given(parts, compiled, calls, &|func| Some(!left_out(func)))
+    }
+
     /// Weigh every function of `parts` (what the plan compiles of
     /// each, by its index); `calls` is, for each function with a typed
     /// entry, the functions its entries call.
@@ -717,38 +743,24 @@ impl<'a> Rule<'a> {
     /// the `compiled` bytes of machine code that were made to be
     /// weighed, and, where anything is kept, what `cig` pays to take
     /// the answer.
-    pub(crate) fn judge(
+    ///
+    /// **Some roots' answers may be given and not weighed:**
+    /// `given` says of a root `Some(true)` where it stays whatever its
+    /// figures are, `Some(false)` where it goes, and `None` where it is
+    /// set against the rule. What compiled code calls stays with a root
+    /// that reaches it, and the roots that go are given back.
+    ///
+    /// **A root that is given to stay pays for the whole.** Where one is
+    /// kept, the script counts as paying, whatever the sum says: such a
+    /// root is one a trial found faster, or one a test has kept, and
+    /// neither is a claim the sum could overrule
+    /// ([`crate::tries`]).
+    pub(crate) fn judge_given(
         &self,
         parts: &BTreeMap<u32, Parts>,
         compiled: u64,
         calls: &BTreeMap<u32, BTreeSet<u32>>,
-    ) -> (Judged, BTreeSet<u32>) {
-        self.judge_by(parts, compiled, calls, None)
-    }
-
-    /// [`Rule::judge`], with each root's answer given and not weighed:
-    /// `left_out` says of a root whether it goes. What compiled code
-    /// calls stays with a root that reaches it, the roots that go are
-    /// given back, and the whole counts as paying wherever any code is
-    /// kept. The figures are the profile's all the same, and say
-    /// nothing where it has no volume
-    /// ([`crate::script_section_leaving`]).
-    pub(crate) fn judge_told(
-        &self,
-        parts: &BTreeMap<u32, Parts>,
-        compiled: u64,
-        calls: &BTreeMap<u32, BTreeSet<u32>>,
-        left_out: &dyn Fn(u32) -> bool,
-    ) -> (Judged, BTreeSet<u32>) {
-        self.judge_by(parts, compiled, calls, Some(left_out))
-    }
-
-    fn judge_by(
-        &self,
-        parts: &BTreeMap<u32, Parts>,
-        compiled: u64,
-        calls: &BTreeMap<u32, BTreeSet<u32>>,
-        told: Option<&dyn Fn(u32) -> bool>,
+        given: &dyn Fn(u32) -> Option<bool>,
     ) -> (Judged, BTreeSet<u32>) {
         let byte = Milli::from(FIGURES.byte_milli);
         let where_calls_go = Compiled {
@@ -801,13 +813,7 @@ impl<'a> Rule<'a> {
                 l += lo;
                 bytes = bytes.saturating_add(bo);
             }
-            pays_by_root.insert(
-                func,
-                match told {
-                    Some(left_out) => !left_out(func),
-                    None => clears(s, l),
-                },
-            );
+            pays_by_root.insert(func, given(func).unwrap_or_else(|| clears(s, l)));
             whole_of.insert(func, (s, bytes));
         }
         let kept = |func: u32| match pays_by_root.get(&func) {
@@ -833,7 +839,9 @@ impl<'a> Rule<'a> {
             }
             let why = match (pays, whole_of.get(func)) {
                 (true, _) => String::new(),
-                (false, Some(_)) if told.is_some() => "it was told to be left out".to_string(),
+                (false, Some(_)) if given(*func) == Some(false) => {
+                    "it was told to be left out".to_string()
+                }
                 (false, Some((0, _))) if where_calls_go.are_in_place(self.volumes, *func) => {
                     "every call of it is written in place".to_string()
                 }
@@ -863,8 +871,11 @@ impl<'a> Rule<'a> {
                 .saturating_add(f.keep)
                 .saturating_add(f.keep_byte_milli.saturating_mul(code) / 1_000);
         }
+        let kept_as_given = pays_by_root
+            .iter()
+            .any(|(root, pays)| *pays && given(*root) == Some(true));
         let pays = code > 0
-            && (told.is_some()
+            && (kept_as_given
                 || clears(
                     Milli::from(f.runs) * (saves - carries),
                     Milli::from(costs) * 1_000,
@@ -883,6 +894,8 @@ impl<'a> Rule<'a> {
             pays,
             no_volume: false,
             nothing_planned: parts.is_empty(),
+            model: Model::Counted,
+            tried: None,
         };
         (judged, alone)
     }
@@ -1115,6 +1128,7 @@ mod tests {
         let frames = crate::body::Frames {
             entered: &none,
             running: &none,
+            declared: false,
         };
         let bodied = crate::body::bodies_worth(
             &module,

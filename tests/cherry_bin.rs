@@ -313,16 +313,13 @@ fn versions_are_this_builds_constants() {
         assert!(!name.contains(char::is_whitespace), "{name:?}");
         assert!(name.len() <= cig_native::cache::GENERATOR_LEN, "{name:?}");
     }
-    // Both make code for every machine there is a code for; which one is taken
-    // where none is named depends on this one.
+    // Both make code for every machine there is a code for, and cig's own is
+    // taken where none is named.
     let made_by = [
         ("backend", format!("cranelift {cranelift}")),
         ("backend", format!("own {own}")),
     ];
-    let taken = match cfg!(target_arch = "x86_64") {
-        true => own,
-        false => cranelift,
-    };
+    let taken = own;
     let want = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
@@ -336,6 +333,7 @@ fn versions_are_this_builds_constants() {
         ("arch", "x86-64 aarch64".to_string()),
         ("auto", "1".to_string()),
         ("running", "1".to_string()),
+        ("try", "1".to_string()),
     ];
     let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
     let want = want.into_iter().chain(made_by).chain([image]);
@@ -2767,4 +2765,416 @@ fn auto_with_a_quantum_of_zero_says_so_and_compiles_nothing() {
             "{command}: without `--auto` it compiles the plan's"
         );
     }
+}
+
+// ----- `--try`: a body no rule asked for (decision 0021) -----
+
+/// `command` under `--auto` with `profile` after what it reads of `script`,
+/// and `more` after that.
+fn weighed(command: &str, script: &str, profile: &Profile, more: &[&str]) -> Ran {
+    let module = kept(script);
+    let before = match command {
+        "entries" => script.as_bytes(),
+        _ => module.as_slice(),
+    };
+    let (input, count) = with_profile(before, profile);
+    let args = [
+        command,
+        "--arch",
+        name(host()),
+        "--profile",
+        &count,
+        "--auto",
+    ];
+    cherry(&[&args[..], more].concat(), &input)
+}
+
+/// The functions an answer has a typed entry for and those it has a body
+/// for; none of either for an answer of no bytes.
+fn compiled_in(ran: &Ran) -> (Vec<u32>, Vec<u32>) {
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    if ran.out.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let s = Section::parse(&ran.out).expect("a section");
+    let mut entries: Vec<u32> = s.entries.iter().map(|e| e.func).collect();
+    entries.dedup();
+    (entries, s.bodies.iter().map(|b| b.func).collect())
+}
+
+/// `section` without the body of `func`: its code taken out, from its
+/// offset to the next body's, and every body after it that much sooner.
+/// What is left is a section again, in its own bytes.
+fn without_body(section: &[u8], func: u32) -> Vec<u8> {
+    let mut s = Section::parse(section).expect("a section");
+    let at = s
+        .bodies
+        .iter()
+        .position(|b| b.func == func)
+        .expect("its body");
+    let from = s.bodies[at].offset as usize;
+    let to = s
+        .bodies
+        .get(at + 1)
+        .map_or(s.code.len(), |b| b.offset as usize);
+    s.code.drain(from..to);
+    s.bodies.remove(at);
+    for later in &mut s.bodies[at..] {
+        later.offset -= (to - from) as u32;
+    }
+    s.to_bytes().expect("a section's bytes")
+}
+
+/// A profile of [`VOLUME`] in which `hot` and `both` pay and `cold` (fn2)
+/// has no sample: the rule of volume leaves `cold` out.
+fn cold_left_out() -> Profile {
+    sampled(&kept(VOLUME), QUANTUM, |func| (func != 2).then_some(20))
+}
+
+/// `--try <I>` puts the body of function I into the answer whatever the
+/// rule says, and the rest of the answer is what it is without it, byte
+/// for byte: taken out again, the bytes are the answer's without `--try`.
+/// On both commands.
+#[test]
+fn try_adds_one_functions_body_and_changes_no_other_byte() {
+    let profile = cold_left_out();
+    for command in ["entries", "bodies"] {
+        let plain = weighed(command, VOLUME, &profile, &[]);
+        assert_eq!(
+            compiled_in(&plain).1,
+            [1, 3],
+            "{command}: `cold` is left out"
+        );
+        let tried = weighed(command, VOLUME, &profile, &["--try", "2"]);
+        assert_eq!(compiled_in(&tried).1, [1, 2, 3], "{command}");
+        assert_eq!(
+            without_body(answer(&tried), 2),
+            answer(&plain),
+            "{command}: the rest of the answer, byte for byte"
+        );
+        // Each other body is the body it was, at its own resume points, and
+        // the entries, the sites, the module and the rule are the same.
+        let (ours, theirs) = (
+            Section::parse(answer(&tried)).expect("a section"),
+            Section::parse(answer(&plain)).expect("a section"),
+        );
+        let others: Vec<_> = body_codes(&ours)
+            .into_iter()
+            .filter(|(func, _, _)| *func != 2)
+            .collect();
+        assert_eq!(others, body_codes(&theirs), "{command}");
+        assert_eq!(
+            (&ours.entries, &ours.sites),
+            (&theirs.entries, &theirs.sites)
+        );
+        assert_eq!((ours.module, ours.rule), (theirs.module, Rule::Loops));
+        // It is a body a run can leave and come back to: it has a way in
+        // beside its start.
+        let body = ours.bodies.iter().find(|b| b.func == 2).expect("its body");
+        assert!(body.resumes.len() > 1, "{command}: {:?}", body.resumes);
+        // No typed entry is made for it.
+        assert!(ours.entries.iter().all(|e| e.func != 2), "{command}");
+        // The same answer every time, with the report and without, and the
+        // report says which body it is.
+        let again = weighed(command, VOLUME, &profile, &["--try", "2", "--report"]);
+        assert_eq!(again.out, answer(&tried), "{command}");
+        assert!(tried.err.is_empty(), "{command}: {}", tried.err);
+        let line = again.err.lines().find(|l| l.starts_with("fn2 try: "));
+        let line = line.unwrap_or_else(|| panic!("{command}: {}", again.err));
+        assert!(
+            line.starts_with("fn2 try: body ") && line.ends_with(", as the plan gives it"),
+            "{command}: {line}"
+        );
+        // A function that is compiled already is not compiled twice: the
+        // answer is the one without `--try`, and the report says so.
+        let had = weighed(command, VOLUME, &profile, &["--try", "1", "--report"]);
+        assert_eq!(had.out, answer(&plain), "{command}");
+        assert!(
+            had.err
+                .contains("fn1 try: it is compiled without being asked for\n"),
+            "{command}: {}",
+            had.err
+        );
+    }
+}
+
+/// A function the plan has nothing for gets the body `--rule every` gives
+/// it, and it is that body: the top level of [`VOLUME`] has no loop.
+#[test]
+fn try_gives_what_the_plan_has_nothing_for_the_body_every_gives() {
+    let profile = cold_left_out();
+    let module = kept(VOLUME);
+    for command in ["entries", "bodies"] {
+        let plain = weighed(command, VOLUME, &profile, &[]);
+        let tried = weighed(command, VOLUME, &profile, &["--try", "0", "--report"]);
+        assert_eq!(compiled_in(&tried).1, [0, 1, 3], "{command}");
+        assert_eq!(without_body(&tried.out, 0), answer(&plain), "{command}");
+        let line = tried.err.lines().find(|l| l.starts_with("fn0 try: "));
+        let line = line.unwrap_or_else(|| panic!("{command}: {}", tried.err));
+        assert!(
+            line.starts_with("fn0 try: body ") && line.ends_with(", as `--rule every` gives it"),
+            "{command}: {line}"
+        );
+        // The body's bytes are the ones `--rule every` makes from that
+        // profile.
+        let (input, count) = with_profile(&module, &profile);
+        let every = cherry(
+            &[
+                "bodies",
+                "--arch",
+                name(host()),
+                "--rule",
+                "every",
+                "--profile",
+                &count,
+            ],
+            &input,
+        );
+        let of = |bytes: &[u8]| {
+            let s = Section::parse(bytes).expect("a section");
+            let top = body_codes(&s).into_iter().find(|(func, _, _)| *func == 0);
+            let (_, resumes, code) = top.expect("the top level's body");
+            // What follows a body to the next one's start is padding.
+            let len = code
+                .iter()
+                .rposition(|byte| *byte != 0)
+                .map_or(0, |at| at + 1);
+            (resumes, code[..len].to_vec())
+        };
+        assert_eq!(of(&tried.out), of(answer(&every)), "{command}");
+    }
+}
+
+/// An index the module has no function for is refused, as `--running`
+/// refuses one, and `--try` is of `--auto`, takes one index, once.
+#[test]
+fn try_refuses_a_function_the_module_does_not_have() {
+    let profile = cold_left_out();
+    for command in ["entries", "bodies"] {
+        for other in ["4", "5", "4294967295"] {
+            let ran = weighed(command, VOLUME, &profile, &["--try", other]);
+            let why = format!("`--try` names function {other}, and the module has 4");
+            assert_eq!(ran.code, Some(3), "{command} {other}: {}", ran.err);
+            assert!(ran.out.is_empty(), "{command} {other}");
+            assert!(ran.err.contains(&why), "{command} {other}: {}", ran.err);
+        }
+        // The last function there is, is taken.
+        let last = weighed(command, VOLUME, &profile, &["--try", "3"]);
+        assert_eq!(last.code, Some(0), "{command}: {}", last.err);
+        for (more, why) in [
+            (
+                &["--try"][..],
+                "`--try` needs a value: a function by its index",
+            ),
+            (&["--try", "x"], "`--try x` is not a function by its index"),
+            (
+                &["--try", "1,2"],
+                "`--try 1,2` is not a function by its index",
+            ),
+            (
+                &["--try", "-1"],
+                "`--try -1` is not a function by its index",
+            ),
+            (
+                &["--try", "4294967296"],
+                "`--try 4294967296` is not a function by its index",
+            ),
+            (&["--try", "1", "--try", "2"], "`--try` is given twice"),
+        ] {
+            let ran = weighed(command, VOLUME, &profile, more);
+            assert_eq!(ran.code, Some(2), "{command} {more:?}: {}", ran.err);
+            assert!(ran.out.is_empty(), "{command} {more:?}");
+            assert!(ran.err.contains(why), "{command} {more:?}: {}", ran.err);
+        }
+        // Without `--auto` it is a usage error.
+        let (input, count) = with_profile(VOLUME.as_bytes(), &profile);
+        let args = [
+            "entries",
+            "--arch",
+            name(host()),
+            "--profile",
+            &count,
+            "--try",
+            "2",
+        ];
+        let ran = cherry(&args, &input);
+        assert_eq!(ran.code, Some(2), "{}", ran.err);
+        assert!(ran.err.contains("`--try` needs `--auto`"), "{}", ran.err);
+    }
+}
+
+/// [`cold_left_out`], with a record for `func` that says how its trial
+/// stands.
+fn tried_as(func: u32, tried: profile::Tried) -> Profile {
+    let mut profile = cold_left_out();
+    let at = profile.functions.partition_point(|f| f.index < func);
+    match profile.functions.get_mut(at).filter(|f| f.index == func) {
+        Some(record) => record.tried = tried,
+        None => {
+            let record = profile::Function {
+                tried,
+                ..profile::Function::new(func, profile::Bucket::Samples(2))
+            };
+            profile.functions.insert(at, record);
+        }
+    }
+    profile
+}
+
+/// A function whose record says a trial found its machine code faster is
+/// compiled where the rule of volume says no, and every other stage of a
+/// trial is not read: the answer is the one for a function never tried.
+#[test]
+fn a_function_a_trial_found_faster_is_compiled_whatever_the_rule_says() {
+    use profile::Tried;
+    for command in ["entries", "bodies"] {
+        let never = weighed(command, VOLUME, &cold_left_out(), &[]);
+        assert_eq!(compiled_in(&never).1, [1, 3], "{command}");
+        let yes = weighed(command, VOLUME, &tried_as(2, Tried::Yes), &["--report"]);
+        assert_eq!(compiled_in(&yes).1, [1, 2, 3], "{command}: {}", yes.err);
+        assert_eq!(without_body(&yes.out, 2), answer(&never), "{command}");
+        assert!(
+            yes.err.contains("fn2 auto saves 0 carries") && yes.err.contains(": compiled\n"),
+            "{command}: {}",
+            yes.err
+        );
+        for other in [
+            Tried::Unanswered(1),
+            Tried::Unanswered(2),
+            Tried::Unanswered(3),
+            Tried::No,
+        ] {
+            let ran = weighed(command, VOLUME, &tried_as(2, other), &[]);
+            assert_eq!(answer(&ran), answer(&never), "{command} {other:?}");
+        }
+        // One the plan has nothing for gets the body `--rule every` gives:
+        // the top level, which has no loop.
+        let top = weighed(command, VOLUME, &tried_as(0, Tried::Yes), &[]);
+        assert_eq!(compiled_in(&top).1, [0, 1, 3], "{command}");
+        assert_eq!(without_body(answer(&top), 0), answer(&never), "{command}");
+        // And where nothing else pays, the answer is that function alone.
+        let module = kept(VOLUME);
+        let mut cold = sampled(&module, QUANTUM, |_| None);
+        cold.functions.push(profile::Function {
+            tried: Tried::Yes,
+            ..profile::Function::new(2, profile::Bucket::Samples(2))
+        });
+        let alone = weighed(command, VOLUME, &cold, &[]);
+        assert_eq!(compiled_in(&alone), (vec![], vec![2]), "{command}");
+        cold.functions[0].tried = Tried::No;
+        let none = weighed(command, VOLUME, &cold, &[]);
+        assert_eq!(compiled_in(&none), (vec![], vec![]), "{command}");
+    }
+}
+
+/// A function with a typed entry that the rule of volume leaves out has
+/// its entry back when a trial found it faster: typed entries included.
+#[test]
+fn a_function_a_trial_found_faster_keeps_its_typed_entry() {
+    use profile::Tried;
+    let module = kept(ONE_CALL);
+    // No sample in the loop: by the profile its typed entry saves nothing.
+    let little = sampled(&module, QUANTUM, |_| None);
+    let plain = weighed("entries", ONE_CALL, &little, &["--report"]);
+    assert_eq!(compiled_in(&plain), (vec![], vec![]), "{}", plain.err);
+    let mut faster = little.clone();
+    faster.functions.push(profile::Function {
+        tried: Tried::Yes,
+        ..profile::Function::new(1, profile::Bucket::Samples(2))
+    });
+    let yes = weighed("entries", ONE_CALL, &faster, &["--report"]);
+    assert_eq!(compiled_in(&yes), (vec![1], vec![]), "{}", yes.err);
+    // And `--try` gives it a body and no entry: a run can leave a body.
+    let tried = weighed("entries", ONE_CALL, &little, &["--try", "1"]);
+    assert_eq!(compiled_in(&tried), (vec![], vec![1]), "{}", tried.err);
+}
+
+/// `--model` is for tests and the help does not name it: `none` has the
+/// rule say that nothing pays, but what `--try` or a trial's answer
+/// names, and `all` that everything pays, with the body `--rule every`
+/// gives for a function the plan has nothing for.
+#[test]
+fn a_model_that_is_wrong_on_purpose_keeps_nothing_or_everything() {
+    use profile::Tried;
+    let module = kept(VOLUME);
+    let all = sampled(&module, QUANTUM, |_| Some(20));
+    for command in ["entries", "bodies"] {
+        let counted = weighed(command, VOLUME, &all, &[]);
+        assert_eq!(
+            compiled_in(&counted).1,
+            [1, 2, 3],
+            "{command}: all of them pay"
+        );
+        // Nothing pays: a section with no code, which names the module.
+        let none = weighed(command, VOLUME, &all, &["--model", "none", "--report"]);
+        assert_eq!(
+            compiled_in(&none),
+            (vec![], vec![]),
+            "{command}: {}",
+            none.err
+        );
+        assert!(!none.out.is_empty(), "{command}: an answer all the same");
+        assert!(
+            none.err
+                .contains("auto: told that nothing pays (`--model none`)\n"),
+            "{command}: {}",
+            none.err
+        );
+        // But the function to try, and one a trial found faster.
+        let tried = weighed(command, VOLUME, &all, &["--model", "none", "--try", "3"]);
+        assert_eq!(compiled_in(&tried), (vec![], vec![3]), "{command}");
+        let mut faster = all.clone();
+        faster.functions[0].tried = Tried::Yes;
+        assert_eq!(faster.functions[0].index, 1);
+        let yes = weighed(command, VOLUME, &faster, &["--model", "none"]);
+        assert_eq!(compiled_in(&yes), (vec![], vec![1]), "{command}");
+        let both = weighed(command, VOLUME, &faster, &["--model", "none", "--try", "3"]);
+        assert_eq!(compiled_in(&both), (vec![], vec![1, 3]), "{command}");
+        // Everything pays: what the rule would leave out, and the top
+        // level, which the plan gives nothing.
+        let every = weighed(
+            command,
+            VOLUME,
+            &cold_left_out(),
+            &["--model", "all", "--report"],
+        );
+        assert_eq!(
+            compiled_in(&every).1,
+            [0, 1, 2, 3],
+            "{command}: {}",
+            every.err
+        );
+        assert!(
+            every
+                .err
+                .contains("auto: told that everything pays (`--model all`)\n"),
+            "{command}: {}",
+            every.err
+        );
+        // It is of `--auto`, and takes one of two names.
+        let ran = weighed(command, VOLUME, &all, &["--model", "some"]);
+        assert_eq!(ran.code, Some(2), "{command}: {}", ran.err);
+        assert!(
+            ran.err.contains("`--model some` is not one of none|all"),
+            "{command}: {}",
+            ran.err
+        );
+        let (input, count) = with_profile(module.as_slice(), &all);
+        let args = [
+            "bodies",
+            "--arch",
+            name(host()),
+            "--profile",
+            &count,
+            "--model",
+            "all",
+        ];
+        let ran = cherry(&args, &input);
+        assert_eq!(ran.code, Some(2), "{}", ran.err);
+        assert!(ran.err.contains("`--model` needs `--auto`"), "{}", ran.err);
+    }
+    let help = cherry(&["--help"], b"");
+    let said = String::from_utf8_lossy(&help.out).to_string();
+    assert!(said.contains("--try <I>"), "{said}");
+    assert!(!said.contains("--model"), "the help names it: {said}");
 }

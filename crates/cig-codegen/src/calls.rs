@@ -24,6 +24,13 @@
 //! - every instruction it has works on numbers, bools and null alone
 //!   ([`on_values`]), so it has no effect but its result.
 //!
+//! A check of a value's type by its name (`type_of(n) == "int"`,
+//! [`crate::names`]) works on such a value too: where the value has a type
+//! the answer is known when the call is written. A function that has one may
+//! have anything on a way that only raises ([`raising`]): the `cough` behind a
+//! check that failed. A call is written in place where the types of its
+//! arguments say that no such way is taken, and none of it is written then.
+//!
 //! A function is looked at once those it calls are ([`Smalls::of`]), so one
 //! that comes back to itself is never small. Calls nest [`DEEP`] deep at most.
 //!
@@ -87,8 +94,9 @@ pub(crate) struct Small {
     /// What its own records say of the values in it, but for the arguments:
     /// those have the types a call gives them.
     guesses: Seeds,
-    /// The divisions no instruction of its own that has a record reads the
-    /// quotient of, by pc and register.
+    /// The divisions whose quotient is what it gives, on one way or on all of
+    /// them, and that no instruction of its own with a record reads: by pc and
+    /// register.
     open: Vec<(u32, u32)>,
     /// What its records say each argument is read as.
     read_as: Vec<Option<TagSet>>,
@@ -162,11 +170,19 @@ impl Smalls {
         }
         let (_, code) = decode_table(&f.instrs).ok()?;
         let flow = self.known_to(f, flow::flow(f).ok()?);
-        if !flow.loop_heads.is_empty() || !code.iter().flatten().all(|d| on_values(d, f)) {
+        // What only raises, in a function that checks a type: not run by a
+        // call in place, and so no instruction of its size.
+        let raising = match flow.names.is_empty() {
+            true => BTreeSet::new(),
+            false => raising(&flow, &code),
+        };
+        let own = |d: &&DecodedInstr| !raising.contains(&d.pc);
+        let fits = |d: &DecodedInstr| on_values(d, f, &flow);
+        if !flow.loop_heads.is_empty() || !code.iter().flatten().filter(own).all(fits) {
             return None;
         }
         let (mut size, mut deep) = (0, 1);
-        for d in code.iter().flatten() {
+        for d in code.iter().flatten().filter(own) {
             size += 1;
             if d.op == Op::CALLF {
                 let inner = flow.small.get(&d.c)?;
@@ -192,7 +208,8 @@ impl Smalls {
         guesses.entry.clear();
         guesses.calls = known.calls;
         let divisions = code.iter().flatten().filter(|d| divides(d.op));
-        let open = divisions.map(|d| (d.pc, d.a));
+        let given = divisions.filter(|d| is_given(d, &flow, &code));
+        let open = given.map(|d| (d.pc, d.a));
         let open = open.filter(|at| !guesses.after.contains_key(at)).collect();
         Some(Small {
             f: f.clone(),
@@ -302,7 +319,7 @@ impl Small {
         }
         seeds.entry = (0u32..).zip(takes.iter().copied()).collect();
         seeds.entry.retain(|r, _| self.is_read(*r));
-        typed::infer_given(&self.f, &self.flow, &seeds)
+        typed::infer_small(&self.f, &self.flow, &seeds)
     }
 
     /// The type of everything it gives, whichever way it returns.
@@ -331,7 +348,7 @@ impl Small {
             if !types.reached(d.pc) {
                 continue;
             }
-            if !has_form(d, &self.f, &types) {
+            if !has_form(d, &self.f, &self.flow, &self.code, &types) {
                 return None;
             }
             let (mut steps, mut run) = match (d.op, types.call(d.pc)) {
@@ -394,10 +411,79 @@ fn divides(op: Op) -> bool {
     matches!(op, Op::DIV | Op::DIVK)
 }
 
+/// Whether a `ret` hands on what the division `d` gives: then whoever reads
+/// the call's result has seen the quotient itself.
+///
+/// Asked, and not taken for granted where no record says who reads it. A
+/// profile a run recorded has a record for every reader a run came to. One
+/// that is made of declared types has none for an instruction whose operands
+/// nobody declared, and `x / 2 + 1` is read as a float by whoever adds a half
+/// to it, whatever `x / 2` was.
+fn is_given(d: &DecodedInstr, flow: &Flow, code: &[Option<DecodedInstr>]) -> bool {
+    // The registers that hold it before each instruction. A small function has
+    // no jump back, so one pass over what follows meets every way.
+    let mut holds: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let go_on = |from: u32, held: &BTreeSet<u32>, holds: &mut BTreeMap<u32, BTreeSet<u32>>| {
+        for to in flow.succs.get(&from).into_iter().flatten() {
+            holds.entry(*to).or_default().extend(held);
+        }
+    };
+    go_on(d.pc, &BTreeSet::from([d.a]), &mut holds);
+    while let Some((pc, mut held)) = holds.pop_first() {
+        let Some(at) = code.get(pc as usize).copied().flatten() else {
+            continue;
+        };
+        if at.op == Op::RET {
+            if held.contains(&at.a) {
+                return true;
+            }
+            continue;
+        }
+        let copied = matches!(at.op, Op::MOV | Op::TESTSET) && held.contains(&at.b_u);
+        let writes = typed::writes(&at);
+        held.retain(|r| {
+            let above = writes.above.is_some_and(|from| *r >= from);
+            !above && writes.regs.iter().all(|(w, _)| w != r)
+        });
+        if copied {
+            held.insert(at.a);
+        }
+        if !held.is_empty() {
+            go_on(pc, &held, &mut holds);
+        }
+    }
+    false
+}
+
+/// The pcs of `code` that no way leads from to a `ret`: what only raises.
+fn raising(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+    let mut before: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (from, ways) in &flow.succs {
+        for to in ways {
+            before.entry(*to).or_default().push(*from);
+        }
+    }
+    let rets = code.iter().flatten().filter(|d| d.op == Op::RET);
+    let mut work: Vec<u32> = rets.map(|d| d.pc).collect();
+    let mut returns = BTreeSet::new();
+    while let Some(pc) = work.pop() {
+        if returns.insert(pc) {
+            work.extend(before.get(&pc).into_iter().flatten());
+        }
+    }
+    let every = code.iter().flatten().map(|d| d.pc);
+    every.filter(|pc| !returns.contains(pc)).collect()
+}
+
 /// Whether `d` is an instruction of a function that can be small: it works on
 /// numbers, bools and null in the function's own registers, and leaves nothing
-/// but what it writes there.
-fn on_values(d: &DecodedInstr, f: &BcFunction) -> bool {
+/// but what it writes there. Each instruction of a check of a value's type is
+/// one ([`crate::names`]): the check reads a tag, and what it leaves is a bool
+/// or the way it goes on.
+fn on_values(d: &DecodedInstr, f: &BcFunction, flow: &Flow) -> bool {
+    if flow.names.at(d.pc).is_some() {
+        return true;
+    }
     let konst = |k: u32| {
         matches!(
             f.constants.get(k as usize),
@@ -446,8 +532,20 @@ fn is_number(t: Ty) -> bool {
 
 /// Whether machine code can do the instruction `d` of a small function on
 /// values alone, where its registers have the types `types` gives: everything
-/// it reads has one, and one its form takes.
-fn has_form(d: &DecodedInstr, f: &BcFunction, types: &Types) -> bool {
+/// it reads has one, and one its form takes. An instruction of a check has a
+/// form where the type of what is checked says how the check comes out.
+fn has_form(
+    d: &DecodedInstr,
+    f: &BcFunction,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+    types: &Types,
+) -> bool {
+    if let Some(named) = flow.names.at(d.pc) {
+        let last = code.get(named.last as usize).copied().flatten();
+        let comes_out = |last| typed::checked(f, flow, &last, types.before(named.last));
+        return last.and_then(comes_out).is_some();
+    }
     let row = types.before(d.pc);
     let ty = |r: u32| row.get(r as usize).copied().unwrap_or(Ty::Any);
     let konst = |k: u32| types.konst(k);
@@ -569,6 +667,84 @@ exhale four(1), least(1, 2), itself(1), there(1), turns(1), text(1), list(1), ca
         assert!(small(&text(most - 5)).contains_key("around"));
     }
 
+    const CHECKED: &str = "
+pull inc(n) {
+  if not (type_of(n) == \"int\") { cough \"inc: ${type_of(n)}\" }
+  snuff n + 1
+}
+pull half(x) {
+  if not (type_of(x) == \"float\" or type_of(x) == \"int\") { cough \"half\" }
+  snuff x / 2.0
+}
+pull is_int(x) { snuff type_of(x) == \"int\" }
+pull maybe(x) {
+  if not (type_of(x) == \"null\" or type_of(x) == \"int\") { cough \"maybe\" }
+  snuff x
+}
+pull raises(x) {
+  if x < 0 { cough \"below\" }
+  snuff x
+}
+pull listed(x) {
+  if not (type_of(x) == \"int\") { cough \"no\" }
+  snuff [x]
+}
+exhale inc(1), half(1), is_int(1), maybe(1), raises(1), listed(1)
+";
+
+    /// A check of a value's type works on a value, and what only raises
+    /// behind one is not the function's as a call in place runs it: neither
+    /// counted, nor asked whether it works on values. A function that raises
+    /// with no check, and one that makes a list where it returns, are not
+    /// small.
+    #[test]
+    fn a_function_with_a_check_is_small_and_what_only_raises_is_not_counted() {
+        let found = small(CHECKED);
+        let names: Vec<&str> = found.keys().map(String::as_str).collect();
+        assert_eq!(names, ["half", "inc", "is_int", "maybe"]);
+        // `steps`, the call, the load and the comparison, `steps`, the sum
+        // and `ret`: the `cough` and what it says are six more.
+        let inc = &found["inc"];
+        assert_eq!(inc.size, 7, "{:?}", inc.code);
+        assert!(inc.code.iter().flatten().count() > 7);
+    }
+
+    /// A call is written in place where the argument's type says which way
+    /// every check goes, and the way it goes is the one that returns.
+    #[test]
+    fn a_check_is_decided_by_the_type_of_the_argument() {
+        let found = small(CHECKED);
+        let written = |name: &str, takes: Ty| found[name].written(&[takes], Asked::default());
+        let inc = written("inc", Ty::Int).expect("an int passes");
+        assert_eq!((inc.gives, inc.steps), (Ty::Int, 2));
+        // Nothing behind the check that failed is reached.
+        let reached = inc
+            .code()
+            .iter()
+            .flatten()
+            .filter(|d| inc.types.reached(d.pc));
+        assert_eq!(reached.count() as u32, inc.small.size);
+        for other in [Ty::Float, Ty::Bool, Ty::Null] {
+            assert!(written("inc", other).is_none(), "{other:?}");
+        }
+        // An argument of no known type: nobody can say.
+        assert!(written("inc", Ty::Any).is_none());
+        assert_eq!(written("half", Ty::Int).map(|w| w.gives), Some(Ty::Float));
+        assert_eq!(written("half", Ty::Float).map(|w| w.gives), Some(Ty::Float));
+        assert!(written("half", Ty::Bool).is_none());
+        for (takes, gives) in [(Ty::Null, Ty::Null), (Ty::Int, Ty::Int)] {
+            assert_eq!(written("maybe", takes).map(|w| w.gives), Some(gives));
+        }
+        assert!(written("maybe", Ty::Float).is_none());
+        // As a value it is a bool for any type that is known.
+        for takes in [Ty::Null, Ty::Bool, Ty::Int, Ty::Float] {
+            assert_eq!(written("is_int", takes).map(|w| w.gives), Some(Ty::Bool));
+        }
+        // And for one that is not, the call is made: what the check comes
+        // to is not known where the call would be written.
+        assert!(written("is_int", Ty::Any).is_none());
+    }
+
     /// A call ends the cells of the registers above it. One written in place
     /// would not, so a function that makes any has none.
     #[test]
@@ -625,7 +801,7 @@ exhale caller(1)
     #[test]
     fn a_quotient_is_what_a_record_says_or_nothing() {
         let small = small(
-            "pull half(x) { snuff x / 2 }\npull more(x) { snuff x / 2 + 1 }\nexhale half(2), more(2)\n",
+            "pull half(x) { snuff x / 2 }\npull more(x) { snuff x / 2 + 1 }\npull ways(x, y) {\n  roll q = x / 2\n  roll p = q\n  q = y\n  if y > 1 { snuff p }\n  snuff q\n}\npull written(x, y) {\n  roll q = x / 2\n  roll p = q + 1\n  q = y\n  snuff q\n}\nexhale half(2), more(2), ways(2, 2), written(2, 1)\n",
         );
         let given = |name: &str, wants| {
             let asked = Asked {
@@ -638,8 +814,16 @@ exhale caller(1)
         assert_eq!(given("half", Some(Ty::Int)), Some(Ty::Int));
         assert_eq!(given("half", Some(Ty::Float)), Some(Ty::Float));
         assert_eq!(small["half"].open.len(), 1);
-        // With no record of the sum the quotient in it is as open.
-        assert_eq!(given("more", Some(Ty::Float)), Some(Ty::Float));
+        // The caller has seen the sum and not the quotient in it. With no
+        // record of the sum nobody has.
+        assert_eq!(small["more"].open, []);
+        for wants in [None, Some(Ty::Int), Some(Ty::Float)] {
+            assert_eq!(given("more", wants), None, "{wants:?}");
+        }
+        // Through a copy, on one of two ways, with the first name written over.
+        assert_eq!(small["ways"].open.len(), 1);
+        // And one whose register the function gives something else in.
+        assert_eq!(small["written"].open, []);
         // Two floats need no guess.
         let floats = small["half"].written(&[Ty::Float], Asked::default());
         assert_eq!(floats.map(|c| c.gives), Some(Ty::Float));
