@@ -46,7 +46,7 @@ use std::ops::Range;
 
 use super::fold::folded;
 use super::known::{Known, Same};
-use super::loops::{Any, Machine, Regions};
+use super::loops::{together, Any, Machine, Regions};
 use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
@@ -192,11 +192,16 @@ enum To {
 /// What cannot be: a function the checker would not pass, or a defect here.
 type Defect = String;
 
-pub(super) fn made(f: &Function) -> Result<Made, Defect> {
+/// The code of `f`. With `shared`, variables whose lives never meet have one
+/// register in a loop; without, each has its own.
+pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
     let folded = folded(f);
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
-    let regions = Regions::of(f, &known, &MACHINE);
+    let regions = match shared {
+        true => Regions::of(f, &known, &MACHINE),
+        false => Regions::apart(f, &known, &MACHINE),
+    };
     known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
     let blocks = f.blocks();
     let mut making = Making {
@@ -232,6 +237,7 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         cold: None,
         cuts: Vec::new(),
         may: May::Run,
+        turns: false,
         stops: Vec::new(),
         below: 0,
         tables: Vec::new(),
@@ -239,6 +245,8 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         faults: Vec::new(),
     };
     making.function()?;
+    #[cfg(test)]
+    tests::BELOW.set(making.below);
     Ok(Made {
         // The return address and `RBP` lie above the frame, and what a run
         // goes back to below it.
@@ -247,6 +255,7 @@ pub(super) fn made(f: &Function) -> Result<Made, Defect> {
         calls: making.calls,
         stray: Vec::new(),
         faults: making.faults,
+        second: None,
     })
 }
 
@@ -321,6 +330,8 @@ struct Making<'a> {
     cold: Option<usize>,
     cuts: Vec<(usize, May)>,
     may: May,
+    /// What is being made lies in a loop, or on a way into or out of one.
+    turns: bool,
     stops: Vec<usize>,
     /// The bytes that runs which are called take below the frame.
     below: usize,
@@ -544,6 +555,7 @@ impl Making<'_> {
                 continue;
             }
             across.push((to, self.asm.code.len()));
+            self.turns = region != 0 || self.regions.of[block.index()] != 0;
             self.cut(May::Run);
             self.state = State::default();
             self.region = region;
@@ -553,6 +565,7 @@ impl Making<'_> {
         }
         for (n, (state, region, block)) in std::mem::take(&mut self.back).into_iter().enumerate() {
             across.push((To::Back(n), self.asm.code.len()));
+            self.turns = region != 0 || self.regions.of[block.index()] != 0;
             self.cut(May::Run);
             (self.state, self.region) = (state, region);
             self.stamp += 1;
@@ -599,8 +612,20 @@ impl Making<'_> {
     }
 
     /// Something begins here, that may be in a run that is called or not.
+    ///
+    /// In a loop it says so. Cold code there comes back into the loop, and
+    /// what the generator calls cold is not always seldom: a list of records
+    /// takes the way aside for every element, where a call and a return for
+    /// each run of a few instructions were a tenth of the turn
+    /// (`bench/typed/records.cigar`). So a run in a loop is called only
+    /// where it is long ([`super::tight`]).
     fn cut(&mut self, may: May) {
         if self.cold.is_some() {
+            let may = match (self.turns, may) {
+                (true, May::Run) => May::Turn,
+                (true, May::Call) => May::TurnCall,
+                _ => may,
+            };
             self.may = may;
             self.cuts.push((self.asm.code.len(), may));
         }
@@ -1018,6 +1043,7 @@ impl Making<'_> {
         if self.f.is_cold(block) {
             self.cold.get_or_insert(self.asm.code.len());
         }
+        self.turns = self.regions.of[block.index()] != 0;
         self.cut(May::Run);
         self.held = 0;
         // Whoever comes here by another way has other flags.
@@ -1120,8 +1146,16 @@ impl Making<'_> {
             }
         }
         let mut moves = Vec::new();
+        let mut asked = 0u64;
         for (var, r) in &new.kept {
             if needed(self, *var) {
+                // Of the variables that have one register there, one is
+                // asked for at the most.
+                if asked >> r & 1 != 0 {
+                    let what = format!("{var:?} and another are asked for there");
+                    return Err(together(what));
+                }
+                asked |= 1 << r;
                 moves.push((*r, self.variable(*var)));
             }
         }
@@ -1206,7 +1240,17 @@ impl Making<'_> {
             }
             match entry.at {
                 At::Register(_) => {}
-                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {}
+                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {
+                    // Nor was a variable written that has its register here.
+                    let region = &self.regions.all[self.region];
+                    let kept = region.register(var).filter(|r| region.shares(*r));
+                    let shares = |x: &Variable| kept.is_some() && self.kept(*x) == kept;
+                    if self.known.changed[to.index()].iter().any(shares) {
+                        return Err(together(format!(
+                            "{var:?} has it with a variable that one way wrote"
+                        )));
+                    }
+                }
                 At::Home if everywhere => {}
                 _ => {
                     let from = self.place(v)?;
@@ -1645,6 +1689,20 @@ impl Making<'_> {
             }
         }
         if let Some(r) = kept {
+            // Variables whose lives never meet may have this register
+            // together (`own::loops`). Then nothing of another one is in it
+            // any more, but what is written now, where this is its last use.
+            let last = self.left(v) == 1;
+            let another = |e: &Entry| {
+                let its = matches!(e.at, At::Variable(x) if x != var && self.kept(x) == Some(r));
+                its && self.left(e.v) > 0 && !(e.v == v && last)
+            };
+            let shared = self.regions.all[self.region].shares(r);
+            if shared && self.state.values.iter().any(another) {
+                return Err(together(format!(
+                    "{var:?} is written where a value of another variable is"
+                )));
+            }
             let from = self.place(v)?;
             if from != register(r) {
                 self.move_any(r, from)?;
@@ -2623,8 +2681,14 @@ pub(super) fn reciprocal(by: i64) -> (i64, u8) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    thread_local! {
+        /// What the function made last on this thread has below its frame
+        /// for the runs that are called.
+        pub static BELOW: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// The quotient as the code reckons it.
     fn by_product(x: i64, by: i64) -> i64 {

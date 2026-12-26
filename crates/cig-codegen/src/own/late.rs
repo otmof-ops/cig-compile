@@ -131,6 +131,9 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
     let there =
         |block: &Block| ways.passes(ways.order[0], *block) && !steps[block.index()].is_empty();
     let filled: Vec<Block> = filled.into_iter().filter(there).collect();
+    // Last, since it numbers the steps anew: what a block takes is a
+    // variable's.
+    let taken = super::taken::taken(&mut f, &ways, &mut steps);
     let blocks = filled
         .into_iter()
         .map(|block| (block, std::mem::take(&mut steps[block.index()])));
@@ -139,6 +142,7 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         f,
         constants,
         early,
+        taken,
     }
 }
 

@@ -10,6 +10,7 @@
 //! - `fold` says in a function what is known before it runs;
 //! - `late` makes what only one way needs on that way;
 //! - `early` writes a variable before the question that decides on it;
+//! - `taken` makes a variable of what a block takes;
 //! - `known` is what is looked up of it then;
 //! - `loops` gives each loop's registers to the variables it uses most, of
 //!   the registers a machine says it has.
@@ -34,6 +35,7 @@ mod late;
 mod live;
 mod loops;
 mod parts;
+mod taken;
 mod tight;
 mod ways;
 pub mod x64;
@@ -70,11 +72,52 @@ impl Backend for Own {
 
     fn compile(&self, f: &Function) -> Result<Made, String> {
         debug_assert_eq!(f.check(), Ok(()));
-        match self.0 {
-            Arch::X86_64 => emit::made(f),
-            Arch::Aarch64 => a64::emit::made(f),
+        self.made(f, true)
+    }
+
+    /// Variables whose lives never meet have one register in a loop
+    /// (`loops`), and each emitter refuses a function where it finds two of
+    /// them together after all. Such a function is made once more with a
+    /// register for each variable alone, which is what every function had
+    /// before registers were shared: slower code in the loops that shared,
+    /// and right.
+    fn compile_to_keep(&self, f: &Function) -> Result<Made, String> {
+        match self.compile(f) {
+            Err(refused) if loops::is_together(&refused) => {
+                let mut made = self.made(f, false)?;
+                made.second = Some(refused);
+                Ok(made)
+            }
+            other => other,
         }
     }
+}
+
+impl Own {
+    fn made(&self, f: &Function, shared: bool) -> Result<Made, String> {
+        match self.0 {
+            Arch::X86_64 => emit::made(f, shared),
+            Arch::Aarch64 => a64::emit::made(f, shared),
+        }
+    }
+}
+
+/// How many bytes the runs that are called take below `f`'s frame in
+/// x86-64's code (`tight`): none where no run is called.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn runs_below(f: &Function) -> usize {
+    emit::made(f, true).expect("code");
+    emit::tests::BELOW.get()
+}
+
+/// `f` with a defect planted in how a loop's registers are shared: variables
+/// have one whether their lives meet or not, which the emitters refuse.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_variables_together<T>(f: impl FnOnce() -> T) -> T {
+    loops::tests::MEET_AND_SHARE.set(true);
+    let out = f();
+    loops::tests::MEET_AND_SHARE.set(false);
+    out
 }
 
 /// `f` with what is known before it runs said in its place, for the test that
@@ -91,5 +134,75 @@ pub(crate) fn with_registers_everywhere<T>(f: impl FnOnce() -> T) -> T {
     loops::tests::WORTH_HERE.set(Some(1));
     let out = f();
     loops::tests::WORTH_HERE.set(None);
+    out
+}
+
+/// In how many registers of `f`'s loops, on `arch`, several variables are:
+/// those whose lives never meet.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn shared_registers(f: &Function, arch: Arch) -> usize {
+    let folded = fold::folded(f);
+    let known = known::Known::of(&folded.f, &folded.constants).expect("a function");
+    let machine = match arch {
+        Arch::X86_64 => &emit::MACHINE,
+        Arch::Aarch64 => &a64::emit::MACHINE,
+    };
+    let regions = loops::Regions::of(&folded.f, &known, machine);
+    let mut shared = 0;
+    for region in regions.all.iter().skip(1) {
+        let mut registers: Vec<loops::Any> = region.kept.iter().map(|(_, r)| *r).collect();
+        registers.sort_unstable();
+        let all = registers.len();
+        registers.dedup();
+        shared += usize::from(registers.len() < all);
+    }
+    shared
+}
+
+/// How many values that a block of `f` took are a variable's as it is made.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn taken(f: &Function) -> usize {
+    fold::folded(f).taken
+}
+
+/// For a person who looks for a defect: `f` as the passes leave it, block by
+/// block in the order the code lies in, then the variables whose lives meet
+/// (`7x2`), and for each loop which variable has which register on `arch`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn shown(f: &Function, arch: Arch) -> String {
+    use std::fmt::Write as _;
+    let folded = fold::folded(f);
+    let known = known::Known::of(&folded.f, &folded.constants).expect("a function");
+    let machine = match arch {
+        Arch::X86_64 => &emit::MACHINE,
+        Arch::Aarch64 => &a64::emit::MACHINE,
+    };
+    let regions = loops::Regions::of(&folded.f, &known, machine);
+    let lives = known.lives(&folded.f);
+    let mut out = String::new();
+    for block in &known.order {
+        let cold = if folded.f.is_cold(*block) {
+            "  cold"
+        } else {
+            ""
+        };
+        let region = regions.of[block.index()];
+        writeln!(out, "block {}, loop {region}{cold}", block.index()).expect("written");
+        for at in folded.f.steps_of(*block) {
+            let (step, makes) = folded.f.step(at);
+            let idle = if known.idle[at] { "  not done" } else { "" };
+            writeln!(out, "{at:5}  {makes:?}  {step:?}{idle}").expect("written");
+        }
+    }
+    let count = folded.f.variables().len() as u32;
+    for a in 0..count {
+        for b in (0..a).filter(|b| lives.meet(crate::ir::variable(a), crate::ir::variable(*b))) {
+            write!(out, "{a}x{b} ").expect("written");
+        }
+    }
+    writeln!(out).expect("written");
+    for (n, region) in regions.all.iter().enumerate() {
+        writeln!(out, "loop {n}: {:?}", region.kept).expect("written");
+    }
     out
 }

@@ -16,7 +16,10 @@
 //!   restores nothing: whatever it does to registers, flags and memory it does
 //!   for whoever called it. Nothing in it looks at the stack's top. Where it
 //!   has a call of its own it takes a word first, so that the call finds the
-//!   stack where every call does.
+//!   stack where every call does. In a loop only a long run is called
+//!   ([`IN_A_LOOP`]): cold code there comes back, now and then in every turn,
+//!   and a call and a return for a few instructions are what the turn then
+//!   waits for.
 //!
 //! And everywhere, **a jump is as short as its way**: two bytes where the
 //! place is near, five or six where it is not.
@@ -65,7 +68,19 @@ pub(super) enum May {
     Call,
     /// It stays where it is.
     Stay,
+    /// It lies in a loop, and may be in a run that is long.
+    Turn,
+    /// The same, and it has a call.
+    TurnCall,
 }
+
+/// The bytes a run has at the least where one of its pieces lies in a loop:
+/// six to eight instructions, which is about what a call and a return take.
+/// With 16, `bench/typed/records.cigar` keeps a quarter of the calls it makes
+/// in every turn; with 24 none, and nothing is gained beyond. The scripts'
+/// code is 3.0% longer for it under the plan's rule, 1.2% with 16, and 19%
+/// where nothing in a loop is called.
+const IN_A_LOOP: usize = 24;
 
 /// How long a run is looked for, in pieces, the longest first.
 const LONG: [usize; 10] = [24, 16, 12, 8, 6, 5, 4, 3, 2, 1];
@@ -266,6 +281,7 @@ fn pieces(loose: &Loose) -> Vec<Piece> {
                 _ if ends => May::Stay,
                 (Some(_), _) => May::Stay,
                 (_, Some(_)) if may == May::Run => May::Call,
+                (_, Some(_)) if may == May::Turn => May::TurnCall,
                 _ => may,
             },
             stops: ends,
@@ -402,7 +418,11 @@ fn runs(loose: &Loose, pieces: &[Piece], shared: &[usize], left: &[Left]) -> Vec
             };
             let all_of = || (0..long).filter_map(|n| piece(first + n));
             let bytes: usize = all_of().map(|piece| piece.at.len()).sum();
-            let calls = all_of().any(|piece| piece.may == May::Call);
+            let calls = all_of().any(|piece| matches!(piece.may, May::Call | May::TurnCall));
+            let turns = all_of().any(|piece| matches!(piece.may, May::Turn | May::TurnCall));
+            if turns && bytes < IN_A_LOOP {
+                continue;
+            }
             let more = if calls { RETURN + WORD } else { RETURN };
             if (own.len() - 1) * bytes <= own.len() * CALL + more {
                 continue;
@@ -683,10 +703,12 @@ mod tests {
             // Now and then the way past a block is a long one.
             let long = if random.percent(15) { 110 } else { 0 };
             for _ in 0..random.below(8) {
-                loose.cuts.push((loose.code.len(), May::Run));
+                let turns = random.percent(30);
+                let may = if turns { May::Turn } else { May::Run };
+                loose.cuts.push((loose.code.len(), may));
                 if random.percent(10) {
-                    *loose.cuts.last_mut().expect("it was put there") =
-                        (loose.code.len(), May::Call);
+                    let may = if turns { May::TurnCall } else { May::Call };
+                    *loose.cuts.last_mut().expect("it was put there") = (loose.code.len(), may);
                     let offset = loose.code.len() as u32 + 1;
                     loose.code.extend([0xe8, 0, 0, 0, 0]);
                     let to = Callee::Unit(random.below(2) as u32);
@@ -802,6 +824,41 @@ mod tests {
         }
         passed.truncate(500);
         passed
+    }
+
+    /// A run with a call in it takes a word of the stack first, so that the
+    /// call finds the stack where every call does: in a loop as outside of
+    /// one. Three times the same thirty bytes with a call, cold, are one run.
+    #[test]
+    fn a_run_with_a_call_takes_a_word_wherever_it_lies() {
+        for may in [May::Call, May::TurnCall] {
+            let mut loose = Loose {
+                code: vec![0xc3],
+                labels: vec![0],
+                cold: 1,
+                stops: vec![1],
+                ..Loose::default()
+            };
+            for n in 0..3u8 {
+                loose.cuts.push((loose.code.len(), may));
+                loose.code.extend([0x48; 26]);
+                let offset = loose.code.len() as u32 + 1;
+                loose.code.extend([0xe8, 0, 0, 0, 0]);
+                loose.calls.push(Call {
+                    offset,
+                    to: Callee::Unit(0),
+                });
+                // And something of its own behind each, that stays.
+                loose.cuts.push((loose.code.len(), May::Stay));
+                loose.code.extend([0x50 + n; 3]);
+            }
+            loose.code.push(0xc3);
+            loose.stops.push(loose.code.len());
+            let (code, calls, below) = laid(&loose).expect("laid");
+            assert_eq!(calls.len(), 1, "{may:?}: one run, called three times");
+            assert_eq!(below, 16, "{may:?}: the way back and a word");
+            assert!(code.len() < loose.code.len(), "{may:?}");
+        }
     }
 
     #[test]

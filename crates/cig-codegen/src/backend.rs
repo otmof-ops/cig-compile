@@ -114,6 +114,19 @@ pub trait Backend {
     /// The code of `f`, by the system's convention, or by the one its
     /// signature asks for. An error is a defect: of `f`, or of the back end.
     fn compile(&self, f: &Function) -> Result<Made, String>;
+
+    /// The same, for code that a person is given. Where the back end has a
+    /// plainer way to make a function's code, and refuses the function the
+    /// first way for a reason that way alone can have, this is the code made
+    /// the plainer way, and [`Made::second`] says what was refused.
+    ///
+    /// Such a refusal is a defect of the back end all the same, found before
+    /// any code of it ran. A test asks [`Backend::compile`], where it is the
+    /// error it is, and no test takes code made the second way for the
+    /// first way's.
+    fn compile_to_keep(&self, f: &Function) -> Result<Made, String> {
+        self.compile(f)
+    }
 }
 
 /// The machine code of one function.
@@ -132,6 +145,9 @@ pub struct Made {
     pub stray: Vec<String>,
     /// Every way it has to stop the machine.
     pub faults: Vec<Fault>,
+    /// Where the back end made it the plainer of two ways it has: what the
+    /// first way was refused for ([`Backend::compile_to_keep`]).
+    pub second: Option<String>,
 }
 
 /// A call of a function that lies in the same code.

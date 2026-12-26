@@ -506,6 +506,23 @@ impl Function {
         }
     }
 
+    /// One variable more.
+    pub(crate) fn add_variable(&mut self, ty: Type) -> Variable {
+        self.variables.push(ty);
+        Variable(self.variables.len() as u32 - 1)
+    }
+
+    /// These blocks take nothing any more: what each took is made by a step
+    /// of its own from here on. The steps are numbered anew by this, so the
+    /// blocks are filled anew behind it ([`Function::fill_anew`]).
+    pub(crate) fn take_by_variables(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.blocks[block.index()].params.clear();
+        }
+        self.steps
+            .retain(|(step, _)| !matches!(step, Step::Param(block, _) if blocks.contains(block)));
+    }
+
     /// The same, to put it somewhere else.
     pub(crate) fn said(&self, number: usize) -> Said {
         self.steps[number].clone()

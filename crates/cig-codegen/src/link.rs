@@ -186,7 +186,7 @@ fn entry_wrapper(back_end: &dyn Backend, key: &SpecKey, callee: &Signature) -> R
     b.switch_to_block(done);
     b.ins().return_(&[status]);
 
-    let made = back_end.compile(&b.finish());
+    let made = back_end.compile_to_keep(&b.finish());
     let made = made.map_err(|e| Error::Codegen {
         at: key.clone(),
         message: format!("entry wrapper: {e}"),

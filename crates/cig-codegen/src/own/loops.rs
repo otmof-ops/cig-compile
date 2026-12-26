@@ -98,6 +98,8 @@ pub(super) struct Region {
     pub kept: Vec<(Variable, Any)>,
     /// Those of them whose home may not have what the register has.
     pub stale: Vec<Variable>,
+    /// The registers that several of them have, a bit each.
+    shared: u64,
 }
 
 impl Region {
@@ -109,6 +111,12 @@ impl Region {
     pub fn has(&self, r: Any) -> bool {
         self.kept.iter().any(|(_, x)| *x == r)
     }
+
+    /// Whether several variables have the register here: only then is
+    /// there anything for an emitter to look at ([`TOGETHER`]).
+    pub fn shares(&self, r: Any) -> bool {
+        self.shared >> r & 1 != 0
+    }
 }
 
 pub(super) struct Regions {
@@ -119,6 +127,19 @@ pub(super) struct Regions {
     pub inner: Vec<Block>,
 }
 
+/// Variables that have one register in a loop, because never two of them are
+/// asked for at one place.
+struct Shared {
+    all: Vec<Variable>,
+    /// What they weigh together.
+    weight: u32,
+    float: bool,
+    /// They are asked for behind a call that runs: all of them, or none.
+    over_a_call: bool,
+    /// The one of it shares with nobody.
+    alone: bool,
+}
+
 /// A loop: the region its own blocks are.
 struct Loop {
     around: usize,
@@ -127,8 +148,34 @@ struct Loop {
     blocks: Vec<Block>,
 }
 
+/// What every refusal begins with where an emitter finds that variables with
+/// one register are not apart after all: a defect of [`Known::lives`], found
+/// before any code of it ran.
+pub(super) const TOGETHER: &str = "two variables in one register: ";
+
+/// Such a refusal.
+pub(super) fn together(what: String) -> String {
+    format!("{TOGETHER}{what}")
+}
+
+/// Whether a defect is one, however much was said in front of it.
+pub(super) fn is_together(defect: &str) -> bool {
+    defect.contains(TOGETHER)
+}
+
 impl Regions {
     pub fn of(f: &Function, known: &Known, machine: &Machine) -> Regions {
+        Regions::with(f, known, machine, true)
+    }
+
+    /// The same with a register for each variable alone: what there is to
+    /// fall back on where registers that are shared were refused
+    /// ([`TOGETHER`]). No such refusal can come of it.
+    pub fn apart(f: &Function, known: &Known, machine: &Machine) -> Regions {
+        Regions::with(f, known, machine, false)
+    }
+
+    fn with(f: &Function, known: &Known, machine: &Machine, shared: bool) -> Regions {
         let mut of = vec![0; f.blocks()];
         // Region 0 is no loop, but the loops outermost lie in it.
         let mut loops = vec![Loop {
@@ -166,7 +213,14 @@ impl Regions {
             of,
             inner: inner.collect(),
         };
-        this.give_out(f, known, &loops, machine);
+        this.give_out(f, known, &loops, machine, shared);
+        for region in &mut this.all {
+            let mut once = 0u64;
+            for (_, r) in &region.kept {
+                region.shared |= once & 1 << r;
+                once |= 1 << r;
+            }
+        }
         if this.all.iter().any(|region| !region.kept.is_empty()) {
             this.cold_ones(f, known);
             this.find_stale(f, known);
@@ -175,7 +229,17 @@ impl Regions {
     }
 
     /// Give each loop's registers out, the innermost loops first.
-    fn give_out(&mut self, f: &Function, known: &Known, loops: &[Loop], machine: &Machine) {
+    fn give_out(
+        &mut self,
+        f: &Function,
+        known: &Known,
+        loops: &[Loop],
+        machine: &Machine,
+        shared: bool,
+    ) {
+        // Whose lives meet is asked where a loop is, and reckoned for those
+        // functions alone.
+        let lives = (loops.len() > 1).then(|| known.lives(f));
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
         let mut touches: Vec<Vec<(Variable, u32)>> = vec![Vec::new(); f.blocks()];
@@ -228,30 +292,95 @@ impl Regions {
                 .collect();
             wanted.sort_by_key(|var| std::cmp::Reverse(weight[var.index()]));
 
+            // Variables whose lives never meet share a register: each joins
+            // the first set whose members it meets none of, the most used
+            // first, and a set weighs what its members do together. One that
+            // is written once and is the same everywhere is asked for
+            // everywhere, and shares with none.
+            let lives = lives.as_ref().expect("reckoned where a loop is");
+            let mut sets: Vec<Shared> = Vec::new();
+            for var in wanted {
+                let float = f.variables()[var.index()] == Type::F64;
+                let over_a_call = lives.over_a_call(var);
+                let alone = known.steady[var.index()];
+                let fits = |set: &Shared| {
+                    #[cfg(test)]
+                    if shared && tests::MEET_AND_SHARE.get() {
+                        return set.float == float && set.over_a_call == over_a_call;
+                    }
+                    shared
+                        && !alone
+                        && !set.alone
+                        && set.float == float
+                        && set.over_a_call == over_a_call
+                        && set.all.iter().all(|other| !lives.meet(*other, var))
+                };
+                match sets.iter_mut().find(|set| fits(set)) {
+                    Some(set) => {
+                        set.all.push(var);
+                        set.weight += weight[var.index()];
+                    }
+                    None => sets.push(Shared {
+                        all: vec![var],
+                        weight: weight[var.index()],
+                        float,
+                        over_a_call,
+                        alone,
+                    }),
+                }
+            }
+            sets.sort_by_key(|set| std::cmp::Reverse(set.weight));
+
             // A register that a call leaves as it was costs the function a
             // store and a load. One that it does not costs that around the
-            // call, so none where one is made in every turn.
+            // call, so none where one is made in every turn: but for a
+            // variable that no call that runs finds asked for, which such a
+            // register costs nothing. Where the others want all of those a
+            // call leaves, it takes of the rest first.
             let ints = machine.pool(false, in_every_turn, now_and_then);
             let floats = machine.pool(true, in_every_turn, now_and_then);
+            let over = |float: bool| {
+                let over = sets
+                    .iter()
+                    .filter(|set| set.float == float && set.over_a_call);
+                over.count()
+            };
+            let short = |float: bool| {
+                let (kept, lost) = match float {
+                    true => (machine.float_kept, machine.float_lost),
+                    false => (machine.kept, machine.lost),
+                };
+                match over(float) >= kept.len() {
+                    true => [lost, kept].concat(),
+                    false => [kept, lost].concat(),
+                }
+            };
+            let (short_ints, short_floats) = (short(false), short(true));
             let inside: Vec<usize> = (1..loops.len())
                 .filter(|n| loops[*n].around == region)
                 .collect();
             let mut given: Vec<(Variable, Any)> = Vec::new();
-            for var in wanted {
-                let pool = match f.variables()[var.index()] {
-                    Type::F64 => &floats,
-                    _ => &ints,
+            let mut taken: Vec<Any> = Vec::new();
+            for set in &sets {
+                let pool = match (set.float, set.over_a_call || !in_every_turn) {
+                    (true, true) => &floats,
+                    (false, true) => &ints,
+                    (true, false) => &short_floats,
+                    (false, false) => &short_ints,
                 };
-                let free = |r: &Any| given.iter().all(|(_, x)| x != r);
-                let same = inside.iter().find_map(|n| self.all[*n].register(var));
-                let same = same.filter(|r| pool.contains(r) && free(r));
+                let free = |r: &Any| !taken.contains(r);
+                let same = set.all.iter().find_map(|var| {
+                    let inner = inside.iter().find_map(|n| self.all[*n].register(*var));
+                    inner.filter(|r| pool.contains(r) && free(r))
+                });
                 // One that no loop inside has for another variable.
                 let alone = |r: &Any| inside.iter().all(|n| !self.all[*n].has(*r));
                 let found = same
                     .or_else(|| pool.iter().copied().find(|r| free(r) && alone(r)))
                     .or_else(|| pool.iter().copied().find(free));
                 if let Some(r) = found {
-                    given.push((var, r));
+                    taken.push(r);
+                    given.extend(set.all.iter().map(|var| (*var, r)));
                 }
             }
             self.give(region, given, loops, inside);
@@ -271,9 +400,12 @@ impl Regions {
         let mut open = inside;
         while let Some(n) = open.pop() {
             open.extend((1..loops.len()).filter(|inner| loops[*inner].around == n));
+            // A register the loop inside has for a variable of its own stays
+            // that one's. Another carries what it does here, all who share it.
+            let inner = &mut self.all[n];
+            let own: Vec<Any> = inner.kept.iter().map(|(_, r)| *r).collect();
             for (var, r) in &given {
-                let inner = &mut self.all[n];
-                if inner.register(*var).is_none() && !inner.has(*r) {
+                if inner.register(*var).is_none() && !own.contains(r) {
                     inner.kept.push((*var, *r));
                 }
             }
@@ -479,6 +611,9 @@ pub(super) mod tests {
     thread_local! {
         /// What [`worth`] says on this thread, where a test says it.
         pub static WORTH_HERE: Cell<Option<u32>> = const { Cell::new(None) };
+        /// A defect, planted on this thread: where registers are shared,
+        /// variables have one whether their lives meet or not.
+        pub static MEET_AND_SHARE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Random functions have loops whose variables are kept, in one another
@@ -536,6 +671,134 @@ pub(super) mod tests {
             println!("{rejoined} blocks rejoined, {with} with values");
             assert!(kept > 150 && inside > 40 && floats > 40 && stale > 100);
             assert!(straight > 40, "{straight}");
+        }
+    }
+
+    /// Random functions, as the passes leave them, have variables whose
+    /// lives never meet and that share a register for it, and variables in a
+    /// loop with a call in every turn that have a register the call may use.
+    /// And wherever two share one, their lives do not meet.
+    #[test]
+    fn random_functions_have_variables_that_share_a_register() {
+        for (machine, first_float) in MACHINES {
+            let (mut all, mut shared, mut sets, mut most, mut lost) = (0, 0, 0, 0, 0);
+            for seed in 0..400 {
+                for f in crate::ir::random::unit(seed) {
+                    let f = crate::own::fold::folded(&f).f;
+                    let known = known(&f);
+                    let regions = Regions::of(&f, &known, machine);
+                    let lives = known.lives(&f);
+                    all += 1;
+                    let mut any = false;
+                    for region in regions.all.iter().skip(1) {
+                        let mut registers: Vec<Any> = region.kept.iter().map(|(_, r)| *r).collect();
+                        registers.sort_unstable();
+                        registers.dedup();
+                        for r in registers {
+                            let own = region.kept.iter().filter(|(_, x)| *x == r);
+                            let own: Vec<Variable> = own.map(|(var, _)| *var).collect();
+                            most = most.max(own.len());
+                            if own.len() < 2 {
+                                continue;
+                            }
+                            (any, sets) = (true, sets + 1);
+                            for (n, var) in own.iter().enumerate() {
+                                assert!(
+                                    !known.steady[var.index()],
+                                    "{var:?} is in {r} with others"
+                                );
+                                let float = f.variables()[var.index()] == Type::F64;
+                                assert_eq!(float, r >= first_float, "{var:?} in {r}");
+                                for other in &own[..n] {
+                                    assert!(!lives.meet(*var, *other), "{var:?}, {other:?} in {r}");
+                                }
+                            }
+                        }
+                        let may_use =
+                            |r: &Any| machine.lost.contains(r) || machine.float_lost.contains(r);
+                        lost += usize::from(region.kept.iter().any(|(_, r)| may_use(r)));
+                    }
+                    shared += usize::from(any);
+                }
+            }
+            println!("of {all} functions {shared} have variables that share a register: {sets} registers, {most} variables in one at the most; {lost} loops have one a call may use");
+            assert!(
+                shared > 50 && sets > 90 && most > 3,
+                "{shared}, {sets}, {most}"
+            );
+            assert!(lost > 300, "{lost}");
+        }
+    }
+
+    /// Two variables whose lives never meet have one register in a loop, and
+    /// two whose lives meet have two; one that is asked for behind a call
+    /// that runs has none that the call may use, and one that is not has.
+    #[test]
+    fn a_loop_gives_one_register_to_variables_whose_lives_never_meet() {
+        use crate::ir::types::I64;
+        let mut b = Builder::new(Signature::new(&[I64], &[I64]));
+        let helper = b.import_signature(Signature::new(&[I64], &[I64]));
+        let first = b.create_block();
+        let n = b.take_params(first)[0];
+        // `count` and `sum` live around the loop; `a` and `b` each for a few
+        // steps, one after the other; `over` is written before the call and
+        // read behind it.
+        let [count, sum, a, c, over] = [(); 5].map(|()| b.declare_var(I64));
+        let (turn, done) = (b.create_block(), b.create_block());
+        b.switch_to_block(first);
+        b.def_var(count, n);
+        b.def_var(sum, n);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let x = b.use_var(count);
+        let y = b.ins().iadd_imm_s(x, 3);
+        b.def_var(a, y);
+        let y = b.use_var(a);
+        let y = b.ins().iadd_imm_s(y, 5);
+        b.def_var(over, y);
+        let y = b.use_var(a);
+        b.def_var(c, y);
+        let z = b.use_var(c);
+        let z = b.ins().call_indirect(helper, n, &[z])[0];
+        let w = b.use_var(over);
+        let z = b.ins().iadd(z, w);
+        let s = b.use_var(sum);
+        let s = b.ins().iadd(s, z);
+        b.def_var(sum, s);
+        let x = b.ins().iadd_imm_s(x, -1);
+        b.def_var(count, x);
+        b.ins().brif(x, turn, done);
+        b.switch_to_block(done);
+        let s = b.use_var(sum);
+        b.ins().return_(&[s]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        let known = known(&f);
+        let lives = known.lives(&f);
+        assert!(
+            !lives.meet(a, c),
+            "one is read for the last time where the other is written"
+        );
+        assert!(lives.meet(a, over) && lives.meet(count, sum) && lives.meet(a, count));
+        assert!(lives.over_a_call(over) && lives.over_a_call(count) && lives.over_a_call(sum));
+        assert!(!lives.over_a_call(a) && !lives.over_a_call(c));
+        for (machine, _) in MACHINES {
+            let regions = Regions::of(&f, &known, machine);
+            let own = &regions.all[regions.of[turn.index()]];
+            let at = |var: Variable| own.register(var);
+            assert!(at(a).is_some() && at(a) == at(c), "{own:?}");
+            assert!(
+                at(a) != at(over) && at(a) != at(count) && at(count) != at(sum),
+                "{own:?}"
+            );
+            // A call is made in every turn: who is asked for behind it has
+            // a register it leaves, and who is not may have one it uses.
+            for var in [count, sum, over] {
+                assert!(
+                    at(var).is_some_and(|r| machine.kept.contains(&r)),
+                    "{var:?}: {own:?}"
+                );
+            }
         }
     }
 
@@ -700,10 +963,18 @@ pub(super) mod tests {
             assert!(r.is_some(), "{var:?}");
             assert_eq!(within.register(*var), r, "{var:?}");
         }
-        // Each register once.
-        let mut all: Vec<Any> = within.kept.iter().map(|(_, r)| *r).collect();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), within.kept.len());
+        // Each register once, but for variables whose lives never meet: the
+        // outer loop's two are such, one is read for the last time where the
+        // other is written.
+        let lives = known.lives(f);
+        for (n, (var, r)) in within.kept.iter().enumerate() {
+            for (other, s) in &within.kept[..n] {
+                assert!(
+                    r != s || !lives.meet(*var, *other),
+                    "{var:?}, {other:?} in {r}"
+                );
+            }
+        }
+        assert_eq!(around.register(vars[10]), around.register(vars[11]));
     }
 }

@@ -417,6 +417,219 @@ impl Known {
     }
 }
 
+/// Which variables are asked for at one place, anywhere in a function, and
+/// which are asked for behind a call that runs ([`Known::lives`]).
+pub(super) struct Lives {
+    words: usize,
+    /// For each variable those it meets, a bit each.
+    meet: Vec<u64>,
+    over_a_call: Vec<bool>,
+}
+
+impl Lives {
+    /// Whether somewhere both are asked for: one is written where the other
+    /// is still to be read, or both are read before either is written.
+    pub fn meet(&self, a: Variable, b: Variable) -> bool {
+        a == b || has(&self.meet[a.index() * self.words..][..self.words], b)
+    }
+
+    /// Whether the variable is asked for behind a call that may use the
+    /// registers, in a block that runs.
+    pub fn over_a_call(&self, var: Variable) -> bool {
+        self.over_a_call[var.index()]
+    }
+}
+
+impl Known {
+    /// Which variables' lives meet.
+    ///
+    /// A variable's place is taken wherever the variable is asked for, and
+    /// wherever a value is still to be used that lives in its place. The code
+    /// that is made has three kinds of those: a value that was read of it
+    /// stays where the variable is; so does a value that the step before a
+    /// write made, which is made in the variable's own register and is its
+    /// word from the write on; and what is narrowed of either is the same
+    /// word in the same place (so one value may be in two variables'
+    /// places, one after the other). Each is taken to be there from where it is
+    /// made to its last use, which is never less than the code does (a write
+    /// to the variable moves such a value away), and a step that is not done
+    /// counts as one that is.
+    ///
+    /// What is in a variable's place changes only where the variable is
+    /// written. So two variables meet where one is written while the other's
+    /// place is taken, and where both are asked for from the function's first
+    /// step on; and where two do not meet, nothing of the one is anywhere
+    /// when the other is written. The emitters hold themselves to that.
+    pub fn lives(&self, f: &Function) -> Lives {
+        let count = f.variables().len();
+        let words = count.div_ceil(64);
+        let mut lives = Lives {
+            words,
+            meet: vec![0; words * count],
+            over_a_call: vec![false; count],
+        };
+        // The values that live in a variable's place, each with a number of
+        // its own for that, and for each number the variable. A value has up
+        // to two: one for the variable it is the word of (it was read of it,
+        // or narrowed of such a one), and one for the variable it is written
+        // to by the step behind the one that makes it.
+        const NONE: u32 = u32::MAX;
+        const WORD: usize = 0;
+        const MADE: usize = 1;
+        let mut number = vec![[NONE; 2]; f.values()];
+        let mut place_of: Vec<Variable> = Vec::new();
+        let lives_in = |places: &mut Vec<Variable>, number: &mut u32, var: Variable| {
+            if *number == NONE {
+                *number = places.len() as u32;
+                places.push(var);
+            }
+        };
+        for block in &self.order {
+            let mut before: Option<usize> = None;
+            for at in f.steps_of(*block).filter(|at| !self.idle[*at]) {
+                match f.step(at) {
+                    (Step::Read(var), makes) => {
+                        makes.for_each(|v| {
+                            lives_in(&mut place_of, &mut number[v as usize][WORD], *var)
+                        });
+                    }
+                    (Step::Write(var, v), _) => {
+                        let made = before.map(|at| f.step(at));
+                        if matches!(&made, Some((Step::Op(_), makes)) if makes.contains(&(v.index() as u32)))
+                        {
+                            lives_in(&mut place_of, &mut number[v.index()][MADE], *var);
+                        }
+                    }
+                    _ => {}
+                }
+                before = Some(at);
+            }
+        }
+        // What is narrowed of such a one is the same word in the same place,
+        // whatever order the blocks are in.
+        loop {
+            let mut more = false;
+            for at in self.order.iter().flat_map(|block| f.steps_of(*block)) {
+                if let (Step::Op(crate::ir::Op::Narrow(_, x)), makes) = f.step(at) {
+                    let v = makes.start as usize;
+                    let of = number[x.index()].into_iter().find(|n| *n != NONE);
+                    if let (Some(of), NONE) = (of, number[v][WORD]) {
+                        let var = place_of[of as usize];
+                        lives_in(&mut place_of, &mut number[v][WORD], var);
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let numbered = |v: usize| {
+            let both = number[v].into_iter().filter(|n| *n != NONE);
+            both.map(crate::ir::variable)
+        };
+        let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
+            f.each_way(block, |to| way(self.goes[to.index()]));
+        };
+        // Where each of those is still to be used.
+        let after: Vec<Block> = self.order.iter().rev().copied().collect();
+        let used = Live::over(
+            place_of.len(),
+            f.blocks(),
+            &after,
+            each_way,
+            |block, each| {
+                for at in f.steps_of(block).rev() {
+                    let (step, makes) = f.step(at);
+                    makes
+                        .flat_map(|v| numbered(v as usize))
+                        .for_each(|n| each(n, false));
+                    step.each_use(|v| numbered(v.index()).for_each(|n| each(n, true)));
+                }
+            },
+        );
+        let variables = || (0..count as u32).map(crate::ir::variable);
+        // `var` is written, or a call is made: whose place is taken behind it.
+        let taken =
+            |now: &[u64], values: &[u32], var: Variable| has(now, var) || values[var.index()] > 0;
+        let meets = |lives: &mut Lives, var: Variable, now: &[u64], values: &[u32]| {
+            for other in variables().filter(|other| *other != var && taken(now, values, *other)) {
+                put(&mut lives.meet[var.index() * words..][..words], other, true);
+                put(&mut lives.meet[other.index() * words..][..words], var, true);
+            }
+        };
+        let (mut now, mut still) = (self.live.none(), used.none());
+        // For each variable, how many values in its place are still to be
+        // used.
+        let mut values = vec![0u32; count];
+        for block in &self.order {
+            self.live.at_the_end(*block, each_way, &mut now);
+            used.at_the_end(*block, each_way, &mut still);
+            values.fill(0);
+            for (word, bits) in still.iter().enumerate() {
+                let mut bits = *bits;
+                while bits != 0 {
+                    let n = word * 64 + bits.trailing_zeros() as usize;
+                    values[place_of[n].index()] += 1;
+                    bits &= bits - 1;
+                }
+            }
+            let warm = !f.is_cold(*block);
+            for at in f.steps_of(*block).rev() {
+                let (step, makes) = f.step(at);
+                match step {
+                    Step::Write(var, _) => {
+                        meets(&mut lives, *var, &now, &values);
+                        put(&mut now, *var, false);
+                    }
+                    Step::Read(var) => put(&mut now, *var, true),
+                    Step::Op(op) if warm && may_use_registers(f, op) => {
+                        for var in variables().filter(|var| taken(&now, &values, *var)) {
+                            lives.over_a_call[var.index()] = true;
+                        }
+                    }
+                    _ => {}
+                }
+                for n in makes.flat_map(|v| numbered(v as usize)) {
+                    if has(&still, n) {
+                        put(&mut still, n, false);
+                        values[place_of[n.index()].index()] -= 1;
+                    }
+                }
+                step.each_use(|v| {
+                    for n in numbered(v.index()) {
+                        if !has(&still, n) {
+                            put(&mut still, n, true);
+                            values[place_of[n.index()].index()] += 1;
+                        }
+                    }
+                });
+            }
+        }
+        // What is read before it is written has what the function began with:
+        // all of those are there from its first instruction on.
+        if let Some(first) = self.order.first() {
+            let first = self.live.of_block(*first).to_vec();
+            let none = vec![0u32; count];
+            for var in variables().filter(|var| has(&first, *var)) {
+                meets(&mut lives, var, &first, &none);
+            }
+        }
+        lives
+    }
+}
+
+/// Whether the step is a call that leaves few registers as they were.
+fn may_use_registers(f: &Function, op: &crate::ir::Op) -> bool {
+    use crate::ir::Op;
+    let sig = match op {
+        Op::CallAt(sig, ..) => *sig,
+        Op::Call(func, _) => f.callees()[func.index()].1,
+        _ => return false,
+    };
+    !f.signatures()[sig.index()].keeps_registers
+}
+
 fn place(order: &[Block], blocks: usize) -> Vec<usize> {
     let mut place = vec![usize::MAX; blocks];
     for (n, block) in order.iter().enumerate() {

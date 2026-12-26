@@ -34,21 +34,40 @@ impl Live {
         W: Fn(Block, &mut dyn FnMut(Block)),
         S: Fn(Block, &mut dyn FnMut(&Step)),
     {
-        let words = f.variables().len().div_ceil(64);
+        Live::over(
+            f.variables().len(),
+            f.blocks(),
+            after,
+            ways,
+            |block, each| {
+                steps(block, &mut |step| match step {
+                    Step::Write(var, _) => each(*var, false),
+                    Step::Read(var) => each(*var, true),
+                    _ => {}
+                })
+            },
+        )
+    }
+
+    /// The same of `count` things of any kind that have the numbers of
+    /// variables: `steps` says of each, from a block's last step to its
+    /// first, where it is asked for (true) and where it is made anew.
+    pub fn over<W, S>(count: usize, blocks: usize, after: &[Block], ways: W, steps: S) -> Live
+    where
+        W: Fn(Block, &mut dyn FnMut(Block)),
+        S: Fn(Block, &mut dyn FnMut(Variable, bool)),
+    {
+        let words = count.div_ceil(64);
         let mut live = Live {
             words,
-            bits: vec![0; words * f.blocks()],
+            bits: vec![0; words * blocks],
         };
         let mut now = live.none();
         loop {
             let mut changed = false;
             for block in after {
                 live.at_the_end(*block, &ways, &mut now);
-                steps(*block, &mut |step| match step {
-                    Step::Write(var, _) => put(&mut now, *var, false),
-                    Step::Read(var) => put(&mut now, *var, true),
-                    _ => {}
-                });
+                steps(*block, &mut |one, asked| put(&mut now, one, asked));
                 let start = block.index() * live.words;
                 let was = &mut live.bits[start..start + live.words];
                 if *was != now[..] {

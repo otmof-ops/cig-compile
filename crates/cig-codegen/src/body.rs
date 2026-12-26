@@ -330,6 +330,11 @@ impl Mode {
     }
 }
 
+/// What a function's line in the report begins a clause with where its body
+/// was made the plainer of two ways the back end has
+/// ([`crate::backend::Backend::compile_to_keep`]); what was refused follows.
+pub const SECOND_WAY: &str = "made the second way, each variable with a register of its own";
+
 /// One function's outcome: whether it got a body, and how big that body
 /// is; or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,7 +362,9 @@ pub struct BodyOutcome {
     /// ([`crate::marks`]), a clause each: a register held on no guess
     /// where one left, a closed point's region compiled with no guess
     /// or left to the interpreter, every guess after two lost builds.
-    /// Empty with no profile, and where no mark took anything.
+    /// And a clause that begins with [`SECOND_WAY`] where the body was made
+    /// the back end's plainer way. Empty with no profile and no such body,
+    /// and where no mark took anything.
     pub narrowed: Vec<String>,
     /// The pcs of the calls that are written in place in the body, ascending:
     /// a small function's machine code where its `callf` was
@@ -1702,7 +1709,7 @@ fn compile_one(
     // The function as machine code is made of it: with the calls in it that
     // the plan took, and what they call, where they are. The report is of the
     // function itself.
-    let said = own.narrowed.said.clone();
+    let mut said = own.narrowed.said.clone();
     let native_of = |own: &Laid| {
         let native = |pc: &u32| own.plan.how(*pc) == How::Native;
         flow.pcs
@@ -2123,7 +2130,10 @@ fn compile_one(
     // A body calls nothing but its keeper and the runtime's functions,
     // those through the context: anything else in it that has to be told
     // an address is a defect.
-    let made = target.back_end.compile(&func)?;
+    let made = target.back_end.compile_to_keep(&func)?;
+    if let Some(refused) = &made.second {
+        said.push(format!("{SECOND_WAY}: {refused}"));
+    }
     let Made {
         code,
         frame_bytes,
@@ -7654,5 +7664,63 @@ mod scratch {
             finally_pc: RESERVED_U32,
         }];
         assert_eq!(found(&f), []);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod second_way {
+    //! A body that our own back end refuses for its shared registers is made
+    //! once more with none shared, and the function's outcome says so.
+
+    use super::SECOND_WAY;
+    use crate::backend::{BackEnd, For};
+    use crate::{script_section_from, Mode};
+    use cig_native::{Arch, Rule};
+
+    /// A loop whose variables are all asked for at one place.
+    const SUMS: &str = "\
+pull sums(n) {
+  roll a = 0
+  roll b = 1
+  for i in 0..n {
+    a = a + i
+    b = b + a
+  }
+  snuff a + b
+}
+exhale sums(9)
+";
+
+    fn clauses(arch: Arch) -> Vec<Vec<String>> {
+        let program = cigscript::syntax::parse(SUMS).expect("it parses");
+        assert!(cigscript::check::check(&program, &[]).errors.is_empty());
+        let level = cigscript::lower::DEFAULT_LEVEL;
+        let lowered = cigscript::lower::lowered_with_cir(&program, "", level);
+        let lowered = lowered.unwrap_or_else(|stop| panic!("{}", stop.what));
+        let to = For {
+            arch,
+            by: BackEnd::Own,
+        };
+        let made = script_section_from(&lowered, to, Rule::Every, Mode::Promoted, None);
+        let made = made.unwrap_or_else(|e| panic!("{e}"));
+        assert!(made.bodies.iter().all(|o| o.compiled), "{:?}", made.bodies);
+        made.bodies.into_iter().map(|o| o.narrowed).collect()
+    }
+
+    #[test]
+    fn a_body_made_the_second_way_says_so() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let none: Vec<Vec<String>> = vec![Vec::new(); 2];
+            assert_eq!(clauses(arch), none, "{arch:?}: the first way");
+            // The defect is planted: variables share a register whether
+            // their lives meet or not, and the emitter refuses the loop.
+            let said = crate::own::with_variables_together(|| clauses(arch));
+            let second: Vec<&String> = said.iter().flatten().collect();
+            assert!(!second.is_empty(), "{arch:?}: {said:?}");
+            for clause in second {
+                let what = clause.strip_prefix(SECOND_WAY).expect("the second way");
+                assert!(what.contains("two variables in one register: "), "{clause}");
+            }
+        }
     }
 }

@@ -120,7 +120,7 @@ pub fn body(
         site_base,
     };
     lower.emit(&mut b, f)?;
-    let made = back_end.compile(&b.finish())?;
+    let made = back_end.compile_to_keep(&b.finish())?;
     // The faults are those of the division inside a `srem`, which no run
     // reaches: `%` leaves with a zero divisor, and gives 0 for -1 without
     // dividing. Any other is an instruction that can stop the machine, which
