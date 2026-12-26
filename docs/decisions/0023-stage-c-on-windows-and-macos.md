@@ -48,7 +48,7 @@ The suite holds every stage `c` program to the tree-walker on every system: outp
 | each program built again with a body for every function | `every`, `every-checked` | the same | `every-checked` |
 | made by both back ends, and from six kinds of profile | yes | no: the same bytes | no: the same bytes |
 
-Before this was merged GitHub's `windows-latest` and `macos-15-intel` ran the suite over cig's scripts and the generated programs: 5,737 comparisons on each, none different, with machine code in 367 of the programs.
+Before this was merged GitHub's machines ran the suite over cig's scripts and the generated programs: 5,737 comparisons on `windows-latest` and as many on `macos-15-intel`, and 4,540 on `macos-latest` (Apple silicon), none different, with machine code in 367 of the programs. On Apple silicon 125 of the 125 typed ones said they had loaded it.
 
 **Whether machine code ran is asked, and not believed.** A runtime that fails to load a section runs the bytecode and says the same things, so a suite that only compared would pass with nothing loaded. The suite asks every stage `c` program whether it took its machine code (`CIG_INTERNAL_NATIVE_STATS`), and fails where fewer than half of the typed programs that have some did.
 
