@@ -831,6 +831,45 @@ fn a_large_frame_touches_every_page() {
     }
 }
 
+/// A frame of exactly a page is touched before it is taken, as a larger one
+/// is: on x86-64 the own back end's `sub rsp, 4096` never stands without the
+/// `test` of the page it steps onto before it. It is held on the bytes, for
+/// every system: where a stack is committed a page at a time (Windows), a
+/// page taken untouched is a fault at the function's first call.
+#[test]
+fn a_frame_of_exactly_a_page_is_touched_before_it_is_taken() {
+    let own = crate::own::Own::new(Arch::X86_64);
+    // `sub rsp, 4096`, and `test [rsp - 4096], eax`.
+    const TAKEN: [u8; 7] = [0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00];
+    const TOUCHED: [u8; 7] = [0x85, 0x84, 0x24, 0x00, 0xF0, 0xFF, 0xFF];
+    let mut met = 0;
+    for bytes in (3_800..4_300u32).step_by(8) {
+        let mut b = Builder::new(Signature {
+            params: vec![I64],
+            returns: vec![I64],
+            keeps_registers: false,
+        });
+        let first = b.create_block();
+        let given = b.take_params(first)[0];
+        b.switch_to_block(first);
+        let slot = b.create_slot(bytes);
+        b.ins().stack_store(given, slot, 0);
+        let back = b.ins().stack_load(slot, 0);
+        b.ins().return_(&[back]);
+        let made = own.compile(&b.finish()).expect("machine code");
+        for at in 0..made.code.len().saturating_sub(6) {
+            if made.code[at..at + 7] == TAKEN {
+                met += 1;
+                assert!(
+                    at >= 7 && made.code[at - 7..at] == TOUCHED,
+                    "a slot of {bytes} bytes: a frame of a page is taken untouched"
+                );
+            }
+        }
+    }
+    assert!(met > 0, "no slot of these gave a frame of exactly a page");
+}
+
 /// What our own back end says in a function's place before it makes code of it
 /// does what the function does.
 #[test]

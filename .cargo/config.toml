@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# How cigcompile, cig-cherry and the runtime are built in this repository.
+
+# No red zone on Windows for x86-64. The runtime built here (`cig-runtime`) holds cig's functions
+# between native code and the VM, which use System V's calling convention on every system
+# (cig-script's crates/cig-native/README.md), and the compiler grants a function the 128 bytes below
+# the stack pointer by its convention, not by the system. Windows promises nothing below the stack
+# pointer. cargo reads the configuration of the workspace that is built and not a dependency's, so
+# cig-script's own line for this does not reach a build made here: this is the same line.
+[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))']
+rustflags = ["-C", "no-redzone=yes"]
