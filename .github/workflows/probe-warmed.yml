@@ -1,0 +1,297 @@
+name: probe-warmed
+on:
+  push:
+    branches: ['probe/warmed*']
+permissions:
+  contents: read
+env:
+  CARGO_NET_RETRY: "10"
+jobs:
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    # A Mac can take twice as long as the next one: one was ended here with every step green.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 40 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, part: warmed }
+          - { os: windows-latest, part: warmed-random }
+          - { os: macos-15-intel, part: scripts }
+          - { os: macos-latest, part: all }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: matrix.lints
+        run: cargo fmt --all --check
+      # The workspace: the compiler and the code generator it builds
+      # native code with (crates/cig-codegen).
+      - if: matrix.lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Two tests hold what src/digests.rs and `cigcompile fetch` say of the pinned cig's
+      # release to the release's own Linux x86-64 asset. Without the file they have nothing
+      # to read, and pass.
+      - name: the pinned cig's release asset
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^pub const VERSION: &str = "([^"]+)";$/\1/p' src/digests.rs)
+          asset="cig-v$version-linux-x86_64"
+          gh release download "v$version" -R otmof-ops/cig-script -p "$asset" -D "$RUNNER_TEMP/release"
+          echo "CIGCOMPILE_RELEASE_ASSET=$RUNNER_TEMP/release/$asset" >> "$GITHUB_ENV"
+      # Every test file, whatever the one before it said: a round names all that fails.
+      - if: matrix.lints
+        run: cargo test --workspace --no-fail-fast
+      # The scripts the differential suite compares come from the CigScript
+      # the compiler pins: one source, Cargo.toml.
+      - name: the pinned CigScript
+        shell: bash
+        run: echo "CIGSCRIPT_REF=$(sed -nE 's/^cigscript = \{ git = "[^"]+", (tag|branch|rev) = "([^"]+)".*/\2/p' Cargo.toml)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/cig-script
+          ref: ${{ env.CIGSCRIPT_REF }}
+          path: cigscript-src
+      # The suite makes a folder for every case under the system's temporary folder, and a
+      # run that burns flushes what it records to the disk (`FlushFileBuffers`; on macOS
+      # `F_FULLFSYNC`, which empties the drive's own cache). A volume does that for one writer
+      # at a time, so side by side the cases that burn waited on each other. Measured on
+      # these runners, a flush from one writer and from four at once:
+      #   windows-latest   the temporary folder (the system drive) 2.8 ms and 27.5 ms;
+      #                    the work drive 0.1 ms and 14 to 17 ms
+      #   macos-15-intel   the temporary folder 3.6 to 7.2 ms and 17 to 18 ms;
+      #                    a disk in memory 0.9 ms and 3.1 to 3.5 ms
+      # So on these two systems the cases' folders are made there, and the 200 generated
+      # programs went from 1,197 s to 279 s and from 926 s to 476 s. What the suite compares
+      # is the same. What it gives up: on macos-15-intel the suite's burns no longer reach a
+      # real drive (macos-latest's still do, and so do cig-script's own tests on both).
+      - name: where the suite's cases make their folders
+        if: matrix.os == 'windows-latest' || matrix.os == 'macos-15-intel'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              mkdir -p "$RUNNER_TEMP/suite"
+              new=$(cygpath -w "$RUNNER_TEMP/suite")
+              ;;
+            macOS)
+              # 3 GiB, counted in sectors of 512 bytes. Memory is taken as the disk is written:
+              # four cases at once hold about 0.4 GiB of programs.
+              if dev=$(hdiutil attach -nomount ram://6291456 | awk '{ print $1 }') && [ -n "$dev" ] \
+                && diskutil erasevolume APFS suite "$dev"; then
+                sudo mdutil -i off /Volumes/suite || true
+                new=/Volumes/suite
+              else
+                echo "::warning::no disk in memory could be made: the suite's folders stay where they were"
+                exit 0
+              fi
+              ;;
+            *) echo "::error::no place is named for the suite's folders on $RUNNER_OS"; exit 1 ;;
+          esac
+          echo "SUITE_TMP=$new" >> "$GITHUB_ENV"
+      # 100 generated programs ride along, and 100 typed ones (their
+      # arithmetic in functions that stage c compiles to native code), from
+      # a fixed seed so a pull request's run repeats;
+      # differential-random.yml takes a new seed nightly. DIFF_BODIES adds
+      # two more builds of each stage c program, with a body for every
+      # function (decision 0008): every inline form and every claim of the
+      # type pass, on every script.
+      - name: the pinned CigarScript
+        if: matrix.part == 'cigar'
+        run: echo "CIGARSCRIPT_REF=$(sed -nE 's/^cigarscript = \{ git = "[^"]+", (tag|branch|rev) = "([^"]+)".*/\2/p' Cargo.toml)" >> "$GITHUB_ENV"
+      - if: matrix.part == 'cigar'
+        uses: actions/checkout@v4
+        with:
+          repository: otmof-ops/cigar-script
+          ref: ${{ env.CIGARSCRIPT_REF }}
+          path: cigarscript-src
+      # A build of its own, in its own folder: `cigar run` is what the programs are held to.
+      - name: every CigarScript program, run and compiled (otmof-ops/cig-script#339)
+        if: matrix.part == 'cigar'
+        run: |
+          (cd cigarscript-src && cargo build --release --locked --bin cigar)
+          CIGARSCRIPT_SRC="$PWD/cigarscript-src" cargo test --release --locked --test cigar_corpus -- --nocapture
+      - name: the differential suite (#7)
+        if: matrix.part != 'checks' && matrix.part != 'cigar'
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          features=()
+          case "$PART" in
+            scripts) ;;
+            generated)
+              export DIFF_FILTER=random/ DIFF_RANDOM=1:100
+              if [ "$RUNNER_OS" = macOS ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
+              ;;
+            typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
+            calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
+            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:60 DIFF_THROUGH_RANDOM=1:60 ;;
+            warmed) export DIFF_WARMED=only ;;
+            warmed-random)
+              export DIFF_WARMED=only DIFF_FILTER=random/
+              export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60
+              ;;
+            counted)
+              features=(--features count-values)
+              export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:40 DIFF_THROUGH_RANDOM=1:40
+              ;;
+            all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
+            *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
+          esac
+          # Built first, so that only the suite's cases make their folders in SUITE_TMP (the step
+          # above; unset on the other systems) and the build keeps the system's temporary folder.
+          cargo test --release "${features[@]}" --test differential --no-run
+          if [ -n "${SUITE_TMP:-}" ]; then
+            case "$RUNNER_OS" in
+              Windows) export TMP="$SUITE_TMP" TEMP="$SUITE_TMP" ;;
+              *) export TMPDIR="$SUITE_TMP" ;;
+            esac
+          fi
+          # And each stage c program built from a profile (decision 0010): the one a run of the
+          # script recorded, one that lies at every operand site, and, for a held guess at a time
+          # (at most three a script), one that lies about it alone, built once with a body for every
+          # function and once as the plan builds it; the recorded one with the marks a losing
+          # build would have left; and the plan's own build, typed entries and bodies, from the
+          # recorded one with a seeded half of what it compiles left out, as `cig-cherry --auto`
+          # leaves out what does not pay (`some`: the seed is the script's name's, and the log
+          # says it with what was left out). Native code has to load for those builds: Linux, on
+          # x86-64 and aarch64. Where it loads, the scripts leg also runs each program of the
+          # checkout's bench/compute five times with nothing asked of it but `cig run`, and holds
+          # each run to the tree-walker (a script left to warm itself; `DIFF_WARMED=self` runs
+          # those rows alone).
+          # Each of those builds and each warmed script is there twice, by cig's own back end
+          # (decision 0011) and by Cranelift. Every one is held to the tree-walker, and the two to
+          # each other, for as long as there are two (#144).
+          if [ "$RUNNER_OS" = Linux ]; then
+            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=own,cranelift
+          fi
+          # On macOS one more build of each stage c program and not two: the machine code is
+          # byte for byte what Linux's is (cig-script's decision 0024), so what is asked there is
+          # whether that system loads and runs it, and the Macs are the slowest of the machines.
+          bodies=every-checked,every
+          if [ "$RUNNER_OS" = macOS ]; then bodies=every-checked; fi
+          # Which of the warmed way's rows this leg runs (the table above the job). Unset, the
+          # suite runs all of them wherever native code loads, which is what the Linux legs do.
+          # `warmed_floor` is how many scripts have to load native code in a warmed run here.
+          warmed_floor=
+          case "$RUNNER_OS:$PART" in
+            Linux:*) ;;
+            # Windows: the warmed way in two legs of its own, which run no program and so build
+            # none again with a body for every function; no warmed row in the others.
+            Windows:warmed) bodies=; warmed_floor=30 ;;
+            Windows:warmed-random) bodies=; warmed_floor=50 ;;
+            Windows:*) export DIFF_WARMED=0 ;;
+            # macos-15-intel: every script warmed, beside its programs; nothing else of the way.
+            macOS:scripts) export DIFF_LATE=0; warmed_floor=30 ;;
+            macOS:generated) export DIFF_WARMED=0 ;;
+            # macos-latest: the suite as it was, and then every script warmed (below).
+            macOS:all) export DIFF_WARMED=0 ;;
+          esac
+          # DIFF_AUDIT holds each store those builds leave out to the frame.
+          DIFF_AUDIT=1 DIFF_BODIES="$bodies" CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release "${features[@]}" --test differential 2>&1 | tee suite.log
+          # The warmed way has floors of its own in the suite where no filter is set. Under a
+          # filter it has none; and a leg whose warmed rows were left out altogether (a switch
+          # that is misread, a system the suite stops taking for one that loads native code)
+          # would pass on what is left. The suite's last line says how many scripts loaded
+          # native code in a warmed run: a leg that is to run warmed rows holds that to a floor.
+          warmed() { # LOG LEAST
+            local n
+            n=$(sed -nE 's/^differential: .*; [0-9]+ scripts warmed, ([0-9]+) loaded, .*/\1/p' "$1" | tail -1)
+            echo "${n:-no count of} scripts loaded native code in a warmed run ($1)"
+            if [ -z "$n" ] || [ "$n" -lt "$2" ]; then
+              echo "::error::${n:-no count of} scripts loaded native code in a warmed run, and at least $2 should ($1)"
+              exit 1
+            fi
+          }
+          if [ -n "$warmed_floor" ]; then warmed suite.log "$warmed_floor"; fi
+          # macos-latest has one leg for the whole suite: every script warmed is a second run of
+          # it, with no generated program (no seed is set for it) and no program run.
+          if [ "$RUNNER_OS:$PART" = macOS:all ]; then
+            env -u DIFF_RANDOM -u DIFF_TYPED_RANDOM -u DIFF_NESTED_RANDOM -u DIFF_CALLED_RANDOM \
+              DIFF_WARMED=only DIFF_LATE=0 CIGSCRIPT_SRC="$PWD/cigscript-src" \
+              cargo test --release --test differential 2>&1 | tee suite-warmed.log
+            warmed suite-warmed.log 30
+          fi
+          # Under a filter the suite has no floor on its rows, and a filter that matched nothing
+          # would pass. Each of the 100 random and the 100 typed programs has rows of its own:
+          # count the programs that have one. A generated program that nests or calls now and then
+          # does not check on its own, and has none: at least 50 of the 60 do.
+          compared() { # KIND LEAST
+            local n
+            n=$(awk -v kind="$1" '($1 == "same" || $1 == "DIFFERS") && index($2, kind "/") == 1 && !seen[$2]++ { n++ } END { print n + 0 }' suite.log)
+            echo "$n $1 programs were compared"
+            [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
+          }
+          case "$PART" in
+            generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
+            typed) compared typed-random 100 ;;
+            calls) compared nested-random 50; compared called-random 50 ;;
+            placed) compared placed-random 50; compared through-random 50 ;;
+          esac
+      # Side by side, the suite prints the log it prints one case after another
+      # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
+      # once at four, and the two logs but for the seconds in their last line.
+      - name: the suite's log is the same side by side
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          for jobs in 1 4; do
+            DIFF_JOBS=$jobs DIFF_FILTER=examples/ DIFF_BODIES=every-checked,every CIGSCRIPT_SRC="$PWD/cigscript-src" \
+              cargo test --release --test differential 2>/dev/null | sed -E 's/, in [0-9]+ s / /' > "log-$jobs.txt"
+          done
+          grep -c '^same ' log-1.txt
+          diff log-1.txt log-4.txt
+      # Two back ends on one row (#144, P3), on CigScript's examples: cig's own beside Cranelift,
+      # and beside itself, byte for byte. Every run and warmed run of each is held to the
+      # interpreter. A change to the suite that no longer compares them fails here by its count.
+      - name: the suite holds two back ends to each other
+        if: matrix.part == 'checks' && matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          DIFF_BACKENDS=cranelift,own,own DIFF_PROFILE=seen DIFF_FILTER=examples/ DIFF_BODIES=every CIGSCRIPT_SRC="$PWD/cigscript-src" \
+            cargo test --release --test differential 2>/dev/null > two.txt || { grep '^DIFFERS\|^differential:' two.txt; exit 1; }
+          for by in 'by own (2)' 'by own (3)'; do
+            n=$(grep -c "^same .*$by" two.txt)
+            echo "$n rows $by"
+            [ "$n" -ge 200 ]
+          done
+      # The one release target that no job here builds (#132): armv7, the 32-bit one, which
+      # release.yml builds with `cross` when a tag is pushed. The code generator writes the native
+      # context's offsets into 64-bit code, and `crates/cig-codegen` asserts each one against the
+      # 64-bit layout's number in every build: a 32-bit build is where an offset taken from the
+      # build's own types would differ, so this check is where such a change fails before a
+      # release does. `cargo check` of the binary generates no code and links nothing; zstd builds
+      # C, so the target needs a C compiler: Ubuntu's cross compiler serves, with glibc's headers,
+      # because nothing is linked. apt can fail for minutes at a time on a runner: three tries,
+      # each time-bound. It is the last step of the `generated` leg, so an apt that does not
+      # answer hides none of the job's test results.
+      - name: compile-check armv7, the release target no job builds (#132)
+        if: matrix.os == 'ubuntu-latest' && matrix.part == 'generated'
+        timeout-minutes: 15
+        env:
+          CC_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-gcc
+        run: |
+          for i in 1 2 3; do
+            # A try stopped by its time limit can leave dpkg half done: finish it first.
+            [ "$i" -eq 1 ] || sudo dpkg --configure -a || true
+            if timeout 90 sudo apt-get -o Acquire::Retries=3 update \
+              && timeout 150 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+                gcc-arm-linux-gnueabihf libc6-dev-armhf-cross; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "::error::apt could not install the cross compiler in three tries: rerun this job"
+              exit 1
+            fi
+            sleep $((i * 15))
+          done
+          rustup target add armv7-unknown-linux-musleabihf
+          cargo check --locked --bin cigcompile --target armv7-unknown-linux-musleabihf
+      - name: the benchmark front's tests that need a run that warms itself
+        if: always() && matrix.os == 'macos-latest'
+        run: cargo test --test bench_front -- --include-ignored auto_
