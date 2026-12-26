@@ -9,8 +9,8 @@ project follows semantic versioning.
   decision 0024), as on x86-64: on Linux and on Apple silicon. Of 76 built
   programs 49 are faster than with Cranelift on a Neoverse N2 and none is
   slower, 41 are faster on a Neoverse V3, and the mean is 0.95 and 0.96 of the
-  time; programs with declared types take 0.93 and 0.92. Compiling takes 0.67
-  and 0.65. `--backend cranelift` is still there.
+  time; programs with declared types take 0.93 and 0.92. Compiling takes
+  0.65 and 0.63. `--backend cranelift` is still there.
 - **A variable that lives for a few instructions has a register** (decision
   0011, section 4). A loop gave each register to one variable for all of its
   turn, so values made and used at once went through the stack: 81 words a turn

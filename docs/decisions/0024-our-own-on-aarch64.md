@@ -31,15 +31,15 @@ To be 95% sure that what is left is rarer than one in ten million, thirty millio
 | Neoverse N2, built | 76 | 49 | 27 | 0 | 0.953 |
 | Neoverse N2, warmed | 76 | 52 | 24 | 0 | 0.954 |
 | Neoverse N2, `.cigar` programs | 25 | 17 | 8 | 0 | 0.933 |
-| Neoverse V3, built | 76 | 41 | 33 | 2 | 0.958 |
+| Neoverse V3, built | 76 | 41 | 34 | 1 | 0.959 |
 | Neoverse V3, warmed | 76 | 42 | 33 | 1 | 0.961 |
-| Neoverse V3, `.cigar` programs | 25 | 16 | 9 | 0 | 0.924 |
+| Neoverse V3, `.cigar` programs | 25 | 16 | 9 | 0 | 0.923 |
 
-A second N2 says the same as the first: none slower, the means 0.955, 0.955 and 0.933.
+Three machines of each kind were asked, and each kind says the same every time: nothing is slower on an N2, and the means are within 0.004 of these. The best on the V3 are `countto` (0.67), and with declared types `nbody` (0.70) and `fannkuch` (0.82).
 
-**The three on the V3 are programs of one statement in a loop, and no code is slower there.** `push` takes 1.035 of the time built and 0.941 warmed, `has` 1.022 and 1.012, `call-leaves` 0.999 and 1.023. Built and warmed is the same machine code at another place in memory. A turn of `push` is 41 instructions of ours and 53 of Cranelift's.
+**The two on the V3 are programs of one statement in a loop, and what is slower is where the code lies.** They are the kit's own, to measure one instruction with, and of the compute set none is slower. `push` takes 1.05 of the time built and 0.95 warmed; `call-leaves` takes 1.00 built and 1.03 warmed. Built and warmed is the same machine code at another place in memory, and all three machines agree on these to a percent. A turn of `push` is 41 instructions of ours and 53 of Cranelift's. Our own back end puts a loop's head wherever it falls. Aligning it is worth trying, as a step of its own.
 
-**The first time it was asked, the V3 said no,** while the N2 had said yes twice. `nbody` took 1.21 of the time there. One turn of its loop wrote 81 words to the stack where Cranelift's code writes 8: a register went to one variable for a whole loop, so one that lives for a few instructions had none. The V3 gets through more instructions at once, so what waits for memory is more of its time. Such variables share registers now (decision 0011, section 4): 9 words a turn, and `nbody` takes 0.92 of Cranelift's time on the V3, the one with declared types 0.71. So the gate is asked on both kinds, and a run's log says which it was.
+**The first time it was asked, the V3 said no,** while the N2 had said yes twice. `nbody` took 1.21 of the time there. One turn of its loop wrote 81 words to the stack where Cranelift's code writes 8: a register went to one variable for a whole loop, so one that lives for a few instructions had none. The V3 gets through more instructions at once, so what waits for memory is more of its time. Such variables share registers now (decision 0011, section 4): 9 words a turn, and `nbody` takes 0.92 of Cranelift's time on the V3, the one with declared types 0.70. So the gate is asked on both kinds, and a run's log says which it was.
 
 ### Quick to compile
 
@@ -47,8 +47,8 @@ A second N2 says the same as the first: none slower, the means 0.955, 0.955 and 
 
 | | the bodies the plan picks | a body for every function |
 |---|---:|---:|
-| time, N2 and V3 | 0.67 and 0.65 | 0.58 and 0.58 |
-| time, `.cigar` programs | 0.71 and 0.71 | 0.53 and 0.52 |
+| time, N2 and V3 | 0.65 and 0.63 | 0.54 and 0.52 |
+| time, `.cigar` programs | 0.68 and 0.68 | 0.45 and 0.43 |
 | bytes of code | 0.86 | 0.72 |
 
 ### Complete
