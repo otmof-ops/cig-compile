@@ -110,6 +110,11 @@ project follows semantic versioning.
 - **Straight code keeps its variables in registers** (#144, its O5; decision
   0011). Only loops did. A long chain of sums takes 0.79 to 0.93 of the cycles on
   an Intel processor and as little as 0.59 of Cranelift's time on an AMD one.
+- **The nightly's random programs fit their limit on Linux again:** 540 of each
+  kind a night on each of its two machines, in six jobs, where it was a
+  thousand in four. Since they're built by two back ends and from four kinds
+  of profile, each of the four had taken over 80 minutes and was stopped, with
+  nothing found.
 - **`back-end-gate.yml` measures a back end where its default is decided**: how
   fast its code is and how long it takes to make, on an x86-64 and an ARM runner,
   and hours of random functions on both.
