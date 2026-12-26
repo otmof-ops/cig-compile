@@ -98,6 +98,8 @@ pub(super) struct Region {
     pub kept: Vec<(Variable, Any)>,
     /// Those of them whose home may not have what the register has.
     pub stale: Vec<Variable>,
+    /// The registers that several of them have, a bit each.
+    shared: u64,
 }
 
 impl Region {
@@ -108,6 +110,12 @@ impl Region {
 
     pub fn has(&self, r: Any) -> bool {
         self.kept.iter().any(|(_, x)| *x == r)
+    }
+
+    /// Whether several variables have the register here: only then is
+    /// there anything for an emitter to look at ([`TOGETHER`]).
+    pub fn shares(&self, r: Any) -> bool {
+        self.shared >> r & 1 != 0
     }
 }
 
@@ -206,6 +214,13 @@ impl Regions {
             inner: inner.collect(),
         };
         this.give_out(f, known, &loops, machine, shared);
+        for region in &mut this.all {
+            let mut once = 0u64;
+            for (_, r) in &region.kept {
+                region.shared |= once & 1 << r;
+                once |= 1 << r;
+            }
+        }
         if this.all.iter().any(|region| !region.kept.is_empty()) {
             this.cold_ones(f, known);
             this.find_stale(f, known);
@@ -222,7 +237,9 @@ impl Regions {
         machine: &Machine,
         shared: bool,
     ) {
-        let lives = known.lives(f);
+        // Whose lives meet is asked where a loop is, and reckoned for those
+        // functions alone.
+        let lives = (loops.len() > 1).then(|| known.lives(f));
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
         let mut touches: Vec<Vec<(Variable, u32)>> = vec![Vec::new(); f.blocks()];
@@ -280,6 +297,7 @@ impl Regions {
             // first, and a set weighs what its members do together. One that
             // is written once and is the same everywhere is asked for
             // everywhere, and shares with none.
+            let lives = lives.as_ref().expect("reckoned where a loop is");
             let mut sets: Vec<Shared> = Vec::new();
             for var in wanted {
                 let float = f.variables()[var.index()] == Type::F64;

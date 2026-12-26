@@ -1086,15 +1086,16 @@ impl Making<'_> {
             }
         }
         let mut moves = Vec::new();
-        for (n, (var, r)) in new.kept.iter().enumerate() {
+        let mut asked = 0u64;
+        for (var, r) in &new.kept {
             if needed(self, *var) {
                 // Of the variables that have one register there, one is
                 // asked for at the most.
-                let other = |(x, s): &(Variable, Any)| s == r && needed(self, *x);
-                if new.kept[..n].iter().any(other) {
+                if asked >> r & 1 != 0 {
                     let what = format!("{var:?} and another are asked for there");
                     return Err(together(what));
                 }
+                asked |= 1 << r;
                 moves.push((*r, self.variable(*var)));
             }
         }
@@ -1185,7 +1186,8 @@ impl Making<'_> {
                 At::Register(_) => {}
                 At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {
                     // Nor was a variable written that has its register here.
-                    let kept = self.kept(var);
+                    let region = &self.regions.all[self.region];
+                    let kept = region.register(var).filter(|r| region.shares(*r));
                     let shares = |x: &Variable| kept.is_some() && self.kept(*x) == kept;
                     if self.known.changed[to.index()].iter().any(shares) {
                         return Err(together(format!(
@@ -1561,7 +1563,8 @@ impl Making<'_> {
                 let its = matches!(e.at, At::Variable(x) if x != var && self.kept(x) == Some(r));
                 its && self.left(e.v) > 0 && !(e.v == v && last)
             };
-            if self.state.values.iter().any(another) {
+            let shared = self.regions.all[self.region].shares(r);
+            if shared && self.state.values.iter().any(another) {
                 return Err(together(format!(
                     "{var:?} is written where a value of another variable is"
                 )));

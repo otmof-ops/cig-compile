@@ -566,8 +566,13 @@ impl Known {
             self.live.at_the_end(*block, each_way, &mut now);
             used.at_the_end(*block, each_way, &mut still);
             values.fill(0);
-            for (n, var) in place_of.iter().enumerate() {
-                values[var.index()] += u32::from(has(&still, crate::ir::variable(n as u32)));
+            for (word, bits) in still.iter().enumerate() {
+                let mut bits = *bits;
+                while bits != 0 {
+                    let n = word * 64 + bits.trailing_zeros() as usize;
+                    values[place_of[n].index()] += 1;
+                    bits &= bits - 1;
+                }
             }
             let warm = !f.is_cold(*block);
             for at in f.steps_of(*block).rev() {
