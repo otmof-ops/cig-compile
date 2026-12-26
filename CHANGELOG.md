@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A compiled program can time itself:** `time.mono_ns()`
+  (otmof-ops/cig-script#409) counts nanoseconds on a clock that only goes
+  forward. The pins move to the cig and the CigarScript that have it. That
+  CigarScript also builds a program from more than one `.cigar` file
+  (otmof-ops/cigar-script#73).
 - **The Linux releases for ARM are loaded at another address each time**
   (otmof-ops/cig-script#339; cig's decision 0026). `cigcompile` and
   `cig-cherry` for 64-bit and 32-bit ARM Linux lay at a fixed address, where
