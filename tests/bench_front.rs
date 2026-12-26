@@ -773,11 +773,8 @@ fn auto_times_every_side_on_one_cig_and_passes() {
     let programs = v["programs"].as_array().unwrap();
     let names: Vec<&str> = programs.iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(names, ["hello", "loop"]);
-    // The paths cig has on Linux for x86-64 and aarch64: all three.
-    let native = cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ));
+    // The paths cig has where native code loads: all three.
+    let native = NATIVE_HERE;
     for p in programs {
         let name = p["name"].as_str().unwrap();
         let sides = p["sides"].as_object().unwrap();
@@ -1089,10 +1086,7 @@ fn auto_fails_on_a_wrong_path_alone() {
         .unwrap();
     assert_eq!(build["verdict"], "not judged", "{build}");
     assert!(err.contains("ANOTHER cig than the paths ran on"), "{err}");
-    if cfg!(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )) {
+    if NATIVE_HERE {
         // `warmed` is a path here, so `run` has something to be held to
         // and the gate itself fails nothing: the exit is the WRONG side's.
         assert_eq!(
@@ -1214,11 +1208,12 @@ fn auto_on_loop(s: &Sandbox, cig: &Path, log: &Path, more: &[&str]) -> Output {
     run_for(c, 900)
 }
 
-/// Where native code loads, and so where a run can have its script
-/// compiled: Linux on x86-64 and aarch64.
-#[cfg(unix)]
-const WARMS_HERE: bool = cfg!(all(
-    target_os = "linux",
+/// Where these tests hold a side to native code, and a run to having its
+/// script compiled: Linux and macOS, on x86-64 and aarch64. (Windows on
+/// x86-64 has both too. Most tests here need a stand-in that is a line of
+/// shell.)
+const NATIVE_HERE: bool = cfg!(all(
+    any(target_os = "linux", target_os = "macos"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
 
@@ -1248,7 +1243,7 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
     // The `run` side's own runs, in order: five that settle, those that
     // decide, then one round that is thrown away and three that are timed.
     let deciding = v["programs"][0]["deciding_runs"].as_u64().unwrap() as usize;
-    if WARMS_HERE {
+    if NATIVE_HERE {
         assert!((1..=100).contains(&deciding), "{deciding}: {err}");
     } else {
         assert_eq!(deciding, 0, "{err}");
@@ -1281,7 +1276,7 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
             );
         }
     }
-    if WARMS_HERE {
+    if NATIVE_HERE {
         // One compiler was started in the whole run: by the first
         // settling run, which waited for it.
         let started: Vec<usize> = lines
@@ -1350,7 +1345,7 @@ fn auto_timed_runs_start_no_compiler() {
     assert_eq!(warmed["entries_before"], 0, "{warmed}");
     assert_eq!(warmed["entries_after"], 0, "{warmed}");
     assert!(v["self_warmed"]["native"].is_null(), "{}", v["self_warmed"]);
-    if WARMS_HERE {
+    if NATIVE_HERE {
         assert_eq!(warmed["state"], "not-asked", "{warmed}");
         assert!(
             warmed["said"].as_str().unwrap().starts_with(
