@@ -2075,53 +2075,53 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
-        (1087, 12_848_960_388_046_247_240),
-        (960, 6_684_541_495_861_451_126),
+        (1178, 11_690_574_738_841_726_688),
+        (1040, 12_180_242_745_820_059_422),
     ),
     (
         "mod",
-        (893, 15_615_185_024_738_764_527),
-        (760, 3_358_607_176_294_044_585),
+        (941, 4_630_301_731_589_623_705),
+        (804, 13_157_026_803_858_233_137),
     ),
     (
         "eq",
-        (1136, 324_750_678_031_409_918),
-        (992, 17_743_917_129_930_790_386),
+        (1176, 9_985_870_844_491_085_389),
+        (1036, 2_973_642_489_669_155_054),
     ),
     (
         "lt",
-        (1112, 4_219_862_411_801_735_420),
-        (960, 1_106_765_674_629_793_370),
+        (1156, 14_136_759_770_027_536_284),
+        (1000, 4_099_028_644_528_596_298),
     ),
     (
         "addk",
-        (997, 14_948_084_135_273_063_905),
-        (856, 10_118_021_933_335_558_976),
+        (1077, 8_251_937_175_970_742_469),
+        (944, 6_484_290_928_243_117_068),
     ),
     (
         "neg",
-        (941, 1_824_124_901_921_561_826),
-        (816, 9_948_597_076_931_533_563),
+        (1029, 2_397_059_221_584_092_023),
+        (892, 12_005_513_857_144_918_575),
     ),
     (
         "ltj",
-        (1503, 14_375_415_362_743_383_855),
-        (1324, 1_593_742_451_552_457_318),
+        (1557, 1_135_409_000_976_118_094),
+        (1400, 11_554_183_516_767_569_310),
     ),
     (
         "nej",
-        (1539, 16_447_131_976_611_256_316),
-        (1376, 9_472_274_230_395_876_299),
+        (1592, 5_578_632_268_213_447_993),
+        (1448, 8_266_386_386_450_704_227),
     ),
     (
         "read",
-        (1049, 13_840_398_160_946_164_480),
-        (944, 12_622_689_879_579_593_598),
+        (1000, 7_250_430_697_216_797_914),
+        (884, 1_408_652_401_172_665_859),
     ),
     (
         "write",
-        (995, 12_099_326_015_128_188_825),
-        (896, 9_748_670_495_375_883_683),
+        (852, 8_993_858_383_512_169_825),
+        (780, 13_553_233_670_056_509_546),
     ),
 ];
 
@@ -2168,7 +2168,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.3.0";
+const GENERATOR: &str = "0.4.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2177,10 +2177,10 @@ const GENERATOR: &str = "0.3.0";
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 4] = [
-    (1041, 10_368_309_849_198_565_790),
-    (920, 12_560_656_940_980_530_423),
-    (832, 3_348_277_553_168_769_212),
-    (876, 12_918_333_181_914_451_435),
+    (1089, 6_962_372_668_923_002_553),
+    (976, 9_068_828_786_612_989_067),
+    (864, 15_137_529_554_999_565_276),
+    (908, 4_337_097_759_216_676_237),
 ];
 
 #[test]
@@ -2274,6 +2274,10 @@ mod runs {
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
         quick_returns: Vec<(u32, Option<(u32, Value)>)>,
+        /// `quick` puts other items into the list this register holds, each a
+        /// hundred more than the one that was there, and keeps the old ones.
+        moves_list: Option<u32>,
+        moved: Vec<Vec<Value>>,
         /// The registers `fields` was asked for, in order. It answers
         /// as the runtime does, from the map on the frame.
         fields_calls: Vec<u32>,
@@ -2287,6 +2291,10 @@ mod runs {
         /// `look` answers with an address that is not the value's from this
         /// call on (counted from zero), as if what lies there had moved.
         moves_at: Option<usize>,
+        /// A value to look at whenever `clear` is asked for: how many held it
+        /// then, once a call.
+        watched: Option<Value>,
+        held_at_clear: Vec<usize>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2324,6 +2332,25 @@ mod runs {
         /// `captured_in` was asked for, in order.
         closed: BTreeMap<u32, Vec<Value>>,
         captured_in_calls: Vec<(u32, u32)>,
+    }
+
+    /// How often the runtime is asked for what machine code finds by itself:
+    /// not at all, but by a body that is audited, which holds what it found to
+    /// the runtime's answer.
+    fn if_audited(mode: Mode, times: usize) -> usize {
+        match mode {
+            Mode::Audited => times,
+            _ => 0,
+        }
+    }
+
+    /// How many hold what `value` owns.
+    fn holders(value: &Value) -> usize {
+        match value {
+            Value::List(list) => std::rc::Rc::strong_count(list),
+            Value::Map(map) => std::rc::Rc::strong_count(map),
+            _ => panic!("{} is no list and no map", value.repr()),
+        }
     }
 
     /// The value the tests have for a closure of function `func`.
@@ -2498,6 +2525,10 @@ mod runs {
                 return false;
             };
             let items = items.clone();
+            // One that somebody has open is the interpreter's to answer for.
+            if items.try_borrow_mut().is_err() {
+                return false;
+            }
             let from = (value & !(PUSH_SHARED | PUSH_CONSTANT)) as usize;
             let v = match value {
                 _ if value & PUSH_CONSTANT != 0 => self.constants[from].clone(),
@@ -2523,6 +2554,8 @@ mod runs {
         fn clear(&mut self, _ctx: &mut Context, reg: u32) -> bool {
             wreck_registers();
             self.clear_calls.push(reg);
+            let held = self.watched.as_ref().map(holders);
+            self.held_at_clear.extend(held);
             if self.refuses {
                 return false;
             }
@@ -2560,6 +2593,18 @@ mod runs {
             let (answer, write) = self.quick_returns.remove(0);
             if let (1, Some((reg, value))) = (answer, write) {
                 self.regs()[reg as usize] = value;
+            }
+            if let Some(reg) = self.moves_list {
+                let Value::List(list) = self.regs()[reg as usize].clone() else {
+                    panic!("no list to move")
+                };
+                let more = |v: &Value| match v {
+                    Value::Int(n) => Value::Int(n + 100),
+                    v => panic!("{} is no int", v.repr()),
+                };
+                let others: Vec<Value> = list.borrow().iter().map(more).collect();
+                let old = std::mem::replace(&mut **list.borrow_mut(), others);
+                self.moved.push(old);
             }
             answer
         }
@@ -3088,11 +3133,10 @@ mod runs {
                 assert_eq!(frame[0].repr(), "55", "{mode:?}");
                 assert_eq!(ctx.steps_left, 980, "a step of each, ten times");
                 assert_eq!(ctx.within, 0);
-                // The list was looked for once, where the caller has it (an
-                // audited body holds each look to a new one): no argument was
-                // copied, and nobody asked for anything else.
-                let looks = if mode == Mode::Audited { 10 } else { 1 };
-                assert_eq!(host.list_calls, vec![5; looks], "{mode:?}");
+                // The list was looked into where the caller has it (an
+                // audited body has the runtime look as well, in every turn):
+                // no argument was copied, and nobody asked for anything else.
+                assert_eq!(host.list_calls, vec![5; if_audited(mode, 10)], "{mode:?}");
                 assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
                 assert!(host.within.is_empty() && host.again_calls.is_empty());
                 assert!(matches!(frame[7], Value::Null), "{}", frame[7].repr());
@@ -3217,7 +3261,7 @@ mod runs {
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(11));
         assert_eq!(frame[0].repr(), "70");
-        assert_eq!(host.fields_calls, vec![5], "where the caller has it");
+        assert!(host.fields_calls.is_empty(), "machine code looks itself");
         assert!(host.quick_calls.is_empty() && host.copy_calls.is_empty());
     }
 
@@ -3327,7 +3371,7 @@ mod runs {
         assert_eq!(host.run_calls, [(7, 8), (0, 1)]);
         assert_eq!(host.within, [1], "the second one is in the call");
         assert_eq!(host.run_frames[1][7], "[1, 2]", "with its argument");
-        assert_eq!(host.copy_calls, [(7, 5), (6, 5)], "and what it gives");
+        assert_eq!(host.copy_calls, [(7, 5)], "what it gives is not asked for");
         assert_eq!(host.clear_calls, [7]);
         let held: Vec<_> = frame[5..8].iter().map(Value::repr).collect();
         assert_eq!(held, ["[1, 2]", "[1, 2]", "null"]);
@@ -3406,7 +3450,9 @@ mod runs {
             let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, ctx.within), (Stop::Raised(1), 1), "{mode:?}");
             assert_eq!(frame[0].repr(), "106", "{mode:?}");
-            assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
+            // This test has the older list as well, so machine code counts
+            // one holder less. The last one is the runtime's to take away.
+            assert!(!host.clear_calls.contains(&7), "{:?}", host.clear_calls);
             let Value::List(older) = &older else {
                 panic!("a list")
             };
@@ -3436,7 +3482,7 @@ mod runs {
         // The next turn's call reads an element of a number.
         assert_eq!((stop, ctx.within), (Stop::Raised(1), 1));
         assert_eq!(frame[0].repr(), "5");
-        assert!(host.clear_calls.contains(&7), "{:?}", host.clear_calls);
+        assert!(!host.clear_calls.contains(&7), "{:?}", host.clear_calls);
         let Value::List(left) = &left else {
             panic!("a list")
         };
@@ -3593,11 +3639,7 @@ mod runs {
         let m = loop_through_a_value(vec![element(), a_hundred_times()]);
         let seen = seen_there(&[1], false);
         let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
-        let (f, xs) = ((7, 5), (8, 6));
-        for (other, copied) in [
-            (closure(2), vec![f, xs, f, xs]),
-            (Value::Int(7), vec![xs; 2]),
-        ] {
+        for other in [closure(2), Value::Int(7)] {
             let mut frame = about_to_call(other.clone(), one_to_ten());
             // The last two turns; each call gives 1000.
             frame[..5].clone_from_slice(&ints(&[45, 8, 10, 1, 8]));
@@ -3609,9 +3651,9 @@ mod runs {
             let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, ctx.within), (Stop::At(12), 0));
             assert_eq!(host.run_calls, [(9, 10); 2]);
-            // The runtime copied what it counts; the loop's number, which only
-            // a machine register has by the second turn, is written.
-            assert_eq!(host.copy_calls, copied);
+            // The arguments that were left out are there, and so is the loop's
+            // number, which only a machine register has by the second turn.
+            assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
             for (at, turn) in ["8", "9"].into_iter().enumerate() {
                 let given = [&*other.repr(), &one_to_ten().repr(), turn];
                 assert_eq!(host.run_frames[at][7..10], given, "{turn}");
@@ -3626,7 +3668,7 @@ mod runs {
         };
         let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!((stop, ctx.within), (Stop::Raised(9), 0));
-        assert_eq!(host.copy_calls, [xs], "once: it is there");
+        assert_eq!(frame[8].repr(), one_to_ten().repr(), "it is there");
     }
 
     /// The answer stands for as long as the register keeps the value.
@@ -3969,7 +4011,7 @@ mod runs {
         ];
         // Eleven rows, `[0, 0]` to `[0, 10]`.
         let rows_of = || list_of((0..11).map(|n| list_of(ints(&[0, n]))).collect());
-        for (index, total, looks) in [(0, "55", 10), (1, "30", 1)] {
+        for (index, total) in [(0, "55"), (1, "30")] {
             let mut counts = small(work.clone(), vec![Constant::Int(1)]);
             counts.upvalues = vec![UpvalDesc {
                 kind: UpvalKind::ParentUpvalue,
@@ -3995,27 +4037,25 @@ mod runs {
                 ],
             );
             let seen = seen_there(&[1], false);
-            let (code, rows) = load_from(&m, Rule::Loops, Mode::Promoted, Some(&seen));
-            assert_eq!(rows[0].calls.len(), 1);
-            // `k` is 3 where the closure counts another variable.
-            let k = if index == 0 { 0 } else { 3 };
-            let mut host = Recording {
-                captures: vec![Value::Int(k)],
-                closed: BTreeMap::from([(1, vec![Value::Int(0)])]),
-                shares: index == 0,
-                ..Recording::default()
-            };
-            let mut frame = about_to_call(closure(1), rows_of());
-            let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
-            assert_eq!(stop, Stop::At(15), "{index}");
-            assert_eq!(frame[0].repr(), total, "{index}");
-            assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
-            assert_eq!(
-                host.look_calls.len(),
-                looks,
-                "{index}: {:?}",
-                host.look_calls
-            );
+            // An audited body stops with a defect at a view that is not what
+            // the runtime finds there.
+            for mode in [Mode::Promoted, Mode::Audited] {
+                let (code, rows) = load_from(&m, Rule::Loops, mode, Some(&seen));
+                assert_eq!(rows[0].calls.len(), 1);
+                // `k` is 3 where the closure counts another variable.
+                let k = if index == 0 { 0 } else { 3 };
+                let mut host = Recording {
+                    captures: vec![Value::Int(k)],
+                    closed: BTreeMap::from([(1, vec![Value::Int(0)])]),
+                    shares: index == 0,
+                    ..Recording::default()
+                };
+                let mut frame = about_to_call(closure(1), rows_of());
+                let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(15), "{index} {mode:?}");
+                assert_eq!(frame[0].repr(), total, "{index} {mode:?}");
+                assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
+            }
         }
     }
 
@@ -4636,7 +4676,7 @@ mod runs {
     }
 
     #[test]
-    fn a_loops_items_are_read_where_they_lie_and_the_list_is_asked_for_once() {
+    fn a_loops_items_are_read_where_they_lie() {
         for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&count_true(), Rule::Loops, mode);
             let items = list_of(vec![
@@ -4650,7 +4690,7 @@ mod runs {
             let mut host = Recording::default();
             let (stop, ctx) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(9), "{mode:?}: the loop ran out of items");
-            assert_eq!(host.list_calls, vec![3], "{mode:?}: asked once");
+            assert!(host.list_calls.is_empty(), "{mode:?}: it looks itself");
             assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
             // True, 7 and 0.5 are truthy.
             assert!(
@@ -4671,28 +4711,25 @@ mod runs {
     }
 
     #[test]
-    fn an_item_that_owns_memory_is_the_runtimes_and_a_window_that_is_no_list_the_interpreters() {
+    fn an_item_that_owns_memory_is_shared_and_a_window_that_is_no_list_the_interpreters() {
         let (code, rows) = load(&count_true(), Rule::Loops, Mode::Promoted);
-        // A string among the items: only the runtime shares it, and it
-        // puts it in the item's register. The loop goes on in machine
-        // code, to the `testn` of the string, which is the
-        // interpreter's (scripted to leave the loop).
-        let items = list_of(vec![Value::bool(true), Value::Str("s".into())]);
+        // A list among the items: it is shared, and the item's register is
+        // one more that has it. The loop goes on to the `testn` of it, which is
+        // the interpreter's (scripted to leave the loop).
+        let one = list_of(ints(&[5]));
+        let items = list_of(vec![Value::bool(true), one.clone()]);
         let mut frame = counting(items, 0, 0);
         let mut host = Recording {
             again_returns: vec![Stop::At(9)],
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
-        assert_eq!(host.take_calls, [(5, "\"s\"".into())], "the string");
-        assert_eq!(host.again_calls, vec![6], "the `testn`, at the string");
+        assert!(host.take_calls.is_empty(), "{:?}", host.take_calls);
+        assert_eq!(host.again_calls, vec![6], "the `testn`, at the list");
         assert_eq!(stop, Stop::At(9));
         assert!(matches!(frame[1], Value::Int(1)), "{}", frame[1].repr());
-        assert!(
-            matches!(&frame[5], Value::Str(s) if &**s == "s"),
-            "{}",
-            frame[5].repr()
-        );
+        assert_eq!(frame[5].repr(), "[5]");
+        assert_eq!(holders(&one), 3, "this test, the items and the register");
         assert!(
             matches!(frame[4], Value::Int(2)),
             "the count was the frame's when the interpreter was asked: {}",
@@ -4726,8 +4763,10 @@ mod runs {
         assert!(matches!(frame[5], Value::Int(2)), "{}", frame[5].repr());
     }
 
+    /// A list has room for four when the first value came. What there is no room
+    /// for is the runtime's to add: it moves the list.
     #[test]
-    fn a_push_is_the_runtimes_and_a_list_is_moved_by_it() {
+    fn a_push_is_machine_codes_where_the_list_has_room() {
         let (code, rows) = load(&push_all(), Rule::Loops, Mode::Promoted);
         let xs = list_of(vec![]);
         let mut frame = vec![
@@ -4747,7 +4786,7 @@ mod runs {
         // register, and nothing puts it there. The value, an int, is put
         // in the call's other register by machine code.
         assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
-        assert_eq!(host.push_calls, vec![(0, 6, PUSH_NOWHERE); 4]);
+        assert_eq!(host.push_calls, vec![(0, 6, PUSH_NOWHERE)], "the first");
         assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
         assert!(matches!(&frame[5], Value::Null), "{}", frame[5].repr());
         // Where the runtime cannot (a register carries a cell, the list
@@ -4819,7 +4858,11 @@ mod runs {
                 let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
                 assert_eq!(stop, Stop::At(9), "{want:?} {mode:?} {:?}", host.push_calls);
                 assert_eq!(elements(&xs), want);
-                assert_eq!(host.push_calls, [(0, value, PUSH_NOWHERE); 3], "{want:?}");
+                // Two of the three have room. A text among the constants lies
+                // where only the runtime knows.
+                let asked = if load == constant { 3 } else { 1 };
+                let pushes = vec![(0, value, PUSH_NOWHERE); asked];
+                assert_eq!(host.push_calls, pushes, "{want:?}");
                 assert!(host.copy_calls.is_empty() && host.quick_calls.is_empty());
                 assert!(host.clear_calls.is_empty() && host.again_calls.is_empty());
                 assert_eq!(frame[7].repr(), "\"held\"");
@@ -4831,8 +4874,37 @@ mod runs {
         let mut frame = about_to_push(&list_of(vec![]), 1);
         let mut host = Recording::default();
         enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
-        assert_eq!(host.copy_calls, [(5, 0), (6, 7)]);
+        let held: Vec<_> = frame[5..7].iter().map(Value::repr).collect();
+        assert_eq!(held, ["[\"held\"]", "null"], "the list was put there");
         assert_eq!(host.push_calls, [(5, 6, 5)]);
+    }
+
+    /// A list or a map is one more holder's when it is pushed from a register
+    /// that goes on holding it, and nobody's more when it moves in.
+    #[test]
+    fn what_a_push_shares_is_counted_once() {
+        for (load, more) in [
+            (Instr::abc(Op::MOV, 6, 7, 0), 3),
+            (Instr::abc(Op::GETINDEX, 6, 8, 4), 1),
+        ] {
+            for mode in [Mode::Promoted, Mode::Audited, Mode::Checked] {
+                let (code, rows) = load_as(&push_what(load), mode);
+                let (xs, row) = (list_of(vec![]), list_of(ints(&[1])));
+                let mut frame = about_to_push(&xs, 3);
+                frame[7] = row.clone();
+                let rows_of = [row.clone(), list_of(vec![]), list_of(vec![])];
+                frame[8] = list_of(rows_of.to_vec());
+                drop(rows_of);
+                let mut host = Recording::default();
+                let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(9), "{mode:?}");
+                assert_eq!(elements(&xs)[0], "[1]");
+                // This test, a register, and the list of rows have it too.
+                assert_eq!(holders(&row), 3 + more, "{mode:?}");
+                drop((frame, xs));
+                assert_eq!(holders(&row), 1, "{mode:?}");
+            }
+        }
     }
 
     /// The call leaves its value where it is. One that something reads after it,
@@ -4855,7 +4927,7 @@ mod runs {
                 let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
                 assert_eq!(stop, Stop::At(9), "{mode:?}, {last} last");
                 assert_eq!(elements(&xs).len(), 3);
-                assert_eq!(host.push_calls, [(5, 6 | PUSH_SHARED, 5); 3]);
+                assert_eq!(host.push_calls, [(5, 6 | PUSH_SHARED, 5)], "the first");
                 assert_eq!(frame[6].repr(), last, "{mode:?}");
             }
         }
@@ -4975,7 +5047,7 @@ mod runs {
     }
 
     #[test]
-    fn a_value_that_owns_memory_is_moved_by_the_runtime_and_a_number_by_machine_code() {
+    fn a_value_is_shared_with_a_register_and_the_one_there_is_let_go_of() {
         let (code, rows) = load(&move_arg(), Rule::Every, Mode::Promoted);
         // A number over null: two stores.
         let mut frame = vec![Value::Int(5), Value::Null];
@@ -4984,19 +5056,27 @@ mod runs {
         assert_eq!(stop, Stop::At(1));
         assert!(matches!(frame[1], Value::Int(5)));
         assert!(host.copy_calls.is_empty() && host.again_calls.is_empty());
-        // A string: the runtime shares it.
-        let mut frame = vec![Value::Str("s".into()), Value::Null];
+        // A list that nobody reads there again: it goes over, and is counted
+        // for no one more.
+        let list = list_of(ints(&[7]));
+        let mut frame = vec![list.clone(), Value::Null];
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::At(1));
-        assert_eq!(host.copy_calls, vec![(1, 0)]);
-        assert!(matches!(&frame[1], Value::Str(s) if &**s == "s"));
-        // A number over a string: the runtime frees the string.
+        assert_eq!((frame[1].repr(), holders(&list)), ("[7]".to_string(), 2));
+        assert!(matches!(frame[0], Value::Null), "{}", frame[0].repr());
+        // A number over a list that somebody else has: one less does.
+        frame[0] = Value::Int(5);
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(stop, Stop::At(1));
+        assert_eq!((frame[1].repr(), holders(&list)), ("5".to_string(), 1));
+        assert!(host.clear_calls.is_empty(), "{:?}", host.clear_calls);
+        // Over one that nobody else has: the runtime frees it.
         let mut frame = vec![Value::Int(5), Value::Str("old".into())];
-        host.copy_calls.clear();
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::At(1));
-        assert_eq!(host.copy_calls, vec![(1, 0)]);
+        assert_eq!(host.clear_calls, vec![1]);
         assert!(matches!(frame[1], Value::Int(5)));
+        assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
         assert!(host.again_calls.is_empty(), "no guess failed");
     }
 
@@ -5025,7 +5105,7 @@ mod runs {
     }
 
     #[test]
-    fn a_list_of_numbers_is_read_where_it_lies_and_asked_for_once() {
+    fn a_list_of_numbers_is_read_where_it_lies() {
         for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
             let (code, rows) = load(&sum_list(), Rule::Loops, mode);
             let mut frame = summing(list_of(ints(&[10, 20, 30, 40])), 0, 0);
@@ -5038,9 +5118,8 @@ mod runs {
                 frame[1].repr()
             );
             assert_eq!(ctx.steps_left, 996, "{mode:?}");
-            // Four reads, one question: nothing called the runtime in
-            // between, so the list stayed in view.
-            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            // Four reads, and nothing was asked.
+            assert!(host.list_calls.is_empty(), "{mode:?}");
             assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
         }
         // Floats come out as floats, and the add takes them.
@@ -5067,15 +5146,16 @@ mod runs {
     }
 
     #[test]
-    fn an_element_that_owns_memory_is_shared_by_the_runtime() {
+    fn an_element_that_owns_memory_is_shared() {
         let (code, rows) = load(&sum_list(), Rule::Loops, Mode::Promoted);
-        // The third element is a string: the runtime counts its shares, and
-        // puts it in the read's register. The add of it is the
-        // interpreter's (scripted to write nothing and go on after it).
+        // The third element is a list: one more has it, the read's register.
+        // The add of it is the interpreter's (scripted to write nothing and go
+        // on after it), and the next element's read lets go of it.
+        let three = list_of(ints(&[3]));
         let xs = list_of(vec![
             Value::Int(1),
             Value::Int(2),
-            Value::Str("three".into()),
+            three.clone(),
             Value::Int(4),
         ]);
         let mut frame = summing(xs, 0, 0);
@@ -5084,25 +5164,78 @@ mod runs {
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
-        assert_eq!(host.take_calls.len(), 1);
-        assert_eq!(host.take_calls[0].1, "\"three\"");
-        assert_eq!(host.again_calls, vec![8], "the add of the string");
+        assert!(host.take_calls.is_empty(), "{:?}", host.take_calls);
+        assert_eq!(host.again_calls, vec![8], "the add of the list");
         assert_eq!(stop, Stop::At(10));
         assert!(matches!(frame[1], Value::Int(7)), "{}", frame[1].repr());
-        // No list is in view once the interpreter has run: the fourth
-        // read asked for it again.
-        assert_eq!(host.list_calls, vec![0, 0]);
-        // Where the runtime cannot write the register, the instruction is
-        // its to run, and then the interpreter's.
-        let mut frame = summing(list_of(vec![text("one")]), 0, 0);
+        assert_eq!(holders(&three), 2, "this test and the list it is in");
+    }
+
+    #[test]
+    fn a_register_can_take_what_lies_in_the_list_it_held_last() {
+        // `x = x[i]`, and nobody else has the list: the element is shared
+        // before the list is let go of, which frees all that is in it.
+        let read = vec![
+            Instr::abc(Op::GETINDEX, 0, 0, 1),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ];
+        let m = module(function(3, 2, read));
+        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let inner = list_of(ints(&[7, 8]));
+            let outer = list_of(vec![Value::Int(1), inner.clone()]);
+            let mut frame = vec![outer, Value::Int(1), Value::Null];
+            let mut host = Recording {
+                watched: Some(inner.clone()),
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            assert_eq!(stop, Stop::At(1), "{mode:?}");
+            assert_eq!(frame[0].repr(), "[7, 8]", "{mode:?}");
+            // The last holder is the runtime's to take away. By then the
+            // element has the register's share: this test, the host, the list
+            // it was in, and that.
+            assert_eq!((host.clear_calls, host.held_at_clear), (vec![0], vec![4]));
+            host.watched = None;
+            assert_eq!(holders(&inner), 2, "{mode:?}: this test and the register");
+        }
+    }
+
+    #[test]
+    fn a_list_somebody_has_open_is_the_runtimes_to_read_and_to_add_to() {
+        // What a builtin walks while it calls the script's function back.
+        let (code, rows) = load(&sum_list(), Rule::Loops, Mode::Promoted);
+        let xs = list_of(ints(&[1, 2, 3, 4]));
+        let Value::List(list) = &xs else {
+            panic!("a list");
+        };
+        let asked = |frame: &mut Vec<Value>| {
+            let mut host = Recording {
+                again_returns: vec![Stop::At(6)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 5, frame, 1_000, &mut host);
+            (stop, host.again_calls)
+        };
+        let reading = list.borrow();
+        let mut frame = summing(xs.clone(), 0, 0);
+        assert_eq!(asked(&mut frame), (Stop::At(6), vec![6]));
+        assert!(matches!(frame[1], Value::Int(0)), "{}", frame[1].repr());
+        drop(reading);
+        let mut frame = summing(xs.clone(), 0, 0);
+        assert_eq!(asked(&mut frame), (Stop::At(10), vec![]), "the control");
+        // A push onto it finds no list it can add to, and is the interpreter's.
+        let held = Instr::abc(Op::MOV, 6, 7, 0);
+        let (code, rows) = load_as(&push_what(held), Mode::Promoted);
+        let _reading = list.borrow();
+        let mut frame = about_to_push(&xs, 3);
         let mut host = Recording {
-            refuses: true,
-            again_returns: vec![Stop::At(10)],
+            again_returns: vec![Stop::Raised(6)],
             ..Recording::default()
         };
-        let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
-        assert_eq!(stop, Stop::At(10));
-        assert_eq!((host.quick_calls, host.again_calls), (vec![6], vec![6]));
+        let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, host.push_calls.len()), (Stop::Raised(6), 1));
+        assert_eq!(list.borrow().len(), 4, "nothing was added");
     }
 
     #[test]
@@ -5153,7 +5286,7 @@ mod runs {
             let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(9), "{mode:?}");
             assert_eq!(elements(&frame[0]), ["0", "1", "2", "3"], "{mode:?}");
-            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            assert!(host.list_calls.is_empty(), "{mode:?}");
             assert!(host.again_calls.is_empty());
         }
         // An element that is a string is not written over inline: the
@@ -5175,11 +5308,16 @@ mod runs {
         assert_eq!(stop, Stop::At(9));
         assert_eq!(host.again_calls, vec![5]);
         assert_eq!(elements(&frame[0]), ["0", "\"old\"", "2", "3"]);
-        assert_eq!(
-            host.list_calls,
-            vec![0, 0],
-            "asked again after the interpreter ran"
-        );
+        // An element that somebody else holds as well is let go of.
+        let old = list_of(ints(&[5]));
+        let mut frame = filling(list_of(vec![Value::Int(9), old.clone()]));
+        frame[2] = Value::Int(2);
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 4, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(9));
+        assert_eq!(elements(&frame[0]), ["0", "1"]);
+        assert_eq!(holders(&old), 1, "this test alone");
+        assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
     }
 
     /// The place of the builtin called `name` in the catalogue: `B` of
@@ -6001,12 +6139,12 @@ mod runs {
         //  9 FORM R7, R0
         // 10 forloop R2 -> 5
         // 11 ret R1
-        for (form, asked) in [
-            (Instr::abc(Op::CALLM_L, 7, 0, 0), 3),
-            (Instr::abc(Op::CALLB_L, 7, builtin("len"), 0), 3),
-            (Instr::abc(Op::INTERP_L, 7, 0, 0), 1),
-            (Instr::abc(Op::LISTOF, 7, 0, 0), 1),
-            (Instr::abc(Op::MAPOF, 7, 1, 0), 1),
+        for (form, moves) in [
+            (Instr::abc(Op::CALLM_L, 7, 0, 0), true),
+            (Instr::abc(Op::CALLB_L, 7, builtin("len"), 0), true),
+            (Instr::abc(Op::INTERP_L, 7, 0, 0), false),
+            (Instr::abc(Op::LISTOF, 7, 0, 0), false),
+            (Instr::abc(Op::MAPOF, 7, 1, 0), false),
         ] {
             let mut f = function(
                 8,
@@ -6034,16 +6172,21 @@ mod runs {
             let (code, rows) = load(&module(f), Rule::Every, Mode::Promoted);
             let mut frame = vec![Value::Null; 8];
             frame[0] = list_of(ints(&[5, 6, 7]));
+            // What is asked for may move the list's items: they lie somewhere
+            // else after it, and are others. A view that was kept would find
+            // the old ones, which are kept too.
             let mut host = Recording {
                 quick_returns: vec![(1, Some((7, Value::Int(3)))); 3],
+                moves_list: moves.then_some(0),
                 ..Recording::default()
             };
             let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
             let said = form.op().expect("an opcode");
             assert_eq!(stop, Stop::At(11), "{said:?}");
             assert_eq!(host.quick_calls, [9, 9, 9], "{said:?}");
-            assert_eq!(host.list_calls, vec![0; asked], "{said:?}");
-            assert_eq!(frame[1].repr(), "18", "{said:?}");
+            // 5 + 106 + 207, or 5 + 6 + 7.
+            let total = if moves { "318" } else { "18" };
+            assert_eq!(frame[1].repr(), total, "{said:?}");
         }
     }
 
@@ -6119,9 +6262,8 @@ mod runs {
             assert_eq!(field(&m, "y"), "10.0", "{mode:?}: the last total, in place");
             assert_eq!(field(&m, "x"), "2.5", "{mode:?}");
             assert_eq!(ctx.steps_left, 996, "{mode:?}");
-            // Four reads and four writes, one question: nothing moved
-            // the map's values in between, so they stayed in view.
-            assert_eq!(host.fields_calls, vec![0], "{mode:?}");
+            // Four reads and four writes, and nothing was asked.
+            assert!(host.fields_calls.is_empty(), "{mode:?}");
             assert!(
                 host.quick_calls.is_empty(),
                 "{mode:?}: {:?}",
@@ -6155,9 +6297,6 @@ mod runs {
         assert_eq!(host.quick_calls, vec![6, 8, 6, 8, 6, 8, 6, 8]);
         assert!(host.again_calls.is_empty(), "{:?}", host.again_calls);
         assert!(matches!(frame[1], Value::Float(v) if v.get() == 10.0));
-        // The map stayed in view through all of it: the runtime wrote
-        // a register and a value, and moved nothing.
-        assert_eq!(host.fields_calls, vec![0]);
         // A site that knows another shape is no better off: the same
         // fields in another order are another map to it.
         let other = record(&[("y", Value::Int(0)), ("x", Value::float(2.5))]);
@@ -6258,10 +6397,10 @@ mod runs {
             cells[8] = found(shape, 1);
             cells
         };
-        // A string in the field: the runtime shares it, by a count it
-        // keeps. The add of it is the interpreter's, scripted to leave the
-        // loop.
-        let m = record(&[("x", Value::Str("s".into())), ("y", Value::Int(0))]);
+        // A list in the field: it is shared. The add of it is the
+        // interpreter's, scripted to leave the loop.
+        let list = list_of(ints(&[4]));
+        let m = record(&[("x", list.clone()), ("y", Value::Int(0))]);
         let mut frame = summing_fields(m.clone(), Value::Int(0), 3);
         let mut host = Recording {
             again_returns: vec![Stop::At(10)],
@@ -6270,7 +6409,8 @@ mod runs {
         };
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(10));
-        assert_eq!(host.take_calls, [(6, "\"s\"".into())]);
+        assert!(host.take_calls.is_empty(), "{:?}", host.take_calls);
+        assert_eq!(holders(&list), 3, "this test, the map and the register");
         assert_eq!((host.quick_calls, host.again_calls), (vec![7], vec![7]));
         // A string where the write goes: the runtime frees it.
         let m = record(&[("x", Value::float(1.0)), ("y", Value::Str("old".into()))]);
@@ -6307,7 +6447,6 @@ mod runs {
         let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(10));
         assert_eq!(host.quick_calls, vec![6, 8]);
-        assert_eq!(host.fields_calls, vec![0, 0], "asked at each, and refused");
         // What is no map at all: the runtime does nothing, and the
         // interpreter raises its error.
         let mut frame = summing_fields(Value::Int(3), Value::Int(0), 3);
@@ -6374,9 +6513,29 @@ mod runs {
         cells
     }
 
-    /// The runtime was asked for views alone: how often for a list's, a
-    /// map's, and one inside another's.
-    fn views_asked(host: &Recording, said: &str) -> (usize, usize, usize) {
+    /// Machine code found the views by itself: the runtime was asked for none,
+    /// but by an audited body, which asks at every use. For so many of a list,
+    /// of a map, and of one inside another.
+    fn views_asked(host: &Recording, mode: Mode, audited: (usize, usize, usize), said: &str) {
+        let want = match mode {
+            Mode::Audited => audited,
+            _ => (0, 0, 0),
+        };
+        assert_eq!(views(host, said), want, "{said}, {mode:?}");
+    }
+
+    /// The same, where it is no matter how often an audited body asks.
+    fn found_by_itself(host: &Recording, mode: Mode, said: &str) {
+        let asked = views(host, said);
+        assert!(
+            mode == Mode::Audited || asked == (0, 0, 0),
+            "{said}: {asked:?}"
+        );
+    }
+
+    /// How often the runtime was asked for a view of a list, of a map, and of
+    /// one inside another. It was asked for nothing else.
+    fn views(host: &Recording, said: &str) -> (usize, usize, usize) {
         assert!(host.take_calls.is_empty(), "{said}: {:?}", host.take_calls);
         assert!(
             host.quick_calls.is_empty(),
@@ -6394,7 +6553,7 @@ mod runs {
     const EACH: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
 
     #[test]
-    fn a_row_is_read_and_written_where_it_lies_and_asked_for_once() {
+    fn a_row_is_read_and_written_where_it_lies() {
         // `total = total + rows[k].x; rows[k].y = total`.
         let mut work = index(7, 0, 1).to_vec();
         work.push(Instr::abc(Op::GETFIELD, 8, 7, 0));
@@ -6416,9 +6575,7 @@ mod runs {
             assert_eq!(stop, Stop::At(end), "{said}");
             assert_eq!(frame[2].repr(), "12", "{said}");
             assert_eq!(field(&row, "y"), "12", "{said}: written in the list");
-            // One question for eight uses; an audited body asks at each.
-            let n = if mode == Mode::Audited { 8 } else { 1 };
-            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            views_asked(&host, mode, (8, 0, 8), "eight uses");
             // No register took the row, so nobody holds it but the list
             // and this test.
             assert_eq!(frame[7].repr(), "77", "{said}");
@@ -6430,7 +6587,7 @@ mod runs {
     }
 
     #[test]
-    fn a_row_of_another_index_or_after_a_list_moved_is_asked_for_again() {
+    fn a_row_of_another_index_or_after_a_list_moved_is_looked_for_again() {
         // `total = total + rows[i].x`: each turn another row.
         let sum = |at: u8| {
             let mut work = index(7, 0, at).to_vec();
@@ -6450,12 +6607,10 @@ mod runs {
             let mut frame = at_rows(&list_of(rows), 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "10"));
-            let lists = if mode == Mode::Audited { 4 } else { 1 };
-            assert_eq!(views_asked(&host, "each"), (lists, 0, 4), "{mode:?}");
-            assert_eq!(host.look_calls, ["{x: 1}", "{x: 2}", "{x: 3}", "{x: 4}"]);
+            views_asked(&host, mode, (4, 0, 4), "each");
         }
-        // `rows[k].x`, and `rows.push(total)` in each turn: the runtime
-        // adds to the list, after which nothing is where it was.
+        // `rows[k].x`, and `rows.push(total)` in each turn: the first time the
+        // runtime adds to the list, after which nothing is where it was.
         let mut work = sum(1);
         work.push(Instr::abc(Op::MOV, 8, 0, 0));
         work.push(Instr::abc(Op::MOV, 9, 2, 0));
@@ -6472,14 +6627,14 @@ mod runs {
             let mut frame = at_rows(&list, 2, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "12"));
-            assert_eq!(host.push_calls.len(), 4);
-            assert_eq!(views_asked(&host, "pushed"), (4, 0, 4), "{mode:?}");
+            assert_eq!(host.push_calls.len(), 1);
+            views_asked(&host, mode, (4, 0, 4), "pushed");
             assert_eq!(elements(&list)[4..], ["3", "6", "9", "12"]);
         }
     }
 
     #[test]
-    fn a_walk_from_row_to_row_asks_for_each_by_what_the_last_one_said() {
+    fn a_walk_from_row_to_row_looks_for_each_by_what_the_last_one_said() {
         // `k = rows[k].next`: the index's register is the one written.
         let mut work = index(7, 0, 1).to_vec();
         work.push(Instr::abc(Op::GETFIELD, 1, 7, 0));
@@ -6496,9 +6651,7 @@ mod runs {
             let mut frame = at_rows(&list_of(rows), 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, frame[1].repr().as_str()), (Stop::At(end), "0"));
-            views_asked(&host, "a walk");
-            let went = ["{next: 2}", "{next: 1}", "{next: 3}", "{next: 0}"];
-            assert_eq!(host.look_calls, went, "{mode:?}");
+            views_asked(&host, mode, (4, 0, 4), "a walk");
         }
     }
 
@@ -6526,12 +6679,10 @@ mod runs {
             assert_eq!(stop, Stop::At(end), "{said}");
             assert_eq!(frame[2].repr(), "10", "{said}");
             assert_eq!(elements(&row), ["1", "3", "6", "10"], "{said}");
-            let n = if mode == Mode::Audited { 8 } else { 1 };
-            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            views_asked(&host, mode, (8, 0, 8), "eight uses");
             // An index the row has no element at: the row is found, and the
             // two instructions run by themselves. The first gives the row
-            // to a register (shared by the runtime), and the second's
-            // error is the interpreter's.
+            // to a register, and the second's error is the interpreter's.
             let short = list_of(vec![Value::Null, list_of(ints(&[1, 2, 3]))]);
             let mut frame = at_rows(&short, 1, 3);
             let mut host = Recording {
@@ -6540,14 +6691,13 @@ mod runs {
             };
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::Raised(8), "{said}");
-            assert_eq!(host.look_calls, ["[1, 2, 3]"], "{said}");
-            assert_eq!(host.take_calls, [(7, "[1, 2, 3]".into())], "{said}");
+            assert_eq!(frame[7].repr(), "[1, 2, 3]", "{said}");
             assert_eq!((host.quick_calls, host.again_calls), (vec![8], vec![8]));
         }
     }
 
     #[test]
-    fn a_value_of_a_row_that_owns_memory_is_shared_by_the_runtime() {
+    fn a_value_of_a_row_that_owns_memory_is_shared() {
         // `last = rows[i].name`, then `last = grid[i][k]`.
         let mut named = index(7, 0, 6).to_vec();
         named.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
@@ -6570,10 +6720,7 @@ mod runs {
                 };
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "\"d\""));
-                let each = ["\"a\"", "\"b\"", "\"c\"", "\"d\""];
-                let each: Vec<(u32, String)> = each.map(|t| (2, t.to_string())).to_vec();
-                assert_eq!(std::mem::take(&mut host.take_calls), each, "{mode:?}");
-                assert_eq!(views_asked(&host, "shared").2, 4, "{mode:?}");
+                views_asked(&host, mode, (4, 0, 4), "shared");
                 assert_eq!(frame[7].repr(), "77", "{mode:?}: no register took the row");
             }
         }
@@ -6591,7 +6738,8 @@ mod runs {
         };
         let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
         assert_eq!((stop, frame[0].repr().as_str()), (Stop::At(end), "\"b\""));
-        assert_eq!(host.take_calls, [(0, "\"b\"".into())]);
+        assert!(host.take_calls.is_empty(), "{:?}", host.take_calls);
+        assert_eq!(host.clear_calls, [0], "nobody else has the list");
     }
 
     #[test]
@@ -6606,16 +6754,16 @@ mod runs {
         let known = knowing(&row(Value::Int(1)), &[(8, 0)]);
         // As long as the number of the shape the site knows.
         let list = list_of(ints(&vec![7; shape_of(&row(Value::Null)) as usize]));
-        for (why, work, rows, looks, takes, at) in [
+        for (why, work, rows, at) in [
             // The site knows another shape: the row goes to its register,
             // and the field is the runtime's to find.
-            ("a shape", &read, vec![other], 1, 1, 8),
+            ("a shape", &read, vec![other], 8),
             // No row there, and what is there is no map.
-            ("no row", &read, vec![], 0, 0, 6),
-            ("a number", &read, vec![Value::Int(5)], 1, 0, 8),
-            ("a list", &read, vec![list], 1, 1, 8),
+            ("no row", &read, vec![], 6),
+            ("a number", &read, vec![Value::Int(5)], 8),
+            ("a list", &read, vec![list], 8),
             // The runtime frees what a write goes over.
-            ("a text", &write, vec![row(text("old"))], 1, 1, 8),
+            ("a text", &write, vec![row(text("old"))], 8),
         ] {
             let (m, end) = over_rows(work.clone(), names(&["x"]));
             let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
@@ -6629,8 +6777,8 @@ mod runs {
             };
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(end), "{why}");
-            assert_eq!(host.look_calls.len(), looks, "{why}");
-            assert_eq!(host.take_calls.len(), takes, "{why}");
+            let took = frame[7].repr() != "77";
+            assert_eq!(took, why != "no row", "{why}: {}", frame[7].repr());
             assert_eq!(
                 (host.quick_calls, host.again_calls),
                 (vec![at], vec![at]),
@@ -6643,9 +6791,9 @@ mod runs {
         let mut read_by = index(7, 0, 1).to_vec();
         read_by.extend(index(8, 9, 1));
         read_by.extend(index(2, 7, 8));
-        for (why, what, at, looks) in [
-            ("a map", row(Value::Int(1)), Value::Int(0), 1),
-            ("a float", list_of(ints(&[5])), Value::float(0.0), 0),
+        for (why, what, at) in [
+            ("a map", row(Value::Int(1)), Value::Int(0)),
+            ("a float", list_of(ints(&[5])), Value::float(0.0)),
         ] {
             let (m, end) = over_rows(read_by.clone(), vec![]);
             let (code, bodies) = load(&m, Rule::Every, Mode::Promoted);
@@ -6657,8 +6805,7 @@ mod runs {
             };
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(end), "{why}");
-            assert_eq!(host.look_calls.len(), looks, "{why}");
-            assert_eq!(host.take_calls, [(7, what.repr())], "{why}");
+            assert_eq!(frame[7].repr(), what.repr(), "{why}");
             assert_eq!((host.quick_calls, host.again_calls), (vec![10], vec![10]));
         }
         // An index that is no int asks for nothing.
@@ -6783,16 +6930,17 @@ mod runs {
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), want), "{said}");
                 assert_eq!(host.captures[0].repr(), want, "{said}");
-                assert_eq!(views_asked(&host, &said), (0, 0, 0), "{said}");
+                assert_eq!(views(&host, &said), (0, 0, 0), "{said}");
                 asked_for(&host, &[0], 8, mode, &said);
             }
         }
     }
 
     #[test]
-    fn a_captured_value_that_owns_memory_is_the_runtimes_to_share_and_to_write() {
+    fn a_captured_value_that_owns_memory_is_shared_and_is_the_runtimes_to_write() {
         // `s = text`, both captured: the register is shared the text, and the
-        // variable's write is run by the runtime.
+        // variable's write is run by the runtime, which has to know of one that
+        // gets something that can hold others.
         let (m, end) = over_rows(
             vec![
                 Instr::abc(Op::GETUP, 7, 0, 0),
@@ -6815,7 +6963,7 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let text = Value::str("a").repr().to_string();
             assert_eq!((stop, &frame[7].repr()), (Stop::At(end), &text), "{said}");
-            assert_eq!(host.take_calls, vec![(7, text.clone()); 4], "{said}");
+            assert!(host.take_calls.is_empty(), "{said}: {:?}", host.take_calls);
             assert_eq!(host.quick_calls, [7; 4], "{said}");
             assert!(host.again_calls.is_empty() && host.copy_calls.is_empty());
 
@@ -6865,10 +7013,8 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "10"), "{said}");
             assert_eq!(frame[7].repr(), "77", "{said}");
-            let asked = views_asked(&host, &said);
+            found_by_itself(&host, mode, &said);
             if mode != Mode::Audited {
-                assert_eq!(asked, (0, 0, 5), "{said}: the list once, and each row");
-                assert_eq!(host.look_calls[0], list.repr(), "{said}");
                 asked_for(&host, &[0], 0, mode, &said);
             }
         }
@@ -6884,7 +7030,7 @@ mod runs {
             Instr::abc(Op::ADD, 8, 8, 9),
             Instr::abc(Op::SETUP, 1, 8, 0),
         ];
-        for (after, want, n, looks) in [(&on[..], "10", "4", 5), (&[], "4", "0", 2)] {
+        for (after, want, n) in [(&on[..], "10", "4"), (&[], "4", "0")] {
             let (m, end, site) = of_a_captured_list(&by, after);
             for mode in EACH {
                 let said = format!("{mode:?}, {want}");
@@ -6899,10 +7045,7 @@ mod runs {
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), want), "{said}");
                 assert_eq!(host.captures[1].repr(), n, "{said}");
-                let asked = views_asked(&host, &said);
-                if mode != Mode::Audited {
-                    assert_eq!(asked, (0, 0, looks), "{said}");
-                }
+                found_by_itself(&host, mode, &said);
             }
         }
     }
@@ -6932,7 +7075,7 @@ mod runs {
             assert_eq!((stop, &frame[2].repr()), (Stop::At(end), &total), "{said}");
             assert_eq!(host.run_calls, [(call, call + 1); 4], "{said}");
             if mode != Mode::Audited {
-                assert_eq!(host.look_calls.len(), 8, "{said}: anew after each call");
+                assert!(host.look_calls.is_empty(), "{said}: {:?}", host.look_calls);
                 assert_eq!(host.captured_calls, [0], "{said}: the variable stays");
             }
         }
@@ -6958,10 +7101,7 @@ mod runs {
             let written: Vec<String> = rows.iter().map(|row| field(row, "y")).collect();
             assert_eq!(written, ["1", "3", "6", "10"], "{said}");
             assert_eq!(frame[7].repr(), "77", "{said}");
-            let asked = views_asked(&host, &said);
-            if mode != Mode::Audited {
-                assert_eq!(asked, (0, 0, 5), "{said}");
-            }
+            found_by_itself(&host, mode, &said);
         }
     }
 
@@ -7026,10 +7166,7 @@ mod runs {
             assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "10"), "{said}");
             let written: Vec<String> = rows.iter().map(|row| field(row, "y")).collect();
             assert_eq!(written, ["1", "3", "6", "10"], "{said}");
-            let asked = views_asked(&host, &said);
-            if mode != Mode::Audited {
-                assert_eq!(asked, (1, 0, 4), "{said}: once a row");
-            }
+            found_by_itself(&host, mode, &said);
             assert_eq!(frame[7].repr(), "77", "{said}");
         }
     }
@@ -7039,29 +7176,24 @@ mod runs {
         // `r = rows[k]; total = total + r.x; WANT; total = total + r.y`.
         let row = record(&[("x", Value::Int(3)), ("y", Value::Int(4))]);
         let copy = Instr::abc(Op::MOV, 9, 7, 0);
-        for (why, want, ran, copied) in [
+        for (why, want, given, ran) in [
             // `other = r`, twice: it is given once.
-            ("read for itself", [copy, copy], vec![], vec![(9, 7); 2]),
+            ("read for itself", [copy, copy], 1, vec![]),
             // `k = 1` and `rows = null`: it would lie somewhere else by the
             // same way, or nowhere, so nobody lends it.
-            (
-                "its index",
-                [Instr::asbx(Op::LOADINT, 1, 1); 2],
-                vec![],
-                vec![],
-            ),
+            ("its index", [Instr::asbx(Op::LOADINT, 1, 1); 2], 0, vec![]),
             (
                 "its list",
                 [Instr::abc(Op::LOADNULL, 0, 0, 0); 2],
-                vec![],
+                0,
                 vec![],
             ),
             // A field of a number: the runtime reads the frame.
             (
                 "the runtime",
                 [Instr::abc(Op::GETFIELD, 9, 1, 0); 2],
+                1,
                 vec![10, 11],
-                vec![],
             ),
         ] {
             let mut work = index(7, 0, 1).to_vec();
@@ -7082,19 +7214,18 @@ mod runs {
                 };
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "7"), "{said}");
-                assert_eq!(host.take_calls, [(7, row.repr())], "{said}: once");
-                assert_eq!(
-                    (&host.quick_calls, &host.copy_calls),
-                    (&ran, &copied),
-                    "{said}"
-                );
+                let gave = vec![(7, row.repr()); given];
+                assert_eq!(host.take_calls, gave, "{said}: once, if it was lent");
+                assert_eq!(host.quick_calls, ran, "{said}");
+                assert!(host.copy_calls.is_empty(), "{said}: {:?}", host.copy_calls);
                 for found in &host.quick_frames {
                     assert_eq!(found[7], row.repr(), "{said}");
                 }
                 assert_eq!(frame[7].repr(), row.repr(), "{said}");
                 // From there on it is known by its register alone.
-                if mode != Mode::Audited {
-                    assert_eq!(host.fields_calls, [7], "{said}");
+                if mode == Mode::Audited {
+                    assert!(host.fields_calls.iter().all(|r| *r == 7), "{said}");
+                    assert!(!host.fields_calls.is_empty(), "{said}");
                 }
             }
         }
@@ -7182,7 +7313,7 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let total = frame[2].repr();
             assert_eq!((stop, &*total), (Stop::At(end), "110"), "{mode:?}");
-            views_asked(&host, "lent lists");
+            found_by_itself(&host, mode, "lent lists");
             assert_eq!(frame[7].repr(), "77", "{mode:?}");
         }
     }
@@ -7258,7 +7389,7 @@ mod runs {
             let mut frame = at_rows(&list_of(rows), 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "4321"), "{said}");
-            views_asked(&host, &said);
+            found_by_itself(&host, mode, &said);
             assert_eq!(frame[7].repr(), "77", "{said}");
         }
     }
@@ -7331,7 +7462,7 @@ mod runs {
             // fourth row.
             let given = [(7, "{x: 20}".to_string()), (7, "{x: 4000}".to_string())];
             assert_eq!(host.take_calls, given, "{mode:?}");
-            assert_eq!(host.copy_calls, [(9, 7), (9, 7)], "{mode:?}");
+            assert!(host.copy_calls.is_empty(), "{:?}", host.copy_calls);
         }
     }
 
@@ -7359,8 +7490,7 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(end), "{said}");
             assert_eq!(frame[2].repr(), "46", "{said}: 20 + 3 + 20 + 3");
-            let n = if mode == Mode::Audited { 4 } else { 1 };
-            assert_eq!(views_asked(&host, &said), (n, 0, n), "{said}");
+            views_asked(&host, mode, (4, 0, 4), "one row");
             assert_ne!(frame[9].repr(), "\"old\"", "{said}");
         }
         // An index computed from what a register holds that the loop writes:
@@ -7378,11 +7508,7 @@ mod runs {
             let mut host = Recording::default();
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "4321"));
-            assert_eq!(
-                host.look_calls,
-                ["[4000]", "[300]", "[20]", "[1]"],
-                "{mode:?}"
-            );
+            views_asked(&host, mode, (4, 0, 4), "another row each turn");
         }
     }
 
@@ -7422,16 +7548,7 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             // 20, 300, 1 and 20 again.
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "341"));
-            let rows: Vec<&String> = host
-                .look_calls
-                .iter()
-                .filter(|seen| seen.starts_with('{'))
-                .collect();
-            assert_eq!(
-                rows,
-                ["{a: 20}", "{a: 300}", "{a: 1}", "{a: 20}"],
-                "{mode:?}"
-            );
+            found_by_itself(&host, mode, "another row each turn");
         }
     }
 
@@ -7457,7 +7574,7 @@ mod runs {
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let total = frame[2].repr();
             assert_eq!((stop, &*total), (Stop::At(end), "341"), "{mode:?}");
-            views_asked(&host, "read on the way");
+            found_by_itself(&host, mode, "read on the way");
         }
     }
 
@@ -7538,7 +7655,8 @@ mod runs {
             };
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(end), "{mode:?}");
-            assert_eq!(host.look_calls.len(), 2, "{mode:?}: once for each");
+            // By its tag it is no list, so nobody is asked for one.
+            assert_eq!(host.look_calls.len(), if_audited(mode, 1), "{mode:?}");
             assert_eq!((host.quick_calls, host.again_calls), (vec![13], vec![13]));
         }
     }
@@ -7602,18 +7720,16 @@ mod runs {
             };
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "32"));
-            let asked = views_asked(&host, &said);
-            if mode != Mode::Audited {
-                assert_eq!(asked, (0, 2, 2), "{said}: both maps, the grid, the row");
-            }
-            assert_eq!(host.look_calls[..2], ["[[5, 6], [7, 8]]", "[7, 8]"]);
+            found_by_itself(&host, mode, &said);
         }
     }
 
     #[test]
-    fn a_list_put_in_the_place_of_another_is_asked_for_again() {
-        // `total = total + m.xs[k]; m.xs = other`, with `other` in `R9`: the
-        // runtime stores it, and frees the list that was in view with it.
+    fn a_list_put_in_the_place_of_another_is_looked_for_again() {
+        // `total = total + m.xs[k]; m.xs = other`, with `other` in `R9`. The
+        // first store has the last holder of a list, which the runtime frees
+        // (here it does nothing, and the list stays). This test holds the
+        // second one, so the next stores are machine code's.
         let mut work = vec![Instr::abc(Op::GETFIELD, 7, 0, 0)];
         work.extend(index(8, 7, 1));
         work.push(Instr::abc(Op::ADD, 2, 2, 8));
@@ -7621,18 +7737,108 @@ mod runs {
         let (m, end) = over_rows(work, names(&["xs"]));
         for mode in EACH {
             let (code, bodies) = load(&m, Rule::Every, mode);
-            let whole = record(&[("xs", list_of(ints(&[1, 2])))]);
-            let mut frame = at_rows(&whole, 1, 0);
-            frame[9] = list_of(ints(&[10, 20]));
-            let mut host = Recording {
-                sites: knowing(&whole, &[(6, 0), (10, 0)]),
-                quick_returns: (0..4).map(|_| (1, None)).collect(),
-                ..Recording::default()
-            };
-            let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
-            assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(end), "8"));
-            assert_eq!(host.quick_calls, [10; 4], "{mode:?}: the store of a list");
-            assert_eq!(host.look_calls.len(), 4, "{mode:?}: looked at after each");
+            for (kept, total, asked) in [(false, "8", 4), (true, "62", 0)] {
+                let (first, other) = (list_of(ints(&[1, 2])), list_of(ints(&[10, 20])));
+                let whole = record(&[("xs", first.clone())]);
+                let mut frame = at_rows(&whole, 1, 0);
+                frame[9] = other.clone();
+                let first = kept.then_some(first);
+                let mut host = Recording {
+                    sites: knowing(&whole, &[(6, 0), (10, 0)]),
+                    quick_returns: (0..4).map(|_| (1, None)).collect(),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(
+                    (stop, &*frame[2].repr()),
+                    (Stop::At(end), total),
+                    "{mode:?}"
+                );
+                assert_eq!(host.quick_calls, vec![10; asked], "{mode:?}");
+                if let Some(first) = first {
+                    assert_eq!(holders(&first), 1, "{mode:?}: this test alone");
+                    assert_eq!(holders(&other), 3, "{mode:?}: a register and the map");
+                }
+            }
+        }
+    }
+
+    /// A value that owns memory has one holder more where it is stored, and the
+    /// one that was there has one less.
+    #[test]
+    fn what_a_store_puts_in_is_shared_and_what_it_takes_out_let_go_of() {
+        // `rows[i] = v`, and `rows[k].x = v`, with `v` in `R7`.
+        let nop = Instr::abc(Op::NOP, 0, 0, 0);
+        let into_the_list = vec![Instr::abc(Op::SETINDEX, 0, 6, 7), nop, nop];
+        let mut into_a_row = index(8, 0, 1).to_vec();
+        into_a_row.push(Instr::abc(Op::SETFIELD, 8, 0, 7));
+        for (work, row_too) in [(into_the_list, false), (into_a_row, true)] {
+            let (m, end) = over_rows(work, names(&["x"]));
+            for mode in EACH {
+                let said = format!("{mode:?}, {row_too}");
+                let (code, bodies) = load(&m, Rule::Every, mode);
+                let old: Vec<Value> = (0..4).map(|n| list_of(ints(&[n]))).collect();
+                let v = list_of(ints(&[77]));
+                let row = record(&[("x", old[0].clone())]);
+                let rows = match row_too {
+                    true => vec![row.clone()],
+                    false => old.clone(),
+                };
+                let mut frame = at_rows(&list_of(rows), 0, 0);
+                frame[7] = v.clone();
+                let mut host = Recording {
+                    sites: knowing(&row, &[(8, 0)]),
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, Stop::At(end), "{said}");
+                assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
+                // This test and the register have it, and each place it was put.
+                let puts = if row_too { 1 } else { 4 };
+                assert_eq!(holders(&v), 2 + puts, "{said}");
+                if !row_too {
+                    assert_eq!(elements(&frame[0]), ["[77]"; 4], "{said}");
+                    drop(row);
+                }
+                for (n, old) in old.iter().enumerate() {
+                    assert_eq!(holders(old), 1, "{said}: {n}");
+                }
+            }
+        }
+    }
+
+    /// A row that is lent lies where it was read. A store that may put another
+    /// one there is the runtime's, once the register has the row.
+    #[test]
+    fn a_store_over_a_row_that_is_lent_waits_for_the_register_to_have_it() {
+        // `r = rows[k]; total = total + r.x; rows[k] = v; total = total + r.y`,
+        // with `v` in `R9`.
+        let nop = Instr::abc(Op::NOP, 0, 0, 0);
+        let mut work = index(7, 0, 1).to_vec();
+        work.push(Instr::abc(Op::GETFIELD, 8, 7, 0));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        work.extend([Instr::abc(Op::SETINDEX, 0, 1, 9), nop, nop]);
+        work.push(Instr::abc(Op::GETFIELD, 8, 7, 1));
+        work.push(Instr::abc(Op::ADD, 2, 2, 8));
+        let (m, end) = over_rows(work, names(&["x", "y"]));
+        let row = record(&[("x", Value::Int(3)), ("y", Value::Int(4))]);
+        for v in [list_of(ints(&[1])), Value::Int(1)] {
+            for mode in EACH {
+                let said = format!("{mode:?}, {}", v.repr());
+                let (code, bodies) = load(&m, Rule::Every, mode);
+                let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 3);
+                frame[9] = v.clone();
+                let mut host = Recording {
+                    sites: knowing(&row, &[(8, 0), (13, 1)]),
+                    quick_returns: vec![(1, None)],
+                    ..Recording::default()
+                };
+                let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
+                assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "7"), "{said}");
+                assert_eq!(host.take_calls, [(7, row.repr())], "{said}");
+                assert_eq!(host.quick_calls, [10], "{said}");
+                assert_eq!(host.quick_frames[0][7], row.repr(), "{said}");
+            }
         }
     }
 
@@ -8282,7 +8488,7 @@ mod runs {
                 "{mode:?}: {}",
                 frame[2].repr()
             );
-            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            assert!(host.list_calls.is_empty(), "{mode:?}");
             assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
             // An index that is no int: the interpreter's, and the
             // runtime was asked for nothing first. With registers held
@@ -8304,16 +8510,15 @@ mod runs {
                 host.quick_calls.is_empty() && host.list_calls.is_empty(),
                 "{mode:?}"
             );
-            // An element that owns memory is shared by the runtime.
+            // An element that owns memory is shared.
             let strings = list_of(vec![text("a"), text("b")]);
             let (stop, frame, host) = once(&m, mode, Some(&p), reading(strings, Value::Int(1)), 2);
             assert_eq!((stop, frame[2].repr().as_str()), (Stop::At(2), "\"b\""));
-            assert_eq!(host.take_calls, [(2, "\"b\"".into())], "{mode:?}");
             assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
             // An index past the end: `quick` is asked first, as with no
             // profile.
             let (_, _, host) = once(&m, mode, Some(&p), reading(numbers(), Value::Int(9)), 2);
-            assert_eq!(host.list_calls, vec![0], "{mode:?}");
+            assert!(host.list_calls.is_empty(), "{mode:?}");
             assert_eq!(
                 (host.quick_calls.as_slice(), host.again_calls.as_slice()),
                 ([0].as_slice(), [0].as_slice()),
@@ -8376,11 +8581,22 @@ mod runs {
             ),
             ([0].as_slice(), 0, 0)
         );
-        let (_, _, host) = once(
+        // A value that owns memory is no failed guess either.
+        let (_, frame, host) = once(
             &m,
             Mode::Frame,
             Some(&p),
             writing(numbers(), Value::Int(1), text("v")),
+            3,
+        );
+        assert_eq!(elements(&frame[0]), ["10", "\"v\"", "30"]);
+        assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
+        // Over one that nobody else has, which the runtime frees.
+        let (_, _, host) = once(
+            &m,
+            Mode::Frame,
+            Some(&p),
+            writing(list_of(vec![text("old")]), Value::Int(0), text("v")),
             3,
         );
         assert_eq!(
@@ -8390,10 +8606,10 @@ mod runs {
     }
 
     /// In a loop a guessed read keeps the list in view from turn to
-    /// turn: the object's tag is tested where the runtime is asked, and
+    /// turn: the object's tag is tested where it is looked into first, and
     /// nowhere else.
     #[test]
-    fn a_guessed_read_in_a_loop_asks_for_its_list_once() {
+    fn a_guessed_read_in_a_loop_asks_for_nothing() {
         let p = profile_of(
             0,
             vec![
@@ -8408,7 +8624,7 @@ mod runs {
         assert_eq!(stop, Stop::At(10));
         assert!(matches!(frame[1], Value::Int(100)), "{}", frame[1].repr());
         assert_eq!(ctx.steps_left, 996);
-        assert_eq!(host.list_calls, vec![0]);
+        assert!(host.list_calls.is_empty());
         assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
         // The add saw two ints, so the element is held as an int from
         // the read on. A float among the elements is then no miss of
@@ -8828,7 +9044,7 @@ mod runs {
             frame[2].repr()
         );
         assert_eq!(ctx.steps_left, 997, "a step a turn");
-        assert_eq!(host.list_calls, vec![0], "asked once");
+        assert!(host.list_calls.is_empty(), "nothing is asked");
         assert!(host.again_calls.is_empty() && host.quick_calls.is_empty());
         assert!(host.run_calls.is_empty());
         assert!(!marked(&ctx), "no guess failed");
@@ -9316,17 +9532,16 @@ mod runs {
             vec![(28, 32)],
             "the call and the sum, one stretch"
         );
-        assert_eq!(
-            host.clear_calls,
-            vec![5],
-            "the runtime frees the list before the second turn's `R5 = 0`"
+        assert!(
+            host.clear_calls.is_empty(),
+            "this test has the list too: machine code lets go of it before the \
+             second turn's `R5 = 0`"
         );
         assert_eq!(
             std::rc::Rc::strong_count(&kept),
             1,
             "nothing holds the list the interpreter left: it is not leaked"
         );
-        assert_eq!(host.list_calls, vec![5], "by its tag it is no list now");
         assert_eq!(
             host.again_calls,
             vec![44],

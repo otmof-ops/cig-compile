@@ -679,13 +679,13 @@ bytecode 3
 section 2
 interface 6
 profile 2
-generator cigcompile-0.6.0+cig-codegen-0.3.0+flint
+generator cigcompile-0.6.0+cig-codegen-0.4.0+flint
 arch x86-64 aarch64
 auto 1
 running 1
 try 1
-backend cranelift cigcompile-0.6.0+cig-codegen-0.3.0+cranelift-0.137.3
-backend flint cigcompile-0.6.0+cig-codegen-0.3.0+flint
+backend cranelift cigcompile-0.6.0+cig-codegen-0.4.0+cranelift-0.137.3
+backend flint cigcompile-0.6.0+cig-codegen-0.4.0+flint
 image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
 ```
 

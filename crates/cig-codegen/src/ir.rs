@@ -697,6 +697,12 @@ impl Builder {
         self.here
     }
 
+    /// Whether the block being filled seldom runs, as far as was said.
+    pub fn is_cold(&self) -> bool {
+        self.here
+            .is_some_and(|here| self.f.blocks[here.index()].cold)
+    }
+
     /// `block` is hardly ever run.
     pub fn set_cold_block(&mut self, block: Block) {
         self.f.blocks[block.index()].cold = true;
