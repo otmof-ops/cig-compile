@@ -1077,9 +1077,17 @@ fn suite() {
                 self_floors.ran,
                 "counted steps in native code or ran a typed entry in their fifth run",
             ),
+            // Where the native code is plainly faster nothing has to be drawn, and
+            // on a slow machine that can be so for every program (a Mac with an
+            // Intel processor, twice). That a script that goes on goes both ways
+            // is held by its own row ([`row_of_a_trial`]).
             (
                 left.both,
-                self_floors.both,
+                if cfg!(target_os = "linux") {
+                    self_floors.both
+                } else {
+                    0
+                },
                 "then ran with their native code and without it, to be timed both ways",
             ),
         ] {
@@ -2295,6 +2303,14 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             },
         )
     }));
+    // How many lists, maps and scopes a run left behind, in a build that counts
+    // them (`--features count-values`). A value that machine code counts once
+    // too often is never freed, and nothing a script prints says so.
+    let left_at = sb.path().join("left-alive");
+    let left_alive = || -> Option<i64> {
+        let text = std::fs::read_to_string(&left_at).ok()?;
+        text.trim().parse().ok()
+    };
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -2302,13 +2318,13 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         for mode in &r.modes {
             let name = format!("{} run {} {mode}", case.script, i + 1);
             let json = mode.split_whitespace().any(|w| w == "json");
-            let side = |other: Option<&Way>| -> (Vec<Outcome>, String, String, Vec<String>) {
+            let side = |other: Option<&Way>| -> Side {
                 match other {
                     Some(Way::Warmed { by, fresh, .. }) => fresh(*by),
                     _ => lay_out(),
                 }
                 let home = sb.path().join("home");
-                let mut outs = Vec::new();
+                let (mut outs, mut left) = (Vec::new(), Vec::new());
                 let mut order: Vec<String> = Vec::new();
                 for step in &r.steps {
                     let program = match other {
@@ -2334,11 +2350,14 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                     c.arg("--").args(&step.args);
+                    let _ = std::fs::remove_file(&left_at);
+                    c.env("CIG_INTERNAL_LIVE", &left_at);
                     outs.push(match other {
                         Some(Way::Warmed { by, start, .. }) => start(*by, &mut c),
                         Some(Way::Program(at)) if asked(at) => run_asked(&mut c, at),
                         _ => run(&mut c),
                     });
+                    left.push(left_alive());
                     // The runs this step made, after the earlier steps':
                     // two runs in one millisecond still line up the same
                     // on both sides.
@@ -2348,17 +2367,29 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                 }
-                (
+                Side {
                     outs,
-                    tree(&work),
-                    journals(&home, &order),
-                    engines(&home, &order),
-                )
+                    tree: tree(&work),
+                    journals: journals(&home, &order),
+                    engines: engines(&home, &order),
+                    left,
+                }
             };
-            let (a, ta, ja, ea) = side(None);
+            let Side {
+                outs: a,
+                tree: ta,
+                journals: ja,
+                engines: ea,
+                ..
+            } = side(None);
             if !controlled.contains(mode) {
                 controlled.push(mode.clone());
-                let (a2, ta2, ja2, _) = side(None);
+                let Side {
+                    outs: a2,
+                    tree: ta2,
+                    journals: ja2,
+                    ..
+                } = side(None);
                 if canon(&a, false, json) != canon(&a2, false, json) || ta != ta2 || ja != ja2 {
                     report(
                         tally,
@@ -2371,6 +2402,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     continue;
                 }
             }
+            // What the bytecode leaves behind, which the stage b program is.
+            let mut by_bytecode: Option<Vec<Option<i64>>> = None;
             for (stage, other) in &ways {
                 let warmed = matches!(other, Way::Warmed { .. });
                 let name = match *stage {
@@ -2378,7 +2411,13 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     _ if warmed => format!("{name} {stage}"),
                     _ => format!("{name} stage {stage}"),
                 };
-                let (b, tb, jb, eb) = side(Some(other));
+                let Side {
+                    outs: b,
+                    tree: tb,
+                    journals: jb,
+                    engines: eb,
+                    left,
+                } = side(Some(other));
                 // A program shows its check's warnings when it is compiled,
                 // so the interpreter's are left out for it. A warmed run is
                 // `cig run`: it says them on every start, as the
@@ -2404,6 +2443,13 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 };
                 let engines_right = ea.iter().all(|e| e == "tree") && eb.iter().all(|e| e == want);
                 same &= engines_right;
+                if *stage == "b" {
+                    by_bytecode = Some(left.clone());
+                }
+                let lost = by_bytecode
+                    .as_ref()
+                    .filter(|kept| want == "vm" && **kept != left);
+                same &= lost.is_none();
                 // The .out files are written with Unix paths (CigScript's own
                 // tests skip the path-printing ones on Windows too).
                 if let Some(want) = case
@@ -2432,6 +2478,11 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     if !engines_right {
                         s += &format!(
                             "the records name the wrong engine: the interpreter's say {ea:?} (tree is right), the other side's {eb:?} ({want} is right)\n"
+                        );
+                    }
+                    if let Some(kept) = lost {
+                        s += &format!(
+                            "it leaves {left:?} lists, maps and scopes behind, and the bytecode {kept:?}\n"
                         );
                     }
                     if s.is_empty() {
@@ -2520,6 +2571,18 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             );
         }
     }
+}
+
+/// What the steps of a run did, one after the other in one work tree.
+struct Side {
+    outs: Vec<Outcome>,
+    /// The work tree after them, the journals of their runs, and the engine
+    /// each run's record names.
+    tree: String,
+    journals: String,
+    engines: Vec<String>,
+    /// How many values each left behind, where that is counted.
+    left: Vec<Option<i64>>,
 }
 
 /// The other side of a row: what is held to the reference's `cig run`.
@@ -4330,7 +4393,7 @@ fn differs_from_the_tree_walker(
 /// The row of the runs a script went on for because its first ones had not
 /// decided ([`TRIAL_RUNS`]), where it did: each is held to `reference` as
 /// those are, on the VM, and one that found native code found it with
-/// nothing refused.
+/// nothing refused. A script that went on to the last of them went both ways.
 fn row_of_a_trial(
     script: &str,
     reference: &RunSeen,
@@ -4355,6 +4418,9 @@ fn row_of_a_trial(
         }
     }
     let native = trial.iter().filter(|r| !r.stats.is_empty()).count();
+    if trial.len() >= TRIAL_RUNS && (native == 0 || native == trial.len()) {
+        wrong.push("nothing was decided, and every run went the same way".to_string());
+    }
     Some((
         format!("{script} timed with its native code and without it runs as before"),
         wrong.is_empty(),
@@ -4846,6 +4912,12 @@ fn knows_a_run_left_to_warm_itself_that_differs() {
         )
     );
     assert_eq!(why, "3 runs more, 2 of them with native code:\n");
+    let one_way = vec![native.clone(); TRIAL_RUNS];
+    let (_, same, why) = row(&one_way).expect("a row");
+    assert!(!same && why.contains("went the same way"), "{why}");
+    let mut last = one_way.clone();
+    last[TRIAL_RUNS - 1] = on_vm(said("7\n"));
+    assert!(row(&last).expect("a row").1);
     let counts = counts_of_a_script_left_alone(&good(), &trial);
     assert_eq!((counts.tried, counts.both), (1, 1));
     let counts = counts_of_a_script_left_alone(&good(), &trial[..1]);

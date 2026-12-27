@@ -685,14 +685,18 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for Flint's registers: what a block takes is a
-    // variable's, and variables whose lives never meet have one register in
-    // a loop. As long as it was on both machines, and other bytes.
+    // Updated for interface 10: the code is what it was, and the section's
+    // footer says for which interface it was made.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 9_750_400_350_351_494_100),
-        (x86_64, BackEnd::Flint, 2992, 7_177_537_437_745_429_012),
-        (aarch64, BackEnd::Cranelift, 3216, 6_877_882_739_740_531_791),
-        (aarch64, BackEnd::Flint, 3312, 454_939_388_457_439_747),
+        (x86_64, BackEnd::Cranelift, 3384, 9_336_320_467_682_672_591),
+        (x86_64, BackEnd::Flint, 2992, 13_740_999_312_810_676_871),
+        (
+            aarch64,
+            BackEnd::Cranelift,
+            3216,
+            16_676_438_577_548_965_716,
+        ),
+        (aarch64, BackEnd::Flint, 3312, 1_865_486_148_918_603_160),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;

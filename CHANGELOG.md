@@ -5,6 +5,21 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code looks into lists and maps by itself, and counts who holds
+  them** (otmof-ops/cig-script#388; decision 0025). It asked the runtime where a
+  list's items lie, which shape a map has, to share a value and to let go of one:
+  40 to 100 instructions each time, for something that takes three to seven
+  where it lies. A program that walks records takes 0.58 of the cycles it took,
+  built as it is by default.
+- **A compiled CigarScript program runs like its untyped twin**
+  (otmof-ops/cigar-script#77 and #78, by the new pin). A check that is proven is
+  left out in generic code too, and one that stays reads the fields. The twelve
+  programs of Are We Fast Yet executed 3.2 times the instructions of the same
+  programs in CigScript, and execute 0.92 of them now.
+- **A native run that loses a value fails the suite.** In a build that counts
+  them, each program of the differential suite has to leave as many lists, maps
+  and scopes behind as its bytecode does. A value counted once too often prints
+  nothing wrong, and is never freed.
 - **A compiled program can time itself:** `time.mono_ns()`
   (otmof-ops/cig-script#409) counts nanoseconds on a clock that only goes
   forward. The pins move to the cig and the CigarScript that have it. That

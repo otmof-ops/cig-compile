@@ -59,8 +59,9 @@ typed = 30
 # None of the twelve has decided by its fifth run. For some the next runs
 # are plainly faster, and the others go on both ways. How many is a matter of
 # the machine and of what runs beside them: seven where nothing does, and two
-# to eight with the rest of the suite on every core. So the floor says that it
-# happens, and no more.
+# to eight with the rest of the suite on every core. On a slow Mac all of them
+# were plainly faster. So the floor says that it happens, on Linux, and no more;
+# that a script nothing was decided for has gone both ways is held of each.
 [self_warmed]
 warmed = 11
 ran = 11

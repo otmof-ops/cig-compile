@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What machine code does with the block a value points to
+//! ([`cig_native::block`], decision 0025): it finds a list's items and a
+//! map's values, counts the holders of any block, and lets go of one that
+//! somebody else still holds.
+//!
+//! **The last holder is the runtime's.** Taking it away frees the block and
+//! what is in it, which may run deep. So wherever a count is taken down there
+//! is a way out for the count of one, with nothing changed.
+//!
+//! **One line, and ways aside.** The back end keeps values in machine
+//! registers over a place where ways meet when one of them is warm and the
+//! others are cold: a cold one puts everything back where the warm one has
+//! it. Two warm ways that meet put it all in the machine's frame. So a
+//! question here has the code that goes on in one line, and what is done for
+//! a value that owns memory on a way aside, whichever of the two is met more
+//! often. None of these ways calls anything, so nothing has to be put back.
+
+use cig_native::block;
+
+use super::*;
+
+/// The words of a block, for the generator's instructions.
+const COUNT: i32 = block::COUNT as i32;
+const BUSY: i32 = block::BUSY as i32;
+const ROOM: i32 = block::ROOM as i32;
+const ITEMS: i32 = block::ITEMS as i32;
+const LEN: i32 = block::LEN as i32;
+const SHAPE: i32 = block::SHAPE as i32;
+
+impl Emit<'_> {
+    /// Whether a value of `tag` owns memory.
+    pub(super) fn owns(&self, b: &mut Builder, tag: Value) -> Value {
+        let first = i64::from(value::OWNS);
+        b.ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, tag, first)
+    }
+
+    /// The code goes on in a block of its own when `yes`, and in `no`
+    /// otherwise. On a way aside that block is aside as well.
+    pub(super) fn only_if(&mut self, b: &mut Builder, yes: Value, no: Block) {
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(yes, on, no);
+        b.switch_to_block(on);
+    }
+
+    /// The list or the map (`is`) whose block is at `at`: where its first
+    /// value lies, and how many it has or its shape. To `fb` when somebody
+    /// reads or changes it just now, and for a map that has no shape.
+    ///
+    /// A map with a shape and no entry gives an address where nothing lies.
+    /// Nobody looks there: a site has a shape once it found its field in a
+    /// map of it.
+    pub(super) fn view_at(
+        &mut self,
+        b: &mut Builder,
+        at: Value,
+        is: Is,
+        fb: Block,
+    ) -> (Value, Value) {
+        let busy = b.ins().load(types::I64, at, BUSY);
+        let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
+        self.only_if(b, quiet, fb);
+        let items = b.ins().load(ADDRESS, at, ITEMS);
+        match is {
+            Is::List => (items, b.ins().load(types::I64, at, LEN)),
+            Is::Map => {
+                let shape = b.ins().uload32(at, SHAPE);
+                let some = b.ins().icmp_imm_s(IntCC::NotEqual, shape, 0);
+                self.only_if(b, some, fb);
+                let first = b.ins().iadd_imm_s(items, block::ENTRY_VALUE as i64);
+                (first, shape)
+            }
+        }
+    }
+
+    /// The map whose block is at `at` has no entry.
+    pub(super) fn has_no_entry(&self, b: &mut Builder, at: Value) -> Value {
+        let entries = b.ins().load(types::I64, at, LEN);
+        b.ins().icmp_imm_s(IntCC::Equal, entries, 0)
+    }
+
+    /// One holder more of the block at `at`.
+    fn share(&mut self, b: &mut Builder, at: Value) {
+        let holders = b.ins().load(types::I64, at, COUNT);
+        let more = b.ins().iadd_imm_s(holders, 1);
+        b.ins().store(more, at, COUNT);
+    }
+
+    /// One holder more of what a value of `tag` and `bits` points to, when it
+    /// points to something.
+    pub(super) fn share_any(&mut self, b: &mut Builder, tag: Value, bits: Value) {
+        let owns = self.owns(b, tag);
+        let (aside, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(aside);
+        b.ins().brif(owns, aside, on);
+        b.switch_to_block(aside);
+        self.share(b, bits);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+    }
+
+    /// One holder less of the block at `at`, in the block being filled, which
+    /// is a way aside. Where it is the last one it goes to `last`, with
+    /// nothing changed.
+    pub(super) fn unshare(&mut self, b: &mut Builder, at: Value, last: Block) {
+        let holders = b.ins().load(types::I64, at, COUNT);
+        let others = b.ins().icmp_imm_s(IntCC::NotEqual, holders, 1);
+        self.only_if(b, others, last);
+        let less = b.ins().iadd_imm_s(holders, -1);
+        b.ins().store(less, at, COUNT);
+    }
+
+    /// Whether the instruction at `pc` may put a value that owns memory where
+    /// it stores one, or take one from there, by itself.
+    ///
+    /// Not into a captured variable: the runtime remembers one that gets its
+    /// first list, map or function, which may lead back to it (cig-script's
+    /// decision 0027). And not while something is lent ([`Loan`]): what is
+    /// taken out may be what a register was lent, or what holds that. The
+    /// runtime does it then, once every register has what it was lent.
+    pub(super) fn may_replace(&self, pc: u32) -> bool {
+        let into_a_variable = self.code.get(pc as usize).and_then(Option::as_ref);
+        !into_a_variable.is_some_and(|d| d.op == Op::SETUP)
+            && self.lent_before.get(&pc).is_none_or(Vec::is_empty)
+    }
+
+    /// `list.push(value)`, where the list in register `list` has room for one
+    /// more: the value of `tag` and `bits` lies behind its last item then. To
+    /// `fb` with nothing changed when it has none, or the register holds no
+    /// list that can be added to now. The value is not counted: it moves in,
+    /// or was shared before.
+    pub(super) fn add(
+        &mut self,
+        b: &mut Builder,
+        list: u32,
+        (tag, bits): (Value, Option<Value>),
+        fb: Block,
+    ) {
+        let is_list = self.tag_is(b, list, value::LIST);
+        self.only_if(b, is_list, fb);
+        let at = self.bits(b, list);
+        let busy = b.ins().load(types::I64, at, BUSY);
+        let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
+        self.only_if(b, quiet, fb);
+        let len = b.ins().load(types::I64, at, LEN);
+        let room = b.ins().load(types::I64, at, ROOM);
+        let fits = b.ins().icmp(IntCC::UnsignedLessThan, len, room);
+        self.only_if(b, fits, fb);
+        let items = b.ins().load(ADDRESS, at, ITEMS);
+        let far = b.ins().imul_imm_s(len, value::SIZE as i64);
+        let place = b.ins().iadd(items, far);
+        b.ins().store(tag, place, value::TAG as i32);
+        if let Some(bits) = bits {
+            b.ins().store(bits, place, value::PAYLOAD as i32);
+        }
+        let more = b.ins().iadd_imm_s(len, 1);
+        b.ins().store(more, at, LEN);
+    }
+}
