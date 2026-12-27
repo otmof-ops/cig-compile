@@ -86,7 +86,7 @@ impl Emit<'_> {
     }
 
     /// One holder more of the block at `at`.
-    fn share(&mut self, b: &mut Builder, at: Value) {
+    pub(super) fn share(&mut self, b: &mut Builder, at: Value) {
         let holders = b.ins().load(types::I64, at, COUNT);
         let more = b.ins().iadd_imm_s(holders, 1);
         b.ins().store(more, at, COUNT);
@@ -98,6 +98,9 @@ impl Emit<'_> {
         let owns = self.owns(b, tag);
         let (aside, on) = (b.create_block(), b.create_block());
         b.set_cold_block(aside);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
         b.ins().brif(owns, aside, on);
         b.switch_to_block(aside);
         self.share(b, bits);
@@ -121,13 +124,10 @@ impl Emit<'_> {
     ///
     /// Not into a captured variable: the runtime remembers one that gets its
     /// first list, map or function, which may lead back to it (cig-script's
-    /// decision 0027). And not while something is lent ([`Loan`]): what is
-    /// taken out may be what a register was lent, or what holds that. The
-    /// runtime does it then, once every register has what it was lent.
+    /// decision 0027).
     pub(super) fn may_replace(&self, pc: u32) -> bool {
         let into_a_variable = self.code.get(pc as usize).and_then(Option::as_ref);
         !into_a_variable.is_some_and(|d| d.op == Op::SETUP)
-            && self.lent_before.get(&pc).is_none_or(Vec::is_empty)
     }
 
     /// `list.push(value)`, where the list in register `list` has room for one

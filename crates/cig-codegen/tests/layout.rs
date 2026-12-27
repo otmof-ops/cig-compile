@@ -75,7 +75,7 @@ fn no_offset_is_taken_from_the_hosts_own_layout() {
 #[test]
 fn the_check_sees_what_it_is_for() {
     assert!(takes_the_hosts_layout(
-        "const CTX_SITES: i32 = core::mem::offset_of!(cig_native::Context, sites) as i32;"
+        "const CTX_WAYS: i32 = core::mem::offset_of!(cig_native::Context, ways) as i32;"
     ));
     assert!(takes_the_hosts_layout(
         "let n = core::mem::size_of::<cig_native::Helpers>();"
@@ -84,7 +84,7 @@ fn the_check_sees_what_it_is_for() {
         "let a = std::mem::align_of::<Context>();"
     ));
     assert!(!takes_the_hosts_layout(
-        "const CTX_SITES: i32 = cig_native::layout::CONTEXT_SITES as i32;"
+        "const CTX_WAYS: i32 = cig_native::layout::CONTEXT_WAYS as i32;"
     ));
     assert!(!takes_the_hosts_layout(
         "// never `offset_of!` of its own build"

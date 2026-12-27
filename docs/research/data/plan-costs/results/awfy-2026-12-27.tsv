@@ -1,0 +1,13 @@
+program	bytecode_before_instructions_m	bytecode_before_cycles_m	built_before_instructions_m	built_before_cycles_m	bytecode_after_instructions_m	bytecode_after_cycles_m	built_after_instructions_m	built_after_cycles_m
+sieve	1525	278	338	45	1527	276	324	47
+queens	1609	314	425	82	1611	317	218	36
+towers	822	165	835	165	830	164	169	35
+bounce	1253	206	1383	228	1264	206	437	68
+list	1449	295	861	171	1451	292	309	74
+storage	1295	257	1301	256	1296	256	835	157
+permute	2870	515	2220	403	2872	497	495	66
+json	858	182	992	210	859	178	421	110
+havlak	41517	9232	39828	9133	41608	8967	39481	9568
+cd	1046	251	1081	262	1047	250	745	197
+nbody	59	12	28	8	59	12	25	7
+mandelbrot	6233	988	2102	809	6231	981	397	136

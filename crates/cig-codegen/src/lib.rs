@@ -84,10 +84,13 @@ use cig_native::{Arch, Section};
 use cigscript::lower::cir::infer::{Inference, Row};
 use cigscript::lower::cir::ir::{FuncId, Module};
 
+use entries::Entries;
+
 pub mod backend;
 mod body;
 mod calls;
 pub mod cranelift;
+mod entries;
 pub mod flint;
 pub mod flow;
 mod guess;
@@ -99,6 +102,7 @@ pub mod live;
 mod lower;
 mod marks;
 mod names;
+mod often;
 mod ops;
 mod paths;
 mod pays;
@@ -106,6 +110,7 @@ mod plan;
 mod pushes;
 mod qualify;
 mod splice;
+mod together;
 mod tries;
 pub mod types;
 mod unstored;
@@ -596,7 +601,14 @@ fn section_from(
         true => entered(cir, &types, &index, &made),
         false => BTreeSet::new(),
     };
-    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, &entered, declared)?;
+    let (none_runs, typed) = (BTreeSet::new(), Entries::of(&made.section.entries));
+    let frames = body::Frames {
+        entered: &entered,
+        running: &none_runs,
+        typed: &typed,
+        declared,
+    };
+    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, frames)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;
@@ -812,6 +824,11 @@ pub fn script_section_leaving(
     script_section_kept(lowered, arch.into(), mode, profile, asked, Some(left_out))
 }
 
+/// How often the bodies of a script are planned at most, around the ones that do
+/// not pay. Each time costs what they cost to compile. After the last a body may
+/// ask for one that is not there, and the runtime makes the call.
+const ROUNDS: u32 = 4;
+
 /// [`script_section_asked`], and [`script_section_leaving`] where `told`
 /// says what is left out.
 fn script_section_kept(
@@ -863,26 +880,30 @@ fn script_section_kept(
     let mut made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
     let mut called = entered(cir, &types, &index, &made);
     // A body whose answer is given is made, or not, as that answer says.
-    let worth = |func: u32, rings: &[plan::Ring]| match given(func) {
-        _ if told.is_some() => true,
-        Some(stays) => stays,
-        None => pays::Rule::worth_weighing(&volumes, func, rings),
-    };
-    let bodies_for = |entered: &BTreeSet<u32>| {
+    let bodies_for = |entered: &BTreeSet<u32>, made: &Output, out: &BTreeSet<u32>| {
+        let worth = |func: u32, rings: &[plan::Ring]| match given(func) {
+            _ if out.contains(&func) => false,
+            _ if told.is_some() => true,
+            Some(stays) => stays,
+            None => pays::Rule::worth_weighing(&volumes, func, rings),
+        };
         let frames = body::Frames {
             entered,
             running,
+            typed: &Entries::of(&made.section.entries),
             declared: false,
         };
         body::bodies_worth(&parsed, to, mode, profile, frames, &worth)
     };
-    let mut bodied = bodies_for(&called)?;
+    // The bodies that did not pay, and that others were planned around.
+    let mut out: BTreeSet<u32> = BTreeSet::new();
+    let mut bodied = bodies_for(&called, &made, &out)?;
     let by_index: BTreeMap<u32, FuncId> = index.iter().map(|(func, at)| (*at, *func)).collect();
     // The rounds of making and judging, counted for who is told.
     let mut round = 0u32;
     // What was compiled to be weighed: the bodies, and the entries of
     // the first round.
-    let compiled = (bodied.code.len() + made.section.code.len()) as u64;
+    let mut compiled = (bodied.code.len() + made.section.code.len()) as u64;
     // The weighings of the functions whose entries a later round no
     // longer holds.
     let mut gone: BTreeMap<u32, Weighing> = BTreeMap::new();
@@ -897,8 +918,7 @@ fn script_section_kept(
         for (func, bytes) in &made.bytes {
             parts.entry(*func).or_default().entries = Some(*bytes);
         }
-        let in_place = bodied.in_place();
-        let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
+        let rule = pays::Rule::new(&volumes, &bodied.rings, &bodied.calls);
         let calls = entry_calls(&types, &index, &made);
         let (judged, alone) = match told {
             None => rule.judge_given(&parts, compiled, &calls, &given),
@@ -917,21 +937,34 @@ fn script_section_kept(
             .filter(|func| parts.get(func).is_some_and(|p| p.entries.is_some()))
             .filter_map(|func| by_index.get(func).copied())
             .collect();
-        if dropped.is_empty() {
+        // A body that is left out is none that another one enters, and
+        // the ones it entered are entered by the VM. Where a plan rests on
+        // it, the plans are made again without it.
+        let left: BTreeSet<u32> = judged
+            .functions
+            .iter()
+            .filter(|w| !w.compiled && parts.get(&w.func).is_some_and(|p| p.body.is_some()))
+            .map(|w| w.func)
+            .collect();
+        let replanned = round < ROUNDS && bodied.calls.rest_on(&left);
+        if dropped.is_empty() && !replanned {
             break judged;
         }
         for w in judged.functions {
-            if alone.contains(&w.func) {
+            if alone.contains(&w.func) || replanned && left.contains(&w.func) {
                 gone.insert(w.func, w);
             }
         }
-        barred.extend(dropped);
-        made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
-        let now = entered(cir, &types, &index, &made);
-        if now != called {
-            called = now;
-            bodied = bodies_for(&called)?;
+        if replanned {
+            out.extend(left);
         }
+        if !dropped.is_empty() {
+            barred.extend(dropped);
+            made = compile_knowing(cir, &types, &index, module, to, Some(&runs), &barred)?;
+            called = entered(cir, &types, &index, &made);
+        }
+        bodied = bodies_for(&called, &made, &out)?;
+        compiled += bodied.code.len() as u64;
     };
     let mut judged = judged;
     let weighed: BTreeSet<u32> = judged.functions.iter().map(|w| w.func).collect();
@@ -952,7 +985,11 @@ fn script_section_kept(
         true => made.bytes.keys().copied().collect(),
         false => BTreeSet::new(),
     };
-    let mut unasked = tries::Unasked::of(&parsed, to, mode, profile);
+    let typed = match judged.pays {
+        true => Entries::of(&made.section.entries),
+        false => Entries::NONE,
+    };
+    let mut unasked = tries::Unasked::of(&parsed, (to, mode), profile, typed);
     let all = 0..u32::try_from(body::functions(&parsed).len()).unwrap_or(u32::MAX);
     let wanted = all.filter(|func| match asked.model {
         Model::All => true,
@@ -1067,15 +1104,12 @@ pub fn body_section_asked(
         Some(stays) => stays,
         None => pays::Rule::worth_weighing(&volumes, func, rings),
     };
-    let entered = &BTreeSet::new();
     let frames = body::Frames {
-        entered,
         running,
-        declared: false,
+        ..body::Frames::NONE
     };
     let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, frames, &worth)?;
-    let in_place = bodied.in_place();
-    let rule = pays::Rule::new(&volumes, &bodied.rings, &in_place);
+    let rule = pays::Rule::new(&volumes, &bodied.rings, &bodied.calls);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {
         parts.entry(o.func).or_default().body = Some(o.code_bytes);
@@ -1088,7 +1122,8 @@ pub fn body_section_asked(
     judged.model = asked.model;
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
-    let mut unasked = tries::Unasked::of(module.module(), to, Mode::Promoted, profile);
+    let (how, none) = ((to, Mode::Promoted), Entries::NONE);
+    let mut unasked = tries::Unasked::of(module.module(), how, profile, none);
     let all = 0..u32::try_from(functions.len()).unwrap_or(u32::MAX);
     let wanted = all.filter(|func| match asked.model {
         Model::All => true,

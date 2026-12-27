@@ -76,7 +76,7 @@ use cig_native::profile::{Function, Profile, Seen};
 use cig_native::tagset::TagSet;
 use cig_native::value;
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
-use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
+use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::calls::Smalls;
@@ -318,6 +318,60 @@ pub(crate) fn told(d: &DecodedInstr, sites: &Sites) -> Option<Told> {
         }
         _ => None,
     }
+}
+
+/// What the program's own text says of an instruction's operands ([`written`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Written {
+    /// What it tells of both.
+    pub(crate) told: Told,
+    /// Which constant the first and the second are, where they are one.
+    pub(crate) is: [Option<u32>; 2],
+}
+
+/// What the program's own text tells of operands that no record does, by the pc
+/// of the instruction ([`told`]): one that takes a string written in the program
+/// is taken to have two of them, or a map and its key. The string is looked for
+/// in the instructions before it that always run first.
+pub(crate) fn written(
+    f: &BcFunction,
+    flow: &Flow,
+    code: &[Option<DecodedInstr>],
+) -> BTreeMap<u32, Written> {
+    let is_text = |k: u32| matches!(f.constants.get(k as usize), Some(Constant::Str(_)));
+    // Which registers hold which constant.
+    let mut texts: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for d in code.iter().flatten() {
+        if flow.leaders.binary_search(&d.pc).is_ok() {
+            texts.clear();
+        }
+        let is = |r: u32| texts.get(&r).copied();
+        let (told, is) = match d.op {
+            Op::EQ => (Told::StrEq, [is(d.b_u), is(d.c)]),
+            Op::EQK => (Told::StrEq, [None, Some(d.c).filter(|k| is_text(*k))]),
+            Op::EQJ | Op::NEJ => (Told::StrEq, [is(d.a), is(d.b_u)]),
+            Op::LT | Op::LE => (Told::StrOrd, [is(d.b_u), is(d.c)]),
+            Op::LTJ | Op::LEJ => (Told::StrOrd, [is(d.a), is(d.b_u)]),
+            Op::ADD => (Told::StrAdd, [is(d.b_u), is(d.c)]),
+            Op::GETINDEX => (Told::KeyGet, [None, is(d.c)]),
+            Op::SETINDEX => (Told::KeySet, [None, is(d.b_u)]),
+            _ => (Told::StrEq, [None, None]),
+        };
+        if is != [None, None] {
+            out.insert(d.pc, Written { told, is });
+        }
+        let gives = match d.op {
+            Op::LOADK => Some(d.b_u).filter(|k| is_text(*k)),
+            Op::MOV => texts.get(&d.b_u).copied(),
+            _ => None,
+        };
+        for (r, _) in typed::writes(d).regs {
+            texts.remove(&r);
+        }
+        texts.extend(gives.map(|k| (d.a, k)));
+    }
+    out
 }
 
 /// The guess of a negation: the operand's tag, an int's or a float's,

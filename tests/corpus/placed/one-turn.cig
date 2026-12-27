@@ -1,0 +1,31 @@
+# Loops that always end in their first turn: they have no way back, and are
+# loops all the same. Where the budget ends in one, or in what one calls, the
+# error says that a loop never ends. Where it ends in a function that none of
+# them called, it doesn't.
+pull next(m) {
+  snuff m.n + 1
+}
+pull first(ms) {
+  for m in ms {
+    snuff next(m)
+  }
+  snuff -1
+}
+pull once(m) {
+  while true {
+    roll k = next(m)
+    snuff next({n: k})
+  }
+}
+pull none(m) {
+  snuff next(m)
+}
+pull all(ms, m) {
+  snuff first(ms) + once(m) + none(m) + first([]) + once({n: 9})
+}
+roll one = {n: 1}
+exhale first([one, one]), once(one), none(one), first([]), none(one)
+exhale all([one], {n: 3})
+for i in 0..3 {
+  exhale all([{n: i}, one], one)
+}

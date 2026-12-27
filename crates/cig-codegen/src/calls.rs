@@ -69,6 +69,7 @@ use cigscript::cig_bytecode::module::{Constant, Function as BcFunction};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::Operand;
 
+use crate::entries;
 use crate::flow::{self, Flow};
 use crate::guess::{self, Records};
 use crate::live;
@@ -178,7 +179,8 @@ impl Smalls {
         };
         let own = |d: &&DecodedInstr| !raising.contains(&d.pc);
         let fits = |d: &DecodedInstr| on_values(d, f, &flow);
-        if !flow.loop_heads.is_empty() || !code.iter().flatten().filter(own).all(fits) {
+        let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);
+        if turns || !code.iter().flatten().filter(own).all(fits) {
             return None;
         }
         let (mut size, mut deep) = (0, 1);
@@ -395,10 +397,14 @@ fn called<'a>(
 /// The type of what the instruction `d` gives where it calls a small function
 /// and the registers have the types of `row`: whoever makes the call, where
 /// `asked` says nothing beside.
+///
+/// Where it is no small one, a function with a typed entry for these types
+/// gives what the entry does.
 pub(crate) fn gives(flow: &Flow, d: &DecodedInstr, row: &[Ty], asked: Asked) -> Ty {
-    called(flow, d, row).map_or(Ty::Any, |(small, takes)| {
-        small.gives(&small.typed(takes, asked))
-    })
+    match called(flow, d, row) {
+        Some((small, takes)) => small.gives(&small.typed(takes, asked)),
+        None => entries::called(flow, d, row).map_or(Ty::Any, |entry| entry.gives),
+    }
 }
 
 /// The call `d` as it is written in place ([`Small::written`]).
@@ -632,6 +638,9 @@ pull turns(n) {
   for i in 0..n { t += i }
   snuff t
 }
+pull once(n) {
+  while true { snuff n }
+}
 pull text(x) { snuff \"a\" }
 pull list(x) { snuff [x] }
 pull caught(x) {
@@ -640,11 +649,12 @@ pull caught(x) {
 pull rooted(x) { snuff math.sqrt(x) }
 pull other(x) { snuff math.abs(x) }
 pull unnamed(x) { snuff x }
-exhale four(1), least(1, 2), itself(1), there(1), turns(1), text(1), list(1), caught(1), rooted(1.0), other(1.0)
+exhale four(1), least(1, 2), itself(1), there(1), turns(1), once(1), text(1), list(1), caught(1), rooted(1.0), other(1.0)
 ";
 
-    /// Every instruction on numbers, no loop, no way back to itself, no more
-    /// than [`DEEP`] calls one in another, and somebody names it.
+    /// Every instruction on numbers, no loop (not one that always ends in its
+    /// first turn either), no way back to itself, no more than [`DEEP`] calls
+    /// one in another, and somebody names it.
     #[test]
     fn a_function_is_small_by_what_it_does_and_what_it_calls() {
         let names: Vec<String> = small(NUMBERS).into_keys().collect();

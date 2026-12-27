@@ -60,6 +60,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::often::{Often, Runs};
 use crate::plan::{self, Ring, COSTS};
 use crate::tries::{Model, Try};
 
@@ -70,7 +71,7 @@ use crate::tries::{Model, Try};
 pub struct Figures {
     /// One unit of [`plan::COSTS`] in thousandths of a machine
     /// instruction: a plain instruction in the interpreter is 15 units
-    /// and measures 41.1 instructions (the kit's README, 2026-12-20).
+    /// and measures 38.7 instructions (the kit's README, 2026-12-27).
     pub unit_milli: u64,
     /// What a byte of machine code costs a run, entered or not, in
     /// thousandths of an instruction: 1.6 instructions (2026-12-22:
@@ -130,7 +131,7 @@ pub struct Figures {
 /// The figures of one x86-64 laptop (`docs/research/data/plan-costs`,
 /// "Measured on 2026-12-23: what a warm costs").
 pub const FIGURES: Figures = Figures {
-    unit_milli: 2_741,
+    unit_milli: 2_580,
     byte_milli: 1_600,
     section: 170_888,
     error: 19,
@@ -301,6 +302,21 @@ impl Volumes {
         Volumes { by_function }
     }
 
+    /// How often a run comes to each place, for whoever settles which
+    /// functions become machine code. What has no sample has none.
+    pub(crate) fn often(&self) -> Often {
+        let runs = self.by_function.iter().map(|volume| {
+            let loops = volume.spans.iter();
+            Runs {
+                calls: volume.calls.unwrap_or(0),
+                loops: loops
+                    .map(|span| (span.start, span.end, span.turns.unwrap_or(0)))
+                    .collect(),
+            }
+        });
+        Often::counted(runs.collect())
+    }
+
     fn at(&self, func: u32) -> Option<&Volume> {
         self.by_function.get(func as usize)
     }
@@ -362,13 +378,10 @@ impl Volumes {
     /// The calls of `func` a run that the VM makes: those from the
     /// functions that have no typed entry themselves
     /// ([`Compiled::with_entry`] holds the ones that have) that no body
-    /// has in place. No more than the function is called, where that is
-    /// known.
+    /// has in place or makes by itself. No more than the function is called,
+    /// where that is known.
     fn vm_calls(&self, func: u32, compiled: &Compiled) -> u64 {
-        let by_the_vm = |caller: u32, pc: u32| {
-            !compiled.with_entry.contains(&caller) && !compiled.is_in_place(caller, pc)
-        };
-        let calls = self.calls_at(func, by_the_vm);
+        let calls = self.calls_at(func, |caller, pc| !compiled.is_made_there(caller, pc));
         match self.at(func).and_then(|v| v.calls) {
             Some(all) => calls.min(all),
             None => calls,
@@ -650,20 +663,51 @@ fn whole(milli: Milli) -> i64 {
     })
 }
 
+/// Where the calls go that bodies make.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ByBodies {
+    /// The ones that are written in place, by the caller and their pcs
+    /// ([`crate::calls`], [`crate::splice`]).
+    pub(crate) in_place: BTreeMap<u32, BTreeSet<u32>>,
+    /// The ones that go to a typed entry ([`crate::entries`]).
+    pub(crate) to_entries: BTreeMap<u32, BTreeSet<u32>>,
+    /// The functions whose bodies each one enters by itself
+    /// ([`crate::together`]).
+    pub(crate) enter: BTreeMap<u32, BTreeSet<u32>>,
+}
+
+impl ByBodies {
+    /// Whether the plans of functions that are kept rest on the machine code of
+    /// one that is `out`: they enter its body, or it was to enter theirs.
+    pub(crate) fn rest_on(&self, out: &BTreeSet<u32>) -> bool {
+        let mut calls = self.enter.iter().flat_map(|(caller, callees)| {
+            let callees = callees.iter();
+            callees.map(move |callee| (caller, callee))
+        });
+        calls.any(|(caller, callee)| out.contains(caller) != out.contains(callee))
+    }
+}
+
 /// Where a call goes in what was compiled: what an entry's saving is told
 /// from.
 struct Compiled<'a> {
     /// The functions that have a typed entry.
     with_entry: BTreeSet<u32>,
-    /// The calls that bodies have in place, by the caller and their pcs.
-    in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
+    by_bodies: &'a ByBodies,
 }
 
 impl Compiled<'_> {
     fn is_in_place(&self, caller: u32, pc: u32) -> bool {
-        self.in_place
-            .get(&caller)
-            .is_some_and(|pcs| pcs.contains(&pc))
+        let calls = self.by_bodies.in_place.get(&caller);
+        calls.is_some_and(|pcs| pcs.contains(&pc))
+    }
+
+    /// Whether machine code makes the call: an entry's own, or a body's.
+    fn is_made_there(&self, caller: u32, pc: u32) -> bool {
+        let calls = self.by_bodies.to_entries.get(&caller);
+        self.with_entry.contains(&caller)
+            || self.is_in_place(caller, pc)
+            || calls.is_some_and(|pcs| pcs.contains(&pc))
     }
 
     /// Whether a body has each call of `func` a run makes in place.
@@ -678,20 +722,20 @@ pub(crate) struct Rule<'a> {
     volumes: &'a Volumes,
     /// What the plan weighed of each function it gives a body.
     rings: &'a BTreeMap<u32, Vec<Ring>>,
-    /// The calls those bodies have in place ([`crate::calls`]).
-    in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
+    /// Where the calls of those bodies go.
+    by_bodies: &'a ByBodies,
 }
 
 impl<'a> Rule<'a> {
     pub(crate) fn new(
         volumes: &'a Volumes,
         rings: &'a BTreeMap<u32, Vec<Ring>>,
-        in_place: &'a BTreeMap<u32, BTreeSet<u32>>,
+        by_bodies: &'a ByBodies,
     ) -> Rule<'a> {
         Rule {
             volumes,
             rings,
-            in_place,
+            by_bodies,
         }
     }
 
@@ -769,7 +813,7 @@ impl<'a> Rule<'a> {
                 .filter(|(_, part)| part.entries.is_some())
                 .map(|(func, _)| *func)
                 .collect(),
-            in_place: self.in_place,
+            by_bodies: self.by_bodies,
         };
         // Each function's own saving, carrying and bytes.
         let own: BTreeMap<u32, (Milli, Milli, u32)> = parts
@@ -1124,12 +1168,7 @@ mod tests {
         let turns = v.turns(HOT, start, end).expect("it turns");
         assert_eq!(v.calls(HOT), None, "no sample outside its loop");
         let all = |_: u32, _: &[Ring]| true;
-        let none = BTreeSet::new();
-        let frames = crate::body::Frames {
-            entered: &none,
-            running: &none,
-            declared: false,
-        };
+        let frames = crate::body::Frames::NONE;
         let bodied = crate::body::bodies_worth(
             &module,
             Arch::X86_64.into(),
@@ -1145,13 +1184,13 @@ mod tests {
             .expect("the loop's ring");
         let turn = i128::from(ring.weighed.left) - i128::from(ring.weighed.planned);
         assert!(turn > 0, "{ring:?}");
-        assert_eq!(FIGURES.unit_milli, 2_741);
+        let unit = i128::from(FIGURES.unit_milli);
         let w = judged
             .functions
             .iter()
             .find(|w| w.func == HOT)
             .expect("weighed");
-        let want = i128::from(turns) * turn * 2_741 / 1_000;
+        let want = i128::from(turns) * turn * unit / 1_000;
         assert_eq!(i128::from(w.saves), want);
         assert_ne!(
             i128::from(w.saves),
@@ -1400,10 +1439,10 @@ mod tests {
         let functions = crate::body::functions(&parsed);
         let v = Volumes::of(&functions, &p);
         let calls = v.calls(SQ).expect("a sample at its `steps`");
-        let none = BTreeMap::new();
+        let none = ByBodies::default();
         let compiled = |with_entry: &[u32]| Compiled {
             with_entry: with_entry.iter().copied().collect(),
-            in_place: &none,
+            by_bodies: &none,
         };
         let both = compiled(&[SQ, SUM]);
         assert_eq!(v.vm_calls(SQ, &both), 0);
@@ -1427,13 +1466,29 @@ mod tests {
         // And with the call in place in a body of `sum`, its entry is never
         // entered: it saves nothing and pays for nothing.
         let pc = v.by_function[SUM as usize].sites[0].0;
-        let there = BTreeMap::from([(SUM, BTreeSet::from([pc]))]);
+        let there = || BTreeMap::from([(SUM, BTreeSet::from([pc]))]);
+        let by_bodies = ByBodies {
+            in_place: there(),
+            ..ByBodies::default()
+        };
         let in_place = Compiled {
-            in_place: &there,
+            by_bodies: &by_bodies,
             ..compiled(&[SQ])
         };
         assert_eq!(v.vm_calls(SQ, &in_place), 0);
         assert_eq!(v.entry_saves(SQ, &in_place), 0);
+        // Where that body calls the entry, it saves what it does for `sum`'s
+        // own, and the VM has no way in to pay for.
+        let by_bodies = ByBodies {
+            to_entries: there(),
+            ..ByBodies::default()
+        };
+        let called = Compiled {
+            by_bodies: &by_bodies,
+            ..compiled(&[SQ])
+        };
+        assert_eq!(v.vm_calls(SQ, &called), 0);
+        assert_eq!(v.entry_saves(SQ, &called), v.entry_saves(SQ, &both));
     }
 
     /// When the caller does not clear the rule with what it calls, its

@@ -1,0 +1,740 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Calls that a body makes by itself (decision 0026): real bodies that enter
+//! each other on one stretch of registers, with a host that is asked for
+//! nothing but where a test says so. What the runtime makes of the records is
+//! for its own tests (cig-script, `src/vm/tests/called.rs`). Here it is what
+//! machine code leaves in them, in the registers and in the context.
+
+use super::*;
+use cig_native::frames::IN_PLACE;
+use cig_native::{block, value, Frame};
+use std::rc::Rc;
+
+/// The modes in which a body makes its calls.
+const CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
+
+/// A module's bodies, each open to the others.
+struct Bodies {
+    code: cig_native::Code,
+    rows: Vec<cig_native::Body>,
+    functions: Functions,
+}
+
+/// Where a run starts from: how many steps are left, and how many calls and
+/// registers there is room for.
+#[derive(Clone, Copy)]
+struct Room {
+    steps: i64,
+    calls: usize,
+    regs: usize,
+}
+
+const PLENTY: Room = Room {
+    steps: 1_000,
+    calls: 20,
+    regs: 60,
+};
+
+impl Bodies {
+    /// Those of `m`, whose functions take so many arguments each.
+    fn of(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
+        let (code, rows) = load(m, Rule::Every, mode);
+        let functions = Functions::of(arities.iter().copied());
+        for (body, row) in rows.iter().enumerate() {
+            let at = code.address(body).expect("a body");
+            functions.open(row.func as usize, at);
+        }
+        Bodies {
+            code,
+            rows,
+            functions,
+        }
+    }
+
+    /// Enter the top level at `pc`, on `regs`.
+    fn enter(&self, pc: u32, regs: &mut [Value], room: Room, host: &mut Recording) -> Came {
+        let at = self.rows[0].resumes.iter().position(|p| *p == pc);
+        let at = at.unwrap_or_else(|| panic!("pc {pc} of {:?}", self.rows[0].resumes));
+        let mut ctx = Context::new(room.steps, room.calls as i64);
+        ctx.frame = regs.as_mut_ptr().cast();
+        ctx.regs_end = regs[..room.regs].as_ptr_range().end.cast();
+        host.frame = Some((regs.as_mut_ptr(), regs.len()));
+        host.sites.resize(256, 0);
+        host.ways.resize(2 * WAYS, 0);
+        ctx.ways = host.ways.as_ptr();
+        for row in &self.rows {
+            let cells = host.sites.as_ptr();
+            let func = row.func as usize;
+            let constants = constants_at(&self.rows, func).cast();
+            self.functions.know(func, cells, constants);
+        }
+        ctx.functions = self.functions.first();
+        let mut records = vec![Frame::default(); 1 + room.calls];
+        records[0].marks = HERE;
+        let records = records.as_mut_ptr_range();
+        (ctx.top, ctx.top_end) = (records.start, records.end);
+        host.own = Some((ctx.top, ctx.frame));
+        let stop = self.code.enter(0, at as u32, &mut ctx, host);
+        assert_eq!(ctx.top, records.start, "the body stands at its own record");
+        let calls = self.rows.iter().map(|row| row.func as usize);
+        Came {
+            stop: stop.expect("a body and a resume point it has"),
+            steps: ctx.steps_left,
+            nest: ctx.nest,
+            calls: calls.map(|func| self.functions.take_calls(func)).collect(),
+        }
+    }
+}
+
+/// How a run ended: the stop, what the context says, and how many calls machine
+/// code made of each function.
+#[derive(Debug, PartialEq)]
+struct Came {
+    stop: Stop,
+    steps: i64,
+    nest: u32,
+    calls: Vec<u64>,
+}
+
+/// A function that is never compiled into its caller, because it has a loop:
+/// a step, `work`, a loop of no turns with its window from `spare` on, and the
+/// return of `result`.
+fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> Function {
+    let mut instrs = vec![steps(0, 1)];
+    instrs.extend(work);
+    let window = u32::from(spare);
+    instrs.extend([
+        Instr::asbx(Op::LOADINT, spare, 0),
+        Instr::asbx(Op::LOADINT, spare + 1, 0),
+        Instr::asbx(Op::LOADINT, spare + 2, 1),
+        Instr::asbx(Op::FORPREP, spare, 2),
+        steps(1, 1),
+        Instr::asbx(Op::FORLOOP, spare, -2),
+        Instr::abc(Op::RET, result, 0, 0),
+    ]);
+    let mut f = function(window + 4, arity, instrs);
+    f.kind = FuncKind::Pull;
+    f
+}
+
+/// `main(x, y) { snuff f(x, y) }`: the arguments go to `R3` and `R4`, the
+/// result to `R2`, and the call is at pc 3.
+fn calls_once(f: Function) -> Module {
+    let mut main = function(
+        5,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 3, 0, 0),
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::CALLF, 2, 2, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    main.children = vec![f];
+    main.callees = vec![1];
+    module(main)
+}
+
+/// The registers of a run: `own` first, and every other holds `old`, which
+/// whoever was called there before has left.
+fn regs(own: Vec<Value>, old: &Value) -> Vec<Value> {
+    let mut regs = own;
+    regs.resize(PLENTY.regs, old.clone());
+    regs
+}
+
+/// Nobody has `v` but this test and the registers it can be seen in, and
+/// `others`.
+fn is_accounted_for(v: &Value, regs: &[Value], others: usize, said: &str) {
+    let is_it = |r: &&Value| match (r, v) {
+        (Value::List(r), Value::List(v)) => Rc::ptr_eq(r, v),
+        _ => false,
+    };
+    let seen = regs.iter().filter(is_it).count();
+    assert_eq!(holders(v), 1 + seen + others, "{said}: {}", v.repr());
+}
+
+/// The host was asked for nothing.
+fn was_left_alone(host: &Recording, said: &str) {
+    let asked = [&host.again_calls, &host.quick_calls, &host.clear_calls];
+    assert!(asked.iter().all(|calls| calls.is_empty()), "{said}");
+    assert!(host.run_calls.is_empty(), "{said}: {:?}", host.run_calls);
+    assert!(host.stood.is_empty(), "{said}: {:?}", host.stood);
+    assert!(host.carry_calls.is_empty(), "{said}");
+}
+
+#[test]
+fn bodies_enter_each_other_and_each_result_is_where_the_call_wants_it() {
+    // `f(a, b) { t = g(b, a); snuff t }` and `g(p, q) { snuff q }`: what comes
+    // back is the first argument, through two calls.
+    let g = apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1));
+    let work = vec![
+        Instr::abc(Op::MOV, 3, 1, 0),
+        Instr::abc(Op::MOV, 4, 0, 0),
+        Instr::abc(Op::CALLF, 2, 2, 0),
+    ];
+    let mut f = apart(2, work, (5, 2));
+    f.children = vec![g];
+    f.callees = vec![2];
+    let m = calls_once(f);
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2, 2]);
+        let (x, y, old) = (list_of(ints(&[1])), list_of(ints(&[2])), list_of(vec![]));
+        let own = vec![x.clone(), y.clone(), old.clone(), Value::Null, Value::Null];
+        let mut regs = regs(own, &old);
+        let mut host = Recording::default();
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let want = Came {
+            stop: Stop::At(4),
+            // One of each function's.
+            steps: 997,
+            nest: 0,
+            calls: vec![0, 1, 1],
+        };
+        assert_eq!(came, want, "{said}");
+        assert_eq!(regs[2].repr(), "[1]", "{said}");
+        was_left_alone(&host, &said);
+        for v in [&x, &y, &old] {
+            is_accounted_for(v, &regs, 0, &said);
+        }
+        // `f` has nine registers from R3 on, `g` six from R6 on: what they are
+        // no argument of holds nothing that was there before.
+        let kept = regs[..12].iter().filter(|r| r.repr() == "[]").count();
+        assert_eq!(kept, 1, "{said}: what R2 held is where the result was");
+        assert_eq!(regs[12].repr(), "[]", "{said}: nobody's register");
+    }
+}
+
+/// A function value as machine code finds one: a block with the function's row
+/// and what it captured. Its count starts so high that nobody ever frees it.
+struct Closure {
+    block: Box<[u64; 16]>,
+    /// The variables it captured, where they are several.
+    several: Vec<[u64; 2]>,
+}
+
+const COUNTS: u64 = 1 << 20;
+
+/// The sixteen bytes of a value, which goes on owning what it has.
+fn words(v: &Value) -> [u64; 2] {
+    // SAFETY: a value is sixteen bytes, and these are read as numbers alone.
+    unsafe { std::ptr::read(std::ptr::from_ref(v).cast()) }
+}
+
+/// The tag of a capture that says where a variable is that others have too.
+const ELSEWHERE: u64 = 255;
+
+/// Such a variable, holding `v`: a block with the value in it, and the capture
+/// that says where the block is.
+fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
+    let [tag, payload] = words(v);
+    let block = Box::new([COUNTS, COUNTS, 0, tag, payload]);
+    let at = std::ptr::from_ref(&*block) as u64;
+    (block, [ELSEWHERE, at])
+}
+
+impl Closure {
+    /// Of function `func`, with these captures.
+    fn of(bodies: &Bodies, func: usize, captures: Vec<[u64; 2]>) -> Closure {
+        let mut made = Closure {
+            block: Box::new([0; 16]),
+            several: captures,
+        };
+        (made.block[0], made.block[1]) = (COUNTS, COUNTS);
+        made.block[block::ROW / 8] = bodies.functions.row(func) as u64;
+        let captured = block::CAPTURED / 8;
+        match &made.several[..] {
+            [one] => (made.block[captured], made.block[captured + 1]) = (one[0], one[1]),
+            several => made.block[captured] = several.as_ptr() as u64,
+        }
+        made
+    }
+
+    /// Where the variables lie that it captured, as the runtime says it.
+    fn variables(&self) -> Vec<usize> {
+        let several = self
+            .several
+            .iter()
+            .map(|up| std::ptr::from_ref(up) as usize);
+        let mut each: Vec<usize> = several.collect();
+        if let [one] = &mut each[..] {
+            *one = std::ptr::from_ref(&self.block[block::CAPTURED / 8]) as usize;
+        }
+        let here = each.iter().zip(&self.several);
+        here.map(|(at, up)| match up[0] {
+            ELSEWHERE => up[1] as usize + block::SHARED_VALUE,
+            _ => *at,
+        })
+        .collect()
+    }
+
+    /// One more value that holds it.
+    fn value(&mut self) -> Value {
+        self.block[0] += 1;
+        let at = std::ptr::from_ref(&*self.block) as u64;
+        // SAFETY: the tag of a function and an address. The count at that
+        // address is never the last one, so nobody looks further than it.
+        unsafe { std::mem::transmute([u64::from(value::FUNC), at]) }
+    }
+
+    /// Whether `v` is one of the values that hold it.
+    fn is_in(&self, v: &Value) -> bool {
+        let [tag, payload] = words(v);
+        tag as u8 == value::FUNC && payload == std::ptr::from_ref(&*self.block) as u64
+    }
+
+    /// How many values hold it.
+    fn holders(&self) -> u64 {
+        // Machine code writes the count.
+        // SAFETY: a word of this block.
+        let count = unsafe { std::ptr::read_volatile(self.block.as_ptr()) };
+        count - COUNTS
+    }
+}
+
+/// `main(f, x) { snuff f(x) }`: the function goes to `R2` and its argument to
+/// `R3`, and the call is at pc 3.
+fn calls_a_value(f: Function) -> Module {
+    let mut main = function(
+        4,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 2, 0, 0),
+            Instr::abc(Op::MOV, 3, 1, 0),
+            Instr::abc(Op::CALL, 2, 1, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    main.children = vec![f];
+    module(main)
+}
+
+/// `f(a) { snuff [ups] }`, of a closure with so many variables: the last one is
+/// what comes back.
+fn gives_what_it_captured(ups: u8) -> Function {
+    let read = |up: u8| Instr::abc(Op::GETUP, 1, up, 0);
+    let mut f = apart(1, (0..ups).map(read).collect(), (2, 1));
+    f.upvalues = (0..ups)
+        .map(|index| UpvalDesc {
+            kind: UpvalKind::ParentLocal,
+            index: index.into(),
+        })
+        .collect();
+    f
+}
+
+#[test]
+fn a_function_value_is_entered_with_what_it_captured() {
+    // One variable lies in the closure's own block, several in one of theirs,
+    // and one that others have too in one of its own.
+    for (ups, is_shared) in [(1, false), (1, true), (3, false), (3, true)] {
+        let m = calls_a_value(gives_what_it_captured(ups));
+        for mode in CALLING {
+            let said = format!("{ups} captured, {is_shared}, {mode:?}");
+            let bodies = Bodies::of(&m, mode, &[0, 1]);
+            let (kept, old) = (list_of(ints(&[7])), list_of(vec![]));
+            let (block, there) = shared(&kept);
+            let last = if is_shared { there } else { words(&kept) };
+            let mut captures = vec![words(&Value::Int(1)); usize::from(ups) - 1];
+            captures.push(last);
+            let mut f = Closure::of(&bodies, 1, captures);
+            let own = vec![f.value(), Value::Int(3), Value::Null, Value::Null];
+            let mut regs = regs(own, &old);
+            // The audited build asks the runtime where each variable is.
+            let mut host = Recording {
+                captured_at: f.variables(),
+                called_at: 3,
+                ..Recording::default()
+            };
+            let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+            let want = Came {
+                stop: Stop::At(4),
+                steps: 998,
+                nest: 0,
+                calls: vec![0, 1],
+            };
+            assert_eq!(came, want, "{said}");
+            assert_eq!(regs[2].repr(), "[7]", "{said}");
+            if mode == Mode::Audited {
+                assert_eq!(host.captured_calls.len(), usize::from(ups), "{said}");
+            } else {
+                was_left_alone(&host, &said);
+                assert!(host.captured_calls.is_empty(), "{said}");
+            }
+            is_accounted_for(&kept, &regs, 0, &said);
+            is_accounted_for(&old, &regs, 0, &said);
+            // The call's register had the function, and what was in it is where
+            // the result was.
+            let seen = regs.iter().filter(|r| f.is_in(r)).count();
+            assert!(seen > 0 && f.holders() == seen as u64, "{said}: {seen}");
+            regs.clear();
+            assert_eq!(f.holders(), 0, "{said}");
+            drop(block);
+        }
+    }
+}
+
+#[test]
+fn a_value_nobody_can_enter_is_the_runtimes_to_call() {
+    let m = calls_a_value(gives_what_it_captured(1));
+    let nothing = vec![words(&Value::Null)];
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 1]);
+        let elsewhere = Bodies::of(&m, mode, &[0, 1]);
+        let of_two = Bodies::of(&m, mode, &[0, 2]);
+        let shut = Bodies::of(&m, mode, &[0, 1]);
+        shut.functions.shut(1);
+        let mut of_no_row = Closure::of(&bodies, 1, nothing.clone());
+        of_no_row.block[block::ROW / 8] = 0;
+        for (why, run, mut f) in [
+            (
+                "another program's",
+                &bodies,
+                Closure::of(&elsewhere, 1, nothing.clone()),
+            ),
+            (
+                "takes two",
+                &of_two,
+                Closure::of(&of_two, 1, nothing.clone()),
+            ),
+            ("shut", &shut, Closure::of(&shut, 1, nothing.clone())),
+            ("of no row", &bodies, of_no_row),
+        ] {
+            let said = format!("{why}, {mode:?}");
+            let own = vec![f.value(), Value::Int(3), Value::Null, Value::Null];
+            let mut regs = regs(own, &Value::Null);
+            let mut host = Recording {
+                run_returns: vec![Stop::At(4)],
+                run_writes: vec![vec![(2, Value::Int(5))]],
+                ..Recording::default()
+            };
+            let came = run.enter(0, &mut regs, PLENTY, &mut host);
+            assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 0]), "{said}");
+            assert_eq!(host.run_calls, [(3, 4)], "{said}: the call");
+            assert_eq!(regs[2].repr(), "5", "{said}");
+            regs.clear();
+            assert_eq!(f.holders(), 0, "{said}");
+        }
+        // What is no function at all.
+        let mut regs = regs(vec![Value::Int(1), Value::Null], &Value::Null);
+        let mut host = Recording {
+            run_returns: vec![Stop::Raised(3)],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        assert_eq!((came.stop, came.calls), (Stop::Raised(3), vec![0, 0]));
+    }
+}
+
+/// `f(a, b) { snuff a + b }`, whose sum the runtime makes where the two are no
+/// numbers.
+fn sum() -> Function {
+    apart(2, vec![Instr::abc(Op::ADD, 2, 0, 1)], (3, 2))
+}
+
+#[test]
+fn a_call_with_no_room_is_the_runtimes_to_make() {
+    // The caller has five registers and the function seven from the fourth on.
+    let m = calls_once(sum());
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        for (calls, regs_there, direct) in [(1, 10, 1), (0, 10, 0), (1, 9, 0), (5, 9, 0)] {
+            let said = format!("{calls} calls, {regs_there} registers, {mode:?}");
+            let old = list_of(vec![]);
+            let own = vec![Value::Int(40), Value::Int(2), Value::Null];
+            let mut regs = regs(own, &old);
+            let mut host = Recording::default();
+            if direct == 0 {
+                host.run_returns = vec![Stop::At(4)];
+                host.run_writes = vec![vec![(2, Value::Int(42))]];
+            }
+            let room = Room {
+                steps: 1_000,
+                calls,
+                regs: regs_there,
+            };
+            let came = bodies.enter(0, &mut regs, room, &mut host);
+            assert_eq!(
+                (came.stop, came.calls),
+                (Stop::At(4), vec![0, direct]),
+                "{said}"
+            );
+            assert_eq!(regs[2].repr(), "42", "{said}");
+            assert_eq!(host.run_calls.len() as u64, 1 - direct, "{said}");
+            // Nothing was done where it did not begin.
+            assert!(host.stood.is_empty(), "{said}");
+            let held = regs.iter().filter(|r| r.repr() == "[]").count();
+            let let_go = if direct == 0 { 2 } else { 7 };
+            assert_eq!(held, PLENTY.regs - 3 - let_go, "{said}");
+            is_accounted_for(&old, &regs, 0, &said);
+        }
+    }
+}
+
+#[test]
+fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
+    let m = calls_once(sum());
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let texts = || vec![Value::str("a"), Value::str("b"), Value::Null];
+        let nobody = Value::Null;
+        // The budget ends before the function's first step: it stops there,
+        // and the caller goes on when the runtime has run it to its return.
+        let mut host = Recording {
+            called_at: 3,
+            carry_returns: vec![(Stop::At(4), Some((2, Value::Int(9))))],
+            ..Recording::default()
+        };
+        let one_step = Room { steps: 1, ..PLENTY };
+        let mut its = regs(texts(), &nobody);
+        let came = bodies.enter(0, &mut its, one_step, &mut host);
+        assert_eq!((came.stop, came.steps), (Stop::At(4), 0), "{said}");
+        assert_eq!(host.carry_calls, [(Stop::At(0), 1)], "{said}");
+        // The host was told of the call before it was asked, and what was left
+        // of the budget when it was made: the caller's step was taken then.
+        assert_eq!(host.stood, [[NEW | 3]], "{said}");
+        assert_eq!(host.stood_steps, [0], "{said}");
+        assert_eq!(its[2].repr(), "9", "{said}");
+        // The runtime makes the sum, and the function goes on to its return.
+        let mut host = Recording {
+            called_at: 3,
+            again_returns: vec![Stop::At(2)],
+            again_writes: vec![(2, Value::str("ab"))],
+            ..Recording::default()
+        };
+        let mut its = regs(texts(), &nobody);
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 1]), "{said}");
+        assert_eq!(
+            (&host.again_calls, &host.stood),
+            (&vec![1], &vec![vec![NEW | 3]])
+        );
+        assert_eq!(host.stood_steps, [999], "{said}");
+        assert!(host.carry_calls.is_empty(), "{said}");
+        assert_eq!(its[2].repr(), "\"ab\"", "{said}");
+        // An error in it goes to the runtime with the call's record on top, and
+        // what that says of it is the caller's stop.
+        for (says, ends) in [
+            (Stop::Raised(3), Stop::Raised(3)),
+            // Caught further down: the caller goes on after the call.
+            (Stop::At(4), Stop::At(4)),
+            // The caller's own frame goes on somewhere else.
+            (Stop::At(3), Stop::At(3)),
+        ] {
+            let mut host = Recording {
+                called_at: 3,
+                again_returns: vec![Stop::Raised(1)],
+                carry_returns: vec![(says, None)],
+                ..Recording::default()
+            };
+            let mut its = regs(texts(), &nobody);
+            let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+            assert_eq!(came.stop, ends, "{said}");
+            assert_eq!(host.carry_calls, [(Stop::Raised(1), 1)], "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_call_inside_one_in_place_leaves_a_word_for_each() {
+    // `for i in 0..10 { total = f(total, i) }`, where `f(a, b) { snuff g(a, b) }`
+    // is written in the loop and `g` is entered.
+    let work = vec![
+        Instr::abc(Op::MOV, 4, 0, 0),
+        Instr::abc(Op::MOV, 5, 1, 0),
+        Instr::abc(Op::CALLF, 3, 2, 0),
+        Instr::abc(Op::MOV, 2, 3, 0),
+    ];
+    let mut f = small(work, Vec::new());
+    f.reg_count = 6;
+    f.children = vec![sum()];
+    f.callees = vec![2];
+    let m = loop_that_calls(f);
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2, 2]);
+        assert_eq!(bodies.rows[0].calls.len(), 1, "{said}: `f` is in place");
+        let mut its = regs(at_the_call(0, 0), &Value::Null);
+        let mut host = Recording::default();
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        let want = Came {
+            stop: Stop::At(11),
+            // A turn is a step, and so are `f` and `g`.
+            steps: 970,
+            // The caller's loop.
+            nest: 1,
+            calls: vec![0, 0, 10],
+        };
+        assert_eq!(came, want, "{said}");
+        assert_eq!(its[0].repr(), "45", "{said}");
+        was_left_alone(&host, &said);
+        // Where `g` asks for something the host finds both: the call of `f`,
+        // which has no body, and the one in it. `f`'s registers start at R6, and
+        // `g`'s at its fifth.
+        let mut its = regs(at_the_call(0, 9), &Value::Null);
+        its[0] = Value::str("a");
+        let mut host = Recording {
+            called_at: 10,
+            again_returns: vec![Stop::At(2)],
+            again_writes: vec![(2, Value::str("a9"))],
+            ..Recording::default()
+        };
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        assert_eq!((came.stop, came.nest), (Stop::At(11), 1), "{said}");
+        assert_eq!(host.stood, [[NEW | IN_PLACE | 8, NEW | 3]], "{said}");
+        assert_eq!(its[0].repr(), "\"a9\"", "{said}");
+        // There is room for the one and not for the other: neither is there
+        // when the runtime is asked to make the call, inside `f`.
+        let mut its = regs(at_the_call(1, 9), &Value::Null);
+        let mut host = Recording {
+            called_at: 6,
+            run_returns: vec![Stop::At(4)],
+            ..Recording::default()
+        };
+        let room = Room { calls: 1, ..PLENTY };
+        let came = bodies.enter(5, &mut its, room, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::At(11), vec![0, 0, 0]),
+            "{said}"
+        );
+        assert_eq!(
+            (host.run_calls, host.within),
+            (vec![(3, 4)], vec![1]),
+            "{said}"
+        );
+        assert!(host.stood.is_empty(), "{said}: {:?}", host.stood);
+        // And one that stops part way takes both away.
+        let mut its = regs(at_the_call(0, 9), &Value::Null);
+        its[0] = Value::str("a");
+        let mut host = Recording {
+            called_at: 10,
+            again_returns: vec![Stop::Raised(1)],
+            carry_returns: vec![(Stop::Raised(3), None)],
+            ..Recording::default()
+        };
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        assert_eq!(came.stop, Stop::Raised(3), "{said}");
+        assert_eq!(host.carry_calls, [(Stop::Raised(1), 2)], "{said}");
+    }
+}
+
+#[test]
+fn a_call_in_a_loop_of_a_function_with_a_loop_keeps_both_depths() {
+    // `for i in 0..10 { total = f(total, i) }` where `f` has a loop of one turn:
+    // it returns with one loop on its count, and the caller is in its own.
+    let mut f = sum();
+    f.instrs[3] = Instr::asbx(Op::LOADINT, 4, 1);
+    let m = loop_that_calls(f);
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let mut its = regs(at_the_call(0, 0), &Value::Null);
+        let mut host = Recording::default();
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        let want = Came {
+            stop: Stop::At(11),
+            // A turn, the function, and its own turn.
+            steps: 970,
+            nest: 1,
+            calls: vec![0, 10],
+        };
+        assert_eq!(came, want, "{mode:?}");
+        assert_eq!(its[0].repr(), "45", "{mode:?}");
+    }
+}
+
+/// What the caller has seen of a list says nothing of it once the function it
+/// was given to has run: that one may have put others in its place.
+#[test]
+fn a_list_is_looked_at_again_after_a_call() {
+    // `main(xs) { for i in 0..1 { a = xs[0]; f(xs, xs); b = xs[0] }; snuff b }`,
+    // where the runtime does the sum in `f`, and changes the list on the way. In
+    // the loop the body keeps what it saw of the list.
+    let mut main = function(
+        12,
+        1,
+        vec![
+            steps(0, 1),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::LOADINT, 5, 0),
+            Instr::asbx(Op::FORPREP, 1, 7),
+            steps(1, 1),
+            Instr::abc(Op::GETINDEX, 6, 0, 5),
+            Instr::abc(Op::MOV, 9, 0, 0),
+            Instr::abc(Op::MOV, 10, 0, 0),
+            Instr::abc(Op::CALLF, 8, 2, 0),
+            Instr::abc(Op::GETINDEX, 7, 0, 5),
+            Instr::asbx(Op::FORLOOP, 1, -7),
+            Instr::abc(Op::RET, 7, 0, 0),
+        ],
+    );
+    main.children = vec![sum()];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let mut its = regs(vec![list_of(ints(&[1, 2]))], &Value::Null);
+        let mut host = Recording {
+            called_at: 9,
+            moves_list: Some(0),
+            again_returns: vec![Stop::At(2)],
+            again_writes: vec![(2, Value::Int(0))],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!((came.stop, came.calls), (Stop::At(13), vec![0, 1]));
+        let read = [6, 7].map(|r: usize| its[r].repr());
+        assert_eq!(read, ["1", "101"], "{mode:?}");
+    }
+}
+
+/// The registers may lie elsewhere when a call comes back than when it was made:
+/// the caller goes on where they are now.
+#[test]
+fn a_caller_finds_its_registers_where_the_call_left_them() {
+    // `main(x, y, z) { t = f(x, y); snuff z + z }`: the runtime does the sum in
+    // `f`, and needs more registers for it than there are.
+    let mut main = function(
+        7,
+        3,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 4, 0, 0),
+            Instr::abc(Op::MOV, 5, 1, 0),
+            Instr::abc(Op::CALLF, 3, 2, 0),
+            Instr::abc(Op::ADD, 6, 2, 2),
+            Instr::abc(Op::RET, 6, 0, 0),
+        ],
+    );
+    main.children = vec![sum()];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let own = vec![Value::str("a"), Value::str("b"), Value::Int(21)];
+        let mut its = regs(own, &Value::Null);
+        let mut host = Recording {
+            called_at: 4,
+            moves_to: vec![Value::Null; PLENTY.regs + 40],
+            again_returns: vec![Stop::At(2)],
+            again_writes: vec![(2, Value::str("ab"))],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!((came.stop, came.calls), (Stop::At(5), vec![0, 1]));
+        let there = [2, 3, 6].map(|r: usize| host.moves_to[r].repr());
+        assert_eq!(there, ["21", "\"ab\"", "42"], "{mode:?}");
+        assert!(
+            its.iter().all(Value::is_null),
+            "{mode:?}: nobody wrote here"
+        );
+    }
+}

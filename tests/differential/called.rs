@@ -73,6 +73,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "placed/depth"
     "placed/steps"
     "placed/nulls"
+    "placed/one-turn"
     "through/given"
     "through/captured"
     "through/by-turns"

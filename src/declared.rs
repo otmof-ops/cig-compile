@@ -721,10 +721,12 @@ mod tests {
             .copied()
             .collect();
         // The product has none either, since `k` is a parameter. What is
-        // left is the loop's test, from the row of `xs.len()`.
+        // left is the loop's test, from the row of `xs.len()`, and the sum:
+        // it begins as a float, and stays one whatever is added to it.
         let without = profile(&no_params, &module).expect("the call still has its row");
         let seen = records(&without, &module, "total");
-        assert_eq!(seen, [(Op::LTJ, value::INT, Some(value::INT))]);
+        let sum = (Op::ADD, value::FLOAT, Some(value::FLOAT));
+        assert_eq!(seen, [(Op::LTJ, value::INT, Some(value::INT)), sum]);
     }
 
     /// No rows, a module that does not read, and a file with nothing

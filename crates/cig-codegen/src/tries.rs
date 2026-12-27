@@ -38,6 +38,7 @@ use cig_native::{Body, Rule};
 use cigscript::cig_bytecode::module::Module as BcModule;
 
 use crate::body::{self, Bodies, Frames, Mode};
+use crate::entries::Entries;
 use crate::{Error, For};
 
 /// What the rule of volume goes by.
@@ -120,16 +121,24 @@ pub(crate) struct Unasked<'a> {
     /// The module's bodies as [`Rule::Every`] gives them, once they were
     /// made.
     every: Option<Bodies>,
+    /// The typed entries that are in the answer beside them.
+    typed: Entries,
 }
 
 impl<'a> Unasked<'a> {
-    pub(crate) fn of(parsed: &'a BcModule, to: For, mode: Mode, profile: &'a Profile) -> Self {
+    pub(crate) fn of(
+        parsed: &'a BcModule,
+        (to, mode): (For, Mode),
+        profile: &'a Profile,
+        typed: Entries,
+    ) -> Self {
         Unasked {
             parsed,
             to,
             mode,
             profile,
             every: None,
+            typed,
         }
     }
 
@@ -144,12 +153,11 @@ impl<'a> Unasked<'a> {
     /// The body of `func` as the plan gives it to a frame that waits, where
     /// the plan has one for it: put into `bodies`.
     fn by_the_plan(&self, bodies: &mut Bodies, func: u32) -> Result<Option<u32>, Error> {
-        let (entered, running) = (&BTreeSet::new(), &BTreeSet::from([func]));
         // A run's profile, never a file's declared types.
         let frames = Frames {
-            entered,
-            running,
-            declared: false,
+            running: &BTreeSet::from([func]),
+            typed: &self.typed,
+            ..Frames::NONE
         };
         // No other function is compiled to find out.
         let worth = |other: u32, _: &[crate::plan::Ring]| other == func;
@@ -166,16 +174,18 @@ impl<'a> Unasked<'a> {
         let every = match &mut self.every {
             Some(every) => every,
             slot => {
-                let none = BTreeSet::new();
-                let rule = Rule::Every;
+                let frames = Frames {
+                    typed: &self.typed,
+                    ..Frames::NONE
+                };
+                let seen = Some(self.profile);
                 slot.insert(body::bodies_but(
                     parsed,
-                    rule,
+                    Rule::Every,
                     to,
                     mode,
-                    Some(self.profile),
-                    &none,
-                    false,
+                    seen,
+                    frames,
                 )?)
             }
         };
@@ -292,7 +302,7 @@ mod tests {
     #[test]
     fn a_body_put_in_lies_where_it_would_if_it_had_never_been_left_out() {
         let (module, profile) = parsed();
-        let unasked = Unasked::of(&module, host(), Mode::Promoted, &profile);
+        let unasked = Unasked::of(&module, (host(), Mode::Promoted), &profile, Entries::NONE);
         let align = unasked.align().expect("the back end is there");
         let every = body::bodies_from(&module, Rule::Every, host(), Mode::Promoted, Some(&profile))
             .expect("bodies");
@@ -334,7 +344,7 @@ mod tests {
     #[test]
     fn a_function_no_rule_asked_for_gets_the_plans_body_or_everys() {
         let (module, profile) = parsed();
-        let mut unasked = Unasked::of(&module, host(), Mode::Promoted, &profile);
+        let mut unasked = Unasked::of(&module, (host(), Mode::Promoted), &profile, Entries::NONE);
         let mut bodies = Bodies::none(host().arch);
         // The plan has a body for a function with a loop, and none for a
         // top level without one.
