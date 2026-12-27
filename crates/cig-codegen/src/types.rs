@@ -69,6 +69,7 @@ use cigscript::cig_bytecode::{registers_read, Operand};
 use crate::calls::{self, Asked, Written};
 use crate::entries::{self, Entry};
 use crate::flow::Flow;
+use crate::numbers;
 
 /// The lattice value: the type of one register at one instruction.
 ///
@@ -164,6 +165,9 @@ pub struct Types {
     code: Vec<DecodedInstr>,
     /// The type of each constant of the function's pool.
     kty: Vec<Ty>,
+    /// Its calls of builtins on numbers, which give a type by what they are
+    /// given.
+    numbers: numbers::Calls,
     /// The registers that can carry a cell: `Any` on every edge.
     cells: BTreeSet<u32>,
     /// The function has a handler: every register is `Any` on every edge.
@@ -285,7 +289,12 @@ impl Types {
     fn edge(&self, d: &DecodedInstr, i: usize, to: u32) -> (Vec<Ty>, Vec<(u32, Ty)>) {
         let gives = self.gives.get(&d.pc).copied().unwrap_or(Ty::Any);
         let row = &self.before[i];
-        seeded_edge(d, row, to, &self.kty, &self.cells, &self.seeds, gives)
+        let facts = Facts {
+            numbers: &self.numbers,
+            kty: &self.kty,
+            cells: &self.cells,
+        };
+        seeded_edge(facts, d, row, to, &self.seeds, gives)
     }
 
     /// The registers whose type on the edge from `from` to `to` is a
@@ -346,6 +355,17 @@ pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
     }
 }
 
+/// What the pass knows of a function before it looks at any way through it.
+#[derive(Clone, Copy)]
+struct Facts<'a> {
+    /// Its calls of builtins on numbers.
+    numbers: &'a numbers::Calls,
+    /// The type of each constant.
+    kty: &'a [Ty],
+    /// The registers that can carry a cell.
+    cells: &'a BTreeSet<u32>,
+}
+
 /// [`transfer_edge`], then the guesses of `seeds` this edge takes: the
 /// row, and the registers guessed with their types. A guess is taken
 /// for a register the instruction writes on its fall-through, where the
@@ -353,15 +373,15 @@ pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
 /// cell. `gives` is the type of what `d` gives where it is a call of a
 /// function whose results are known ([`crate::calls::gives`]).
 fn seeded_edge(
+    facts: Facts<'_>,
     d: &DecodedInstr,
     in_row: &[Ty],
     to: u32,
-    kty: &[Ty],
-    cells: &BTreeSet<u32>,
     seeds: &Seeds,
     gives: Ty,
 ) -> (Vec<Ty>, Vec<(u32, Ty)>) {
-    let mut out = transfer_edge(d, in_row, to, kty, cells);
+    let cells = facts.cells;
+    let mut out = transfer_edge(facts, d, in_row, to);
     if d.op == Op::CALLF && !cells.contains(&d.a) {
         if let Some(slot) = out.get_mut(d.a as usize) {
             *slot = gives;
@@ -670,6 +690,12 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             Constant::Str(_) => Ty::Any,
         })
         .collect();
+    let numbers = numbers::calls(f, code.iter());
+    let facts = Facts {
+        numbers: &numbers,
+        kty: &kty,
+        cells: &flow.cells,
+    };
 
     // A function with any handler, or no instructions, is `Any` everywhere.
     if flow.handlers {
@@ -680,6 +706,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             before: vec![row; code.len()],
             code,
             kty,
+            numbers,
             cells: flow.cells.clone(),
             handlers: true,
             ..Types::default()
@@ -756,7 +783,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             if taken.is_some_and(|taken| taken != to) {
                 continue;
             }
-            let (out_row, _) = seeded_edge(&d, &in_row, to, &kty, &flow.cells, seeds, given);
+            let (out_row, _) = seeded_edge(facts, &d, &in_row, to, seeds, given);
             if let Ok(j) = pcs.binary_search(&to) {
                 let merged = join_rows(&before[j], &out_row);
                 if merged != before[j] {
@@ -831,7 +858,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         for (i, d) in code.iter().enumerate() {
             let to = d.pc + d.width;
             let gave = given.get(&d.pc).copied().unwrap_or(Ty::Any);
-            let (_, taken) = seeded_edge(d, &before[i], to, &kty, &flow.cells, seeds, gave);
+            let (_, taken) = seeded_edge(facts, d, &before[i], to, seeds, gave);
             taken_after.extend(taken.into_iter().map(|(r, _)| (d.pc, r)));
         }
     }
@@ -842,6 +869,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         before,
         code,
         kty,
+        numbers,
         cells: flow.cells.clone(),
         handlers: false,
         seeds: seeds.clone(),
@@ -864,13 +892,7 @@ fn join_rows(a: &[Ty], b: &[Ty]) -> Vec<Ty> {
 ///
 /// This is where the per-opcode rule lives. It handles the common `writes`
 /// table and then layers on the few edge-sensitive rules.
-fn transfer_edge(
-    d: &DecodedInstr,
-    in_row: &[Ty],
-    to: u32,
-    kty: &[Ty],
-    cells: &BTreeSet<u32>,
-) -> Vec<Ty> {
+fn transfer_edge(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], to: u32) -> Vec<Ty> {
     let fall = d.pc + d.width;
     let fell = to == fall;
     let jumped = crate::flow::target_of(d) == Some(to);
@@ -879,27 +901,26 @@ fn transfer_edge(
         // range written as a value is checked by a `forprep` that jumps
         // nowhere). Whichever happened, the bytecode stands at `to`: a
         // register has a type there only when both paths give it.
-        let went_on = transfer_path(d, in_row, true, kty, cells);
-        let leapt = transfer_path(d, in_row, false, kty, cells);
+        let went_on = transfer_path(facts, d, in_row, true);
+        let leapt = transfer_path(facts, d, in_row, false);
         return went_on
             .into_iter()
             .zip(leapt)
             .map(|(a, b)| a.join(b))
             .collect();
     }
-    transfer_path(d, in_row, fell, kty, cells)
+    transfer_path(facts, d, in_row, fell)
 }
 
 /// [`transfer_edge`] for one of an instruction's two ways on: it fell
 /// through (`fell`), or it jumped.
-fn transfer_path(
-    d: &DecodedInstr,
-    in_row: &[Ty],
-    fell: bool,
-    kty: &[Ty],
-    cells: &BTreeSet<u32>,
-) -> Vec<Ty> {
-    let mut out = transfer(d, in_row, kty);
+fn transfer_path(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], fell: bool) -> Vec<Ty> {
+    let Facts {
+        numbers,
+        kty,
+        cells,
+    } = facts;
+    let mut out = transfer(numbers, d, in_row, kty);
     // Edge-sensitive rules.
     match d.op {
         // testset: fall-through only writes R(A) = R(B)'s type.
@@ -987,7 +1008,7 @@ fn transfer_path(
 /// The transfer function without edge sensitivity: the row `in_row` after
 /// the instruction has run, assuming it went on. This is the basis for
 /// [`transfer_edge`], which layers per-path writes on top.
-fn transfer(d: &DecodedInstr, in_row: &[Ty], kty: &[Ty]) -> Vec<Ty> {
+fn transfer(numbers: &numbers::Calls, d: &DecodedInstr, in_row: &[Ty], kty: &[Ty]) -> Vec<Ty> {
     let mut out = in_row.to_vec();
 
     // Opcodes we do not have a rule for: every register goes to Any. This
@@ -1012,6 +1033,20 @@ fn transfer(d: &DecodedInstr, in_row: &[Ty], kty: &[Ty]) -> Vec<Ty> {
     // Opcode-specific result types that need to read `in_row` or the
     // constant pool.
     match d.op {
+        // What a builtin on numbers gives may rest on what it is given.
+        Op::CALLB | Op::CALLB_L => {
+            if let Some((does, args)) = numbers.get(&d.pc) {
+                let of = |arg: &Operand| match arg {
+                    Operand::Reg(r) => in_row.get(usize::from(*r)),
+                    Operand::Const(k) => kty.get(usize::from(*k)),
+                };
+                let of = |arg: &Operand| of(arg).copied().unwrap_or(Ty::Any);
+                let args: Vec<Ty> = args.iter().map(of).collect();
+                if let Some(slot) = out.get_mut(d.a as usize) {
+                    *slot = does.gives(&args);
+                }
+            }
+        }
         Op::MOV => {
             let ty = in_row.get(d.b_u as usize).copied().unwrap_or(Ty::Any);
             if let Some(slot) = out.get_mut(d.a as usize) {

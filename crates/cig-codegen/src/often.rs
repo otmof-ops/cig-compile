@@ -8,11 +8,11 @@
 //! A profile of the module's runs says it ([`crate::pays::Volumes`]). Where
 //! there is none it is read from the shape of the program: a loop is taken to
 //! turn [`Costs::turns`](crate::plan::Costs) times, one in another so many times
-//! as often, and a function runs as often as the places that call it. A call
-//! through a value may reach every function that is one and takes as many
-//! arguments ([`Values`]). Such numbers say nothing of how long a run is. They
-//! say which of two places runs more often, and whether a function is called more
-//! than once.
+//! as often, and a function runs as often as the places that call it. Which
+//! functions a call through a value reaches is read from the program
+//! ([`crate::reach`]), each as often as the next. Such numbers say nothing of how
+//! long a run is. They say which of two places runs more often, and whether a
+//! function is called more than once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -21,8 +21,8 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{FuncKind, Function as BcFunction};
 use cigscript::cig_bytecode::opcode::Op;
 
-use crate::body;
 use crate::plan::{self, COSTS};
+use crate::reach::{Part, Reach};
 use crate::types as typed;
 
 /// One function's part of a run.
@@ -49,54 +49,31 @@ impl Runs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Often {
     by_function: Vec<Runs>,
-    values: Values,
-}
-
-/// The functions that a program has as values, by how many arguments they take:
-/// what a call through a value may reach, where no profile says what it does.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Values {
-    by_arguments: BTreeMap<u32, Vec<u32>>,
-}
-
-impl Values {
-    /// How many functions a call may reach before it says nothing of any.
-    const MOST: usize = 16;
-
-    /// The ones that a call with so many arguments may reach. None where there
-    /// are too many.
-    fn taking(&self, arguments: u32) -> &[u32] {
-        match self.by_arguments.get(&arguments) {
-            Some(functions) if functions.len() <= Values::MOST => functions,
-            _ => &[],
-        }
-    }
+    /// Whom its calls through a value may reach.
+    pub(crate) reach: Reach,
 }
 
 /// Once, in the counts that are read from a program's shape: a function that is
 /// called in one of two ways only is called less than once.
 const ONCE: u64 = plan::WHOLE as u64;
 
-/// How deep calls are followed from the top level: a function that calls itself
-/// is taken to do so as often as a loop turns.
-const DEEP: usize = COSTS.turns as usize + 1;
-
 /// No count is more, so that none overflows when it is multiplied.
 const MOST: u64 = 1 << 40;
 
 impl Often {
-    /// What a profile says.
-    pub(crate) fn counted(by_function: Vec<Runs>) -> Often {
+    /// What a profile says of the functions `functions`: `by_function`.
+    pub(crate) fn counted(functions: &[&BcFunction], by_function: Vec<Runs>) -> Often {
+        let read = Read::all(functions).unwrap_or_default();
         Often {
             by_function,
-            values: Values::default(),
+            reach: Read::reach(&read),
         }
     }
 
-    /// The functions that a call through a value with so many arguments may
-    /// reach, as far as the program's shape says. A profile says which it did.
-    pub(crate) fn may_reach(&self, arguments: u32) -> &[u32] {
-        self.values.taking(arguments)
+    /// The functions that the call through a value at `pc` of function `func` may
+    /// reach, as far as the program says. A profile says which it did.
+    pub(crate) fn may_reach(&self, func: u32, pc: u32) -> &[u32] {
+        self.reach.at(func, pc)
     }
 
     /// How often a run comes to `pc` of function `func`.
@@ -116,56 +93,16 @@ impl Often {
     /// What the shape of a program says whose functions are `functions`, in the
     /// VM's order.
     pub(crate) fn guessed(functions: &[&BcFunction]) -> Often {
-        let read: Vec<Read<'_>> = functions
-            .iter()
-            .zip(children_of(functions))
-            .filter_map(|(f, children)| Read::of(f, children))
-            .collect();
-        if read.len() != functions.len() {
+        let Some(read) = Read::all(functions) else {
             // One that does not decode: nothing is said of any.
             return Often::default();
-        }
-        let mut values = Values::default();
-        for of in &read {
-            for func in of.kept.iter().filter_map(|(pc, by)| of.made(*pc, *by)) {
-                let takes = functions.get(func as usize).map_or(0, |f| f.arity);
-                let all = values.by_arguments.entry(u32::from(takes)).or_default();
-                if let Err(at) = all.binary_search(&func) {
-                    all.insert(at, func);
-                }
-            }
-        }
-        let called: BTreeSet<u32> = read.iter().flat_map(Read::calls_values_with).collect();
-        let shapes: Vec<Shape> = read
-            .iter()
-            .map(|of| of.shape(functions, &values, &called))
-            .collect();
-        // From the top level on, a call at a time: a function that comes back to
-        // itself is called more often with each round.
-        let mut calls = vec![0u64; functions.len()];
-        let mut came = vec![0u64; functions.len()];
-        if let Some(top) = came.first_mut() {
-            *top = ONCE;
-        }
-        for _ in 0..DEEP {
-            if came.iter().all(|n| *n == 0) {
-                break;
-            }
-            let mut next = vec![0u64; functions.len()];
-            for ((shape, n), all) in shapes.iter().zip(&came).zip(&mut calls) {
-                *all = all.saturating_add(*n).min(MOST);
-                if *n == 0 {
-                    continue;
-                }
-                for (callee, times) in &shape.goes_to {
-                    if let Some(next) = next.get_mut(*callee as usize) {
-                        let more = n.saturating_mul(*times) / ONCE;
-                        *next = next.saturating_add(more).min(MOST);
-                    }
-                }
-            }
-            came = next;
-        }
+        };
+        let reach = Read::reach(&read);
+        let reached = reach.all();
+        let shapes = (0u32..).zip(&read);
+        let shapes = shapes.map(|(func, of)| of.shape(func, &reach, &reached));
+        let shapes: Vec<Shape> = shapes.collect();
+        let calls = calls_of(&shapes);
         let by_function = shapes.iter().zip(calls).map(|(shape, calls)| {
             let loops = shape.loops.iter().map(|(from, to, turns)| {
                 let all = calls.saturating_mul(*turns).min(MOST);
@@ -178,7 +115,7 @@ impl Often {
         });
         Often {
             by_function: by_function.collect(),
-            values,
+            reach,
         }
     }
 
@@ -219,13 +156,121 @@ struct Shape {
     goes_to: BTreeMap<u32, u64>,
 }
 
-/// Who calls a function that is a value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct By {
-    /// The runtime, for a method that it was given to (`xs.map(f)`).
-    runtime: bool,
-    /// The program, wherever the value goes.
-    program: bool,
+/// How often each function of a program is called whose functions have these
+/// shapes, in [`ONCE`]s: the top level once, and each other by the ones that call
+/// it, which are counted first.
+///
+/// Functions that call each other in a ring have no first. There the calls that
+/// come from outside go around: for as many rounds as a loop is taken to turn,
+/// and so many more that the last of them is reached.
+fn calls_of(shapes: &[Shape]) -> Vec<u64> {
+    let goes_to = |func: u32| {
+        let shape = shapes.get(func as usize);
+        shape.into_iter().flat_map(|shape| &shape.goes_to)
+    };
+    let more = |n: u64, times: u64| (u128::from(n) * u128::from(times) / u128::from(ONCE)) as u64;
+    let add = |to: &mut u64, n: u64| *to = to.saturating_add(n).min(MOST);
+    let mut calls = vec![0u64; shapes.len()];
+    if let Some(top) = calls.first_mut() {
+        *top = ONCE;
+    }
+    for ring in rings_of(shapes) {
+        let is_ring = ring.len() > 1 || goes_to(ring[0]).any(|(callee, _)| *callee == ring[0]);
+        if is_ring {
+            let from_outside = |func: &u32| (*func, calls.get(*func as usize).copied());
+            let mut came: BTreeMap<u32, u64> = ring
+                .iter()
+                .map(from_outside)
+                .filter_map(|(func, n)| Some((func, n.filter(|n| *n > 0)?)))
+                .collect();
+            for _ in 1..COSTS.turns as usize + ring.len() - 1 {
+                let mut next: BTreeMap<u32, u64> = BTreeMap::new();
+                for (func, n) in &came {
+                    let inside = goes_to(*func).filter(|(callee, _)| ring.contains(callee));
+                    for (callee, times) in inside {
+                        add(next.entry(*callee).or_default(), more(*n, *times));
+                    }
+                }
+                for (func, n) in &next {
+                    if let Some(all) = calls.get_mut(*func as usize) {
+                        add(all, *n);
+                    }
+                }
+                came = next;
+            }
+        }
+        for func in &ring {
+            let n = calls.get(*func as usize).copied().unwrap_or(0);
+            for (callee, times) in goes_to(*func).filter(|(callee, _)| !ring.contains(callee)) {
+                if let Some(all) = calls.get_mut(*callee as usize) {
+                    add(all, more(n, *times));
+                }
+            }
+        }
+    }
+    calls
+}
+
+/// The functions of a program in an order in which whoever calls one comes before
+/// it. The ones that call each other in a ring are together.
+fn rings_of(shapes: &[Shape]) -> Vec<Vec<u32>> {
+    /// How far the search is in one function: the number it was found with, the
+    /// lowest one it leads back to, and the callees that are left.
+    struct Open {
+        func: u32,
+        lowest: usize,
+        left: Vec<u32>,
+    }
+    let callees = |func: u32| -> Vec<u32> {
+        let shape = shapes.get(func as usize);
+        let callees = shape.into_iter().flat_map(|shape| shape.goes_to.keys());
+        let known = callees.filter(|callee| (**callee as usize) < shapes.len());
+        known.copied().collect()
+    };
+    let mut found: Vec<Option<usize>> = vec![None; shapes.len()];
+    let mut closed = vec![false; shapes.len()];
+    let (mut number, mut on_the_way) = (0, Vec::new());
+    let mut rings: Vec<Vec<u32>> = Vec::new();
+    for first in 0..shapes.len() as u32 {
+        if found[first as usize].is_some() {
+            continue;
+        }
+        let mut open: Vec<Open> = Vec::new();
+        let mut next = Some(first);
+        loop {
+            if let Some(func) = next.take() {
+                found[func as usize] = Some(number);
+                on_the_way.push(func);
+                let (lowest, left) = (number, callees(func));
+                open.push(Open { func, lowest, left });
+                number += 1;
+            }
+            let Some(at) = open.last_mut() else { break };
+            if let Some(callee) = at.left.pop() {
+                match found[callee as usize] {
+                    None => next = Some(callee),
+                    Some(n) if !closed[callee as usize] => at.lowest = at.lowest.min(n),
+                    Some(_) => {}
+                }
+                continue;
+            }
+            let (func, lowest) = (at.func, at.lowest);
+            open.pop();
+            if let Some(caller) = open.last_mut() {
+                caller.lowest = caller.lowest.min(lowest);
+            }
+            if found[func as usize] == Some(lowest) {
+                let from = on_the_way.iter().rposition(|f| *f == func).unwrap_or(0);
+                let mut ring = on_the_way.split_off(from);
+                ring.iter().for_each(|f| closed[*f as usize] = true);
+                ring.sort_unstable();
+                rings.push(ring);
+            }
+        }
+    }
+    // Found from the callees on.
+    rings.reverse();
+    rings
 }
 
 /// A function as it is read for its shape.
@@ -233,38 +278,41 @@ struct Read<'f> {
     f: &'f BcFunction,
     code: Vec<Option<DecodedInstr>>,
     children: Vec<u32>,
-    /// Its `closure`s whose function is read as a value, by their pcs.
-    kept: BTreeMap<u32, By>,
+    /// The pcs of its `closure`s whose function somebody reads as a value.
+    kept: BTreeSet<u32>,
 }
 
 impl<'f> Read<'f> {
-    fn of(f: &'f BcFunction, children: Vec<u32>) -> Option<Read<'f>> {
-        let (_, code) = decode_table(&f.instrs).ok()?;
-        Some(Read {
-            f,
-            kept: values(f, &code),
-            code,
-            children,
-        })
+    /// The functions of a module, in the VM's order. `None` where one does not
+    /// decode.
+    fn all(functions: &[&'f BcFunction]) -> Option<Vec<Read<'f>>> {
+        let each = functions.iter().zip(children_of(functions));
+        let each = each.map(|(f, children)| {
+            let (_, code) = decode_table(&f.instrs).ok()?;
+            Some(Read {
+                f,
+                kept: values(f, &code),
+                code,
+                children,
+            })
+        });
+        each.collect()
     }
 
-    /// The function that the `closure` at `pc` makes a value of, where the
-    /// program calls that.
-    fn made(&self, pc: u32, by: By) -> Option<u32> {
-        let d = self.code.get(pc as usize)?.as_ref()?;
-        let child = self.children.get(d.b_u as usize)?;
-        by.program.then_some(*child)
+    /// Whom each call through a value may reach in the module of these.
+    fn reach(all: &[Read<'_>]) -> Reach {
+        let parts = all.iter().map(|of| Part {
+            f: of.f,
+            code: &of.code,
+            children: &of.children,
+            end: names_given_out(of.f, &of.code).start,
+        });
+        Reach::of(&parts.collect::<Vec<_>>())
     }
 
-    /// With how many arguments it calls whatever is in a register.
-    fn calls_values_with(&self) -> impl Iterator<Item = u32> + '_ {
-        let calls = self.code.iter().flatten().filter(|d| d.op == Op::CALL);
-        calls.map(|d| d.b_u)
-    }
-
-    /// Its shape in a program that has these `values` and calls some with as
-    /// many arguments as `called` has.
-    fn shape(&self, functions: &[&BcFunction], values: &Values, called: &BTreeSet<u32>) -> Shape {
+    /// The shape of function `func`, which this is, in a program whose calls
+    /// through a value reach what `reach` says, and `reached` in all.
+    fn shape(&self, func: u32, reach: &Reach, reached: &BTreeSet<u32>) -> Shape {
         let turns = u64::from(COSTS.turns);
         let spans = plan::loop_spans(&self.code);
         let mut loops: Vec<(u32, u32, u64)> = Vec::with_capacity(spans.len());
@@ -287,28 +335,23 @@ impl<'f> Read<'f> {
                         goes(*callee, here);
                     }
                 }
-                Op::CALL => {
-                    let to = values.taking(d.b_u);
-                    let each = here.checked_div(to.len() as u64).unwrap_or(0);
-                    to.iter().for_each(|callee| goes(*callee, each));
+                // How often a value is called that no place is known to call
+                // nobody knows. Once would be no reason to make one.
+                Op::CLOSURE if self.kept.contains(&d.pc) => {
+                    let callee = self.children.get(d.b_u as usize);
+                    if let Some(callee) = callee.filter(|callee| !reached.contains(callee)) {
+                        goes(*callee, here.saturating_mul(SOME));
+                    }
                 }
-                Op::CLOSURE => {
-                    let Some(callee) = self.children.get(d.b_u as usize) else {
-                        continue;
-                    };
-                    let by = self.kept.get(&d.pc).copied().unwrap_or_default();
-                    let takes = functions.get(*callee as usize).map_or(0, |f| f.arity);
-                    let takes = u32::from(takes);
-                    let somewhere = called.contains(&takes) && !values.taking(takes).is_empty();
-                    // How often a value is called that no place in the program
-                    // is known to call nobody knows. Once would be no reason to
-                    // make one.
-                    let times = match by.program {
-                        _ if by.runtime => turns,
-                        true if !somewhere => SOME,
-                        _ => u64::from(by.program),
-                    };
-                    goes(*callee, here.saturating_mul(times));
+                Op::CALL | Op::CALLM | Op::CALLM_L | Op::CALLB | Op::CALLB_L => {
+                    let to = reach.at(func, d.pc);
+                    // The runtime calls what it was given once for each item.
+                    let given = reach.given(func, d.pc);
+                    let share = |all: u64, among: &[u32]| all / among.len().max(1) as u64;
+                    let each = share(here, to);
+                    to.iter().for_each(|callee| goes(*callee, each));
+                    let each = share(here.saturating_mul(turns), given);
+                    given.iter().for_each(|callee| goes(*callee, each));
                 }
                 _ => {}
             }
@@ -320,16 +363,16 @@ impl<'f> Read<'f> {
     }
 }
 
-/// The `closure`s of `f` whose function somebody reads as a value, by their pcs,
-/// and who calls it then. Every function that is declared is made one, and most
-/// are only called, by their indexes.
+/// The `closure`s of `f` whose function somebody reads as a value, by their pcs.
+/// Every function that is declared is made one, and most are only called, by
+/// their indexes.
 ///
 /// The map of its names that a module's top level returns reads each of them.
 /// That is for whoever imports the module, and runs that do have a profile: who
 /// builds a program builds its first module, which nobody imports.
-fn values(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeMap<u32, By> {
+fn values(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
     let names = names_given_out(f, code);
-    let mut kept: BTreeMap<u32, By> = BTreeMap::new();
+    let mut kept: BTreeSet<u32> = BTreeSet::new();
     // Which registers hold the function of which `closure`, in the order of the
     // code: a declaration is in front of whatever reads it.
     let mut held: BTreeMap<u32, u32> = BTreeMap::new();
@@ -337,16 +380,9 @@ fn values(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeMap<u32, By> {
         if names.contains(&d.pc) {
             break;
         }
-        let read = match d.op {
-            Op::MOV => Vec::new(),
-            _ => typed::reads(d, f),
-        };
-        for closure in read.iter().filter_map(|r| held.get(r)) {
-            let by = kept.entry(*closure).or_default();
-            match body::calls_back(f, d) {
-                true => by.runtime = true,
-                false => by.program = true,
-            }
+        if d.op != Op::MOV {
+            let read = typed::reads(d, f);
+            kept.extend(read.iter().filter_map(|r| held.get(r)));
         }
         let gives = match d.op {
             Op::CLOSURE => Some(d.pc),
@@ -447,7 +483,7 @@ mod tests {
     #[test]
     fn a_function_that_calls_itself_is_called_again() {
         let of = guessed("pull down(xs, n) {\n  if n == 0 { snuff xs }\n  snuff down(xs, n - 1)\n}\npull both(xs, n) {\n  if n < 2 { snuff xs }\n  both(xs, n - 1)\n  snuff both(xs, n - 2)\n}\ndown([], 9)\nboth([], 9)\n");
-        let deep = DEEP as u32 - 1;
+        let deep = COSTS.turns;
         assert_eq!(calls(&of, "down"), ONCE * u64::from(deep));
         assert_eq!([1, 2].map(|func| of.1.called(func)), [Called::Again; 2]);
         // Twice as often with each round.
@@ -477,34 +513,87 @@ mod tests {
         let of = guessed("pull make(by) {\n  snuff pack(x) => x + by\n}\npull double(x) { snuff x * 2 }\npull half(x) { snuff x / 2 }\npull shown(x) { snuff x }\nstick f = make(2)\nexhale [1, 2].map(double)\nstick by_name = { half: half }\nexhale shown(1)\n");
         assert_eq!(called(&of, Called::Again), ["double"], "a method calls it");
         assert_eq!(called(&of, Called::Some), ["", "half"]);
-        // What the runtime alone calls is nothing a call in the program reaches.
-        let func = |name: &str| of.0.iter().position(|n| n == name).expect("one") as u32;
-        assert_eq!(of.1.may_reach(1), [2, func("half")]);
-        assert!(of.1.may_reach(0).is_empty() && of.1.may_reach(2).is_empty());
     }
 
     #[test]
-    fn a_call_of_a_value_may_be_of_any_that_takes_as_much() {
-        // `each` calls what it is given in a loop: a function of one argument,
-        // and there are two. Nobody calls one of two.
+    fn a_function_far_from_the_top_level_is_reached() {
+        // Forty functions, each calls the next, and the first of them is called in
+        // a loop. In the order in which they are called and the other way around.
+        let turns = u64::from(COSTS.turns);
+        let next = |i: usize| match i {
+            39 => {
+                "pull f39(x) {\n  roll s = \"\"\n  for i in 0..x { s = s + \"a\" }\n  snuff s\n}\n"
+                    .to_string()
+            }
+            i => format!("pull f{i}(x) {{ snuff f{}(x) }}\n", i + 1),
+        };
+        let forward: String = (0..40).map(next).collect();
+        let backward: String = (0..40).rev().map(next).collect();
+        for functions in [forward, backward] {
+            let of = guessed(&format!("{functions}for i in 0..9 {{ f0(i) }}\n"));
+            assert_eq!(calls(&of, "f0"), turns * ONCE);
+            assert_eq!(calls(&of, "f39"), turns * ONCE);
+        }
+    }
+
+    #[test]
+    fn only_functions_that_call_each_other_are_a_ring() {
+        // Two roads lead from the first to a ring of two, and one from the ring to
+        // a function that calls itself.
+        let goes: [&[u32]; 6] = [&[1, 2], &[3], &[3], &[4], &[3, 5], &[5]];
+        let shapes = goes.map(|to| Shape {
+            loops: Vec::new(),
+            goes_to: to.iter().map(|callee| (*callee, ONCE)).collect(),
+        });
+        let rings = rings_of(&shapes);
+        assert_eq!(rings.first(), Some(&vec![0]));
+        assert_eq!(rings[3..], [vec![3, 4], vec![5]]);
+        let mut between = rings[1..3].concat();
+        between.sort_unstable();
+        assert_eq!(between, [1, 2]);
+        // Called twice from outside, once in each round.
+        let calls = calls_of(&shapes);
+        let turns = u64::from(COSTS.turns);
+        assert_eq!(calls[..3], [ONCE; 3]);
+        assert_eq!(calls[3] + calls[4], 2 * (turns + 1) * ONCE);
+    }
+
+    #[test]
+    fn functions_that_call_each_other_go_around() {
+        let turns = u64::from(COSTS.turns);
+        // Each of the two is called in every second round.
+        let ring = "pull even(n) {\n  if n == 0 { snuff true }\n  snuff odd(n - 1)\n}\npull odd(n) {\n  if n == 0 { snuff false }\n  snuff even(n - 1)\n}\n";
+        let of = guessed(&format!(
+            "{ring}pull after(n) {{ snuff even(n) }}\nafter(4)\n"
+        ));
+        assert_eq!(calls(&of, "even"), (turns / 2 + 1) * ONCE);
+        assert_eq!(calls(&of, "odd"), turns / 2 * ONCE);
+        // What one of them calls is called as often as that one is, in all of its
+        // rounds together.
+        let ring = ring.replace("snuff false", "snuff leaf(n)");
+        let of = guessed(&format!("pull leaf(n) {{\n  roll s = \"\"\n  for i in 0..n {{ s = s + \"a\" }}\n  snuff s\n}}\n{ring}even(4)\n"));
+        assert_eq!(calls(&of, "leaf"), calls(&of, "odd"));
+        assert_eq!(calls(&of, "leaf"), turns / 2 * ONCE);
+    }
+
+    #[test]
+    fn a_call_of_a_value_is_one_of_each_it_may_reach() {
+        // `each` calls what it is given in a loop, and it is given two functions.
+        // The third goes nowhere, and is called by its name once.
         let src = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\npull one(x) { snuff x }\npull other(x) { snuff x }\npull both(x, y) { snuff x }\neach([1], one)\neach([1], other)\nexhale both(1, 2)\nstick kept = both\nexhale kept\n";
         let of = guessed(src);
         let turns = u64::from(COSTS.turns);
-        let func = |name: &str| of.0.iter().position(|n| n == name).expect("one") as u32;
-        assert_eq!(of.1.may_reach(1), [func("one"), func("other")]);
-        assert_eq!(of.1.may_reach(2), [func("both")]);
         // Two calls of `each`, and half of its turns each.
-        assert_eq!(calls(&of, "one"), (1 + 2 * turns / 2) * ONCE);
+        assert_eq!(calls(&of, "one"), 2 * turns / 2 * ONCE);
         assert_eq!(calls(&of, "one"), calls(&of, "other"));
         assert_eq!(calls(&of, "both"), (SOME + 1) * ONCE);
-        // Where many are values a call says nothing of any of them.
+        // Where many may come a call says nothing of any of them.
         let many: String = (0..17)
             .map(|i| format!("pull f{i}(x) {{ snuff x }}\neach([1], f{i})\n"))
             .collect();
         let of = guessed(&format!(
             "pull each(xs, f) {{\n  for x in xs {{ f(x) }}\n}}\n{many}"
         ));
-        assert!(of.1.may_reach(1).is_empty());
         assert_eq!(calls(&of, "f3"), SOME * ONCE);
     }
 

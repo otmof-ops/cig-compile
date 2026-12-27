@@ -215,7 +215,9 @@ use crate::ir::{
 use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
 use crate::marks::{self, Marks};
+use crate::methods;
 use crate::names::{self, Named};
+use crate::numbers;
 use crate::often::{Called, Often};
 use crate::ops::{self, Answer};
 use crate::paths::{self, Access, Loan, Path, Paths, Root};
@@ -232,6 +234,7 @@ mod blocks;
 mod called;
 mod entry_calls;
 mod in_place;
+mod on_numbers;
 mod texts;
 
 pub(crate) use called::Entered;
@@ -898,7 +901,7 @@ impl Settling<'_> {
     fn often(&self) -> Option<Often> {
         let volumes = self.profile.filter(|profile| profile.quantum != 0);
         (self.rule == Rule::Loops).then(|| match volumes {
-            Some(profile) => pays::Volumes::of(self.fns, profile).often(),
+            Some(profile) => pays::Volumes::of(self.fns, profile).often(self.fns),
             None => Often::guessed(self.fns),
         })
     }
@@ -960,7 +963,13 @@ impl Settling<'_> {
                 marks.lost
             ));
         }
-        let stands = Stands { top, runs, seen };
+        let bare = callees.entered.contains_key(&func);
+        let stands = Stands {
+            top,
+            runs,
+            seen,
+            bare,
+        };
         let looked = Looked::at(f, &flow, mode, stands, &sites, &marks)?;
         Ok(May { flow, looked })
     }
@@ -1027,8 +1036,9 @@ impl Settling<'_> {
                 Op::CALLF => f.callees.get(d.c as usize).copied().into_iter().collect(),
                 Op::CALL => match by_value.get(&(func, d.pc)) {
                     Some(callees) => callees.clone(),
-                    None => often.may_reach(d.b_u).to_vec(),
+                    None => often.may_reach(func, d.pc).to_vec(),
                 },
+                Op::CALLM | Op::CALLM_L => often.may_reach(func, d.pc).to_vec(),
                 _ => Vec::new(),
             }
         };
@@ -1106,7 +1116,11 @@ impl Settling<'_> {
             let plan = may.looked.plan(Rule::Loops, &may.flow, &told);
             let is_native = |pc: u32| plan.how(pc) == How::Native;
             let is_worth = !plan.resumes.is_empty() && worth(func, &plan.rings);
-            let made = code.filter(|d| matches!(d.op, Op::CALLF | Op::CALL) && is_native(d.pc));
+            let calls = |d: &&DecodedInstr| match d.op {
+                Op::CALLF | Op::CALL => true,
+                _ => calls_a_method(f, &may.flow, d),
+            };
+            let made = code.filter(calls).filter(|d| is_native(d.pc));
             let came = Planned {
                 begins: is_worth && is_native(0),
                 calls: match is_worth {
@@ -1693,6 +1707,8 @@ struct Stands {
     /// a record wherever a run came. A profile of declared types is not
     /// one ([`Frames::declared`]).
     seen: bool,
+    /// A call of it needs no frame ([`plan::Asked::bare`]).
+    bare: bool,
 }
 
 /// What is known of one function before any plan of it: the same whatever
@@ -1752,6 +1768,7 @@ impl Looked {
             // the tests then run both ways of making one on every script.
             carry: self.mode != Mode::Checked,
             by_vm: told.by_vm,
+            bare: self.stands.bare,
         };
         let class = told.of(&self.class, &self.apart);
         let plan = plan::plan(
@@ -1858,9 +1875,12 @@ fn lay_out_in_place(
             false => How::Native,
         };
         // A call that is no instruction by itself, but a part of one in place,
-        // or that is made where a closure's frame would be, is the runtime's.
+        // or that is made where a closure's frame would be, is the runtime's. So
+        // is one that reads what is lent: but for a method's, which finds each
+        // operand where it lies.
         let is_made_there = || {
-            let is_whole = !one.at(*pc).added && one.read(*pc).is_empty();
+            let reads = matches!(class, Class::Called(By::Method)) || one.read(*pc).is_empty();
+            let is_whole = !one.at(*pc).added && reads;
             is_whole && one.framed(*pc).is_empty() && one.around(*pc).is_some()
         };
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
@@ -2020,7 +2040,10 @@ fn classes(
         // what it is told to be. The code is the same.
         // (A check of a value's type compares no text, whatever a record
         // says its comparison saw: [`crate::names`].)
-        let tellable = matches!(c, Class::Guess(_) | Class::Index(_) | Class::Quick { .. });
+        let tellable = matches!(
+            c,
+            Class::Guess(_) | Class::Index(_) | Class::Quick { .. } | Class::Answer
+        );
         if tellable && flow.names.at(d.pc).is_none() {
             let told = match sites.at(d.pc) {
                 Some(_) => guess::told(d, sites),
@@ -2184,6 +2207,7 @@ fn compile_one(
         let calls = calls.filter(|_| plan.how(pc) == How::Native);
         calls.is_some_and(|d| match d.op {
             Op::CALLF => types.call(pc).is_none() && types.entry(pc).is_none(),
+            Op::CALLM | Op::CALLM_L => calls_a_method(f, flow, &d),
             op => op == Op::CALL,
         })
     };
@@ -2406,7 +2430,10 @@ fn compile_one(
         code.iter().flatten().any(|d| asks(&d))
     };
     let is_own = |pc: u32| one.as_ref().is_none_or(|one| one.at(pc).within == 0);
-    let is_field = |d: &DecodedInstr| matches!(d.op, Op::GETFIELD | Op::SETFIELD);
+    // A method finds its function as a field instruction its value.
+    let is_field = |d: &DecodedInstr| {
+        matches!(d.op, Op::GETFIELD | Op::SETFIELD) || calls_a_method(f, flow, d)
+    };
     let reads_cells = reads(&|d| is_field(d) && is_own(d.pc));
     let is_typed = |d: &DecodedInstr| types.entry(d.pc).is_some();
     let is_text = |d: &DecodedInstr| {
@@ -4645,41 +4672,6 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// `callb A, math.sqrt, 1`: `R(A) = math.sqrt(R(A+1))` for a number
-    /// that is not below zero: the machine's square root of it as a
-    /// float, which is what the builtin gives. Anything else is the
-    /// runtime's: a number below zero (the builtin's error), what is no
-    /// number. A `callb.l` has the number where its list says.
-    fn sqrt(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
-        let (pc, next) = (d.pc, d.pc + d.width);
-        let fb = b.create_block();
-        let join = b.create_block();
-        let x = match sqrt_of(self.f, d) {
-            Some(Operand::Reg(r)) => self.operand(b, pc, u32::from(r)),
-            Some(Operand::Const(k)) => self.konst(b, u32::from(k))?,
-            None => return Err("a square root with no argument".to_string()),
-        };
-        match self.is_number(b, x) {
-            Cond::Always => {}
-            Cond::If(c) => {
-                let ok = b.create_block();
-                b.ins().brif(c, ok, fb);
-                b.switch_to_block(ok);
-            }
-            Cond::Never => {
-                let dead = b.create_block();
-                b.ins().jump(fb, &[]);
-                b.switch_to_block(dead);
-            }
-        }
-        let root = self.root_of(b, x, fb);
-        self.put(b, pc, next, d.a, fb, root);
-        b.ins().jump(join, &[]);
-        self.fall_back(b, d, fb, join)?;
-        b.switch_to_block(join);
-        Ok(())
-    }
-
     /// The square root of `x`, a number: to `fb` where it is below zero.
     fn root_of(&mut self, b: &mut Builder, x: Opd, fb: Block) -> Opd {
         let v = self.float_of(b, x);
@@ -5241,6 +5233,20 @@ impl Emit<'_> {
         join: Option<Block>,
     ) -> Result<(), String> {
         let given = self.given_there(from, to.max(from + 1));
+        self.hand_back_with(b, stop, (from, to), exits, join, &given)
+    }
+
+    /// [`Emit::hand_back`] where of what is lent `given` is in the registers the
+    /// calls have it in, and nothing else.
+    pub(super) fn hand_back_with(
+        &mut self,
+        b: &mut Builder,
+        stop: Value,
+        (from, to): (u32, u32),
+        exits: &[(u32, Block)],
+        join: Option<Block>,
+        given: &[LentArgument],
+    ) -> Result<(), String> {
         for (at, target) in exits {
             let hit = b.create_block();
             let miss = b.create_block();
@@ -5249,7 +5255,7 @@ impl Emit<'_> {
             b.ins().brif(there, hit, miss);
             b.switch_to_block(hit);
             self.is_back(b, from);
-            self.take_back(b, &given);
+            self.take_back(b, given);
             self.after_run(b, from, to, *at, *target, Some(*target) == join)?;
             b.switch_to_block(miss);
             b.set_cold_block(miss);
@@ -6131,6 +6137,8 @@ impl Emit<'_> {
                 Ok(())
             }
             Op::CALLM if is_push(self.f, d) => self.push(b, d),
+            Op::CALLM | Op::CALLM_L if self.calls_a_method(d) => self.method_by_itself(b, d),
+            _ if length_of(self.f, d).is_some() => self.length(b, d),
             _ if asks(self.f, d) => self.quick_form(b, d),
             Op::LOADK if texts::known_text(self.f, Some(d.b_u)).is_some() => self.load_text(b, d),
             Op::LOADNULL | Op::LOADBOOL | Op::LOADINT | Op::LOADK => {
@@ -6253,13 +6261,20 @@ impl Emit<'_> {
             Op::GETUP => self.getup(b, d),
             Op::SETUP => self.setup(b, d),
             Op::ITERNEXT => self.iternext(b, d),
-            Op::CALLB | Op::CALLB_L if sqrt_of(self.f, d).is_some() => self.sqrt(b, d),
+            Op::CALLB | Op::CALLB_L if numbers::call_of(self.f, d).is_some() => {
+                self.on_numbers(b, d)
+            }
             Op::CALL => self.call_by_itself(b, d),
             Op::CALLF if self.types.entry(pc).is_some() => self.call_of_an_entry(b, d),
             Op::CALLF if self.types.call(pc).is_none() => self.call_by_itself(b, d),
             Op::CALLF => self.call_in_place(b, d),
             other => Err(format!("{other:?} has no inline form")),
         }
+    }
+
+    /// Whether `d` calls a function of a map's that this body may enter by itself.
+    fn calls_a_method(&self, d: &DecodedInstr) -> bool {
+        calls_a_method(self.f, self.flow, d)
     }
 
     /// The function the instruction at `pc` asks for, where it is a question
@@ -7240,8 +7255,11 @@ const COPIED: u8 = 90;
 /// and a constant in a frame's place is to machine code. The other forms
 /// ask only where their operands are not what they cover.
 fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
+    if length_of(f, d).is_some() {
+        return false;
+    }
     match d.op {
-        Op::CALLB | Op::CALLB_L => sqrt_of(f, d).is_none(),
+        Op::CALLB | Op::CALLB_L => numbers::call_of(f, d).is_none(),
         Op::CALLM
         | Op::CALLM_L
         | Op::NEWLIST
@@ -7437,21 +7455,41 @@ pub(crate) fn calls_back(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
-/// The argument of `d`, where `d` calls `math.sqrt` with one: the one
-/// builtin machine code has a form for, a machine instruction. It lies
-/// after the result in a `callb`'s window, and where its list says in a
-/// `callb.l`: a register, or a constant.
-pub(crate) fn sqrt_of(f: &BcFunction, d: &DecodedInstr) -> Option<Operand> {
-    let argument = match d.op {
-        Op::CALLB if d.c == 1 => u16::try_from(d.a + 1).ok().map(Operand::Reg)?,
-        Op::CALLB_L => match typed::operands(d, f) {
-            [only] => *only,
+/// The register whose length `d` asks for, in each way the lowering writes that:
+/// the builtin called with it in the window behind the result, or by a list of
+/// operands, and the method of what is in the call's own register, or in the one
+/// the list names. A list and a text have no other `len`; a map may.
+pub(crate) fn length_of(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
+    let is_method = match d.op {
+        Op::CALLB | Op::CALLB_L => {
+            let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)?;
+            if builtin.name != "len" {
+                return None;
+            }
+            false
+        }
+        Op::CALLM | Op::CALLM_L => match f.constants.get(d.b_u as usize)? {
+            Constant::Str(name) if name == "len" => true,
             _ => return None,
         },
         _ => return None,
     };
-    let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)?;
-    (builtin.name == "math.sqrt").then_some(argument)
+    match (d.op, is_method) {
+        (Op::CALLB, _) if d.c == 1 => Some(d.a + 1),
+        (Op::CALLM, _) if d.c == 0 => Some(d.a),
+        (Op::CALLB_L | Op::CALLM_L, _) => match typed::operands(d, f) {
+            [Operand::Reg(r)] => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `d` calls a function of a map's under a name ([`methods`]) that machine
+/// code can enter by itself: there are bodies to enter, and no register of `f`
+/// carries a cell.
+fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
+    flow.functions != 0 && methods::call_of(f, d).is_some()
 }
 
 /// Whether `d` is a method call machine code has a form for: a `push`
@@ -7695,6 +7733,7 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
         },
         // `xs.push(v)`: the runtime's own function for it.
         Op::CALLM if is_push(f, d) => Class::Push,
+        _ if length_of(f, d).is_some() => Class::Answer,
         // What the runtime runs where the frame stands: an upvalue, a
         // string, a list or a map made, a builtin or a method that
         // calls no function of the script.
@@ -7704,17 +7743,17 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),
-        // The square root of a number: most often of one not below
-        // zero. A constant that is no number is the builtin's error.
-        Op::CALLB | Op::CALLB_L if sqrt_of(f, d).is_some() => {
-            let argument = match sqrt_of(f, d) {
-                Some(Operand::Reg(r)) => Some(ty(u32::from(r))),
-                Some(Operand::Const(k)) => konst(u32::from(k)),
-                None => None,
-            };
-            match argument {
-                None | Some(Ty::Null | Ty::Bool) => Class::Interp,
-                Some(_) => Class::Guess(95),
+        // A builtin on numbers that is called with something else is the
+        // runtime's to answer.
+        Op::CALLB | Op::CALLB_L if numbers::call_of(f, d).is_some() => {
+            let args = numbers::call_of(f, d).map_or(Vec::new(), |(_, args)| args);
+            let mut args = args.iter().map(|arg| match arg {
+                Operand::Reg(r) => ty(u32::from(*r)),
+                Operand::Const(k) => konst(u32::from(*k)).unwrap_or(Ty::None),
+            });
+            match args.any(|t| matches!(t, Ty::Null | Ty::Bool)) {
+                true => quick(true, false),
+                false => Class::Answer,
             }
         }
         Op::CALLB | Op::CALLB_L => match cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)
@@ -7722,6 +7761,9 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             Some(builtin) if !builtin.calls_back => quick(true, false),
             _ => Class::Interp,
         },
+        // A function of a map's: a call, whoever makes it.
+        Op::CALLM | Op::CALLM_L if calls_a_method(f, flow, d) => Class::Called(By::Method),
+        Op::CALLM | Op::CALLM_L if methods::call_of(f, d).is_some() => Class::Call,
         Op::CALLM | Op::CALLM_L => match f.constants.get(d.b_u as usize) {
             Some(Constant::Str(name)) if !CALLS_BACK.contains(&name.as_str()) => quick(true, false),
             _ => Class::Interp,
@@ -7890,6 +7932,7 @@ mod scratch {
             top: false,
             runs: false,
             seen: false,
+            bare: false,
         };
         let laid = lay_out(f, &flow, mode, Rule::Every, stands, &sites, &marks).expect("lays out");
         let types = typed::infer_with(f, &flow, seeds);
@@ -7930,6 +7973,7 @@ mod scratch {
             top: false,
             runs: false,
             seen: false,
+            bare: false,
         };
         let laid = lay_out(
             &f,

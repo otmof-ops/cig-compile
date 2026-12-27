@@ -21,6 +21,7 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/trial-sets-2026-12-20.tsv` | 254 trial sets of `turns`, `quick` and `quick_call` with the pair weighed once: which of the 25 programs each builds differently |
 | `micro/callf.cig`, `micro/call-value.cig`, `micro/arith-callf.cig` | a call by index (`callf`), the same call through a function value (`call`), and a loop of nine plain instructions more around a `callf`, as a build makes it |
 | `results/micro-callf-2026-12-22.tsv` | the rows behind "Measured on 2026-12-22: a call carried in a stretch" |
+| `micro/length.cig`, `micro/length-text.cig`, `micro/float-of.cig` | the length of a list and of a text, and an int made a float: three functions of the runtime that are a few instructions of machine code |
 | `results/micro-as-built-2026-12-22-before.tsv`, `micro-as-built-2026-12-22.tsv` | `callf`, `arith-callf` and `call-value` as a build makes them, stage `b` and stage `c`, on both sides of `callf` |
 | `results/compute-2026-12-22-before.tsv`, `compute-2026-12-22-after.tsv` | the 25 compute programs, stage `b` and stage `c`, before `callf` (this compiler's base on cig-script `65b7e42`) and with it |
 | `results/trial-programs-2026-12-20.tsv` | the counts of the programs those sets build that no build makes now (`spectral` with three bodies, `maps` with both loops native, `regex-ish` and `strings` with none) |
@@ -698,6 +699,49 @@ A question to the runtime costs 6 to 16 instructions more than it did: its host 
 ### As a build makes them (`results/micro-as-built-2026-12-27.tsv`)
 
 Four of the 62 are more than 2% slower built than as bytecode, where nine were on 2026-12-26: `call-leaves` 1.32, `str-lt` 1.11, `list-add` 1.04 and `char-get` 1.04 in instructions. All of them hold something with no machine code of its own: a float's remainder, the order of two texts, two lists added, a character of a text.
+
+## Measured on 2026-12-27, in the evening: methods, lengths, numbers, and a plan that follows functions
+
+Decisions 0028 and 0029. Both sides are built as a release is: static, optimized across crates. "Before" is cigcompile at 116308c, which has the afternoon's figures; "now" is this change on cig-script#417. Instructions, least of three, pinned to one performance core, with nothing else running. A unit is 2.63 machine instructions, as it was.
+
+### What is new (`results/micro-2026-12-27-evening.tsv`)
+
+Machine instructions a turn beyond the base loop, with every instruction that has machine code as machine code:
+
+| statement | program | bytecode | now |
+|---|---|---:|---:|
+| `xs.len()` of a list | length | 252 | **17** |
+| `s.len()` of a text | length-text | 248 | **20** |
+| `float(i)` | float-of | 229 | **7** |
+
+### The figures
+
+Measured on the build that ships, all of them, which the afternoon's weren't.
+
+| figure | was | now | measured | read from |
+|---|---:|---:|---:|---|
+| native | 3 | 2 | 1.6 | arith over its nine |
+| stretch | 134 | 123 | 122.5 | stretch less its plain instruction |
+| index_interp | 31 | 27 | 27.4 | list-get less list-mod |
+| field_native, field_interp | 8, 23 | 7, 18 | 7.2, 18.1 | field-get less its `steps` |
+| push_native, push_interp | 10, 164 | 11, 117 | 11.1, 116.5 | push less its `steps` and a `mov` |
+| answer_native, answer_interp | | 5, 81 | 6.5 and 2.7, 80.8 and 72.1 | length, float-of |
+| quick_call | 36 | 30 | 42.5, 18.4 | build, has |
+| call | 192 | 175 | 174.6 | call-small less mul less a `mov` |
+| told StrEq: left, native | 32, 8 | 25, 11 | 25.3, 11.4 | str-eq |
+| told StrOrd | 28, 202 | 25, 184 | 24.6, 183.6 | str-lt |
+| told StrAdd | 139, 199 | 86, 143 | 85.7, 143.2 | str-add |
+| told ListAdd | 390, 458 | 258, 329 | 258.5, 329.0 | list-add |
+| told KeyGet | 52, 105 | 44, 90 | 44.3, 89.7 | map-get |
+| told KeySet | 78, 91 | 73, 76 | 72.9, 76.4 | map-set |
+
+**The ways in and out** are from a loop that calls one function, built with a body for the loop, for the function, for both and for neither. That took a compiler with a switch for it, which isn't in this repository. Where the frame is the function's registers alone, the VM goes into its body for 25 more than its own call costs (`inside`, 310 before cig-script#417). A body left at an instruction and entered again after it costs 523 (`out` 166, `enter` 357; 315 was believed). A call that machine code makes of a function on the bytecode costs 150 more than the VM's own (`tried`, 125).
+
+### The programs
+
+`awfy-2026-12-27-evening.tsv`, `systems-2026-12-27-evening.tsv`, `compute-2026-12-27-evening-before.tsv` and `compute-2026-12-27-evening.tsv`: 0.86, 0.82 and 0.94 of the cycles (geometric means over 12, 17 and 25 programs).
+
+As a build makes them (`micro-as-built-2026-12-27-evening.tsv`), the same four of the 65 are more than 2% slower built than as bytecode: `call-leaves` 1.28, `str-lt` 1.11, `list-add` 1.04 and `char-get` 1.04 in instructions.
 
 ## Measured on 2026-12-23: how far a prediction is over the count
 

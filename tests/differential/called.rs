@@ -7,6 +7,7 @@
 //! suite), and random ones. Two more folders beside them have what loops ask
 //! the runtime for most (`tests/corpus/pushes/`, `tests/corpus/shapes/`), and
 //! one the names that functions have for constants (`tests/corpus/constants/`).
+//! In `tests/corpus/methods/` the functions are in maps, and called by their names.
 //!
 //! Machine code does what a small function does in the place of a call of it
 //! (`crates/cig-codegen/src/calls.rs`), with the types the arguments have
@@ -86,6 +87,10 @@ const CORPUS: &[(&str, &str)] = corpus![
     "through/made"
     "through/type-names"
     "through/type-names-own"
+    "methods/objects"
+    "methods/errors"
+    "methods/shapes"
+    "methods/uncaught"
     "pushes/loops"
     "pushes/beside-a-loop"
     "pushes/not-a-list"

@@ -358,13 +358,16 @@ impl Emit<'_> {
                 here.set(b, d.a, gave);
             }
             Op::CALLB | Op::CALLB_L => {
-                let x = match sqrt_of(f, d) {
-                    Some(Operand::Reg(r)) => here.get(b, pc, u32::from(r))?,
-                    Some(Operand::Const(k)) => scalar(b, f, u32::from(k))?,
-                    None => return Err("a square root with no argument".to_string()),
-                };
-                let v = self.root_of(b, x, otherwise);
-                here.set(b, d.a, v);
+                let (does, args) = numbers::call_of(f, d).ok_or("a builtin with no form")?;
+                let mut given = Vec::new();
+                for arg in &args {
+                    given.push(match arg {
+                        Operand::Reg(r) => here.get(b, pc, u32::from(*r))?,
+                        Operand::Const(k) => scalar(b, f, u32::from(*k))?,
+                    });
+                }
+                let v = self.number(b, does, &given, otherwise)?;
+                here.set(b, d.a, v.ok_or("numbers with no form")?);
             }
             Op::RET => {
                 here.settle(b);

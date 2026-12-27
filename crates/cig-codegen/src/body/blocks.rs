@@ -130,6 +130,62 @@ impl Emit<'_> {
         !into_a_variable.is_some_and(|d| d.op == Op::SETUP)
     }
 
+    /// `len(x)` and `x.len()`: how many items a list has, and how many
+    /// characters a text whose block says that each of them is one byte. The
+    /// runtime is asked for the length of any other value, and has the error
+    /// where one has none. A map may have a function of its own under the name.
+    pub(super) fn length(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let of = length_of(self.f, d).ok_or("a length of nothing")?;
+        let (runtimes, join) = (b.create_block(), b.create_block());
+        b.set_cold_block(runtimes);
+        match self.operand(b, pc, of) {
+            Opd::Reg(r) => {
+                let (list, other, gives) = (b.create_block(), b.create_block(), b.create_block());
+                let count = b.declare_var(types::I64);
+                let tag = self.tag(b, r);
+                let at = self.bits(b, r);
+                let is_list = b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, tag, i64::from(value::LIST));
+                b.ins().brif(is_list, list, other);
+
+                b.switch_to_block(list);
+                let busy = b.ins().load(types::I64, at, BUSY);
+                let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
+                self.only_if(b, quiet, runtimes);
+                let items = b.ins().load(types::I64, at, LEN);
+                b.def_var(count, items);
+                b.ins().jump(gives, &[]);
+
+                b.switch_to_block(other);
+                let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+                self.only_if(b, is_text, runtimes);
+                let said = b.ins().load(types::I64, at, texts::SAID);
+                let one_byte = b.ins().iconst(types::I64, texts::ONE_BYTE);
+                let is_known = b.ins().band(said, one_byte);
+                let is_known = b.ins().icmp_imm_s(IntCC::NotEqual, is_known, 0);
+                self.only_if(b, is_known, runtimes);
+                let characters = b.ins().ushr_imm_u(said, 1);
+                b.def_var(count, characters);
+                b.ins().jump(gives, &[]);
+
+                b.switch_to_block(gives);
+                let count = b.use_var(count);
+                self.put(b, pc, next, d.a, runtimes, Opd::Int(count));
+                b.ins().jump(join, &[]);
+            }
+            // A number has none.
+            _ => {
+                b.ins().jump(runtimes, &[]);
+            }
+        }
+        b.switch_to_block(runtimes);
+        self.fall_back_here(b, d, join)?;
+        b.switch_to_block(join);
+        Ok(())
+    }
+
     /// `list.push(value)`, where the list in register `list` has room for one
     /// more: the value of `tag` and `bits` lies behind its last item then. To
     /// `fb` with nothing changed when it has none, or the register holds no

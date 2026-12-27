@@ -1,0 +1,32 @@
+# What a method raises is caught in it, at its call and further out, and says
+# where it was. So does what is no such method: a name that isn't there, a
+# number under it, and a wrong count of arguments.
+pull half(self, x) { snuff self.n / x }
+pull tried(self, x) {
+  try { snuff self.half(self, x) } ashtray e { snuff "in it: ${e.message}" }
+}
+pull through(self, x) { snuff [self.half(self, x), x] }
+pull all(o, xs) {
+  roll said = []
+  for x in xs {
+    said.push(o.tried(o, x))
+    try { said.push(o.through(o, x)) } ashtray e { said.push("${e.message} at ${e.line}") }
+  }
+  snuff said
+}
+stick o = {n: 12, half: half, tried: tried, through: through}
+exhale all(o, [1, 2, 0, 3, 0, 4])
+pull wrong(o, how) {
+  if how == 0 { snuff o.missing(1) }
+  if how == 1 { snuff o.n(1) }
+  if how == 2 { snuff o.half(o) }
+  if how == 3 { snuff o.half(o, 1, 2) }
+  snuff [1].half(o, 2)
+}
+for turn in 0..3 {
+  for how in 0..5 {
+    try { exhale wrong(o, how) } ashtray e { exhale e.message, e.line }
+  }
+}
+exhale all(o, [6, 0])
+o.through(o, 0)

@@ -1,0 +1,35 @@
+# Records with functions in them, called by their names: with arguments and with
+# none, in the middle of other work, one through another, and by themselves.
+pull counter(from) {
+  roll n = from
+  pull up(by) {
+    n = n + by
+    snuff n
+  }
+  pull now() { snuff n }
+  snuff {up: up, now: now}
+}
+pull area(self) { snuff self.w * self.h }
+pull grown(self, by) {
+  snuff {w: self.w + by, h: self.h + by, area: area, grown: grown, down: down}
+}
+pull down(self, n) {
+  if n == 0 { snuff self.area(self) }
+  snuff self.down(self, n - 1) + 1
+}
+pull work(count) {
+  stick a = counter(0)
+  stick b = counter(100)
+  roll box = {w: 2, h: 3, area: area, grown: grown, down: down}
+  roll t = 0
+  for i in 0..count {
+    stick kept = [t, i]
+    t = a.up(i) + b.up(1) - a.now()
+    box = box.grown(box, i % 3)
+    t = t + box.area(box) + kept[0] % 7 + kept[1]
+    if i % 4 == 0 { t = t + box.down(box, i % 6) }
+  }
+  snuff [t, a.now(), b.now(), box.w, box.h]
+}
+exhale work(30)
+exhale work(7)

@@ -1,0 +1,16 @@
+# Nobody catches it: the trace names the method, what called it, and the lines.
+pull at(self, k) { snuff self.rows[k].v }
+pull both(self, k) { snuff self.at(self, k) + self.at(self, k + 1) }
+pull all(self, n) {
+  roll t = 0
+  for i in 0..n {
+    t += self.both(self, i)
+  }
+  snuff t
+}
+roll rows = []
+for i in 0..12 { rows.push({v: i}) }
+rows[10] = {w: 1}
+stick o = {rows: rows, at: at, both: both, all: all}
+exhale o.all(o, 8)
+exhale o.all(o, 11)

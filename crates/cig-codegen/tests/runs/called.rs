@@ -13,25 +13,25 @@ use cig_native::{block, value, Frame};
 use std::rc::Rc;
 
 /// The modes in which a body makes its calls.
-const CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
+pub(super) const CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
 
 /// A module's bodies, each open to the others.
-struct Bodies {
+pub(super) struct Bodies {
     code: cig_native::Code,
-    rows: Vec<cig_native::Body>,
-    functions: Functions,
+    pub(super) rows: Vec<cig_native::Body>,
+    pub(super) functions: Functions,
 }
 
 /// Where a run starts from: how many steps are left, and how many calls and
 /// registers there is room for.
 #[derive(Clone, Copy)]
-struct Room {
-    steps: i64,
-    calls: usize,
-    regs: usize,
+pub(super) struct Room {
+    pub(super) steps: i64,
+    pub(super) calls: usize,
+    pub(super) regs: usize,
 }
 
-const PLENTY: Room = Room {
+pub(super) const PLENTY: Room = Room {
     steps: 1_000,
     calls: 20,
     regs: 60,
@@ -39,7 +39,7 @@ const PLENTY: Room = Room {
 
 impl Bodies {
     /// Those of `m`, whose functions take so many arguments each.
-    fn of(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
+    pub(super) fn of(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
         let (code, rows) = load(m, Rule::Every, mode);
         let functions = Functions::of(arities.iter().copied());
         for (body, row) in rows.iter().enumerate() {
@@ -54,7 +54,13 @@ impl Bodies {
     }
 
     /// Enter the top level at `pc`, on `regs`.
-    fn enter(&self, pc: u32, regs: &mut [Value], room: Room, host: &mut Recording) -> Came {
+    pub(super) fn enter(
+        &self,
+        pc: u32,
+        regs: &mut [Value],
+        room: Room,
+        host: &mut Recording,
+    ) -> Came {
         let at = self.rows[0].resumes.iter().position(|p| *p == pc);
         let at = at.unwrap_or_else(|| panic!("pc {pc} of {:?}", self.rows[0].resumes));
         let mut ctx = Context::new(room.steps, room.calls as i64);
@@ -91,17 +97,17 @@ impl Bodies {
 /// How a run ended: the stop, what the context says, and how many calls machine
 /// code made of each function.
 #[derive(Debug, PartialEq)]
-struct Came {
-    stop: Stop,
-    steps: i64,
-    nest: u32,
-    calls: Vec<u64>,
+pub(super) struct Came {
+    pub(super) stop: Stop,
+    pub(super) steps: i64,
+    pub(super) nest: u32,
+    pub(super) calls: Vec<u64>,
 }
 
 /// A function that is never compiled into its caller, because it has a loop:
 /// a step, `work`, a loop of no turns with its window from `spare` on, and the
 /// return of `result`.
-fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> Function {
+pub(super) fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> Function {
     let mut instrs = vec![steps(0, 1)];
     instrs.extend(work);
     let window = u32::from(spare);
@@ -140,7 +146,7 @@ fn calls_once(f: Function) -> Module {
 
 /// The registers of a run: `own` first, and every other holds `old`, which
 /// whoever was called there before has left.
-fn regs(own: Vec<Value>, old: &Value) -> Vec<Value> {
+pub(super) fn regs(own: Vec<Value>, old: &Value) -> Vec<Value> {
     let mut regs = own;
     regs.resize(PLENTY.regs, old.clone());
     regs
@@ -148,7 +154,7 @@ fn regs(own: Vec<Value>, old: &Value) -> Vec<Value> {
 
 /// Nobody has `v` but this test and the registers it can be seen in, and
 /// `others`.
-fn is_accounted_for(v: &Value, regs: &[Value], others: usize, said: &str) {
+pub(super) fn is_accounted_for(v: &Value, regs: &[Value], others: usize, said: &str) {
     let is_it = |r: &&Value| match (r, v) {
         (Value::List(r), Value::List(v)) => Rc::ptr_eq(r, v),
         _ => false,
@@ -158,7 +164,7 @@ fn is_accounted_for(v: &Value, regs: &[Value], others: usize, said: &str) {
 }
 
 /// The host was asked for nothing.
-fn was_left_alone(host: &Recording, said: &str) {
+pub(super) fn was_left_alone(host: &Recording, said: &str) {
     let asked = [&host.again_calls, &host.quick_calls, &host.clear_calls];
     assert!(asked.iter().all(|calls| calls.is_empty()), "{said}");
     assert!(host.run_calls.is_empty(), "{said}: {:?}", host.run_calls);
@@ -202,16 +208,17 @@ fn bodies_enter_each_other_and_each_result_is_where_the_call_wants_it() {
             is_accounted_for(v, &regs, 0, &said);
         }
         // `f` has nine registers from R3 on, `g` six from R6 on: what they are
-        // no argument of holds nothing that was there before.
+        // no argument of holds nothing that was there before, and neither does
+        // the place of a result.
         let kept = regs[..12].iter().filter(|r| r.repr() == "[]").count();
-        assert_eq!(kept, 1, "{said}: what R2 held is where the result was");
+        assert_eq!(kept, 0, "{said}");
         assert_eq!(regs[12].repr(), "[]", "{said}: nobody's register");
     }
 }
 
 /// A function value as machine code finds one: a block with the function's row
 /// and what it captured. Its count starts so high that nobody ever frees it.
-struct Closure {
+pub(super) struct Closure {
     block: Box<[u64; 16]>,
     /// The variables it captured, where they are several.
     several: Vec<[u64; 2]>,
@@ -220,7 +227,7 @@ struct Closure {
 const COUNTS: u64 = 1 << 20;
 
 /// The sixteen bytes of a value, which goes on owning what it has.
-fn words(v: &Value) -> [u64; 2] {
+pub(super) fn words(v: &Value) -> [u64; 2] {
     // SAFETY: a value is sixteen bytes, and these are read as numbers alone.
     unsafe { std::ptr::read(std::ptr::from_ref(v).cast()) }
 }
@@ -239,7 +246,7 @@ fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
 
 impl Closure {
     /// Of function `func`, with these captures.
-    fn of(bodies: &Bodies, func: usize, captures: Vec<[u64; 2]>) -> Closure {
+    pub(super) fn of(bodies: &Bodies, func: usize, captures: Vec<[u64; 2]>) -> Closure {
         let mut made = Closure {
             block: Box::new([0; 16]),
             several: captures,
@@ -255,7 +262,7 @@ impl Closure {
     }
 
     /// Where the variables lie that it captured, as the runtime says it.
-    fn variables(&self) -> Vec<usize> {
+    pub(super) fn variables(&self) -> Vec<usize> {
         let several = self
             .several
             .iter()
@@ -273,7 +280,7 @@ impl Closure {
     }
 
     /// One more value that holds it.
-    fn value(&mut self) -> Value {
+    pub(super) fn value(&mut self) -> Value {
         self.block[0] += 1;
         let at = std::ptr::from_ref(&*self.block) as u64;
         // SAFETY: the tag of a function and an address. The count at that
@@ -288,7 +295,7 @@ impl Closure {
     }
 
     /// How many values hold it.
-    fn holders(&self) -> u64 {
+    pub(super) fn holders(&self) -> u64 {
         // Machine code writes the count.
         // SAFETY: a word of this block.
         let count = unsafe { std::ptr::read_volatile(self.block.as_ptr()) };
@@ -316,7 +323,7 @@ fn calls_a_value(f: Function) -> Module {
 
 /// `f(a) { snuff [ups] }`, of a closure with so many variables: the last one is
 /// what comes back.
-fn gives_what_it_captured(ups: u8) -> Function {
+pub(super) fn gives_what_it_captured(ups: u8) -> Function {
     let read = |up: u8| Instr::abc(Op::GETUP, 1, up, 0);
     let mut f = apart(1, (0..ups).map(read).collect(), (2, 1));
     f.upvalues = (0..ups)
@@ -368,12 +375,9 @@ fn a_function_value_is_entered_with_what_it_captured() {
             }
             is_accounted_for(&kept, &regs, 0, &said);
             is_accounted_for(&old, &regs, 0, &said);
-            // The call's register had the function, and what was in it is where
-            // the result was.
+            // The call's register had the function, and the return let go of it.
             let seen = regs.iter().filter(|r| f.is_in(r)).count();
-            assert!(seen > 0 && f.holders() == seen as u64, "{said}: {seen}");
-            regs.clear();
-            assert_eq!(f.holders(), 0, "{said}");
+            assert_eq!((seen, f.holders()), (0, 0), "{said}");
             drop(block);
         }
     }
@@ -433,7 +437,7 @@ fn a_value_nobody_can_enter_is_the_runtimes_to_call() {
 
 /// `f(a, b) { snuff a + b }`, whose sum the runtime makes where the two are no
 /// numbers.
-fn sum() -> Function {
+pub(super) fn sum() -> Function {
     apart(2, vec![Instr::abc(Op::ADD, 2, 0, 1)], (3, 2))
 }
 
@@ -736,5 +740,56 @@ fn a_caller_finds_its_registers_where_the_call_left_them() {
             its.iter().all(Value::is_null),
             "{mode:?}: nobody wrote here"
         );
+    }
+}
+
+/// What the register of a call's result held is let go of by the return. Where
+/// nobody else has it the runtime frees it, in a register of the function that
+/// returns, with that one's record on top still.
+#[test]
+fn a_return_lets_go_of_what_the_callers_register_held() {
+    let f = apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1));
+    let m = calls_once(f);
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let old = list_of(ints(&[5]));
+        let Value::List(list) = &old else {
+            unreachable!("a list");
+        };
+        let watched = Rc::downgrade(list);
+        for others in [1, 0] {
+            // The second time the register has the last of it.
+            let result = if others == 1 {
+                old.clone()
+            } else {
+                list_of(vec![])
+            };
+            let last = match &result {
+                Value::List(list) => Rc::downgrade(list),
+                _ => unreachable!("a list"),
+            };
+            let own = vec![Value::Int(1), Value::Int(2), result];
+            let mut its = regs(own, &Value::Null);
+            let mut host = Recording {
+                called_at: 3,
+                ..Recording::default()
+            };
+            let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+            assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 1]));
+            assert_eq!(its[2].repr(), "2", "{said}");
+            if others == 1 {
+                was_left_alone(&host, &said);
+                assert_eq!(watched.strong_count(), 1, "{said}: the test's own");
+            } else {
+                // The host is asked with nothing to clear first, while the
+                // register below still holds what was called: it looks there for
+                // the function. Then it frees that, where the result was.
+                assert_eq!(host.clear_calls, [1, 1], "{said}");
+                assert_eq!(host.below_at_clear, ["[]", "2"], "{said}");
+                assert_eq!(host.stood, [[NEW | 3]], "{said}");
+                assert_eq!(last.strong_count(), 0, "{said}: it is gone");
+            }
+        }
     }
 }

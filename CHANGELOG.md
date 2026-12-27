@@ -5,6 +5,23 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code calls a function that lies in a map**
+  (otmof-ops/cig-script#388; decision 0028). `o.f(x)`, the way a script writes
+  an object, was the runtime's to call. Now the body finds the function and
+  enters it. `len`, `float`, `int` and eight functions of `math` are a few
+  instructions instead of a call too, and what they give has a type. With the
+  next change, the twelve programs of Are We Fast Yet take 0.86 of the cycles
+  they took, and the seventeen systems programs 0.82.
+- **A build knows whom a call through a value reaches**
+  (otmof-ops/cig-script#388; decision 0029). It follows each function through
+  variables, captures, arguments, results and maps to the calls that may find it,
+  and goes by that when it settles which functions are worth machine code. That
+  was a guess by the number of arguments, and most programs with closures,
+  objects or functions that call each other lost by it. The largest script here
+  has 6.6 MB of machine code now, and starts as fast as before.
+- **A call through a value lets go of the function when it returns.** Machine
+  code left it in a register until some later call took that, so a closure and
+  what it captured could live longer than on the bytecode.
 - **Machine code calls machine code, and a module has one plan**
   (otmof-ops/cig-script#388; decision 0026). A function's machine code couldn't
   call another's, so it paid in loops and hardly anywhere else. Now it enters

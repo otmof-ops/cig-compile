@@ -206,6 +206,11 @@ pub(crate) enum Class {
     /// it, which costs less than the interpreter's method call. The
     /// list may move, so no list is in view after it.
     Push,
+    /// A builtin or a method that machine code has the answer to: a length
+    /// ([`crate::body::length_of`]), or what one does with numbers
+    /// ([`crate::numbers`]). It moves nothing. The runtime is asked where the
+    /// value is another one, and that is no guess that failed.
+    Answer,
     /// An inline read or write of a map's field. It tests what it finds
     /// as a guess does (the number is how often it is taken to find a
     /// number in a map of the shape the site last saw), and it needs
@@ -266,6 +271,8 @@ pub(crate) enum By {
     Index,
     /// A register holds it (`call`).
     Value,
+    /// A map has it under a name ([`crate::methods`]).
+    Method,
 }
 
 impl Class {
@@ -275,6 +282,9 @@ impl Class {
     pub(crate) fn shut(self) -> Class {
         match self {
             Class::Called(By::Value) => Class::Tried,
+            // The runtime finds the function as well, and makes no shorter work of
+            // it for having been asked by machine code.
+            Class::Called(By::Method) => Class::Call,
             other => other.made_by_the_vm(),
         }
     }
@@ -284,7 +294,7 @@ impl Class {
     pub(crate) fn made_by_the_vm(self) -> Class {
         match self {
             Class::Called(By::Index) => Class::CallIndex,
-            Class::Called(By::Value) => Class::Call,
+            Class::Called(By::Value | By::Method) => Class::Call,
             other => other,
         }
     }
@@ -462,6 +472,10 @@ pub(crate) struct Costs {
     /// interpreter's method call.
     pub push_native: u32,
     pub push_interp: u32,
+    /// The answer of a builtin or a method in machine code, and by the
+    /// interpreter's call of it.
+    pub answer_native: u32,
+    pub answer_interp: u32,
     /// A map's field read or written as machine code (the shape
     /// compared, the value copied), and by the interpreter.
     pub field_native: u32,
@@ -477,6 +491,10 @@ pub(crate) struct Costs {
     /// the frame a call has just made: nothing is held in a machine
     /// register there, so nothing is read back from the frame.
     pub begin: u32,
+    /// The function does not begin in machine code, and machine code calls it: what
+    /// the runtime's call costs more than one of a body, a call of the function.
+    /// Of a line only ([`line`]).
+    pub stays: u32,
     /// A call carried through in a stretch, beyond the stretch itself:
     /// the runtime's loop is started once more under the body.
     pub carry: u32,
@@ -493,11 +511,10 @@ pub(crate) struct Costs {
     /// bytecode, beyond the same call made by the VM.
     pub tried: u32,
     /// A call of a function that has a body and does not begin in it, beyond
-    /// a call of one with none: the VM's fast loop hands the frame to the loop
-    /// that enters bodies, and its return is that loop's.
+    /// a call of one with none: its frame is the loop's that enters bodies.
     pub beside: u32,
-    /// The same of one that begins in it, which the VM's loop goes into and
-    /// comes out of ([`Costs::begin`], [`Costs::end`]).
+    /// A call of a function that begins in its body, made by the VM's loop with no
+    /// frame ([`Asked::bare`]), beyond one of a function on the bytecode.
     pub inside: u32,
     /// How much of a failed guess's call is counted, in a hundred. A
     /// guess that fails at the rate beside it costs that share of a
@@ -554,12 +571,13 @@ impl Costs {
 /// which is 2.6 machine instructions. Some need more than a statement:
 ///
 /// - **The ways in and out** are from a loop that calls one function, built with
-///   a body for the loop, for the function, for both and for neither. The VM goes
-///   into a function's body and comes out of it for 310 (`inside`), which is
-///   `begin` and `end`. A body left at an instruction and entered again after it
-///   takes 315 (`enter`, `out`).
+///   a body for the loop, for the function, for both and for neither. Where a
+///   frame of the function is its registers alone, the VM has its body run the
+///   call for 25 more than a call on the bytecode costs (`inside`). Any other body
+///   it goes into on a frame, and comes out of, for 310 (`begin`, `end`). One left
+///   at an instruction and entered again after it takes 523 (`out`, `enter`).
 /// - **A call by machine code** takes 64 where the function has a body
-///   (`called`), 21 where it is a typed entry (`typed`), and 125 more than the
+///   (`called`), 21 where it is a typed entry (`typed`), and 150 more than the
 ///   VM's own call where the function is on the bytecode (`tried`).
 /// - **`turns` is 20:** what a loop is taken to turn when nobody knows. Going in
 ///   and coming out are spread over them, and [`crate::often`] goes by the same
@@ -567,7 +585,7 @@ impl Costs {
 /// - **`slower` and `held_call`** are of a loop left to the interpreter inside a
 ///   native one. Such a loop ran a fifth slower than in the VM's own, and each
 ///   call in it took 100 more.
-/// - **`quick_call` is 36.** It stands for a text built (43) and a method of a map
+/// - **`quick_call` is 30.** It stands for a text built (43) and a method of a map
 ///   (18). **`quick` is 12:** nothing the plan meets often is one any more.
 /// - **`guard` is 1, `leave` is 330 and `held` is 9,860 in 10,000:** a register
 ///   held on a guess from a profile (decision 0010). The compare and the load are
@@ -582,30 +600,33 @@ impl Costs {
 /// - **`beside` is 130:** a call of a function whose body it never comes to, whose
 ///   frame is made and ended by the loop that enters bodies.
 pub(crate) const COSTS: Costs = Costs {
-    native: 3,
+    native: 2,
     interp: 15,
-    stretch: 134,
-    out: 100,
+    stretch: 123,
+    out: 166,
     end: 100,
-    enter: 215,
+    enter: 357,
     view: 7,
     index_native: 8,
-    index_interp: 31,
-    push_native: 10,
-    push_interp: 164,
-    field_native: 8,
-    field_interp: 23,
+    index_interp: 27,
+    push_native: 11,
+    push_interp: 117,
+    answer_native: 5,
+    answer_interp: 81,
+    field_native: 7,
+    field_interp: 18,
     quick: 12,
-    quick_call: 36,
+    quick_call: 30,
     begin: 210,
+    stays: 0,
     carry: 40,
     carry_index: CARRY_INDEX,
-    call: 192,
+    call: 175,
     called: 64,
     typed: 21,
-    tried: 125,
+    tried: 150,
     beside: 130,
-    inside: 310,
+    inside: 25,
     guess: 40,
     slower: 40,
     held_call: 100,
@@ -616,32 +637,32 @@ pub(crate) const COSTS: Costs = Costs {
     told: [
         // StrEq, StrOrd, StrAdd, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
-            left: 32,
-            native: 8,
+            left: 25,
+            native: 11,
         },
         Site {
-            left: 28,
-            native: 202,
+            left: 25,
+            native: 184,
         },
         Site {
-            left: 139,
-            native: 199,
+            left: 86,
+            native: 143,
         },
         Site {
-            left: 390,
-            native: 458,
+            left: 258,
+            native: 329,
         },
         Site {
-            left: 52,
-            native: 105,
+            left: 44,
+            native: 90,
         },
         Site {
-            left: 78,
-            native: 91,
+            left: 73,
+            native: 76,
         },
         Site {
-            left: 167,
-            native: 204,
+            left: 129,
+            native: 143,
         },
     ],
     entry: 80,
@@ -696,6 +717,9 @@ pub(crate) struct Asked {
     /// goes into its body and comes out of it. Another body does neither
     /// ([`crate::together`]).
     pub by_vm: u32,
+    /// A frame of it is its registers alone. So the VM has its body run a call as
+    /// another body does, with no frame at all (cig-script's decision 0030).
+    pub bare: bool,
 }
 
 /// A function's plan.
@@ -925,6 +949,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Guess(_)
                 | Class::Index(_)
                 | Class::Push
+                | Class::Answer
                 | Class::Field(_)
                 | Class::Told(_)
                 | Class::Small(_)
@@ -1086,7 +1111,7 @@ fn loops(
         let kinds = nests.map(|nest| settle(nest, &seen, &mut how, &mut rings, true).kind);
         let kinds: Vec<Inner> = kinds.collect();
         if asked.straight {
-            let line = (&shares(flow, code), asked.by_vm);
+            let line = (&shares(flow, code), (asked.by_vm, asked.bare));
             rings.push(settle_line(&outer, &kinds, &seen, line, &mut how));
         }
         (how, rings)
@@ -1366,6 +1391,8 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Push), NATIVE) => c.push_native,
         (Item::Own(_, Class::Push), VIEWED) => NEVER,
         (Item::Own(_, Class::Push), _) => c.push_interp,
+        (Item::Own(_, Class::Answer), NATIVE | VIEWED) => c.answer_native,
+        (Item::Own(_, Class::Answer), _) => c.answer_interp,
         (Item::Own(_, Class::Field(p)), VIEWED) => c.field_native + miss(*p),
         (Item::Own(_, Class::Field(_)), NATIVE) => NEVER,
         (Item::Own(_, Class::Field(_)), _) => c.field_interp,
@@ -1391,6 +1418,9 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         // The function may change whatever was in view. Whoever else calls it
         // goes into its body and comes out of it, where a call of a function on
         // the bytecode ([`Class::CallIndex`]) stands at nothing.
+        // The map is looked into, the function found, and what it is called with
+        // laid above the registers.
+        (Item::Own(_, Class::Called(By::Method)), NATIVE) => c.called + 4 * c.field_native,
         (Item::Own(_, Class::Called(_)), NATIVE) => c.called,
         (Item::Own(_, Class::Called(_)), VIEWED) => NEVER,
         (Item::Own(_, Class::Called(_)), _) => c.call + c.inside,
@@ -1467,8 +1497,9 @@ fn step_cost(from: usize, to: usize, next: &Item, c: &Costs, begins: bool) -> u3
         false => c.enter,
     };
     match (from, to) {
+        (LEAVE, LEAVE) if begins => c.stays,
         (NATIVE | VIEWED, STRETCH) => c.stretch,
-        (NATIVE | VIEWED, LEAVE) => c.out,
+        (NATIVE | VIEWED | STRETCH, LEAVE) => c.out,
         (LEAVE, NATIVE) => enter,
         (LEAVE, VIEWED) => enter.saturating_add(view),
         // Out of the body, a stretch is no different from the rest.
@@ -1817,10 +1848,10 @@ fn settle_line(
     outer: &[Loop],
     kinds: &[Inner],
     seen: &Seen,
-    (shares, by_vm): (&BTreeMap<u32, u32>, u32),
+    (shares, (by_vm, bare)): (&BTreeMap<u32, u32>, (u32, bool)),
     how: &mut BTreeMap<u32, How>,
 ) -> Ring {
-    let costs = line(by_vm);
+    let costs = line(by_vm, bare);
     let mut items = vec![Item::Own(ENDS, Class::Exit)];
     let mut loops = outer.iter().zip(kinds).peekable();
     let mut skip_to = 0;
@@ -1844,6 +1875,13 @@ fn settle_line(
         })
         .collect();
     let (states, compared) = cheapest_guarded(&items, &costs, seen.guards, &often);
+    // What a call by the runtime costs is in the plan of whoever makes it.
+    let stays = states.get(1).is_some_and(|state| !is_native(*state));
+    let of_others = match stays {
+        true => costs.stays.saturating_mul(WHOLE),
+        false => 0,
+    };
+    let compared = compared.saturating_sub(of_others);
     let weighed = weighed(&items, &states, compared, &costs, &often);
     answer(&items, &states, how);
     Ring {
@@ -1860,13 +1898,24 @@ fn settle_line(
 /// What a line weighs: a ring's figures, with nothing spread over
 /// turns (entering and leaving are in the line itself). Only the calls the VM
 /// makes go into the body at its first instruction and come out of it at its
-/// return, `by_vm` of [`WHOLE`].
-fn line(by_vm: u32) -> Costs {
-    let part = |cost: u32| (u64::from(cost) * u64::from(by_vm) / u64::from(WHOLE)) as u32;
+/// return, `by_vm` of [`WHOLE`]. That is on a frame, or `bare` of one. The others
+/// are machine code's, which goes into a `bare` one by itself and has the runtime
+/// call any other.
+fn line(by_vm: u32, bare: bool) -> Costs {
+    let share = |cost: u32, of: u32| (u64::from(cost) * u64::from(of) / u64::from(WHOLE)) as u32;
+    let (begin, end, stays) = match bare {
+        true => (
+            COSTS.inside,
+            0,
+            (COSTS.stretch + COSTS.call).saturating_sub(COSTS.called),
+        ),
+        false => (COSTS.begin, COSTS.end, 0),
+    };
     Costs {
         turns: u32::MAX,
-        begin: part(COSTS.begin),
-        end: part(COSTS.end),
+        begin: share(begin, by_vm),
+        end: share(end, by_vm),
+        stays: share(stays, WHOLE.saturating_sub(by_vm)),
         ..COSTS
     }
 }
@@ -1985,7 +2034,7 @@ mod tests {
     fn line(classes: &[Class]) -> Vec<usize> {
         let mut items = vec![Item::Own(ENDS, Class::Exit)];
         items.extend(own(classes));
-        let (states, _) = cheapest(&items, &super::line(WHOLE));
+        let (states, _) = cheapest(&items, &super::line(WHOLE, false));
         assert_eq!(
             states[0], LEAVE,
             "the interpreter has the frame at the call"
@@ -1998,7 +2047,7 @@ mod tests {
         // Entering and leaving are paid once a call: the least number
         // of proven instructions that pays for them.
         let pays = (1..)
-            .find(|n| n * COSTS.native + COSTS.begin + COSTS.out < n * COSTS.interp)
+            .find(|n| n * COSTS.native + COSTS.begin + COSTS.end < n * COSTS.interp)
             .unwrap();
         assert_eq!(
             line(&vec![Class::Sure; pays as usize]),
@@ -2012,12 +2061,16 @@ mod tests {
     fn a_function_is_entered_at_its_first_native_instruction() {
         // It starts with what the interpreter runs anyway (it loads a
         // variable of another function): the VM's loop runs that, and
-        // the body is entered after it.
-        let mut classes = vec![Class::Interp];
-        classes.extend([Class::Sure; 40]);
-        let states = line(&classes);
-        assert_eq!(states[0], LEAVE);
-        assert_eq!(&states[1..], &[NATIVE; 40]);
+        // the body is entered after it, where that much work is worth it.
+        let ways = COSTS.enter + COSTS.end + COSTS.beside;
+        let pays = (ways / (COSTS.interp - COSTS.native) + 1) as usize;
+        for (work, state) in [(pays, NATIVE), (pays - 1, LEAVE)] {
+            let mut classes = vec![Class::Interp];
+            classes.extend(vec![Class::Sure; work]);
+            let states = line(&classes);
+            assert_eq!(states[0], LEAVE);
+            assert_eq!(states[1..], vec![state; work]);
+        }
     }
 
     #[test]
@@ -2051,9 +2104,9 @@ mod tests {
             cheapest(&outer, &COSTS).0
         };
         assert!(COSTS.enter + COSTS.out < COSTS.stretch + held);
-        let states = around(held, 40);
-        assert_eq!(&states[..40], &[NATIVE; 40]);
-        assert_eq!(states[40], LEAVE);
+        let states = around(held, 60);
+        assert_eq!(&states[..60], &[NATIVE; 60]);
+        assert_eq!(states[60], LEAVE);
         // With less work of its own it is left with it.
         assert_eq!(around(held, 20), vec![LEAVE; 21]);
         // A loop of one instruction that the interpreter runs is held.
@@ -2321,7 +2374,8 @@ mod tests {
             items.extend((1..=60).map(|pc| Item::Own(pc, Class::Sure)));
             let mut shares = vec![WHOLE; 2];
             shares.extend([often; 60]);
-            let (states, _) = cheapest_guarded(&items, &super::line(WHOLE), &NO_GUARDS, &shares);
+            let (states, _) =
+                cheapest_guarded(&items, &super::line(WHOLE, false), &NO_GUARDS, &shares);
             states[41]
         };
         assert_eq!(line(WHOLE), NATIVE);
@@ -2335,7 +2389,7 @@ mod tests {
         items.extend((1..=40).map(|pc| Item::Own(pc, Class::Sure)));
         let mut shares = vec![WHOLE; 2];
         shares.extend([WHOLE / 8; 40]);
-        let (states, _) = cheapest_guarded(&items, &super::line(WHOLE), &NO_GUARDS, &shares);
+        let (states, _) = cheapest_guarded(&items, &super::line(WHOLE, false), &NO_GUARDS, &shares);
         assert_eq!(states[41], NATIVE);
     }
 
@@ -2347,7 +2401,7 @@ mod tests {
         items.extend((0..60).map(|pc| Item::Own(pc, Class::Sure)));
         let mut shares = vec![WHOLE; 61];
         shares[50..60].fill(WHOLE / 2);
-        let (states, _) = cheapest_guarded(&items, &super::line(WHOLE), &NO_GUARDS, &shares);
+        let (states, _) = cheapest_guarded(&items, &super::line(WHOLE, false), &NO_GUARDS, &shares);
         assert_eq!(&states[1..], [NATIVE; 60]);
     }
 
@@ -2402,16 +2456,16 @@ mod tests {
         let mut body = marks().to_vec();
         body.push(add);
         let countto = ring_weighed(body.clone(), &[Class::Sure; 3], true);
-        assert_eq!((countto.left, countto.compared), (45, 27));
-        assert_eq!(countto.planned, 12);
+        assert_eq!((countto.left, countto.compared), (45, 34));
+        assert_eq!(countto.planned, 8);
         // `addany`: the add is of a value of unknown type.
         let addany = ring_weighed(
             body.clone(),
             &[Class::Sure, Class::Sure, Class::Guess(90)],
             true,
         );
-        assert_eq!((addany.left, addany.compared), (45, 32));
-        assert_eq!(addany.planned, 17);
+        assert_eq!((addany.left, addany.compared), (45, 38));
+        assert_eq!(addany.planned, 12);
         // `loop`: two writes that test what they write over, and an add.
         let mut longer = marks().to_vec();
         longer.extend([add, add, add]);
@@ -2423,20 +2477,20 @@ mod tests {
             Class::Sure,
         ];
         let looped = ring_weighed(longer, &class, true);
-        assert_eq!((looped.left, looped.compared), (75, 35));
-        assert_eq!(looped.planned, 20);
+        assert_eq!((looped.left, looped.compared), (75, 40));
+        assert_eq!(looped.planned, 14);
         // In each the two differ by the charge and by nothing else:
-        // `countto` is said to save 18 units a turn with it (46
-        // machine instructions, where 87 were counted) and 33 without
-        // (85).
+        // `countto` is said to save 11 units a turn with it (29
+        // machine instructions, where 87 were counted) and 37 without
+        // (97).
         for w in [countto, addany, looped] {
             assert_eq!(w.compared - w.planned, charge);
         }
-        assert_eq!(countto.left - countto.compared, 18);
-        assert_eq!(countto.left - countto.planned, 33);
+        assert_eq!(countto.left - countto.compared, 11);
+        assert_eq!(countto.left - countto.planned, 37);
         // Beside a body every `steps` is an instruction left to the VM.
         let beside = ring_weighed(body, &[Class::Sure; 3], false);
-        assert_eq!((beside.left, beside.planned, beside.compared), (60, 12, 27));
+        assert_eq!((beside.left, beside.planned, beside.compared), (60, 8, 34));
         // A ring left whole was charged nothing: its totals are one.
         let left = ring_weighed(
             vec![steps_at(1), add],
@@ -2464,6 +2518,7 @@ mod tests {
             straight: false,
             carry: true,
             by_vm: WHOLE,
+            bare: false,
         };
         plan(
             Rule::Loops,
@@ -2480,6 +2535,11 @@ mod tests {
     /// `by_vm` of [`WHOLE`] calls of: `adds` proven additions with one instruction
     /// of `class` in the middle of them, and a `ret`.
     fn a_function_with(class: Class, adds: usize, by_vm: u32) -> Plan {
+        a_function_called(class, adds, (by_vm, false))
+    }
+
+    /// The same of one that a body can call by itself, or cannot.
+    fn a_function_called(class: Class, adds: usize, (by_vm, bare): (u32, bool)) -> Plan {
         let mut instrs = vec![Instr::abc(Op::ADD, 1, 1, 1); adds + 1];
         instrs.push(Instr::abc(Op::RET, 1, 0, 0));
         let f = top_level(instrs);
@@ -2493,6 +2553,7 @@ mod tests {
             straight: true,
             carry: true,
             by_vm,
+            bare,
         };
         plan(Rule::Loops, &flow, &code, &classes, &NO_GUARDS, end, asked)
     }
@@ -2527,10 +2588,15 @@ mod tests {
     }
 
     #[test]
-    fn a_call_of_a_function_with_a_body_is_dear_for_the_vm_and_cheap_for_machine_code() {
+    fn a_call_is_cheap_where_one_body_makes_it_of_another() {
         let called = Class::Called(By::Index);
-        // It is enough by itself: the VM goes into the callee's body and comes
-        // out of it, where this one calls it.
+        let item = Item::Own(0, called);
+        // The VM goes into a body with little more than its own call takes.
+        assert_eq!(item_cost(&item, LEAVE, &COSTS), COSTS.call + COSTS.inside);
+        const { assert!(COSTS.inside < COSTS.call / 5) };
+        // Machine code calls it for a third of that. It is enough by itself for
+        // a function that machine code alone calls.
+        assert!(3 * item_cost(&item, NATIVE, &COSTS) <= 2 * COSTS.call);
         let alone = a_function_with(called, 1, 0);
         assert_eq!(alone.how(0), How::Native);
         assert!(!alone.resumes.is_empty());
@@ -2539,18 +2605,49 @@ mod tests {
         let shut = a_function_with(called.shut(), 1, 0);
         assert_eq!(shut.how(0), How::Leave);
         assert!(shut.resumes.is_empty());
-        // A way of the VM into this body and out of it is about the price of one
-        // into the callee's and out of that.
-        let item = Item::Own(0, called);
-        let saved = item_cost(&item, LEAVE, &COSTS) - item_cost(&item, NATIVE, &COSTS);
-        assert!(saved > COSTS.begin + COSTS.end);
         // What a line's own way in is spread over does not change what the VM
         // pays for a callee's.
-        for by_vm in [0, WHOLE / 2, WHOLE] {
-            let line = super::line(by_vm);
+        for (by_vm, bare) in [(0, true), (WHOLE / 2, false), (WHOLE, true)] {
+            let line = super::line(by_vm, bare);
             assert_eq!(item_cost(&item, LEAVE, &line), COSTS.call + COSTS.inside);
         }
-        assert_eq!(COSTS.inside, COSTS.begin + COSTS.end);
+    }
+
+    #[test]
+    fn a_function_that_stays_on_the_bytecode_costs_the_machine_code_that_calls_it() {
+        // The runtime makes such a call, on the way out of the caller's body.
+        let stays = |by_vm: u32, bare: bool| super::line(by_vm, bare).stays;
+        assert_eq!(stays(0, true), COSTS.stretch + COSTS.call - COSTS.called);
+        assert_eq!(stays(WHOLE / 2, true), stays(0, true) / 2);
+        // The VM's own calls cost it nothing, and neither do those of a function
+        // whose body machine code cannot enter: the runtime makes all of them.
+        assert_eq!((stays(WHOLE, true), stays(0, false)), (0, 0));
+        // One that builds a map and returns it has nothing that is faster as
+        // machine code, and is it all the same where it is machine code's.
+        let builds = |by_vm: u32, bare: bool| {
+            let plan = a_function_called(Class::Interp, 2, (by_vm, bare));
+            let [ring] = plan.rings[..] else {
+                panic!("one line")
+            };
+            (plan.how(0) != How::Leave, ring.weighed)
+        };
+        let (is_native, line) = builds(0, true);
+        assert!(is_native && line.planned > line.left);
+        for (by_vm, bare) in [(WHOLE, true), (0, false)] {
+            let (is_native, line) = builds(by_vm, bare);
+            assert!(!is_native);
+            // What its callers pay is in their plans.
+            assert_eq!(line.planned, line.left);
+        }
+        // Between the two it is a matter of how many of the calls are.
+        let begins = |by_vm: &u32| builds(*by_vm, true).0;
+        let last = (0..=WHOLE).filter(begins).max().expect("one");
+        assert!((0..=last).all(|by_vm| begins(&by_vm)) && last < WHOLE);
+        // One that stays though some of its calls are machine code's: what those
+        // pay is in no total of its own.
+        assert!(stays(last + 1, true) > 0);
+        let (_, line) = builds(last + 1, true);
+        assert_eq!(line.planned, line.left);
     }
 
     #[test]
@@ -2675,24 +2772,26 @@ mod tests {
         assert!((4..9).all(|pc| p.how(pc) == How::Native));
     }
 
-    /// A loop of two marks in a row, seven plain instructions and three calls of
-    /// the runtime, a turn.
+    /// A loop of two marks in a row, seven plain instructions, one of them on a
+    /// guess, and three calls of the runtime, a turn.
     fn marked_ring() -> [Class; 12] {
         let quick = |moves, direct| Class::Quick { moves, direct };
         let mut ring = [Class::Sure; 12];
         ring[3] = quick(false, true);
         ring[5] = quick(false, false);
         ring[7] = quick(true, false);
+        ring[9] = Class::Guess(80);
         ring
     }
 
     #[test]
     fn a_loop_is_left_at_120_with_no_body_and_native_against_135_beside_one() {
         let native = 9 * COSTS.native
+            + COSTS.stretch * 20 * COSTS.guess / 10_000
             + COSTS.quick
             + 2 * COSTS.quick_call
             + (COSTS.enter + COSTS.out) / COSTS.turns;
-        assert_eq!(native, 126);
+        assert_eq!(native, 125);
         // Where the function has no body the VM's fast loop counts the
         // two marks in one instruction, which makes the bytecode eight:
         // 120, and the loop is left.
@@ -2847,7 +2946,7 @@ mod tests {
     #[test]
     fn a_function_with_no_body_is_weighed_as_the_fast_loop_runs_it() {
         // The first loop alone: 120 as bytecode with its pair counted in
-        // one, 126 as machine code. Nothing is native, so the function
+        // one, 125 as machine code. Nothing is native, so the function
         // has no body, and the VM does count the pair in one.
         let p = has_and_small(true, false);
         assert!(p.resumes.is_empty());
@@ -2878,7 +2977,7 @@ mod tests {
         };
         let ring = |seldom: usize, often: usize| {
             let mut classes = vec![Class::Guess(97); seldom];
-            classes.extend(vec![Class::Guess(90); often]);
+            classes.extend(vec![Class::Guess(89); often]);
             classes.push(call);
             cheapest(&own(&classes), &COSTS)
         };
@@ -2887,7 +2986,7 @@ mod tests {
         // Four instructions whose guess fails now and then, one whose guess
         // fails more often, and a call of the runtime: the same either way.
         assert_eq!(
-            5 * COSTS.native + 4 * miss(97) + miss(90) + COSTS.quick_call + tax,
+            5 * COSTS.native + 4 * miss(97) + miss(89) + COSTS.quick_call + tax,
             5 * COSTS.interp
         );
         let (states, cost) = ring(4, 1);
@@ -2896,7 +2995,7 @@ mod tests {
         // One that fails less is a plan.
         let (states, cost) = ring(5, 0);
         assert_eq!(states, vec![NATIVE; 6]);
-        assert_eq!(cost, 5 * COSTS.interp - miss(90) + miss(97));
+        assert_eq!(cost, 5 * COSTS.interp - miss(89) + miss(97));
     }
 
     #[test]

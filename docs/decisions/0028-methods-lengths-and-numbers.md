@@ -1,0 +1,77 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0028: Machine code calls a map's function, and has lengths and numbers itself
+
+- Status: accepted and built, 2026-12-27
+- Issues: otmof-ops/cig-script#388 (S5, experiments E6 and E7)
+- Related: cig-script's decision 0030 (where the frame of a map's function lies), [0025](0025-machine-code-looks-for-itself.md), [0026](0026-one-plan-for-a-module.md), [0029](0029-the-plan-follows-functions.md)
+
+## Context
+
+Once one function's machine code calls another's ([0026](0026-one-plan-for-a-module.md)), a program waits for whatever machine code still asks the runtime to do. Counting those requests in 28 programs named the ones that matter: functions that lie in maps, `len` (5.6 million times in Havlak alone), and `float` with its relatives in `math`. The last ones cost twice: nobody knew the type of what they gave, so everything computed from it was a guess.
+
+## The decision
+
+### 1. `o.f(x)` is a call
+
+Some names are no method of any text, list or map in the runtime. Under such a name, `o.f(x)` is a call of a function that the script put into the map, or it's an error. The body finds the field by the map's shape, as it does for `o.f`. It looks whether the value is a function of this program that takes as many arguments, and enters its body.
+
+The registers of that function lie above all of the caller's, with the function's value first. The arguments of such a call may lie anywhere, and the caller may still read what's behind them. The runtime puts the call in the same place, so either of the two can finish what the other began. The result moves down to the call's own register.
+
+Which names those are is asked of the runtime itself. A call under one of its names (`o.get(x)`) stays with it.
+
+### 2. A length is read
+
+`len(x)` and `x.len()` read how many items a list has. A text has its number of characters in its block once each of them is known to be one byte. For every other value the runtime is asked, and it has the error where there is one.
+
+### 3. Ten functions on numbers
+
+`float`, `int`, `math.floor`, `math.ceil`, `math.round`, `math.sqrt`, `math.abs`, `math.min`, `math.max` and `math.clamp` are a few instructions each. The types know what they give: an int, a float, or what they were given.
+
+A float becomes an int by cutting off what's behind the point, for which both machines have an instruction. It gives nonsense for a float that no int is near, so the range is looked at first. `floor`, `ceil` and `round` correct the cut number by one where it's needed. Where a function raises (a NaN made an int, `math.abs` of the least int, bounds in the wrong order) the runtime is called and has the error.
+
+### 4. A return lets go of what it was called through
+
+`f(x)` through a value has that value in the register below the function's own, and the result goes there. The value used to be left in the function's registers until a later call took them. If nobody else held it, the closure and what it captured lived on. It's let go of at the return now, as the VM does.
+
+## What it gives
+
+User cycles of the twelve programs of [Are We Fast Yet](https://github.com/smarr/are-we-fast-yet), in CigScript, built by default, on one performance core of an Intel Core Ultra 7. The numbers have [0029](0029-the-plan-follows-functions.md) and cig-script's 0030 in them: a method's call pays where the plan knows whom it reaches.
+
+| program | before, M cycles | now | ratio |
+|---|---:|---:|---:|
+| CD | 193 | 108 | 0.56 |
+| Havlak | 9,073 | 5,196 | 0.57 |
+| Json | 108 | 86 | 0.80 |
+| Bounce | 67.6 | 54.9 | 0.81 |
+| NBody | 7.8 | 7.0 | 0.90 |
+| Storage | 156 | 145 | 0.93 |
+| List | 73.2 | 69.0 | 0.94 |
+| Queens | 36.0 | 35.2 | 0.98 |
+| Towers | 35.2 | 34.8 | 0.99 |
+| Permute | 65.7 | 65.2 | 0.99 |
+| Sieve | 43.7 | 43.5 | 1.00 |
+| Mandelbrot | 136 | 136 | 1.00 |
+| geometric mean | | | **0.86** |
+
+The seventeen systems programs, written in CigarScript, take **0.82** of the cycles they took (geometric mean): spectral-norm 0.15, nbody 0.65, fasta 0.73, regex-redux 0.78, mandelbrot 0.80. The slowest of them is binary-trees at 1.02. The 25 small programs that cig-script counts take 0.94: closures 0.54, dispatch 0.45.
+
+The rows are in [`docs/research/data/plan-costs/results`](../research/data/plan-costs/results), the files that end in `2026-12-27-evening.tsv`.
+
+## What was considered
+
+- **Remembering at each site which function was called last.** The function's row is one load away from its value, and the comparison would cost as much as the call's own question.
+- **The processor's own rounding (`roundsd`).** Not every x86-64 machine these programs run on has it, and the result is an int, so the float would be cut all the same.
+- **Counting a text's characters in machine code** where nobody has yet. It's done once a text and noted in its block, so the runtime does it once.
+
+## How it's held
+
+- Every shape a map's function can be called in, with 0 to 3 arguments, from registers and constants, in a call in place too: the value and what it captured are seen to be held once more during the call and once less after it.
+- Each function on numbers against the runtime's own, on 34 numbers that lie at the edges: the halves, the last floats before an int, both zeros, NaN, both infinities, the least and the greatest int.
+- Random programs whose functions lie in maps, and are exchanged there while a loop calls them.
+- 58 mistakes were planted one at a time, and the tests see each of them.
+
+## What would undo it
+
+A method of the runtime's own under a name that scripts give their functions. The names are asked of the runtime, so such a call goes back to it then: slower, and still right.
