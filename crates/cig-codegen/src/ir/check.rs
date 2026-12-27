@@ -224,6 +224,7 @@ impl<'a> Check<'a> {
             Op::FloatOp(_, x, y) | Op::FloatCmp(_, x, y) => self.all(&[*x, *y], &[F64, F64]),
             Op::FloatNeg(x) | Op::Sqrt(x) => self.is(*x, F64),
             Op::ToFloat(x) => self.is(*x, I64),
+            Op::ToInt(x) => self.is(*x, F64),
             Op::Bits(I64, x) => self.is(*x, F64),
             Op::Bits(F64, x) => self.is(*x, I64),
             Op::Bits(..) => Err("bits of another size".to_string()),

@@ -181,6 +181,21 @@ impl Table {
     }
 }
 
+/// A call that machine code is about to make ([`Emit::making`]).
+struct Making {
+    pc: u32,
+    next: u32,
+    /// The pcs of the calls in place around it, the outermost first.
+    around: Vec<u32>,
+    /// The pc of the call itself, in the function it is in.
+    own: u32,
+    /// Where the code goes on behind it.
+    join: Block,
+    on: Block,
+    /// Where the runtime makes it.
+    runtimes: Block,
+}
+
 /// Why there is no body for a function numbered so high that its row cannot be
 /// named in an instruction.
 pub(super) const TOO_HIGH: &str = "a function's number is too high for its row";
@@ -356,18 +371,36 @@ impl Emit<'_> {
                 let is_function = self.tag_is(b, d.a, value::FUNC);
                 self.only_if(b, is_function, other);
                 let held = self.bits(b, d.a);
-                let row = b.ins().load(ADDRESS, held, BLOCK_ROW as i32);
-                // Zero is no row, and lies as far off as another program's.
-                let far = b.ins().isub(row, rows);
-                let all = i64::from(self.flow.functions) * i64::from(ROW);
-                let ours = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, far, all);
-                self.only_if(b, ours, other);
-                let arity = b.ins().load(types::I32, row, ROW_ARITY);
-                let takes = b.ins().icmp_imm_s(IntCC::Equal, arity, i64::from(d.b_u));
-                self.only_if(b, takes, other);
-                b.ins().load(ADDRESS, row, ROW_CODE)
+                return self.body_of_a_value(b, held, d.b_u, other);
             }
         };
+        let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
+        self.only_if(b, is_open, other);
+        Ok(body)
+    }
+
+    /// The address of the body of the function whose block is at `held`, called
+    /// with so many arguments: to `other` as in [`Emit::body_to_enter`].
+    fn body_of_a_value(
+        &mut self,
+        b: &mut Builder,
+        held: Value,
+        arguments: u32,
+        other: Block,
+    ) -> Result<Value, String> {
+        let rows = self.table.rows(b)?;
+        let row = b.ins().load(ADDRESS, held, BLOCK_ROW as i32);
+        // Zero is no row, and lies as far off as another program's.
+        let far = b.ins().isub(row, rows);
+        let all = i64::from(self.flow.functions) * i64::from(ROW);
+        let ours = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, far, all);
+        self.only_if(b, ours, other);
+        let arity = b.ins().load(types::I32, row, ROW_ARITY);
+        let takes = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, arity, i64::from(arguments));
+        self.only_if(b, takes, other);
+        let body = b.ins().load(ADDRESS, row, ROW_CODE);
         let is_open = b.ins().icmp_imm_s(IntCC::NotEqual, body, 0);
         self.only_if(b, is_open, other);
         Ok(body)
@@ -380,32 +413,170 @@ impl Emit<'_> {
         b: &mut Builder,
         d: &DecodedInstr,
     ) -> Result<(), String> {
-        let (pc, next) = (d.pc, d.pc + d.width);
+        let call = self.making(b, d)?;
         let of = self.flow.entered.get(&d.c).filter(|_| d.op == Op::CALLF);
         // Nobody knows what a value's function begins with, or has.
-        let (starts, loops) = of.map_or((false, true), |of| (of.starts, of.loops));
+        let of = of.map_or((false, true), |of| (of.starts, of.loops));
+        let body = self.body_to_enter(b, d, call.runtimes)?;
+        self.goes_in(b, &call, body, of, (d.a, None))?;
+        self.runtime_makes(b, &call)
+    }
+
+    /// `callm A, K, n` and `callm.l A, K, L`, of a name that no value of the
+    /// runtime's has a method of: a map's function under that name, called as one
+    /// in a register is ([`crate::methods`]).
+    ///
+    /// **It lies above every register of the function that calls it,** where the
+    /// runtime looks for it too: its value first, then the arguments, and then
+    /// the registers that are its own alone. What an earlier call left there goes
+    /// first. The result moves down to `R(A)`.
+    ///
+    /// The map's shape and the site's cell say where the function lies, as they
+    /// do for a `getfield`. The runtime writes the cell when it makes the call.
+    pub(super) fn method_by_itself(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+    ) -> Result<(), String> {
+        let (map, args) = methods::call_of(self.f, d).ok_or("no method of a script's")?;
+        let call = self.making(b, d)?;
+        let above = self.registers_at(d.pc)?;
+        let (first, shape) = self.map_view(b, d.pc, map, call.runtimes)?;
+        let place = self.field_at(b, d.pc, first, shape, call.runtimes)?;
+        let at = place.address(b);
+        let tag = b.ins().load(types::I8, at, value::TAG as i32);
+        let is_function = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, tag, i64::from(value::FUNC));
+        self.only_if(b, is_function, call.runtimes);
+        let held = b.ins().load(types::I64, at, value::PAYLOAD as i32);
+        let body = self.body_of_a_value(b, held, args.len() as u32, call.runtimes)?;
+        // The body looks whether there is room for its registers. These are
+        // written before that.
+        let (frame, ctx) = (b.use_var(self.frame), b.use_var(self.ctx));
+        let behind = i64::from(Self::slot(above + 1 + args.len() as u32));
+        let end = b.ins().iadd_imm_s(frame, behind);
+        let regs_end = b.ins().load(ADDRESS, ctx, CTX_REGS_END);
+        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
+        self.only_if(b, fits, call.runtimes);
+        self.share(b, held);
+        self.lies_ready(b, d.pc, above);
+        self.takes(b, above, tag, held);
+        for (n, arg) in (1..).zip(&args) {
+            let (tag, bits) = self.handed_over(b, d.pc, arg)?;
+            self.lies_ready(b, d.pc, above + n);
+            let frame = b.use_var(self.frame);
+            let to = Self::slot(above + n);
+            b.ins().store(tag, frame, to + value::TAG as i32);
+            if let Some(bits) = bits {
+                b.ins().store(bits, frame, to + value::PAYLOAD as i32);
+            }
+        }
+        self.goes_in(b, &call, body, (false, true), (above, Some(d.a)))?;
+        self.runtime_makes(b, &call)
+    }
+
+    /// The tag and the payload of an operand that a call is given: one holder more
+    /// where it owns memory.
+    fn handed_over(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        operand: &Operand,
+    ) -> Result<(Value, Option<Value>), String> {
+        let value = match operand {
+            Operand::Reg(r) => self.operand(b, pc, u32::from(*r)),
+            Operand::Const(k) => {
+                let k = u32::from(*k);
+                if let Some(Constant::Str(_)) = self.f.constants.get(k as usize) {
+                    let bits = self.constant_text(b, k)?;
+                    self.share(b, bits);
+                    let tag = b.ins().iconst(types::I8, i64::from(value::STR));
+                    return Ok((tag, Some(bits)));
+                }
+                self.konst(b, k)?
+            }
+        };
+        let (tag, bits) = self.tagged(b, value);
+        if let (Opd::Reg(_), Some(bits)) = (value, bits) {
+            self.share_any(b, tag, bits);
+        }
+        Ok((tag, bits))
+    }
+
+    /// Register `r`, which is none of the function's own, holds nothing: what an
+    /// earlier call left there is let go of.
+    fn lies_ready(&mut self, b: &mut Builder, pc: u32, r: u32) {
+        let (ok, stuck) = (b.create_block(), b.create_block());
+        b.set_cold_block(stuck);
+        self.let_go(b, pc, r, ok, stuck);
+        // The runtime has to leave a register that carries a cell alone, and a
+        // function that calls by itself has none.
+        b.switch_to_block(stuck);
+        b.ins().jump(ok, &[]);
+        b.switch_to_block(ok);
+    }
+
+    /// How many registers lie below the ones of whatever the instruction at `pc`
+    /// calls above its function's own: those of the function it is of, and in a
+    /// call in place those below that.
+    fn registers_at(&self, pc: u32) -> Result<u32, String> {
+        let Some(one) = self.one else {
+            return Ok(self.f.reg_count);
+        };
+        one.registers_at(pc)
+            .ok_or_else(|| format!("no function has pc {pc}"))
+    }
+
+    /// What a call that machine code makes needs before it is made. The frame is
+    /// whole then, as it is for the runtime: whoever is called may raise what
+    /// this function catches.
+    fn making(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<Making, String> {
+        let (pc, next) = (d.pc, d.pc + d.width);
         // The calls in place around it, which have no frame.
         let around = self.one.map_or(Some(Vec::new()), |one| one.around(pc));
         let around = around.ok_or_else(|| format!("the call at pc {pc} is the runtime's"))?;
-        let at = self.from(pc);
-        let pcs = around.iter().chain([&at.pc]);
-        if pcs.into_iter().any(|pc| *pc > MAX_CALL_PC) || !self.given_there(pc, next).is_empty() {
+        let own = self.from(pc).pc;
+        let too_far = around.iter().chain([&own]).any(|pc| *pc > MAX_CALL_PC);
+        // A window holds what it is called with, and an operand of a list lies
+        // where it is lent from.
+        let framed = self.one.is_some_and(|one| !one.framed(pc).is_empty());
+        let reads = d.op != Op::CALLM_L && !self.read_there(pc, next).is_empty();
+        if too_far || framed || reads {
             return Err(format!("the call at pc {pc} is not the body's own"));
         }
-        let deep = around.len() as i64;
         let join = b.create_block();
-        let on = self.after.unwrap_or(join);
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
-
-        // The frame is whole, as it is for the runtime: whoever is called may
-        // raise what this function catches.
         self.sync(b, pc);
         self.flush_steps(b);
+        Ok(Making {
+            pc,
+            next,
+            around,
+            own,
+            join,
+            on: self.after.unwrap_or(join),
+            runtimes,
+        })
+    }
+
+    /// Into the body at `body`, whose function `starts` with a `steps` and has
+    /// `loops`: the register below its `R(0)` is `below`, where its result goes,
+    /// and that moves `to` another one where one is named.
+    fn goes_in(
+        &mut self,
+        b: &mut Builder,
+        call: &Making,
+        body: Value,
+        (starts, loops): (bool, bool),
+        (below, to): (u32, Option<u32>),
+    ) -> Result<(), String> {
+        let (pc, next, on) = (call.pc, call.next, call.on);
+        let deep = call.around.len() as i64;
         let ctx = b.use_var(self.ctx);
-        let body = self.body_to_enter(b, d, runtimes)?;
         if deep != 0 {
-            self.has_room_for(b, deep as u32, runtimes);
+            self.has_room_for(b, deep as u32, call.runtimes);
         }
         let nest = self.nest_at(pc);
         if self.nests || deep != 0 {
@@ -418,7 +589,7 @@ impl Emit<'_> {
                 b.ins().store(nest, top, FRAME_NEST);
             }
             let steps = b.use_var(self.steps);
-            for (n, pc) in (1..).zip(&around) {
+            for (n, pc) in (1..).zip(&call.around) {
                 let marks = b.ins().iconst(types::I32, i64::from(NEW | IN_PLACE | pc));
                 b.ins().store(marks, top, n * FRAME as i32 + FRAME_MARKS);
                 b.ins().store(steps, top, n * FRAME as i32 + FRAME_ENTERED);
@@ -433,10 +604,11 @@ impl Emit<'_> {
             b.ins().store(none, ctx, CTX_NEST);
         }
         let frame = b.use_var(self.frame);
-        let first = i64::from(Self::slot(d.a + 1));
+        let first = i64::from(Self::slot(below + 1));
         let r0 = b.ins().iadd_imm_s(frame, first);
         let how = b.ins().iconst(types::I32, i64::from(CALLED as i32));
-        let marks = b.ins().iconst(types::I32, i64::from((NEW | at.pc) as i32));
+        let marks = i64::from((NEW | call.own) as i32);
+        let marks = b.ins().iconst(types::I32, marks);
         let args = [ctx, how, r0, marks];
         let given = b.ins().call_indirect(self.body_sig, body, &args)[0];
         // Nothing the caller saw stands: the function may have changed it.
@@ -455,6 +627,12 @@ impl Emit<'_> {
         b.def_var(self.frame, frame);
         let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         b.def_var(self.steps, steps);
+        if let Some(to) = to {
+            self.lies_ready(b, pc, to);
+            let (tag, bits) = (self.tag(b, below), self.bits(b, below));
+            self.takes(b, to, tag, bits);
+            self.store(b, below, Opd::Null);
+        }
         self.after_run(b, pc, next, next, on, true)?;
 
         // It did not get to its return.
@@ -467,19 +645,25 @@ impl Emit<'_> {
         b.switch_to_block(begun);
         let stop = self.helper(b, HLP_CARRY, self.carry_sig, &[given]);
         self.reload_context(b);
-        // Where that is no way on, the stop is one of the call's function.
+        // Where that is no way on, the stop is one of the call's function. What
+        // is lent was given to nobody yet.
         self.says_where(b, pc);
-        self.hand_back(b, stop, pc, next, &[(next, on)], Some(on))?;
+        self.hand_back_with(b, stop, (pc, next), &[(next, on)], Some(on), &[])?;
 
-        // The runtime makes the call.
         b.switch_to_block(refused);
         self.is_back_from(b, deep);
         self.is_in(b, nest, false);
-        b.ins().jump(runtimes, &[]);
-        b.switch_to_block(runtimes);
+        b.ins().jump(call.runtimes, &[]);
+        Ok(())
+    }
+
+    /// The runtime makes the call where the body can not.
+    fn runtime_makes(&mut self, b: &mut Builder, call: &Making) -> Result<(), String> {
+        let (pc, next, on) = (call.pc, call.next, call.on);
+        b.switch_to_block(call.runtimes);
         let stop = self.run(b, pc, next);
         self.hand_back(b, stop, pc, next, &[(next, on)], Some(on))?;
-        b.switch_to_block(join);
+        b.switch_to_block(call.join);
         Ok(())
     }
 
@@ -530,36 +714,57 @@ impl Emit<'_> {
         let frame = b.use_var(self.frame);
         let (from, to) = (Self::slot(d.a), -(value::SIZE as i32));
         let (tag, payload) = (value::TAG as i32, value::PAYLOAD as i32);
-        // What the caller's register held goes where the result was, for whoever
-        // has that register next to let go of: nothing is freed at a return.
-        let trade = |b: &mut Builder| {
-            let had = [0, 8].map(|word| b.ins().load(types::I64, frame, to + word));
-            for (word, had) in [0, 8].into_iter().zip(had) {
-                b.ins().store(had, frame, from + word);
+        // What the caller's register held: the function's own value, where it
+        // was called through one. A value's two parts are read as wide as they
+        // are written: the result often was a moment ago, and what is read wider
+        // than that is waited for.
+        let had = b.ins().load(types::I8, frame, to + tag);
+        let held = b.ins().load(types::I64, frame, to + payload);
+        let (kind, bits) = match result {
+            Opd::Reg(r) => {
+                let given = (self.tag(b, r), Some(self.bits(b, r)));
+                // It moves.
+                let null = b.ins().iconst(types::I8, i64::from(value::NULL));
+                b.ins().store(null, frame, from + tag);
+                given
             }
+            known => self.tagged(b, known),
         };
-        if let Opd::Reg(_) = result {
-            let gives = [0, 8].map(|word| b.ins().load(types::I64, frame, from + word));
-            trade(b);
-            for (word, given) in [0, 8].into_iter().zip(gives) {
-                b.ins().store(given, frame, to + word);
-            }
-        } else {
-            let had = b.ins().load(types::I8, frame, to + tag);
-            let owns = self.owns(b, had);
-            let (aside, plain) = (b.create_block(), b.create_block());
-            b.set_cold_block(aside);
-            b.ins().brif(owns, aside, plain);
-            b.switch_to_block(aside);
-            trade(b);
-            b.ins().jump(plain, &[]);
-            b.switch_to_block(plain);
-            let (kind, bits) = self.tagged(b, result);
+        let give = |b: &mut Builder| {
             b.ins().store(kind, frame, to + tag);
             if let Some(bits) = bits {
                 b.ins().store(bits, frame, to + payload);
             }
-        }
+        };
+        // It is let go of now, as the VM's own return does. Left in a register
+        // of ours, it would live until some other call took that one: a closure
+        // that nobody else has holds its variables, and whoever looks for what
+        // holds nothing but itself finds it held (cig-script's decision 0027).
+        let owns = self.owns(b, had);
+        let (aside, last) = (b.create_block(), b.create_block());
+        let (gives, over) = (b.create_block(), b.create_block());
+        b.set_cold_block(last);
+        b.ins().brif(owns, aside, gives);
+        b.switch_to_block(aside);
+        self.unshare(b, held, last);
+        b.ins().jump(gives, &[]);
+        b.switch_to_block(gives);
+        give(b);
+        b.ins().jump(over, &[]);
+        // Nobody else has it: the runtime frees it, where the result was. It
+        // looks for the function that was called in the register below ours, if
+        // it has not looked at this call before. So it is asked once while that
+        // still holds it, with nothing to free, and again when the two have
+        // changed places.
+        b.switch_to_block(last);
+        let reg = b.ins().iconst(types::I32, i64::from(d.a));
+        self.helper(b, HLP_CLEAR, self.reg_sig, &[reg]);
+        b.ins().store(had, frame, from + tag);
+        b.ins().store(held, frame, from + payload);
+        give(b);
+        self.helper(b, HLP_CLEAR, self.reg_sig, &[reg]);
+        b.ins().jump(over, &[]);
+        b.switch_to_block(over);
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
         let top = b.ins().load(ADDRESS, ctx, CTX_TOP);

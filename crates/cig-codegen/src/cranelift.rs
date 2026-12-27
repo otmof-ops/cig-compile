@@ -318,6 +318,9 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                 Op::IntCmpImm(cc, x, n) => b.ins().icmp_imm_s(int_cc(*cc), v(x), *n),
                 Op::FloatCmp(cc, x, y) => b.ins().fcmp(float_cc(*cc), v(x), v(y)),
                 Op::ToFloat(x) => b.ins().fcvt_from_sint(types::F64, v(x)),
+                // The one of the two that can't trap. They differ for floats
+                // this is never asked of.
+                Op::ToInt(x) => b.ins().fcvt_to_sint_sat(types::I64, v(x)),
                 Op::Bits(t, x) => b.ins().bitcast(ty(*t), MemFlagsData::new(), v(x)),
                 Op::Widen(t, x) => b.ins().uextend(ty(*t), v(x)),
                 Op::Narrow(t, x) => b.ins().ireduce(ty(*t), v(x)),

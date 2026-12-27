@@ -457,6 +457,10 @@ impl Folding<'_> {
                 let n = self.int(*x);
                 n.map(|n| Constant::Float((n as f64).to_bits()))
             }
+            Op::ToInt(x) => match self.constants[x.index()] {
+                Some(Constant::Float(bits)) => own(f64::from_bits(bits) as i64),
+                _ => None,
+            },
             Op::Bits(Type::F64, x) => self.int(*x).map(|n| Constant::Float(n as u64)),
             Op::Bits(_, x) => match self.constants[x.index()] {
                 Some(Constant::Float(bits)) => own(bits as i64),

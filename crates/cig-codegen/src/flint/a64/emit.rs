@@ -1935,6 +1935,13 @@ impl Making<'_> {
                 self.question(v, Asked::IntAndConstant(*how, *x, *n), after)?;
             }
             Op::FloatCmp(how, x, y) => self.question(v, Asked::Floats(*how, *x, *y), after)?,
+            Op::ToInt(x) => {
+                let from = self.d(*x)?;
+                self.used(*x);
+                let to = self.target()?;
+                self.asm.int_of(to, from);
+                self.make(v, to.0);
+            }
             Op::ToFloat(x) => {
                 let from = self.reg(*x)?;
                 self.used(*x);

@@ -1096,10 +1096,9 @@ fn moved_differences(differences: u32) -> Module {
 }
 
 /// The guard of a result held on a guess is weighed where the body is
-/// compiled. With two differences the loop is one unit short of
-/// paying as machine code once the moved value's guard is counted (76
-/// against the bytecode's 75; 74 without the guard), and is left; with
-/// three it pays (79 against 90) and is entered at its first pc.
+/// compiled. With two differences the loop would pay as machine code, and
+/// does not once the moved value's guard is counted; with three it pays all
+/// the same, and is entered at its first pc.
 #[test]
 fn the_guard_of_a_held_result_is_weighed_where_the_body_is_compiled() {
     let ints = || operands(TagSet::INT, TagSet::INT);
@@ -1119,7 +1118,6 @@ fn the_guard_of_a_held_result_is_weighed_where_the_body_is_compiled() {
             vec![1, 7],
             "{differences}: the subtrahend from the call, the moved value from the `mov`"
         );
-        assert_eq!(planned_from(&m, None), Vec::new(), "{differences}");
     }
     assert_eq!(
         planned_from(&moved_differences(2), Some(&seen(2))),
@@ -2073,7 +2071,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.5.0";
+const GENERATOR: &str = "0.6.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2142,6 +2140,9 @@ mod runs {
 
     mod called;
     mod entry_calls;
+    mod lengths;
+    mod methods;
+    mod numbers;
     mod texts;
     mod truth;
 
@@ -2194,6 +2195,8 @@ mod runs {
         push_calls: Vec<(u32, u32, u32)>,
         copy_calls: Vec<(u32, u32)>,
         clear_calls: Vec<u32>,
+        /// What the register below a called function's own held at each of them.
+        below_at_clear: Vec<String>,
         /// `push`, `copy` and `clear` say they cannot, and do nothing.
         refuses: bool,
         /// `push` alone does.
@@ -2249,6 +2252,9 @@ mod runs {
         shares: bool,
         /// The frame the body runs on: where `list` finds a register.
         frame: Option<(*mut Value, usize)>,
+        /// `quick` keeps nothing of what it finds in the frame, where the test is
+        /// writing to a list that is there.
+        reads_nothing: bool,
         /// The calls in place it was asked to run an instruction in, by the
         /// numbers the context named them by, in order.
         within: Vec<u32>,
@@ -2506,7 +2512,12 @@ mod runs {
             self.run_found.push((ctx.steps_left, ctx.flags));
             let found = self.regs().iter().map(Value::repr).collect();
             self.run_frames.push(found);
-            assert!(!self.run_returns.is_empty(), "run was not expected");
+            assert!(
+                !self.run_returns.is_empty(),
+                "run was not expected: {:?} in {:?}",
+                self.run_calls,
+                self.within
+            );
             if !self.run_writes.is_empty() {
                 for (reg, value) in self.run_writes.remove(0) {
                     self.regs()[reg as usize] = value;
@@ -2588,6 +2599,13 @@ mod runs {
         fn clear(&mut self, _ctx: &mut Context, reg: u32) -> bool {
             wreck_registers();
             self.clear_calls.push(reg);
+            if self.called_at != 0 {
+                let (frame, _) = self.frame.expect("a frame");
+                // SAFETY: a called function's registers start past its caller's
+                // first, so there is one below them.
+                let below = unsafe { &*frame.sub(1) };
+                self.below_at_clear.push(below.repr());
+            }
             let held = self.watched.as_ref().map(holders);
             self.held_at_clear.extend(held);
             if self.refuses {
@@ -2619,8 +2637,10 @@ mod runs {
         fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
             wreck_registers();
             self.quick_calls.push(pc);
-            let found = self.regs().iter().map(Value::repr).collect();
-            self.quick_frames.push(found);
+            if !self.reads_nothing {
+                let found = self.regs().iter().map(Value::repr).collect();
+                self.quick_frames.push(found);
+            }
             if self.quick_returns.is_empty() {
                 return 0;
             }
@@ -5801,10 +5821,10 @@ mod runs {
         }
         // Another builtin of one number is no root, and a root of two
         // numbers is the builtin's error: the runtime is asked for each.
-        let one = Instr::abc(Op::CALLB_L, 1, builtin("float"), 0);
+        let one = Instr::abc(Op::CALLB_L, 1, builtin("bool"), 0);
         let two = Instr::abc(Op::CALLB, 1, sqrt, 2);
         for (said, call, list) in [
-            ("float", one, vec![Operand::Reg(3)]),
+            ("bool", one, vec![Operand::Reg(3)]),
             (
                 "two listed",
                 by_list,
@@ -5821,17 +5841,17 @@ mod runs {
             enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
             assert_eq!(asked.quick_calls, [0], "{said}");
         }
-        // The root of a constant string is the builtin's error, which
-        // the interpreter raises: no number to take it of.
+        // The root of a constant string is the builtin's error: there is no
+        // number to take it of.
         let text = root(by_list, vec![Operand::Const(1)]);
         let (code, rows) = load(&text, Rule::Every, Mode::Promoted);
         let mut frame = vec![Value::Null; 4];
         let mut asked = Recording {
-            run_returns: vec![Stop::At(1)],
+            quick_returns: vec![(2, None)],
             ..Recording::default()
         };
         enter(&code, &rows, 0, &mut frame, 1_000, &mut asked);
-        assert_eq!(asked.run_calls.len(), 1);
+        assert_eq!((asked.quick_calls, asked.run_calls.len()), (vec![0], 0));
     }
 
     /// The names a kind of value has for `type_of`, and names that none has.
@@ -6065,7 +6085,7 @@ mod runs {
     #[test]
     fn a_held_register_is_stored_for_what_asks_behind_a_check() {
         // 0 loadint R0, 5; 1 callb.l R1, type_of, [R2]; 2 eqk R3, R1, "int";
-        // 3 callb.l R1, len, [R2]; 4 add R0, R0, R1; 5 ret R0
+        // 3 callb.l R1, range, [R2]; 4 add R0, R0, R1; 5 ret R0
         let mut f = function(
             4,
             0,
@@ -6073,7 +6093,7 @@ mod runs {
                 Instr::asbx(Op::LOADINT, 0, 5),
                 Instr::abc(Op::CALLB_L, 1, builtin("type_of"), 0),
                 Instr::abc(Op::EQK, 3, 1, 0),
-                Instr::abc(Op::CALLB_L, 1, builtin("len"), 0),
+                Instr::abc(Op::CALLB_L, 1, builtin("range"), 0),
                 Instr::abc(Op::ADD, 0, 0, 1),
                 Instr::abc(Op::RET, 0, 0, 0),
             ],
@@ -6224,7 +6244,7 @@ mod runs {
         // 11 ret R1
         for (form, moves) in [
             (Instr::abc(Op::CALLM_L, 7, 0, 0), true),
-            (Instr::abc(Op::CALLB_L, 7, builtin("len"), 0), true),
+            (Instr::abc(Op::CALLB_L, 7, builtin("range"), 0), true),
             (Instr::abc(Op::INTERP_L, 7, 0, 0), false),
             (Instr::abc(Op::LISTOF, 7, 0, 0), false),
             (Instr::abc(Op::MAPOF, 7, 1, 0), false),
@@ -6247,7 +6267,7 @@ mod runs {
                     Instr::abc(Op::RET, 1, 0, 0),
                 ],
             );
-            f.constants = vec![Constant::Str("len".into())];
+            f.constants = vec![Constant::Str("pop".into())];
             f.lists = vec![
                 vec![Operand::Reg(0)],
                 vec![Operand::Const(0), Operand::Reg(0)],

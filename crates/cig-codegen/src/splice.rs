@@ -343,6 +343,8 @@ pub(crate) struct Call {
     pub(crate) placed: Placed,
     /// Its function's `R(0)`, in the function's registers.
     first: u32,
+    /// How many registers its function has.
+    regs: u32,
     /// It is a `callf`, which names its function.
     by_index: bool,
 }
@@ -352,6 +354,9 @@ pub(crate) struct Call {
 #[derive(Debug)]
 pub(crate) struct Spliced {
     pub(crate) f: BcFunction,
+    /// How many registers the function itself has. `f` has those of its calls as
+    /// well.
+    regs: u32,
     /// The calls in place, each after the one it is inside of.
     pub(crate) calls: Vec<Call>,
     /// Where each instruction is from, by its pc in `f`.
@@ -398,6 +403,18 @@ impl Spliced {
             pc: end,
             next: end,
             added: true,
+        }
+    }
+
+    /// How many registers of the one function there are up to the last one of the
+    /// function that the instruction at `pc` is of.
+    pub(crate) fn registers_at(&self, pc: u32) -> Option<u32> {
+        match self.at(pc).within.checked_sub(1) {
+            None => Some(self.regs),
+            Some(call) => {
+                let call = self.calls.get(call as usize)?;
+                Some(call.first + call.regs)
+            }
         }
     }
 
@@ -997,6 +1014,7 @@ impl Splicer<'_, '_> {
         self.calls.push(Call {
             placed,
             first,
+            regs: f.reg_count,
             by_index,
         });
         self.sites.push(site);
@@ -1234,6 +1252,7 @@ impl Splicer<'_, '_> {
         let own = own.map(|((_, pc), item)| Some((*pc, *pcs.get(*item)?)));
         let own = own.collect::<Option<_>>()?;
         let at = at.collect();
+        let regs = self.bares.function(self.func)?.reg_count;
         let mut stands = BTreeMap::new();
         // Ascending, so that the first pc of each place stays.
         for ((within, pc), item) in self.starts.iter().filter(|((w, _), _)| *w != BETWEEN) {
@@ -1255,6 +1274,7 @@ impl Splicer<'_, '_> {
         constants.sort_by_key(|(first, func)| (*first, of(*func)));
         Some(Spliced {
             f: self.f,
+            regs,
             calls: self.calls,
             constants,
             at,

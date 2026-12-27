@@ -16,7 +16,7 @@
 use super::check::bytes;
 use super::{
     Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op, Step,
-    Type, Value,
+    Type, Value, TWO_TO_63,
 };
 use crate::backend::Fault;
 
@@ -222,6 +222,14 @@ impl State<'_> {
                 })
             }
             Op::ToFloat(x) => (self.of(*x) as i64 as f64).to_bits(),
+            Op::ToInt(x) => {
+                let x = f64::from_bits(self.of(*x));
+                assert!(
+                    x > -TWO_TO_63 && x < TWO_TO_63,
+                    "{x} is no int: nobody looked"
+                );
+                x as i64 as u64
+            }
             Op::Bits(_, x) | Op::Widen(_, x) | Op::Narrow(_, x) => self.of(*x),
             Op::Select(c, x, y) => match self.of(*c) {
                 0 => self.of(*y),

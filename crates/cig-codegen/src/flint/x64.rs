@@ -607,6 +607,11 @@ impl Asm {
         self.op(0xf2, true, false, &[0x0f, 0x2a], to.0, Rm::Reg(from.0));
     }
 
+    /// `to` is the float without what is behind its point, where that is an int.
+    pub fn int_of(&mut self, to: Reg, from: Xmm) {
+        self.op(0xf2, true, false, &[0x0f, 0x2c], to.0, Rm::Reg(from.0));
+    }
+
     // ----- where it goes on --------------------------------------------------------
 
     /// On, so many bytes from the end of this instruction, where the flags
@@ -1083,13 +1088,16 @@ mod tests {
                 });
             }
         }
-        s.shape("fbits, bits, float_of");
+        s.shape("fbits, bits, float_of, int_of");
         for a in &floats {
             for b in &regs {
                 s.one(format!("movq {}, {}", f(*a), q(*b)), |x| x.fbits(*a, *b));
                 s.one(format!("movq {}, {}", q(*b), f(*a)), |x| x.bits(*b, *a));
                 s.one(format!("cvtsi2sd {}, {}", f(*a), q(*b)), |x| {
                     x.float_of(*a, *b)
+                });
+                s.one(format!("cvttsd2si {}, {}", q(*b), f(*a)), |x| {
+                    x.int_of(*b, *a)
                 });
             }
         }

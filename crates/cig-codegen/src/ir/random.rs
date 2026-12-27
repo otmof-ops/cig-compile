@@ -30,7 +30,7 @@ use super::check::passed;
 use super::{
     types::{F64, I32, I64, I8},
     Block, Builder, Callee, FloatCC, Function, Ins, IntCC, Sig, Signature, Slot, Type, Value,
-    Variable, ADDRESS,
+    Variable, ADDRESS, TWO_TO_63,
 };
 
 /// What the first argument of every function points at, by bytes from there.
@@ -639,9 +639,23 @@ impl Making<'_> {
                 }
             }
             45..=50 => self.holds(),
-            51..=53 => {
+            51..=52 => {
                 let x = self.value(I64);
                 self.ins().fcvt_from_sint(x)
+            }
+            53 => {
+                // Of one that has an int, and of 0 for any other.
+                let x = self.value(F64);
+                let (low, high) = (
+                    self.ins().f64const(-TWO_TO_63),
+                    self.ins().f64const(TWO_TO_63),
+                );
+                let over = self.ins().fcmp(FloatCC::GreaterThan, x, low);
+                let under = self.ins().fcmp(FloatCC::LessThan, x, high);
+                let between = self.ins().band(over, under);
+                let zero = self.ins().f64const(0.0);
+                let x = self.ins().select(between, x, zero);
+                self.ins().fcvt_to_sint(x)
             }
             54..=55 => {
                 let x = self.value(I64);

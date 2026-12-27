@@ -71,7 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
-use cigscript::cig_bytecode::module::{Function, RESERVED_U32};
+use cigscript::cig_bytecode::module::{Function, HandlerEntry, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::body::Entered;
@@ -98,6 +98,20 @@ pub struct HandlerFlow {
     /// The register a catch binding takes, or [`RESERVED_U32`] when the
     /// handler has none.
     pub catch_reg: u32,
+}
+
+impl HandlerFlow {
+    /// The handler as the bytecode has it (a sentinel, [`RESERVED_U32`], where it
+    /// catches into no register or has no finally).
+    pub(crate) fn of(h: &HandlerEntry) -> HandlerFlow {
+        HandlerFlow {
+            pc_start: h.pc_start,
+            pc_end: h.pc_end,
+            handler_pc: h.handler_pc,
+            finally_pc: h.finally_pc,
+            catch_reg: h.catch_reg,
+        }
+    }
 }
 
 /// The bytecode's flow facts for one function.
@@ -181,18 +195,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
     // Every instruction's first-word pc, ascending.
     let pcs: Vec<u32> = first_word_pcs.iter().collect();
 
-    // Handlers, verbatim (sentinel `RESERVED_U32` for no catch_reg / no
-    // finally_pc).
-    let mut handler_entries = Vec::with_capacity(f.handlers.len());
-    for h in &f.handlers {
-        handler_entries.push(HandlerFlow {
-            pc_start: h.pc_start,
-            pc_end: h.pc_end,
-            handler_pc: h.handler_pc,
-            finally_pc: h.finally_pc,
-            catch_reg: h.catch_reg,
-        });
-    }
+    let handler_entries: Vec<HandlerFlow> = f.handlers.iter().map(HandlerFlow::of).collect();
     let handlers = !handler_entries.is_empty();
 
     // Successors.
@@ -342,7 +345,7 @@ pub fn is_call(op: Op) -> bool {
 }
 
 /// The pcs an instruction can go on to.
-fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32> {
+pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32> {
     let next = d.pc + d.width;
     let mut out: Vec<u32> = Vec::new();
     match d.op {
@@ -424,7 +427,7 @@ fn jump_target(pc: u32, offset: i32) -> Option<u32> {
 mod tests {
     use super::*;
     use cigscript::cig_bytecode::instr::Instr;
-    use cigscript::cig_bytecode::module::{FuncKind, Function, HandlerEntry, SpanBase};
+    use cigscript::cig_bytecode::module::{FuncKind, Function, SpanBase};
 
     fn mk(instrs: Vec<Instr>, handlers: Vec<HandlerEntry>) -> Function {
         Function {

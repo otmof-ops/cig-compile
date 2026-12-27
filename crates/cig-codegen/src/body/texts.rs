@@ -23,7 +23,9 @@ use cig_native::text;
 
 use super::*;
 
-const SAID: i32 = text::SAID as i32;
+pub(super) const SAID: i32 = text::SAID as i32;
+/// The bit beside a text's length that says each character is one byte.
+pub(super) const ONE_BYTE: i64 = text::ONE_BYTE as i64;
 /// Where the bytes of a text begin on the 64-bit machines that this makes code
 /// for, whatever machine it runs on.
 const BYTES: i32 = 16;
@@ -248,20 +250,25 @@ impl Emit<'_> {
         b.ins().brif(more, word, yes);
     }
 
-    /// `loadk A, K` of a text: one holder more of the block that the function's
-    /// constant is.
-    pub(super) fn load_text(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+    /// Where the block is of the text that constant `k` is.
+    pub(super) fn constant_text(&mut self, b: &mut Builder, k: u32) -> Result<Value, String> {
         let (func, k) = match self.one {
-            Some(one) => one.constant(d.b_u),
-            None => (self.func, d.b_u),
+            Some(one) => one.constant(k),
+            None => (self.func, k),
         };
         let at = called::row(func, ROW_CONSTS).ok_or(called::TOO_HIGH)?;
-        let fb = b.create_block();
-        let join = b.create_block();
         let rows = self.table.rows(b)?;
         let consts = b.ins().load(ADDRESS, rows, at);
         let block = Self::slot(k) + value::PAYLOAD as i32;
-        let bits = b.ins().load(types::I64, consts, block);
+        Ok(b.ins().load(types::I64, consts, block))
+    }
+
+    /// `loadk A, K` of a text: one holder more of the block that the function's
+    /// constant is.
+    pub(super) fn load_text(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
+        let fb = b.create_block();
+        let join = b.create_block();
+        let bits = self.constant_text(b, d.b_u)?;
         self.share(b, bits);
         self.over(b, d.pc, d.a, fb);
         let tag = b.ins().iconst(types::I8, i64::from(value::STR));

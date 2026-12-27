@@ -232,6 +232,10 @@ pub enum FloatOp {
     Div,
 }
 
+/// Where the floats end that have an `i64` ([`Op::ToInt`]): there is one between
+/// this and as much below zero, and at neither of the two.
+pub const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
+
 /// An operation: what it takes, and what it gives.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Op {
@@ -262,6 +266,10 @@ pub enum Op {
     FloatCmp(FloatCC, Value, Value),
     /// The `i64` as the float nearest to it.
     ToFloat(Value),
+    /// The float without what is behind its point, as an `i64`: of one that lies
+    /// between -2^63 and 2^63. Whoever asks for it has looked: of any other,
+    /// and of a NaN, each machine has an answer of its own.
+    ToInt(Value),
     /// The same 64 bits as a value of the other type of that size.
     Bits(Type, Value),
     /// The int in a wider type, with zeros above it.
@@ -361,6 +369,7 @@ macro_rules! each_use {
                 | Op::Sqrt(x)
                 | Op::IntCmpImm(_, x, _)
                 | Op::ToFloat(x)
+                | Op::ToInt(x)
                 | Op::Bits(_, x)
                 | Op::Widen(_, x)
                 | Op::Narrow(_, x)
@@ -952,6 +961,12 @@ impl Ins<'_> {
     pub fn fcvt_from_sint(self, x: Value) -> Value {
         debug_assert_eq!(self.of(x), Type::I64);
         self.op(Op::ToFloat(x), Type::F64)
+    }
+
+    /// Of a float between -2^63 and 2^63 ([`Op::ToInt`]).
+    pub fn fcvt_to_sint(self, x: Value) -> Value {
+        debug_assert_eq!(self.of(x), Type::F64);
+        self.op(Op::ToInt(x), Type::I64)
     }
 
     pub fn bitcast(self, ty: Type, x: Value) -> Value {

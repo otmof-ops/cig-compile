@@ -1,0 +1,40 @@
+# One place that calls functions of many maps: maps of several shapes, one with
+# more names than a shape has, one whose function changes while it runs, and one
+# that nobody else holds.
+pull plus(x) { snuff x + 1 }
+pull twice(x) { snuff x * 2 }
+pull texts(x) { snuff "<${x}>" }
+roll many = {}
+for i in 0..60 { many["k${i}"] = i }
+many.turn = twice
+stick all = [{turn: plus}, {z: 0, turn: twice}, {turn: texts, y: 1}, {go: plus, turn: twice}, many]
+pull each(xs, x) {
+  roll out = []
+  for o in xs { out.push(o.turn(x)) }
+  snuff out
+}
+for round in 0..6 { exhale each(all, round) }
+pull late(self) { snuff "late" }
+pull once(self) {
+  self.turn = late
+  snuff "once"
+}
+pull changes(n) {
+  roll out = []
+  for i in 0..n {
+    stick o = {turn: once}
+    out.push(o.turn(o))
+    out.push(o.turn(o))
+  }
+  snuff out
+}
+exhale changes(4)
+pull made(k) {
+  snuff {turn: pack(x) => [k, x]}
+}
+pull gone(n) {
+  roll t = 0
+  for i in 0..n { t = t + made([i]).turn(i)[0][0] }
+  snuff t
+}
+exhale gone(20)

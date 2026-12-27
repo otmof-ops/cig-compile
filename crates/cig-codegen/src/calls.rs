@@ -74,6 +74,7 @@ use crate::flow::{self, Flow};
 use crate::guess::{self, Records};
 use crate::live;
 use crate::marks;
+use crate::numbers;
 use crate::types::{self as typed, Seeds, Ty, Types};
 
 /// The instructions a small function has at most, with those of what it calls.
@@ -527,7 +528,7 @@ fn on_values(d: &DecodedInstr, f: &BcFunction, flow: &Flow) -> bool {
         Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
             konst(d.c)
         }
-        Op::CALLB | Op::CALLB_L => crate::body::sqrt_of(f, d).is_some(),
+        Op::CALLB | Op::CALLB_L => numbers::call_of(f, d).is_some(),
         _ => false,
     }
 }
@@ -582,11 +583,13 @@ fn has_form(
         Op::LTK | Op::LEK => is_number(ty(d.b_u)) && is_number(konst(d.c)),
         Op::LTJ | Op::LEJ => is_number(ty(d.a)) && is_number(ty(d.b_u)),
         Op::CALLF => types.call(d.pc).is_some(),
-        Op::CALLB | Op::CALLB_L => match crate::body::sqrt_of(f, d) {
-            Some(Operand::Reg(r)) => is_number(ty(u32::from(r))),
-            Some(Operand::Const(k)) => is_number(konst(u32::from(k))),
-            None => false,
-        },
+        Op::CALLB | Op::CALLB_L => numbers::call_of(f, d).is_some_and(|(does, args)| {
+            let of = |arg: &Operand| match arg {
+                Operand::Reg(r) => ty(u32::from(*r)),
+                Operand::Const(k) => konst(u32::from(*k)),
+            };
+            does.covers(&args.iter().map(of).collect::<Vec<_>>())
+        }),
         _ => false,
     }
 }
@@ -647,9 +650,10 @@ pull caught(x) {
   try { snuff one(x) } ashtray { snuff 0 }
 }
 pull rooted(x) { snuff math.sqrt(x) }
-pull other(x) { snuff math.abs(x) }
+pull between(x) { snuff math.clamp(math.abs(x), 0, 9) }
+pull other(x) { snuff math.pow(x, 2) }
 pull unnamed(x) { snuff x }
-exhale four(1), least(1, 2), itself(1), there(1), turns(1), once(1), text(1), list(1), caught(1), rooted(1.0), other(1.0)
+exhale four(1), least(1, 2), itself(1), there(1), turns(1), once(1), text(1), list(1), caught(1), rooted(1.0), between(1.0), other(1.0)
 ";
 
     /// Every instruction on numbers, no loop (not one that always ends in its
@@ -658,7 +662,7 @@ exhale four(1), least(1, 2), itself(1), there(1), turns(1), once(1), text(1), li
     #[test]
     fn a_function_is_small_by_what_it_does_and_what_it_calls() {
         let names: Vec<String> = small(NUMBERS).into_keys().collect();
-        assert_eq!(names, ["least", "one", "rooted", "three", "two"]);
+        assert_eq!(names, ["between", "least", "one", "rooted", "three", "two"]);
         // And by its length, with those it calls.
         let sum = |n: usize| vec!["x"; n].join(" + ");
         let text = |n: usize| {

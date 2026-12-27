@@ -303,8 +303,9 @@ impl Volumes {
     }
 
     /// How often a run comes to each place, for whoever settles which
-    /// functions become machine code. What has no sample has none.
-    pub(crate) fn often(&self) -> Often {
+    /// functions of the module `functions` become machine code. What has no
+    /// sample has none.
+    pub(crate) fn often(&self, functions: &[&BcFunction]) -> Often {
         let runs = self.by_function.iter().map(|volume| {
             let loops = volume.spans.iter();
             Runs {
@@ -314,7 +315,7 @@ impl Volumes {
                     .collect(),
             }
         });
-        Often::counted(runs.collect())
+        Often::counted(functions, runs.collect())
     }
 
     fn at(&self, func: u32) -> Option<&Volume> {

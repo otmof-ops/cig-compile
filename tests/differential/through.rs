@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! Random programs whose loops call functions through values: a function a loop
-//! is given, one read from a list, closures that read and write what they
-//! captured.
+//! is given, one read from a list, one that lies in a map and is called by its
+//! name there, closures that read and write what they captured.
 //!
 //! Machine code of such a call is written for each function a run was seen to
 //! call there, behind a question whether the value is that one
@@ -20,7 +20,8 @@
 //! loops call one that stays, one that changes, and one read from the family in
 //! every turn; a loop may be in a closure itself, on the variable its callees
 //! write; and once in a while the value is no function, or is given an argument
-//! too many.
+//! too many. The map that has one under a name (`o.go(x)`) gets another there
+//! while the loop runs, or is replaced by a map whose keys lie elsewhere.
 //!
 //! A loop makes new ones as well, by a function that is written in place when
 //! what the new one captures are its registers. The programs call what was made
@@ -90,7 +91,9 @@ pub fn program(seed: u64) -> Vec<String> {
         out.push(format!("roll l = {l}"));
         out.push(format!("roll m = {m}"));
         out.extend(HELD.map(str::to_string));
-        out.extend(["stick fs = fam2", "stick h = fs[0]", "roll k = h"].map(str::to_string));
+        out.extend(
+            ["stick fs = fam2", "stick h = fs[0]", "roll k = h", OBJECT].map(str::to_string),
+        );
         let n = 1 + g.rng.below(25);
         let caught = g.rng.chance(70);
         out.push(turns(&mut g, &n.to_string(), takes, gives, caught));
@@ -103,6 +106,9 @@ pub fn program(seed: u64) -> Vec<String> {
 pub fn random_case(seed: u64, stmts: &[String]) -> Case {
     placed::case(format!("through-random/{seed}"), stmts)
 }
+
+/// The map whose function `go` the loops call.
+const OBJECT: &str = "roll o = {n: 0, go: k, a: 1}";
 
 /// The parameters of a function that takes `takes`.
 fn params(takes: &[Kind]) -> (Names, String) {
@@ -198,6 +204,9 @@ fn family(g: &mut Gen, out: &mut Vec<String>, k: u64, takes: &[Kind], gives: Kin
     out.push(format!(
         "pull with{k}(f, {listed}) {{\nsnuff f({listed})\n}}"
     ));
+    out.push(format!(
+        "pull does{k}(o, {listed}) {{\nsnuff o.go({listed})\n}}"
+    ));
     out.push(maker(g, k, takes, gives));
 }
 
@@ -249,8 +258,9 @@ fn work(g: &mut Gen, k: u64, takes: &[Kind], gives: Kind, caught: bool, around: 
     let held = HELD.join("\n");
     let loops = turns(g, "n", takes, gives, caught)
         .replace("with2(", &format!("with{k}("))
+        .replace("does2(", &format!("does{k}("))
         .replace("make2(", &format!("make{k}("));
-    let first = "stick h = fs[0]\nroll k = fs[fs.len() - 1]";
+    let first = format!("stick h = fs[0]\nroll k = fs[fs.len() - 1]\n{OBJECT}");
     match around {
         false => format!(
             "pull work{k}(fs, l, m, n) {{\n{held}\n{first}\n{loops}\nsnuff [t, s, g, v, l, m]\n}}"
@@ -293,7 +303,7 @@ fn statement(g: &mut Gen, takes: &[Kind], gives: Kind, depth: u32) -> String {
     .map(|(name, kind)| (name.to_string(), kind))
     .to_vec();
     let call = call(g, &names, takes);
-    match g.rng.below(25) {
+    match g.rng.below(28) {
         0..=8 => match gives {
             Kind::Number => format!("t = {call}"),
             _ => format!("v = {call}"),
@@ -342,6 +352,25 @@ fn statement(g: &mut Gen, takes: &[Kind], gives: Kind, depth: u32) -> String {
             let args = args(g, &names, takes);
             format!("v = {}({args})", made(g, &names))
         }
+        // The map has another function under the name, or is another map.
+        23..=25 => {
+            let made = made(g, &names);
+            let other = g.one_of(&[
+                "o.go = k",
+                "o.go = fs[i % fs.len()]",
+                "o[\"go\"] = h",
+                "o = {go: k, n: i}",
+                "o = {n: i, go: h, a: 1}",
+                "o.go = null",
+                "o.go = MADE",
+                "o = {n: i, b: 2, a: 1, go: MADE}",
+            ]);
+            let other = other.replace("MADE", &made);
+            match g.rng.below(3) {
+                0 => other,
+                _ => format!("if i == {} {{\n{other}\n}}", g.rng.below(20)),
+            }
+        }
         _ => g.change(&names, 1),
     }
 }
@@ -357,15 +386,19 @@ fn made(g: &mut Gen, names: &Names) -> String {
 }
 
 /// A call through a value, with arguments of the kinds its functions take, or
-/// now and then others, or one too many.
+/// now and then others, or one too many: of a variable, an item of a list, or a
+/// map's function, there or in a small function that is given it.
 fn call(g: &mut Gen, names: &Names, takes: &[Kind]) -> String {
     let args = args(g, names, takes);
-    match g.rng.below(12) {
+    match g.rng.below(17) {
         0..=4 => format!("h({args})"),
         5 | 6 => format!("k({args})"),
         7 | 8 => format!("fs[i % fs.len()]({args})"),
         9 => format!("with2(h, {args})"),
-        _ => format!("with2(fs[i % fs.len()], {args})"),
+        10 | 11 => format!("with2(fs[i % fs.len()], {args})"),
+        12..=14 => format!("o.go({args})"),
+        15 => format!("[o, {{go: k, n: i}}][i % 2].go({args})"),
+        _ => format!("does2(o, {args})"),
     }
 }
 

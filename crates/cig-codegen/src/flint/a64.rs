@@ -724,6 +724,12 @@ impl Asm {
         self.word(0x9e62_0000 | u32::from(from.0) << 5 | u32::from(to.0));
     }
 
+    /// `to` is the float in `from` without what is behind its point, where that
+    /// is an int.
+    pub fn int_of(&mut self, to: Reg, from: D) {
+        self.word(0x9e78_0000 | u32::from(from.0) << 5 | u32::from(to.0));
+    }
+
     // ----- jumps and calls ---------------------------------------------------------------
 
     /// On, so many bytes from this instruction: 26 bits of words.
@@ -1125,7 +1131,7 @@ mod tests {
                 });
             }
         }
-        t.shape("fmov, fbits, bits, float_of");
+        t.shape("fmov, fbits, bits, float_of, int_of");
         for (n, (a, b, _)) in floats.iter().enumerate() {
             let r = Reg((n * 7 % 32) as u8);
             t.one(format!("fmov {}, {}", d(*a), d(*b)), |asm| asm.fmov(*a, *b));
@@ -1133,6 +1139,9 @@ mod tests {
             t.one(format!("fmov {}, {}", x(r), d(*a)), |asm| asm.bits(r, *a));
             t.one(format!("scvtf {}, {}", d(*a), x(r)), |asm| {
                 asm.float_of(*a, r)
+            });
+            t.one(format!("fcvtzs {}, {}", x(r), d(*a)), |asm| {
+                asm.int_of(r, *a)
             });
         }
         t.shape("float");

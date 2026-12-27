@@ -1,0 +1,13 @@
+program	built_before_instructions_m	built_before_cycles_m	built_after_instructions_m	built_after_cycles_m
+sieve	323.0	43.7	321.5	43.5
+queens	217.2	36.0	214.7	35.2
+towers	168.0	35.2	167.9	34.8
+bounce	435.6	67.6	351.0	54.9
+list	306.6	73.2	303.6	69.0
+storage	832	156	773	145
+permute	493.5	65.7	491.1	65.2
+json	419	108	307	86
+havlak	39477	9073	20002	5196
+cd	743	193	402	108
+nbody	24.7	7.8	22.0	7.0
+mandelbrot	396	136	396	136
