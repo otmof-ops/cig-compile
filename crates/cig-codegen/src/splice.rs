@@ -245,7 +245,8 @@ impl Bare {
             !matches!(ops::answer(d.op), Answer::Declined | Answer::Prefix) && d.op != Op::TAILCALL
         };
         let size = code.iter().flatten().count() as u32;
-        let fits = size <= MOST && flow.loop_heads.is_empty() && flow.cells.is_empty();
+        let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);
+        let fits = size <= MOST && !turns && flow.cells.is_empty();
         if !fits || !code.iter().flatten().all(known) {
             return None;
         }
@@ -342,6 +343,8 @@ pub(crate) struct Call {
     pub(crate) placed: Placed,
     /// Its function's `R(0)`, in the function's registers.
     first: u32,
+    /// It is a `callf`, which names its function.
+    by_index: bool,
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -368,9 +371,19 @@ pub(crate) struct Spliced {
     seldom: BTreeSet<u32>,
     /// The captured variables `f` names, by their numbers in it.
     captured: Vec<Captured>,
+    /// Whose constants begin where in the ones of `f`, ascending: the function's
+    /// own and then those of each that is in place.
+    constants: Vec<(u32, u32)>,
 }
 
 impl Spliced {
+    /// Whose constant number `k` of the one function's is, and its number there.
+    pub(crate) fn constant(&self, k: u32) -> (u32, u32) {
+        let after = self.constants.partition_point(|(first, _)| *first <= k);
+        let of = after.checked_sub(1).and_then(|at| self.constants.get(at));
+        of.map_or((0, k), |(first, func)| (*func, k - first))
+    }
+
     /// Where the instruction at `pc` of the one function is from.
     ///
     /// Past the last instruction it is the end of the function that one is of.
@@ -451,6 +464,24 @@ impl Spliced {
     pub(crate) fn is_own(&self, pc: u32) -> bool {
         let at = self.at(pc);
         at.within == 0 && !at.added
+    }
+
+    /// The calls the instruction at `pc` is inside of, the outermost first: the
+    /// pc of each, in the function it is made in. `None` where one of them is of
+    /// a value: a frame of that holds the closure, which may be lent.
+    pub(crate) fn around(&self, pc: u32) -> Option<Vec<u32>> {
+        let mut around = Vec::new();
+        let mut within = self.at(pc).within;
+        while let Some(call) = within.checked_sub(1) {
+            let call = self.calls.get(call as usize)?;
+            if !call.by_index {
+                return None;
+            }
+            around.push(call.placed.pc);
+            within = call.placed.within;
+        }
+        around.reverse();
+        Some(around)
     }
 
     /// Where the runtime stands, in the function the instruction at `from` is
@@ -962,7 +993,12 @@ impl Splicer<'_, '_> {
             });
             self.f.lists.push(operands.collect::<Option<_>>()?);
         }
-        self.calls.push(Call { placed, first });
+        let by_index = d.op == Op::CALLF;
+        self.calls.push(Call {
+            placed,
+            first,
+            by_index,
+        });
         self.sites.push(site);
         let call = self.calls.len() as u32;
         // In front of these the call has not begun.
@@ -1211,9 +1247,16 @@ impl Splicer<'_, '_> {
             line: 0,
             col: 0,
         };
+        // One with none begins where the next one does, and goes in front of it.
+        let of = |func: u32| self.bares.function(func).map_or(0, |f| f.constants.len());
+        let pools = self.pools.iter();
+        let mut constants: Vec<(u32, u32)> = pools.map(|(func, at)| (at.0, *func)).collect();
+        constants.push((0, self.func));
+        constants.sort_by_key(|(first, func)| (*first, of(*func)));
         Some(Spliced {
             f: self.f,
             calls: self.calls,
+            constants,
             at,
             own,
             stands,

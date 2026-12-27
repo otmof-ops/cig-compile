@@ -755,6 +755,8 @@ fn what_holds_more_than_registers_is_a_call() {
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff [x]\n  }\n",
         "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
+        // It has no way back, and is a loop all the same.
+        "  while true {\n    snuff [x]\n  }\n",
     ] {
         let source = f(body);
         assert!(spliced(&module(&source), 0).is_none(), "{body}");

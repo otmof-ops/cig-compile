@@ -5,6 +5,29 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code calls machine code, and a module has one plan**
+  (otmof-ops/cig-script#388; decision 0026). A function's machine code couldn't
+  call another's, so it paid in loops and hardly anywhere else. Now it enters
+  the other one directly: by index, through a value, and with the numbers alone
+  where a function takes only numbers. Which functions are worth machine code is
+  settled for the whole module, since that rests on who calls them. Over twelve
+  programs of Are We Fast Yet a default build takes 0.45 of the cycles it
+  took, with the three changes below. Programs made of small functions gain
+  most: `permute` takes 0.16, `towers` 0.21, `bounce` 0.30.
+- **Texts are compared and loaded by machine code** (otmof-ops/cig-script#388;
+  decision 0027). `x == "true"` asked the runtime, for 490 instructions. The
+  text's length and bytes are numbers in the code now, and it takes 34. A
+  program that parses JSON takes 0.52 of the cycles it took.
+- **A float on one side makes a float.** `x / size - 1.5` was a number of a kind
+  nobody knew where `size` comes from a caller, and so was all that a program
+  worked out from it. Whatever is on the other side of a float, arithmetic gives
+  a float or an error, and the compiler goes by that now. `mandelbrot` takes
+  0.17 of the cycles it took.
+- **A value is asked what it is before it's read.** `if f(x)` read the answer as
+  an int and as a bool, and chose. A bool that was just written can't be read
+  that wide until it's in the processor's cache: some 13 cycles each time.
+- **A build has more machine code.** The largest script here, 948 KB with 1,037
+  functions, has 3.3 MB of it where it had 0.6. It starts as fast as before.
 - **Machine code looks into lists and maps by itself, and counts who holds
   them** (otmof-ops/cig-script#388; decision 0025). It asked the runtime where a
   list's items lie, which shape a map has, to share a value and to let go of one:

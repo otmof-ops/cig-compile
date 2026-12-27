@@ -211,8 +211,11 @@ mod tests {
             pcs: ways.iter().map(|(pc, _)| *pc).collect(),
             reg_count,
             small: BTreeMap::new(),
+            typed: BTreeMap::new(),
             bare: BTreeMap::new(),
             through: BTreeMap::new(),
+            entered: BTreeMap::new(),
+            functions: 0,
             names: crate::names::Names::default(),
             captured: Vec::new(),
         }

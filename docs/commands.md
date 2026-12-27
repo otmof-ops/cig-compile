@@ -673,20 +673,20 @@ a value a line with one space between them, and exits `0`:
 ```
 cig-cherry 0.6.0
 cigscript 1.26.0
-lowering 7
+lowering 8
 level 1
 bytecode 3
-section 2
-interface 6
-profile 2
-generator cigcompile-0.6.0+cig-codegen-0.4.0+flint
+section 4
+interface 11
+profile 4
+generator cigcompile-0.6.0+cig-codegen-0.5.0+flint
 arch x86-64 aarch64
 auto 1
 running 1
 try 1
-backend cranelift cigcompile-0.6.0+cig-codegen-0.4.0+cranelift-0.137.3
-backend flint cigcompile-0.6.0+cig-codegen-0.4.0+flint
-image 7e7a34c9734efa0dae8a2940aff3aa775cafb23c7cf6e3b803bd4992ee0f2947
+backend cranelift cigcompile-0.6.0+cig-codegen-0.5.0+cranelift-0.137.3
+backend flint cigcompile-0.6.0+cig-codegen-0.5.0+flint
+image 4d30fa8dcdde42aea937d9380c50372f08898ab926df4d7dfeffb45c86e1c605
 ```
 
 `cig-cherry` is this package's version and `cigscript` the cig it was

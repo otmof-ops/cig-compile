@@ -46,7 +46,8 @@ pub(crate) enum Answer {
     /// its result are undefined after it. Left to the VM's own loop, or
     /// carried in a stretch.
     Call,
-    /// The frame ends: the body returns at it.
+    /// The frame ends: the body returns at it. A `throw` is one, whatever the
+    /// caller does with the error: nothing comes back from it to the next pc.
     Exit,
     /// The `wide` prefix: no instruction of its own. The decoder folds
     /// it into the instruction it widens.
@@ -127,7 +128,6 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::CELLSET
         | Op::TRY_ENTER
         | Op::TRY_LEAVE
-        | Op::THROW
         | Op::BURN_ENTER
         | Op::BURN_OP
         | Op::BURN_LEAVE
@@ -139,7 +139,7 @@ pub(crate) fn answer(op: Op) -> Answer {
         // A function value in `R(A)`, or a function the instruction
         // names by its index.
         Op::CALL | Op::CALLF => Answer::Call,
-        Op::RET | Op::TAILCALL => Answer::Exit,
+        Op::RET | Op::TAILCALL | Op::THROW => Answer::Exit,
         Op::WIDE => Answer::Prefix,
     }
 }

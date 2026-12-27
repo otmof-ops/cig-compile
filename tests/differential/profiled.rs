@@ -342,6 +342,9 @@ fn held() -> cig_codegen::Mode {
     }
 }
 
+/// What the generator says of a function whose machine frame is too large.
+const TOO_LARGE: &str = "its body's frame is larger than";
+
 /// The section [`bodies_by`] asks `cig-cherry` for, audited. No option
 /// of `cig-cherry` makes one: it comes from the generator this suite is
 /// linked with, which is the one `cig-cherry` has.
@@ -354,9 +357,21 @@ fn audited(module: &[u8], profile: Option<&Profile>, rule: &str) -> Result<Vec<u
     let parsed = bc::parse_module(module).map_err(|e| format!("not a module: {e}"))?;
     let hash = bc::module_hash(module).ok_or("a module with no header")?;
     let verified = bc::verify_module(&parsed).map_err(|e| format!("not verified: {e}"))?;
-    cig_codegen::body_section_as(&verified, hash, rule, arch, held(), profile)
-        .map(|made| made.bytes)
-        .map_err(|e| format!("the audited build failed: {e}"))
+    let made = cig_codegen::body_section_as(&verified, hash, rule, arch, held(), profile)
+        .map_err(|e| format!("the audited build failed: {e}"))?;
+    // Under this rule every function has a body, but one whose machine frame
+    // would be too large, and one that the profile's marks left no way into. Any
+    // other the generator gives up is a defect of its, which a run would never
+    // show: the function is the bytecode's then.
+    let is_right = |f: &&cig_codegen::BodyOutcome| {
+        f.why.contains(TOO_LARGE) || (f.weighed && !f.narrowed.is_empty())
+    };
+    let mut left = made.report.iter().filter(|f| !f.compiled);
+    let given_up = left.find(|f| !is_right(f));
+    if let Some(f) = given_up.filter(|_| rule == cig_codegen::Rule::Every) {
+        return Err(format!("function {} got no body: {}", f.func, f.why));
+    }
+    Ok(made.bytes)
 }
 
 /// The seed of a script's build with some functions left out: the first
@@ -784,11 +799,16 @@ pub fn holds_the_lie(module: &bc::Module, lie: &Profile, guess: &cig_codegen::He
 /// Whether `section`, compiled from a profile, differs from `plain`,
 /// compiled from none, and only in its code: the same bodies, of the same
 /// functions, with the same resume points. A profile changes which form
-/// an instruction is compiled to and nothing else. A body the generator
+/// an instruction is compiled to and nothing else, but that it can write so
+/// many calls in place that the machine frame is too large for a body. A body the generator
 /// left out (its error is a line of the report, not a failure) would run
 /// on bytecode and still count as a build that guessed, so that is an
 /// error of the row, and so is a section that does not read.
-pub fn changed_code_alone(plain: &[u8], section: &[u8]) -> Result<bool, String> {
+pub fn changed_code_alone(
+    (module, profile): (&[u8], &Profile),
+    plain: &[u8],
+    section: &[u8],
+) -> Result<bool, String> {
     if plain.is_empty() || section.is_empty() {
         return match plain.is_empty() == section.is_empty() {
             true => Ok(false),
@@ -809,10 +829,43 @@ pub fn changed_code_alone(plain: &[u8], section: &[u8]) -> Result<bool, String> 
             .map(|b| (b.func, b.resumes.clone()))
             .collect::<Vec<_>>()
     };
-    if shape(&from_none) != shape(&from_profile) {
-        return Err("the build from the profile has other bodies or resume points than the build from no profile, where a profile changes only the code".to_string());
+    let (plain, seen) = (shape(&from_none), shape(&from_profile));
+    // Each body `seen` has, as the other has it.
+    let mut others = seen.iter().filter(|body| !plain.contains(body));
+    if let Some((func, resumes)) = others.next() {
+        let was = plain.iter().find(|(f, _)| f == func).map(|(_, at)| at);
+        return Err(format!(
+            "function {func} has a body with resume points at {resumes:?} in the build from the profile, and at {was:?} in the one from no profile, where a profile changes only the code"
+        ));
+    }
+    if seen.len() < plain.len() {
+        let left: Vec<u32> = plain
+            .iter()
+            .filter(|(f, _)| seen.iter().all(|(other, _)| f != other))
+            .map(|(f, _)| *f)
+            .collect();
+        too_large_for_a_body(module, profile, &left)?;
     }
     Ok(from_none.code != from_profile.code)
+}
+
+/// The functions `left` have no body in the build of `module` from `profile`
+/// for the one reason there may be for it.
+fn too_large_for_a_body(module: &[u8], profile: &Profile, left: &[u32]) -> Result<(), String> {
+    let arch = cig_native::Arch::host().ok_or("no machine like this one")?;
+    let parsed = bc::parse_module(module).map_err(|e| format!("not a module: {e}"))?;
+    let every = cig_codegen::Rule::Every;
+    let made = cig_codegen::bodies_from(&parsed, every, arch, held(), Some(profile))
+        .map_err(|e| format!("the build failed: {e}"))?;
+    for f in made.report.iter().filter(|f| left.contains(&f.func)) {
+        if f.compiled || !f.why.contains(TOO_LARGE) {
+            return Err(format!(
+                "function {} got no body from the profile: {:?}",
+                f.func, f.why
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The stage b program at `from`, written at `to` as a stage c program

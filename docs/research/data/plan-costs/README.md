@@ -45,6 +45,8 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `micro/up-base.cig`, `micro/up-get.cig`, `micro/up-add.cig`, `micro/up-row.cig`, `micro/up-row-twice.cig` | the loop in a function, and in it a captured number read and counted up, and what lies in a captured list read by an access and through a name |
 | `results/micro-lent-2026-12-24.tsv`, `programs-lent-2026-12-24.tsv` | the statements and the programs before a row could be lent and a captured variable read where it lies (`before`) and with both (`now`), and on bytecode |
 | `results/seldom-calls-2026-12-24.tsv` | 43 programs and statements before and after a body's seldom calls kept the machine's registers (decision 0014), in millions |
+| `results/micro-2026-12-27-before.tsv`, `micro-2026-12-27.tsv`, `micro-as-built-2026-12-27.tsv` | the micro programs before machine code called machine code and with it, every instruction that has machine code as machine code, and as a build makes them |
+| `results/compute-2026-12-27-before.tsv`, `compute-2026-12-27-after.tsv`, `awfy-2026-12-27.tsv`, `systems-2026-12-27.tsv` | the 25 compute programs, twelve of Are We Fast Yet in CigScript (cig-script's `bench/field`) and the seventeen of cigar-script's `bench/systems`, before and after, in millions of instructions and cycles |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it
@@ -647,6 +649,55 @@ every other program the same bytes. cigo and the compute set have no declared pr
 
 So no figure moves on this date. What would let `view` move: a loop's turns from something better than one number, a told form or a
 proven type for a map's read, and a weight for a body's bytes at a start.
+
+## Measured on 2026-12-27: machine code that calls machine code
+
+Decisions 0026 and 0027. Both sides are built as a release is: static, optimized across crates. "Before" is cigcompile at 53c5ebd on cig 69b251c; "now" is this change on cig-script#415. Instructions, least of five, pinned to one performance core. A unit is 2.63 machine instructions (a plain interpreter instruction is 39.5).
+
+### What changed (`results/micro-2026-12-27-before.tsv`, `results/micro-2026-12-27.tsv`)
+
+Machine instructions a turn beyond the base loop, with every instruction that has machine code as machine code:
+
+| statement | program | bytecode | before | now |
+|---|---|---:|---:|---:|
+| `f(xs, i)`, a call through a value | call-value | 549 | 1,038 | **134** |
+| a call that stays a call | callf-stays | 1,134 | 1,188 | **245** |
+| a call of a function with a loop it never comes to | beside | 793 | 1,132 | **192** |
+| a call of a function of 82 instructions, and of 162 | begin, begin-long | 2,434, 4,209 | 1,659, 2,255 | 741, 1,337 |
+| `if s == "k"` | str-eq | 106 | 487 | **34** |
+| `s = "k"` | constant | 90 | 102 | **24** |
+| `m.has("k")` | has | 517 | 500 | 424 |
+| a sum that begins as an int and goes on as a float | float | 3,449 | 1,273 | 853 |
+| an instruction of the interpreter's | stretch | 98 | 358 | 387 |
+| `if s < u` | str-lt | 104 | 471 | 487 |
+| a call in place whose function has an instruction of the interpreter's | call-leaves | 624 | 846 | 973 |
+
+A question to the runtime costs 6 to 16 instructions more than it did: its host first looks at which record it stands.
+
+### The figures
+
+| figure | in COSTS | measured | read from |
+|---|---:|---:|---|
+| native | 3 | 1.6 | arith over its nine |
+| stretch | 134 | 123 | stretch less its plain instruction |
+| view | 7 | 6.5 | view less stretch less list-get |
+| index_native, index_interp | 8, 31 | 7.6, 27 | list-get less list-mod |
+| field_native, field_interp | 8, 23 | 7.2, 18 | field-get less its `steps` |
+| push_native, push_interp | 10, 164 | 11, 117 | push less its `steps` and a `mov` |
+| quick_call | 36 | 43, 18 | build; has less what it loads and moves |
+| call | 192 | 166 | call-small less mul less a `mov` |
+| told StrEq: left, native | 32, 8 | 25, 11 | str-eq |
+| told StrOrd | 28, 202 | 25, 184 | str-lt |
+| told StrAdd | 139, 199 | 86, 143 | str-add |
+| told ListAdd | 390, 458 | 258, 329 | list-add |
+| told KeyGet | 52, 105 | 44, 90 | map-get |
+| told KeySet | 78, 91 | 73, 76 | map-set |
+
+**What the runtime does is over its figure by 10 to 40%.** The figures were read from a build that wasn't optimized across crates, where it's that much dearer. The plans were then judged by the programs on the build that ships (`results/awfy-2026-12-27.tsv`, `systems-2026-12-27.tsv`, `compute-2026-12-27-after.tsv`), and stand. The figures are read again when the VM's way into machine code changes, which is the next step for `havlak`.
+
+### As a build makes them (`results/micro-as-built-2026-12-27.tsv`)
+
+Four of the 62 are more than 2% slower built than as bytecode, where nine were on 2026-12-26: `call-leaves` 1.32, `str-lt` 1.11, `list-add` 1.04 and `char-get` 1.04 in instructions. All of them hold something with no machine code of its own: a float's remainder, the order of two texts, two lists added, a character of a text.
 
 ## Measured on 2026-12-23: how far a prediction is over the count
 

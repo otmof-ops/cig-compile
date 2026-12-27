@@ -74,7 +74,9 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::body::Entered;
 use crate::calls::Small;
+use crate::entries::Entry;
 use crate::names::{self, Names};
 use crate::plan::Weight;
 use crate::splice::Captured;
@@ -127,6 +129,9 @@ pub struct Flow {
     /// place in the function's `callees` ([`crate::calls`]). Empty from
     /// [`flow`], which sees one function alone.
     pub(crate) small: BTreeMap<u32, Arc<Small>>,
+    /// The typed entries of the functions they name ([`crate::entries`]). Empty
+    /// as `small` is.
+    pub(crate) typed: BTreeMap<u32, Vec<Arc<Entry>>>,
     /// And the other functions they name that can be written in the call's
     /// place ([`crate::splice`]), with what one weighs there. Empty as
     /// `small` is, and once they are written.
@@ -135,6 +140,13 @@ pub struct Flow {
     /// profile saw there, by their pcs, with what one weighs. Empty as `bare`
     /// is.
     pub(crate) through: BTreeMap<u32, Weight>,
+    /// The functions its `callf`s name whose body this function's can enter by
+    /// itself ([`Entered`]), by their place in the function's `callees`. Empty
+    /// as `small` is, and in a function that makes cells.
+    pub(crate) entered: BTreeMap<u32, Entered>,
+    /// How many functions the module has, where this one's body can make calls
+    /// by itself; 0 where it can not.
+    pub(crate) functions: u32,
     /// The captured variables the function names, by their numbers, where it
     /// is one with others in it: empty where they are its own upvalues.
     pub(crate) captured: Vec<Captured>,
@@ -306,8 +318,11 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         pcs,
         reg_count: f.reg_count,
         small: BTreeMap::new(),
+        typed: BTreeMap::new(),
         bare: BTreeMap::new(),
         through: BTreeMap::new(),
+        entered: BTreeMap::new(),
+        functions: 0,
         captured: Vec::new(),
         names: Names::default(),
     };
@@ -373,6 +388,15 @@ fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32> {
         }
     }
     out
+}
+
+/// Whether a function of this `code` is ever in a loop of its own: one of its
+/// `steps` says so. A loop that always ends in its first turn has no way back,
+/// so its head is none of [`Flow::loop_heads`], and it is one all the same: an
+/// error in it says so, and so does one in what it calls.
+pub(crate) fn has_loops(code: &[Option<DecodedInstr>]) -> bool {
+    let mut each = code.iter().flatten();
+    each.any(|d| d.op == Op::STEPS && d.a != 0)
 }
 
 /// The jump target of an instruction that carries one, or `None`. The

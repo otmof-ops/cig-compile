@@ -189,7 +189,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A Mac can take twice as long as the next one: one was ended here with every step green.
     # The Intel one's `scripts` took 52 minutes with every script warmed beside its programs.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 90 || 40 }}
+    # Linux's `scripts` takes 31 to 35 and was ended at 40 once.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:

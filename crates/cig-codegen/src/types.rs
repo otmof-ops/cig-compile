@@ -67,6 +67,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{registers_read, Operand};
 
 use crate::calls::{self, Asked, Written};
+use crate::entries::{self, Entry};
 use crate::flow::Flow;
 
 /// The lattice value: the type of one register at one instruction.
@@ -181,6 +182,8 @@ pub struct Types {
     gives: BTreeMap<u32, Ty>,
     /// The calls of small functions as they are written in place, by pc.
     calls: BTreeMap<u32, Arc<Written>>,
+    /// The other calls that go to a typed entry, by pc.
+    entries: BTreeMap<u32, Arc<Entry>>,
     /// Those of either whose callee's records say what no type does.
     taken_calls: BTreeSet<u32>,
 }
@@ -263,6 +266,19 @@ impl Types {
     /// ([`crate::calls`]).
     pub(crate) fn call(&self, pc: u32) -> Option<&Arc<Written>> {
         self.calls.get(&pc)
+    }
+
+    /// The typed entry the call at `pc` goes to, where it is no call that is
+    /// written in place and its arguments are just what one takes.
+    pub(crate) fn entry(&self, pc: u32) -> Option<&Arc<Entry>> {
+        self.entries.get(&pc)
+    }
+
+    /// No call is written in place but the ones `kept` says are, and none goes
+    /// to a typed entry but the ones `typed` says do.
+    pub(crate) fn keep_calls(&mut self, kept: impl Fn(u32) -> bool, typed: impl Fn(u32) -> bool) {
+        self.calls.retain(|pc, _| kept(*pc));
+        self.entries.retain(|pc, _| typed(*pc));
     }
 
     /// [`seeded_edge`] from the instruction `d`, whose row is the `i`th.
@@ -701,7 +717,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     // changed elsewhere in its row, more often than not.
     let mut asked: BTreeMap<u32, (Vec<Ty>, Ty)> = BTreeMap::new();
     let mut gives = |d: &DecodedInstr, row: &[Ty]| {
-        if flow.small.is_empty() || d.op != Op::CALLF {
+        if flow.small.is_empty() && flow.typed.is_empty() || d.op != Op::CALLF {
             return Ty::Any;
         }
         let first = d.a as usize + 1;
@@ -769,10 +785,11 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     let mut taken_after = BTreeSet::new();
     let mut given = BTreeMap::new();
     let mut written = BTreeMap::new();
+    let mut typed = BTreeMap::new();
     let mut taken_calls = BTreeSet::new();
     let reached = |row: &[Ty]| row.iter().all(|t| *t != Ty::None);
     for (d, row) in code.iter().zip(&before) {
-        if flow.small.is_empty() || d.op != Op::CALLF || !reached(row) {
+        if flow.small.is_empty() && flow.typed.is_empty() || d.op != Op::CALLF || !reached(row) {
             continue;
         }
         let known = seeds.asked(d);
@@ -797,8 +814,11 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         if t != Ty::Any {
             given.insert(d.pc, t);
         }
-        if let Some(call) = call {
-            written.insert(d.pc, Arc::new(call));
+        match call {
+            Some(call) => {
+                written.insert(d.pc, Arc::new(call));
+            }
+            None => typed.extend(entries::called(flow, d, row).map(|e| (d.pc, Arc::clone(e)))),
         }
     }
     if !seeds.is_empty() {
@@ -830,6 +850,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         proven: None,
         gives: given,
         calls: written,
+        entries: typed,
         taken_calls,
     }
 }
@@ -1075,17 +1096,14 @@ fn transfer(d: &DecodedInstr, in_row: &[Ty], kty: &[Ty]) -> Vec<Ty> {
 
 /// `add`/`sub`/`mul` result type by the operand types, from `ops.rs`:
 /// - Int, Int -> Int (overflow raises; otherwise Int)
-/// - Int, Float -> Float
-/// - Float, Int -> Float
-/// - Float, Float -> Float
-/// - with Null or Bool on either side: raises (never goes on), so what
-///   writes the frame on the going-on path is undefined; keep as the
-///   operand's own type, which is unsafe to rely on, so return Any.
-/// - with Any on either side -> Any.
+/// - Float and whatever is on the other side -> Float. A number there makes a
+///   float, and anything else raises: a text, a list or a map goes with its own
+///   kind, and a text is repeated an int's number of times.
+/// - otherwise with Any -> Any, and with Null or Bool too, which raises.
 fn arith_add_sub_mul(l: Ty, r: Ty) -> Ty {
     match (l, r) {
         (Ty::Int, Ty::Int) => Ty::Int,
-        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) | (Ty::Float, Ty::Float) => Ty::Float,
+        (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
         _ => Ty::Any,
     }
 }
@@ -1093,24 +1111,23 @@ fn arith_add_sub_mul(l: Ty, r: Ty) -> Ty {
 /// `div` result from `ops.rs`:
 /// - Int, Int: may give Int (`a % b == 0`) or raise (zero / overflow); the
 ///   general path returns Float, so going-on can be Int or Float -> `Any`.
-/// - Int, Float; Float, Int; Float, Float -> Float.
+/// - Float and whatever is on the other side -> Float, as for the others.
 /// - anything else -> Any.
 fn div_result(l: Ty, r: Ty) -> Ty {
     match (l, r) {
-        (Ty::Int, Ty::Int) => Ty::Any,
-        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) | (Ty::Float, Ty::Float) => Ty::Float,
+        (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
         _ => Ty::Any,
     }
 }
 
 /// `mod` result from `ops.rs`:
 /// - Int, Int -> Int (zero raises)
-/// - Int, Float; Float, Int; Float, Float -> Float
+/// - Float and whatever is on the other side -> Float, as for the others.
 /// - anything else -> Any.
 fn mod_result(l: Ty, r: Ty) -> Ty {
     match (l, r) {
         (Ty::Int, Ty::Int) => Ty::Int,
-        (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) | (Ty::Float, Ty::Float) => Ty::Float,
+        (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
         _ => Ty::Any,
     }
 }
@@ -1744,45 +1761,75 @@ mod tests {
         code[0].unwrap()
     }
 
-    /// The transfer rule on every pair of the four scalar types, for each
-    /// arithmetic, division, modulo, comparison and negation opcode.
-    /// The rule here is what `ops.rs` in cig-script does, read function by
-    /// function. A unit test against `interp::ops::binary` is not reachable
-    /// from here (the module is `pub(crate)`); this test is the "read from
-    /// the VM's code" transfer rule stated explicitly.
+    /// What the pass says of an operator's result is so for a value of every
+    /// kind on either side, wherever the language gives one: with both types
+    /// known, and with one of them only.
     #[test]
-    fn transfer_rules_match_ops_rs_for_every_scalar_pair() {
-        use Ty::{Any, Bool, Float, Int, Null};
-        let scalars = [Null, Bool, Int, Float];
-        for &l in &scalars {
-            for &r in &scalars {
-                // Add/sub/mul: Int+Int=Int; Int+Float, Float+Int,
-                // Float+Float = Float; otherwise: raises in ops.rs, Any
-                // here.
-                let expected_add = match (l, r) {
-                    (Int, Int) => Int,
-                    (Int, Float) | (Float, Int) | (Float, Float) => Float,
-                    _ => Any,
-                };
-                assert_eq!(arith_add_sub_mul(l, r), expected_add, "add {l:?}+{r:?}");
-
-                // Div: Int, Int -> Any (may be Int on perfect division);
-                // numeric-numeric pairs with a float -> Float; else Any.
-                let expected_div = match (l, r) {
-                    (Int, Int) => Any,
-                    (Int, Float) | (Float, Int) | (Float, Float) => Float,
-                    _ => Any,
-                };
-                assert_eq!(div_result(l, r), expected_div, "div {l:?}/{r:?}");
-
-                // Mod: Int, Int -> Int; float pairs -> Float; else Any.
-                let expected_mod = match (l, r) {
-                    (Int, Int) => Int,
-                    (Int, Float) | (Float, Int) | (Float, Float) => Float,
-                    _ => Any,
-                };
-                assert_eq!(mod_result(l, r), expected_mod, "mod {l:?}%{r:?}");
+    fn an_operators_result_has_the_type_the_pass_says() {
+        use cigscript::burn::{Kernel, Mode};
+        use cigscript::interp::Interp;
+        use cigscript::value::Value;
+        let given = [
+            "null", "true", "false", "0", "7", "-2", "0.0", "2.5", "-0.5", "\"\"", "\"a\"",
+            "\"2\"", "[]", "[1, 2.5]", "{}", "{a: 1}", "f",
+        ];
+        let ty = |v: &Value| match v {
+            Value::Null => Ty::Null,
+            Value::Bool(_) => Ty::Bool,
+            Value::Int(_) => Ty::Int,
+            Value::Float(_) => Ty::Float,
+            _ => Ty::Any,
+        };
+        let eval = |src: &str| {
+            let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
+            let src = format!("pull f(x) {{ snuff x }}\n{src}");
+            let program = cigscript::syntax::parse(&src).expect(&src);
+            let value = interp.eval_program(&program).ok()?;
+            Some(value.unwrap_or(Value::Null))
+        };
+        type Rule = fn(Ty, Ty) -> Ty;
+        let ops: [(&str, Rule); 5] = [
+            ("+", arith_add_sub_mul),
+            ("-", arith_add_sub_mul),
+            ("*", arith_add_sub_mul),
+            ("/", div_result),
+            ("%", mod_result),
+        ];
+        let types = given.map(|src| ty(&eval(&format!("stick x = {src}\nx")).expect("a value")));
+        let (mut floats, mut raised) = (0, 0);
+        for (op, rule) in ops {
+            for (l, lt) in given.iter().zip(types) {
+                for (r, rt) in given.iter().zip(types) {
+                    let src = format!("stick l = {l}\nstick r = {r}\nl {op} r");
+                    let Some(got) = eval(&src).as_ref().map(ty) else {
+                        raised += 1;
+                        continue;
+                    };
+                    for said in [rule(lt, rt), rule(lt, Ty::Any), rule(Ty::Any, rt)] {
+                        assert!(
+                            said == Ty::Any || said == got,
+                            "{src}: {said:?} for {got:?}"
+                        );
+                    }
+                    // A float on one side is all it takes to know.
+                    if lt == Ty::Float || rt == Ty::Float {
+                        assert_eq!(rule(lt, rt), Ty::Float, "{src}");
+                        floats += 1;
+                    }
+                }
             }
         }
+        assert!(floats > 100 && raised > 500, "{floats} {raised}");
+        let int = |rule: Rule| rule(Ty::Int, Ty::Int);
+        assert_eq!(
+            [int(arith_add_sub_mul), int(mod_result)],
+            [Ty::Int; 2],
+            "or it raises"
+        );
+        assert_eq!(
+            int(div_result),
+            Ty::Any,
+            "7 / 2 is a float, and 6 / 2 an int"
+        );
     }
 }

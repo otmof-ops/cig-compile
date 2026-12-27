@@ -111,12 +111,7 @@ impl Emit<'_> {
             let tag = tag_of(t).ok_or("an argument of no type")?;
             args.push((n, self.guard(b, x, tag, otherwise)));
         }
-        let ctx = b.use_var(self.ctx);
-        let depth = b.ins().load(types::I64, ctx, CTX_DEPTH_LEFT);
-        let short = b
-            .ins()
-            .icmp_imm_s(IntCC::SignedLessThan, depth, i64::from(call.deep()));
-        self.go_on_unless(b, short, otherwise);
+        self.has_room_for(b, call.deep(), otherwise);
         let had = b.use_var(self.steps);
         if call.steps > 0 {
             let short = b

@@ -1563,7 +1563,7 @@ fn run_random(
         return;
     }
     // DIFF_KEEP=<folder>: the program's text goes there too, to be read or run
-    // by hand.
+    // by hand, and every program made of it beside that ([`run_case`]).
     if let Some(folder) = std::env::var_os("DIFF_KEEP") {
         let name = format!("{}.cig", case.script.replace('/', "-"));
         let text = case.inline.as_deref().unwrap_or_default();
@@ -2205,6 +2205,13 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 false,
                 || why,
             ),
+        }
+    }
+    if let Some(folder) = std::env::var_os("DIFF_KEEP") {
+        for (stage, at) in &programs {
+            let name = format!("{} {stage}", case.script);
+            let name = name.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            std::fs::copy(at, Path::new(&folder).join(name)).expect("a program kept");
         }
     }
     // Warmed: `cig cherry warm` once, in a home laid out afresh, and that
@@ -2853,7 +2860,7 @@ fn the_builds_from_a_profile(
                 let lie = profiled::lying_about(&seen, &guesses[at]);
                 let section = profiled::bodies(&cherry, &module, Some(&lie))?;
                 // The same bodies and resume points as from no profile.
-                profiled::changed_code_alone(&plain, &section)?;
+                profiled::changed_code_alone((&module, &lie), &plain, &section)?;
                 // Counted only where the generator holds the register
                 // as the lie says: a lie that made it drop the guess
                 // changes the code too, and holds nothing that fails.
@@ -2917,14 +2924,16 @@ fn the_builds_from_a_profile(
             counts.planned += usize::from(holds);
             continue;
         }
-        let section = match side {
-            profiled::Side::Seen => truthful(&mut from_seen)?,
+        let lying;
+        let (from, section) = match side {
+            profiled::Side::Seen => (&seen, truthful(&mut from_seen)?),
             _ => {
-                let profile = profiled::lying(&seen, &parsed);
-                profiled::bodies(&cherry, &module, Some(&profile))?
+                lying = profiled::lying(&seen, &parsed);
+                (&lying, profiled::bodies(&cherry, &module, Some(&lying))?)
             }
         };
-        let changed = usize::from(profiled::changed_code_alone(&plain, &section)?);
+        let changed = profiled::changed_code_alone((&module, from), &plain, &section)?;
+        let changed = usize::from(changed);
         match side {
             profiled::Side::Seen => {
                 counts.guessed += changed;
@@ -5052,9 +5061,10 @@ fn knows_a_script_that_warms_itself(tools: &Tools, way: WarmedWay) {
 
 /// Three functions the plan compiles. Two call `inner`: `outer` from its
 /// typed entry, and `walk`, which takes a list and so has a body and no
-/// typed entry. The script of the suite's own check of the build with
-/// some functions left out.
-const OWN_CALLS: &str = "pull inner(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t\n}\npull outer(n) {\n  roll t = 0\n  for i in 0..n {\n    t += inner(20) + i\n  }\n  snuff t\n}\npull walk(xs) {\n  roll t = 0\n  for x in xs {\n    t += x * x % 7\n  }\n  for i in 0..10 {\n    t += inner(3)\n  }\n  snuff t\n}\nexhale walk([1, 2, 3]) + outer(30) + inner(40)\n";
+/// typed entry. The list is long: `walk` is worth its code by what it does
+/// itself, whether `inner` has any or not. The script of the suite's own check
+/// of the build with some functions left out.
+const OWN_CALLS: &str = "pull inner(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t\n}\npull outer(n) {\n  roll t = 0\n  for i in 0..n {\n    t += inner(20) + i\n  }\n  snuff t\n}\npull walk(xs) {\n  roll t = 0\n  for x in xs {\n    t += x * x % 7\n  }\n  for i in 0..10 {\n    t += inner(3)\n  }\n  snuff t\n}\nroll xs = []\nfor i in 0..400 { xs.push(i) }\nexhale walk(xs) + outer(30) + inner(40)\n";
 
 /// The suite's own check, before it builds any script so, that a build
 /// with some functions left out (`DIFF_PROFILE=some`) is what it takes
@@ -5140,7 +5150,13 @@ fn knows_a_build_that_leaves_some_out(tools: &Tools) {
     );
     let (mut mixed, mut caller_alone, mut callee_alone) = (0, 0, 0);
     let mut builds = Vec::new();
-    for seed in 0..64u64 {
+    for seed in 0..1024u64 {
+        // The first 64 whatever they show, and on from there until each kind
+        // has come: a caller stays without what it calls only where every
+        // round leaves it in and takes the other one's callers first.
+        if seed >= 64 && mixed > 0 && caller_alone > 0 && callee_alone > 0 {
+            break;
+        }
         let pick = |round: u32, func: u32| profiled::left_out(seed, round, func);
         let (one, again) = (build(&pick), build(&pick));
         assert!(
@@ -5166,7 +5182,8 @@ fn knows_a_build_that_leaves_some_out(tools: &Tools) {
     }
     assert!(
         mixed > 0 && caller_alone > 0 && callee_alone > 0,
-        "of 64 seeds' builds of the suite's own script, {mixed} left something out and kept something, {caller_alone} kept `walk` without `inner`, which it calls, and {callee_alone} kept `inner` without `outer`, which calls it: each should be more than none\n{}",
+        "of {} seeds' builds of the suite's own script, {mixed} left something out and kept something, {caller_alone} kept `walk` without `inner`, which it calls, and {callee_alone} kept `inner` without `outer`, which calls it: each should be more than none\n{}",
+        builds.len(),
         builds.join("\n")
     );
     // About half of what is asked about goes, whatever the seed.

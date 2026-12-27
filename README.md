@@ -145,6 +145,8 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [A push, and fields of several shapes](docs/decisions/0020-a-push-without-copies-and-fields-of-several-shapes.md) | see how a push hands its value over without a copy, and how a field is read where records of several shapes meet |
 | [Machine code that no rule asked for](docs/decisions/0021-machine-code-no-rule-asked-for.md) | see how a script's runs try a function the compiler's own rule left out, and keep it where it's faster |
 | [Lists, maps and counts](docs/decisions/0025-machine-code-looks-for-itself.md) | see how machine code reads lists and maps where they lie and counts who holds a value, and what it leaves to the runtime |
+| [One plan for a module](docs/decisions/0026-one-plan-for-a-module.md) | see how machine code calls machine code, and how a build settles which functions are worth it, all of them together |
+| [Texts](docs/decisions/0027-texts-in-machine-code.md) | see how machine code compares two texts where they lie, and one of the program with its bytes in the code |
 | [Declared types](docs/decisions/0022-declared-types-are-guesses-that-are-checked.md) | see how a `.cigar` file's types reach the machine code: as guesses, each behind a compare, so that a type that lies is caught |
 | [Flint on aarch64](docs/decisions/0024-our-own-on-aarch64.md) | see what it took on two kinds of ARM processor, with the measurements of both |
 | [Stage `c` on Windows and macOS](docs/decisions/0023-stage-c-on-windows-and-macos.md) | see why the machine code is the same bytes on every system, what Windows asks of it, and how each system is held to that |

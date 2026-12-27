@@ -426,12 +426,15 @@ mod runs {
         }
 
         /// `name` on ints: its result, when it returned.
-        fn int(&self, name: &str, args: &[i64]) -> Result<i64, (Exit, Site, Context)> {
+        fn int(&self, name: &str, args: &[i64]) -> Result<i64, (Exit, Site, Box<Context>)> {
             let slots: Vec<u64> = args.iter().map(|a| *a as u64).collect();
             let (status, slot, ctx) = self.call(name, &slots, 1_000_000, 100);
             match Exit::from_u8(status as u8) {
                 None => Ok(slot as i64),
-                Some(exit) => Err((exit, self.tables.sites[ctx.site as usize].clone(), ctx)),
+                Some(exit) => {
+                    let site = self.tables.sites[ctx.site as usize].clone();
+                    Err((exit, site, Box::new(ctx)))
+                }
             }
         }
     }
@@ -688,15 +691,10 @@ fn the_bytes_are_the_same_on_every_host() {
     // Updated for interface 10: the code is what it was, and the section's
     // footer says for which interface it was made.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 9_336_320_467_682_672_591),
-        (x86_64, BackEnd::Flint, 2992, 13_740_999_312_810_676_871),
-        (
-            aarch64,
-            BackEnd::Cranelift,
-            3216,
-            16_676_438_577_548_965_716,
-        ),
-        (aarch64, BackEnd::Flint, 3312, 1_865_486_148_918_603_160),
+        (x86_64, BackEnd::Cranelift, 3384, 15_145_006_293_834_700_906),
+        (x86_64, BackEnd::Flint, 2992, 134_896_651_902_849_510),
+        (aarch64, BackEnd::Cranelift, 3216, 3_989_815_345_884_642_057),
+        (aarch64, BackEnd::Flint, 3312, 16_352_737_337_243_338_925),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -760,7 +758,7 @@ fn run_in(why: &str) -> u32 {
 fn a_function_too_short_for_its_typed_entry_to_pay_gets_none_under_the_plans_rule() {
     use cig_codegen::Rule;
     // The VM's side of a call into a typed entry costs more than the
-    // entry saves until the callee runs nine instructions.
+    // entry saves until the callee runs seven instructions.
     let mut runs = Vec::new();
     let mut first_kept = None;
     for statements in 0..8 {
@@ -773,7 +771,7 @@ fn a_function_too_short_for_its_typed_entry_to_pay_gets_none_under_the_plans_rul
         match compiled {
             false => {
                 assert!(first_kept.is_none(), "longer, and left again: {why}");
-                assert!(why.ends_with("the entry saves under 9"), "{why}");
+                assert!(why.ends_with("the entry saves under 7"), "{why}");
                 assert!(why.contains("nothing compiled calls it"), "{why}");
                 runs.push(run_in(&why));
             }
@@ -782,10 +780,10 @@ fn a_function_too_short_for_its_typed_entry_to_pay_gets_none_under_the_plans_rul
             }
         }
     }
-    // Both sides of the line: a call that runs 8 is left, the next
+    // Both sides of the line: a call that runs 6 is left, the next
     // longer function keeps its entry.
     assert!(runs.windows(2).all(|w| w[0] < w[1]), "{runs:?}");
-    assert_eq!(runs.last(), Some(&8), "{runs:?}");
+    assert_eq!(runs.last(), Some(&6), "{runs:?}");
     let kept = first_kept.expect("a function long enough keeps its entry");
     assert_eq!(kept, runs.len());
     // With no entry the call is the interpreter's, and the section has
