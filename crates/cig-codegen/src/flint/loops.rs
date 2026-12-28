@@ -693,7 +693,7 @@ pub(super) mod tests {
     fn random_functions_have_variables_that_share_a_register() {
         for (machine, first_float) in MACHINES {
             let (mut all, mut shared, mut sets, mut most, mut lost) = (0, 0, 0, 0, 0);
-            for seed in 0..400 {
+            for seed in 0..500 {
                 for f in crate::ir::random::unit(seed) {
                     let f = crate::flint::fold::folded(&f).f;
                     let known = known(&f);

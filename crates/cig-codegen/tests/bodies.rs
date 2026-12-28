@@ -2239,7 +2239,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.8.0";
+const GENERATOR: &str = "0.9.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2250,7 +2250,7 @@ const GENERATOR: &str = "0.8.0";
 const GUESSED_ADD: [(usize, u64); 4] = [
     (1133, 16_655_345_328_232_079_388),
     (1008, 17_632_877_426_098_510_101),
-    (832, 14_759_467_265_502_704_208),
+    (832, 7_169_182_686_594_468_864),
     (908, 12_380_111_628_668_959_033),
 ];
 
@@ -2287,7 +2287,7 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 const SUM_LOOP: [(usize, u64); 4] = [
     (1692, 1_228_581_824_609_330_634),
     (1580, 14_042_641_241_610_927_693),
-    (1440, 4_022_638_223_532_420_211),
+    (1408, 4_591_920_033_805_986_484),
     (1628, 11_899_860_733_833_950_171),
 ];
 

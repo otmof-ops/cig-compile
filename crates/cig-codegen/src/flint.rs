@@ -18,8 +18,8 @@
 //!
 //! And each machine's own:
 //!
-//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, and `tight`
-//!   lays its code down;
+//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, `later` says
+//!   what is asked for when, for that one, and `tight` lays its code down;
 //! - [`a64`] is aarch64's instructions as words, with its pass and what lays
 //!   its code down behind it.
 //!
@@ -34,6 +34,7 @@ mod emit;
 mod fold;
 mod known;
 mod late;
+mod later;
 mod live;
 mod loops;
 mod parts;
@@ -137,6 +138,17 @@ pub(crate) fn with_registers_everywhere<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     loops::tests::WORTH_HERE.set(None);
     out
+}
+
+/// `f` with a register borrowed wherever the others run out, in x86-64's code
+/// outside of loops, and how often they did and one was borrowed.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_registers_borrowed_at_once<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
+    emit::tests::AT_ONCE.set(true);
+    emit::tests::RAN_OUT.set((0, 0));
+    let out = f();
+    emit::tests::AT_ONCE.set(false);
+    (out, emit::tests::RAN_OUT.get())
 }
 
 /// In how many registers of `f`'s loops, on `arch`, several variables are:

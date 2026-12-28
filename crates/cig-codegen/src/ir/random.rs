@@ -21,8 +21,11 @@
 //! block mostly has cold blocks behind it on both ways, which meet there; and
 //! several questions may have one way aside.
 //!
-//! Every eighth unit is of another kind, with many ways that meet and many variables
-//! that live over them ([`super::dense`]).
+//! Every eighth unit is a wide one: its functions ask for more values at once
+//! than a machine has registers for, in code that is in no loop too, and
+//! return in more places than one. The others hardly ever run out of them.
+//! Another eighth is of a kind of its own, with many ways that meet and many
+//! variables that live over them ([`super::dense`]).
 //!
 //! What a function did shows: every variable is written to the arena where
 //! it ends, and the functions it calls by address are the caller's own.
@@ -184,8 +187,9 @@ pub fn unit(seed: u64) -> Vec<Function> {
             }
         })
         .collect();
+    let wide = seed % 8 == 7;
     (0..count)
-        .map(|n| Making::function(&mut random, &signatures, n))
+        .map(|n| Making::function(&mut random, &signatures, n, wide))
         .collect()
 }
 
@@ -222,10 +226,12 @@ struct Making<'a> {
     out: Block,
     addressed: Vec<(usize, Sig)>,
     units: Vec<(super::Func, Signature)>,
+    /// It asks for more values at once than a machine has registers for.
+    wide: bool,
 }
 
 impl Making<'_> {
-    fn function(random: &mut Random, unit: &[Signature], own: usize) -> Function {
+    fn function(random: &mut Random, unit: &[Signature], own: usize, wide: bool) -> Function {
         let mut b = Builder::new(unit[own].clone());
         let deep = own > 0;
 
@@ -342,6 +348,7 @@ impl Making<'_> {
             out,
             addressed,
             units,
+            wide,
         };
 
         // The first block: what the function was given, and what it needs.
@@ -363,6 +370,10 @@ impl Making<'_> {
             if this.random.percent(80) {
                 this.write(n);
             }
+        }
+        // The first block is in no loop.
+        if wide {
+            this.many();
         }
         let mut made: Vec<Vec<Value>> = vec![Vec::new(); on.len()];
         this.end(&enters, &heads, &given, out);
@@ -396,6 +407,9 @@ impl Making<'_> {
             }
             this.b.switch_to_block(bodies[n]);
             let older = this.there.len();
+            if wide && this.random.percent(60) {
+                this.many();
+            }
             for _ in 0..this.random.below(if deep { 5 } else { 9 }) {
                 match this.random.below(100) {
                     0..=11 => this.aside(2),
@@ -412,23 +426,28 @@ impl Making<'_> {
             }
         }
 
-        // Where it ends: what its variables hold shows.
+        // Where it ends.
         this.b.switch_to_block(out);
         this.there = Vec::new();
-        let at = this.b.use_var(arena);
-        for (n, ty) in this.kinds.clone().into_iter().enumerate() {
-            let v = this.b.use_var(this.variables[n]);
+        this.leave();
+        this.b.finish()
+    }
+
+    /// The function returns: what its variables hold shows.
+    fn leave(&mut self) {
+        let at = self.b.use_var(self.arena);
+        for (n, ty) in self.kinds.clone().into_iter().enumerate() {
+            let v = self.b.use_var(self.variables[n]);
             let from = if ty == F64 {
                 arena::FLOATS
             } else {
                 arena::INTS
             };
-            this.b.ins().store(v, at, from.start + 8 * (n % 8) as i32);
+            self.b.ins().store(v, at, from.start + 8 * (n % 8) as i32);
         }
-        let gives = this.b.f.signature.returns.clone();
-        let with: Vec<Value> = gives.iter().map(|ty| this.value(*ty)).collect();
-        this.b.ins().return_(&with);
-        this.b.finish()
+        let gives = self.b.f.signature.returns.clone();
+        let with: Vec<Value> = gives.iter().map(|ty| self.value(*ty)).collect();
+        self.b.ins().return_(&with);
     }
 
     fn ins(&mut self) -> Ins<'_> {
@@ -807,6 +826,8 @@ impl Making<'_> {
             self.b.def_var(var, v);
         }
         match self.random.below(10) {
+            // A wide one has ways out of its own.
+            0 if self.wide && self.random.percent(60) => self.leave(),
             0 => self.ins().jump(out, &[]),
             1 if !takes => {
                 let c = self.holds();
@@ -857,6 +878,60 @@ impl Making<'_> {
             for block in blocks {
                 self.b.set_cold_block(*block);
             }
+        }
+    }
+
+    /// More values than a machine has registers for, made one behind another and
+    /// all asked for again behind what is done meanwhile: steps, ways aside and
+    /// calls.
+    fn many(&mut self) {
+        let count = 6 + self.random.below(12);
+        let mut own: Vec<Value> = Vec::new();
+        for n in 0..count {
+            let float = self.random.percent(10);
+            let part = if float { arena::FLOATS } else { arena::INTS };
+            let (at, on) = self.place(part, 8);
+            let ty = if float { F64 } else { I64 };
+            let v = self.ins().load(ty, at, on);
+            // Each is another one, whatever lies there.
+            own.push(match float {
+                true => v,
+                false => self.ins().iadd_imm_s(v, n as i64 + 1),
+            });
+            // Some of them are variables' as well.
+            if self.random.percent(20) {
+                let alike = (0..self.kinds.len()).filter(|n| self.kinds[*n] == ty);
+                let alike: Vec<usize> = alike.collect();
+                if !alike.is_empty() {
+                    let var = self.variables[self.random.of(&alike)];
+                    self.b.def_var(var, v);
+                }
+            }
+        }
+        self.there.extend(&own);
+        for _ in 0..self.random.below(5) {
+            match self.random.below(10) {
+                0..=2 => self.aside(1),
+                3 => self.short(),
+                4..=5 => self.call(),
+                _ => self.step(),
+            }
+        }
+        // In any order.
+        for n in (1..own.len()).rev() {
+            own.swap(n, self.random.below(n + 1));
+        }
+        let (floats, ints): (Vec<Value>, Vec<Value>) =
+            own.into_iter().partition(|v| self.b.type_of(*v) == F64);
+        for (all, float) in [(ints, false), (floats, true)] {
+            let sum = all
+                .into_iter()
+                .reduce(|sum, v| match (float, self.random.percent(50)) {
+                    (true, _) => self.b.ins().fadd(sum, v),
+                    (_, true) => self.b.ins().iadd(sum, v),
+                    (_, false) => self.b.ins().isub(sum, v),
+                });
+            self.there.extend(sum);
         }
     }
 
@@ -1094,6 +1169,7 @@ impl Making<'_> {
                 let to: Vec<Block> = to.iter().map(|to| heads[*to]).collect();
                 self.ins().br_table(n, heads[*default], &to);
             }
+            Way::Return if self.wide && self.random.percent(60) => self.leave(),
             Way::Return => self.ins().jump(out, &[]),
         }
     }
