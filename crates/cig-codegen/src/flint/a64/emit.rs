@@ -6,7 +6,8 @@
 //!
 //! **Where things are** is decided as it is for x86-64 ([`crate::flint::emit`]
 //! says it at length), from the same looks at the function. A variable has a
-//! home, a word of the frame. A value lives in a register for as long as
+//! home, a word of the frame, and what is written to it is written there at
+//! once, which it is not on x86-64. A value lives in a register for as long as
 //! what the registers hold is known: from its making on along every block
 //! that has one way in ([`Known::from`]), and behind a block that is
 //! rejoined, where the first way in says where things are and each other

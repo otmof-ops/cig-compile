@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A variable outside a loop stays in its register** (otmof-ops/cig-script#388;
+  decision 0035), on x86-64. It was written to its word in the frame each time,
+  and five registers stood idle there. Now it goes there where somebody needs the
+  register, and the five are borrowed from the caller where the others run out. The
+  twelve programs of Are We Fast Yet take 0.96 of the cycles they took (Towers 0.86,
+  Permute 0.93, Queens 0.94, List 0.94).
 - **Cold code is called less** (otmof-ops/cig-script#388; decision 0011, amended),
   on x86-64. Equal runs of code that seldom runs are there once, and called. In a
   program made of objects that code isn't seldom, and a processor goes on from one

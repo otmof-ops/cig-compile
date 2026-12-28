@@ -4,7 +4,8 @@
 //! A back end held to what the IR means: random functions
 //! ([`super::random`]) are run by the interpreter and as machine code, from
 //! the same arguments and the same memory. What they return, what they leave
-//! in memory and which functions they call with what has to be the same.
+//! in memory and which functions they call with what has to be the same, and
+//! on x86-64 the registers that are the caller's have to be as they were.
 //!
 //! Whether that sees anything is tested too. Each of [`FAULTS`] is something
 //! a back end may get wrong, planted in every function, and each has to be
@@ -247,6 +248,77 @@ fn wrapper(first: &Signature) -> Function {
     b.finish()
 }
 
+/// What a wrapper is called through, so that a register that is not the
+/// function's to change is seen when it was: each of those the convention
+/// leaves to the caller has a number of its own when the wrapper is called,
+/// and where one of them has another when it returns, so does the status
+/// ([`CHANGED`]). The caller is this test's own code, which would not know, or
+/// crash somewhere else.
+///
+/// The stack below has a number too, in every word of the first pages. So a
+/// function that reads a word of its frame that it never wrote differs, whatever
+/// ran before it.
+#[cfg(target_arch = "x86_64")]
+fn guard() -> Option<Made> {
+    use crate::flint::x64::{Alu, Asm, Cc, Mem, Reg, Size};
+    const WORDS_BELOW: i64 = 1024;
+    let kept = [Reg::RBX, Reg::RBP, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+    let number = |r: Reg| 0x5afe_0000_1234_5600 + i64::from(r.0);
+    let mut asm = Asm::default();
+    kept.iter().for_each(|r| asm.push(*r));
+    asm.alu_i(Alu::Sub, Size::Q, Reg::RSP, 8);
+    let (at, word) = (Reg::RAX, Reg::RCX);
+    asm.mov_i(at, -8 * WORDS_BELOW);
+    asm.mov_i(word, number(word));
+    let again = asm.code.len();
+    let to = Mem {
+        base: Reg::RSP,
+        index: Some((at, 0)),
+        disp: 0,
+    };
+    asm.store(Size::Q, to, word);
+    asm.alu_i(Alu::Add, Size::Q, at, 8);
+    let back = again as i64 - (asm.code.len() as i64 + 2);
+    asm.jcc_near(Cc::Ne, back as i8);
+    kept.iter().for_each(|r| asm.mov_i(*r, number(*r)));
+    let offset = asm.call(0) as u32;
+    // What is left of each without its number, and of all of them together.
+    for r in kept {
+        asm.mov_i(Reg::RCX, number(r));
+        asm.alu(Alu::Xor, Size::Q, r, Reg::RCX);
+    }
+    for r in &kept[1..] {
+        asm.alu(Alu::Or, Size::Q, kept[0], *r);
+    }
+    asm.test(Size::Q, kept[0], kept[0]);
+    asm.set(Cc::Ne, Reg::RCX);
+    asm.widen_b(Reg::RCX, Reg::RCX);
+    asm.shl(Reg::RCX, CHANGED.trailing_zeros() as u8);
+    asm.alu(Alu::Or, Size::Q, Reg::RAX, Reg::RCX);
+    asm.alu_i(Alu::Add, Size::Q, Reg::RSP, 8);
+    kept.iter().rev().for_each(|r| asm.pop(*r));
+    asm.ret();
+    // It calls nothing but the wrapper behind it.
+    let to = Callee::Keeper;
+    Some(Made {
+        code: asm.code,
+        frame_bytes: 8 * (kept.len() + 2),
+        calls: vec![backend::Call { offset, to }],
+        stray: Vec::new(),
+        faults: Vec::new(),
+        second: None,
+    })
+}
+
+/// Only x86-64 has one.
+#[cfg(not(target_arch = "x86_64"))]
+fn guard() -> Option<Made> {
+    None
+}
+
+/// What the status has where a register that is the caller's was changed.
+const CHANGED: i32 = 0x100;
+
 /// Units as machine code, an entry each, mapped as the runtime maps them.
 struct Loaded {
     code: Code,
@@ -255,8 +327,11 @@ struct Loaded {
 
 fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, String> {
     let (mut made, mut starts): (Vec<Made>, Vec<usize>) = Default::default();
+    let guard = guard();
+    let before = guard.iter().len();
     for unit in units {
         starts.push(made.len());
+        made.extend(guard.clone());
         for (n, f) in [&wrapper(&unit[0].signature)]
             .into_iter()
             .chain(unit)
@@ -270,13 +345,15 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
             made.push(one);
         }
     }
-    // A unit's own functions lie behind its wrapper.
-    let place = |piece, to| match to {
-        Callee::Unit(n) => {
-            let unit = starts.partition_point(|start| *start <= piece) - 1;
-            Some(starts[unit] + 1 + n as usize)
+    // A unit's own functions lie behind its wrapper, and that one behind what
+    // it is called through.
+    let place = |piece, to| {
+        let unit = starts.partition_point(|start| *start <= piece) - 1;
+        let wrapper = starts[unit] + before;
+        match to {
+            Callee::Unit(n) => Some(wrapper + 1 + n as usize),
+            Callee::Keeper => (piece == starts[unit] && before > 0).then_some(wrapper),
         }
-        Callee::Keeper => None,
     };
     let arch = back_end.arch();
     let pieces = made.iter().map(|one| (&one.code[..], &one.calls[..]));
@@ -890,8 +967,12 @@ fn a_folded_function_does_what_it_did() {
         let mut random = Random::new(!number);
         for _ in 0..6 {
             fill(&mut memory, &unit[0].signature, &mut random);
-            let (one, other) = (said(&unit, &memory), said(&folded, &memory));
-            assert_eq!(one, other, "unit {number}");
+            // One that takes too long says nothing. What is made of it takes
+            // fewer steps, and may have enough of them.
+            let one = said(&unit, &memory);
+            if one != Ok(None) {
+                assert_eq!(one, said(&folded, &memory), "unit {number}");
+            }
         }
     }
 }
@@ -1279,73 +1360,253 @@ fn by_hand() -> Vec<Vec<Function>> {
         b.ins().return_(&[sum]);
     }
     all.push(vec![caller.finish(), called.finish()]);
-    all.push(vec![two_joins()]);
+    all.extend(late_homes());
     all.extend(short_lives());
     all
 }
 
-/// A block's end that leads to two blocks which others lead to as well. The first
-/// finds a variable in a register. The second asks for what eighteen others held,
-/// which one of its ways has written since, so each of those comes to a register of
-/// its own while there is one: to none that the first block looks in.
-fn two_joins() -> Function {
-    let mut b = Builder::new(Signature {
-        params: vec![I64; 3],
-        returns: vec![I64],
-        keeps_registers: false,
-    });
-    let first = b.create_block();
-    let params = b.take_params(first);
-    b.switch_to_block(first);
-    let vars: Vec<super::Variable> = (0..19).map(|_| b.declare_var(I64)).collect();
-    let blocks: Vec<super::Block> = (0..6).map(|_| b.create_block()).collect();
-    let [cold_a, next, cold_c, on, a, c] = blocks[..] else {
-        unreachable!()
+/// In code outside of loops: registers that are borrowed from the caller, and
+/// variables whose words are in registers alone, their homes being behind
+/// (`flint::emit`). Each unit is one function and the one it calls.
+fn late_homes() -> Vec<Vec<Function>> {
+    let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    {
+        let first = called.create_block();
+        let params = called.take_params(first);
+        called.switch_to_block(first);
+        let word = called.ins().load(I64, params[0], arena::INTS.start);
+        let both = called.ins().iadd(word, params[1]);
+        let both = called.ins().imul_imm_s(both, 31);
+        called.ins().return_(&[both]);
+    }
+    let called = called.finish();
+    let one = |body: &dyn Fn(&mut Builder, &[Value], super::Func)| {
+        let mut b = Builder::new(Signature {
+            params: vec![I64; 3],
+            returns: vec![I64],
+            keeps_registers: false,
+        });
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        body(&mut b, &params, func);
+        vec![b.finish(), called.clone()]
     };
-    b.set_cold_block(cold_a);
-    b.set_cold_block(cold_c);
-    for (n, var) in (0..).zip(&vars) {
-        // Written on two ways, so that nobody knows what it has.
-        let at = arena::INTS.start + 8 * (n % 14);
-        let v = b.ins().load(I64, params[0], at);
-        let is = 100 + i64::from(n);
-        either(&mut b, params[1], is, *var, v, params[2]);
-    }
-    let held: Vec<Value> = vars[1..].iter().map(|var| b.use_var(*var)).collect();
-    let q = b.ins().icmp_imm_s(IntCC::Equal, params[1], 1);
-    b.ins().brif(q, cold_a, next);
-    b.switch_to_block(cold_a);
-    b.def_var(vars[0], params[2]);
-    b.ins().jump(a, &[]);
-    b.switch_to_block(next);
-    let q = b.ins().icmp_imm_s(IntCC::Equal, params[2], 1);
-    b.ins().brif(q, cold_c, on);
-    b.switch_to_block(cold_c);
-    for var in &vars[1..] {
-        b.def_var(*var, params[1]);
-    }
-    b.ins().jump(c, &[]);
-    b.switch_to_block(on);
-    let now = b.use_var(vars[0]);
-    b.ins().store(now, params[0], arena::INTS.start + 8 * 15);
-    let q = b.ins().icmp(IntCC::SignedLessThan, params[1], params[2]);
-    b.ins().brif(q, a, c);
-    // The second one's code lies first, so what the first one asks for is asked for
-    // last.
-    b.switch_to_block(c);
-    let mut sum = params[1];
-    for (n, (v, var)) in (0..).zip(held.iter().zip(&vars[1..])) {
-        let v = b.ins().imul_imm_s(*v, 2 * n + 3);
-        sum = b.ins().iadd(sum, v);
-        let now = b.use_var(*var);
-        sum = b.ins().isub(sum, now);
-    }
-    b.ins().return_(&[sum]);
-    b.switch_to_block(a);
-    let sum = b.use_var(vars[0]);
-    let sum = b.ins().imul_imm_s(sum, 1_000_003);
-    b.ins().return_(&[sum]);
-    b.finish()
+    // So many values that nothing knows of beforehand.
+    let many = |b: &mut Builder, params: &[Value], count: i32| -> Vec<Value> {
+        let each = (0..count).map(|n| {
+            let v = b.ins().load(I64, params[0], arena::INTS.start + 8 * n);
+            b.ins().iadd_imm_s(v, i64::from(n) + 1)
+        });
+        each.collect()
+    };
+    // All of them, each with a weight of its own.
+    let sum_of = |b: &mut Builder, first: Value, values: &[Value]| -> Value {
+        let mut sum = first;
+        for (n, v) in values.iter().enumerate() {
+            let v = b.ins().imul_imm_s(*v, 2 * n as i64 + 3);
+            sum = b.ins().iadd(sum, v);
+        }
+        sum
+    };
+    let mut all = Vec::new();
+    // Twelve values, each of them the argument of one call and nothing after
+    // that. Some are in borrowed registers. Such a one is empty when its
+    // call is made, and what is asked for behind the call may go there, but
+    // not before the argument has left.
+    all.push(one(&|b, params, func| {
+        let values = many(b, params, 12);
+        let mut sum = params[1];
+        for v in &values {
+            let made = b.ins().call(func, &[params[0], *v])[0];
+            let more = b.ins().imul_imm_s(sum, 3);
+            sum = b.ins().iadd(more, made);
+        }
+        b.ins().return_(&[sum]);
+    }));
+    // A loop is entered by a table alone, and the way out of it lies before
+    // those ways' own code: it gives back what they borrow.
+    all.push(one(&|b, params, func| {
+        let (turn, aside, on, out) = (
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+        );
+        b.set_cold_block(aside);
+        let (turns, sum) = (b.declare_var(I64), b.declare_var(I64));
+        let few = b.ins().iconst(I64, 6);
+        b.def_var(turns, few);
+        b.def_var(sum, params[2]);
+        let which = b.ins().ireduce(I32, params[1]);
+        b.ins().br_table(which, turn, &[turn, turn]);
+        b.switch_to_block(turn);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, left, 3);
+        b.ins().brif(c, aside, on);
+        b.switch_to_block(aside);
+        let made = b.ins().call(func, &[params[0], params[1]])[0];
+        add_to(b, sum, made);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        add_to(b, sum, left);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(more, turn, out);
+        b.switch_to_block(out);
+        let all = b.use_var(sum);
+        b.ins().return_(&[all]);
+    }));
+    // A block's end leads to two blocks that others lead to as well. The first
+    // finds a variable in a register. The second asks for what eighteen others
+    // held, which one of its ways has written since, so each of those comes to
+    // a register of its own while there is one: to none that the first block
+    // looks in.
+    all.push(one(&|b, params, _| {
+        let vars: Vec<super::Variable> = (0..19).map(|_| b.declare_var(I64)).collect();
+        let blocks: Vec<super::Block> = (0..6).map(|_| b.create_block()).collect();
+        let [cold_a, next, cold_c, on, a, c] = blocks[..] else {
+            unreachable!()
+        };
+        b.set_cold_block(cold_a);
+        b.set_cold_block(cold_c);
+        for (n, var) in (0..).zip(&vars) {
+            // Written on two ways, so that nobody knows what it has.
+            let v = b
+                .ins()
+                .load(I64, params[0], arena::INTS.start + 8 * (n % 14));
+            either(b, params[1], 100 + i64::from(n), *var, v, params[2]);
+        }
+        let held: Vec<Value> = vars[1..].iter().map(|var| b.use_var(*var)).collect();
+        let q = b.ins().icmp_imm_s(IntCC::Equal, params[1], 1);
+        b.ins().brif(q, cold_a, next);
+        b.switch_to_block(cold_a);
+        b.def_var(vars[0], params[2]);
+        b.ins().jump(a, &[]);
+        b.switch_to_block(next);
+        let q = b.ins().icmp_imm_s(IntCC::Equal, params[2], 1);
+        b.ins().brif(q, cold_c, on);
+        b.switch_to_block(cold_c);
+        for var in &vars[1..] {
+            b.def_var(*var, params[1]);
+        }
+        b.ins().jump(c, &[]);
+        b.switch_to_block(on);
+        let now = b.use_var(vars[0]);
+        b.ins().store(now, params[0], arena::INTS.start + 8 * 15);
+        let q = b.ins().icmp(IntCC::SignedLessThan, params[1], params[2]);
+        b.ins().brif(q, a, c);
+        // The second one's code lies first, so what the first one asks for is
+        // what is asked for last.
+        b.switch_to_block(c);
+        let mut sum = sum_of(b, params[1], &held);
+        for var in &vars[1..] {
+            let v = b.use_var(*var);
+            sum = b.ins().isub(sum, v);
+        }
+        b.ins().return_(&[sum]);
+        b.switch_to_block(a);
+        let sum = b.use_var(vars[0]);
+        let sum = b.ins().imul_imm_s(sum, 1_000_003);
+        b.ins().return_(&[sum]);
+    }));
+    // Ways out with more and with fewer registers to give back than the one
+    // that lies before them, some of them seldom gone.
+    all.push(one(&|b, params, func| {
+        let some = many(b, params, 6);
+        let sum = sum_of(b, params[1], &some);
+        let (early, on) = (b.create_block(), b.create_block());
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, sum, 0);
+        b.ins().brif(c, early, on);
+        b.switch_to_block(early);
+        b.ins().return_(&[sum]);
+        b.switch_to_block(on);
+        let more = many(b, params, 13);
+        let (cold, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(cold);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, more[3], 4);
+        b.ins().brif(c, cold, on);
+        b.switch_to_block(cold);
+        let made = b.ins().call(func, &[params[0], more[12]])[0];
+        let part = sum_of(b, made, &more[..4]);
+        b.ins().return_(&[part]);
+        b.switch_to_block(on);
+        let most = sum_of(b, sum, &more);
+        let all = sum_of(b, most, &some);
+        let (cold, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(cold);
+        let c = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, all, 1 << 60);
+        b.ins().brif(c, cold, on);
+        b.switch_to_block(cold);
+        b.ins().return_(&[most]);
+        b.switch_to_block(on);
+        b.ins().return_(&[all]);
+    }));
+    // A variable has a register of its own in the loop around, one that it
+    // has together with a variable of the loop inside, and so none in there.
+    // The loop inside writes it for a way out alone, and lets go of its word
+    // behind that. The loop around writes it anew, to its own register, and
+    // asks for it at its next turn.
+    all.push(one(&|b, params, _| {
+        let vars: Vec<super::Variable> = (0..5).map(|_| b.declare_var(I64)).collect();
+        let [turns, left, sum, inside, both] = vars[..] else {
+            unreachable!()
+        };
+        let blocks: Vec<super::Block> = (0..6).map(|_| b.create_block()).collect();
+        let [around, turn, on, again, found, out] = blocks[..] else {
+            unreachable!()
+        };
+        let few = b.ins().iconst(I64, 4);
+        b.def_var(turns, few);
+        b.def_var(sum, params[1]);
+        b.def_var(both, params[2]);
+        b.ins().jump(around, &[]);
+        b.switch_to_block(around);
+        let v = b.use_var(both);
+        add_to(b, sum, v);
+        let few = b.ins().iconst(I64, 3);
+        b.def_var(left, few);
+        let c = b.ins().icmp_imm_s(IntCC::Equal, v, 1);
+        b.ins().brif(c, found, turn);
+        b.switch_to_block(turn);
+        let t = b.use_var(left);
+        let far = b.ins().imul_imm_s(t, 1_000_003);
+        either(b, t, 2, inside, far, params[1]);
+        let v = b.use_var(inside);
+        add_to(b, sum, v);
+        let so_far = b.use_var(sum);
+        let v = b.ins().imul_imm_s(so_far, 7);
+        b.def_var(both, v);
+        let c = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, v, 1 << 62);
+        b.ins().brif(c, found, on);
+        b.switch_to_block(on);
+        either(b, t, 1, inside, t, params[2]);
+        let v = b.use_var(inside);
+        add_to(b, sum, v);
+        let less = b.ins().iadd_imm_s(t, -1);
+        b.def_var(left, less);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(more, turn, again);
+        b.switch_to_block(again);
+        let so_far = b.use_var(sum);
+        let v = b.ins().imul_imm_s(so_far, 5);
+        b.def_var(both, v);
+        let less = b.use_var(turns);
+        let less = b.ins().iadd_imm_s(less, -1);
+        b.def_var(turns, less);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, less, 0);
+        b.ins().brif(more, around, out);
+        b.switch_to_block(found);
+        let v = b.use_var(both);
+        b.ins().return_(&[v]);
+        b.switch_to_block(out);
+        let all = b.use_var(sum);
+        b.ins().return_(&[all]);
+    }));
+    all
 }
 
 /// How many of [`by_hand`]'s units [`short_lives`] makes, the last ones.
@@ -1797,9 +2058,9 @@ fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Vari
 /// x86-64's cold code is laid small: a run of it that is there often is
 /// there once, and called (`flint::tight`). A short run is not: cold code comes
 /// back, a typed list's records that way for every element, and a call and a
-/// return for a few instructions are what it waits for then. How long a run has to be
-/// is held where runs are found. Here four ways aside, short ones and long ones, in a
-/// loop and outside of one, do what the IR says whether they are called or not.
+/// return for a few instructions are what it waits for then. So the same four ways
+/// aside are one run that is called or are not, by how long they are, in a loop as
+/// outside of one, and all of them do what the IR says.
 #[test]
 fn a_short_run_of_cold_code_is_not_called() {
     let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
@@ -1837,14 +2098,16 @@ fn a_short_run_of_cold_code_is_not_called() {
         })
     };
     // Whatever machine this is: the code that is looked at is x86-64's.
-    for of in [&straight as &dyn Fn(usize) -> Function, &looped] {
-        assert!(
-            crate::flint::runs_below(&of(10)) > 0,
-            "a long one is called"
-        );
-    }
-    let units = [0, 1, 10].map(|more| [straight(more), looped(more)]);
-    let units = units.into_iter().flatten();
+    let least = |of: &dyn Fn(usize) -> Function| {
+        let called = (0..20).find(|more| crate::flint::runs_below(&of(*more)) > 0);
+        called.expect("some length is called")
+    };
+    let (one, other) = (least(&straight), least(&looped));
+    assert!(
+        one > 0 && other > 0,
+        "a short one is called: {one}, {other}"
+    );
+    let units = [straight(0), straight(one), looped(0), looped(other)];
     let units = units.map(|f| vec![f, called.clone()]);
     let units = units.into_iter().enumerate();
     let units = units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
@@ -1901,6 +2164,23 @@ fn straight_code_in_registers_does_what_the_ir_says() {
     crate::flint::with_registers_everywhere(|| does_what_the_ir_says(&flint()));
 }
 
+/// The same with a register borrowed from the caller wherever the others run
+/// out, and not only where that pays. Random functions do run out of them in
+/// code that is in no loop: else nothing of it would be looked at here.
+#[test]
+fn registers_borrowed_at_once_do_what_the_ir_says() {
+    let run = || does_what_the_ir_says(&flint());
+    let ((), (ran_out, borrowed)) = crate::flint::with_registers_borrowed_at_once(run);
+    println!("registers ran out {ran_out} times outside of loops, and {borrowed} were borrowed");
+    if Arch::host() == Some(Arch::X86_64) {
+        let units = number("CIG_IR_UNITS", 400) as usize;
+        assert!(
+            ran_out > units / 2 && borrowed > units / 4,
+            "{ran_out}, {borrowed}"
+        );
+    }
+}
+
 /// Flint refuses no function, for either machine: both are asked whichever
 /// one this is, because a refusal comes while the code is made and nothing of
 /// it has to run. What it makes is held to the IR above, for the machine the
@@ -1912,6 +2192,13 @@ fn flint_makes_every_unit_for_both_machines() {
     let all = || {
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let flint = crate::flint::Flint::new(arch);
+            for (n, unit) in by_hand().iter().enumerate() {
+                for (at, f) in unit.iter().enumerate() {
+                    if let Err(what) = flint.compile(f) {
+                        panic!("{arch:?}, by hand {n}, function {at}: {what}");
+                    }
+                }
+            }
             for n in from..from + units {
                 for (at, f) in random::unit(n).iter().enumerate() {
                     if let Err(what) = flint.compile(f) {
@@ -1923,6 +2210,7 @@ fn flint_makes_every_unit_for_both_machines() {
     };
     all();
     crate::flint::with_registers_everywhere(all);
+    crate::flint::with_registers_borrowed_at_once(all);
 }
 
 /// For a person who looks for a defect: unit `CIG_IR_FROM`, its steps, and
@@ -1962,7 +2250,8 @@ fn unit_with(number: u64, less: &str) -> Option<Vec<Function>> {
 
 /// The same of a unit that Flint gets wrong, made as small as it
 /// can be with the difference still there. Wrong code may do anything, so
-/// each try is a process of its own.
+/// each try is a process of its own. With `CIG_IR_STRAIGHT` every variable of
+/// the code in no loop has a register, as in one of the runs above.
 #[test]
 #[ignore = "makes one unit small"]
 fn a_unit_is_made_small() {
@@ -1972,9 +2261,23 @@ fn a_unit_is_made_small() {
         let Some(unit) = unit_with(number, &less) else {
             return println!("NONE");
         };
-        match hold_these(&own, [(number, unit)].into_iter()) {
-            Err(what) if !what.contains("is none") => println!("DIFFERS"),
-            _ => println!("NONE"),
+        // What a called function gives goes by where the arena lies, so there
+        // is more than one of each unit to try, each at another place.
+        let held = |n: usize| {
+            std::mem::forget(vec![0u8; 4096 + 16 * n]);
+            let unit = [(number, unit.clone())].into_iter();
+            match std::env::var_os("CIG_IR_STRAIGHT") {
+                Some(_) => crate::flint::with_registers_everywhere(|| hold_these(&own, unit)),
+                None => hold_these(&own, unit),
+            }
+        };
+        let differs = |held: Result<Seen, String>| match held {
+            Err(what) => !what.contains("is none"),
+            Ok(_) => false,
+        };
+        match (0..100).map(held).any(differs) {
+            true => println!("DIFFERS"),
+            false => println!("NONE"),
         }
         return;
     }
@@ -2024,7 +2327,11 @@ fn a_unit_is_made_small() {
             break;
         }
     }
-    show(number, &unit_with(number, &less).expect("a unit"));
+    let unit = unit_with(number, &less).expect("a unit");
+    match std::env::var_os("CIG_IR_STRAIGHT") {
+        Some(_) => crate::flint::with_registers_everywhere(|| show(number, &unit)),
+        None => show(number, &unit),
+    }
     println!("{LESS}={less}");
 }
 

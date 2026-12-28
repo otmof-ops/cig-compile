@@ -4,13 +4,18 @@
 //! x86-64's code for a function, in one pass from its first block to its
 //! last (decision 0011, section 4).
 //!
-//! **Where things are.** A variable has a home, a word of the frame, and
-//! what is written to it is written there. A value lives in a register for
-//! as long as what the registers hold is known: from its making on along
-//! every block that has one way in ([`Known::from`]). Behind a block that
-//! two ways lead to nothing is known, and a value used there has a home too
-//! ([`Known::far`]). A register that holds what a variable does is known as
-//! well, so that a variable is not loaded twice.
+//! **Where things are.** A value lives in a register for as long as what the
+//! registers hold is known: from its making on along every block that has one
+//! way in ([`Known::from`]). Behind a block that two ways lead to nothing is
+//! known, and a value used there has a home as well, a word of the frame
+//! ([`Known::far`]). A variable always has one. What is loaded of it stays in
+//! its register for as long as that is known, so that it is not loaded twice.
+//!
+//! **A variable's home may be behind.** What is written to a variable stays in
+//! the register it is in ([`Word`]). It goes home where that register is
+//! needed for something else or a call may use it, and on a way to a block
+//! where nothing is known: there every variable that is asked for is at home.
+//! What is written over before that, or asked for no more, is never stored.
 //!
 //! **A way aside costs the way that runs nothing.** Most of what cig does is
 //! a question and a cold block for the answer that hardly ever comes, which
@@ -27,6 +32,20 @@
 //! to, or, where neither is that way's alone, in a few instructions of its
 //! own that lie aside.
 //!
+//! **The caller's registers.** A call leaves five registers as they were, so
+//! they are the caller's. Each is borrowed where it is needed: what the caller
+//! had in it goes home there, and is brought back where the function returns.
+//! A loop needs those that its variables have, from before its first turn on.
+//! Code that runs in no loop borrows one where the other eight run out, if
+//! what would be given up for it costs as much, a store and a load
+//! ([`Making::given_up`]). How many are borrowed is part of what is known, so
+//! a way that needs none saves none, and a way out brings back those alone
+//! that were borrowed on the way to it. A block where nothing is known has a
+//! number of its own ([`Lent::levels`]).
+//!
+//! **What is given up** where registers run out is what the way that runs asks
+//! for last ([`super::later`]).
+//!
 //! **What is not done.** A constant is part of the instruction that uses it.
 //! A comparison is made where it is asked about, when that is the next thing
 //! that is done, so that its answer stays in the flags. What nobody uses is
@@ -37,9 +56,9 @@
 //! came on the stack above. A call finds `RSP` on an address that sixteen
 //! divides, with its arguments from there on up.
 //!
-//! No value lives over a call in a register, because the registers values
-//! have are the ones a call may use too. (A function that keeps every register
-//! saves them all first.)
+//! Over a call things live in borrowed registers and at home. The others are
+//! ones a call may use too. (A function that keeps every register saves them
+//! all first, and borrows none but for its loops.)
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -47,7 +66,8 @@ use std::ops::Range;
 use super::at_once::in_order;
 use super::fold::folded;
 use super::known::{Known, Same};
-use super::loops::{together, Any, Machine, Regions};
+use super::later::{Later, NEVER};
+use super::loops::{together, Any, Machine, Region, Regions};
 use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
@@ -58,6 +78,7 @@ use crate::ir::{
 
 /// The general registers values live in, but for those a region gave to
 /// variables, which are among the last ones. A call may use each of them.
+/// Behind them come those that are borrowed ([`Lent`]).
 const GENERAL: [Reg; 8] = [
     Reg::RAX,
     Reg::RCX,
@@ -72,10 +93,21 @@ const GENERAL: [Reg; 8] = [
 /// How many float registers values live in, from the first on.
 const FLOATS: u8 = 15;
 
+/// Both kinds as sets of registers, a bit each.
+const GENERAL_SET: u32 = {
+    let (mut set, mut n) = (0, 0);
+    while n < GENERAL.len() {
+        set |= 1 << GENERAL[n].0;
+        n += 1;
+    }
+    set
+};
+const FLOAT_SET: u32 = ((1 << FLOATS) - 1) << 16;
+
 /// The registers a loop's variables may have ([`super::loops`]): `RBX` and
-/// `R12` to `R15`, which a call leaves as they were; the last three of the
-/// ones values live in; and of the float registers, of which a call leaves
-/// none, the last ten.
+/// `R12` to `R15`, which a call leaves as they were, so that they have to be
+/// borrowed; the last three of the ones values live in; and of the float
+/// registers, of which a call leaves none, the last ten.
 pub(super) const MACHINE: Machine = Machine {
     kept: &[3, 12, 13, 14, 15],
     lost: &[10, 9, 8],
@@ -98,6 +130,16 @@ fn any(x: Xmm) -> Any {
     16 + x.0
 }
 
+/// The first register of a set. One that a call may use comes before one that
+/// it leaves as it was.
+fn first_of(set: u32) -> Option<Any> {
+    let own = match set & GENERAL_SET {
+        0 => set,
+        own => own,
+    };
+    (own != 0).then(|| own.trailing_zeros() as Any)
+}
+
 /// Where a value is that has no register.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum At {
@@ -117,29 +159,68 @@ struct Entry {
     /// Once it has one, the home has it too. One that is far has its own for
     /// the whole function, and none here.
     home: i32,
-    /// The place of the block that gave it that one.
+    /// That home was nobody's before.
+    fresh: bool,
+    /// The place of the block since when it has that home, or is what a
+    /// variable holds that it was not read of.
     since: usize,
 }
 
 impl Entry {
     fn new(v: Value, at: At) -> Entry {
-        let (home, since) = (0, 0);
-        Entry { v, at, home, since }
+        let (home, fresh, since) = (0, false, 0);
+        Entry {
+            v,
+            at,
+            home,
+            fresh,
+            since,
+        }
     }
+}
+
+/// A variable's word that a register has.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Word {
+    var: Variable,
+    r: Any,
+    /// The variable's home does not have it.
+    behind: bool,
 }
 
 /// What is known where code is being made.
 #[derive(Clone, Default, Debug)]
 struct State {
     values: Vec<Entry>,
-    /// The variables whose home a register has the word of.
-    variables: Vec<(Variable, Any)>,
+    /// The variables that have no register of their own here, and that some
+    /// register has the word of. Any other's is at home.
+    words: Vec<Word>,
     /// How many of the values each register has.
     count: [u8; 32],
     /// The words of the frame that nothing has here. On another way they may
     /// be some value's: the two do not run one after the other but past a
     /// block that knows of neither.
     free: Vec<i32>,
+    /// How many of [`Making::lent`] are borrowed here: what the caller had in
+    /// them lies at home.
+    borrowed: usize,
+    /// The variables whose word may not be where [`Making::variable`] says: it
+    /// was let go of, or a call or another variable got the variable's
+    /// register, or nobody asked for it where the block began. A write ends
+    /// that, wherever the word goes. For the tests' books alone.
+    #[cfg(test)]
+    lost: Vec<Variable>,
+}
+
+/// What lies ahead of the code that is being made, for whoever asks what is
+/// still asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ahead {
+    /// The block from the step with that number on, or nothing of it any more,
+    /// and all that it leads to.
+    Rest(Block, Option<usize>),
+    /// The block that a way leads to, from its first step on.
+    Start(Block),
 }
 
 /// A place as an instruction takes it.
@@ -186,8 +267,9 @@ enum To {
     Across(usize, Block),
     /// By way of [`Making::back`]'s one of that number.
     Back(usize),
-    /// Out of the function, by the one way out for all.
-    Out,
+    /// Out of the function, by the one way out for all that have so many
+    /// registers to give back.
+    Out(usize),
 }
 
 /// What cannot be: a function the checker would not pass, or a defect here.
@@ -204,6 +286,10 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         false => Regions::apart(f, &known, &MACHINE),
     };
     known.connect(f, |a, b| regions.of[a.index()] == regions.of[b.index()]);
+    let own = |region: &Region| region.kept.iter().fold(0, |set, (_, r)| set | 1 << r);
+    let own_of: Vec<u32> = regions.all.iter().map(own).collect();
+    let lent = Lent::of(f, &known, &regions.of, &own_of);
+    let first = known.order[0];
     let blocks = f.blocks();
     let mut making = Making {
         f,
@@ -231,10 +317,17 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         words: Cell::new(0),
         freed: Vec::new(),
         saved: Vec::new(),
+        homes_of_lent: [0; MACHINE.kept.len()],
+        lent,
+        borrows: false,
+        ahead: Ahead::Start(first),
+        made: 0,
+        later: None,
+        own_of,
         aside: 0,
         out: 0,
         jumps: Vec::new(),
-        left_at: None,
+        left_at: [None; MACHINE.kept.len() + 1],
         cold: None,
         cuts: Vec::new(),
         may: May::Run,
@@ -244,8 +337,14 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         tables: Vec::new(),
         calls: Vec::new(),
         faults: Vec::new(),
+        #[cfg(test)]
+        wrong: Default::default(),
     };
     making.function()?;
+    #[cfg(test)]
+    if let Some(what) = making.wrong.take() {
+        return Err(what);
+    }
     #[cfg(test)]
     tests::BELOW.set(making.below);
     Ok(Made {
@@ -258,6 +357,60 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         faults: making.faults,
         second: None,
     })
+}
+
+/// The registers that are borrowed, and how many of them where.
+struct Lent {
+    /// In the order they are borrowed in: first those that the code in no loop
+    /// has for its variables, from the function's beginning on, then those that
+    /// a loop has.
+    order: [Any; MACHINE.kept.len()],
+    /// The first so many of them for each number, a bit each.
+    sets: [u32; MACHINE.kept.len() + 1],
+    /// For each region how many have to be for what its variables have.
+    needs: Vec<usize>,
+    /// For each block how many are where it begins and nothing is known: what
+    /// its own region needs, or the most that one needs which can be reached
+    /// from it. So no way gives one back that a loop further on needs, and one
+    /// that comes to no loop borrows none for it.
+    levels: Vec<usize>,
+}
+
+impl Lent {
+    /// `of` says of each block its region, and `own_of` of each region the
+    /// registers its variables have.
+    fn of(f: &Function, known: &Known, of: &[usize], own_of: &[u32]) -> Lent {
+        let some = own_of.iter().fold(0, |all, own| all | own);
+        let mut order = [0; MACHINE.kept.len()];
+        order.copy_from_slice(MACHINE.kept);
+        order.sort_by_key(|r| (own_of[0] >> r & 1 == 0, some >> r & 1 == 0));
+        let mut sets = [0; MACHINE.kept.len() + 1];
+        for (n, r) in order.iter().enumerate() {
+            sets[n + 1] = sets[n] | 1 << r;
+        }
+        let need = |own: &u32| {
+            let last = order.iter().rposition(|r| own >> r & 1 != 0);
+            last.map_or(0, |n| n + 1)
+        };
+        let needs: Vec<usize> = own_of.iter().map(need).collect();
+        let mut levels: Vec<usize> = of.iter().map(|region| needs[*region]).collect();
+        let mut changed = needs.iter().any(|n| *n != needs[0]);
+        while std::mem::take(&mut changed) {
+            for block in known.order.iter().rev() {
+                let own = levels[block.index()];
+                let mut most = own;
+                known.each_way(f, *block, |to| most = most.max(levels[to.index()]));
+                levels[block.index()] = most;
+                changed |= most > own;
+            }
+        }
+        Lent {
+            order,
+            sets,
+            needs,
+            levels,
+        }
+    }
 }
 
 struct Making<'a> {
@@ -279,6 +432,8 @@ struct Making<'a> {
     /// that is being made.
     regions: Regions,
     region: usize,
+    /// For each region the registers its variables have, a bit each.
+    own_of: Vec<u32>,
     /// The register the next step puts what this one makes in, if it may be
     /// written to at once.
     wanted: Option<Any>,
@@ -317,14 +472,26 @@ struct Making<'a> {
     aside: i32,
     /// Where the caller's registers lie, in a function that keeps them.
     saved: Vec<(Any, i32)>,
+    /// The registers that are borrowed, and the homes of what the caller had in
+    /// them: zero until somebody asks.
+    lent: Lent,
+    homes_of_lent: [i32; MACHINE.kept.len()],
+    /// Whether one may be borrowed here because the others ran out.
+    borrows: bool,
+    ahead: Ahead,
+    /// How many steps of the code that runs were made, and when the others ask
+    /// for what, once somebody wanted to know.
+    made: u32,
+    later: Option<Later>,
     /// The most bytes of arguments a call has on the stack.
     out: i32,
     starts: Vec<usize>,
     /// Where four bytes lie that say how far away a block is.
     jumps: Vec<(usize, To)>,
     tables: Vec<(usize, Vec<To>)>,
-    /// Where the way out of the function lies, once there is one.
-    left_at: Option<usize>,
+    /// Where the way out of the function lies, once there is one, for each
+    /// number of registers that are still to be given back.
+    left_at: [Option<usize>; MACHINE.kept.len() + 1],
     /// Where the code begins that hardly ever runs. For [`super::tight`]:
     /// where in it something begins, whether that may be in a run that is
     /// called, and where it does not go on.
@@ -338,6 +505,9 @@ struct Making<'a> {
     below: usize,
     calls: Vec<Call>,
     faults: Vec<Fault>,
+    /// What the books found first.
+    #[cfg(test)]
+    wrong: std::cell::RefCell<Option<Defect>>,
 }
 
 fn home(at: i32) -> Mem {
@@ -458,13 +628,7 @@ impl Making<'_> {
                 self.store_any(home(at), r);
             }
         }
-        for r in MACHINE.kept.iter().copied() {
-            if self.regions.all.iter().any(|region| region.has(r)) {
-                let at = self.room(1);
-                self.saved.push((r, at));
-                self.store_any(home(at), r);
-            }
-        }
+        self.borrow_to(self.lent.needs[0]);
         for var in self.known.zero.clone() {
             let at = self.home_of_variable(var);
             self.asm.store_i(Size::Q, at, 0);
@@ -558,7 +722,7 @@ impl Making<'_> {
             across.push((to, self.asm.code.len()));
             self.turns = region != 0 || self.regions.of[block.index()] != 0;
             self.cut(May::Run);
-            self.state = State::default();
+            self.state = self.nothing_known(block);
             self.region = region;
             self.held = 0;
             self.cross(block)?;
@@ -573,11 +737,11 @@ impl Making<'_> {
             for v in &self.known.needs[block.index()] {
                 self.beyond[v.index()] = self.stamp;
             }
-            self.cross(block)?;
-            self.meet(block)?;
+            self.arrive(block)?;
             self.jump(To::Block(block));
         }
-        across.extend(self.left_at.map(|at| (To::Out, at)));
+        let outs = self.left_at.iter().enumerate();
+        across.extend(outs.filter_map(|(n, at)| at.map(|at| (To::Out(n), at))));
         // Every place has a number: the blocks theirs, and the others behind.
         let blocks = self.starts.len();
         let label = |to: &To| match to {
@@ -666,13 +830,22 @@ impl Making<'_> {
     }
 
     fn variable(&self, var: Variable) -> Place {
+        #[cfg(test)]
+        self.asks(!self.state.lost.contains(&var), || {
+            format!("{var:?} is asked for, which is lost here")
+        });
         if let Some(r) = self.kept(var) {
             return register(r);
         }
-        match self.state.variables.iter().find(|(x, _)| *x == var) {
-            Some((_, r)) => register(*r),
+        match self.word(var) {
+            Some(word) => register(word.r),
             None => Place::Mem(self.home_of_variable(var)),
         }
+    }
+
+    /// The variable's word, where a register that is not its own has it.
+    fn word(&self, var: Variable) -> Option<&Word> {
+        self.state.words.iter().find(|word| word.var == var)
     }
 
     fn place(&self, v: Value) -> Result<Place, Defect> {
@@ -714,12 +887,12 @@ impl Making<'_> {
     }
 
     fn holds_variable(&self, r: Any) -> bool {
-        self.state.variables.iter().any(|(_, x)| *x == r) || self.is_kept(r)
+        self.state.words.iter().any(|word| word.r == r) || self.is_kept(r)
     }
 
     /// Whether the register is a variable's for the whole region.
     fn is_kept(&self, r: Any) -> bool {
-        self.regions.all[self.region].has(r)
+        self.own_of[self.region] >> r & 1 != 0
     }
 
     fn hold(&mut self, r: Any) {
@@ -764,59 +937,268 @@ impl Making<'_> {
         }
     }
 
-    /// Nothing is known any more to be in the register. A value that is
-    /// still needed goes home.
+    /// Whether what the variable holds is asked for from here on.
+    fn is_asked(&self, var: Variable) -> bool {
+        match self.ahead {
+            Ahead::Rest(block, after) => self.needed_after(after, block, var),
+            Ahead::Start(block) => {
+                let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
+                self.known.is_live(block, var) || self.state.values.iter().any(is)
+            }
+        }
+    }
+
+    /// Whether the value lies in the frame as well.
+    fn is_at_home(&self, entry: &Entry) -> bool {
+        entry.home != 0 || self.homes[entry.v.index()] != 0
+    }
+
+    /// The variable's home gets its word.
+    fn go_home(&mut self, word: Word) {
+        self.part();
+        self.store_any(self.home_of_variable(word.var), word.r);
+        self.part();
+    }
+
+    /// Nothing is known any more to be in the register. What is still asked
+    /// for goes home, and only once where a value is a variable's word too: it
+    /// is what the variable holds then.
     fn give_up(&mut self, r: Any) {
-        self.state.variables.retain(|(_, x)| *x != r);
+        let own = |e: &Entry| e.at == At::Register(r) && self.left(e.v) > 0;
+        let alone = |e: &Entry| own(e) && !self.is_at_home(e);
+        let has_none = self.state.values.iter().any(alone);
+        let mut its = None;
+        for n in 0..self.state.words.len() {
+            let word = self.state.words[n];
+            if word.r != r {
+                continue;
+            }
+            if word.behind {
+                // Its home is left as it is where nobody asks for the word any more.
+                if !self.is_asked(word.var) && (!has_none || its.is_some()) {
+                    #[cfg(test)]
+                    self.state.lost.push(word.var);
+                    continue;
+                }
+                self.go_home(word);
+            }
+            its = Some(word.var);
+        }
+        self.state.words.retain(|word| word.r != r);
         for n in 0..self.state.values.len() {
             let entry = self.state.values[n];
             if entry.at != At::Register(r) {
                 continue;
             }
-            let v = entry.v;
-            if entry.home == 0 && self.homes[v.index()] == 0 && self.left(v) > 0 {
-                let at = self.state.free.pop().unwrap_or_else(|| self.room(1));
-                self.part();
-                self.store_any(home(at), r);
-                self.part();
-                self.state.values[n].home = at;
-                self.state.values[n].since = self.now;
-            }
             self.state.values[n].at = At::Home;
+            if self.is_at_home(&entry) || self.left(entry.v) == 0 {
+                continue;
+            }
+            if let Some(var) = its {
+                self.state.values[n].at = At::Variable(var);
+                self.state.values[n].since = self.now;
+                continue;
+            }
+            let old = self.state.free.pop();
+            let at = old.unwrap_or_else(|| self.room(1));
+            self.part();
+            self.store_any(home(at), r);
+            self.part();
+            self.state.values[n].home = at;
+            self.state.values[n].fresh = old.is_none();
+            self.state.values[n].since = self.now;
         }
         self.state.count[r as usize] = 0;
     }
 
+    /// What the one register has is in the other, which has nothing.
+    fn shift(&mut self, from: Any, to: Any) {
+        self.asm.mov(Reg(to), Reg(from));
+        for entry in &mut self.state.values {
+            if entry.at == At::Register(from) {
+                entry.at = At::Register(to);
+            }
+        }
+        for word in &mut self.state.words {
+            if word.r == from {
+                word.r = to;
+            }
+        }
+        self.state.count[to as usize] = self.state.count[from as usize];
+        self.state.count[from as usize] = 0;
+    }
+
+    /// The registers that values and variables' words may be in here: none that
+    /// is a variable's own.
+    fn free_ones(&self, float: bool) -> u32 {
+        let all = match float {
+            true => FLOAT_SET,
+            false => GENERAL_SET | self.lent.sets[self.state.borrowed],
+        };
+        all & !self.own_of[self.region]
+    }
+
+    /// The registers that have a value, and those that have a variable's word.
+    fn full_ones(&self) -> (u32, u32) {
+        let values = self.state.values.iter().fold(0, |set, e| match e.at {
+            At::Register(r) => set | 1 << r,
+            _ => set,
+        });
+        let words = self.state.words.iter();
+        (values, words.fold(0, |set, word| set | 1 << word.r))
+    }
+
+    /// The register that is borrowed as the one with that number, and where
+    /// what the caller had in it lies. The code that brings it back may be made
+    /// before the code that borrows it.
+    fn lent(&mut self, n: usize) -> (Any, i32) {
+        if self.homes_of_lent[n] == 0 {
+            self.homes_of_lent[n] = self.room(1);
+        }
+        (self.lent.order[n], self.homes_of_lent[n])
+    }
+
+    /// Borrow registers until it is so many: what the caller had in each goes
+    /// home.
+    fn borrow_to(&mut self, count: usize) {
+        while self.state.borrowed < count {
+            let (r, at) = self.lent(self.state.borrowed);
+            self.part();
+            self.store_any(home(at), r);
+            self.part();
+            self.state.borrowed += 1;
+        }
+    }
+
+    /// Give registers back until so many are borrowed. Nobody asks for what is
+    /// in them any more.
+    fn give_back_to(&mut self, count: usize) {
+        while self.state.borrowed > count {
+            self.state.borrowed -= 1;
+            let (r, at) = self.lent(self.state.borrowed);
+            self.state.words.retain(|word| word.r != r);
+            self.state
+                .values
+                .retain(|entry| entry.at != At::Register(r));
+            self.state.count[r as usize] = 0;
+            self.part();
+            self.asm.load(Size::Q, Reg(r), home(at));
+        }
+    }
+
+    /// What a block begins with where nothing is known.
+    fn nothing_known(&self, block: Block) -> State {
+        State {
+            borrowed: self.lent.levels[block.index()],
+            ..State::default()
+        }
+    }
+
     /// A register to write to, that the instruction in hand has not.
     fn free(&mut self, float: bool) -> Result<Any, Defect> {
-        let own = |n: usize| match float {
-            true => any(Xmm(n as u8)),
-            false => GENERAL[n].0,
-        };
-        let many = if float {
-            FLOATS as usize
-        } else {
-            GENERAL.len()
-        };
-        let may = |this: &Self, r: Any| !this.held(r) && !this.is_kept(r);
-        let open = |this: &Self, r: Any| may(this, r) && this.state.count[r as usize] == 0;
-        let found = (0..many)
-            .map(own)
-            .find(|r| open(self, *r) && !self.holds_variable(*r));
-        let found = found.or_else(|| (0..many).map(own).find(|r| open(self, *r)));
-        let r = match found {
+        let own = self.free_ones(float) & !self.held;
+        let (values, words) = self.full_ones();
+        let open = own & !values;
+        if let Some(r) = first_of(open & !words) {
+            self.hold(r);
+            return Ok(r);
+        }
+        // One whose words are at home, or nobody's any more.
+        let r = match first_of(open & !self.lost_with(open)) {
             Some(r) => r,
-            None => {
-                let mut turns = (0..many).map(|n| own((self.turn + n) % many));
-                let r = turns.find(|r| may(self, *r));
-                let r = r.ok_or("an instruction has every register")?;
-                self.turn += 1;
-                r
-            }
+            None => self
+                .given_up(own)
+                .ok_or("an instruction has every register")?,
         };
         self.give_up(r);
         self.hold(r);
         Ok(r)
+    }
+
+    /// Those of the registers that have a variable's word which is asked for
+    /// and is nowhere else.
+    fn lost_with(&self, of: u32) -> u32 {
+        let words = self.state.words.iter();
+        let lost = words.filter(|word| of >> word.r & 1 != 0 && word.behind);
+        let lost = lost.filter(|word| self.is_asked(word.var));
+        lost.fold(0, |set, word| set | 1 << word.r)
+    }
+
+    /// Of these registers, which all have something, the one that is given up.
+    ///
+    /// It is the one whose content is asked for last on the way that runs. If
+    /// that is never, it costs no load, and a content that is at home costs no
+    /// store either. Where it costs both, one that is borrowed costs no more:
+    /// what the caller has in it is stored here and loaded where the function
+    /// returns, and until then there is one more. Code that hardly ever runs
+    /// borrows none, and takes them by turns.
+    fn given_up(&mut self, own: u32) -> Option<Any> {
+        let mut store = self.lost_with(own);
+        let at_home = self.state.words.iter().filter(|word| !word.behind);
+        let at_home = at_home.fold(0, |set, word| set | 1 << word.r);
+        for entry in &self.state.values {
+            if let At::Register(r) = entry.at {
+                if !self.is_at_home(entry) {
+                    store |= 1 << r & !at_home;
+                }
+            }
+        }
+        let next = self.asked_next();
+        let turns = (0..32).rev().map(|n| (self.turn + n) % 32);
+        let turns = turns.filter(|r| own >> r & 1 != 0);
+        // The first one of the best.
+        let r = turns.max_by_key(|r| (next[*r], store >> r & 1 == 0))?;
+        let borrowed = self.state.borrowed;
+        let costs_both = store >> r & 1 != 0 && next[r] != NEVER;
+        #[cfg(test)]
+        let costs_both = costs_both || tests::AT_ONCE.get();
+        let borrows = costs_both && self.borrows && r < 16 && borrowed < self.lent.order.len();
+        #[cfg(test)]
+        if self.borrows && r < 16 {
+            let (full, more) = tests::RAN_OUT.get();
+            tests::RAN_OUT.set((full + 1, more + usize::from(borrows)));
+        }
+        if borrows {
+            self.borrow_to(borrowed + 1);
+            return Some(self.lent.order[borrowed]);
+        }
+        self.turn = r + 1;
+        Some(r as Any)
+    }
+
+    /// For each register when the way that runs asks for what it has.
+    fn asked_next(&mut self) -> [u32; 32] {
+        let mut next = [NEVER; 32];
+        if !self.runs() {
+            return next;
+        }
+        let later = self
+            .later
+            .get_or_insert_with(|| Later::of(self.f, &self.known));
+        for word in &self.state.words {
+            let next = &mut next[word.r as usize];
+            *next = later.of_variable(word.var, self.made).min(*next);
+        }
+        for entry in &self.state.values {
+            let r = match entry.at {
+                At::Register(r) => Some(r),
+                At::Variable(var) => {
+                    let word = self.state.words.iter().find(|word| word.var == var);
+                    word.map(|word| word.r)
+                }
+                At::Home => None,
+            };
+            if let Some(r) = r {
+                let next = &mut next[r as usize];
+                *next = later.of_value(entry.v, self.made).min(*next);
+            }
+        }
+        next
+    }
+
+    /// Whether what is being made is code that runs.
+    fn runs(&self) -> bool {
+        matches!(self.ahead, Ahead::Rest(block, _) if !self.f.is_cold(block))
     }
 
     fn free_reg(&mut self) -> Result<Reg, Defect> {
@@ -865,7 +1247,8 @@ impl Making<'_> {
     /// `v` was just loaded to a register.
     fn learn(&mut self, v: Value, r: Any) {
         if let Some(var) = self.variable_of(v) {
-            return self.state.variables.push((var, r));
+            let behind = false;
+            return self.state.words.push(Word { var, r, behind });
         }
         self.state.count[r as usize] += 1;
         let at = At::Register(r);
@@ -1055,7 +1438,7 @@ impl Making<'_> {
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
-            (self.state, self.region) = there.unwrap_or_else(|| (State::default(), own));
+            (self.state, self.region) = there.unwrap_or_else(|| (self.nothing_known(block), own));
             // What was needed on another way than this.
             for n in (0..self.state.values.len()).rev() {
                 let entry = self.state.values[n];
@@ -1072,6 +1455,10 @@ impl Making<'_> {
             self.count_uses(block);
             self.cross(block)?;
         }
+        #[cfg(test)]
+        self.lose_the_others(block);
+        let runs = !self.f.is_cold(block);
+        self.borrows = runs && self.region == 0 && !self.f.signature.keeps_registers;
         let steps = self.f.steps_of(block);
         for at in steps.clone() {
             if self.known.idle[at] {
@@ -1082,6 +1469,8 @@ impl Making<'_> {
             self.state.free.append(&mut self.freed);
             let (step, makes) = self.f.step(at);
             let after = (at + 1..steps.end).find(|at| !self.known.idle[*at]);
+            self.ahead = Ahead::Rest(block, after);
+            self.made += u32::from(runs);
             self.wanted = self.wanted_by(step, &makes, after);
             let done = match step {
                 Step::Read(var) => self.read(*var, value(makes.start)),
@@ -1108,6 +1497,9 @@ impl Making<'_> {
     /// and by what comes of it at one in millions.
     #[cfg(test)]
     fn books_are_right(&self) -> Result<(), Defect> {
+        if let Some(what) = self.wrong.take() {
+            return Err(what);
+        }
         let values = &self.state.values;
         for (r, count) in self.state.count.iter().enumerate() {
             let is = |e: &&Entry| e.at == At::Register(r as Any);
@@ -1125,12 +1517,27 @@ impl Making<'_> {
                 return Err(format!("the word {word} is free and the home of {:?}", e.v));
             }
         }
+        for (n, word) in self.state.words.iter().enumerate() {
+            let var = word.var;
+            if self.state.words[..n].iter().any(|x| x.var == var) || self.kept(var).is_some() {
+                return Err(format!("{var:?} is in two registers"));
+            }
+            let r = word.r;
+            if self.free_ones(r >= 16) >> r & 1 == 0 {
+                return Err(format!("{var:?} is in {r}, which is not its to have"));
+            }
+        }
         for (n, e) in values.iter().enumerate() {
             if values[..n].iter().any(|x| x.v == e.v) {
                 return Err(format!("{:?} is there twice", e.v));
             }
             if self.left(e.v) == 0 {
                 return Err(format!("{:?} is kept, and nobody uses it", e.v));
+            }
+            if let At::Register(r) = e.at {
+                if self.free_ones(r >= 16) >> r & 1 == 0 && !self.is_kept(r) {
+                    return Err(format!("{:?} is in {r}, which is the caller's", e.v));
+                }
             }
             let At::Variable(var) = e.at else {
                 continue;
@@ -1145,6 +1552,23 @@ impl Making<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Where a block begins no variable is lost that is asked for from there on.
+    /// Each of the others is, if no register is known to have its word: another
+    /// way to the block may have left anything in its own one or at home.
+    #[cfg(test)]
+    fn lose_the_others(&mut self, block: Block) {
+        for var in (0..self.f.variables().len() as u32).map(crate::ir::variable) {
+            let lost = self.state.lost.contains(&var);
+            if self.is_asked_in(block, var, &self.state) {
+                self.asks(!lost, || {
+                    format!("{block:?} begins with {var:?}, which is lost here")
+                });
+            } else if !lost && self.word(var).is_none() {
+                self.state.lost.push(var);
+            }
+        }
     }
 
     /// Each use the block counted ([`Making::count_uses`]) is done at its end.
@@ -1208,20 +1632,27 @@ impl Making<'_> {
         if old == new {
             return Ok(());
         }
+        self.ahead = Ahead::Start(to);
+        self.borrow_to(self.lent.needs[new]);
         let (old, new) = (self.regions.all[old].clone(), self.regions.all[new].clone());
-        let needed = |this: &Self, var: Variable| {
-            let is = |e: &Entry| e.at == At::Variable(var) && this.left(e.v) > 0;
-            this.known.is_live(to, var) || this.state.values.iter().any(is)
-        };
         for (var, r) in &old.kept {
-            if new.register(*var).is_none() && old.stale.contains(var) && needed(self, *var) {
+            let is_behind = new.register(*var).is_none() && old.stale.contains(var);
+            if is_behind && self.is_asked(*var) {
                 self.store_any(self.home_of_variable(*var), *r);
+            }
+        }
+        // A variable goes from the register that has its word to its own, and
+        // home as well where the region takes its home to have it.
+        for word in self.state.words.clone() {
+            let there = new.register(word.var).is_some() && !new.stale.contains(&word.var);
+            if there && word.behind && self.is_asked(word.var) {
+                self.go_home(word);
             }
         }
         let mut moves = Vec::new();
         let mut asked = 0u64;
         for (var, r) in &new.kept {
-            if needed(self, *var) {
+            if self.is_asked(*var) {
                 // Of the variables that have one register there, one is
                 // asked for at the most.
                 if asked >> r & 1 != 0 {
@@ -1232,14 +1663,14 @@ impl Making<'_> {
                 moves.push((*r, self.variable(*var)));
             }
         }
-        // A value in a register that is a variable's from here on goes home.
+        self.state
+            .words
+            .retain(|word| new.register(word.var).is_none());
+        // What is in a register that is a variable's from here on goes home.
         for (_, r) in &new.kept {
             self.give_up(*r);
         }
         self.moves(moves)?;
-        self.state
-            .variables
-            .retain(|(var, _)| new.register(*var).is_none());
         self.region = self.regions.of[to.index()];
         Ok(())
     }
@@ -1260,10 +1691,17 @@ impl Making<'_> {
         if self.known.from[to.index()] == Some(block) {
             return To::Block(to);
         }
-        if self.known.rejoined[to.index()] {
-            if self.is_met(to) {
-                return To::Block(to);
+        #[cfg(test)]
+        self.can_meet(to);
+        let late = |word: &Word| word.behind && self.known.is_live(to, word.var);
+        let is_there = match self.known.rejoined[to.index()] {
+            true => self.is_met(to),
+            false => {
+                let level = self.lent.levels[to.index()];
+                self.state.borrowed == level && !self.state.words.iter().any(late)
             }
+        };
+        if !is_there {
             self.back.push((self.state.clone(), self.region, to));
             return To::Back(self.back.len() - 1);
         }
@@ -1271,6 +1709,35 @@ impl Making<'_> {
             true => To::Block(to),
             false => To::Across(self.region, to),
         }
+    }
+
+    /// What lies between here and a block that others lead to as well: all is
+    /// brought to where that one finds it. Where it knows of nothing that is
+    /// home, but for the variables its region has registers for.
+    fn arrive(&mut self, to: Block) -> Result<(), Defect> {
+        self.held = 0;
+        self.ahead = Ahead::Start(to);
+        #[cfg(test)]
+        self.can_meet(to);
+        if self.known.rejoined[to.index()] {
+            self.cross(to)?;
+            return self.meet(to);
+        }
+        let there = self.regions.of[to.index()];
+        for n in 0..self.state.words.len() {
+            let word = self.state.words[n];
+            if self.regions.all[there].register(word.var).is_none() {
+                if word.behind && self.known.is_live(to, word.var) {
+                    self.go_home(word);
+                }
+                self.state.words[n].behind = false;
+            }
+        }
+        let level = self.lent.levels[to.index()];
+        self.borrow_to(level);
+        self.cross(to)?;
+        self.give_back_to(level);
+        Ok(())
     }
 
     /// Say where a block that is rejoined finds what it needs: where it is
@@ -1283,6 +1750,9 @@ impl Making<'_> {
         let needs = self.known.needs[to.index()].clone();
         let mut state = State {
             free: self.state.free.clone(),
+            borrowed: self.state.borrowed,
+            #[cfg(test)]
+            lost: self.state.lost.clone(),
             ..State::default()
         };
         for entry in &self.state.values {
@@ -1306,14 +1776,33 @@ impl Making<'_> {
                 }
             };
             let entry = self.state.values[n];
-            let everywhere = entry.home != 0 && entry.since <= parted;
+            let before = entry.since <= parted;
+            let everywhere = entry.home != 0 && before;
+            // What became so on this way alone is so on all of them from the
+            // block on that they lead to.
             let mut new = Entry::new(v, entry.at);
+            new.since = match before {
+                true => entry.since,
+                false => self.known.place[to.index()],
+            };
             if everywhere {
-                (new.home, new.since) = (entry.home, entry.since);
+                (new.home, new.fresh) = (entry.home, entry.fresh);
             }
+            // What a variable holds is the same on all of the ways where none
+            // of them wrote it, and where each has it: it is asked for there.
+            let same =
+                |var: Variable| self.known.is_live(to, var) && !self.known.is_changed(to, var);
             match entry.at {
-                At::Register(_) => {}
-                At::Variable(var) if !self.known.is_changed(to, var) => {
+                // It is a variable's word as well, and one register does.
+                At::Register(r) => {
+                    let mut its = self.state.words.iter().filter(|word| word.r == r);
+                    if let Some(word) = its.find(|word| same(word.var)) {
+                        new.at = At::Variable(word.var);
+                        new.since = self.known.place[to.index()];
+                    }
+                }
+                // Or it was the variable's word before the ways parted.
+                At::Variable(var) if same(var) || before && !self.known.is_changed(to, var) => {
                     // Nor was a variable written that has its register here.
                     let region = &self.regions.all[self.region];
                     let kept = region.register(var).filter(|r| region.shares(*r));
@@ -1325,19 +1814,29 @@ impl Making<'_> {
                     }
                 }
                 At::Home if everywhere => {}
+                // No other way knows of a home that was nobody's when it got
+                // it, or it has the same there: each brings it home.
+                At::Home if entry.home != 0 && entry.fresh => {
+                    (new.home, new.fresh) = (entry.home, true);
+                }
                 _ => {
                     let from = self.place(v)?;
                     let float = self.f.type_of(v) == Type::F64;
                     if self.has_one_left(float) {
                         let r = self.free(float)?;
                         self.move_any(r, from)?;
-                        let n = self.entry(v).ok_or("a value that got lost")?;
-                        self.state.values[n].at = At::Register(r);
-                        self.state.count[r as usize] += 1;
                         new.at = At::Register(r);
+                        // Where the block's other ways lead it may still be
+                        // looked for as what the variable holds.
+                        if entry.at == At::Home {
+                            let n = self.entry(v).ok_or("a value that got lost")?;
+                            self.state.values[n].at = new.at;
+                            self.state.count[r as usize] += 1;
+                        }
                     } else {
                         new.home = self.room(1);
                         new.since = self.known.place[to.index()];
+                        new.fresh = true;
                         self.bring_home(new.home, from)?;
                         new.at = At::Home;
                     }
@@ -1349,26 +1848,35 @@ impl Making<'_> {
             state.values.push(new);
         }
         // A register that has a variable's word has it there too. A way aside
-        // that had another use for the register loads it again.
-        for (var, r) in &self.state.variables {
-            let is_taken = state.variables.iter().any(|(_, x)| x == r);
-            let is_free = state.count[*r as usize] == 0 && !is_taken;
-            if is_free && self.known.is_live(to, *var) {
-                state.variables.push((*var, *r));
-                // The next block that this end leads to may ask for a register.
-                self.held |= 1 << r;
+        // that had another use for the register loads it again. Where a value
+        // has the register, or another variable, the word is at home.
+        for n in 0..self.state.words.len() {
+            let word = self.state.words[n];
+            if !self.is_asked_in(to, word.var, &state) {
+                continue;
+            }
+            let is_taken = state.words.iter().any(|other| other.r == word.r);
+            if state.count[word.r as usize] == 0 && !is_taken {
+                state.words.push(word);
+                self.hold(word.r);
+            } else if word.behind {
+                self.go_home(word);
+                self.state.words[n].behind = false;
             }
         }
         Ok(state)
     }
 
+    /// Whether a block that begins with `state` asks for what the variable
+    /// holds, or a value there is that.
+    fn is_asked_in(&self, block: Block, var: Variable, state: &State) -> bool {
+        let is = |e: &Entry| e.at == At::Variable(var);
+        self.known.is_live(block, var) || state.values.iter().any(is)
+    }
+
     /// Whether there is a register to write to that nothing holds on to.
     fn has_one_left(&self, float: bool) -> bool {
-        let is = |r: Any| !self.held(r) && !self.is_kept(r);
-        match float {
-            true => (0..FLOATS).any(|n| is(any(Xmm(n)))),
-            false => GENERAL.iter().any(|r| is(r.0)),
-        }
+        self.free_ones(float) & !self.held != 0
     }
 
     /// Write to a word of the frame what is there or elsewhere.
@@ -1389,15 +1897,28 @@ impl Making<'_> {
         let fixed = self.fixed[to.index()].as_ref();
         self.region == self.regions.of[to.index()]
             && fixed.is_some_and(|fixed| {
-                fixed.values.iter().all(|entry| match entry.at {
+                let is_there = |entry: &Entry| match entry.at {
                     At::Register(r) => self.place(entry.v) == Ok(register(r)),
                     At::Home => self.is_home(entry),
                     At::Variable(_) => true,
-                }) && fixed
-                    .variables
-                    .iter()
-                    .all(|(var, r)| self.variable(*var) == register(*r))
+                };
+                let has = |word: &Word| self.word(word.var).is_some_and(|one| one.r == word.r);
+                fixed.borrowed == self.state.borrowed
+                    && fixed.values.iter().all(is_there)
+                    && fixed.words.iter().all(has)
+                    && self.late(to, fixed).next().is_none()
             })
+    }
+
+    /// The variables whose home is behind here and may not be where the block
+    /// that is rejoined begins.
+    fn late<'a>(&'a self, to: Block, fixed: &'a State) -> impl Iterator<Item = Word> + 'a {
+        let behind = self.state.words.iter().filter(|word| word.behind);
+        let late = behind.filter(move |word| {
+            let same = |other: &Word| other.var == word.var && other.behind;
+            self.is_asked_in(to, word.var, fixed) && !fixed.words.iter().any(same)
+        });
+        late.copied()
     }
 
     /// Bring what a block that is rejoined needs to where it finds it.
@@ -1405,6 +1926,9 @@ impl Making<'_> {
         let fixed = self.fixed[to.index()].clone();
         let fixed = fixed.ok_or("a way back to a block that was not made")?;
         // First what is written home: its register may be another one's next.
+        for word in self.late(to, &fixed).collect::<Vec<_>>() {
+            self.go_home(word);
+        }
         for entry in &fixed.values {
             if entry.at == At::Home && !self.is_home(entry) {
                 let from = self.place(entry.v)?;
@@ -1417,10 +1941,77 @@ impl Making<'_> {
                 moves.push((r, self.place(entry.v)?));
             }
         }
-        for (var, r) in &fixed.variables {
-            moves.push((*r, self.variable(*var)));
+        for word in &fixed.words {
+            moves.push((word.r, self.variable(word.var)));
         }
-        self.moves(moves)
+        // What is borrowed there and not here is the caller's until now, and
+        // what is borrowed here alone has to be it again.
+        self.borrow_to(fixed.borrowed);
+        self.moves(moves)?;
+        self.give_back_to(fixed.borrowed);
+        Ok(())
+    }
+
+    /// Something the books hold the pass to. What is not so is told behind the
+    /// step, or at the end ([`Making::wrong`]).
+    #[cfg(test)]
+    fn asks(&self, is: bool, what: impl FnOnce() -> Defect) {
+        if !is {
+            self.wrong.borrow_mut().get_or_insert_with(what);
+        }
+    }
+
+    /// What a block that others lead to as well takes to be so is so here, or can
+    /// be made so: a variable that is asked for there is not lost, a value it
+    /// takes for a variable's word is that, and a home it finds a value in is
+    /// no other value's here.
+    #[cfg(test)]
+    fn can_meet(&self, to: Block) {
+        let nothing = State::default();
+        let there = match self.known.rejoined[to.index()] {
+            true => self.fixed[to.index()].as_ref(),
+            false => Some(&nothing),
+        };
+        let Some(there) = there else { return };
+        for var in &self.state.lost {
+            let asked = self.is_asked_in(to, *var, there);
+            self.asks(!asked, || {
+                format!("{to:?} asks for {var:?}, which is lost here")
+            });
+        }
+        for entry in &there.values {
+            let v = entry.v;
+            let here = self.entry(v).map(|n| self.state.values[n]);
+            if let At::Variable(var) = entry.at {
+                let same = self.known.is_live(to, var) && !self.known.is_changed(to, var);
+                let is = here.is_some_and(|here| here.at == entry.at);
+                self.asks(same || is, || {
+                    format!("{to:?} takes {v:?} for {var:?}: {here:?}")
+                });
+            }
+            let needed = |e: &Entry| there.values.iter().any(|x| x.v == e.v);
+            let other = |e: &Entry| e.v != v && e.home == entry.home && needed(e);
+            let taken = entry.home != 0 && self.state.values.iter().any(other);
+            self.asks(!taken, || {
+                format!("{to:?} finds {v:?} where another one lies")
+            });
+        }
+    }
+
+    /// Where this block says of a block that others lead to as well what it finds
+    /// where, that is still so when it has said the same of the next one.
+    #[cfg(test)]
+    fn is_still_so(&self, to: Block) {
+        let there = self.fixed[to.index()].as_ref();
+        let Some(there) = there.filter(|_| self.known.rejoined[to.index()]) else {
+            return;
+        };
+        for word in &there.words {
+            let is = self.word(word.var).is_some_and(|one| one.r == word.r);
+            self.asks(is, || {
+                format!("{to:?} finds {:?} in {} no more", word.var, word.r)
+            });
+        }
     }
 
     /// Whether a value has the same home here.
@@ -1441,6 +2032,7 @@ impl Making<'_> {
                 self.used(*n);
             }
         }
+        self.borrows = false;
         // Moves from here on touch no flags, and the register that a table is
         // gone by stays as it is: it is read behind them. `SPARE` would not
         // do, some of them go through it.
@@ -1462,6 +2054,8 @@ impl Making<'_> {
                 self.there[to.index()] = Some((state, self.region));
             }
         }
+        #[cfg(test)]
+        on.iter().for_each(|to| self.is_still_so(*to));
         for to in on {
             if !self.known.rejoined[to.index()] {
                 self.there[to.index()] = Some((self.state.clone(), self.region));
@@ -1480,11 +2074,7 @@ impl Making<'_> {
         };
         if let Some(to) = last {
             if self.known.from[to.index()] != Some(block) {
-                self.held = 0;
-                self.cross(to)?;
-                if self.known.rejoined[to.index()] {
-                    self.meet(to)?;
-                }
+                self.arrive(to)?;
             }
             if Some(to) != next {
                 self.jump(To::Block(to));
@@ -1656,13 +2246,22 @@ impl Making<'_> {
                 _ => {}
             }
         }
-        // One way out for all, where it is long.
-        self.part();
-        if self.left_at.is_some() && self.saved.len() > 1 {
-            self.jump(To::Out);
-            return Ok(());
+        // One way out for all that have as many registers to give back, where
+        // it is long.
+        loop {
+            self.part();
+            let left = self.state.borrowed;
+            let long = self.saved.len() + left > 1;
+            if self.left_at[left].is_some() && long && !self.runs() {
+                self.jump(To::Out(left));
+                return Ok(());
+            }
+            self.left_at[left].get_or_insert(self.asm.code.len());
+            if left == 0 {
+                break;
+            }
+            self.give_back_to(left - 1);
         }
-        self.left_at.get_or_insert(self.asm.code.len());
         for (r, at) in self.saved.clone() {
             match register(r) {
                 Place::Xmm(x) => self.asm.fload(x, home(at)),
@@ -1755,6 +2354,9 @@ impl Making<'_> {
                 }
             }
         }
+        // It has a word again, in its own register or in another.
+        #[cfg(test)]
+        self.state.lost.retain(|x| *x != var);
         if let Some(r) = kept {
             // Variables whose lives never meet may have this register
             // together (`flint::loops`). Then nothing of another one is in it
@@ -1778,22 +2380,34 @@ impl Making<'_> {
                 self.state.values[n].at = At::Variable(var);
                 self.state.count[r as usize] -= 1;
             }
+            #[cfg(test)]
+            for (other, its) in &self.regions.all[self.region].kept {
+                if *its == r && *other != var {
+                    self.state.lost.push(*other);
+                }
+            }
             self.used(v);
             return Ok(());
         }
-        self.state.variables.retain(|(x, _)| *x != var);
+        self.state.words.retain(|word| word.var != var);
         let from = match self.place(v)? {
             Place::Mem(_) if self.f.type_of(v) == Type::F64 => Place::Xmm(self.xmm(v)?),
             Place::Mem(_) => Place::Reg(self.reg(v)?),
             from => from,
         };
-        self.put(self.home_of_variable(var), Size::Q, from)?;
-        // The register has it too, for as long as that is not another
-        // variable's own, which may be written to.
-        match from {
-            Place::Reg(r) if !self.is_kept(r.0) => self.state.variables.push((var, r.0)),
-            Place::Xmm(x) if !self.is_kept(any(x)) => self.state.variables.push((var, any(x))),
-            _ => {}
+        // The register has it, for as long as that is not another variable's
+        // own, which may be written to. A constant has none, and goes home.
+        let r = match from {
+            Place::Reg(r) => Some(r.0),
+            Place::Xmm(x) => Some(any(x)),
+            _ => None,
+        };
+        match r.filter(|r| !self.is_kept(*r)) {
+            Some(r) => {
+                let behind = true;
+                self.state.words.push(Word { var, r, behind });
+            }
+            None => self.put(self.home_of_variable(var), Size::Q, from)?,
         }
         self.used(v);
         Ok(())
@@ -2370,21 +2984,12 @@ impl Making<'_> {
     /// Nothing that is still needed is in the register: it goes to another
     /// one where there is one, and home where there is none.
     fn clear(&mut self, r: Reg) {
-        let open = |x: &Reg| {
-            let n = x.0 as usize;
-            !self.held(x.0) && self.state.count[n] == 0 && !self.holds_variable(x.0)
-        };
         let is = |e: &Entry| e.at == At::Register(r.0) && self.left(e.v) > 0;
-        if self.state.values.iter().any(is) {
-            if let Some(to) = GENERAL.into_iter().filter(|x| *x != r).find(open) {
-                self.asm.mov(to, r);
-                for entry in &mut self.state.values {
-                    if entry.at == At::Register(r.0) {
-                        entry.at = At::Register(to.0);
-                    }
-                }
-                self.state.count[to.0 as usize] = self.state.count[r.0 as usize];
-                self.state.count[r.0 as usize] = 0;
+        if self.state.values.iter().any(is) || self.lost_with(1 << r.0) != 0 {
+            let (values, words) = self.full_ones();
+            let open = self.free_ones(false) & !(self.held | values | words | 1 << r.0);
+            if let Some(to) = first_of(open) {
+                self.shift(r.0, to);
             }
         }
         self.give_up(r.0);
@@ -2617,6 +3222,29 @@ impl Making<'_> {
         behind
     }
 
+    /// What is asked for behind a call on the way that runs goes to borrowed
+    /// registers, as far as there are some that have nothing: a call leaves
+    /// them as they are.
+    fn over_a_call(&mut self) {
+        let (values, words) = self.full_ones();
+        let borrowed = self.free_ones(false) & !GENERAL_SET;
+        let mut open = borrowed & !(self.held | values | words);
+        if open == 0 {
+            return;
+        }
+        let next = self.asked_next();
+        for r in GENERAL.map(|r| r.0) {
+            if next[r as usize] == NEVER {
+                continue;
+            }
+            let Some(to) = first_of(open) else {
+                return;
+            };
+            self.shift(r, to);
+            open &= !(1 << to);
+        }
+    }
+
     fn call(
         &mut self,
         target: Target,
@@ -2670,9 +3298,19 @@ impl Making<'_> {
         match sig.keeps_registers {
             true => moves.iter().for_each(|(to, _)| self.give_up(*to)),
             false => {
-                let floats = (0..FLOATS).map(|n| any(Xmm(n)));
-                let all = GENERAL.map(|r| r.0).into_iter().chain(floats);
-                all.for_each(|r| self.give_up(r));
+                // Each argument is where it was until it is moved.
+                for (_, from) in &moves {
+                    if let Place::Reg(r) = from {
+                        self.hold(r.0);
+                    }
+                }
+                self.over_a_call();
+                let (values, words) = self.full_ones();
+                let mut full = (values | words) & (GENERAL_SET | FLOAT_SET);
+                while full != 0 {
+                    self.give_up(full.trailing_zeros() as Any);
+                    full &= full - 1;
+                }
             }
         }
         // A variable whose register the call may use goes home for it.
@@ -2680,7 +3318,12 @@ impl Making<'_> {
         if !sig.keeps_registers {
             let region = &self.regions.all[self.region];
             for (var, r) in region.kept.clone() {
-                if MACHINE.kept.contains(&r) || !self.needed_after(after, block, var) {
+                if MACHINE.kept.contains(&r) {
+                    continue;
+                }
+                if !self.needed_after(after, block, var) {
+                    #[cfg(test)]
+                    self.state.lost.push(var);
                     continue;
                 }
                 let at = self.home_of_variable(var);
@@ -2762,6 +3405,12 @@ pub(super) mod tests {
         /// What the function made last on this thread has below its frame
         /// for the runs that are called.
         pub static BELOW: Cell<usize> = const { Cell::new(0) };
+        /// How often the registers for ints ran out on this thread in code that
+        /// runs and is in no loop, and how often one was borrowed then.
+        pub static RAN_OUT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        /// On this thread one is borrowed each time, and not only where that
+        /// costs no more than to give up another.
+        pub static AT_ONCE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The quotient as the code reckons it.
