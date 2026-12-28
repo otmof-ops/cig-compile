@@ -317,6 +317,7 @@ fn guard() -> Option<Made> {
 }
 
 /// What the status has where a register that is the caller's was changed.
+#[cfg(target_arch = "x86_64")]
 const CHANGED: i32 = 0x100;
 
 /// Units as machine code, an entry each, mapped as the runtime maps them.
