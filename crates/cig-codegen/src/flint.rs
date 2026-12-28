@@ -13,7 +13,8 @@
 //! - `taken` makes a variable of what a block takes;
 //! - `known` is what is looked up of it then;
 //! - `loops` gives each loop's registers to the variables it uses most, of
-//!   the registers a machine says it has.
+//!   the registers a machine says it has;
+//! - `at_once` puts moves in an order that does what all of them at once do.
 //!
 //! And each machine's own:
 //!
@@ -26,6 +27,7 @@
 //! same tests hold both.
 
 pub mod a64;
+mod at_once;
 mod blank;
 mod early;
 mod emit;

@@ -48,6 +48,7 @@ use std::ops::Range;
 use super::lay::{laid, Loose};
 use super::{Alu, Asm, Cc, Fop, Mem, Reg, Shift, Size, D};
 use crate::backend::{Call, Fault, Made};
+use crate::flint::at_once::in_order;
 use crate::flint::emit::{narrow, reciprocal, turned};
 use crate::flint::fold::folded;
 use crate::flint::known::{Known, Same};
@@ -1551,41 +1552,14 @@ impl Making<'_> {
 
     /// All of these at once: what one is moved from may be what another is
     /// moved to.
-    fn moves(&mut self, mut moves: Vec<(Any, Place)>) -> Result<(), Defect> {
+    fn moves(&mut self, moves: Vec<(Any, Place)>) -> Result<(), Defect> {
         let from = |place: &Place| match place {
             Place::Reg(r) => Some(r.0),
             Place::D(d) => Some(any(*d)),
             _ => None,
         };
-        moves.retain(|(to, place)| from(place) != Some(*to));
-        loop {
-            // One whose register nobody waits for.
-            let waited = |to: Any| moves.iter().any(|(_, place)| from(place) == Some(to));
-            let one = moves
-                .iter()
-                .position(|(to, place)| from(place).is_some() && !waited(*to));
-            match one {
-                Some(n) => {
-                    let (to, place) = moves.swap_remove(n);
-                    self.move_any(to, place)?;
-                }
-                // They wait for each other: one of them steps aside.
-                None => match moves.iter().find(|(_, place)| from(place).is_some()) {
-                    Some((to, _)) => {
-                        let (to, float) = (*to, *to >= 32);
-                        let aside = if float { any(SPARE_FLOAT) } else { SPARE.0 };
-                        self.move_any(aside, register(to))?;
-                        for (_, place) in &mut moves {
-                            if from(place) == Some(to) {
-                                *place = register(aside);
-                            }
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-        for (to, place) in moves {
+        let aside = |to: Any| if to >= 32 { any(SPARE_FLOAT) } else { SPARE.0 };
+        for (to, place) in in_order(moves, from, register, aside) {
             self.move_any(to, place)?;
         }
         Ok(())
