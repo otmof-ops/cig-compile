@@ -1279,8 +1279,73 @@ fn by_hand() -> Vec<Vec<Function>> {
         b.ins().return_(&[sum]);
     }
     all.push(vec![caller.finish(), called.finish()]);
+    all.push(vec![two_joins()]);
     all.extend(short_lives());
     all
+}
+
+/// A block's end that leads to two blocks which others lead to as well. The first
+/// finds a variable in a register. The second asks for what eighteen others held,
+/// which one of its ways has written since, so each of those comes to a register of
+/// its own while there is one: to none that the first block looks in.
+fn two_joins() -> Function {
+    let mut b = Builder::new(Signature {
+        params: vec![I64; 3],
+        returns: vec![I64],
+        keeps_registers: false,
+    });
+    let first = b.create_block();
+    let params = b.take_params(first);
+    b.switch_to_block(first);
+    let vars: Vec<super::Variable> = (0..19).map(|_| b.declare_var(I64)).collect();
+    let blocks: Vec<super::Block> = (0..6).map(|_| b.create_block()).collect();
+    let [cold_a, next, cold_c, on, a, c] = blocks[..] else {
+        unreachable!()
+    };
+    b.set_cold_block(cold_a);
+    b.set_cold_block(cold_c);
+    for (n, var) in (0..).zip(&vars) {
+        // Written on two ways, so that nobody knows what it has.
+        let at = arena::INTS.start + 8 * (n % 14);
+        let v = b.ins().load(I64, params[0], at);
+        let is = 100 + i64::from(n);
+        either(&mut b, params[1], is, *var, v, params[2]);
+    }
+    let held: Vec<Value> = vars[1..].iter().map(|var| b.use_var(*var)).collect();
+    let q = b.ins().icmp_imm_s(IntCC::Equal, params[1], 1);
+    b.ins().brif(q, cold_a, next);
+    b.switch_to_block(cold_a);
+    b.def_var(vars[0], params[2]);
+    b.ins().jump(a, &[]);
+    b.switch_to_block(next);
+    let q = b.ins().icmp_imm_s(IntCC::Equal, params[2], 1);
+    b.ins().brif(q, cold_c, on);
+    b.switch_to_block(cold_c);
+    for var in &vars[1..] {
+        b.def_var(*var, params[1]);
+    }
+    b.ins().jump(c, &[]);
+    b.switch_to_block(on);
+    let now = b.use_var(vars[0]);
+    b.ins().store(now, params[0], arena::INTS.start + 8 * 15);
+    let q = b.ins().icmp(IntCC::SignedLessThan, params[1], params[2]);
+    b.ins().brif(q, a, c);
+    // The second one's code lies first, so what the first one asks for is asked for
+    // last.
+    b.switch_to_block(c);
+    let mut sum = params[1];
+    for (n, (v, var)) in (0..).zip(held.iter().zip(&vars[1..])) {
+        let v = b.ins().imul_imm_s(*v, 2 * n + 3);
+        sum = b.ins().iadd(sum, v);
+        let now = b.use_var(*var);
+        sum = b.ins().isub(sum, now);
+    }
+    b.ins().return_(&[sum]);
+    b.switch_to_block(a);
+    let sum = b.use_var(vars[0]);
+    let sum = b.ins().imul_imm_s(sum, 1_000_003);
+    b.ins().return_(&[sum]);
+    b.finish()
 }
 
 /// How many of [`by_hand`]'s units [`short_lives`] makes, the last ones.

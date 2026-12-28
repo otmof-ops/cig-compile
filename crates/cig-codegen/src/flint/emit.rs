@@ -1354,6 +1354,8 @@ impl Making<'_> {
             let is_free = state.count[*r as usize] == 0 && !is_taken;
             if is_free && self.known.is_live(to, *var) {
                 state.variables.push((*var, *r));
+                // The next block that this end leads to may ask for a register.
+                self.held |= 1 << r;
             }
         }
         Ok(state)
