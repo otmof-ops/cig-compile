@@ -100,6 +100,7 @@ mod keeper;
 mod link;
 pub mod live;
 mod lower;
+mod many;
 mod marks;
 mod methods;
 mod names;
@@ -127,6 +128,7 @@ pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
 pub use guess::{held_guesses, HeldGuess};
 pub use isa::{target as target_isa, triple_of, IsaError};
+pub use many::use_threads;
 pub use pays::{volumes, Figures, Judged, Turns, Weighing, FIGURES};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
 pub use tries::{Asked, Came, Model, Try};
@@ -829,7 +831,7 @@ pub fn script_section_leaving(
     arch: impl Into<For>,
     mode: Mode,
     profile: &Profile,
-    left_out: &dyn Fn(u32, u32) -> bool,
+    left_out: &(dyn Fn(u32, u32) -> bool + Sync),
 ) -> Result<(ScriptSection, Judged), Error> {
     let none = BTreeSet::new();
     let asked = Asked {
@@ -853,7 +855,7 @@ fn script_section_kept(
     mode: Mode,
     profile: &Profile,
     asked: Asked<'_>,
-    told: Option<&dyn Fn(u32, u32) -> bool>,
+    told: Option<&(dyn Fn(u32, u32) -> bool + Sync)>,
 ) -> Result<(ScriptSection, Judged), Error> {
     let running = asked.running;
     let Read {

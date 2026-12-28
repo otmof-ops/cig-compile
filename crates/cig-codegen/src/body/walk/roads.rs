@@ -173,6 +173,12 @@ impl Walk<'_> {
 
     pub(super) fn branch(&mut self, b: &mut Builder, c: Value, yes: u32, no: u32) -> Made<()> {
         let (then, other) = (b.create_block(), b.create_block());
+        // Who makes an error does it once. The way that goes on is laid straight.
+        for (block, to) in [(then, yes), (other, no)] {
+            if self.lost.contains(&to) {
+                b.set_cold_block(block);
+            }
+        }
         b.ins().brif(c, then, other);
         self.comes_to(b, no, other)?;
         self.comes_to(b, yes, then)?;

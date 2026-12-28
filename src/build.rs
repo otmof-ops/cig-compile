@@ -404,6 +404,9 @@ pub fn native_of(
     // The generator's own defects are errors it returns; a panic under it
     // (Cranelift's) is one too, and is said as one.
     let by = bodies.by.unwrap_or(BackEnd::auto(arch));
+    // It has no way to know how many processors there are, and makes the same bytes
+    // with any number of threads.
+    cig_codegen::use_threads(std::thread::available_parallelism().map_or(1, |n| n.get()));
     let compiled_from = |profile: Option<&cig_codegen::Profile>| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let to = cig_codegen::For { arch, by };

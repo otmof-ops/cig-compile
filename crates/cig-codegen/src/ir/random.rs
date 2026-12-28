@@ -21,6 +21,9 @@
 //! block mostly has cold blocks behind it on both ways, which meet there; and
 //! several questions may have one way aside.
 //!
+//! Every eighth unit is of another kind, with many ways that meet and many variables
+//! that live over them ([`super::dense`]).
+//!
 //! What a function did shows: every variable is written to the arena where
 //! it ends, and the functions it calls by address are the caller's own.
 //!
@@ -164,6 +167,9 @@ impl Random {
 /// each calls ([`Callee::Unit`]) none but those behind it.
 pub fn unit(seed: u64) -> Vec<Function> {
     let mut random = Random::new(seed);
+    if seed % 8 == 5 {
+        return super::dense::unit(&mut random);
+    }
     let count = random.of(&[1, 1, 1, 2, 2, 3]);
     let signatures: Vec<Signature> = (0..count)
         .map(|n| match n > 0 && random.percent(25) {

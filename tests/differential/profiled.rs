@@ -484,7 +484,7 @@ pub fn the_plans(source: &str, profile: &Profile) -> Result<Vec<u8>, String> {
 pub fn leaving_some_out(
     source: &str,
     profile: &Profile,
-    left_out: &dyn Fn(u32, u32) -> bool,
+    left_out: &(dyn Fn(u32, u32) -> bool + Sync),
 ) -> Result<Partly, String> {
     let lowered = lowered(source)?;
     if bc::module_hash(&lowered.bytes) != Some(profile.module) {
@@ -495,12 +495,12 @@ pub fn leaving_some_out(
     let Some(arch) = cig_native::Arch::host() else {
         return Err("the generator compiles for no machine like this one".to_string());
     };
-    let told = std::cell::RefCell::new(Vec::new());
+    let told = std::sync::Mutex::new(Vec::new());
     let (made, judged) = generated("with some functions left out", || {
         cig_codegen::script_section_leaving(&lowered, arch, held(), profile, &|round, func| {
             let goes = left_out(round, func);
             if goes {
-                told.borrow_mut().push((round, func));
+                told.lock().expect("no panic").push((round, func));
             }
             goes
         })
@@ -516,11 +516,14 @@ pub fn leaving_some_out(
             .collect(),
     };
     kept.sort_unstable();
+    // Functions are made side by side, and asked about so.
+    let mut told = told.into_inner().expect("no panic");
+    told.sort_unstable();
     Ok(Partly {
         module: lowered.bytes,
         section,
         kept,
-        told: told.into_inner(),
+        told,
     })
 }
 

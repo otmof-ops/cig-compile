@@ -214,6 +214,7 @@ use crate::ir::{
 };
 use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
+use crate::many;
 use crate::marks::{self, Marks};
 use crate::methods;
 use crate::names::{self, Named};
@@ -756,7 +757,23 @@ fn bodies_knowing(
         calls.enter = together.enters.clone();
     }
 
-    for ((func, f), laid) in (0u32..).zip(&fns).zip(each) {
+    // One function's code hangs on no other's from here on, so they are made side by
+    // side. What came of them is looked at in their order, as if one had been made
+    // after the other.
+    let work = fns.iter().zip(&each).filter(|(_, laid)| laid.is_ok());
+    let threads = many::threads(work.map(|(f, _)| f.instrs.len()).sum());
+    let each = many::each(each, threads, |n, laid| {
+        let (flow, own) = laid?;
+        let func = n as u32;
+        let worth_it = |rings: &[plan::Ring]| worth_it(func, rings);
+        let seldom = own.called <= Called::Seldom;
+        let one = compile_one(
+            fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
+        );
+        Ok::<_, String>((one, seldom))
+    });
+
+    for (func, made) in (0u32..).zip(each) {
         let left = |why: String| BodyOutcome {
             func,
             compiled: false,
@@ -769,18 +786,13 @@ fn bodies_knowing(
             in_place: Vec::new(),
         };
         let top = func == 0;
-        let (flow, own) = match laid {
-            Ok(laid) => laid,
+        let (one, seldom) = match made {
+            Ok(made) => made,
             Err(why) => {
                 report.push(left(why));
                 continue;
             }
         };
-        let worth_it = |rings: &[plan::Ring]| worth_it(func, rings);
-        let seldom = own.called <= Called::Seldom;
-        let one = compile_one(
-            f, func, &flow, &callees, &records, &target, mode, own, &worth_it,
-        );
         let (made, narrowed) = match one {
             Ok((Some(c), narrowed)) if c.unweighed => {
                 report.push(BodyOutcome {
@@ -1504,7 +1516,7 @@ struct OneBody {
 /// is made and before any code is: the function's index and what the
 /// plan weighed of it. The rule of volume asks it ([`crate::pays`]);
 /// nobody else does, and then every planned body is compiled.
-pub(crate) type Worth<'a> = &'a dyn Fn(u32, &[plan::Ring]) -> bool;
+pub(crate) type Worth<'a> = &'a (dyn Fn(u32, &[plan::Ring]) -> bool + Sync);
 
 /// What one function is built from, before anything is emitted: its
 /// decoded instructions, what the profile's marks took, the types the

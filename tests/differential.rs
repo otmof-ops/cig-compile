@@ -5225,7 +5225,7 @@ fn knows_a_build_that_leaves_some_out(tools: &Tools) {
         .unwrap_or_else(|| {
             panic!("DIFF_PROFILE=some cannot be checked: cig __feedback --profile left no profile of the suite's own script that reads: {ran:?}")
         });
-    let build = |left_out: &dyn Fn(u32, u32) -> bool| {
+    let build = |left_out: &(dyn Fn(u32, u32) -> bool + Sync)| {
         profiled::leaving_some_out(OWN_CALLS, &seen, left_out).unwrap_or_else(|why| {
             panic!(
                 "DIFF_PROFILE=some cannot be checked: the suite's own script was not built: {why}"

@@ -393,6 +393,50 @@ pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32>
     out
 }
 
+/// The blocks that begin at one of `leaders` and from which every way ends in an error
+/// (a `throw`) or with the program (`exit`). One runs once at most, unless somebody
+/// catches the error.
+pub(crate) fn lost(
+    code: &[Option<DecodedInstr>],
+    leaders: &[u32],
+    succs: &BTreeMap<u32, Vec<u32>>,
+) -> BTreeSet<u32> {
+    let ends = |d: &DecodedInstr| match d.op {
+        Op::THROW => true,
+        Op::CALLB | Op::CALLB_L => {
+            let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize);
+            builtin.is_some_and(|builtin| builtin.name == "exit")
+        }
+        _ => false,
+    };
+    // Each block with the ones it goes on in, or `None` where it ends in one of those.
+    let blocks = leaders.iter().enumerate().map(|(n, from)| {
+        let to = leaders.get(n + 1).copied().unwrap_or(code.len() as u32);
+        let own = code.get(*from as usize..to as usize).unwrap_or_default();
+        let last = own.iter().flatten().last();
+        let on = last.and_then(|d| succs.get(&d.pc)).cloned();
+        let is_end = own.iter().flatten().any(ends);
+        (*from, (!is_end).then(|| on.unwrap_or_default()))
+    });
+    let blocks: Vec<(u32, Option<Vec<u32>>)> = blocks.collect();
+    let mut lost = BTreeSet::new();
+    loop {
+        let before = lost.len();
+        for (from, on) in blocks.iter().rev() {
+            let is_lost = on.as_ref().is_none_or(|on| {
+                let mut each = on.iter();
+                !on.is_empty() && each.all(|to| lost.contains(to))
+            });
+            if is_lost {
+                lost.insert(*from);
+            }
+        }
+        if lost.len() == before {
+            return lost;
+        }
+    }
+}
+
 /// Whether a function of this `code` is ever in a loop of its own: one of its
 /// `steps` says so. A loop that always ends in its first turn has no way back,
 /// so its head is none of [`Flow::loop_heads`], and it is one all the same: an
@@ -448,6 +492,45 @@ mod tests {
             lines: Vec::new(),
             region_rows: Vec::new(),
         }
+    }
+
+    /// How many blocks of `f` are lost, and how many it has.
+    fn lost_of(body: &str) -> (usize, usize) {
+        let source = format!("pull f(x) {{\n{body}\n}}\nexhale f(1)\n");
+        let program = cigscript::syntax::parse(&source).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let f = &module.main.children[0];
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let flow = flow(f).expect("flows");
+        (
+            lost(&code, &flow.leaders, &flow.succs).len(),
+            flow.leaders.len(),
+        )
+    }
+
+    #[test]
+    fn a_block_is_lost_where_every_way_from_it_ends_in_an_error() {
+        let lost = |body: &str| lost_of(body).0;
+        assert_eq!(lost("  snuff x"), 0);
+        assert!(lost("  if x > 1 {\n    cough \"no\"\n  }\n  snuff x") > 0);
+        assert!(lost("  if x > 1 {\n    exit(2)\n  }\n  snuff x") > 0);
+        // One of two ways goes on.
+        let one =
+            "  if x > 1 {\n    if x > 2 {\n      cough \"no\"\n    }\n    snuff 5\n  }\n  snuff x";
+        let both = "  if x > 1 {\n    if x > 2 {\n      cough \"no\"\n    }\n    cough \"nor\"\n  }\n  snuff x";
+        assert!(
+            lost(both) > lost(one) + 1,
+            "{} and {}",
+            lost(both),
+            lost(one)
+        );
+        // A loop that nobody leaves ends in nothing, and one behind which all is lost
+        // may take long to get there.
+        assert_eq!(lost("  while true {\n    x += 1\n  }"), 0);
+        // All of it: the first block too.
+        let (all, blocks) = lost_of("  cough \"always\"");
+        assert!(all > 0 && all <= blocks);
     }
 
     #[test]

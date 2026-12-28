@@ -42,6 +42,7 @@
 //! and a debug build does so before it compiles one.
 
 pub(crate) mod check;
+mod dense;
 #[cfg(all(
     test,
     target_os = "linux",

@@ -16,9 +16,10 @@
 //!   restores nothing: whatever it does to registers, flags and memory it does
 //!   for whoever called it. Nothing in it looks at the stack's top. Where it
 //!   has a call of its own it takes a word first, so that the call finds the
-//!   stack where every call does. In a loop only a long run is called
-//!   ([`IN_A_LOOP`]): cold code there comes back, now and then in every turn,
-//!   and a call and a return for a few instructions are what the turn then
+//!   stack where every call does. A short run stays where it is ([`LEAST`]), and
+//!   in a loop one that is a little longer too ([`IN_A_LOOP`]): cold code comes
+//!   back, now and then in every turn or in every call of a function that calls
+//!   itself, and a call and a return for a few instructions are what it then
 //!   waits for.
 //!
 //! And everywhere, **a jump is as short as its way**: two bytes where the
@@ -73,6 +74,15 @@ pub(super) enum May {
     /// The same, and it has a call.
     TurnCall,
 }
+
+/// The bytes a run has at the least, four to six instructions. The machine goes on
+/// from one jump, call or return a cycle and hardly more, and code full of objects is
+/// close to that: what is cold here lets go of a value that somebody else holds as
+/// well, and that is what such a program does all day. Without this 37% of the taken
+/// jumps of Are We Fast Yet's Towers were calls of such runs and their returns. With 16
+/// its twelve programs take 0.96 of the cycles they took, List 0.83, and their code is
+/// 6% longer. With 24 and more they gain nothing beyond, and the code goes on growing.
+const LEAST: usize = 16;
 
 /// The bytes a run has at the least where one of its pieces lies in a loop:
 /// six to eight instructions, which is about what a call and a return take.
@@ -420,7 +430,7 @@ fn runs(loose: &Loose, pieces: &[Piece], shared: &[usize], left: &[Left]) -> Vec
             let bytes: usize = all_of().map(|piece| piece.at.len()).sum();
             let calls = all_of().any(|piece| matches!(piece.may, May::Call | May::TurnCall));
             let turns = all_of().any(|piece| matches!(piece.may, May::Turn | May::TurnCall));
-            if turns && bytes < IN_A_LOOP {
+            if bytes < if turns { IN_A_LOOP } else { LEAST } {
                 continue;
             }
             let more = if calls { RETURN + WORD } else { RETURN };
@@ -858,6 +868,34 @@ mod tests {
             assert_eq!(calls.len(), 1, "{may:?}: one run, called three times");
             assert_eq!(below, 16, "{may:?}: the way back and a word");
             assert!(code.len() < loose.code.len(), "{may:?}");
+        }
+    }
+
+    /// Four times the same bytes, cold, are there once and called if they are so
+    /// many, and stay where they are if there is one byte less.
+    #[test]
+    fn a_run_is_called_from_so_many_bytes_on() {
+        for (may, least) in [(May::Run, LEAST), (May::Turn, IN_A_LOOP)] {
+            for (bytes, is_called) in [(least - 1, false), (least, true)] {
+                let mut loose = Loose {
+                    code: vec![0xc3],
+                    labels: vec![0],
+                    cold: 1,
+                    stops: vec![1],
+                    ..Loose::default()
+                };
+                for n in 0..4u8 {
+                    loose.cuts.push((loose.code.len(), may));
+                    loose.code.extend(vec![0x48; bytes]);
+                    // And something of its own behind each, that stays.
+                    loose.cuts.push((loose.code.len(), May::Stay));
+                    loose.code.extend([0x50 + n; 3]);
+                }
+                loose.code.push(0xc3);
+                loose.stops.push(loose.code.len());
+                let (_, _, below) = laid(&loose).expect("laid");
+                assert_eq!(below > 0, is_called, "{bytes} bytes, {may:?}");
+            }
         }
     }
 
