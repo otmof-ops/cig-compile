@@ -125,6 +125,9 @@ impl Walk<'_> {
                 owns,
                 likely,
                 by,
+                // The ways may have other names for it.
+                from: None,
+                older: None,
                 counted: false,
             };
             regs.push((reg, kept));
@@ -178,7 +181,15 @@ impl Walk<'_> {
                 }
                 true
             });
-            head.maps.retain(|map| other.maps.contains(map));
+            head.maps.retain_mut(|map| {
+                let is =
+                    |x: &&Map| (x.block, x.first, x.shape) == (map.block, map.first, map.shape);
+                let Some(same) = other.maps.iter().find(is) else {
+                    return false;
+                };
+                map.like = map.like.filter(|_| same.like == map.like);
+                true
+            });
             head.lists.retain(|list| other.lists.contains(list));
             head.fields.retain_mut(|field| {
                 let is =
@@ -186,19 +197,35 @@ impl Walk<'_> {
                 let Some(same) = other.fields.iter().find(is) else {
                     return false;
                 };
-                if same.holds != field.holds {
-                    let tag = same
-                        .holds
-                        .tag()
-                        .filter(|tag| field.holds.tag() == Some(*tag));
-                    field.holds = tag.map_or(Holds::Nobody, Holds::One);
-                }
+                field.holds = self.by_both(field.holds, same.holds);
                 field.or_nowhere |= same.or_nowhere;
                 field.or_none |= same.or_none;
                 true
             });
         }
         head
+    }
+
+    /// What a field holds behind two ways, on which it is `one` and `other`. If that is the
+    /// same value, and only one way asked for its kind, it is the value as it was before
+    /// anybody asked: without it the next one to read the field would need the place where
+    /// it lies, and not every map says that.
+    fn by_both(&self, one: Holds, other: Holds) -> Holds {
+        let unasked = |holds: Holds| match holds {
+            Holds::This(what) => {
+                let was = payload(what).and_then(|v| self.unasked.get(&v.index()));
+                Holds::This(was.copied().unwrap_or(what))
+            }
+            holds => holds,
+        };
+        if one == other {
+            return one;
+        }
+        if unasked(one) == unasked(other) {
+            return unasked(one);
+        }
+        let tag = one.tag().filter(|tag| other.tag() == Some(*tag));
+        tag.map_or(Holds::Nobody, Holds::One)
     }
 
     /// Whether a way back to the loop at `pc` comes from another depth of loops than
@@ -266,12 +293,30 @@ impl Walk<'_> {
             if writes.contains_key(&r) || !steady || again {
                 continue;
             }
+            let like = |way: &&Way| {
+                let maps = &way.picture.maps;
+                let of = maps
+                    .iter()
+                    .find(|x| what == What::Block(value::MAP, x.block));
+                of.and_then(|x| x.like)
+            };
+            let first = own.first().and_then(like);
+            let like = first.filter(|_| own.iter().all(|way| like(way) == first));
+            // One that the loop may give a key it hasn't got has another shape in the turns
+            // behind that. The head would wait for the literal's in each of them, and the
+            // body would leave there. So nothing more is known of it than where its values
+            // lie, which every way back says anew.
+            let grows = like.is_some_and(|at| self.may_grow(pc, at));
             head.asked.push(Asked {
                 r,
                 is,
+                like: like.filter(|_| !grows),
                 first: b.declare_var(ADDRESS),
                 other: b.declare_var(types::I64),
             });
+            if grows {
+                continue;
+            }
             let What::Block(_, block) = what else {
                 continue;
             };
@@ -318,6 +363,17 @@ impl Walk<'_> {
                 });
             }
         }
+    }
+
+    /// Whether something in the loop at `pc` may give a map of the literal at `at` a key
+    /// that it hasn't got.
+    fn may_grow(&self, pc: u32, at: (u32, u32)) -> bool {
+        self.turn(pc)
+            .filter(|d| matches!(d.op, Op::SETFIELD | Op::SETINDEX))
+            .any(|d| {
+                let by = (self.g.function_at(d.pc), self.g.at(d.pc).pc);
+                self.g.reach.may_grow(by, at)
+            })
     }
 
     /// Every register is of the kind that `head` has it as, which is asked for all of
@@ -419,6 +475,10 @@ impl Walk<'_> {
                     self.let_go_of(b, pc, r);
                 }
             }
+            // Whoever got a holder by that has one that `head` knows nothing of.
+            if let Some(r) = (0..head.regs.len() as u32).find(|r| owner(self, *r)) {
+                return Err(format!("R{r} has a holder at {pc} that nobody knows of"));
+            }
         }
         for asked in &head.asked {
             let What::Block(tag, block) = self.picture.regs[asked.r as usize].what else {
@@ -426,11 +486,14 @@ impl Walk<'_> {
             };
             let (first, other) = match tag {
                 value::MAP => {
-                    let map = self.ask_map(b, pc, block);
+                    let map = match asked.like {
+                        Some(at) => self.ask_record(b, pc, block, at)?,
+                        None => self.ask_map(b, block),
+                    };
                     (map.first, map.shape)
                 }
                 _ => {
-                    let list = self.ask_list(b, pc, block);
+                    let list = self.ask_list(b, block);
                     (list.items, list.len)
                 }
             };
@@ -590,6 +653,7 @@ impl Walk<'_> {
                     block,
                     first,
                     shape: other,
+                    like: asked.like,
                 }),
                 _ => self.picture.lists.push(List {
                     block,
@@ -665,6 +729,11 @@ impl Walk<'_> {
         for up in &mut self.picture.ups {
             if let Holds::This(what) = &mut up.holds {
                 all(b, what);
+            }
+        }
+        for reg in &mut self.picture.regs {
+            for v in [&mut reg.from, &mut reg.older].into_iter().flatten() {
+                anew(b, v);
             }
         }
         for map in &mut self.picture.maps {

@@ -131,6 +131,8 @@ pub use isa::{target as target_isa, triple_of, IsaError};
 pub use many::use_threads;
 pub use pays::{volumes, Figures, Judged, Turns, Weighing, FIGURES};
 pub use qualify::{fixed_point, qualifies, Scalar, SpecKey};
+#[doc(hidden)]
+pub use reach::misled;
 pub use tries::{Asked, Came, Model, Try};
 
 /// This crate's version.

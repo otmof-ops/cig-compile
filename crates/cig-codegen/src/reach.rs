@@ -13,8 +13,15 @@
 //! **It is an estimate, and nothing may rest on it but a price.** The plan asks
 //! it whom a call goes to ([`crate::often`], [`crate::together`]); the machine
 //! code of a call looks at the value it has. So this may miss a function (one of
-//! a module that the program imports) and may name one that never comes: all maps
-//! are one map to it, and so are all lists.
+//! a module that the program imports) and may name one that never comes.
+//!
+//! **A list and a map go by the place in the code that makes them.** All that one
+//! literal makes are one to this, with items or fields of their own. Where more than
+//! [`RECORDS`] such places come together, or one is from elsewhere, all lists are one
+//! list there, and all maps one map. So it often knows the one literal that made what
+//! a field instruction looks into ([`Reach::record`]). A map keeps the keys its literal
+//! gives it as long as nobody adds one or takes one away, and then its fields lie at
+//! distances that the code can say.
 //!
 //! A place is what an instruction leaves in a register, what is stored under a
 //! name, the items of the lists, a parameter, or what a function returns. What a
@@ -24,8 +31,7 @@
 //!
 //! **What kinds of value a place may hold** goes the same roads ([`Kinds`]): from
 //! constants, literals, arithmetic and what the runtime's functions give. A sum
-//! of two ints is an int, and what is read from a field is what somebody put in
-//! one of that name.
+//! of two ints is an int, and what is read from a field is what somebody put there.
 //!
 //! A register holds one thing after another. So a read of one is of what was
 //! written last on each way to it: where ways come together there is a place for
@@ -45,6 +51,43 @@ use crate::flow::{self, HandlerFlow};
 use crate::methods;
 use crate::numbers::{self, Number};
 use crate::types::{self as typed, Ty};
+
+std::thread_local! {
+    static MISLED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// What `make` makes while the analysis is wrong about most of what it says: two of
+/// three kinds are others, and most field instructions look into a map of a literal
+/// that made something else. What comes of that is slower and has to do the same,
+/// since nothing may rest on a guess. For the differential suite, which has profiles
+/// that lie besides; nothing a user can reach calls it.
+#[doc(hidden)]
+pub fn misled<T>(seed: u64, make: impl FnOnce() -> T) -> T {
+    let was = MISLED.replace(Some(seed));
+    let made = make();
+    MISLED.set(was);
+    made
+}
+
+/// Numbers that look random, for [`misled`] (splitmix64).
+struct Wrong(u64);
+
+impl Wrong {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ z >> 31) % n as u64) as usize
+    }
+
+    fn kinds(&mut self, kinds: &mut Kinds) {
+        if self.below(3) > 0 {
+            let another = self.below(Kinds::EACH.len() + 1);
+            *kinds = Kinds::EACH.get(another).copied().unwrap_or(Kinds::FUNCTION);
+        }
+    }
+}
 
 /// How many functions a place may hold before it says nothing of any.
 const MOST: usize = 16;
@@ -138,9 +181,50 @@ pub(crate) struct Reach {
     ups: BTreeMap<(u32, u32), (Kinds, bool)>,
     /// The kinds of what each function returns.
     results: Vec<Kinds>,
+    /// The literal that made the map which a field instruction looks into, by the
+    /// function it is in and its pc: where only one can have.
+    records: BTreeMap<(u32, u32), (u32, u32)>,
+    /// The keys of each literal in their order, by the function it is in and its pc.
+    keys: BTreeMap<(u32, u32), Vec<String>>,
+    /// The instructions that put a value into a map, by the function each is in and its
+    /// pc.
+    puts: BTreeMap<(u32, u32), Puts>,
+}
+
+/// An instruction that puts a value into a map, which may get a key by that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Puts {
+    /// Under this name, or under one that the code doesn't say.
+    name: Option<String>,
+    /// The literals whose maps it may be, and whether it may be another one.
+    of: Vec<(u32, u32)>,
+    any: bool,
 }
 
 impl Reach {
+    /// The literal that made the map which the field instruction at `pc` of `func`
+    /// looks into, as far as anybody can say, and nobody gives it a key more.
+    pub(crate) fn record(&self, func: u32, pc: u32) -> Option<(u32, u32)> {
+        self.records.get(&(func, pc)).copied()
+    }
+
+    /// Which of the values of the literal at `at` is under `name`.
+    pub(crate) fn place(&self, at: (u32, u32), name: &str) -> Option<u32> {
+        let place = self.keys.get(&at)?.iter().position(|key| key == name)?;
+        u32::try_from(place).ok()
+    }
+
+    /// Whether the instruction at `by` may give a map of the literal at `at` a key that it
+    /// hasn't got: both a function and a pc.
+    pub(crate) fn may_grow(&self, by: (u32, u32), at: (u32, u32)) -> bool {
+        let Some(puts) = self.puts.get(&by) else {
+            return true;
+        };
+        let name = puts.name.as_deref();
+        let has = name.is_some_and(|name| self.place(at, name).is_some());
+        !has && (puts.any || puts.of.contains(&at))
+    }
+
     /// The kinds of what the variable holds that `func` has captured as `up`.
     #[allow(dead_code)]
     pub(crate) fn up(&self, func: u32, up: u32) -> Kinds {
@@ -269,7 +353,53 @@ impl Reach {
             let each = (0..roads.arity(func)).map(|n| kinds(roads.parameter(func, n)));
             reach.parameters.push(each.collect());
         }
+        reach.records = roads.records();
+        let into = |(by, place, name): &((u32, u32), Place, Option<&str>)| {
+            let held = roads.held.get(*place);
+            let literal = |n: &u32| Some(roads.literals.get(*n as usize)?.0);
+            let puts = Puts {
+                name: name.map(str::to_string),
+                of: held.map_or(Vec::new(), |held| {
+                    held.records.iter().filter_map(literal).collect()
+                }),
+                any: held.is_none_or(|held| held.any_map),
+            };
+            (*by, puts)
+        };
+        reach.puts = roads.puts.iter().map(into).collect();
+        let all = roads.literals.iter();
+        reach.keys = all.map(|(at, keys, _)| (*at, keys.clone())).collect();
+        if let Some(seed) = MISLED.get() {
+            let names = roads.objects.iter().map(|(at, _, name)| (*at, *name));
+            reach.mislead(Wrong(seed), names);
+        }
         reach
+    }
+
+    /// What was found out is made wrong ([`misled`]). `names` has what each field
+    /// instruction looks for.
+    fn mislead<'f>(
+        &mut self,
+        mut wrong: Wrong,
+        names: impl Iterator<Item = ((u32, u32), &'f str)>,
+    ) {
+        let leaves = self.leaves.values_mut().chain(self.starts.values_mut());
+        let kept = self.names.values_mut().chain(&mut self.results);
+        let given = self.parameters.iter_mut().flatten();
+        let held = self.ups.values_mut().map(|(kinds, _)| kinds);
+        for kinds in leaves.chain(kept).chain(given).chain(held) {
+            wrong.kinds(kinds);
+        }
+        for (at, name) in names {
+            let have = self
+                .keys
+                .iter()
+                .filter(|(_, keys)| keys.iter().any(|key| key == name));
+            let have: Vec<(u32, u32)> = have.map(|(literal, _)| *literal).collect();
+            if !have.is_empty() && wrong.below(4) > 0 {
+                self.records.insert(at, have[wrong.below(have.len())]);
+            }
+        }
     }
 }
 
@@ -278,6 +408,10 @@ type Place = usize;
 
 /// A register of a function that functions inside it have captured.
 type Variable = (u32, u32);
+
+/// A map literal: the function and the pc of it, its keys in their order, and the place
+/// that its maps are in from the beginning.
+type Literal = ((u32, u32), Vec<String>, Place);
 
 /// The place that nothing is ever in: what an instruction leaves that makes no
 /// function.
@@ -292,6 +426,37 @@ struct Held {
     many: bool,
     /// The kinds of all that may be there.
     kinds: Kinds,
+    /// The literals whose maps may be there, by their numbers, in order.
+    records: Vec<u32>,
+    /// Maps that no literal made may be there, or those of too many.
+    any_map: bool,
+    /// The same of lists, by the place in the code that makes them.
+    lists: Vec<u32>,
+    any_list: bool,
+}
+
+/// Things that are done somewhere, by their numbers, for each place whose lists and maps
+/// they may be done to ([`Roads::comes_there`]): a bit for each, so many words a place.
+struct Comes {
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Comes {
+    fn row(&mut self, place: Place) -> Option<&mut [u64]> {
+        self.bits
+            .get_mut(place * self.words..(place + 1) * self.words)
+    }
+
+    /// The numbers of what may be done to a list or a map in this place.
+    fn of(&self, place: Place) -> impl Iterator<Item = usize> + '_ {
+        let row = self.bits.get(place * self.words..(place + 1) * self.words);
+        let words = row.unwrap_or_default().iter().enumerate();
+        words.flat_map(|(n, word)| {
+            let is = move |bit: &usize| word >> bit & 1 != 0;
+            (0..64).filter(is).map(move |bit| n * 64 + bit)
+        })
+    }
 }
 
 /// What goes from a place to the next.
@@ -300,6 +465,32 @@ enum Goes {
     One(u32),
     Many,
     Kinds(Kinds),
+    /// A map of this literal.
+    Record(u32),
+    /// A map from anywhere.
+    AnyMap,
+    /// A list that is made in this place.
+    List(u32),
+    /// A list from anywhere.
+    AnyList,
+}
+
+/// How many literals a place may hold the maps of before it says nothing of any, and
+/// of how many places the lists.
+const RECORDS: usize = 4;
+
+/// What is done with the list or the map that is in a place: roads, once it's known
+/// which one that is.
+#[derive(Clone, Copy)]
+enum Look<'f> {
+    /// An item of the list goes there.
+    Item(Place),
+    /// What is there goes into the list.
+    Into(Place),
+    /// What the map has under the name goes there.
+    Field(&'f str, Place),
+    /// What is there goes into the map under the name.
+    Put(&'f str, Place),
 }
 
 /// What an instruction works out from other values, as far as the kinds go.
@@ -430,9 +621,204 @@ struct Roads<'f> {
     starts: BTreeMap<(u32, u32, u32), Place>,
     /// The variables that lie in a place of their own.
     shared: BTreeSet<Variable>,
+    /// The map literals, by their numbers.
+    literals: Vec<Literal>,
+    /// What each field instruction looks into, by its function and pc, with the name.
+    objects: Vec<((u32, u32), Place, &'f str)>,
+    /// Where maps are that lose a key, or get one that the code doesn't name, and where
+    /// that key is if there is one: a number is a list's.
+    other_keys: Vec<(Place, Option<Place>)>,
+    /// Each instruction that puts something into a map, by its function and pc, with where
+    /// the map is, and the name if the code says it.
+    puts: Vec<((u32, u32), Place, Option<&'f str>)>,
+    /// What each literal's maps have under a name.
+    fields: BTreeMap<(u32, &'f str), Place>,
+    /// The items of the lists that each place in the code makes, and the place that the
+    /// lists are in from the beginning.
+    lists: Vec<(Place, Place)>,
+    /// What is done with the lists and maps in a place.
+    looks: BTreeMap<Place, Vec<Look<'f>>>,
 }
 
 impl<'f> Roads<'f> {
+    /// The one literal that made what each field instruction looks into. One whose maps
+    /// somebody gives a key that it hasn't got, or takes one from, is none: they have
+    /// other shapes later.
+    fn records(&self) -> BTreeMap<(u32, u32), (u32, u32)> {
+        let has = |n: u32, name: &str| {
+            let literal = self.literals.get(n as usize);
+            literal.is_some_and(|(_, keys, _)| keys.iter().any(|key| key == name))
+        };
+        let grown = self.grown();
+        let one = |place: Place, name: &str| {
+            let held = self.held.get(place).filter(|held| !held.any_map)?;
+            let [n] = held.records[..] else { return None };
+            let literal = self.literals.get(n as usize)?;
+            (!grown.contains(&n) && has(n, name)).then_some(literal.0)
+        };
+        let all = self.objects.iter();
+        all.filter_map(|(at, place, name)| Some((*at, one(*place, name)?)))
+            .collect()
+    }
+
+    /// The literals whose maps somebody gives a key that they haven't got, or takes one
+    /// from.
+    ///
+    /// Of what comes out of a list of anything, any map is possible to this. Where a
+    /// program writes `x.level = 1` to that, it means those that have a level. So a name
+    /// that some literal has is no new key there.
+    fn grown(&self) -> BTreeSet<u32> {
+        // Each name's number. 0 is a key that the code doesn't name, or one that goes. It
+        // is a field's, or an item's under a text that the code says: `m.key`, `m["key"]`.
+        let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+        let is_a_key = |key: &Option<Place>| {
+            let kinds = key.map_or(Kinds::ANY, |key| self.kinds_in(key));
+            kinds.is_none() || kinds.may_be(Kinds::TEXT)
+        };
+        let others = self.other_keys.iter().filter(|(_, key)| is_a_key(key));
+        let mut done: Vec<(Place, usize)> = others.map(|(at, _)| (*at, 0)).collect();
+        let keys = self.literals.iter().flat_map(|(_, keys, _)| keys);
+        let known: BTreeSet<&str> = keys.map(String::as_str).collect();
+        for (_, place, name) in &self.puts {
+            let is_any = self.held.get(*place).is_some_and(|held| held.any_map);
+            if let Some(name) = name.filter(|name| !(is_any && known.contains(name))) {
+                let next = names.len() + 1;
+                done.push((*place, *names.entry(name).or_insert(next)));
+            }
+        }
+        let comes = self.comes_there(&done, names.len() + 1);
+        let is_grown = |(n, (_, keys, place)): (u32, &Literal)| {
+            let own: BTreeSet<usize> = keys
+                .iter()
+                .filter_map(|key| names.get(key.as_str()).copied())
+                .collect();
+            let mut new = comes.of(*place).filter(|n| !own.contains(n));
+            new.next().map(|_| n)
+        };
+        (0u32..).zip(&self.literals).filter_map(is_grown).collect()
+    }
+
+    /// For each place, which of the things that are `done` somewhere, under numbers less
+    /// than `many`, may be done to a list or a map that is in this place now.
+    ///
+    /// A place notes only the first few literals whose maps come there, and none behind a
+    /// map from elsewhere. So it can't say whose maps something is done to. The roads can:
+    /// this goes along them against their direction, from where it is done to where the
+    /// lists and maps are made, with all of it at once.
+    fn comes_there(&self, done: &[(Place, usize)], many: usize) -> Comes {
+        let words = many.div_ceil(64);
+        let mut comes = Comes {
+            words,
+            bits: vec![0; words * self.to.len()],
+        };
+        // The roads to each place, one place's behind the other's: where they end, first.
+        let mut ends = vec![0; self.to.len() + 1];
+        for to in self.to.iter().flatten() {
+            ends.get_mut(*to).into_iter().for_each(|n| *n += 1);
+        }
+        let mut all = 0;
+        for end in &mut ends {
+            all += *end;
+            *end = all;
+        }
+        let mut back = vec![NOWHERE; all];
+        for (from, roads) in self.to.iter().enumerate() {
+            for to in roads {
+                let Some(at) = ends.get_mut(*to) else {
+                    continue;
+                };
+                *at -= 1;
+                back.get_mut(*at)
+                    .into_iter()
+                    .for_each(|before| *before = from);
+            }
+        }
+        let to_it = |place: Place| {
+            let (first, behind) = (ends.get(place)?, ends.get(place + 1)?);
+            back.get(*first..*behind)
+        };
+        let mut on = Vec::new();
+        for (place, n) in done.iter().filter(|(place, _)| *place != NOWHERE) {
+            if let Some(word) = comes.row(*place).and_then(|row| row.get_mut(n / 64)) {
+                *word |= 1 << (n % 64);
+                on.push(*place);
+            }
+        }
+        while let Some(at) = on.pop() {
+            let here: Vec<u64> = comes.row(at).map_or(Vec::new(), |row| row.to_vec());
+            for from in to_it(at).unwrap_or_default() {
+                let mut is_new = false;
+                for (all, here) in comes.row(*from).into_iter().flatten().zip(&here) {
+                    is_new |= *here & !*all != 0;
+                    *all |= here;
+                }
+                if is_new {
+                    on.push(*from);
+                }
+            }
+        }
+        comes
+    }
+
+    /// What is written to a map or a list that nobody can name is in every one of the
+    /// program's own that may come there. The roads for that: from what is written to the
+    /// field of each literal that has one of that name, or to the items of each list.
+    fn unnamed_writes(&mut self) -> Vec<(Place, Place)> {
+        // By number, what is written under each name. 0 is an item of a list.
+        let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut written: Vec<Vec<Place>> = vec![Vec::new()];
+        let mut done: Vec<(Place, usize)> = Vec::new();
+        for (place, looks) in &self.looks {
+            let Some(held) = self.held.get(*place) else {
+                continue;
+            };
+            for look in looks {
+                let (n, from) = match look {
+                    Look::Put(name, from) if held.any_map => {
+                        let n = *names.entry(*name).or_insert(written.len());
+                        (n, *from)
+                    }
+                    Look::Into(from) if held.any_list => (0, *from),
+                    _ => continue,
+                };
+                if n == written.len() {
+                    written.push(Vec::new());
+                }
+                if let Some(all) = written.get_mut(n) {
+                    all.push(from);
+                }
+                done.push((*place, n));
+            }
+        }
+        let comes = self.comes_there(&done, written.len());
+        let mut to: Vec<Vec<Place>> = vec![Vec::new(); written.len()];
+        for ((literal, name), field) in &self.fields {
+            let made = self
+                .literals
+                .get(*literal as usize)
+                .map(|(.., place)| *place);
+            let n = names.get(name).copied();
+            if let (Some(made), Some(n)) = (made, n) {
+                if comes.of(made).any(|is| is == n) {
+                    to.get_mut(n).into_iter().for_each(|to| to.push(*field));
+                }
+            }
+        }
+        for (items, made) in &self.lists {
+            if comes.of(*made).any(|is| is == 0) {
+                to.first_mut().into_iter().for_each(|to| to.push(*items));
+            }
+        }
+        // By way of one place for each name: many write there, and many have it.
+        let mut roads = Vec::new();
+        for (from, to) in written.iter().zip(&to).filter(|(_, to)| !to.is_empty()) {
+            let hub = self.from(&[]);
+            roads.extend(from.iter().map(|from| (*from, hub)));
+            roads.extend(to.iter().map(|to| (hub, *to)));
+        }
+        roads
+    }
+
     fn between(parts: &'f [Part<'f>]) -> Roads<'f> {
         let mut around = vec![None; parts.len()];
         for (func, part) in (0u32..).zip(parts) {
@@ -479,6 +865,13 @@ impl<'f> Roads<'f> {
             leaves: BTreeMap::new(),
             starts: BTreeMap::new(),
             shared: BTreeSet::new(),
+            literals: Vec::new(),
+            objects: Vec::new(),
+            other_keys: Vec::new(),
+            puts: Vec::new(),
+            fields: BTreeMap::new(),
+            lists: Vec::new(),
+            looks: BTreeMap::new(),
         };
         roads.road(items, out_of_one);
         roads.road(any_name, out_of_one);
@@ -547,6 +940,80 @@ impl<'f> Roads<'f> {
         place
     }
 
+    /// What the maps of literal `n` have under `name`. It is in some map under that
+    /// name as well.
+    fn field(&mut self, n: u32, name: &'f str) -> Place {
+        if let Some(place) = self.fields.get(&(n, name)) {
+            return *place;
+        }
+        let place = self.from(&[]);
+        self.fields.insert((n, name), place);
+        let all = self.name(name);
+        self.road(place, all);
+        place
+    }
+
+    /// A list that is made here, with what is in these places for its items: the place
+    /// it is in.
+    fn list(&mut self, of: &[Place]) -> Place {
+        let (items, made) = (self.from(of), self.from(&[]));
+        self.road(items, self.items);
+        self.lists.push((items, made));
+        made
+    }
+
+    /// `look` is done with whatever list or map is in `at`.
+    fn look(&mut self, at: Place, look: Look<'f>) {
+        if at != NOWHERE {
+            self.looks.entry(at).or_default().push(look);
+        }
+    }
+
+    /// What the map in `at` has under `name`.
+    fn field_of(&mut self, at: Place, name: &'f str) -> Place {
+        let gives = self.from(&[]);
+        self.look(at, Look::Field(name, gives));
+        self.nobody_knows(at, gives);
+        gives
+    }
+
+    /// An item of the list in `at`.
+    fn item_of(&mut self, at: Place) -> Place {
+        let gives = self.from(&[]);
+        self.look(at, Look::Item(gives));
+        self.nobody_knows(at, gives);
+        gives
+    }
+
+    /// What the program has from elsewhere may have anything in it, whatever its own
+    /// lists and maps have. So `gives`, which comes out of what is in `at`, is anything
+    /// where that may be such a one.
+    fn nobody_knows(&mut self, at: Place, gives: Place) {
+        let from = self.of_kind(Kinds::ANY);
+        let hangs = self.hangs.entry(at).or_default();
+        hangs.push(Where {
+            is: Kinds::ELSE,
+            from,
+            to: gives,
+        });
+    }
+
+    /// The road that `look` lays where this list or map comes to be looked at.
+    fn laid(&mut self, look: Look<'f>, goes: Goes) -> Option<(Place, Place)> {
+        let items = |w: &Self, n: u32| w.lists.get(n as usize).map(|(items, _)| *items);
+        Some(match (look, goes) {
+            (Look::Item(to), Goes::List(n)) => (items(self, n)?, to),
+            (Look::Item(to), Goes::AnyList) => (self.items, to),
+            (Look::Into(from), Goes::List(n)) => (from, items(self, n)?),
+            (Look::Into(from), Goes::AnyList) => (from, self.items),
+            (Look::Field(name, to), Goes::Record(n)) => (self.field(n, name), to),
+            (Look::Field(name, to), Goes::AnyMap) => (self.name(name), to),
+            (Look::Put(name, from), Goes::Record(n)) => (from, self.field(n, name)),
+            (Look::Put(name, from), Goes::AnyMap) => (from, self.name(name)),
+            _ => return None,
+        })
+    }
+
     /// A place that has what is in each of these.
     fn from(&mut self, places: &[Place]) -> Place {
         let place = self.held.len();
@@ -582,13 +1049,12 @@ impl<'f> Roads<'f> {
             true => self.of_kind(Kinds::TEXT),
             false => self.out_of_one,
         };
+        self.look(from, Look::Item(gives));
         let each = [
-            (Kinds::LIST, self.items),
             (Kinds::TEXT, self.of_kind(Kinds::TEXT)),
             (Kinds::MAP, of_a_map),
-            // Of something that the program has from elsewhere nobody knows it.
-            (Kinds::ELSE, self.of_kind(Kinds::ANY)),
         ];
+        self.nobody_knows(from, gives);
         let hangs = self.hangs.entry(from).or_default();
         hangs.extend(each.map(|(is, from)| Where {
             is,
@@ -680,7 +1146,7 @@ impl<'f> Roads<'f> {
                 Op::LOADBOOL | Op::EQ | Op::LT | Op::LE | Op::NOT | Op::EQK | Op::LTK | Op::LEK => {
                     gives = self.of_kind(Kinds::BOOL)
                 }
-                Op::NEWLIST => gives = self.of_kind(Kinds::LIST),
+                Op::NEWLIST => gives = self.list(&[]),
                 Op::NEWMAP => gives = self.of_kind(Kinds::MAP),
                 Op::INTERP | Op::INTERP_L => gives = self.of_kind(Kinds::TEXT),
                 Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => {
@@ -740,36 +1206,47 @@ impl<'f> Roads<'f> {
                 }
                 Op::GETFIELD => {
                     if let Some(Constant::Str(name)) = f.constants.get(d.c as usize) {
-                        gives = self.name(name);
+                        self.objects
+                            .push(((func, d.pc), read(d.b_u), name.as_str()));
+                        gives = self.field_of(read(d.b_u), name);
                     }
                 }
                 Op::SETFIELD => {
                     let from = read(d.c);
                     if let Some(Constant::Str(name)) = f.constants.get(d.b_u as usize) {
-                        let to = self.name(name);
-                        self.road(from, to);
+                        self.objects.push(((func, d.pc), read(d.a), name.as_str()));
+                        self.puts
+                            .push(((func, d.pc), read(d.a), Some(name.as_str())));
+                        self.look(read(d.a), Look::Put(name, from));
                     }
                 }
                 Op::GETINDEX => {
                     let of = read(d.b_u);
                     gives = match text(d.c) {
-                        Some(name) => self.name(name),
+                        Some(name) => self.field_of(of, name),
                         None => self.out_of(of, false),
                     }
                 }
                 Op::SETINDEX | Op::INSERTMAP => {
                     let from = read(d.c);
-                    let to = text(d.b_u).map_or(self.items, |name| self.name(name));
-                    self.road(from, to);
+                    self.puts.push(((func, d.pc), read(d.a), text(d.b_u)));
+                    match text(d.b_u) {
+                        Some(name) => self.look(read(d.a), Look::Put(name, from)),
+                        None => {
+                            self.other_keys.push((read(d.a), Some(read(d.b_u))));
+                            self.look(read(d.a), Look::Into(from));
+                            self.hangs.entry(read(d.a)).or_default().push(Where {
+                                is: Kinds::MAP,
+                                from,
+                                to: self.items,
+                            });
+                        }
+                    }
                 }
-                Op::APPENDLIST => {
-                    let from = read(d.b_u);
-                    self.road(from, self.items);
-                }
+                Op::APPENDLIST => self.look(read(d.a), Look::Into(read(d.b_u))),
                 Op::LISTOF => {
                     let each: Vec<Place> = typed::operands(d, f).iter().map(operand).collect();
-                    each.iter().for_each(|from| self.road(*from, self.items));
-                    gives = self.of_kind(Kinds::LIST);
+                    gives = self.list(&each);
                 }
                 Op::MAPOF => {
                     let (pairs, _) = typed::operands(d, f).as_chunks::<2>();
@@ -782,12 +1259,24 @@ impl<'f> Roads<'f> {
                         }
                         _ => None,
                     };
-                    let pairs: Vec<(&'f str, Place)> = pairs.iter().filter_map(of).collect();
-                    for (name, from) in pairs {
-                        let to = self.name(name);
+                    let named: Vec<(&'f str, Place)> = pairs.iter().filter_map(of).collect();
+                    let keys: Vec<String> = named.iter().map(|(k, _)| k.to_string()).collect();
+                    let once: BTreeSet<&String> = keys.iter().collect();
+                    let is_record = once.len() == pairs.len();
+                    let n = self.literals.len() as u32;
+                    for (name, from) in named {
+                        let to = match is_record {
+                            true => self.field(n, name),
+                            false => self.name(name),
+                        };
                         self.road(from, to);
                     }
                     gives = self.of_kind(Kinds::MAP);
+                    if is_record {
+                        gives = self.from(&[]);
+                        let pc = d.pc;
+                        self.literals.push(((func, pc), keys, gives));
+                    }
                 }
                 Op::RET => {
                     let from = read(d.a);
@@ -821,11 +1310,12 @@ impl<'f> Roads<'f> {
                         Some(Constant::Str(name)) => name.as_str(),
                         _ => "",
                     };
-                    let (_, args) = methods::call_of(f, d).unwrap_or_default();
+                    let (map, args) = methods::call_of(f, d).unwrap_or_default();
                     let args = args.iter().map(operand).collect();
                     let result = self.from(&[]);
                     gives = result;
-                    let callee = self.name(name);
+                    self.objects.push(((func, d.pc), read(map), name));
+                    let callee = self.field_of(read(map), name);
                     self.site(Site {
                         func,
                         pc: d.pc,
@@ -845,24 +1335,49 @@ impl<'f> Roads<'f> {
                     };
                     let name = named(f, d);
                     let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
+                    let on = of.first().copied().unwrap_or(NOWHERE);
+                    // What the functions give that it calls.
+                    let result = self.from(&[]);
+                    self.road(result, self.items);
                     gives = match numbers::call_of(f, d) {
                         Some((does, _)) => self.number(does, &of),
+                        None if name == "map" => self.list(&[result]),
                         None => self.library(name, &of),
                     };
                     if is_method && !of.is_empty() {
                         of.remove(0);
+                        if ["remove", "clear", "set", "insert", "inc"].contains(&name) {
+                            self.other_keys.push((on, None));
+                        }
                     }
                     let calls = body::calls_back(f, d);
+                    // And what they are given.
+                    let given = match calls {
+                        true => vec![self.out_of(on, false), self.out_of(on, true), result],
+                        false => Vec::new(),
+                    };
                     for from in of {
                         match calls {
                             true => self.site(Site {
                                 func,
                                 pc: d.pc,
                                 callee: from,
-                                args: Vec::new(),
-                                result: self.items,
+                                args: given.clone(),
+                                result,
                                 by_the_runtime: true,
                             }),
+                            false if is_method && name == "extend" => {
+                                let each = self.item_of(from);
+                                self.look(on, Look::Into(each));
+                            }
+                            false if is_method && ["push", "insert"].contains(&name) => {
+                                self.look(on, Look::Into(from));
+                                self.hangs.entry(on).or_default().push(Where {
+                                    is: Kinds::MAP,
+                                    from,
+                                    to: self.items,
+                                });
+                            }
                             false if KEEPS.contains(&name) => self.road(from, self.items),
                             // Any other may keep a function.
                             false => self.hangs.entry(from).or_default().push(Where {
@@ -989,19 +1504,29 @@ impl<'f> Roads<'f> {
                     "range" => Kinds::INT,
                     _ => Kinds::TEXT,
                 };
-                self.road(self.of_kind(item), self.items);
-                Kinds::LIST
+                return self.list(&[self.of_kind(item)]);
             }
+            // Lists in a list, of what was in the ones it is given, a number or a key.
             "enumerate" | "entries" | "zip" | "chunks" => {
-                self.road(self.of_kind(Kinds::LIST), self.items);
-                Kinds::LIST
+                let mut each = match name {
+                    "enumerate" => vec![self.of_kind(Kinds::INT)],
+                    "entries" => vec![self.of_kind(Kinds::TEXT)],
+                    _ => Vec::new(),
+                };
+                each.extend(of.iter().map(|from| self.out_of(*from, false)));
+                let inside = self.list(&each);
+                return self.list(&[inside]);
             }
-            "values" | "map" | "filter" | "sort" | "sort_by" | "unique" | "flatten" => {
-                self.road(self.any_name, self.items);
-                Kinds::LIST
+            "values" => return self.list(&[self.any_name]),
+            "flatten" => {
+                let each = self.item_of(of.first().copied().unwrap_or(NOWHERE));
+                let inside = self.item_of(each);
+                return self.list(&[each, inside]);
             }
-            // What it is called on, or a part of it.
-            "slice" | "reverse" | "repeat" | "copy" | "merge" => {
+            // A new map, with what either of the two has under a name.
+            "merge" => return self.from(of),
+            // What it is called on, a part of it, or the same in another order.
+            "slice" | "reverse" | "repeat" | "copy" | "filter" | "sort" | "sort_by" | "unique" => {
                 return of
                     .first()
                     .copied()
@@ -1009,7 +1534,8 @@ impl<'f> Roads<'f> {
             }
             // One of its items, or null.
             "pop" | "remove" | "first" | "last" | "min" | "max" | "get" | "reduce" => {
-                let mut from = vec![self.out_of_one, self.of_kind(Kinds::NULL)];
+                let on = of.first().copied().unwrap_or(NOWHERE);
+                let mut from = vec![self.out_of(on, false), self.of_kind(Kinds::NULL)];
                 from.extend(of.get(2).filter(|_| name == "get"));
                 return self.from(&from);
             }
@@ -1033,13 +1559,55 @@ impl<'f> Roads<'f> {
             on_their_way.push((made, Goes::One(func)));
         }
         for (n, kinds) in Kinds::EACH.iter().enumerate() {
-            on_their_way.push((self.kinds + n, Goes::Kinds(*kinds)));
+            on_their_way.extend(any_of(*kinds).map(|goes| (self.kinds + n, goes)));
+        }
+        for (n, (_, made)) in (0u32..).zip(&self.lists) {
+            on_their_way.push((*made, Goes::Kinds(Kinds::LIST)));
+            on_their_way.push((*made, Goes::List(n)));
+        }
+        for (n, (.., place)) in (0u32..).zip(&self.literals) {
+            on_their_way.push((*place, Goes::Kinds(Kinds::MAP)));
+            on_their_way.push((*place, Goes::Record(n)));
         }
         // What the program reads and never puts there, it has from elsewhere.
-        let put: BTreeSet<Place> = self.to.iter().flatten().copied().collect();
+        let looks: Vec<Look<'f>> = self.looks.values().flatten().copied().collect();
+        let mut put: BTreeSet<Place> = self.to.iter().flatten().copied().collect();
+        for look in looks {
+            match look {
+                Look::Field(name, _) => _ = self.name(name),
+                Look::Put(name, _) => _ = put.insert(self.name(name)),
+                Look::Into(_) => _ = put.insert(self.items),
+                Look::Item(_) => {}
+            }
+        }
         let read = self.names.values().copied().chain([self.items]);
         let elsewhere = read.filter(|place| !put.contains(place));
-        on_their_way.extend(elsewhere.map(|place| (place, Goes::Kinds(Kinds::ANY))));
+        let elsewhere: Vec<Place> = elsewhere.collect();
+        for place in elsewhere {
+            on_their_way.extend(any_of(Kinds::ANY).map(|goes| (place, goes)));
+        }
+        self.follow(on_their_way);
+        let mut on_their_way = Vec::new();
+        for (from, to) in self.unnamed_writes() {
+            self.road_now(from, to, &mut on_their_way);
+        }
+        self.follow(on_their_way);
+        // The same of what one literal's maps are asked for, or one place's lists: that
+        // may be new places again.
+        loop {
+            let fields = self.fields.values().copied();
+            let all = fields.chain(self.lists.iter().map(|(items, _)| *items));
+            let empty: Vec<Place> = all.filter(|at| self.kinds_in(*at).is_none()).collect();
+            if empty.is_empty() {
+                break;
+            }
+            let anything = |place| any_of(Kinds::ANY).map(move |goes| (place, goes));
+            self.follow(empty.into_iter().flat_map(anything).collect());
+        }
+    }
+
+    /// What is on its way goes on until nothing is new.
+    fn follow(&mut self, mut on_their_way: Vec<(Place, Goes)>) {
         while let Some((place, goes)) = on_their_way.pop() {
             let Some(goes) = self.arrives(place, goes) else {
                 continue;
@@ -1063,7 +1631,7 @@ impl<'f> Roads<'f> {
                         };
                         let kinds = worked.of.iter().map(|of| self.kinds_in(*of));
                         let kinds = worked.does.gives(&kinds.collect::<Vec<_>>());
-                        on_their_way.push((worked.gives, Goes::Kinds(kinds)));
+                        on_their_way.extend(any_of(kinds).map(|goes| (worked.gives, goes)));
                     }
                     let now = self.kinds_in(place);
                     if let Some(hangs) = self.hangs.get_mut(&place) {
@@ -1074,6 +1642,13 @@ impl<'f> Roads<'f> {
                     }
                 }
                 Goes::Many => {}
+                Goes::Record(_) | Goes::AnyMap | Goes::List(_) | Goes::AnyList => {
+                    for look in self.looks.get(&place).cloned().unwrap_or_default() {
+                        if let Some((from, to)) = self.laid(look, goes) {
+                            self.road_now(from, to, &mut on_their_way);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1095,6 +1670,14 @@ impl<'f> Roads<'f> {
         if held.many {
             on_their_way.push((to, Goes::Many));
         }
+        on_their_way.extend(held.records.iter().map(|n| (to, Goes::Record(*n))));
+        if held.any_map {
+            on_their_way.push((to, Goes::AnyMap));
+        }
+        on_their_way.extend(held.lists.iter().map(|n| (to, Goes::List(*n))));
+        if held.any_list {
+            on_their_way.push((to, Goes::AnyList));
+        }
         if !held.kinds.is_none() {
             on_their_way.push((to, Goes::Kinds(held.kinds)));
         }
@@ -1109,7 +1692,10 @@ impl<'f> Roads<'f> {
         let mut roads: Vec<(Place, Place)> = Vec::new();
         let params = (0..takes).map(|n| self.parameter(callee, n));
         match site.by_the_runtime {
-            true => roads.extend(params.map(|to| (self.items, to))),
+            true => {
+                let each = params.flat_map(|to| site.args.iter().map(move |from| (*from, to)));
+                roads.extend(each);
+            }
             // Any other number of arguments is an error.
             false if takes != site.args.len() => return roads,
             false => roads.extend(site.args.iter().copied().zip(params)),
@@ -1128,6 +1714,24 @@ impl<'f> Roads<'f> {
                 held.kinds = all;
                 return is_new.then_some(goes);
             }
+            Goes::Record(n) => {
+                return one_more(
+                    &mut held.records,
+                    &mut held.any_map,
+                    n,
+                    (goes, Goes::AnyMap),
+                )
+            }
+            Goes::List(n) => {
+                return one_more(
+                    &mut held.lists,
+                    &mut held.any_list,
+                    n,
+                    (goes, Goes::AnyList),
+                )
+            }
+            Goes::AnyMap => return (!std::mem::replace(&mut held.any_map, true)).then_some(goes),
+            Goes::AnyList => return (!std::mem::replace(&mut held.any_list, true)).then_some(goes),
             _ if held.many => return None,
             Goes::One(func) => {
                 let at = held.few.binary_search(&func).err()?;
@@ -1143,8 +1747,26 @@ impl<'f> Roads<'f> {
     }
 }
 
+/// Number `n` joins those of a place, which says nothing of any once it has too many.
+fn one_more(all: &mut Vec<u32>, any: &mut bool, n: u32, says: (Goes, Goes)) -> Option<Goes> {
+    let at = all.binary_search(&n).err().filter(|_| !*any)?;
+    if all.len() < RECORDS {
+        all.insert(at, n);
+        return Some(says.0);
+    }
+    *any = true;
+    Some(says.1)
+}
+
+/// What a value of these kinds brings that comes from nobody knows where.
+fn any_of(kinds: Kinds) -> impl Iterator<Item = Goes> {
+    let map = kinds.may_be(Kinds::MAP).then_some(Goes::AnyMap);
+    let list = kinds.may_be(Kinds::LIST).then_some(Goes::AnyList);
+    [Some(Goes::Kinds(kinds)), map, list].into_iter().flatten()
+}
+
 /// The methods and functions that put what they are given into a list or a map.
-const KEEPS: [&str; 6] = ["push", "insert", "set", "extend", "merge", "get"];
+const KEEPS: [&str; 5] = ["push", "insert", "set", "extend", "get"];
 
 /// The kind of a constant.
 fn kind_of(k: &Constant) -> Kinds {
@@ -1317,6 +1939,144 @@ mod tests {
         }
     }
 
+    /// What `f` looks into at each field it names: the name, and the keys of the one
+    /// literal that made the map, where one is known.
+    fn looks_into(src: &str) -> Vec<String> {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let func = functions.iter().position(|f| f.name == "f").expect("an f");
+        let of = &functions[func];
+        let (_, code) = decode_table(&of.instrs).expect("decodes");
+        let all = Often::guessed(&functions);
+        let fields = code.iter().flatten().filter_map(|d| {
+            let name = match d.op {
+                Op::GETFIELD => d.c,
+                Op::SETFIELD => d.b_u,
+                Op::CALLM | Op::CALLM_L if methods::call_of(of, d).is_some() => d.b_u,
+                _ => return None,
+            };
+            let Some(Constant::Str(name)) = of.constants.get(name as usize) else {
+                return None;
+            };
+            let keys = all.reach.record(func as u32, d.pc);
+            let keys = keys.map(|at| all.reach.keys[&at].join(" "));
+            Some(format!("{name}: {}", keys.as_deref().unwrap_or("?")))
+        });
+        fields.collect()
+    }
+
+    /// The literals, by their keys, whose maps `f` may give a key that they haven't got, at
+    /// each place that puts a value into a map.
+    fn may_give_a_key(src: &str) -> Vec<Vec<String>> {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let func = functions.iter().position(|f| f.name == "f").expect("an f");
+        let (_, code) = decode_table(&functions[func].instrs).expect("decodes");
+        let reach = Often::guessed(&functions).reach;
+        let puts = |d: &&DecodedInstr| matches!(d.op, Op::SETFIELD | Op::SETINDEX);
+        let grown = |d: &DecodedInstr| {
+            let by = (func as u32, d.pc);
+            let of = reach.keys.iter().filter(|(at, _)| reach.may_grow(by, **at));
+            of.map(|(_, keys)| keys.join(" ")).collect()
+        };
+        code.iter().flatten().filter(puts).map(grown).collect()
+    }
+
+    #[test]
+    fn a_map_may_get_a_key_where_a_name_is_put_that_its_literal_has_not() {
+        let own = "f({a: 1, b: 2})";
+        let two = "f({a: 1})\nstick o = {b: 2}";
+        for (f, calls, of) in [
+            ("x.c = 1", own, vec!["a b"]),
+            ("x.b = 1", own, vec![]),
+            // A name that the code doesn't say.
+            ("x[\"c${1}\"] = 1", own, vec!["a b"]),
+            // It gives nothing to the maps of another literal,
+            ("x.c = 1", two, vec!["a"]),
+            // but it may to any where nobody can say whose maps come there.
+            (
+                "x.c = 1",
+                "f(json.parse(\"{}\"))\nstick o = {b: 2}",
+                vec!["b"],
+            ),
+            // A list has no names.
+            ("x[0] = 1", "f([1])\nstick o = {b: 2}", vec![]),
+        ] {
+            let src = format!("pull f(x) {{\n  {f}\n}}\n{calls}\n");
+            assert_eq!(may_give_a_key(&src), [of], "{src}");
+        }
+    }
+
+    fn each_looks_into(those: &[(&str, &str, &[&str])]) {
+        for (f, calls, fields) in those {
+            let src = format!("pull f(x) {{\n  {f}\n}}\n{calls}\n");
+            assert_eq!(looks_into(&src), *fields, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_field_is_of_the_one_literal_that_made_the_map() {
+        each_looks_into(&[
+            ("snuff x.b", "f({a: 1, b: 2})", &["b: a b"]),
+            ("x.b = 2", "f({a: 1, b: 2})", &["b: a b"]),
+            ("snuff x.up(1)", "f({up: pack(n) => n + 1})", &["up: up"]),
+            // Out of a list, through another map, a variable and a result.
+            ("snuff x[0].b", "f([{a: 1, b: 2}])", &["b: a b"]),
+            ("snuff x.o.b", "f({o: {b: 2}})", &["o: o", "b: b"]),
+            ("snuff x.b", "roll o = {b: 1}\nf(o)", &["b: b"]),
+            (
+                "snuff x.b",
+                "pull made() {\n  snuff {b: 1}\n}\nf(made())",
+                &["b: b"],
+            ),
+            (
+                "for o in x {\n    o.n += 1\n  }",
+                "roll all = []\nall.push({n: 1})\nf(all)",
+                &["n: n", "n: n"],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn nothing_is_said_of_a_map_that_may_have_other_keys() {
+        let none: &[&str] = &["b: ?"];
+        each_looks_into(&[
+            ("snuff x.b", "f({a: 1, b: 2})\nf({b: 2})", none),
+            ("snuff x.b", "f(json.parse(\"{}\"))", none),
+            ("snuff x.b", "f({a: 1})", none),
+            // Somebody gives it a key more, or takes one away.
+            ("snuff x.b", "roll o = {b: 1}\no.c = 2\nf(o)", none),
+            ("snuff x.b", "roll o = {b: 1}\no[\"c${1}\"] = 2\nf(o)", none),
+            (
+                "snuff x.b",
+                "roll o = {a: 1, b: 1}\no.remove(\"a\")\nf(o)",
+                none,
+            ),
+            // The same key twice.
+            ("snuff x.b", "f({b: 1, b: 2})", none),
+            // A map of two others.
+            ("snuff x.b", "f({b: 1}.merge({a: 2}))", none),
+        ]);
+    }
+
+    #[test]
+    fn a_list_has_its_own_items_and_a_map_its_own_fields() {
+        let two = "roll texts = [\"a\"]\nroll ints = [1]\nints.push(2)\ntexts.push(\"b\")\n";
+        each_gives(&[
+            ("snuff x[0]", &format!("{two}f(ints)"), "i"),
+            ("snuff x[0]", &format!("{two}f(texts)"), "t"),
+            ("snuff x[0]", &format!("{two}f(ints)\nf(texts)"), "it"),
+            ("snuff x[0]", &format!("{two}f(ints.slice(0, 1))"), "i"),
+            ("snuff x.n", "roll other = {n: \"a\"}\nf({n: 1})", "i"),
+            ("snuff x[\"n\"]", "roll other = {n: \"a\"}\nf({n: 1})", "i"),
+            ("snuff x[0]", "f([1, 2].map(pack(n) => n * 0.5))", "f"),
+        ]);
+    }
+
     #[test]
     fn a_sum_is_of_the_kinds_that_go_into_it() {
         each_gives(&[
@@ -1340,12 +2100,31 @@ mod tests {
     fn a_field_has_what_anybody_put_under_its_name() {
         each_gives(&[
             ("snuff x.n", "f({n: 1})", "i"),
-            // Of another map, which nobody hands to `f`.
-            ("snuff x.n", "f({n: 1})\nstick other = {n: \"a\"}", "it"),
+            // Another map is another, as long as nobody hands it to `f`.
+            ("snuff x.n", "f({n: 1})\nstick other = {n: \"a\"}", "i"),
+            (
+                "snuff x.n",
+                "f({n: 1})\nstick other = {n: \"a\"}\nf(other)",
+                "it",
+            ),
             ("snuff x.n", "stick m = {n: 1}\nm.n = null\nf(m)", "ni"),
             // Nobody puts one there, so what there is comes from elsewhere.
             ("snuff x.n", "f({m: 1})", "?"),
             ("snuff x.n", "f(json.parse(\"{}\"))", "?"),
+            // Of a map from elsewhere the program's own maps say nothing, nor its
+            // lists of what is in there.
+            (
+                "snuff x.n",
+                "stick own = {n: 1}\nf(json.parse(\"{}\"))",
+                "?",
+            ),
+            ("snuff x.n", "f({n: 1})\nf(json.parse(\"{}\"))", "?"),
+            (
+                "snuff x.l[0]",
+                "stick own = {l: [1]}\nf(json.parse(\"{}\"))",
+                "?",
+            ),
+            ("snuff x[0]", "stick own = [1]\nf(json.parse(\"[]\"))", "?"),
         ]);
     }
 
@@ -1354,8 +2133,7 @@ mod tests {
         each_gives(&[
             ("snuff x[0]", "f([1, 2])", "i"),
             ("snuff x[0]", "f(\"ab\")", "t"),
-            // All lists are one list.
-            ("snuff x[0]", "f([1])\nstick other = [\"a\"]", "it"),
+            ("snuff x[0]", "f([1])\nstick other = [\"a\"]", "i"),
             ("snuff x[0]", "stick l = [1]\nl.push(2.5)\nf(l)", "if"),
             ("snuff x[0]", "f(json.parse(\"[]\"))", "?"),
             (
@@ -1451,12 +2229,11 @@ mod tests {
 
     #[test]
     fn a_map_and_a_list() {
-        // Every map is one map, each name is a place.
+        // Each map that the code makes in another place is one, and each of its names.
         let maps = "stick o = { go: one, run: both }\nroll p = { a: 1 }\np.go = other\np[\"stay\"] = third\no.go(1)\no.run(1, 2)\no.stay(1)\no.gone(1)\n";
-        assert_eq!(
-            of_four(maps),
-            [vec!["one", "other"], vec!["both"], vec!["third"], vec![]]
-        );
+        assert_eq!(of_four(maps), [vec!["one"], vec!["both"], vec![], vec![]]);
+        let same = "roll o = { go: one }\nroll p = o\np.go = other\np[\"stay\"] = third\no.go(1)\no.stay(1)\n";
+        assert_eq!(of_four(same), [vec!["one", "other"], vec!["third"]]);
         // A field that is read first.
         let read = "stick o = { go: one }\nstick f = o.go\nf(1)\no[\"go\"](1)\n";
         assert_eq!(of_four(read), [["one"], ["one"]]);
@@ -1512,7 +2289,7 @@ mod tests {
         assert_eq!(given(two), [["one", "both"]]);
         // It calls it with what is in the list, and the results are in one.
         let items = "[one].map(pack(f) => f(1))\n[1].map(pack(x) => other)[0](1)\n";
-        assert_eq!(of_four(items), [["one", "other"], ["one", "other"]]);
+        assert_eq!(of_four(items), [["other"], ["one"]]);
         // Such a method is no call of a map's function.
         assert!(reached("[1].map(pack(x) => x)\n").is_empty());
     }

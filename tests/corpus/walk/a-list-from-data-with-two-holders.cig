@@ -1,0 +1,51 @@
+# In the program `n` is only ever given ints. A map from data has a list there.
+pull item(m, all) {
+  stick was = m.n
+  m.n = 5
+  all[0] = 0
+  snuff len(was)
+}
+pull field(m, other) {
+  stick was = m.n
+  m.n = 5
+  other.k = 0
+  snuff len(was)
+}
+pull popped(m, all) {
+  stick was = m.n
+  m.n = 5
+  all.pop()
+  snuff len(was)
+}
+pull variable(m) {
+  roll own = m.n
+  stick was = m.n
+  m.n = 5
+  own = 0
+  snuff [len(was), own]
+}
+pull turns(maps, all) {
+  roll s = 0
+  roll i = 0
+  while i < len(maps) {
+    stick m = maps[i]
+    stick was = m.n
+    m.n = i
+    all[i] = 0
+    s += len(was)
+    i += 1
+  }
+  snuff s
+}
+pull data() {
+  snuff json.parse("{\"n\": [1, 2, 3]}")
+}
+stick a = data()
+exhale item(a, [a.n])
+stick b = data()
+exhale field(b, {k: b.n})
+stick c = data()
+exhale popped(c, [c.n])
+exhale variable(data())
+stick maps = [data(), data(), data(), data()]
+exhale turns(maps, maps.map(pack(m) => m.n))

@@ -1,0 +1,343 @@
+# A list or a map of up to 32 values is filled by machine code: the runtime gives an empty one with room for them.
+# Each value is counted, put in its place and known from there on: read, written, lent, replaced and let go of.
+# The first map of each literal is the runtime's to make, so every function here runs more than once.
+
+pull maps(i, t, l) {
+  roll all = []
+  all.push({})
+  all.push({a: i})
+  all.push({a: i, b: t})
+  all.push({a: i, b: t, c: l})
+  all.push({a: i, b: t, c: l, d: null})
+  all.push({a: i, b: t, c: l, d: null, e: i > 1})
+  all.push({a: i, b: t, c: l, d: null, e: i > 1, f: i / 4.0})
+  all.push({a: i, b: t, c: l, d: null, e: i > 1, f: i / 4.0, g: maps})
+  all.push({a: i, b: t, c: l, d: null, e: i > 1, f: i / 4.0, g: len, h: "text"})
+  all.push({a: i, b: t, c: l, d: null, e: i > 1, f: i / 4.0, g: maps, h: "text", j: [i, [t]]})
+  snuff all
+}
+pull lists(i, t, l) {
+  roll all = []
+  all.push([])
+  all.push([i])
+  all.push([i, t])
+  all.push([i, t, l])
+  all.push([i, t, l, null])
+  all.push([i, t, l, null, i > 1])
+  all.push([i, t, l, null, i > 1, i / 4.0])
+  all.push([i, t, l, null, i > 1, i / 4.0, lists])
+  all.push([i, t, l, null, i > 1, i / 4.0, len, "text"])
+  all.push([i, t, l, null, i > 1, i / 4.0, lists, "text", {i: i, t: {t: t}}])
+  snuff all
+}
+for i in 0..3 {
+  stick l = ["l", i]
+  exhale maps(i, "t${i}", l), lists(i, "t${i}", l), l
+}
+
+# The most that a map with a shape has, one more than that, and lists as long.
+pull at_the_edge(i, t, l) {
+  stick most = {
+    k0: i, k1: t, k2: l, k3: 3, k4: i + 4, k5: null, k6: "6", k7: i, k8: t, k9: l, k10: 10,
+    k11: i + 11, k12: null, k13: "13", k14: i, k15: t, k16: l, k17: 17, k18: i + 18, k19: null,
+    k20: "20", k21: i, k22: t, k23: l, k24: 24, k25: i + 25, k26: null, k27: "27", k28: i, k29: t,
+    k30: l, k31: 31
+  }
+  stick more = {
+    k0: i, k1: t, k2: l, k3: 3, k4: i + 4, k5: null, k6: "6", k7: i, k8: t, k9: l, k10: 10,
+    k11: i + 11, k12: null, k13: "13", k14: i, k15: t, k16: l, k17: 17, k18: i + 18, k19: null,
+    k20: "20", k21: i, k22: t, k23: l, k24: 24, k25: i + 25, k26: null, k27: "27", k28: i, k29: t,
+    k30: l, k31: 31, k32: i + 32
+  }
+  most.k31 = most.k28 + more.k32
+  more.k32 = most.k0
+  more.k33 = most.k2
+  stick long = [
+    i, t, l, 3, i + 4, null, "6", i, t, l, 10, i + 11, null, "13", i, t, l, 17, i + 18, null, "20",
+    i, t, l, 24, i + 25, null, "27", i, t, l, 31
+  ]
+  stick longer = [
+    i, t, l, 3, i + 4, null, "6", i, t, l, 10, i + 11, null, "13", i, t, l, 17, i + 18, null, "20",
+    i, t, l, 24, i + 25, null, "27", i, t, l, 31, i + 32
+  ]
+  long[31] = longer[32]
+  longer[32] = long[0]
+  snuff [most, more, long, longer, len(most), len(more), len(long), len(longer), most.k31, more.k33 == l]
+}
+for i in 0..3 { exhale at_the_edge(i, "t", [i]) }
+
+# Whatever comes: nobody can say of what kind these are.
+pull pair(x, y) { snuff {x: x, y: y} }
+pull two(x, y) { snuff [x, y, x] }
+pull swapped(p) { snuff {x: p.y, y: p.x, p: p} }
+stick big = {}
+for i in 0..40 { big["k${i}"] = i }
+stick some = [1, null, "a", 0.5, [1], true, {k: [2]}, pair, len, math, big, -7, "b"]
+for i in 0..len(some) {
+  stick a = some[i]
+  stick b = some[(i * 5 + 3) % len(some)]
+  stick p = pair(a, b)
+  exhale type_of(p.x), type_of(p.y), p.x == a, two(b, a)[1] == a, type_of(swapped(p).x), len(two(p, p)), swapped(p).p == p
+}
+exhale len(big), some[4], some[6]
+
+# Read, written, and one key more behind it: what a field had is lent to a variable, and goes from the field.
+pull changed(i, t) {
+  roll o = {n: i, t: t, l: [i, i + 1]}
+  stick first = o.n
+  o.n = first + 1
+  o.n += o.l[0]
+  stick was = o.l
+  o.l = [o.n]
+  o.t = o.t + "!"
+  o.more = was
+  o.n = o.n + o.more[1]
+  o.l.push(o.n)
+  snuff [o, was, first, len(o), o.l[1], o.t]
+}
+pull items(i) {
+  roll l = [i, [i], "i${i}"]
+  stick inner = l[1]
+  l[1] = l[0] + 1
+  l[0] = inner
+  l.push(l[1])
+  l[3] += 1
+  stick last = l.pop()
+  l.push(last)
+  l.push(inner)
+  snuff [l, inner, last, len(l), l[-1], l[0][0]]
+}
+for i in 0..4 { exhale changed(i, "c"), items(i) }
+
+# Items that the code names by a number, under two names of one list, and written where nobody knows which it is.
+pull by_number(i, j) {
+  roll l = [i, i + 1, [i]]
+  stick m = l
+  stick a = l[0] + l[1]
+  m[0] = a
+  l[j] = l[0] + 10
+  stick b = [l[0], l[1], m[-1], l[-3]]
+  m.push(b)
+  l[3][0] = "s"
+  stick c = l[2]
+  l[2] = c
+  m[1] = null
+  stick d = [l[1], b[0], b[-4]]
+  m[2] = d[0]
+  snuff [l, m[0], l[1], l[2], c, b[1], l[-1][1], len(m), d]
+}
+pull halves(n) { snuff [(n - n % 2) / 2, n % 2] }
+pull of_pairs(n) {
+  roll s = 0
+  roll last = halves(n)
+  for i in 0..n {
+    stick p = halves(i)
+    s += p[0] * 2 + p[1]
+    last[0] = p[1]
+    p[1] = last[1] + s
+    last = [last[0], p[1], p]
+  }
+  snuff [s, last]
+}
+for i in 0..3 { exhale by_number(i, i), by_number(i + 0.5, 2 - i), of_pairs(i * 3) }
+
+# What a register had goes when it gets a new one, and is a part of that, or holds what another register reads.
+pull wrapped(n) {
+  roll x = null
+  roll y = [0]
+  roll z = {v: [0]}
+  roll seen = []
+  for i in 0..n {
+    x = {i: i, inner: x}
+    y = [y, i, y[0]]
+    stick v = z.v
+    z = {v: [i], other: i}
+    seen.push(v)
+    stick w = z.v
+    z = {v: w, other: [w, v]}
+    seen.push(z.other[1])
+  }
+  snuff [x, y, z, seen]
+}
+pull by_turns(n) {
+  roll x = 0
+  roll out = []
+  for i in 0..n {
+    if i % 4 == 0 { x = {i: i} }
+    if i % 4 == 1 { x = [x, x] }
+    if i % 4 == 2 { x = i }
+    if i % 4 == 3 { x = "x${i}" }
+    out.push(x)
+  }
+  snuff out
+}
+pull only_holder(n) {
+  roll o = {v: {w: [0]}}
+  for i in 0..n {
+    stick inner = o.v
+    o = {v: {w: [i, inner.w[0]]}, was: inner.w}
+  }
+  snuff o
+}
+exhale wrapped(4), by_turns(9), only_holder(1), only_holder(5)
+
+# The same key twice, a key that is not there, two literals with the same keys and two with others.
+pull twice(i) {
+  stick o = {a: i, b: 2, a: i + 1}
+  snuff [o.a, o.b, len(o), o?.c, o]
+}
+pull one_of(i) {
+  roll o = {a: 0, b: 0}
+  if i % 3 == 0 { o = {a: i, b: 1} }
+  if i % 3 == 1 { o = {b: i, a: 2} }
+  o.a += 1
+  snuff o.a * 10 + o.b
+}
+for i in 0..5 { exhale twice(i), one_of(i) }
+
+# As an argument, as a result, in a small function that is written where it is called, and thrown away.
+pull sum(p) { snuff p.x + p.y }
+pull point(x, y) { snuff {x: x, y: y} }
+pull moved(p, by) { snuff point(p.x + by, p.y - by) }
+pull calls(i) {
+  stick p = point(i, 1)
+  point(i, i)
+  moved(p, 1)
+  snuff [sum(p), sum({x: i, y: 1}), sum(moved(p, i)), moved(point(1, 2), 3).x, p]
+}
+pull tree(deep) {
+  if deep == 0 { snuff {left: null, right: null, n: 1} }
+  stick l = tree(deep - 1)
+  snuff {left: l, right: tree(deep - 1), n: l.n * 2}
+}
+pull count(t) {
+  if t.left == null { snuff t.n }
+  snuff count(t.left) + count(t.right)
+}
+for i in 0..4 { exhale calls(i), count(tree(i)) }
+exhale tree(2)
+
+# Kept, and looked at later.
+pull kept(n) {
+  roll all = []
+  for i in 0..n { all.push({id: i, next: null, at: [i, i * i]}) }
+  for i in 1..n { all[i].next = all[i - 1] }
+  roll s = 0
+  for o in all {
+    s += o.id + o.at[1]
+    if o.next != null { s += o.next.at[0] }
+    o.next = null
+  }
+  snuff [s, all]
+}
+exhale kept(1), kept(6)
+
+# Known all through a loop, and made anew in every turn of one.
+pull through_a_loop(n) {
+  stick o = {n: 0, step: 2, l: [0, 0]}
+  for i in 0..n {
+    o.n += o.step
+    o.l[i % 2] = o.n
+  }
+  roll a = {v: 1, w: "a"}
+  roll b = {v: 2, w: "b"}
+  for i in 0..n {
+    stick t = a
+    a = b
+    b = {v: t.v + b.v, w: t.w + a.w}
+  }
+  snuff [o, a, b]
+}
+exhale through_a_loop(0), through_a_loop(1), through_a_loop(7)
+
+# Fields of a map that a literal made, in a loop with another one in it: what is known of them comes together again
+# behind the inner one, and at the outer one's beginning.
+pull rows_of(n, m) {
+  stick at = {x: 0.5, y: 1, sum: 0, last: null}
+  stick to = [{x: 1, v: 2, l: [0]}, {x: 3, v: 4, l: [0]}, {x: 5, v: 6, l: [0]}]
+  for i in 0..n {
+    stick one = to[i % 3]
+    for j in 0..m {
+      stick other = to[j % 3]
+      stick d = one.x - other.x
+      one.v -= d * at.x
+      other.v += d * at.y
+      at.sum += one.v * other.v
+      if j == i { one.l = [at.last, j] }
+    }
+    one.x += one.v
+    at.y = at.x
+    at.last = one.l
+  }
+  snuff [at, to]
+}
+for i in 0..4 { exhale rows_of(i, 3), rows_of(3, i) }
+
+# A loop that puts a key into such a map, takes one from it, or puts another map in its place: what was known of the
+# map in front of the loop ends there, by a name that the code says and by one that it doesn't. The function is called
+# often, so that the loop is reached from the literal and not entered in the middle.
+pull a_key_more(n, by) {
+  roll o = {a: 1, n: 0}
+  stick p = {a: 10, z: 2}
+  roll s = 0
+  for i in 0..n {
+    s += o.a + p.a
+    if i == 1 and by == 0 { o.b = i }
+    if i == 1 and by == 1 { o["c${by}"] = i }
+    if i == 2 and by == 2 { p.z = s }
+    if i % 3 == 2 and by == 3 { o["d${i}"] = o.n }
+    o.n = s
+  }
+  snuff [s, o, p]
+}
+pull one_less(n) {
+  roll o = {a: 1, n: 0, c: 3}
+  roll s = 0
+  for i in 0..n {
+    s += o.a
+    if i == 1 { o.remove("c") }
+    if i == 2 { o = {n: s, a: 2, z: 1} }
+    o.n = s
+  }
+  snuff [s, o]
+}
+pull in_two_loops(n) {
+  roll o = {a: 1, n: 0}
+  for i in 0..n {
+    for j in 0..2 {
+      o.n += o.a
+      if i == 1 and j == 1 { o.late = i }
+    }
+    o.a += 1
+  }
+  snuff o
+}
+for i in 0..12 {
+  stick n = i % 5
+  exhale a_key_more(n, i % 4), one_less(n), in_two_loops(n)
+}
+
+# A captured variable is a part, and so is what comes from data, a function that is called there, and a number at
+# its edge. An error in one part leaves nothing half made.
+stick shared = {base: 10, names: ["s"]}
+pull of_shared(i) {
+  stick o = {i: i, s: shared, b: shared.base + i, f: pack(x) => x * 2, n: shared.names}
+  o.n.push(i)
+  snuff [o.b, o.f(i), o.s.base, len(o.n), o.s == shared]
+}
+pull of_data(text) {
+  stick d = json.parse(text)
+  stick o = {d: d, first: d.list[0], n: len(d.list)}
+  snuff [o.first, o.n, o.d.list, json.stringify(o)]
+}
+pull fails(i, by) {
+  stick o = {a: [i], b: i / by, c: [i, 9223372036854775800 + i]}
+  snuff [o.b, o.c[1]]
+}
+pull outside(i) { snuff [i, {i: i}][i] }
+for i in 0..4 { exhale of_shared(i), of_data("{\"list\": [${i}, \"two\"], \"n\": null}") }
+for i in 0..12 {
+  try { exhale fails(i, i % 5) } ashtray e { exhale e.kind, e.message, e.line }
+  try { exhale outside(i % 4) } ashtray e { exhale e.kind, e.message, e.line }
+}
+exhale shared

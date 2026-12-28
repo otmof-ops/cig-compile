@@ -125,44 +125,61 @@ impl Walk<'_> {
             all,
             i64::from(value::OWNS),
         );
-        let (aside, on) = (b.create_block(), b.create_block());
+        let (aside, on, cold) = (b.create_block(), b.create_block(), b.is_cold());
         b.set_cold_block(aside);
-        if b.is_cold() {
+        if cold {
             b.set_cold_block(on);
         }
         b.ins().brif(owns, aside, on);
         b.switch_to_block(aside);
-        for r in regs {
-            self.let_lie_go(b, r);
+        if cold {
+            // One call for each run of them: that's the least code.
+            let mut left = &regs[..];
+            while let Some(first) = left.first().copied() {
+                let n = (first..).zip(left).take_while(|(r, x)| r == *x).count();
+                self.gives_up(b, (first, n as u32), false);
+                left = left.get(n..).unwrap_or_default();
+            }
+        } else {
+            for r in regs {
+                self.let_lie_go(b, r);
+            }
         }
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
     }
 
-    /// What an earlier call left in the register's place is let go of, in a block
-    /// that seldom runs. Nothing that anybody was lent hangs on it.
+    /// What lies in the register's place is let go of, in a block that seldom runs.
+    /// Nothing that anybody was lent hangs on it.
+    ///
+    /// Mostly somebody else has it, and then one holder less is all there is to it. A road
+    /// that leaves the body is run once in a while, and there are very many of them: there
+    /// the runtime is asked for that too, which is the least code.
     pub(super) fn let_lie_go(&mut self, b: &mut Builder, r: u32) {
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let owns = Self::owns(b, tag);
-        let [has, others, last, on] = [(); 4].map(|()| b.create_block());
-        for aside in [has, others, last, on] {
-            b.set_cold_block(aside);
-        }
+        let (has, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(has);
+        b.set_cold_block(on);
         b.ins().brif(owns, has, on);
         b.switch_to_block(has);
-        let at = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
-        let holders = b.ins().load(types::I64, at, COUNT);
-        let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
-        b.ins().brif(alone, last, others);
-        b.switch_to_block(others);
-        let less = b.ins().iadd_imm_s(holders, -1);
-        b.ins().store(less, at, COUNT);
-        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
-        b.ins().store(null, frame, Self::slot(r) + TAG);
-        b.ins().jump(on, &[]);
-        b.switch_to_block(last);
-        self.seldom(b, HLP_CLEAR, r, types::I32);
+        if !self.leaves {
+            let (others, last) = (b.create_block(), b.create_block());
+            b.set_cold_block(others);
+            b.set_cold_block(last);
+            let at = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
+            let holders = b.ins().load(types::I64, at, COUNT);
+            let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+            b.ins().brif(alone, last, others);
+            b.switch_to_block(others);
+            let less = b.ins().iadd_imm_s(holders, -1);
+            b.ins().store(less, at, COUNT);
+            self.is_empty_now(b, r);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(last);
+        }
+        self.gives_up(b, (r, 1), false);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
     }

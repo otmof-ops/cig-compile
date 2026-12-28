@@ -33,7 +33,7 @@ Letting go has one order, wherever it happens. Everything lent that is read late
 
 A function that returns leaves what it had in its registers, and whoever uses such a place next lets go of it. Calls in place have registers there too. So after anything that may have run a function, nobody takes those places for empty. (The older generator did, and a list could stay counted for good.)
 
-A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. For that the runtime has to find the frame of the function that ends, and the caller's again behind it. So where a closure was made in place, a register of the caller holds it too while it runs.
+A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. The runtime is told where it lies, and needs no frame for that ([0036](0036-machine-code-fills-what-the-runtime-makes.md)).
 
 ### 4. A way aside has a road of its own
 

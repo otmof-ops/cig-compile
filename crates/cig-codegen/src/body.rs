@@ -264,6 +264,9 @@ const HLP_AGAIN_IN: i32 = cig_native::layout::HELPERS_AGAIN_IN as i32;
 const HLP_QUICK_IN: i32 = cig_native::layout::HELPERS_QUICK_IN as i32;
 const HLP_WHICH: i32 = cig_native::layout::HELPERS_WHICH as i32;
 const HLP_CAPTURED_IN: i32 = cig_native::layout::HELPERS_CAPTURED_IN as i32;
+const HLP_NEW_MAP: i32 = cig_native::layout::HELPERS_NEW_MAP as i32;
+const HLP_NEW_LIST: i32 = cig_native::layout::HELPERS_NEW_LIST as i32;
+const HLP_LET_GO: i32 = cig_native::layout::HELPERS_LET_GO as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -299,6 +302,9 @@ const _: () = {
     assert!(HLP_QUICK_IN == 104);
     assert!(HLP_WHICH == 112);
     assert!(HLP_CAPTURED_IN == 120);
+    assert!(HLP_NEW_MAP == 136);
+    assert!(HLP_NEW_LIST == 144);
+    assert!(HLP_LET_GO == 152);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -7573,8 +7579,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 
 /// From interface 12 on the runtime adds a field to its map where a body asks it to
 /// write one ([`moves`]). A runtime that did more than this knows of would leave a body
-/// with places that nothing lies at any more.
-const _: () = assert!(cig_native::INTERFACE == 12);
+/// with places that nothing lies at any more. From interface 14 on it gives new blocks
+/// that a body fills, and takes the last holder of one back.
+const _: () = assert!(cig_native::INTERFACE == 14);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw

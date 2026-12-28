@@ -16,9 +16,17 @@ impl Walk<'_> {
     }
 
     /// More is known of what `r` holds: `what`. So it is of every register that
-    /// has the same.
+    /// has the same, and of every field.
     pub(super) fn is_seen_as(&mut self, r: u32, what: What) {
         let was = self.picture.regs[r as usize].what;
+        if let (What::Any(..), Some(v)) = (was, payload(what)) {
+            self.unasked.insert(v.index(), was);
+            for field in &mut self.picture.fields {
+                if field.holds == Holds::This(was) {
+                    field.holds = Holds::This(what);
+                }
+            }
+        }
         for (n, reg) in self.picture.regs.iter_mut().enumerate() {
             let same = n == r as usize || reg.what == was && was != What::Unseen;
             if same {
@@ -218,10 +226,21 @@ impl Walk<'_> {
         if b.is_cold() {
             b.set_cold_block(on);
         }
-        // Another way out of the same instruction with the same registers is this one.
+        // Another way out of the same instruction with the same registers is this one. One
+        // that nobody reads again is nothing to it, but for a build that audits itself: that
+        // looks into every place.
+        let leaves_alike = |exit: &&Exit| {
+            let (one, other) = (&exit.picture.regs, &self.picture.regs);
+            let mut regs = (0u32..).zip(one.iter().zip(other));
+            one.len() == other.len()
+                && regs.all(|(r, (one, other))| {
+                    let is_told = one.counted || other.counted || self.is_live(pc, r);
+                    !(is_told || self.g.audits) || one.leaves_as(other)
+                })
+        };
         let same = |exit: &&Exit| {
             (exit.pc, exit.guessed) == (pc, guessed)
-                && exit.picture.regs == self.picture.regs
+                && leaves_alike(exit)
                 && exit.picture.nest == self.picture.nest
                 && exit.picture.ahead == self.picture.ahead
         };

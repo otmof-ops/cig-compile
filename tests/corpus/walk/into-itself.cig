@@ -1,0 +1,72 @@
+# A list or a map goes into itself, by a push, an item, a field and a literal, from a register that is read again and
+# from one that is not; and what is very deep is let go of at once, as a register's, a field's and an item's old value.
+pull pushed(n) {
+  roll l = [n]
+  l.push(l)
+  snuff [len(l), l[0], len(l[1][1][1])]
+}
+pull pushed_last(n) {
+  roll l = [n, n]
+  l.push(l)
+  l.push(n)
+  l[2] = null
+  snuff l
+}
+pull as_an_item(n) {
+  roll l = [n, 0]
+  l[1] = l
+  stick inner = l[1]
+  l[1] = [inner[0]]
+  snuff [l, inner == l]
+}
+pull as_a_field(n) {
+  roll m = {n: n, x: null}
+  m.x = m
+  stick same = m.x.x.x.n
+  m.x = {n: same + 1, x: m.n}
+  snuff m
+}
+pull as_a_part(n) {
+  roll m = {n: n, x: null, l: []}
+  m = {n: n + 1, x: m, l: [m, m]}
+  m.l.push(m.l)
+  m.x.x = m.l[1]
+  stick held = m.x
+  m.l = null
+  held.x = null
+  snuff [m, held == m.x]
+}
+pull only_last(n) {
+  roll m = {n: n, x: null}
+  m.x = m
+  snuff n
+}
+pull only_last_item(n) {
+  roll l = [n]
+  l[0] = l
+  snuff n
+}
+pull deep(n) {
+  roll l = []
+  roll m = {next: null, n: 0}
+  for i in 0..n {
+    l = [l]
+    m = {next: m, n: i}
+  }
+  snuff [l, m]
+}
+pull let_go_of(n) {
+  roll o = {v: deep(n), l: [deep(n)], t: deep(n)}
+  o.v = 1
+  o.l[0] = 2
+  roll x = deep(n)
+  x = 3
+  stick t = o.t
+  o.t = null
+  snuff [o, x, len(t), t[1].n]
+}
+for i in 0..4 {
+  exhale pushed(i), pushed_last(i), as_an_item(i), as_a_field(i), as_a_part(i)
+  exhale only_last(i), only_last_item(i), let_go_of(i * 1000)
+}
+exhale let_go_of(40000)

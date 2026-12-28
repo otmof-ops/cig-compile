@@ -126,7 +126,7 @@ impl Walk<'_> {
             Op::LOADK => {
                 let what = self.konst(b, d.b_u)?;
                 self.gives(b, d, what);
-                self.is_lent(d.a, By::Always);
+                self.is_lent(d.a, By::Always, None);
             }
             Op::MOV => {
                 self.look_if_unseen(b, d.b_u)?;
@@ -138,6 +138,7 @@ impl Walk<'_> {
                         true => By::Place(d.b_u),
                         false => of.by,
                     },
+                    of.root(),
                 );
             }
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
@@ -285,7 +286,7 @@ impl Walk<'_> {
             Op::ITERNEXT => {
                 let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
                 let n = self.as_one(b, pc, d.a + 2, value::INT)?;
-                let list = self.ask_list(b, pc, list);
+                let list = self.ask_list(b, list);
                 let more = b.ins().icmp(IntCC::UnsignedLessThan, n, list.len);
                 let (has, out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, has, out);
@@ -296,10 +297,16 @@ impl Walk<'_> {
                 let at = b.ins().iadd(list.items, far);
                 let what = self.read(b, pc, at, likely, Holds::Nobody);
                 let n = b.ins().iadd_imm_s(n, 1);
+                let from = self.picture.regs[d.a as usize + 1].root();
+                let of = self.block_in(d.a + 1);
                 self.set(b, next, d.a + 2, What::Int(n), Kinds::INT);
                 self.set(b, next, d.a + 3, what, likely);
-                self.is_lent(d.a + 3, By::Item);
+                self.is_lent(d.a + 3, By::Item, from);
+                self.came_out_of(d.a + 3, of, By::Item);
             }
+            Op::MAPOF => self.mapof(b, d)?,
+            Op::LISTOF => self.listof(b, d)?,
+            Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
@@ -542,7 +549,7 @@ impl Walk<'_> {
         // still, or something older.
         let had = b.ins().load(types::I8, frame, to + TAG);
         let owns = Self::owns(b, had);
-        let [aside, others, last, gives, over] = [(); 5].map(|()| b.create_block());
+        let [aside, others, last, gives] = [(); 4].map(|()| b.create_block());
         for aside in [aside, others, last] {
             b.set_cold_block(aside);
         }
@@ -552,21 +559,12 @@ impl Walk<'_> {
         let holders = b.ins().load(types::I64, held, COUNT);
         let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
         b.ins().brif(alone, last, others);
-        // Nobody else has it: the runtime frees it, where the result was. It looks
-        // for the function that was called in the register below ours, if it has not
-        // looked at this call before. That register still names it while it is let go
-        // of in ours, and gets the result then.
+        // Nobody else has it, and it goes. The result was counted before that, or moved
+        // out of its place here, so nothing takes it along.
         b.switch_to_block(last);
-        if self.picture.regs[d.a as usize].owns && !moves {
-            // Something older is there.
-            self.seldom(b, HLP_CLEAR, d.a, types::I32);
-        }
-        b.ins().store(had, frame, from + TAG);
-        b.ins().store(held, frame, from + PAYLOAD);
-        self.seldom(b, HLP_CLEAR, d.a, types::I32);
-        b.ins().store(tag, frame, to + TAG);
-        b.ins().store(bits, frame, to + PAYLOAD);
-        b.ins().jump(over, &[]);
+        let below = b.ins().iadd_imm_s(frame, i64::from(to));
+        self.lets_go_at(b, below, 1, true);
+        b.ins().jump(gives, &[]);
         b.switch_to_block(others);
         let less = b.ins().iadd_imm_s(holders, -1);
         b.ins().store(less, held, COUNT);
@@ -576,8 +574,6 @@ impl Walk<'_> {
         if what != What::Null {
             b.ins().store(bits, frame, to + PAYLOAD);
         }
-        b.ins().jump(over, &[]);
-        b.switch_to_block(over);
         let ctx = b.use_var(self.ctx);
         let left = b.use_var(self.steps);
         b.ins().store(left, ctx, CTX_STEPS_LEFT);

@@ -807,18 +807,19 @@ fn a_return_lets_go_of_what_the_callers_register_held() {
                 was_left_alone(&host, &said);
                 assert_eq!(watched.strong_count(), 1, "{said}: the test's own");
             } else {
+                assert_eq!(last.strong_count(), 0, "{said}: it is gone");
+                // A body made from a picture says where that lies, and the host
+                // hears nothing of the call.
+                if is_walked(mode) {
+                    was_left_alone(&host, &said);
+                    continue;
+                }
                 // The host is asked with nothing to clear first, while the
                 // register below still holds what was called: it looks there for
                 // the function. Then it frees that, where the result was.
-                // A body made from a picture asks it once.
-                let (asks, below): (&[u32], &[&str]) = match is_walked(mode) {
-                    true => (&[1], &["[]"]),
-                    false => (&[1, 1], &["[]", "2"]),
-                };
-                assert_eq!(host.clear_calls, asks, "{said}");
-                assert_eq!(host.below_at_clear, below, "{said}");
+                assert_eq!(host.clear_calls, [1, 1], "{said}");
+                assert_eq!(host.below_at_clear, ["[]", "2"], "{said}");
                 assert_eq!(host.stood, [[NEW | 3]], "{said}");
-                assert_eq!(last.strong_count(), 0, "{said}: it is gone");
             }
         }
     }

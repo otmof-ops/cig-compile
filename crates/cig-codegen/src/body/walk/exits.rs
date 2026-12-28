@@ -7,6 +7,7 @@ use super::*;
 
 impl Walk<'_> {
     pub(super) fn leave_at_last(&mut self, b: &mut Builder) {
+        self.leaves = true;
         while let Some(exit) = self.exits.pop() {
             if self.is_too_long(b) {
                 self.broken = Some(TOO_LONG.to_string());
@@ -162,7 +163,16 @@ impl Walk<'_> {
         }
         if let Some((what, kept)) = value {
             let gives: Vec<(Variable, Value)> = match (kept, what.tag()) {
-                (Kept::One(var), Some(tag)) => vec![(var, self.as_one(b, next, d.a, tag)?)],
+                (Kept::One(var), Some(tag)) => {
+                    // `o?.name` is null where the map has no such field, whatever the
+                    // others have there.
+                    let (is, bits) = self.look(b, d.a)?;
+                    let fine = b.ins().icmp_imm_s(IntCC::Equal, is, i64::from(tag));
+                    self.or_aside(b, fine, next);
+                    let v = narrowed(b, tag, bits);
+                    self.is_seen_as(d.a, What::of(tag, v));
+                    vec![(var, v)]
+                }
                 (Kept::Two(tag, bits), _) => {
                     let (t, v) = self.look(b, d.a)?;
                     vec![(tag, t), (bits, v)]

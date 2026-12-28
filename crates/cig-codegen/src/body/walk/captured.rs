@@ -149,7 +149,7 @@ impl Walk<'_> {
         }
         let known = self.picture.ups.iter().find(|known| known.up == d.a);
         let had = known.and_then(|known| known.holds.tag());
-        self.replaces(b, d, (at, had), what, None)?;
+        self.replaces(b, d, (at, had), what, (None, None));
         self.up_holds(d.a, Holds::This(what));
         Ok(())
     }

@@ -2948,6 +2948,13 @@ fn the_builds_from_a_profile(
                     made.kept
                 ));
             }
+            // The program that runs is made by an analysis that lies as well: what
+            // it says of a value is a guess, and nothing may rest on one.
+            let made = cig_codegen::misled(seed, || {
+                profiled::leaving_some_out(source, &seen, &|round, func| {
+                    profiled::left_out(seed, round, func)
+                })
+            })?;
             // With nothing in it the build is the stage b program again.
             if made.section.is_empty() {
                 continue;
