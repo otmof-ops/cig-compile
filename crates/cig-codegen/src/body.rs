@@ -101,8 +101,8 @@
 //!   an access starts with forgetting those.
 //! - **A view ends with what could end it.** A write to a register the path
 //!   names ([`Emit::written`]), the runtime running anything that adds to a
-//!   list or a map, or takes from one ([`moves`]), or puts a value in the
-//!   place of another ([`replaces`]), and any run of the interpreter.
+//!   list or a map, takes from one or puts a value in the place of another
+//!   ([`moves`]), and any run of the interpreter.
 //!   [`Mode::Audited`] asks the runtime again at each view it takes to
 //!   hold, and stops where the answer is another.
 //!
@@ -2838,7 +2838,7 @@ enum Cond {
 /// does, by way of the path's root: its view holds as long as a register's
 /// would, and as long as nothing writes a register the path names
 /// ([`Path::names`]) and nothing is put in the place of a list or a map
-/// ([`replaces`]).
+/// ([`moves`]).
 ///
 /// **It is kept in the machine's frame.** Whatever the runtime runs in an
 /// instruction's place may end a view, so every instruction with a test that
@@ -4809,7 +4809,7 @@ impl Emit<'_> {
     /// memory and a field that holds one that owns none (so nothing is
     /// freed and nothing shared): the value is stored where the
     /// field's lies. A field the map does not have yet is the
-    /// interpreter's to add.
+    /// runtime's to add, and nothing is in view after that ([`moves`]).
     fn setfield(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let fb = b.create_block();
@@ -5921,9 +5921,6 @@ impl Emit<'_> {
             self.forget_views(b);
             self.may_write(b, pc, next);
         } else {
-            if replaces(d.op) {
-                self.forget_inner(b, |_| true);
-            }
             for (r, _) in typed::writes(d).regs {
                 self.forget_view(b, r);
             }
@@ -7562,10 +7559,15 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
     false
 }
 
+/// From interface 12 on the runtime adds a field to its map where a body asks it to
+/// write one ([`moves`]). A runtime that did more than this knows of would leave a body
+/// with places that nothing lies at any more.
+const _: () = assert!(cig_native::INTERFACE == 12);
+
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
 /// it: a call of a builtin or a method, an element or a key added, a
-/// store by an index (a map's may add its key).
+/// store by an index or into a field (a map's may add its key).
 fn moves(op: Op) -> bool {
     matches!(
         op,
@@ -7576,15 +7578,8 @@ fn moves(op: Op) -> bool {
             | Op::APPENDLIST
             | Op::INSERTMAP
             | Op::SETINDEX
+            | Op::SETFIELD
     )
-}
-
-/// Whether an instruction the runtime runs may put a value in the place of
-/// a list or a map that lies in another, and free it with that: no register
-/// holds one that is in view by a path. Where it may move one too
-/// ([`moves`]) nothing is in view after it anyway.
-fn replaces(op: Op) -> bool {
-    moves(op) || op == Op::SETFIELD
 }
 
 /// The methods that call a script's function, which the runtime does

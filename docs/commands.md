@@ -677,7 +677,7 @@ lowering 8
 level 1
 bytecode 3
 section 4
-interface 11
+interface 12
 profile 4
 generator cigcompile-0.6.0+cig-codegen-0.6.0+flint
 arch x86-64 aarch64

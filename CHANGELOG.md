@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **An object that is filled field by field keeps its code going**
+  (otmof-ops/cig-script#388; cig-script's decisions 0032 and 0033). A field that a
+  map hasn't got yet was the interpreter's to add, so machine code stopped there
+  and was entered again behind it. The pinned cig adds it at once, where it learned
+  what the map becomes, and the code goes on. Map literals and JSON text take fewer
+  steps too. Twenty small programs that only make things take 0.81 of the cycles
+  they took, and the seventeen systems programs 0.97.
 - **Machine code is made from a picture of the frame**
   (otmof-ops/cig-script#388; decision 0030). It was made one bytecode instruction
   at a time, and each asked again what the one before had found out: which kind a
