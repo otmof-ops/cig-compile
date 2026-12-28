@@ -735,6 +735,72 @@ fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, S
     (of.compiled, of.why.clone())
 }
 
+/// A loop that looks into a list which the loop before it asked about, and that one may
+/// have been told that it is something else.
+const ASKED_TWICE: &str = r#"
+roll all = {g: [[1, 2, 3], [4, 5, 6], [7, 8, 9]], l: [1, 2, 3], n: 3}
+pull asked_twice(rows, m, by) {
+  roll t = 0
+  for i in 0..5 {
+    t += m.g[i % 3][i % 3]
+    t += rows[i % 3]?.none ?? 1
+  }
+  for i in 0..5 { rows[i % 3].c = by }
+  for i in 0..5 { t += m.l[i % m.n] + rows[i % 3].c }
+  snuff t
+}
+exhale asked_twice([{a: 1}, {a: 3}, {a: 5}], all, 0)
+"#;
+
+/// A loop whose variables get values that only a list holds, which goes in the same turn.
+const LENT_ROUND: &str = r#"
+pull pair(a, b) { snuff [a, b] }
+pull lent_round(items, n) {
+  roll xs = items
+  roll t = 0
+  roll u = 1.5
+  roll k = 1
+  for i in 0..n {
+    roll x = xs[i % xs.len()]
+    xs[i % xs.len()] = pair(i, u)
+    t = pair(k, x)
+    if i > 3 { k = x } else { u = t }
+  }
+  snuff [t, u, k, xs]
+}
+exhale lent_round([4.0, 0.5], 31)
+"#;
+
+/// What the analysis says of a value is a guess. Where it's wrong a function's machine code
+/// is slower, and there is some all the same: a build that audits itself refuses nothing.
+/// Two wrong guesses about one value contradict each other, and the way behind the second
+/// ends there. Made to its end, it brings what the next block has no room for.
+#[test]
+fn a_function_has_its_body_however_wrong_the_analysis_is() {
+    let made = |lowered: &cigscript::lower::Lowered| {
+        let mode = cig_codegen::Mode::WalkedAudited;
+        cig_codegen::script_section(lowered, Arch::X86_64, cig_codegen::Rule::Every, mode)
+    };
+    for (name, src) in [("asked_twice", ASKED_TWICE), ("lent_round", LENT_ROUND)] {
+        let program = cigscript::syntax::parse(src).expect("parses");
+        let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+        let right = made(&lowered).expect("made").section.to_bytes();
+        let right = right.expect("bytes");
+        let mut others = 0;
+        for lie in 0..26 {
+            let wrong = cig_codegen::misled(lie, || made(&lowered));
+            let wrong = wrong.unwrap_or_else(|why| panic!("`{name}` under lie {lie}: {why}"));
+            let (compiled, why) = body_of(&wrong, src, name);
+            assert!(compiled, "`{name}` under lie {lie} has no body: {why}");
+            others += usize::from(wrong.section.to_bytes().expect("bytes") != right);
+        }
+        assert!(
+            others > 20,
+            "`{name}`: only {others} of 26 lies changed any code"
+        );
+    }
+}
+
 /// A script whose top level calls `work`, a function of `statements`
 /// adds on its argument, in a loop.
 fn straight(statements: usize) -> String {

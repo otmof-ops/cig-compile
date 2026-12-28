@@ -129,9 +129,11 @@ impl Walk<'_> {
             };
         }
         if what.tag().is_some() {
-            // Never what it is expected to be. The way here is there all the same.
+            // Never what it is expected to be: whatever comes, the body leaves here. What
+            // the instruction still makes is never run.
             let yes = b.ins().iconst(types::I8, 1);
             self.leave_if(b, yes, pc, true);
+            self.picture.is_over = true;
             return Ok(match type_of(tag) {
                 types::F64 => b.ins().f64const(0.0),
                 types::I8 => b.ins().iconst(types::I8, 0),

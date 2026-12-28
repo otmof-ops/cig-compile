@@ -349,6 +349,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
                 is: None,
                 said: true,
             },
+            is_over: false,
         },
         from: 0,
         here: 0,

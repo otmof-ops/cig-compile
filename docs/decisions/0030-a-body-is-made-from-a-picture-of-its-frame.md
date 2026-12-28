@@ -53,6 +53,8 @@ The two versions don't meet until a loop begins. A loop's first block has one ve
 
 Expectations are of registers, and two registers can hold one value. A value is of one kind, whatever is expected of the second register that has it.
 
+**A value that surely is something else ends its way.** Two expectations can contradict each other: one was asked, and it's a list, and the next instruction expects an int. The body leaves there, whatever comes. So nothing is made of what would follow, and where ways come together that one isn't among them. Going on as if it were the int leaves a picture that says both, and the block behind it finds a list that a loop lost, or a count that nobody knows of.
+
 ### 7. Steps are counted a block at a time
 
 At its start a block takes all its steps, if there are so many. If not, the body leaves there, and the bytecode stops at the exact step. A way aside gives back what was taken for the instructions it didn't come to.

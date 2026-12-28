@@ -458,6 +458,9 @@ impl Walk<'_> {
             if want.stored && want.what != What::Dead {
                 self.store(b, pc, r);
             }
+            if self.picture.is_over {
+                return Self::brings_nothing(b, head);
+            }
         }
         let owner = |w: &Self, r: u32| {
             let wants = head.regs.get(r as usize).is_none_or(|(want, _)| want.owns);
@@ -592,6 +595,40 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// The end of a way to `head` that no run takes ([`Picture::is_over`]): a register is
+    /// never what `head` has it for. Each of the head's variables gets something there, and
+    /// nobody reads it.
+    fn brings_nothing(b: &mut Builder, head: &Head) -> Made<()> {
+        let mut all: Vec<(Variable, Type)> = Vec::new();
+        for (want, kept) in &head.regs {
+            match kept {
+                Kept::One(var) => {
+                    let tag = want.what.tag().ok_or("one variable for what has two")?;
+                    all.push((*var, type_of(tag)));
+                }
+                Kept::Two(tag, bits) => all.extend([(*tag, types::I8), (*bits, types::I64)]),
+                Kept::Same | Kept::Frame => {}
+            }
+        }
+        for asked in &head.asked {
+            all.extend([(asked.first, ADDRESS), (asked.other, types::I64)]);
+        }
+        for known in &head.known {
+            all.push((known.at, ADDRESS));
+            let tag = known.holds.tag().unwrap_or(value::INT);
+            all.extend(known.value.map(|var| (var, type_of(tag))));
+        }
+        for (var, of) in all {
+            let nothing = match of {
+                types::F64 => b.ins().f64const(0.0),
+                of => b.ins().iconst(of, 0),
+            };
+            b.def_var(var, nothing);
+        }
+        b.ins().jump(head.block, &[]);
+        Ok(())
+    }
+
     /// In a block that seldom runs: the registers that `head` has in the frame are
     /// written there, all at once where what goes from their places may take along
     /// what another is lent.
@@ -639,6 +676,7 @@ impl Walk<'_> {
             self.picture.regs[r] = reg;
         }
         (self.picture.ahead, self.picture.nest) = (0, head.nest);
+        self.picture.is_over = false;
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
         self.picture.fields = head.fields.clone();

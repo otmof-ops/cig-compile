@@ -83,12 +83,23 @@ impl Walk<'_> {
             }
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
+            if self.picture.is_over && !self.filled {
+                self.ends(b);
+                self.filled = true;
+            }
             pc += d.width;
         }
         match self.filled {
             true => Ok(()),
             false => self.go(b, to.ok_or("the code runs out")?),
         }
+    }
+
+    /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
+    fn ends(&mut self, b: &mut Builder) {
+        let pc = self.g.at(self.here).pc;
+        let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
+        b.ins().return_(&[bits]);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -104,6 +115,9 @@ impl Walk<'_> {
     /// way that mostly does: it goes on at `pc` in the second version of the
     /// bytecode's block, which takes whatever comes.
     pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
+        if self.picture.is_over {
+            return self.ends(b);
+        }
         let block = b.create_block();
         b.set_cold_block(block);
         b.ins().jump(block, &[]);
@@ -188,6 +202,11 @@ impl Walk<'_> {
 
     /// `block` is on the way to `to` with the picture as it is.
     pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
+        if self.picture.is_over {
+            b.switch_to_block(block);
+            self.ends(b);
+            return Ok(());
+        }
         let was = self.picture.clone();
         self.picture.ahead = 0;
         if let Some(head) = self.heads.remove(&to) {

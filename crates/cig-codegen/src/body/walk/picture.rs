@@ -282,6 +282,11 @@ pub(super) struct Picture {
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     pub(super) nest: Nest,
+    /// The body has left by now, whatever a run brings: a register is of another kind than
+    /// it was taken for. No run comes here, and what the picture says of that register
+    /// contradicts whoever took it so. The way ends behind the instruction, and nothing
+    /// that is made elsewhere rests on it.
+    pub(super) is_over: bool,
 }
 
 impl Picture {
@@ -299,6 +304,7 @@ impl Picture {
             ups: Vec::new(),
             ahead: self.ahead,
             nest: self.nest,
+            is_over: self.is_over,
         }
     }
 
