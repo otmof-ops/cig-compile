@@ -99,8 +99,9 @@ impl For {
     }
 }
 
-/// Turns the IR into machine code for one machine.
-pub trait Backend {
+/// Turns the IR into machine code for one machine. Several threads may ask the
+/// same one at once.
+pub trait Backend: Sync {
     /// The machine.
     fn arch(&self) -> Arch;
 

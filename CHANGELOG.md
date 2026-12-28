@@ -12,6 +12,10 @@ project follows semantic versioning.
   ends in an error is out of the way of the other. The twelve programs of Are We
   Fast Yet take 0.96 of the cycles they took, List 0.83 and CD 0.89, and their code
   is 6% longer. Of 84 programs one takes 0.8% more, and none more than that.
+- **Functions are made side by side** (otmof-ops/cig-script#388; decision 0034).
+  The largest script here, of 612 kB, builds in 1.0 seconds on six processors, where
+  it took 2.8. A small one takes what it took, and the bytes are the same however
+  many threads there were.
 - **A value could get lost where ways meet.** Where two values that one variable
   held share a register on one way and not on another, and registers waited for
   each other in two circles, a third one's word was written over. Random functions

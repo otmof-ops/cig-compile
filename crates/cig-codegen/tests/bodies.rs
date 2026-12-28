@@ -660,6 +660,43 @@ fn a_functions_straight_code_gets_a_body_when_there_is_enough_of_it() {
     assert_eq!(out.report[1].why, "it would not run faster as machine code");
 }
 
+/// Functions are made side by side, and nobody can tell from what comes out how many
+/// threads there were: the bytes, the rows and the report are the same.
+#[test]
+fn any_number_of_threads_makes_the_same() {
+    let mut src = String::new();
+    for n in 0..60 {
+        // A function of its own length each, and every seventh with a loop that calls
+        // the one before it.
+        let work = format!("  s = s * {n} + 1 - s\n").repeat(3 + n % 11);
+        let calls = match n % 7 == 6 {
+            true => format!("  for i in 0..x {{ s = s + f{}(i) }}\n", n - 1),
+            false => "  for i in 0..x { s = s + i }\n".to_string(),
+        };
+        src += &format!("pull f{n}(x) {{\n  roll s = x\n{work}{calls}  snuff s\n}}\n");
+    }
+    src += "for j in 0..9 {\n";
+    (0..60).for_each(|n| src += &format!("  f{n}(j)\n"));
+    src += "}\n";
+    let ast = cigscript::syntax::parse(&src).expect("the script parses");
+    let bytes = cigscript::lower::module_bytes(&ast, "t.cig").expect("the script lowers");
+    let m = cigscript::cig_bytecode::parse_module(&bytes).expect("the module reads");
+    for to in EACH {
+        let made = [1, 2, 3, 8, 64].map(|threads| {
+            cig_codegen::use_threads(threads);
+            bodies(&m, Rule::Loops, to).expect("bodies")
+        });
+        cig_codegen::use_threads(1);
+        let one = &made[0];
+        assert!(one.bodies.len() >= 60, "{} bodies", one.bodies.len());
+        for other in &made[1..] {
+            assert!(one.code == other.code, "{to:?}: the same bytes");
+            assert_eq!(one.bodies, other.bodies);
+            assert_eq!(format!("{:?}", one.report), format!("{:?}", other.report));
+        }
+    }
+}
+
 #[test]
 fn what_nothing_calls_gets_no_body_and_what_is_called_seldom_only_its_loops() {
     let work = "roll s = x\n".to_string() + &"  s = s * 2 + 1 - s\n".repeat(12);
