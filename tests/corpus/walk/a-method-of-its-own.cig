@@ -1,0 +1,53 @@
+# A map that has a function under the name of a builtin method: the call is that one's, and it takes steps.
+pull up(o) {
+  o.n = o.n + 1
+  o.n = o.n + 1
+  snuff o.n
+}
+
+pull twice(o, by) {
+  o.n = o.n + by
+  o.n = o.n + by
+  snuff o
+}
+
+pull one_call(o) {
+  o.get(o)
+  o.n = o.n + 1
+  o.n = o.n + 1
+  snuff o.n
+}
+
+pull some_calls(o) {
+  stick a = o.count(o)
+  exhale "counted", a
+  stick b = o.set(o, 3)
+  exhale "set", b.n
+  o.n = o.n + a
+  stick c = o.inc(o)
+  exhale "went up", c, o.n
+  snuff o.n
+}
+
+pull in_a_loop(o, n) {
+  roll s = 0
+  for i in 0..n {
+    s = s + o.find(o)
+    o.n = o.n - 1
+    s = s + o.n
+  }
+  snuff s
+}
+
+# The same names where a map has no such function, and on other values.
+pull the_runtimes(m, l, t) {
+  stick a = m.get("n")
+  stick b = l.count(2)
+  stick c = t.find("b")
+  snuff "${a} ${b} ${c}"
+}
+
+exhale one_call({n: 0, get: up})
+exhale some_calls({n: 0, count: up, set: twice, inc: up})
+exhale in_a_loop({n: 0, find: up}, 5)
+exhale the_runtimes({n: 7}, [1, 2, 2], "abc")

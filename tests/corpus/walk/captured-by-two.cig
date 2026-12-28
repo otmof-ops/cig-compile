@@ -1,0 +1,53 @@
+# Two functions have captured one variable, and it gets values of every kind.
+pull pair(first) {
+  roll t = first
+  stick put = pack(x) {
+    t = x
+    snuff t
+  }
+  stick add = pack(x) {
+    t = t + x
+    snuff t
+  }
+  stick get = pack() => t
+  snuff {put: put, add: add, get: get}
+}
+pull sums(n) {
+  roll t = 0
+  stick add = pack(x) {
+    t = t + x
+    snuff t
+  }
+  stick get = pack() => t
+  roll s = 0
+  for i in 0..n {
+    s += get()
+    add(i)
+    s += get() * 2
+    t = t + 1
+    s += get()
+  }
+  snuff [s, t]
+}
+exhale sums(0), sums(1), sums(20)
+stick p = pair([1])
+stick things = [1, 2.5, [1, 2], {a: 1}, "text", null, true, [3], p.get, 7]
+roll seen = []
+for round in 0..3 {
+  for x in things {
+    p.put(x)
+    stick now = p.get()
+    seen.push(now == x)
+    things[round] = [round, now]
+  }
+}
+exhale seen, len(things)
+stick q = pair("")
+for x in ["a", "b", "c"] {
+  exhale q.add(x), q.get()
+}
+stick z = pair([])
+for x in [[1], [2, 3], [4]] {
+  stick held = z.get()
+  exhale z.add(x), held, z.get()
+}

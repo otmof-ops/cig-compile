@@ -479,7 +479,7 @@ pub(crate) fn tries_or_burns(f: &BcFunction, flow: &Flow, code: &[Option<Decoded
 /// instruction `d`: the left set's and the right set's. `None` for a
 /// side that is a constant or that the instruction does not have, and
 /// both for an instruction that leaves no operands record.
-fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) {
+pub(crate) fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) {
     match d.op {
         Op::ADD
         | Op::SUB

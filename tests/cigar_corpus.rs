@@ -879,7 +879,7 @@ fn lied(
     let by =
         cig_codegen::BackEnd::named(back_end).ok_or_else(|| format!("no back end `{back_end}`"))?;
     let to = cig_codegen::For { arch, by };
-    let mode = cig_codegen::Mode::Promoted;
+    let mode = cig_codegen::Mode::SHIPS;
     let made = cig_codegen::script_section_declared(&lowered, to, rule, mode, Some(&profile))
         .map_err(|e| e.to_string())?;
     let with_body: std::collections::BTreeSet<u32> =

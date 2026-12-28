@@ -502,7 +502,7 @@ mod tests {
             arch,
             by: cig_codegen::BackEnd::auto(arch),
         };
-        let (rule, mode) = (cig_native::Rule::Loops, cig_codegen::Mode::Promoted);
+        let (rule, mode) = (cig_native::Rule::Loops, cig_codegen::Mode::SHIPS);
         let code = |made: cig_codegen::ScriptSection| {
             let bodies: Vec<u32> = made.section.bodies.iter().map(|b| b.func).collect();
             (

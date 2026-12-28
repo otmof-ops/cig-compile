@@ -44,9 +44,10 @@ struct Check<'a> {
     f: &'a Function,
     /// For each value the block that makes it, and the step there.
     made: Vec<(Block, usize)>,
-    /// For each block the one that every way to it passes last, itself aside:
-    /// `None` for a block no way leads to. The first block's is itself.
-    before: Vec<Option<usize>>,
+    /// The blocks a way leads to, numbered so that the ones every way to which passes
+    /// a block follow it directly: its number, and the first one behind them. `None`
+    /// for a block no way leads to.
+    within: Vec<Option<(usize, usize)>>,
     first: usize,
 }
 
@@ -57,8 +58,8 @@ impl<'a> Check<'a> {
             _ => None,
         });
         let first = first.ok_or("nothing is filled")?;
-        let ways: Vec<Vec<usize>> = (0..f.blocks.len()).map(|b| on(f, b)).collect();
-        let before = passed(&ways, first);
+        let ways = Ways::in_function(f);
+        let (order, before) = in_order(&ways, first);
         for (block, reached) in before.iter().enumerate() {
             let steps = &f.blocks[block].steps;
             let ends = matches!(
@@ -71,7 +72,7 @@ impl<'a> Check<'a> {
                     Block(block as u32)
                 ));
             }
-            if reached.is_some() && ways[block].contains(&first) {
+            if reached.is_some() && ways.on(block).contains(&first) {
                 return Err("the first block is gone on in".to_string());
             }
         }
@@ -94,14 +95,14 @@ impl<'a> Check<'a> {
         Ok(Check {
             f,
             made,
-            before,
+            within: numbered(&order, &before),
             first,
         })
     }
 
     fn steps(&self) -> Result<(), String> {
         for (n, block) in self.f.blocks.iter().enumerate() {
-            if self.before[n].is_none() {
+            if self.within[n].is_none() {
                 continue;
             }
             if n == self.first && block.params.len() != self.f.signature.params.len() {
@@ -118,21 +119,14 @@ impl<'a> Check<'a> {
 
     fn step(&self, here: Block, at: usize, step: &Step) -> Result<(), String> {
         // What it uses is made before it, on every way here.
-        let mut used = Vec::new();
-        step.each_use(|v| used.push(v));
-        for v in used {
-            let (block, made) = *self
-                .made
-                .get(v.index())
-                .filter(|(_, made)| *made != usize::MAX)
-                .ok_or_else(|| format!("{v:?} is made nowhere"))?;
-            let there = match block == here {
-                true => made <= at,
-                false => self.passes(block.index(), here.index()),
-            };
-            if !there {
-                return Err(format!("{v:?} is not made on every way here"));
+        let mut wrong = None;
+        step.each_use(|v| {
+            if wrong.is_none() {
+                wrong = self.is_missing(v, here, at);
             }
+        });
+        if let Some(wrong) = wrong {
+            return Err(wrong);
         }
         match step {
             Step::Params(_) | Step::Param(..) | Step::To(_) | Step::Read(_) => Ok(()),
@@ -142,17 +136,26 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// What is wrong with a use of `v` by the step `at` of the block `here`, if it is
+    /// not made before that on every way.
+    fn is_missing(&self, v: Value, here: Block, at: usize) -> Option<String> {
+        let made = self.made.get(v.index());
+        let Some((block, made)) = made.filter(|(_, made)| *made != usize::MAX) else {
+            return Some(format!("{v:?} is made nowhere"));
+        };
+        let there = match *block == here {
+            true => *made <= at,
+            false => self.passes(block.index(), here.index()),
+        };
+        (!there).then(|| format!("{v:?} is not made on every way here"))
+    }
+
     /// Whether every way to `to` passes `block`.
     fn passes(&self, block: usize, to: usize) -> bool {
-        let mut at = to;
-        while at != self.first {
-            match self.before[at] {
-                Some(before) if before == block => return true,
-                Some(before) => at = before,
-                None => return false,
-            }
+        match (self.within[block], self.within[to]) {
+            (Some((from, behind)), Some((at, _))) => from < at && at < behind,
+            _ => false,
         }
-        false
     }
 
     fn variable(&self, var: Variable) -> Type {
@@ -167,11 +170,19 @@ impl<'a> Check<'a> {
     }
 
     fn all(&self, given: &[Value], types: &[Type]) -> Result<(), String> {
+        self.each(given, types.iter().copied())
+    }
+
+    fn each(
+        &self,
+        given: &[Value],
+        types: impl ExactSizeIterator<Item = Type>,
+    ) -> Result<(), String> {
         if given.len() != types.len() {
             return Err(format!("{} values for {}", given.len(), types.len()));
         }
         let mut each = given.iter().zip(types);
-        each.try_for_each(|(v, ty)| self.is(*v, *ty))
+        each.try_for_each(|(v, ty)| self.is(*v, ty))
     }
 
     fn int(&self, v: Value) -> Result<(), String> {
@@ -261,48 +272,133 @@ impl<'a> Check<'a> {
     }
 
     fn end(&self, end: &End) -> Result<(), String> {
-        let takes = |block: &Block| -> Vec<Type> {
+        let takes = |block: &Block, given: &[Value]| {
             let params = &self.f.blocks[block.index()].params;
-            params.iter().map(|v| self.f.type_of(*v)).collect()
+            self.each(given, params.iter().map(|v| self.f.type_of(*v)))
         };
         match end {
-            End::Jump(to, with) => self.all(with, &takes(to)),
+            End::Jump(to, with) => takes(to, with),
             End::Branch(c, then, other) => {
                 self.int(*c)?;
-                self.all(&[], &takes(then))?;
-                self.all(&[], &takes(other))
+                takes(then, &[])?;
+                takes(other, &[])
             }
             End::Table(n, default, to) => {
                 self.is(*n, I32)?;
                 let mut each = to.iter().chain([default]);
-                each.try_for_each(|to| self.all(&[], &takes(to)))
+                each.try_for_each(|to| takes(to, &[]))
             }
             End::Return(with) => self.all(with, &self.f.signature.returns),
         }
     }
 }
 
-/// The blocks that `block` goes on in.
-fn on(f: &Function, block: usize) -> Vec<usize> {
-    let mut to = Vec::new();
-    let last = f.blocks[block].steps.end.wrapping_sub(1);
-    if let Some((Step::End(end), _)) = f.steps.get(last) {
-        end.each_way(|way| to.push(way.index()));
+/// Which blocks each block goes on in, in one list.
+pub(super) struct Ways {
+    /// Where each block's begin in `to`, and last where all of them end.
+    from: Vec<usize>,
+    to: Vec<usize>,
+}
+
+impl Ways {
+    fn in_function(f: &Function) -> Ways {
+        let (mut from, mut to) = (Vec::with_capacity(f.blocks.len() + 1), Vec::new());
+        from.push(0);
+        for block in &f.blocks {
+            let last = block.steps.end.wrapping_sub(1);
+            if let Some((Step::End(end), _)) = f.steps.get(last) {
+                end.each_way(|way| to.push(way.index()));
+            }
+            from.push(to.len());
+        }
+        Ways { from, to }
     }
-    to
+
+    /// Of a block for each list.
+    pub(super) fn of(each: &[Vec<usize>]) -> Ways {
+        let ends = each.iter().scan(0, |end, to| {
+            *end += to.len();
+            Some(*end)
+        });
+        Ways {
+            from: [0].into_iter().chain(ends).collect(),
+            to: each.concat(),
+        }
+    }
+
+    fn blocks(&self) -> usize {
+        self.from.len() - 1
+    }
+
+    fn on(&self, block: usize) -> &[usize] {
+        &self.to[self.from[block]..self.from[block + 1]]
+    }
+
+    /// The same ways the other way round, of the blocks in `order` alone.
+    fn back(&self, order: &[usize]) -> Ways {
+        let mut from = vec![0; self.blocks() + 1];
+        for block in order {
+            for to in self.on(*block) {
+                from[*to + 1] += 1;
+            }
+        }
+        for n in 1..from.len() {
+            from[n] += from[n - 1];
+        }
+        let mut to = vec![0; from[self.blocks()]];
+        let mut next = from.clone();
+        for block in order {
+            for on in self.on(*block) {
+                to[next[*on]] = *block;
+                next[*on] += 1;
+            }
+        }
+        Ways { from, to }
+    }
+}
+
+/// The blocks numbered as [`Check::within`] says, from the `order` a way reaches them
+/// in and the one that every way to each passes `before` it.
+fn numbered(order: &[usize], before: &[Option<usize>]) -> Vec<Option<(usize, usize)>> {
+    // How many blocks there are that every way to passes this one, itself too.
+    let mut many = vec![1; before.len()];
+    for block in order.iter().skip(1).rev() {
+        if let Some(before) = before[*block] {
+            many[before] += many[*block];
+        }
+    }
+    let mut within: Vec<Option<(usize, usize)>> = vec![None; before.len()];
+    let mut next = vec![0; before.len()];
+    for (n, block) in order.iter().enumerate() {
+        let at = match before[*block] {
+            Some(before) if n > 0 => {
+                next[before] += many[*block];
+                next[before] - many[*block]
+            }
+            _ => 0,
+        };
+        next[*block] = at + 1;
+        within[*block] = Some((at, at + many[*block]));
+    }
+    within
 }
 
 /// For each block the one that every way from `first` to it passes last
-/// before it (Cooper, Harvey and Kennedy: the blocks are walked in the order
-/// a way reaches them until nothing changes).
-pub(super) fn passed(ways: &[Vec<usize>], first: usize) -> Vec<Option<usize>> {
+/// before it: `None` for a block no way leads to, and `first`'s is itself.
+pub(super) fn passed(ways: &Ways, first: usize) -> Vec<Option<usize>> {
+    in_order(ways, first).1
+}
+
+/// [`passed`], and the blocks in the order a way reaches them (Cooper, Harvey and
+/// Kennedy: they are walked in that order until nothing changes).
+fn in_order(ways: &Ways, first: usize) -> (Vec<usize>, Vec<Option<usize>>) {
     // Last to be left first: a block after all it is gone on in from, but
     // for the ways back of loops.
-    let (mut order, mut seen) = (Vec::new(), vec![false; ways.len()]);
+    let (mut order, mut seen) = (Vec::new(), vec![false; ways.blocks()]);
     let mut open = vec![(first, 0)];
     seen[first] = true;
     while let Some((block, next)) = open.pop() {
-        match ways[block].get(next) {
+        match ways.on(block).get(next) {
             Some(to) => {
                 open.push((block, next + 1));
                 if !std::mem::replace(&mut seen[*to], true) {
@@ -313,22 +409,17 @@ pub(super) fn passed(ways: &[Vec<usize>], first: usize) -> Vec<Option<usize>> {
         }
     }
     order.reverse();
-    let mut place = vec![usize::MAX; ways.len()];
+    let mut place = vec![usize::MAX; ways.blocks()];
     for (n, block) in order.iter().enumerate() {
         place[*block] = n;
     }
-    let mut from = vec![Vec::new(); ways.len()];
-    for block in &order {
-        for to in &ways[*block] {
-            from[*to].push(*block);
-        }
-    }
-    let mut before: Vec<Option<usize>> = vec![None; ways.len()];
+    let back = ways.back(&order);
+    let mut before: Vec<Option<usize>> = vec![None; ways.blocks()];
     before[first] = Some(first);
     loop {
         let mut changed = false;
         for block in order.iter().skip(1) {
-            let mut known = from[*block].iter().filter(|b| before[**b].is_some());
+            let mut known = back.on(*block).iter().filter(|b| before[**b].is_some());
             let mut meet = known.next().copied();
             for other in known {
                 let (mut x, mut y) = (meet.unwrap_or(first), *other);
@@ -348,7 +439,7 @@ pub(super) fn passed(ways: &[Vec<usize>], first: usize) -> Vec<Option<usize>> {
             }
         }
         if !changed {
-            return before;
+            return (order, before);
         }
     }
 }
@@ -412,6 +503,51 @@ mod tests {
             b.ins().return_(&[one]);
         });
         assert_eq!(said, Ok(()));
+    }
+
+    #[test]
+    fn a_block_is_within_another_where_nothing_leads_there_without_it() {
+        // Whether a way leads from the first block to `to` that isn't through `out`.
+        let leads = |ways: &[Vec<usize>], out: usize, to: usize| {
+            let (mut seen, mut open) = (vec![false; ways.len()], vec![0]);
+            while let Some(at) = open.pop() {
+                if at != out && !std::mem::replace(&mut seen[at], true) {
+                    open.extend(&ways[at]);
+                }
+            }
+            seen[to]
+        };
+        let mut n = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |most: usize| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n % most as u64) as usize
+        };
+        for _ in 0..2_000 {
+            let blocks = 1 + below(11);
+            // The first one is gone on in by nothing.
+            let ways: Vec<Vec<usize>> = (0..blocks)
+                .map(|_| match blocks {
+                    1 => Vec::new(),
+                    _ => (0..below(4)).map(|_| 1 + below(blocks - 1)).collect(),
+                })
+                .collect();
+            let (order, before) = in_order(&Ways::of(&ways), 0);
+            let within = numbered(&order, &before);
+            for to in 0..blocks {
+                assert_eq!(
+                    within[to].is_some(),
+                    leads(&ways, usize::MAX, to),
+                    "{ways:?}"
+                );
+                let Some((at, _)) = within[to] else { continue };
+                for by in (0..blocks).filter(|by| *by != to) {
+                    let is = within[by].is_some_and(|(from, behind)| from < at && at < behind);
+                    assert_eq!(is, !leads(&ways, by, to), "{by} and {to} of {ways:?}");
+                }
+            }
+        }
     }
 
     #[test]

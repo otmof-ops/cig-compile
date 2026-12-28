@@ -323,9 +323,9 @@ pub fn bodies_by(
     }
 }
 
-/// Whether the builds that hold registers are audited (`DIFF_AUDIT=1`):
-/// each store a build leaves out, because the frame has the value, is
-/// held to the frame. Any other word than `1` and `0` stops the suite.
+/// Whether the builds that hold registers are audited (`DIFF_AUDIT=1`): what the
+/// generator says that the frame has, or a list or a map, is looked at where it
+/// is used. Any other word than `1` and `0` stops the suite.
 pub fn audits() -> bool {
     match std::env::var("DIFF_AUDIT").as_deref() {
         Err(_) | Ok("0") => false,
@@ -337,8 +337,8 @@ pub fn audits() -> bool {
 /// The mode of the suite's builds that hold registers.
 fn held() -> cig_codegen::Mode {
     match audits() {
-        true => cig_codegen::Mode::Audited,
-        false => cig_codegen::Mode::Promoted,
+        true => cig_codegen::Mode::WalkedAudited,
+        false => cig_codegen::Mode::SHIPS,
     }
 }
 
@@ -623,6 +623,15 @@ fn never_seen(seen: TagSet, order: &[u8]) -> TagSet {
         .unwrap_or(seen)
 }
 
+/// `seen`, which has several tags, without the one that `n` counts to.
+fn without_one(seen: TagSet, n: u32) -> TagSet {
+    let tags: Vec<u8> = (0..value::TAG_COUNT).filter(|tag| seen.has(*tag)).collect();
+    let gone = tags[n as usize % tags.len()];
+    let left = tags.iter().filter(|tag| **tag != gone);
+    left.filter_map(|tag| TagSet::of(*tag))
+        .fold(TagSet::NONE, TagSet::join)
+}
+
 /// `seen` with every operand site changed to say, of one of its two
 /// sides, what that side never saw: that side becomes one tag it did not
 /// hold, and the other keeps what was seen. The side is the left (an
@@ -636,9 +645,18 @@ fn never_seen(seen: TagSet, order: &[u8]) -> TagSet {
 /// where a map or a string was read. The guesses compiled from it then
 /// fail every time they run.
 ///
-/// A field's, a call's and a method's record are left as they are: no
-/// guess is compiled from one. `module` is the module the profile is
-/// of, read for which instruction each pc holds.
+/// A side that saw several tags loses one of them instead at every other
+/// pair of pcs, as if the run the profile is of had seen less than this
+/// one: code that takes the tags for all there are is wrong once the
+/// missing one comes.
+///
+/// A call's record names another function in place of the one that was
+/// called ([`others_called`]): the one that it names may be compiled into
+/// the caller, and then a call of any other has to be told from it.
+///
+/// A field's and a method's record are left as they are: no guess is
+/// compiled from one. `module` is the module the profile is of, read for
+/// which instruction each pc holds.
 pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
     let functions = in_order(module);
     let mut lies = seen.clone();
@@ -648,6 +666,9 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
             .and_then(|function| bc::instr::decode_table(&function.instrs).ok())
             .map(|(_, code)| code);
         for site in &mut f.sites {
+            if let Seen::Call { callees, .. } = &mut site.seen {
+                others_called(callees, site.pc, &functions);
+            }
             let Seen::Operands { left, right } = &mut site.seen else {
                 continue;
             };
@@ -659,14 +680,37 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
                 Some(bc::Op::GETINDEX | bc::Op::SETINDEX) => &LIST_FIRST,
                 _ => &NUMBERS_FIRST,
             };
-            if right.is_empty() || site.pc % 2 == 0 {
-                *left = never_seen(*left, object);
-            } else {
-                *right = never_seen(*right, &NUMBERS_FIRST);
-            }
+            let (side, order) = match right.is_empty() || site.pc % 2 == 0 {
+                true => (left, object),
+                false => (right, &NUMBERS_FIRST),
+            };
+            *side = match side.len() {
+                2.. if site.pc % 4 < 2 => without_one(*side, site.pc / 4),
+                _ => never_seen(*side, order),
+            };
         }
     }
     lies
+}
+
+/// What a run that called other functions would have seen at the call at `pc`: in
+/// place of the only one, another that takes as many arguments, where the program has
+/// one; and of several, one less.
+fn others_called(callees: &mut Vec<u32>, pc: u32, functions: &[&bc::Function]) {
+    let [only] = callees[..] else {
+        if !callees.is_empty() {
+            callees.remove(pc as usize / 4 % callees.len());
+        }
+        return;
+    };
+    let takes = |func: u32| functions.get(func as usize).map(|f| f.arity);
+    // The first is the program itself, which nobody calls.
+    let others: Vec<u32> = (1..functions.len() as u32)
+        .filter(|func| *func != only && takes(*func) == takes(only))
+        .collect();
+    if !others.is_empty() {
+        callees[0] = others[pc as usize % others.len()];
+    }
 }
 
 /// The tag a lie about a register held as `tag` names: a float where an
@@ -723,8 +767,8 @@ pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize
     let mut closed: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut left: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut nth = 0usize;
-    let every = built_from(module, cig_native::Rule::Every, Mode::Promoted, Some(seen));
-    let plan = built_from(module, cig_native::Rule::Loops, Mode::Promoted, Some(seen));
+    let every = built_from(module, cig_native::Rule::Every, Mode::SHIPS, Some(seen));
+    let plan = built_from(module, cig_native::Rule::Loops, Mode::SHIPS, Some(seen));
     for (every, plan) in every.iter().zip(&plan) {
         let ways: BTreeSet<u32> = every.resumes.iter().chain(&plan.resumes).copied().collect();
         for pc in ways {
@@ -775,7 +819,7 @@ pub fn marking(seen: &Profile, module: &bc::Module, lost: u8) -> (Profile, usize
 /// How many calls the bodies made of `module` under `rule` from `seen` have
 /// in place: a function's machine code where the call was.
 pub fn in_place(module: &bc::Module, seen: &Profile, rule: cig_native::Rule) -> usize {
-    let built = cig_codegen::built_from(module, rule, cig_codegen::Mode::Promoted, Some(seen));
+    let built = cig_codegen::built_from(module, rule, cig_codegen::Mode::SHIPS, Some(seen));
     let calls = built.iter().map(|of| of.in_place.len() + of.placed.len());
     calls.sum()
 }
@@ -983,8 +1027,9 @@ pub fn program_with(from: &Path, module: &[u8], native: &[u8], to: &Path) -> Res
 
 /// What [`lying`] is held to, before any script is built from one: at
 /// every operand site one side is one tag that side never saw, of the
-/// kind that gives a guess, and the other is what was seen (the left
-/// lies at an even pc, the right at an odd one, a negation on its left);
+/// kind that gives a guess, or several it saw without one of them, and the
+/// other is what was seen (the left lies at an even pc, the right at an odd
+/// one, a negation on its left);
 /// and a field's, a call's and a method's record are as they were.
 pub fn knows_a_profile_that_lies() {
     use cig_native::profile::{Bucket, Function, Site};
@@ -1017,6 +1062,9 @@ pub fn knows_a_profile_that_lies() {
     main.children = vec![function(vec![
         bc::Instr::abc(bc::Op::SETINDEX, 0, 1, 2),
         bc::Instr::abc(bc::Op::LT, 2, 0, 1),
+        bc::Instr::abc(bc::Op::EQ, 2, 0, 1),
+        bc::Instr::abc(bc::Op::EQ, 2, 0, 1),
+        bc::Instr::abc(bc::Op::EQ, 2, 0, 1),
         bc::Instr::abc(bc::Op::RET, 2, 0, 0),
     ])];
     let module = bc::Module {
@@ -1024,6 +1072,7 @@ pub fn knows_a_profile_that_lies() {
         main,
     };
     let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
+    let three = int.join(float).join(text);
     let (list, map, none) = (TagSet::LIST, TagSet::MAP, TagSet::NONE);
     let operands = |pc: u32, left: TagSet, right: TagSet| Site {
         pc,
@@ -1053,7 +1102,12 @@ pub fn knows_a_profile_that_lies() {
             ),
             record(
                 1,
-                vec![operands(0, list, int), operands(1, int.join(float), text)],
+                vec![
+                    operands(0, list, int),
+                    operands(1, int.join(float), text),
+                    operands(2, three, int),
+                    operands(4, three, int),
+                ],
             ),
         ],
         ..Profile::new([3; 32], 0, 0, 0)
@@ -1083,6 +1137,10 @@ pub fn knows_a_profile_that_lies() {
                     // Both numbers on the left and a string on the
                     // right; at an odd pc the right lies: an int.
                     operands(1, int.join(float), int),
+                    // Three on the left: one they are not at this pc, and two
+                    // of them two further on.
+                    operands(2, TagSet::NULL, int),
+                    operands(4, int.join(text), int),
                 ],
             ),
         ],
@@ -1100,7 +1158,10 @@ pub fn knows_a_profile_that_lies() {
             let sides = [(*left, *l), (*right, *r)];
             let lied = sides
                 .iter()
-                .filter(|(claimed, held)| claimed.len() == 1 && !claimed.within(*held))
+                .filter(|(claimed, held)| match claimed.within(*held) {
+                    true => !claimed.is_empty() && claimed.len() + 1 == held.len(),
+                    false => claimed.len() == 1,
+                })
                 .count();
             let kept = sides
                 .iter()
@@ -1116,6 +1177,26 @@ pub fn knows_a_profile_that_lies() {
     // A lie is still a profile its reader takes.
     let bytes = lies.to_bytes().expect("a profile that lies has bytes");
     assert_eq!(Profile::from_bytes(&bytes).as_ref(), Ok(&lies));
+    // A call names another function that takes as many arguments, where there is
+    // one, and never the program itself; one of several is gone.
+    let takes = |arity| bc::Function {
+        arity,
+        ..module.main.clone()
+    };
+    let (one, two) = (takes(1), takes(2));
+    let all = [&one, &one, &two, &one, &takes(3)];
+    let said = |callees: &[u32], pc: u32| {
+        let mut callees = callees.to_vec();
+        others_called(&mut callees, pc, &all);
+        callees
+    };
+    assert_eq!((said(&[1], 5), said(&[3], 0)), (vec![3], vec![1]));
+    assert_eq!((said(&[2], 5), said(&[4], 0)), (vec![2], vec![4]));
+    assert_eq!(
+        (said(&[1, 2, 3], 0), said(&[1, 2, 3], 5)),
+        (vec![2, 3], vec![1, 3])
+    );
+    assert_eq!(said(&[], 0), Vec::<u32>::new());
 }
 
 /// What [`lying_about`] is held to, before any script is built from

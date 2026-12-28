@@ -9,7 +9,13 @@ use super::*;
 use cig_native::frames::signature;
 use cig_native::{Frame, Ty};
 
-const CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
+const CALLING: [Mode; 5] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 /// The budget of every run here.
 const STEPS: i64 = 1_000;

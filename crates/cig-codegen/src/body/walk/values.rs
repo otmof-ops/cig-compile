@@ -1,0 +1,278 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Values: what a register has, asked where nobody has asked yet, and the checks that
+//! leave the body where it is something else.
+
+use super::*;
+
+impl Walk<'_> {
+    /// What register `r` holds.
+    pub(super) fn what(&self, r: u32) -> Made<What> {
+        match self.picture.regs[r as usize].what {
+            What::Dead => Err(format!("R{r} is read at {}, which nobody wrote", self.here)),
+            what => Ok(what),
+        }
+    }
+
+    /// More is known of what `r` holds: `what`. So it is of every register that
+    /// has the same.
+    pub(super) fn is_seen_as(&mut self, r: u32, what: What) {
+        let was = self.picture.regs[r as usize].what;
+        for (n, reg) in self.picture.regs.iter_mut().enumerate() {
+            let same = n == r as usize || reg.what == was && was != What::Unseen;
+            if same {
+                reg.what = what;
+                if reg.stored {
+                    reg.owns = what.may_own();
+                }
+            }
+        }
+    }
+
+    /// The tag and the payload of a register, looked at where nobody has.
+    pub(super) fn look(&mut self, b: &mut Builder, r: u32) -> Made<(Value, Value)> {
+        let what = self.what(r)?;
+        if what != What::Unseen {
+            return Ok(self.parts(b, what));
+        }
+        let frame = b.use_var(self.frame);
+        let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+        let bits = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
+        self.is_seen_as(r, What::Any(tag, bits));
+        Ok((tag, bits))
+    }
+
+    pub(super) fn parts(&mut self, b: &mut Builder, what: What) -> (Value, Value) {
+        let tag = |b: &mut Builder, tag: u8| b.ins().iconst(types::I8, i64::from(tag));
+        match what {
+            What::Null | What::Unseen | What::Dead => {
+                let zero = self.int(b, 0);
+                (tag(b, value::NULL), zero)
+            }
+            What::Bool(v) => {
+                let bits = b.ins().uextend(types::I64, v);
+                (tag(b, value::BOOL), bits)
+            }
+            What::Int(v) => (tag(b, value::INT), v),
+            What::Float(v) => {
+                let bits = b.ins().bitcast(types::I64, v);
+                (tag(b, value::FLOAT), bits)
+            }
+            What::Block(is, v) => (tag(b, is), v),
+            What::Any(tag, bits) => (tag, bits),
+        }
+    }
+
+    pub(super) fn int(&mut self, b: &mut Builder, n: i64) -> Value {
+        let v = match self.everywhere.get(&(value::INT, n as u64)) {
+            Some(v) => *v,
+            None => b.ins().iconst(types::I64, n),
+        };
+        self.constants.insert(v.index(), n);
+        v
+    }
+
+    pub(super) fn bool(&mut self, b: &mut Builder, is: bool) -> Value {
+        let v = match self.everywhere.get(&(value::BOOL, u64::from(is))) {
+            Some(v) => *v,
+            None => b.ins().iconst(types::I8, i64::from(is)),
+        };
+        self.others.insert(v.index(), u64::from(is));
+        v
+    }
+
+    /// The constants that the code names are made where the function begins. A loop
+    /// may go on with one that not every way to it has seen.
+    pub(super) fn make_constants(&mut self, b: &mut Builder) {
+        let mut all: BTreeSet<(u8, u64)> = [0, 1].map(|n| (value::INT, n)).into();
+        all.extend([0, 1].map(|is| (value::BOOL, is)));
+        for d in self.g.code.iter().flatten().filter(|d| d.op == Op::LOADINT) {
+            all.insert((value::INT, i64::from(d.b_s) as u64));
+        }
+        all.extend(self.g.f.constants.iter().filter_map(|k| match k {
+            Constant::Int(n) => Some((value::INT, *n as u64)),
+            Constant::Float(n) => Some((value::FLOAT, n.to_bits())),
+            _ => None,
+        }));
+        for (tag, bits) in all {
+            let v = match tag {
+                value::INT => b.ins().iconst(types::I64, bits as i64),
+                value::BOOL => b.ins().iconst(types::I8, bits as i64),
+                _ => b.ins().f64const(f64::from_bits(bits)),
+            };
+            self.everywhere.insert((tag, bits), v);
+        }
+    }
+
+    /// Whether `v` is a constant that is made where the function begins.
+    pub(super) fn is_everywhere(&self, v: Value) -> bool {
+        self.everywhere.values().any(|made| *made == v)
+    }
+
+    /// The payload of register `r`, which is a value of `tag`: the body leaves at
+    /// `pc` where it is not.
+    pub(super) fn as_one(&mut self, b: &mut Builder, pc: u32, r: u32, tag: u8) -> Made<Value> {
+        let what = self.what(r)?;
+        if what.tag() == Some(tag) {
+            return match payload(what) {
+                Some(v) => Ok(v),
+                None => Ok(self.int(b, 0)),
+            };
+        }
+        if what.tag().is_some() {
+            // Never what it is expected to be. The way here is there all the same.
+            let yes = b.ins().iconst(types::I8, 1);
+            self.leave_if(b, yes, pc, true);
+            return Ok(match type_of(tag) {
+                types::F64 => b.ins().f64const(0.0),
+                types::I8 => b.ins().iconst(types::I8, 0),
+                _ => self.int(b, 0),
+            });
+        }
+        if what == What::Unseen {
+            // The payload is read as wide as it is.
+            let frame = b.use_var(self.frame);
+            let is = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+            self.has_to_be(b, pc, is, tag);
+            let v = b.ins().load(type_of(tag), frame, Self::slot(r) + PAYLOAD);
+            self.is_seen_as(r, What::of(tag, v));
+            return Ok(v);
+        }
+        let (is, bits) = self.look(b, r)?;
+        self.has_to_be(b, pc, is, tag);
+        let v = narrowed(b, tag, bits);
+        self.is_seen_as(r, What::of(tag, v));
+        Ok(v)
+    }
+
+    /// The code goes on with a value of the tag beside each of these operands, which
+    /// nobody knows. With any other it goes on in the block's second version, where
+    /// the instruction at `pc` takes whatever comes. False where that is being made,
+    /// or where one of them can't be of its tag.
+    pub(super) fn goes_on_with(&mut self, b: &mut Builder, pc: u32, of: &[(Of, u8)]) -> Made<bool> {
+        let mut asked: Vec<(u32, u8)> = Vec::new();
+        for (of, tag) in of {
+            if self.is_aside || !self.kinds_of(*of)?.may_be(kinds_with(*tag)) {
+                return Ok(false);
+            }
+            match of {
+                Of::Reg(r) if self.what(*r)?.tag().is_none() && !asked.contains(&(*r, *tag)) => {
+                    asked.push((*r, *tag));
+                }
+                _ => {}
+            }
+        }
+        let mut seen = Vec::new();
+        for (r, tag) in asked {
+            let (is, bits) = self.look(b, r)?;
+            seen.push((r, tag, is, bits));
+        }
+        let fine = match &seen[..] {
+            [] => return Ok(true),
+            [(_, tag, is, _)] => b.ins().icmp_imm_s(IntCC::Equal, *is, i64::from(*tag)),
+            all => {
+                let mut odd: Option<Value> = None;
+                for (_, tag, is, _) in all {
+                    let other = b.ins().bxor_imm_s(*is, i64::from(*tag));
+                    odd = Some(match odd {
+                        None => other,
+                        Some(so_far) => b.ins().bor(so_far, other),
+                    });
+                }
+                let odd = odd.ok_or("nothing is asked")?;
+                b.ins().icmp_imm_s(IntCC::Equal, odd, 0)
+            }
+        };
+        self.or_aside(b, fine, pc);
+        for (r, tag, _, bits) in seen {
+            let v = narrowed(b, tag, bits);
+            self.is_seen_as(r, What::of(tag, v));
+        }
+        Ok(true)
+    }
+
+    /// Where `fine`, the code goes on. Where not, it goes on in the block's second
+    /// version, with the instruction at `pc`, of which nothing was done.
+    pub(super) fn or_aside(&mut self, b: &mut Builder, fine: Value, pc: u32) {
+        let (on, other) = (b.create_block(), b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(fine, on, other);
+        b.switch_to_block(other);
+        self.goes_aside(b, pc);
+        b.switch_to_block(on);
+    }
+
+    /// The body leaves at `pc` where a tag is another one than was expected.
+    pub(super) fn has_to_be(&mut self, b: &mut Builder, pc: u32, is: Value, tag: u8) {
+        let other = b.ins().icmp_imm_s(IntCC::NotEqual, is, i64::from(tag));
+        self.leave_if(b, other, pc, true);
+    }
+
+    /// The body leaves at `pc` where `no`.
+    pub(super) fn leave_if(&mut self, b: &mut Builder, no: Value, pc: u32, guessed: bool) {
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        // Another way out of the same instruction with the same registers is this one.
+        let same = |exit: &&Exit| {
+            (exit.pc, exit.guessed) == (pc, guessed)
+                && exit.picture.regs == self.picture.regs
+                && exit.picture.nest == self.picture.nest
+                && exit.picture.ahead == self.picture.ahead
+        };
+        let last = self.exits.iter().rev().take(8).find(same);
+        if let Some(out) = last.map(|exit| exit.block) {
+            b.ins().brif(no, out, on);
+            b.switch_to_block(on);
+            return;
+        }
+        let out = b.create_block();
+        b.set_cold_block(out);
+        self.exits.push(Exit {
+            block: out,
+            pc,
+            picture: self.picture.of_a_way_out(self.g.audits),
+            guessed,
+        });
+        b.ins().brif(no, out, on);
+        b.switch_to_block(on);
+    }
+}
+
+/// The code goes on in a block of its own where `yes`, and in `no` where not.
+pub(super) fn only_if(b: &mut Builder, yes: Value, no: Block) {
+    let on = b.create_block();
+    if b.is_cold() {
+        b.set_cold_block(on);
+    }
+    b.ins().brif(yes, on, no);
+    b.switch_to_block(on);
+}
+
+/// A number's float: of the int that `bits` is where it `is_int`.
+pub(super) fn as_float(b: &mut Builder, is_int: Value, bits: Value) -> Value {
+    let of_int = b.ins().fcvt_from_sint(bits);
+    let float = b.ins().bitcast(types::F64, bits);
+    b.ins().select(is_int, of_int, float)
+}
+
+/// One holder more of the block at `at`.
+pub(super) fn one_more(b: &mut Builder, at: Value) {
+    let holders = b.ins().load(types::I64, at, COUNT);
+    let more = b.ins().iadd_imm_s(holders, 1);
+    b.ins().store(more, at, COUNT);
+}
+
+/// The payload of a value of `tag` from its eight bytes.
+pub(super) fn narrowed(b: &mut Builder, tag: u8, bits: Value) -> Value {
+    match type_of(tag) {
+        types::F64 => b.ins().bitcast(types::F64, bits),
+        types::I8 => b.ins().ireduce(types::I8, bits),
+        _ => bits,
+    }
+}

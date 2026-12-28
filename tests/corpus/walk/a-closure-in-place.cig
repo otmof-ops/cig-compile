@@ -1,0 +1,40 @@
+# A function that captured variables is written where it is called. Its frame needs its closure wherever the
+# body stops in it, also behind the last instruction that names one of them.
+pull counter(start) {
+  roll n = start
+  roll seen = []
+  snuff pack(by, keep) {
+    n = n + by
+    if n % 3 == 0 {
+      seen.push(n)
+    }
+    roll twice = by * 2
+    if keep {
+      twice += 1
+    }
+    snuff twice
+  }
+}
+pull run(f, g, times) {
+  roll sum = 0
+  for i in 0..times {
+    sum += f(i, i % 2 == 0)
+    if i % 4 == 3 {
+      sum += g(1, false)
+    }
+  }
+  snuff sum
+}
+stick one = counter(0)
+stick two = counter(10)
+for k in 0..6 {
+  exhale run(one, two, 9 + k), run(two, two, 5), run(one, one, k)
+}
+pull tried(f, x) {
+  try {
+    snuff run(f, f, x)
+  } ashtray e {
+    snuff [e.kind, e.message, e.line]
+  }
+}
+exhale tried(one, 3), tried(3, 3), tried(null, 0), tried(one, 2)

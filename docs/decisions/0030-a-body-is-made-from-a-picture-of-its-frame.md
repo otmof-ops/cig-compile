@@ -1,0 +1,114 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0030: A body is made from a picture of its frame
+
+- Status: accepted, 2026-12-27
+- Issues: otmof-ops/cig-script#388 (S5, experiments E9 and E10)
+- Related: [0008](0008-native-code-on-the-vms-frame.md) (native code on the VM's frame), [0018](0018-a-function-and-what-it-calls-as-one.md) (calls in place), [0025](0025-machine-code-reads-the-blocks.md) (who holds what), [0029](0029-the-plan-follows-functions.md) (what a place may hold)
+
+## Context
+
+A body was made one bytecode instruction at a time. Each read its registers from the VM's frame, asked what they are, did its work and wrote the result back. Between two of them nothing was remembered but numbers of proven types. In programs made of objects, 45 to 50% of the machine instructions were questions: whether the register's old value owned memory, what tag the new one has, whether somebody has the object open, what shape it has. A ball's step in Bounce looks at one object eighteen times and asked all of it each time: 718 instructions, where Node takes 55.
+
+A trial that kept a few more facts from one instruction to the next made programs slower. The facts met at joins, and the values under them had nowhere to live.
+
+## The decision
+
+### 1. The bytecode is walked once, with a picture in hand
+
+The picture says of each register which *value* it has: an int, a float or a bool in a machine register, a pointer whose kind is known, or a tag and 64 bits nobody looked at. It says what is known of each list and map that was asked: where its items lie, how many there are, which shape it has, where a field lies and what is in it. Code is made from the picture and changes it. What was asked once isn't asked again until something could have changed the answer.
+
+### 2. The frame gets a value late
+
+Writing a register changes the picture and nothing else. The value goes to the frame where somebody else looks there: where the body leaves, and before the runtime runs an instruction. Both are ways aside, so the hot way hardly writes.
+
+**Every guarantee of [0008](0008-native-code-on-the-vms-frame.md) holds at those places.** The frame, the steps, the loop the code is in and the pc are what the bytecode would have there.
+
+### 3. A value is counted late
+
+What is read out of a list, a map or a variable is *lent*: whoever it was read from holds it. It gets a count of its own when its register gets its place in the frame, and before the last holder of anything lets go, since that may be the one who lent it.
+
+Letting go has one order, wherever it happens. Everything lent that is read later is counted. Then the old value goes. Then what was lent is lent again. If its count says that nobody else has it any more, the body leaves, with every register in its place. While an instruction hasn't done its work, what it still reads belongs to that, and a way out goes back to it, not on behind it.
+
+A function that returns leaves what it had in its registers, and whoever uses such a place next lets go of it. Calls in place have registers there too. So after anything that may have run a function, nobody takes those places for empty. (The older generator did, and a list could stay counted for good.)
+
+A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. For that the runtime has to find the frame of the function that ends, and the caller's again behind it. So where a closure was made in place, a register of the caller holds it too while it runs.
+
+### 4. A way aside has a road of its own
+
+The back end keeps values in registers over a join when all ways but one are marked cold. So a check that fails leaves by an exit of its own, and an instruction has one way aside that comes back. cig Flint learned three things for this: cold ways may split and meet among themselves, a register that has a copy of a variable keeps it over a join, and what belongs behind a loop is not written in its turns.
+
+### 5. A block has a second version, for whatever comes
+
+Where a value isn't what was expected, leaving the body is right, and slow if it's the usual case. A loop over records from a file reads fields whose kinds no program text says, and would leave on every turn. So such a way goes on *aside*: from the same instruction, in a second version of the rest of the block. That one believes only what is proven, and asks the runtime where an instruction has no short form for what came. It goes on into the second versions of the blocks behind it.
+
+**A map may give a value and no place for it.** One of more than 32 keys keeps them in a table that machine code doesn't look into, and one without the key has nothing to show. The runtime gives what a read finds there, and the code goes on where it was: the picture knows what the field holds, and that it may lie nowhere. Leaving instead took 2.4 times as long in a loop that reads such a map. A write needs the place. So a function that writes a field of that name leaves where the runtime can't tell it.
+
+The two versions don't meet until a loop begins. A loop's first block has one version, and a way that comes back to it from aside shows there what it brings. So the first version never forgets what it knows because of a value that seldom comes.
+
+### 6. What a value may be is read from the program
+
+[0029](0029-the-plan-follows-functions.md) follows functions to the calls that may find them. The kinds of values go the same roads: a sum of two ints is an int, and what is read from a field is what somebody put in one of that name. **It's an expectation.** Each is asked once, where the value comes from, and the body leaves where it isn't so. A profile, and the types a CigarScript program declares, say more.
+
+Expectations are of registers, and two registers can hold one value. A value is of one kind, whatever is expected of the second register that has it.
+
+### 7. Steps are counted a block at a time
+
+At its start a block takes all its steps, if there are so many. If not, the body leaves there, and the bytecode stops at the exact step. A way aside gives back what was taken for the instructions it didn't come to.
+
+### 8. The old way stays for what the walk has no form for
+
+A function that handles errors, or that shares a variable with a function inside it, is made one instruction at a time as before. In the largest script here that's 39 of 429. So is one whose two versions hold more values than a body's stack has room for (64 KB). In real programs a body uses 536 bytes in the middle and 10.8 KB at the most.
+
+And so is one that gets too long. Every way out writes to the frame what is alive there, so the code of a long function with many variables grows with both. The walk stops at 250,000 steps of the intermediate form. The longest function in the programs we measure takes 92,000. One of 900 statements over 48 variables would take 635,000, and wouldn't fit the stack in the end.
+
+## What it gives
+
+Static builds as they ship, beside the compiler before this change: the median ratio of ten pairs of runs, moments apart. For a set that's the geometric mean over its programs, with its 95% interval.
+
+| | programs | cycles | instructions |
+|---|---:|---:|---:|
+| Are We Fast Yet | 12 | 0.71 (0.70 to 0.71) | 0.69 (0.69 to 0.69) |
+| systems programs | 17 | 0.87 (0.87 to 0.88) | 0.83 (0.83 to 0.83) |
+| the small programs of `bench/` | 25 | 0.86 (0.86 to 0.87) | 0.87 (0.87 to 0.87) |
+| programs that only make things | 20 | 0.93 (0.93 to 0.94) | 0.95 (0.95 to 0.95) |
+| large maps, missing keys, fields of many kinds | 10 | 1.08 (1.08 to 1.09) | 0.95 (0.95 to 0.95) |
+| loops over values nobody expects | 246 | 0.90 (0.90 to 0.91) | 0.81 (0.81 to 0.81) |
+
+The twelve one by one: Towers 0.49, List 0.56, Bounce 0.58, NBody 0.62, Queens 0.63, Json 0.63, Permute 0.71, Havlak 0.82, Sieve 0.88, CD 0.89, Storage 0.92, Mandelbrot 0.95.
+
+The new pins are in these figures. By themselves they give 1.00, 0.99, 0.95 and 0.97 over the first four sets: a map that was read from data is a record now.
+
+**What got slower**
+
+- **Reading a map of more than 32 keys, or a key that isn't there:** 1.1 to 1.7 in small loops that do nothing else. The runtime finds such a field, before and now, and now the body keeps its registers over that request, all of them. The body leaves no more where it only reads: that took 2.4 times as long.
+- **A closure that's made in place and called at once** (`bench/closures.cig`): 1.24. The runtime makes it and lets it go, and what the body knows is no help with either.
+- **Values that aren't what's expected:** 20 of the 246 loops take more than 1.1, most of them with hardly more instructions. They go aside in every turn, and that's a jump to code that lies elsewhere and back. The worst, 1.37, joins two texts. The runtime does that, and a value that's lent goes to the frame for it and is taken back.
+
+## What was considered
+
+- **Remembering more in the old generator.** Tried first, and slower (1.07 to 1.25): facts were kept where ways meet, and nothing kept the values under them.
+- **An optimizer behind the old generator,** which would take the repeated questions out. It would have to prove from loads and stores what the generator knows by construction: that an object nobody could have changed is unchanged. A store may be to any address as far as a back end knows.
+- **Compiling to SSA with a graph and passes,** as V8's Turbofan and HotSpot's C2 do. The walk is the shape of V8's Maglev: one pass, no graph, most of the gain. What a graph adds (objects that never leave a function, loops that are turned inside out) can come later, on the same picture.
+
+## How it's held
+
+- **An audited build.** `every-audited` compares what the picture says with memory wherever it's used: a register's place has its value, or owns nothing; a known list still has its length and its items where they were; a field still holds what it held. A wrong claim stops the run where it's made. CI makes the builds from profiles this way too, the lying ones included. Looking takes room in the frame, up to eight times what the body itself takes. Where that is more than a frame may have, the function is made as it ships and isn't looked at: 18 of 485 bodies of random programs by Cranelift, one by cig Flint. As it ships the largest takes 17 of 64 KB.
+- **Random programs of shared objects** (`DIFF_SHARED_RANDOM`): a few lists, maps and variables under many names, read, written, grown, replaced and dropped in any order. They found three faults that 7,450 comparisons over the corpora had not.
+- **Random programs in which the last holder goes** (`DIFF_HELD_RANDOM`). In the ones above something else always holds an object too. Here every list and map is made for one call, and most statements move values about. The walk refused a function whose way out had a register that nobody had a value for. Behind that were three faults, one of which read a value that was gone, and no test had met any of them. On the version that had them, 38 of this family's first 600 programs differ.
+- **Random programs whose objects are functions over what they share** (`DIFF_OBJECTS_RANDOM`), handed to small functions that call what lies in them. The CigarScript comparison had found that the first call of a method without arguments failed there, in 12 of 1,734 rows: the object was in the caller's register, and the runtime, which makes that call, looked for it where the small function has it. Every other family gives such a call an argument. On the version that had the fault, 3 of this family's first 60 programs differ.
+- **Random programs that ask maps for names they may not have** (`DIFF_FIELDS_RANDOM`). `m?.a` gives null where a map has no such name, and `m.a` is an error there. The picture remembers what a field held, and a read without the question mark took the null that one with it had left. So a field also says that only `?.` has read it, until a read has proved the name. None of the ten families before this one asked for a name first and read it then.
+- **A way out has every register.** A function where one has not is refused, and made the old way. So is one whose code breaks the rules of the intermediate form: that each value is there on every way to its use, and of the right kind. Every build looks at that, not only the tests' (2.3% of a build's instructions). In a build that audits itself both are errors. No function in the corpora is refused, and in the random programs only a few for their length.
+- **A runtime that spoils what it frees.** The suite's runtime (`--features count-values`) counts the lists and maps that a program leaves behind. It also writes over all memory it frees, holds it back for 4,096 more frees, and looks whether somebody wrote to it meanwhile. Machine code that reads a value whose last holder is gone would mostly find what was there, and print what it should. Here it finds a tag that no value has.
+- **People who look for what is missing.** Two reviews went over this change before it was merged. One read who holds what, the other wrote scripts for what the random programs never write. They found a map of more than 32 keys that counted as false (such a map keeps its entries where machine code can't look), a check that could read a map that was gone, and the long functions above. The random programs have such maps now.
+- **What got slower, program by program.** A mean over a set hides it. Each program that took more than 1.05 of its cycles was looked at by itself, and three losses came out that no test could show: a read from a map of more than 32 keys left the body (2.4 times), a body that left in every turn wasn't given up (1.2 to 1.5), and a closure made in place went inside the call that ran it (1.7).
+- **Profiles that lie.** The suite builds each program from what a run saw, and from records changed to say something else: another kind at every instruction, at one register, or one kind too few, and another function at every call. That found two registers with one value of which the records said two kinds.
+- **A script for each kind of road** that no other test took (`tests/corpus/walk`), found by a build whose code marks the roads it takes. The suite stops where a script of these folders is in none of its lists.
+- **A profile is data from outside.** Any kind of record at any instruction makes a body (`tests/marks.rs`). A record of operands at an instruction that has none had been read all the same, for whatever numbers the instruction holds. Where one of them was no register, the compiler stopped.
+- **Planted mistakes:** 95 in the code of the walk, one at a time. The scripts, the random programs and the builds from profiles see 88 of them. One more can only show with a runtime that adds a field to a map by itself (cig-script's decision 0032), and does there. Six are in lines behind which something else holds already: what the program-wide analysis says of a captured variable, the runtime's own way that comes in where a call in place ends, the first version's way that comes in behind a write, or that a loop keeps a field's value only where its kind is known.
+- **The back end's random functions** have ways aside that split and meet, and several questions with one way aside: 2.8 million of them agree with the interpreter of the IR.
+
+## What would undo it
+
+A program whose values rarely are what they're expected to be leaves its body each time. The runtime counts such leaves against the steps the body did, and gives a body up that hardly does any (cig-script's decision 0008). So every way out that a loop may take in each turn has to say that a guess failed. That includes the one where the runtime answers that an instruction isn't for it. One that didn't say it kept a loop at 1.4 times the bytecode's cycles, and nothing a program prints would have shown it.

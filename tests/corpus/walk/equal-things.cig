@@ -1,0 +1,38 @@
+# Whether two lists or maps are equal is the runtime's to say, in a block that seldom runs. What was lent
+# goes on being lent behind it, but for what only the frame holds.
+pull same(a, b) {
+  roll c = 0
+  if a.l == b.l {
+    c += 1
+  }
+  if a.o == b.o {
+    c += 10
+  }
+  if a.l != b.o {
+    c += 100
+  }
+  snuff [c, a.l, b.o]
+}
+pull made(n) {
+  if [n, 1] == [n, 1] {
+    snuff "equal"
+  }
+  snuff "other"
+}
+pull items(xs, y, n) {
+  roll c = 0
+  for i in 0..n {
+    stick x = xs[i % len(xs)]
+    if x == y {
+      c += i
+    } else {
+      c -= 1
+    }
+  }
+  snuff c
+}
+for k in 0..15 {
+  stick a = {l: [1, k], o: {n: 1}}
+  exhale same(a, a), same(a, {l: [1, k], o: {n: 1}}), same(a, {l: [1], o: {n: 2}}), made(k)
+  exhale items([[1], [2], {n: k}, null, "t", 1, 1.0], [2], 14), items([1, 1.0, true, "1", null], 1, 10)
+}

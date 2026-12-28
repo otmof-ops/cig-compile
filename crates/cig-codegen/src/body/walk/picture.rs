@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What is known where an instruction is made: the value of each register, who holds it,
+//! and what was asked of the lists, maps and variables. And how ways to one block agree
+//! on such a picture.
+
+use super::*;
+
+/// What a register holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum What {
+    Null,
+    Bool(Value),
+    Int(Value),
+    Float(Value),
+    /// A value that owns memory: its tag, and where its block is.
+    Block(u8, Value),
+    /// A tag and a payload.
+    Any(Value, Value),
+    /// What its place in the frame has, and nobody looked.
+    Unseen,
+    /// Nobody reads it before it is written.
+    Dead,
+}
+
+impl What {
+    /// It owns no memory.
+    pub(super) fn is_plain(self) -> bool {
+        matches!(
+            self,
+            What::Null | What::Bool(_) | What::Int(_) | What::Float(_)
+        )
+    }
+
+    pub(super) fn may_own(self) -> bool {
+        matches!(self, What::Block(..) | What::Any(..) | What::Unseen)
+    }
+
+    /// The tag it is known to have.
+    pub(super) fn tag(self) -> Option<u8> {
+        match self {
+            What::Null => Some(value::NULL),
+            What::Bool(_) => Some(value::BOOL),
+            What::Int(_) => Some(value::INT),
+            What::Float(_) => Some(value::FLOAT),
+            What::Block(tag, _) => Some(tag),
+            What::Any(..) | What::Unseen | What::Dead => None,
+        }
+    }
+
+    /// One of `tag` whose payload is `v`.
+    pub(super) fn of(tag: u8, v: Value) -> What {
+        match tag {
+            value::NULL => What::Null,
+            value::BOOL => What::Bool(v),
+            value::INT => What::Int(v),
+            value::FLOAT => What::Float(v),
+            tag => What::Block(tag, v),
+        }
+    }
+}
+
+/// The type a payload of `tag` is in a machine register.
+pub(super) fn type_of(tag: u8) -> Type {
+    match tag {
+        value::BOOL => types::I8,
+        value::FLOAT => types::F64,
+        _ => types::I64,
+    }
+}
+
+/// The one tag that values of these kinds have.
+pub(super) fn tag_of(kinds: Kinds) -> Option<u8> {
+    match kinds {
+        Kinds::NULL => Some(value::NULL),
+        Kinds::BOOL => Some(value::BOOL),
+        Kinds::INT => Some(value::INT),
+        Kinds::FLOAT => Some(value::FLOAT),
+        Kinds::TEXT => Some(value::STR),
+        Kinds::LIST => Some(value::LIST),
+        Kinds::MAP => Some(value::MAP),
+        Kinds::FUNCTION => Some(value::FUNC),
+        _ => None,
+    }
+}
+
+/// The one tag that values of these kinds have which are not null: for whoever
+/// has an error with null.
+pub(super) fn tag_but_null(kinds: Kinds) -> Option<u8> {
+    match kinds == Kinds::ANY {
+        true => None,
+        false => tag_of(kinds.without(Kinds::NULL)),
+    }
+}
+
+/// Whose value a register is lent, as far as anybody knows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum By {
+    Nobody,
+    /// An item of a list.
+    Item,
+    /// The field of this name of a map.
+    Field(u32),
+    /// What lies in this register's place in the frame.
+    Place(u32),
+    /// Something that lets go of nothing while the body runs.
+    Always,
+}
+
+/// A register in the picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Reg {
+    pub(super) what: What,
+    /// Its place in the frame has this value, and holds it if it owns memory.
+    /// Where it has not, the value is lent.
+    pub(super) stored: bool,
+    /// What lies in its place may own memory: the value where it is stored, and
+    /// something older where it is not.
+    pub(super) owns: bool,
+    /// The kinds it is expected to be of.
+    pub(super) likely: Kinds,
+    /// Who lends it, where it is lent.
+    pub(super) by: By,
+    /// It is counted already, and what lies in its place is on its way out: it is
+    /// about to be written there.
+    pub(super) counted: bool,
+}
+
+impl Reg {
+    /// It has a value that owns memory, or may, and somebody else holds it.
+    pub(super) fn is_lent(&self) -> bool {
+        !self.stored && self.what.may_own()
+    }
+
+    /// Whoever entered the body left it there.
+    pub(super) const fn found(likely: Kinds) -> Reg {
+        Reg {
+            what: What::Unseen,
+            stored: true,
+            owns: true,
+            likely,
+            by: By::Nobody,
+            counted: false,
+        }
+    }
+
+    pub(super) const NULL: Reg = Reg {
+        what: What::Null,
+        stored: false,
+        owns: false,
+        likely: Kinds::NULL,
+        by: By::Nobody,
+        counted: false,
+    };
+
+    /// Nobody reads it before it is written, and something older may lie there.
+    pub(super) const DEAD: Reg = Reg {
+        what: What::Dead,
+        stored: true,
+        owns: true,
+        likely: Kinds::ANY,
+        by: By::Nobody,
+        counted: false,
+    };
+}
+
+/// A map that was asked: nobody reads or changes it just now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Map {
+    pub(super) block: Value,
+    /// Where its first value lies.
+    pub(super) first: Value,
+    pub(super) shape: Value,
+}
+
+/// A list that was asked: nobody reads or changes it just now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct List {
+    pub(super) block: Value,
+    pub(super) items: Value,
+    pub(super) len: Value,
+}
+
+/// What is known of what a field holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Holds {
+    Nobody,
+    /// A value of this tag.
+    One(u8),
+    This(What),
+}
+
+impl Holds {
+    pub(super) fn tag(self) -> Option<u8> {
+        match self {
+            Holds::Nobody => None,
+            Holds::One(tag) => Some(tag),
+            Holds::This(what) => what.tag(),
+        }
+    }
+}
+
+/// The field `name` of the map `block`: where it lies, and what it holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Field {
+    pub(super) block: Value,
+    pub(super) name: u32,
+    pub(super) at: Value,
+    /// `at` may be zero: the runtime gave what the field holds, of a map that has no
+    /// shape or no such key.
+    pub(super) or_nowhere: bool,
+    /// Only `?.` has read it, which gives null where the map has no such key. A read
+    /// without the question mark is an error there.
+    pub(super) or_none: bool,
+    pub(super) holds: Holds,
+}
+
+/// A variable that the function captured: where it lies, and what it holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Up {
+    pub(super) up: u32,
+    pub(super) at: Value,
+    pub(super) holds: Holds,
+}
+
+/// How many loops the function is in, and whether the context says so. Where
+/// nobody knows the context has it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Nest {
+    pub(super) is: Option<u32>,
+    pub(super) said: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Picture {
+    pub(super) regs: Vec<Reg>,
+    pub(super) maps: Vec<Map>,
+    pub(super) lists: Vec<List>,
+    pub(super) fields: Vec<Field>,
+    pub(super) ups: Vec<Up>,
+    /// How many steps were taken for what is still to come in this block.
+    pub(super) ahead: i64,
+    pub(super) nest: Nest,
+}
+
+impl Picture {
+    /// What a way out takes along: the registers. What is known of lists and maps is
+    /// of no use there, but to a build that `audits` it.
+    pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
+        if audits {
+            return self.clone();
+        }
+        Picture {
+            regs: self.regs.clone(),
+            maps: Vec::new(),
+            lists: Vec::new(),
+            fields: Vec::new(),
+            ups: Vec::new(),
+            ahead: self.ahead,
+            nest: self.nest,
+        }
+    }
+
+    /// Somebody ran who may have changed any list, map or variable: what is known
+    /// of them is gone.
+    pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
+        self.maps.clear();
+        self.lists.clear();
+        self.fields.clear();
+        for up in &mut self.ups {
+            if is_shared(up.up) {
+                up.holds = Holds::Nobody;
+            }
+        }
+    }
+}
+
+/// A way to a block: where its code ends, and the picture there.
+pub(super) struct Way {
+    pub(super) block: Block,
+    pub(super) picture: Picture,
+    /// It comes from the VM, which said nothing of its registers.
+    pub(super) unseen: bool,
+    /// It comes from the second version of a block.
+    pub(super) aside: bool,
+}
+
+/// How a register's value is kept where ways come together.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Kept {
+    /// Every way has it: null, a constant, or a value made before they parted.
+    Same,
+    One(Variable),
+    /// The tag and the payload.
+    Two(Variable, Variable),
+    /// In its place in the frame, or nobody reads it.
+    Frame,
+}
+
+/// What is known of a list or a map that a register holds all through a loop.
+pub(super) struct Asked {
+    pub(super) r: u32,
+    pub(super) is: u8,
+    pub(super) first: Variable,
+    pub(super) other: Variable,
+}
+
+/// A field that is known all through a loop, of the map in register `r`.
+pub(super) struct Known {
+    pub(super) r: u32,
+    pub(super) name: u32,
+    pub(super) at: Variable,
+    /// As [`Field::or_nowhere`].
+    pub(super) or_nowhere: bool,
+    /// As [`Field::or_none`].
+    pub(super) or_none: bool,
+    pub(super) holds: Holds,
+    pub(super) value: Option<Variable>,
+}
+
+/// The start of a block that several ways lead to.
+pub(super) struct Head {
+    pub(super) block: Block,
+    pub(super) regs: Vec<(Reg, Kept)>,
+    /// What all the ways know of the same values.
+    pub(super) maps: Vec<Map>,
+    pub(super) lists: Vec<List>,
+    pub(super) fields: Vec<Field>,
+    pub(super) ups: Vec<Up>,
+    pub(super) asked: Vec<Asked>,
+    pub(super) known: Vec<Known>,
+    pub(super) nest: Nest,
+}
+
+/// A place where the body leaves.
+pub(super) struct Exit {
+    pub(super) block: Block,
+    pub(super) pc: u32,
+    pub(super) picture: Picture,
+    /// Because something was not as expected.
+    pub(super) guessed: bool,
+}
+
+/// An operand: a register, or one of the function's constants.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Of {
+    Reg(u32),
+    Const(u32),
+}
+
+/// What an operand is expected to be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Is {
+    /// An int or a float: which, its tag says.
+    Number(u8),
+    /// One of both.
+    Either,
+    /// A value of this tag, which is no number.
+    Another(u8),
+    Nobody,
+}
+
+/// The kinds of the values of a type, where it says one.
+pub(super) fn kinds_of_type(ty: Ty) -> Option<Kinds> {
+    match ty {
+        Ty::Null => Some(Kinds::NULL),
+        ty => tag_of_type(ty).map(kinds_with),
+    }
+}
+
+/// The tag of the values of a type that own no memory.
+pub(super) fn tag_of_type(ty: Ty) -> Option<u8> {
+    match ty {
+        Ty::Bool => Some(value::BOOL),
+        Ty::Int => Some(value::INT),
+        Ty::Float => Some(value::FLOAT),
+        _ => None,
+    }
+}
+
+/// The kinds of the values in a record.
+pub(super) fn kinds_in(seen: TagSet) -> Kinds {
+    let each = (0..value::TAG_COUNT).filter(|tag| seen.bits() >> tag & 1 != 0);
+    each.fold(Kinds::default(), |all, tag| all.or(kinds_with(tag)))
+}
+
+/// What is expected of a value where the program says `kinds` and a record `seen`:
+/// what both say, or the record where they agree on nothing.
+pub(super) fn narrower(kinds: Kinds, seen: Kinds) -> Kinds {
+    if seen == Kinds::default() {
+        return kinds;
+    }
+    match kinds.both(seen) {
+        both if both == Kinds::default() => seen,
+        both => both,
+    }
+}
+
+/// The kinds of a value of `tag`.
+pub(super) fn kinds_with(tag: u8) -> Kinds {
+    match tag {
+        value::NULL => Kinds::NULL,
+        value::BOOL => Kinds::BOOL,
+        value::INT => Kinds::INT,
+        value::FLOAT => Kinds::FLOAT,
+        value::STR => Kinds::TEXT,
+        value::LIST => Kinds::LIST,
+        value::MAP => Kinds::MAP,
+        value::FUNC => Kinds::FUNCTION,
+        _ => Kinds::ANY,
+    }
+}
+
+/// Whether a value of these kinds may own memory.
+pub(super) fn may_own(kinds: Kinds) -> bool {
+    let all = [Kinds::TEXT, Kinds::LIST, Kinds::MAP, Kinds::FUNCTION];
+    all.iter().any(|kind| kinds.may_be(*kind))
+}
+
+/// The payload that is known by its tag.
+pub(super) fn payload(what: What) -> Option<Value> {
+    match what {
+        What::Bool(v) | What::Int(v) | What::Float(v) | What::Block(_, v) => Some(v),
+        _ => None,
+    }
+}

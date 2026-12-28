@@ -17,7 +17,9 @@
 //!
 //! In a block's middle they do what cig does behind nearly every instruction:
 //! ask something, and step aside for the answer that hardly ever comes, into
-//! a cold block that goes on behind it, or leaves.
+//! a cold block that goes on behind it, or leaves. What is asked in a cold
+//! block mostly has cold blocks behind it on both ways, which meet there; and
+//! several questions may have one way aside.
 //!
 //! What a function did shows: every variable is written to the arena where
 //! it ends, and the functions it calls by address are the caller's own.
@@ -26,7 +28,7 @@
 //! at as an int's where it is one, and floats have a part of the arena to
 //! themselves.
 
-use super::check::passed;
+use super::check::{passed, Ways};
 use super::{
     types::{F64, I32, I64, I8},
     Block, Builder, Callee, FloatCC, Function, Ins, IntCC, Sig, Signature, Slot, Type, Value,
@@ -301,7 +303,7 @@ impl Making<'_> {
                 on[heads[n].index()] = vec![out.index(), bodies[n].index()];
             }
         }
-        let before = passed(&on, first.index());
+        let before = passed(&Ways::of(&on), first.index());
 
         let kinds: Vec<Type> = (0..2 + random.below(7))
             .map(|_| random.of(&[I64, I64, I64, F64, F64, I8]))
@@ -392,6 +394,7 @@ impl Making<'_> {
                 match this.random.below(100) {
                     0..=11 => this.aside(2),
                     12..=17 => this.count(),
+                    18..=21 => this.chain(),
                     _ => this.step(),
                 }
             }
@@ -775,6 +778,7 @@ impl Making<'_> {
         });
         let apart = takes || short.is_some();
         let warm = if apart { self.b.create_block() } else { on };
+        self.as_cold(&[cold, on, warm]);
         match self.random.percent(50) {
             true => self.ins().brif(c, cold, warm),
             false => self.ins().brif(c, warm, cold),
@@ -841,6 +845,63 @@ impl Making<'_> {
         }
     }
 
+    /// What a cold block's question leads to is mostly cold as well, all of it.
+    fn as_cold(&mut self, blocks: &[Block]) {
+        if self.b.is_cold() && self.random.percent(75) {
+            for block in blocks {
+                self.b.set_cold_block(*block);
+            }
+        }
+    }
+
+    /// Several questions one behind another, with one cold block for them all: it
+    /// does what they were asked for some other way, and goes on where they do.
+    fn chain(&mut self) {
+        let (cold, behind) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(cold);
+        let known = self.there.len();
+        let var = self.random.percent(60).then(|| {
+            let ty = self.random.of(&[I64, I64, F64]);
+            (self.b.declare_var(ty), ty)
+        });
+        for _ in 0..2 + self.random.below(3) {
+            let c = self.holds();
+            let on = self.b.create_block();
+            self.ins().brif(c, cold, on);
+            self.b.switch_to_block(on);
+            for _ in 0..self.random.below(3) {
+                self.step();
+            }
+        }
+        for (block, aside) in [(None, false), (Some(cold), true)] {
+            if let Some(block) = block {
+                self.b.switch_to_block(block);
+                for _ in 0..1 + self.random.below(3) {
+                    match self.random.below(4) {
+                        0 => self.aside(1),
+                        1 => self.call(),
+                        _ => self.step(),
+                    }
+                }
+            }
+            if let Some((var, ty)) = var {
+                let v = self.value(ty);
+                self.b.def_var(var, v);
+            }
+            let to = match aside && self.random.percent(15) {
+                true => self.out,
+                false => behind,
+            };
+            self.ins().jump(to, &[]);
+            self.there.truncate(known);
+        }
+        self.b.switch_to_block(behind);
+        if let Some((var, _)) = var {
+            let v = self.b.use_var(var);
+            self.keep(v);
+        }
+    }
+
     /// A question, a cold block for one of its answers that calls and a warm
     /// one for the other, a variable of this place's own that each of them
     /// writes, and its one read behind them.
@@ -852,6 +913,7 @@ impl Making<'_> {
             self.b.create_block(),
         );
         self.b.set_cold_block(cold);
+        self.as_cold(&[warm, on]);
         let ty = self.random.of(&[I64, I64, I64, F64]);
         let var = self.b.declare_var(ty);
         match self.random.percent(50) {
@@ -922,6 +984,7 @@ impl Making<'_> {
             self.b.create_block(),
         );
         self.b.set_cold_block(cold);
+        self.as_cold(&[on, behind]);
         self.ins().brif(c, cold, on);
         let known = self.there.len();
         self.b.switch_to_block(cold);

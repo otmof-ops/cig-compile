@@ -1,0 +1,588 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! One instruction after another.
+
+use super::*;
+
+impl Walk<'_> {
+    /// The check of a value's kind by its name that ends at `d`
+    /// ([`crate::names`]): its tag says it. Where it holds the value's kind is known
+    /// from there on.
+    fn check_kind(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let names = &self.g.flow.names;
+        let named = *names.ended_at(d.pc).ok_or("a check of nothing")?;
+        let next = d.pc + d.width;
+        let known = match named.of {
+            Operand::Reg(r) => self.what(u32::from(r))?.tag(),
+            Operand::Const(k) => match self.g.f.constants.get(usize::from(k)) {
+                Some(k) => Some(crate::names::tag_of_constant(k)),
+                None => return Err("a constant that there is none of".to_string()),
+            },
+        };
+        let goes = |holds: bool| match named.jumps(d, holds) {
+            Some(true) => flow::target_of(d).ok_or("a jump to nowhere").map(Some),
+            Some(false) => Ok(Some(next)),
+            None => Ok(None),
+        };
+        if let Some(tag) = known {
+            let holds = named.tags.has(tag);
+            return match goes(holds)? {
+                Some(to) => self.go(b, to),
+                None => {
+                    let v = self.bool(b, holds);
+                    self.gives(b, d, What::Bool(v));
+                    Ok(())
+                }
+            };
+        }
+        let Operand::Reg(r) = named.of else {
+            return Err("a constant of no known kind".to_string());
+        };
+        let r = u32::from(r);
+        let frame = b.use_var(self.frame);
+        let tag = match self.what(r)? {
+            What::Any(tag, _) => tag,
+            _ => b.ins().load(types::I8, frame, Self::slot(r) + TAG),
+        };
+        let all: Vec<u8> = (0..value::TAG_COUNT)
+            .filter(|tag| named.tags.has(*tag))
+            .collect();
+        let holds = match all[..] {
+            [] => b.ins().iconst(types::I8, 0),
+            [one] => b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one)),
+            _ => {
+                let mut any: Option<Value> = None;
+                for one in &all {
+                    let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(*one));
+                    any = Some(match any {
+                        None => is,
+                        Some(so_far) => b.ins().bor(so_far, is),
+                    });
+                }
+                any.ok_or("no kind")?
+            }
+        };
+        let (Some(yes_to), Some(no_to)) = (goes(true)?, goes(false)?) else {
+            self.gives(b, d, What::Bool(holds));
+            return Ok(());
+        };
+        let (yes, no) = (b.create_block(), b.create_block());
+        b.ins().brif(holds, yes, no);
+        self.comes_to(b, no_to, no)?;
+        b.switch_to_block(yes);
+        if let [one] = all[..] {
+            let v = match self.what(r)? {
+                What::Any(_, bits) => narrowed(b, one, bits),
+                _ => {
+                    let frame = b.use_var(self.frame);
+                    b.ins().load(type_of(one), frame, Self::slot(r) + PAYLOAD)
+                }
+            };
+            self.is_seen_as(r, What::of(one, v));
+        }
+        self.go(b, yes_to)
+    }
+
+    pub(super) fn instruction(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        self.here = pc;
+        if self.g.flow.names.ended_at(pc).is_some() {
+            return self.check_kind(b, d);
+        }
+        if self.g.left_out.contains(&pc) {
+            for (r, _) in typed::writes(d).regs {
+                self.set(b, next, r, What::Dead, Kinds::ANY);
+            }
+            return Ok(());
+        }
+        for (r, seen) in self.g.seen(d) {
+            let reg = &mut self.picture.regs[r as usize];
+            reg.likely = narrower(reg.likely, seen);
+        }
+        let target = || flow::target_of(d).ok_or("a jump to nowhere");
+        match d.op {
+            Op::NOP => {}
+            Op::STEPS => {
+                // A function in place has no loop, and the context has the
+                // function's own.
+                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
+                    self.picture.nest = Nest {
+                        is: Some(d.a),
+                        said: false,
+                    };
+                }
+                self.picture.ahead -= i64::from(d.b_u);
+            }
+            Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
+            Op::LOADINT => {
+                let v = self.int(b, i64::from(d.b_s));
+                self.set(b, next, d.a, What::Int(v), Kinds::INT);
+            }
+            Op::LOADBOOL => {
+                let v = self.bool(b, d.b_u != 0);
+                self.set(b, next, d.a, What::Bool(v), Kinds::BOOL);
+            }
+            Op::LOADK => {
+                let what = self.konst(b, d.b_u)?;
+                self.gives(b, d, what);
+                self.is_lent(d.a, By::Always);
+            }
+            Op::MOV => {
+                self.look_if_unseen(b, d.b_u)?;
+                let of = self.picture.regs[d.b_u as usize];
+                self.set(b, next, d.a, of.what, of.likely);
+                self.is_lent(
+                    d.a,
+                    match of.stored {
+                        true => By::Place(d.b_u),
+                        false => of.by,
+                    },
+                );
+            }
+            Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
+                self.arithmetic(b, d, Of::Reg(d.b_u), Of::Reg(d.c))?;
+            }
+            Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK => {
+                self.arithmetic(b, d, Of::Reg(d.b_u), Of::Const(d.c))?;
+            }
+            Op::NEG => {
+                let x = Of::Reg(d.b_u);
+                let what = match self.is(d.b_u)? {
+                    Is::Another(_) => return self.by_the_runtime(b, d),
+                    Is::Number(tag) => {
+                        let x = self.get(b, pc, x, tag)?;
+                        self.negated(b, pc, x)?
+                    }
+                    _ if self.goes_on_with(b, pc, &[(x, value::INT)])? => {
+                        let x = self.get(b, pc, x, value::INT)?;
+                        self.negated(b, pc, x)?
+                    }
+                    _ => {
+                        let ints_first = [value::INT, value::FLOAT];
+                        self.of_either(b, d, &[x], ints_first, |w, b, x| w.negated(b, pc, x[0]))?
+                    }
+                };
+                self.gives(b, d, what);
+            }
+            Op::NOT => match self.truth(b, pc, d.b_u)? {
+                Some(yes) => {
+                    let no = b.ins().bxor_imm_s(yes, 1);
+                    self.gives(b, d, What::Bool(no));
+                }
+                None => self.by_the_runtime(b, d)?,
+            },
+            Op::LTJ | Op::LEJ if self.are_floats(d)? => {
+                let of = |w: &Self, r: u32| match w.is(r) {
+                    Ok(Is::Number(tag)) => tag,
+                    _ => value::FLOAT,
+                };
+                let (p, q) = (of(self, d.a), of(self, d.b_u));
+                let x = self.get(b, pc, Of::Reg(d.a), p)?;
+                let y = self.get(b, pc, Of::Reg(d.b_u), q)?;
+                let (x, y) = (self.float(b, x)?, self.float(b, y)?);
+                let how = match d.op {
+                    Op::LEJ => FloatCC::LessThanOrEqual,
+                    _ => FloatCC::LessThan,
+                };
+                let holds = b.ins().fcmp(how, x, y);
+                let (yes, no) = (b.create_block(), b.create_block());
+                b.ins().brif(holds, yes, no);
+                // Two that are in order are no NaN.
+                b.switch_to_block(no);
+                let nan = b.ins().fcmp(FloatCC::Unordered, x, y);
+                self.leave_if(b, nan, pc, false);
+                let on = b.create_block();
+                b.ins().jump(on, &[]);
+                self.comes_to(b, next, on)?;
+                self.comes_to(b, target()?, yes)?;
+                self.filled = true;
+            }
+            Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
+                let (x, y) = (Of::Reg(d.a), Of::Reg(d.b_u));
+                match self.compare(b, d, x, y)? {
+                    Some(yes) => match d.op {
+                        Op::NEJ => self.branch(b, yes, next, target()?)?,
+                        _ => self.branch(b, yes, target()?, next)?,
+                    },
+                    None => self.by_the_runtime(b, d)?,
+                }
+            }
+            Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => {
+                let y = match d.op {
+                    Op::EQK | Op::LTK | Op::LEK => Of::Const(d.c),
+                    _ => Of::Reg(d.c),
+                };
+                match self.compare(b, d, Of::Reg(d.b_u), y)? {
+                    Some(yes) => self.gives(b, d, What::Bool(yes)),
+                    None => self.by_the_runtime(b, d)?,
+                }
+            }
+            Op::TEST if self.g.one.is_some_and(|one| one.asks_for(pc).is_some()) => {
+                self.ask(b, d)?;
+            }
+            Op::TEST | Op::TESTN => match self.truth(b, pc, d.a)? {
+                Some(yes) => match d.op {
+                    Op::TEST => self.branch(b, yes, target()?, next)?,
+                    _ => self.branch(b, yes, next, target()?)?,
+                },
+                None => self.by_the_runtime(b, d)?,
+            },
+            // Where it jumps it writes nothing.
+            Op::TESTSET => match self.truth(b, pc, d.b_u)? {
+                Some(yes) => {
+                    let (stays, jumps) = (b.create_block(), b.create_block());
+                    b.ins().brif(yes, stays, jumps);
+                    self.comes_to(b, target()?, jumps)?;
+                    b.switch_to_block(stays);
+                    let of = self.picture.regs[d.b_u as usize];
+                    if d.a != d.b_u {
+                        self.set(b, next, d.a, of.what, of.likely);
+                    }
+                }
+                None => self.by_the_runtime(b, d)?,
+            },
+            Op::JMP | Op::LOOP => self.go(b, target()?)?,
+            Op::FORPREP => {
+                let (start, limit) = self.window(b, d)?;
+                let none = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, start, limit);
+                let (skip, runs) = (b.create_block(), b.create_block());
+                b.ins().brif(none, skip, runs);
+                self.comes_to(b, target()?, skip)?;
+                b.switch_to_block(runs);
+                let width = b.ins().isub(limit, start);
+                let wide = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThan, width, MAX_TURNS);
+                self.leave_if(b, wide, pc, false);
+                self.set(b, next, d.a + 3, What::Int(start), Kinds::INT);
+            }
+            Op::FORLOOP => {
+                let (now, limit) = self.window(b, d)?;
+                let one = self.int(b, 1);
+                let (n, over) = b.ins().sadd_overflow(now, one);
+                self.leave_if(b, over, pc, false);
+                let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
+                let (again, out) = (b.create_block(), b.create_block());
+                b.ins().brif(more, again, out);
+                self.comes_to(b, next, out)?;
+                b.switch_to_block(again);
+                let was = self.picture.clone();
+                self.set(b, target()?, d.a, What::Int(n), Kinds::INT);
+                self.set(b, target()?, d.a + 3, What::Int(n), Kinds::INT);
+                let on = b.create_block();
+                b.ins().jump(on, &[]);
+                self.comes_to(b, target()?, on)?;
+                self.picture = was;
+                self.filled = true;
+            }
+            Op::GETFIELD => self.getfield(b, d)?,
+            Op::SETFIELD => self.setfield(b, d)?,
+            Op::GETINDEX => self.getindex(b, d)?,
+            Op::SETINDEX => self.setindex(b, d)?,
+            Op::GETUP => self.getup(b, d)?,
+            Op::SETUP => self.setup(b, d)?,
+            Op::ITERNEXT => {
+                let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
+                let n = self.as_one(b, pc, d.a + 2, value::INT)?;
+                let list = self.ask_list(b, pc, list);
+                let more = b.ins().icmp(IntCC::UnsignedLessThan, n, list.len);
+                let (has, out) = (b.create_block(), b.create_block());
+                b.ins().brif(more, has, out);
+                self.comes_to(b, target()?, out)?;
+                b.switch_to_block(has);
+                let likely = self.g.leaves(pc);
+                let far = b.ins().imul_imm_s(n, value::SIZE as i64);
+                let at = b.ins().iadd(list.items, far);
+                let what = self.read(b, pc, at, likely, Holds::Nobody);
+                let n = b.ins().iadd_imm_s(n, 1);
+                self.set(b, next, d.a + 2, What::Int(n), Kinds::INT);
+                self.set(b, next, d.a + 3, what, likely);
+                self.is_lent(d.a + 3, By::Item);
+            }
+            Op::RET => self.returns(b, d)?,
+            Op::CALLF | Op::CALL => self.call(b, d)?,
+            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM | Op::CALLM_L if methods::call_of(self.g.f, d).is_some() => {
+                self.call_method(b, d)?;
+            }
+            _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
+            _ => match numbers::call_of(self.g.f, d) {
+                Some((does, args)) => self.builtin(b, d, does, &args)?,
+                None => self.by_the_runtime(b, d)?,
+            },
+        }
+        Ok(())
+    }
+
+    /// Whether the register holds the function that is written behind this question:
+    /// it goes on where it does, and jumps where not.
+    fn ask(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let one = self.g.one.ok_or("a question about no call in place")?;
+        let func = one.asks_for(d.pc).ok_or("no question is asked here")?;
+        let target = flow::target_of(d).ok_or("a jump to nowhere")?;
+        let (tag, held) = self.look(b, d.a)?;
+        let (some, ours, other) = (b.create_block(), b.create_block(), b.create_block());
+        let not = b.create_block();
+        let is = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, tag, i64::from(value::FUNC));
+        b.ins().brif(is, some, not);
+        self.comes_to(b, target, not)?;
+        b.switch_to_block(some);
+        self.is_seen_as(d.a, What::Block(value::FUNC, held));
+        let row = b.ins().load(ADDRESS, held, block::ROW as i32);
+        let rows = b.use_var(self.rows);
+        let its = b.ins().iadd_imm_s(rows, i64::from(func) * ROW);
+        let same = b.ins().icmp(IntCC::Equal, row, its);
+        b.ins().brif(same, ours, other);
+        self.comes_to(b, target, other)?;
+        self.comes_to(b, d.pc + d.width, ours)?;
+        self.filled = true;
+        Ok(())
+    }
+
+    /// `d` leaves `what` in its first register.
+    pub(super) fn gives(&mut self, b: &mut Builder, d: &DecodedInstr, what: What) {
+        let likely = match what {
+            What::Any(..) => self.g.leaves(d.pc),
+            what => match what.tag() {
+                Some(value::INT) => Kinds::INT,
+                Some(value::FLOAT) => Kinds::FLOAT,
+                Some(value::BOOL) => Kinds::BOOL,
+                Some(value::NULL) => Kinds::NULL,
+                _ => self.g.leaves(d.pc),
+            },
+        };
+        self.set(b, d.pc + d.width, d.a, what, likely);
+    }
+
+    pub(super) fn konst(&mut self, b: &mut Builder, k: u32) -> Made<What> {
+        match self.g.f.constants.get(k as usize) {
+            Some(Constant::Int(n)) => Ok(What::Int(self.int(b, *n))),
+            Some(Constant::Float(n)) => {
+                let v = match self.everywhere.get(&(value::FLOAT, n.to_bits())) {
+                    Some(v) => *v,
+                    None => b.ins().f64const(*n),
+                };
+                self.others.insert(v.index(), n.to_bits());
+                Ok(What::Float(v))
+            }
+            Some(Constant::Bool(is)) => Ok(What::Bool(self.bool(b, *is))),
+            // The function's constants hold it for as long as the program runs.
+            Some(Constant::Str(_)) => {
+                let (func, own) = match self.g.one {
+                    Some(one) => one.constant(k),
+                    None => (self.g.func, k),
+                };
+                let rows = b.use_var(self.rows);
+                let at = called::row(func, ROW_CONSTS).ok_or(called::TOO_HIGH)?;
+                let all = b.ins().load(ADDRESS, rows, at);
+                let text = b.ins().load(types::I64, all, Self::slot(own) + PAYLOAD);
+                self.texts.insert(text.index(), k);
+                Ok(What::Block(value::STR, text))
+            }
+            _ => Err("a constant of no kind".to_string()),
+        }
+    }
+
+    /// What a register is, as far as anybody can say before it is asked. Null is
+    /// left out: whoever wants a number of it has an error.
+    pub(super) fn is(&self, r: u32) -> Made<Is> {
+        let of = |tag: u8| match tag {
+            value::INT | value::FLOAT => Is::Number(tag),
+            tag => Is::Another(tag),
+        };
+        if let Some(tag) = self.what(r)?.tag() {
+            return Ok(of(tag));
+        }
+        let likely = self.picture.regs[r as usize].likely;
+        if likely == Kinds::ANY {
+            return Ok(Is::Nobody);
+        }
+        let likely = likely.without(Kinds::NULL);
+        if likely == Kinds::INT.or(Kinds::FLOAT) {
+            return Ok(Is::Either);
+        }
+        Ok(tag_of(likely).map_or(Is::Nobody, of))
+    }
+
+    pub(super) fn is_of(&self, of: Of) -> Made<Is> {
+        Ok(match of {
+            Of::Reg(r) => self.is(r)?,
+            Of::Const(k) => match self.g.f.constants.get(k as usize) {
+                Some(Constant::Int(_)) => Is::Number(value::INT),
+                Some(Constant::Float(_)) => Is::Number(value::FLOAT),
+                Some(Constant::Bool(_)) => Is::Another(value::BOOL),
+                _ => Is::Another(value::STR),
+            },
+        })
+    }
+
+    /// The operand as a value of `tag`: the body leaves at `pc` where it is none.
+    pub(super) fn get(&mut self, b: &mut Builder, pc: u32, of: Of, tag: u8) -> Made<What> {
+        match of {
+            Of::Reg(r) => {
+                let v = self.as_one(b, pc, r, tag)?;
+                Ok(What::of(tag, v))
+            }
+            Of::Const(k) => self.konst(b, k),
+        }
+    }
+
+    /// The operand, whatever it is.
+    pub(super) fn whole_of(&mut self, b: &mut Builder, of: Of) -> Made<What> {
+        match of {
+            Of::Reg(r) => {
+                self.look_if_unseen(b, r)?;
+                self.what(r)
+            }
+            Of::Const(k) => self.konst(b, k),
+        }
+    }
+
+    /// The runtime does `d` in a block that seldom runs, and what it left is the
+    /// variables' of `gives`: a value of the tag `is`, or the body leaves behind `d`.
+    /// The picture is the one before it.
+    pub(super) fn aside_gives(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        gives: (Variable, Variable),
+        is: Option<u8>,
+    ) -> Made<()> {
+        let (r, next) = (d.a as usize, d.pc + d.width);
+        let mut was = self.picture.clone();
+        self.done_aside(b, d);
+        let (tag, bits) = self.look(b, d.a)?;
+        if let Some(is) = is {
+            self.has_to_be(b, next, tag, is);
+        }
+        // What it left may be new, a text say, and nobody but its place holds it. So
+        // it stays there. Where the code goes on taking that place for one that owns
+        // nothing, it is not gone on with.
+        let is_plain = is.is_some_and(|is| is < value::OWNS);
+        if !is_plain && !was.regs[r].owns {
+            if self.is_aside {
+                was.regs[r].owns = true;
+            } else {
+                let owns = i64::from(value::OWNS);
+                let plain = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, tag, owns);
+                self.or_aside(b, plain, next);
+            }
+        }
+        self.picture.regs[r].owns = was.regs[r].owns && !is_plain;
+        b.def_var(gives.0, tag);
+        b.def_var(gives.1, bits);
+        let mut before = was.clone();
+        before.regs[r] = Reg {
+            what: What::Any(tag, bits),
+            stored: false,
+            ..was.regs[r]
+        };
+        self.lend_again(b, next, &before);
+        self.picture = was;
+        Ok(())
+    }
+
+    /// The kinds an operand can be of, whatever anybody expects.
+    pub(super) fn can_be(&self, of: Of) -> Made<Kinds> {
+        match of {
+            Of::Reg(r) => Ok(self.what(r)?.tag().map_or(Kinds::ANY, kinds_with)),
+            Of::Const(_) => self.kinds_of(of),
+        }
+    }
+
+    /// The kinds an operand is expected to be of. That is no proof: who takes it
+    /// for one of them has to ask.
+    pub(super) fn kinds_of(&self, of: Of) -> Made<Kinds> {
+        Ok(match of {
+            Of::Reg(r) => match self.what(r)?.tag() {
+                Some(tag) => kinds_with(tag),
+                // Where no call that the program names brings a value, nobody knows.
+                None => match self.picture.regs[r as usize].likely {
+                    none if none == Kinds::default() => Kinds::ANY,
+                    likely => likely,
+                },
+            },
+            Of::Const(k) => match self.g.f.constants.get(k as usize) {
+                Some(Constant::Int(_)) => Kinds::INT,
+                Some(Constant::Float(_)) => Kinds::FLOAT,
+                Some(Constant::Bool(_)) => Kinds::BOOL,
+                _ => Kinds::TEXT,
+            },
+        })
+    }
+
+    pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let pc = d.pc;
+        if self.what(d.a)? == What::Unseen {
+            self.look(b, d.a)?;
+        }
+        let what = self.what(d.a)?;
+        let by_the_vm = b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, self.at, i64::from(CALLED as i32));
+        self.leave_if(b, by_the_vm, pc, false);
+        // The result is counted for the caller, or moves out of its place here.
+        let moves = self.picture.regs[d.a as usize].stored && what.may_own();
+        if !moves {
+            self.count(b, what);
+        }
+        let to = -(value::SIZE as i32);
+        let from = Self::slot(d.a);
+        let frame = b.use_var(self.frame);
+        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
+        if moves {
+            b.ins().store(null, frame, from + TAG);
+        }
+        let (tag, bits) = self.parts(b, what);
+        // What the caller's register held: the function's own value, where it was
+        // called through one, and that the map or the variable it came from has
+        // still, or something older.
+        let had = b.ins().load(types::I8, frame, to + TAG);
+        let owns = Self::owns(b, had);
+        let [aside, others, last, gives, over] = [(); 5].map(|()| b.create_block());
+        for aside in [aside, others, last] {
+            b.set_cold_block(aside);
+        }
+        b.ins().brif(owns, aside, gives);
+        b.switch_to_block(aside);
+        let held = b.ins().load(types::I64, frame, to + PAYLOAD);
+        let holders = b.ins().load(types::I64, held, COUNT);
+        let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+        b.ins().brif(alone, last, others);
+        // Nobody else has it: the runtime frees it, where the result was. It looks
+        // for the function that was called in the register below ours, if it has not
+        // looked at this call before. That register still names it while it is let go
+        // of in ours, and gets the result then.
+        b.switch_to_block(last);
+        if self.picture.regs[d.a as usize].owns && !moves {
+            // Something older is there.
+            self.seldom(b, HLP_CLEAR, d.a, types::I32);
+        }
+        b.ins().store(had, frame, from + TAG);
+        b.ins().store(held, frame, from + PAYLOAD);
+        self.seldom(b, HLP_CLEAR, d.a, types::I32);
+        b.ins().store(tag, frame, to + TAG);
+        b.ins().store(bits, frame, to + PAYLOAD);
+        b.ins().jump(over, &[]);
+        b.switch_to_block(others);
+        let less = b.ins().iadd_imm_s(holders, -1);
+        b.ins().store(less, held, COUNT);
+        b.ins().jump(gives, &[]);
+        b.switch_to_block(gives);
+        b.ins().store(tag, frame, to + TAG);
+        if what != What::Null {
+            b.ins().store(bits, frame, to + PAYLOAD);
+        }
+        b.ins().jump(over, &[]);
+        b.switch_to_block(over);
+        let ctx = b.use_var(self.ctx);
+        let left = b.use_var(self.steps);
+        b.ins().store(left, ctx, CTX_STEPS_LEFT);
+        Door::is_over(b, ctx, frame);
+        self.filled = true;
+        Ok(())
+    }
+}

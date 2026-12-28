@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Where the body leaves, and the ways aside that come back.
+
+use super::*;
+
+impl Walk<'_> {
+    pub(super) fn leave_at_last(&mut self, b: &mut Builder) {
+        while let Some(exit) = self.exits.pop() {
+            if self.is_too_long(b) {
+                self.broken = Some(TOO_LONG.to_string());
+                return;
+            }
+            b.switch_to_block(exit.block);
+            self.picture = exit.picture;
+            self.whole(b, exit.pc);
+            if exit.guessed {
+                let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
+                self.says(b, bit);
+            }
+            self.stops(b, Stop::At, exit.pc);
+        }
+    }
+
+    /// The context has this flag too. [`LEFT_ON_A_GUESS`] is what the runtime counts:
+    /// a body that leaves so after a few steps, again and again, is given up. So
+    /// whatever may happen in every turn of a loop says it, and an error doesn't.
+    fn says(&mut self, b: &mut Builder, flag: Value) {
+        let ctx = b.use_var(self.ctx);
+        let flags = b.ins().load(types::I32, ctx, CTX_FLAGS);
+        let flags = b.ins().bor(flags, flag);
+        b.ins().store(flags, ctx, CTX_FLAGS);
+    }
+
+    /// The runtime does the instruction `d` in a block that seldom runs, which goes
+    /// on where it did. The frame has everything then.
+    pub(super) fn done_aside(&mut self, b: &mut Builder, d: &DecodedInstr) {
+        let pc = d.pc;
+        self.whole(b, pc);
+        let given = self.given_there(pc, pc + d.width);
+        self.give(b, pc, &given);
+        let which = match self.g.at(pc).within {
+            0 => HLP_QUICK,
+            _ => HLP_QUICK_IN,
+        };
+        self.has_what_they_read(pc, pc + d.width);
+        let own = self.says_where(b, pc);
+        let done = self.seldom(b, which, own, types::I32);
+        self.took_back(&given);
+        let (ran, not) = (b.create_block(), b.create_block());
+        b.set_cold_block(ran);
+        b.set_cold_block(not);
+        let one = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
+        b.ins().brif(one, ran, not);
+        // An error is the runtime's to say, and what it does not run that way is
+        // the bytecode's: nothing was done.
+        b.switch_to_block(not);
+        let two = b.ins().icmp_imm_s(IntCC::Equal, done, 2);
+        let raised = b.ins().iconst(types::I64, Stop::Raised(own).bits() as i64);
+        let here = b.ins().iconst(types::I64, Stop::At(own).bits() as i64);
+        let bits = b.ins().select(two, raised, here);
+        let nothing = b.ins().iconst(types::I32, 0);
+        let guess = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
+        let flag = b.ins().select(two, nothing, guess);
+        self.says(b, flag);
+        self.stops_there(b, pc, &given, bits);
+        b.switch_to_block(ran);
+        self.is_outside(b, pc);
+        for (r, _) in typed::writes(d).regs {
+            self.has_another(r);
+            self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
+        }
+    }
+
+    /// In the block `miss` the runtime runs the field instruction `d`, whose site
+    /// did not know the shape of `map`, with the frame as it is before it. The code
+    /// goes on in `on`: every map is what it was taken for, `at` is where the field
+    /// lies, or nowhere if it was read, and what the instruction left is as `like` says
+    /// and the variables' of `value`. Where that isn't so it goes on aside, behind the
+    /// instruction. In the second version nobody asks any of it.
+    pub(super) fn missed(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (miss, on): (Block, Block),
+        map: Map,
+        at: Variable,
+        value: Option<(What, Kept)>,
+    ) -> Made<()> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let was = self.picture.clone();
+        b.switch_to_block(miss);
+        self.done_aside(b, d);
+        let mut before = was.clone();
+        if let Some((what, _)) = value {
+            before.regs[d.a as usize].what = what;
+            before.regs[d.a as usize].stored = false;
+        }
+        if self.is_aside {
+            if let Some((_, Kept::Two(tag, bits))) = value {
+                let (t, v) = self.look(b, d.a)?;
+                before.regs[d.a as usize].what = What::Any(t, v);
+                b.def_var(tag, t);
+                b.def_var(bits, v);
+            }
+            self.lend_again(b, next, &before);
+            let nowhere = b.ins().iconst(ADDRESS, 0);
+            b.def_var(at, nowhere);
+            b.ins().jump(on, &[]);
+            self.picture = was;
+            return Ok(());
+        }
+        // The site knows the shape now, or the table does, if the map had the field. If
+        // not it has another shape, and may lie elsewhere.
+        let (cells, cell) = self.cell(b, pc)?;
+        let ctx = b.use_var(self.ctx);
+        let site = b.ins().iadd_imm_s(cells, i64::from(cell));
+        let spread = b.ins().imul_imm_s(map.shape, i64::from(WAY_SPREAD));
+        let sum = b.ins().iadd(site, spread);
+        let bits = b.ins().iconst(ADDRESS, WAY_BITS as i64);
+        let eights = b.ins().band(sum, bits);
+        let far = b.ins().imul_imm_s(eights, WAY_SIZE as i64 / 8);
+        let ways = b.ins().load(ADDRESS, ctx, CTX_WAYS);
+        let row = b.ins().iadd(ways, far);
+        let of = b.ins().uload32(site, SITE_SHAPE);
+        let in_cell = b.ins().icmp(IntCC::Equal, of, map.shape);
+        let row = b.ins().iadd_imm_s(row, i64::from(WAY_CELL));
+        let cell = b.ins().select(in_cell, site, row);
+        let whose = b.ins().load(ADDRESS, row, WAY_SITE - WAY_CELL);
+        let ours = b.ins().icmp(IntCC::Equal, whose, site);
+        let ours = b.ins().bor(ours, in_cell);
+        let of = b.ins().uload32(cell, SITE_SHAPE);
+        let same = b.ins().icmp(IntCC::Equal, of, map.shape);
+        let known = b.ins().band(ours, same);
+        if d.op == Op::SETFIELD {
+            // It may have got its key only now.
+            let here = b.create_block();
+            let other = b.create_block();
+            b.set_cold_block(here);
+            b.set_cold_block(other);
+            b.ins().brif(known, here, other);
+            b.switch_to_block(other);
+            let done = self.picture.clone();
+            self.picture.forget(|_| false);
+            self.goes_aside(b, next);
+            self.picture = done;
+            b.switch_to_block(here);
+        }
+        let distance = b.ins().uload16(cell, SITE_OFFSET);
+        let mut place = b.ins().iadd(map.first, distance);
+        if d.op == Op::GETFIELD {
+            // A map with too many keys for a shape has no place to tell, nor has one
+            // without this key. That matters to whoever writes the field.
+            if self.is_written(self.name(d.c)) {
+                let unknown = b.ins().bxor_imm_s(known, 1);
+                self.leave_if(b, unknown, next, true);
+            } else {
+                let nowhere = b.ins().iconst(ADDRESS, 0);
+                place = b.ins().select(known, place, nowhere);
+            }
+        }
+        if let Some((what, kept)) = value {
+            let gives: Vec<(Variable, Value)> = match (kept, what.tag()) {
+                (Kept::One(var), Some(tag)) => vec![(var, self.as_one(b, next, d.a, tag)?)],
+                (Kept::Two(tag, bits), _) => {
+                    let (t, v) = self.look(b, d.a)?;
+                    vec![(tag, t), (bits, v)]
+                }
+                _ => Vec::new(),
+            };
+            before.regs[d.a as usize].what = self.picture.regs[d.a as usize].what;
+            for (var, v) in gives {
+                b.def_var(var, v);
+            }
+        }
+        self.lend_again(b, next, &before);
+        b.def_var(at, place);
+        b.ins().jump(on, &[]);
+        self.picture = was;
+        Ok(())
+    }
+}

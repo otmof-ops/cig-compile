@@ -13,6 +13,8 @@
 //! before the question, where the machine counts in the variable's own
 //! register, and the way aside begins with counting back. Where nobody
 //! asks for the old one there, it has nothing to do.
+//!
+//! What is written behind a loop stays behind it.
 
 use super::live::Live;
 use super::ways::Ways;
@@ -105,6 +107,10 @@ impl Early<'_> {
         let (then, other) = (*then, *other);
         for (on, off) in [(then, other), (other, then)] {
             if on == off || self.ways.into[on.index()][..] != [block] || self.f.is_cold(on) {
+                continue;
+            }
+            // What is written behind a loop is not written in each of its turns.
+            if self.ways.out_of_loops(block, on) != block {
                 continue;
             }
             let mut at = 0;

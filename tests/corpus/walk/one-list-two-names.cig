@@ -1,0 +1,31 @@
+# What machine code knows of a list ends for every name the list has when one of them pushes to it:
+# how many items there are, and where they lie.
+pull pushed(m, k) {
+  roll a = m.xs
+  roll b = m["xs"]
+  roll sum = a[0] + b[0] + len(b)
+  a.push(k)
+  snuff [sum, len(a), len(b), b[len(b) - 1], b[0]]
+}
+pull grown(m, n) {
+  roll a = m.xs
+  roll b = m["xs"]
+  roll last = b[len(b) - 1]
+  for i in 0..n {
+    a.push(i + last)
+    last = b[len(b) - 1]
+  }
+  snuff [last, len(b), a == b]
+}
+pull written(xs, ys) {
+  roll n = len(xs) + len(ys)
+  xs[0] = n
+  ys.push(xs[0])
+  snuff [n, xs[0], ys[0], len(xs), len(ys)]
+}
+for k in 0..20 {
+  stick m = {xs: [k, 2]}
+  exhale pushed(m, 7), pushed(m, 8), grown(m, k), pushed(m, 9)
+  stick own = [k, 1]
+  exhale written(own, own), written(own, [3]), own
+}

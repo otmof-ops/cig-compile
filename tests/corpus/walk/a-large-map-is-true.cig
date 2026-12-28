@@ -1,0 +1,73 @@
+# A map of more than 32 keys keeps its entries in a table, and its block says nothing of them.
+pull made(n) {
+  roll m = {}
+  for i in 0..n { m["k${i}"] = i }
+  snuff m
+}
+
+pull is(m) {
+  if m { snuff "yes" }
+  snuff "no"
+}
+
+pull isnt(m) {
+  snuff not m
+}
+
+pull counted(all) {
+  roll n = 0
+  for m in all {
+    if m { n += 1 }
+    if not m { n += 100 }
+  }
+  snuff n
+}
+
+pull first(a, b) {
+  stick m = a or b
+  stick both = a and b
+  snuff "${len(m)} ${len(both)}"
+}
+
+pull until_empty(m) {
+  roll turns = 0
+  while m {
+    for k in m.keys() { m.remove(k) }
+    turns += 1
+  }
+  snuff turns
+}
+
+# Whatever comes: a map where the turns before had numbers, texts and null.
+pull whatever(all) {
+  roll n = 0
+  for x in all {
+    if x { n += 1 }
+  }
+  snuff n
+}
+
+for n in [0, 1, 31, 32, 33, 34, 100] {
+  stick m = made(n)
+  exhale n, is(m), isnt(m), counted([m, {}, {a: 1}, m]), first(m, {x: 1, y: 2}), until_empty(m), is(m), len(m)
+}
+stick wide = made(40)
+exhale whatever([1, 0, "a", "", null, wide, {}, [], [1], wide, 2.5, 0.0, true, false, is])
+exhale whatever([wide, wide, wide]), whatever([json.parse("{}"), json.parse("{\"a\": 1}")])
+for x in [json.parse("{}"), json.parse("[{}, {\"b\": null}]")[0], json.parse("[{}, {\"b\": null}]")[1]] {
+  exhale is(x), isnt(x)
+}
+# A long key past the first few takes a map out of its row too.
+stick long = made(9)
+long["a key of more than twenty-four letters"] = 1
+exhale is(long), isnt(long), counted([long, long]), first(long, {})
+# One that lost its last key, and one that was emptied and has some again.
+stick one = {a: 1}
+one.remove("a")
+exhale is(one), isnt(one)
+one.b = 2
+exhale is(one), isnt(one)
+stick full = made(50)
+exhale until_empty(full), is(full)
+full.x = 1
+exhale is(full), isnt(full), full

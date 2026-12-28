@@ -19,6 +19,15 @@ pub(super) fn put(set: &mut [u64], var: Variable, is: bool) {
     }
 }
 
+/// The numbers in a set, from the least on.
+pub(super) fn each_of(set: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    set.iter().enumerate().flat_map(|(word, bits)| {
+        let next = |bits: &u64| Some(bits & (bits - 1)).filter(|bits| *bits != 0);
+        let left = std::iter::successors(Some(*bits).filter(|bits| *bits != 0), next);
+        left.map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+    })
+}
+
 /// One such set for each block.
 pub(super) struct Live {
     words: usize,

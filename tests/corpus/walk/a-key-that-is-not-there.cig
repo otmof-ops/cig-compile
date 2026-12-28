@@ -1,0 +1,226 @@
+# What a map holds under a key is one thing, and where it lies is another: a map without the key has no
+# place for it, nor has one of more than 32 keys that machine code could look into.
+pull wide(n) {
+  roll m = {name: "w", up: pack(x) => x + 1}
+  for i in 0..n {
+    m["k${i}"] = i
+  }
+  snuff m
+}
+# Read, and read again, and written behind the read.
+pull reads(m, n) {
+  roll s = 0
+  for i in 0..n {
+    s = s * 3 % 1000003 + (m?.k7 ?? 5) + (m?.k7 ?? 6)
+    if m?.none == null {
+      s += 1
+    }
+  }
+  snuff s
+}
+pull writes(m, n) {
+  for i in 0..n {
+    m.k7 = (m?.k7 ?? 0) + i
+    m.k7 = m.k7 + 1
+  }
+  snuff [m.k7, len(m)]
+}
+# The same map by two names: the one is read, the other written, and the first read again.
+pull two_names(a, b, n) {
+  roll s = []
+  for i in 0..n {
+    stick was = a?.k3 ?? -1
+    b.k3 = i * 10
+    s.push([was, a.k3, b.k3])
+  }
+  snuff s
+}
+# The key goes, and comes again.
+pull comes_and_goes(m, n) {
+  roll s = []
+  for i in 0..n {
+    stick one = m?.k2
+    if i % 3 == 0 {
+      m.remove("k2")
+    }
+    stick two = m?.k2
+    if i % 3 == 1 {
+      m.k2 = [i]
+    }
+    s.push([one, two, m?.k2])
+  }
+  snuff s
+}
+# Read in front of a loop in which nobody else runs, and in it.
+pull all_through(m, n) {
+  roll s = m?.k5 ?? 100
+  stick gone = m?.none
+  for i in 0..n {
+    s = (s * 7 + (m?.k5 ?? 3)) % 99991
+    if m?.none == gone {
+      s += 1
+    }
+  }
+  snuff [s, gone]
+}
+pull all_through_and_written(m, n) {
+  roll s = m?.k5 ?? 100
+  for i in 0..n {
+    s = (s * 7 + (m?.k5 ?? 3)) % 99991
+    m.k5 = s % 10
+  }
+  snuff [s, m.k5]
+}
+# A function that lies there: read first, and called.
+pull calls(m, n) {
+  roll s = 0
+  for i in 0..n {
+    stick f = m?.up
+    if f != null {
+      s += m.up(i)
+    }
+    s += m?.none?.none ?? 2
+  }
+  snuff s
+}
+# Two ways meet, and one of them knew no place.
+pull ways_meet(m, other, n) {
+  roll s = 0
+  for i in 0..n {
+    stick at = [m, other][i % 2]
+    stick was = at?.k4 ?? 0
+    if i % 3 == 0 {
+      at.k4 = was + 1
+    }
+    s += (at?.k4 ?? 0) * (i + 1)
+  }
+  snuff s
+}
+# Lists and texts, whose holder is the map.
+pull held(m, n) {
+  roll s = []
+  for i in 0..n {
+    stick was = m?.list
+    m.list = [i, was]
+    if i % 4 == 3 {
+      m.list = null
+    }
+    s.push([was, m?.list, m?.text ?? "-"])
+    m.text = "t${i}"
+  }
+  snuff s
+}
+# Read by its plain name, of maps that have it: a large one says what it is, and not where.
+pull plain(m, n) {
+  roll s = m.k3 + m.k7
+  for i in 0..n {
+    s = (s * 3 + m.k7 + m.k3) % 99991
+    if i % 2 == 0 {
+      s += m.k7
+    }
+    s += m.k7
+  }
+  snuff [s, m.k7, m.k3]
+}
+pull in_a_branch(m, n) {
+  roll s = m.k7
+  for i in 0..n {
+    if i % 3 == 1 {
+      s += m.k7
+    }
+    s = (s + m.k7) % 1009
+  }
+  snuff s + m.k3
+}
+# The way that asked where it lies comes first, and the other didn't ask.
+pull in_one_of_two(m, n) {
+  roll s = m.k7
+  for i in 0..n {
+    if i % 3 == 1 {
+      s = (s * 5 + m.k7) % 1009
+    } else {
+      s += 1
+    }
+    s += m.k7
+  }
+  snuff s
+}
+pull as_it_comes(m, n) {
+  stick first = m.k7
+  roll seen = []
+  for i in 0..n {
+    seen.push(m.k7)
+    if type_of(m.k7) == "int" and m.k7 > 2 {
+      seen.push(m.k7 + 1)
+    }
+    seen.push([m.k7, m.k3 == first])
+  }
+  snuff seen
+}
+pull no_calls(m, n) {
+  roll s = 0
+  roll last = m.k3
+  roll same = 0
+  for i in 0..n {
+    if m.k3 == last {
+      same += 1
+    }
+    last = m.k7
+    if last {
+      s += i
+    }
+    last = m.k3
+  }
+  snuff [s, same, last, m.k3]
+}
+pull plain_calls(m, n) {
+  stick f = m.up
+  roll s = 0
+  for i in 0..n {
+    stick g = m.up
+    s += m.up(i)
+    if g == f {
+      s += m.up(s)
+    }
+  }
+  snuff s
+}
+stick numbers = wide(40)
+stick others = wide(40)
+others.k3 = 2.5
+others.k7 = "7"
+stick lists = wide(33)
+lists.k3 = [1]
+lists.k7 = lists.k3
+stick few = {k3: 3, up: pack(x) => x * 2, k7: 7}
+exhale plain(numbers, 6), plain(few, 6), plain(wide(32), 6), plain({k7: 0.5, k3: 1}, 6)
+exhale in_a_branch(numbers, 7), in_a_branch(few, 7), in_a_branch({k3: 2, k7: 0.5}, 7)
+exhale in_one_of_two(numbers, 7), in_one_of_two(few, 7), in_one_of_two({k3: 2, k7: 0.5}, 7)
+for m in [numbers, others, lists, few, {k3: null, k7: null}, {k3: 1, k7: true}] {
+  exhale as_it_comes(m, 3), no_calls(m, 5)
+}
+exhale plain_calls(numbers, 5), plain_calls(few, 5)
+for m in [others, {k7: 1}] {
+  try {
+    exhale plain(m, 3)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
+stick data = json.parse("[{\"k7\": 1, \"k3\": 2}, {\"k5\": 2.5}, {}]")
+for n in [0, 5, 31, 33, 60] {
+  stick m = wide(n)
+  exhale n, reads(m, 7), writes(m, 5), two_names(m, m, 3), two_names(m, wide(n), 3)
+  exhale comes_and_goes(m, 8), all_through(m, 6), all_through_and_written(m, 6), calls(m, 5)
+  exhale ways_meet(m, wide(34), 9), held(m, 6), len(m)
+}
+for m in data {
+  exhale reads(m, 4), all_through(m, 4), two_names(m, m, 2), writes(m, 3), all_through_and_written(m, 3), held(m, 3), m
+}
+for m in [{}, {k2: 1}, wide(40)] {
+  try {
+    exhale comes_and_goes(m, 5), m.none
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}

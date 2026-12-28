@@ -742,7 +742,7 @@ fn entries(ask: &Compile) -> ExitCode {
     if let Some(what) = not_of(&ask.running, functions).or(not_one_of(ask.tries, functions)) {
         return fail(REFUSED, &what);
     }
-    let mode = cig_codegen::Mode::Promoted;
+    let mode = cig_codegen::Mode::SHIPS;
     let made = match guarded(|| match (ask.auto, profile.as_ref()) {
         (true, Some(profile)) => {
             cig_codegen::script_section_asked(&lowered, to, mode, profile, ask.asked())

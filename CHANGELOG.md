@@ -5,6 +5,29 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Larger functions are written where they are called**
+  (otmof-ops/cig-script#388; decision 0031). A function of up to 80 instructions
+  of bytecode is, and up to 600 in all in one function: it was 40 and 200. Towers
+  takes 0.69 of the cycles it took, Bounce 0.64, and the ray tracer 0.83. The
+  machine code grows by 15 to 18% in programs that have such functions.
+- **An object that is filled field by field keeps its code going**
+  (otmof-ops/cig-script#388; cig-script's decisions 0032 and 0033). A field that a
+  map hasn't got yet was the interpreter's to add, so machine code stopped there
+  and was entered again behind it. The pinned cig adds it at once, where it learned
+  what the map becomes, and the code goes on. Map literals and JSON text take fewer
+  steps too. Twenty small programs that only make things take 0.81 of the cycles
+  they took, and the seventeen systems programs 0.97.
+- **Machine code is made from a picture of the frame**
+  (otmof-ops/cig-script#388; decision 0030). It was made one bytecode instruction
+  at a time, and each asked again what the one before had found out: which kind a
+  value is, who holds it, where a list's items lie, which shape an object has. In
+  programs made of objects half of the machine instructions were such questions.
+  Now a function is walked once with a picture of what is known in hand, and each
+  thing is asked once. A value goes to the VM's frame, and is counted, only where
+  somebody else looks. Where a value isn't what was expected, the code goes on in a
+  second version of the block, which takes whatever comes. The twelve programs of
+  Are We Fast Yet take 0.71 of the cycles they took, and the seventeen systems
+  programs 0.87.
 - **Machine code calls a function that lies in a map**
   (otmof-ops/cig-script#388; decision 0028). `o.f(x)`, the way a script writes
   an object, was the runtime's to call. Now the body finds the function and

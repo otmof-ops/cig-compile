@@ -99,6 +99,17 @@ pub fn program(seed: u64) -> Vec<String> {
         out.push(turns(&mut g, &n.to_string(), takes, gives, caught));
         out.push("exhale t, s, g, v, l, m".to_string());
     }
+    // In one program of three the map has its function under the name of a builtin
+    // method. The runtime makes such a call.
+    if g.rng.below(3) == 0 {
+        let name = ["get", "set", "count", "find", "inc"][g.rng.below(5) as usize];
+        for stmt in &mut out {
+            *stmt = stmt
+                .replace(".go", &format!(".{name}"))
+                .replace("go: ", &format!("{name}: "))
+                .replace("\"go\"", &format!("\"{name}\""));
+        }
+    }
     out
 }
 

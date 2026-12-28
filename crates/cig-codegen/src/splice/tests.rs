@@ -406,7 +406,7 @@ fn a_call_through_a_value_is_of_functions_it_can_be_a_call_of() {
 #[test]
 fn the_functions_of_a_place_add_up() {
     let long = |name: &str| {
-        let sums = "  t = t + x\n".repeat(16);
+        let sums = "  t = t + x\n".repeat(36);
         format!("pull {name}(x) {{\n  roll t = x\n{sums}  snuff t\n}}\n")
     };
     let names = ["a", "b", "c", "d"];
@@ -731,8 +731,8 @@ fn a_function_goes_in_so_often_and_so_deep_and_no_further() {
     };
     assert_eq!(within(0), [0], "`tree` in the top level, and none in that");
     assert_eq!(within(1), [0, 0], "two calls of it, and none in either");
-    // Fifty calls of a function of some ten: the sum ends it.
-    let body = "  t = t + f(t, 1)\n".repeat(50);
+    // Eighty calls of a function of some ten: the sum ends it.
+    let body = "  t = t + f(t, 1)\n".repeat(80);
     let many = format!("pull f(a, b) {{\n  stick l = [a, b]\n  snuff l[0] + l[1]\n}}\nroll t = 0\n{body}exhale t\n");
     same_in_place(&many);
     let many = module(&many);

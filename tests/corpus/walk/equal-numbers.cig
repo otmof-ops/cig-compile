@@ -1,0 +1,48 @@
+# An int is equal to the float of it, a NaN to nothing and 0.0 to -0.0, whatever kinds a record has seen
+# before, in each shape in which two values are compared.
+pull held(a, b) {
+  stick is = a == b
+  stick other = a != b
+  snuff [is, other]
+}
+pull ways(a, b) {
+  roll c = 0
+  if a == b {
+    c += 1
+  }
+  if a != b {
+    c += 10
+  }
+  if b == a {
+    c += 100
+  }
+  if b != a {
+    c += 1000
+  }
+  snuff c
+}
+pull many(xs, ys) {
+  roll c = 0
+  for x in xs {
+    for y in ys {
+      if x == y {
+        c += 1
+      }
+      if y != x {
+        c += 100
+      }
+    }
+  }
+  snuff c
+}
+stick nan = 1e308 * 10 - 1e308 * 10
+stick each = [1, 1.0, 0.0, -0.0, 0, nan, true, false, "1", "", null, [1], {n: 1}]
+roll seen = []
+for x in each {
+  for y in each {
+    seen.push(held(x, y))
+    seen.push(ways(x, y))
+  }
+}
+exhale seen
+exhale many([1, "a", null], ["a", 1]), many([1, 1.0, 0.0], [1, -0.0, "x"]), many([nan, true], [nan, 1.0, true])

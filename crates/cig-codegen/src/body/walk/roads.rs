@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! The blocks in their order, and the ways between them.
+
+use super::*;
+
+impl Walk<'_> {
+    pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
+        let leaders = self.g.plan.leaders.clone();
+        for (i, from) in leaders.iter().enumerate() {
+            if self.is_too_long(b) {
+                return Err(TOO_LONG.to_string());
+            }
+            let to = leaders.get(i + 1).copied();
+            self.from = *from;
+            if self.begin(b, *from)? {
+                self.block(b, *from, to)?;
+            }
+            self.is_aside = true;
+            if let Some(ways) = self.seconds.remove(from) {
+                self.come_together(b, *from, ways)?;
+                self.filled = false;
+                self.block(b, *from, to)?;
+            }
+            while let Some(pc) = self.asides.keys().next().copied() {
+                self.filled = true;
+                self.rest(b, pc, to)?;
+            }
+            self.is_aside = false;
+        }
+        Ok(())
+    }
+
+    /// Whether the body takes more steps than anybody wants ([`MOST`]).
+    pub(super) fn is_too_long(&self, b: &Builder) -> bool {
+        b.steps_so_far() > MOST << u32::from(self.g.audits)
+    }
+
+    /// The block from `from` to the next one, whose start is filled.
+    pub(super) fn block(&mut self, b: &mut Builder, from: u32, to: Option<u32>) -> Made<()> {
+        self.here = from;
+        self.audit(b, from);
+        match self.g.plan.how(from) {
+            How::Leave => {
+                let d = self.instr(from)?;
+                match d.op == Op::RET && self.g.door.is_some() {
+                    true => self.returns(b, &d),
+                    false => {
+                        self.leave(b, from);
+                        Ok(())
+                    }
+                }
+            }
+            How::Stretch => self.stretch(b, from, self.g.plan.stretch_end(from)),
+            How::Native => {
+                self.take_steps(b, from, to);
+                self.rest(b, from, to)
+            }
+        }
+    }
+
+    /// The instructions from `pc` to the block's end, and the way on from there. The
+    /// ways aside to one of them come together there, in the second version.
+    fn rest(&mut self, b: &mut Builder, mut pc: u32, to: Option<u32>) -> Made<()> {
+        loop {
+            let ways = match self.is_aside {
+                true => self.asides.remove(&pc),
+                false => None,
+            };
+            if let Some(mut ways) = ways {
+                if !self.filled {
+                    let block = b.create_block();
+                    b.set_cold_block(block);
+                    b.ins().jump(block, &[]);
+                    ways.push(self.way(block));
+                }
+                self.filled = false;
+                self.come_together(b, pc, ways)?;
+            }
+            if self.filled || Some(pc) == to {
+                break;
+            }
+            let d = self.instr(pc)?;
+            self.instruction(b, &d)?;
+            pc += d.width;
+        }
+        match self.filled {
+            true => Ok(()),
+            false => self.go(b, to.ok_or("the code runs out")?),
+        }
+    }
+
+    fn way(&self, block: Block) -> Way {
+        Way {
+            block,
+            picture: self.picture.clone(),
+            unseen: self.unseen,
+            aside: self.is_aside,
+        }
+    }
+
+    /// The block being filled seldom runs, and what its picture says is not so on the
+    /// way that mostly does: it goes on at `pc` in the second version of the
+    /// bytecode's block, which takes whatever comes.
+    pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
+        let block = b.create_block();
+        b.set_cold_block(block);
+        b.ins().jump(block, &[]);
+        let way = self.way(block);
+        self.asides.entry(pc).or_default().push(way);
+    }
+
+    /// What these ways bring to `pc` is made one picture, and the code goes on there.
+    fn come_together(&mut self, b: &mut Builder, pc: u32, ways: Vec<Way>) -> Made<()> {
+        if let [way] = &ways[..] {
+            b.switch_to_block(way.block);
+            self.picture = way.picture.clone();
+            return Ok(());
+        }
+        let ahead = ways.first().map_or(0, |way| way.picture.ahead);
+        let cold = ways.iter().all(|way| b.is_cold_block(way.block));
+        let head = self.meet(b, pc, &ways, false);
+        if cold {
+            b.set_cold_block(head.block);
+        }
+        for way in ways {
+            b.switch_to_block(way.block);
+            self.picture = way.picture;
+            self.fit(b, pc, &head)?;
+        }
+        b.switch_to_block(head.block);
+        self.stand_at(b, &head);
+        self.picture.ahead = ahead;
+        self.read_anew(b);
+        Ok(())
+    }
+
+    fn instr(&self, pc: u32) -> Made<DecodedInstr> {
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        d.ok_or_else(|| format!("nothing at pc {pc}"))
+    }
+
+    /// The steps of all instructions from `from` to the next block are taken
+    /// here, if there are so many.
+    fn take_steps(&mut self, b: &mut Builder, from: u32, to: Option<u32>) {
+        let to = to.unwrap_or(self.g.code.len() as u32);
+        let all = self.g.code.iter().flatten();
+        let own = all.filter(|d| (from..to).contains(&d.pc) && d.op == Op::STEPS);
+        let n: i64 = own.map(|d| i64::from(d.b_u)).sum();
+        if n == 0 {
+            return;
+        }
+        let left = b.use_var(self.steps);
+        let less = b.ins().iadd_imm_s(left, -n);
+        let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
+        self.leave_if(b, short, from, false);
+        b.def_var(self.steps, less);
+        self.picture.ahead = n;
+    }
+
+    /// On to `to` from here.
+    pub(super) fn go(&mut self, b: &mut Builder, to: u32) -> Made<()> {
+        let block = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(block);
+        }
+        b.ins().jump(block, &[]);
+        self.comes_to(b, to, block)?;
+        self.filled = true;
+        Ok(())
+    }
+
+    pub(super) fn branch(&mut self, b: &mut Builder, c: Value, yes: u32, no: u32) -> Made<()> {
+        let (then, other) = (b.create_block(), b.create_block());
+        b.ins().brif(c, then, other);
+        self.comes_to(b, no, other)?;
+        self.comes_to(b, yes, then)?;
+        self.filled = true;
+        Ok(())
+    }
+
+    /// `block` is on the way to `to` with the picture as it is.
+    pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
+        let was = self.picture.clone();
+        self.picture.ahead = 0;
+        if let Some(head) = self.heads.remove(&to) {
+            b.switch_to_block(block);
+            self.fit(b, to, &head)?;
+            self.heads.insert(to, head);
+        } else if to <= self.from && !(to == 0 && self.from == 0) {
+            return Err(format!("a way back to {to}, which is no loop's"));
+        } else {
+            // The second version goes on by itself, so that the first one goes on
+            // knowing what it knows. A loop has one version.
+            let way = self.way(block);
+            let ways = match self.is_aside && !self.g.flow.loop_heads.contains(&to) {
+                true => &mut self.seconds,
+                false => &mut self.ways,
+            };
+            ways.entry(to).or_default().push(way);
+        }
+        self.picture = was;
+        Ok(())
+    }
+
+    /// Fill the start of the block at `pc`: what the ways to it bring is made one
+    /// picture. False where no way leads there.
+    fn begin(&mut self, b: &mut Builder, pc: u32) -> Made<bool> {
+        self.filled = false;
+        let ways = self.ways.remove(&pc).unwrap_or_default();
+        let turns = self.g.flow.loop_heads.contains(&pc);
+        if ways.is_empty() {
+            if turns {
+                self.begin_with_nobody(b, pc);
+            }
+            return Ok(turns);
+        }
+        if self.g.one.is_some_and(|one| one.is_seldom(pc)) {
+            ways.iter().for_each(|way| b.set_cold_block(way.block));
+        }
+        if !turns {
+            self.come_together(b, pc, ways)?;
+            return Ok(true);
+        }
+        let head = self.meet(b, pc, &ways, true);
+        for way in ways {
+            b.switch_to_block(way.block);
+            self.picture = way.picture;
+            self.fit(b, pc, &head)?;
+        }
+        b.switch_to_block(head.block);
+        self.stand_at(b, &head);
+        self.read_anew(b);
+        self.heads.insert(pc, head);
+        Ok(true)
+    }
+
+    /// The first block of a loop that nothing has come to yet: a turn that begins
+    /// further down may come back to it. Its registers are in the frame.
+    fn begin_with_nobody(&mut self, b: &mut Builder, pc: u32) {
+        let mut regs = Vec::with_capacity(self.picture.regs.len());
+        for r in 0..self.picture.regs.len() as u32 {
+            regs.push(match self.is_live(pc, r) {
+                true => (Reg::found(self.starts(pc, r)), Kept::Frame),
+                false => (Reg::DEAD, Kept::Frame),
+            });
+        }
+        let head = Head {
+            block: b.create_block(),
+            regs,
+            maps: Vec::new(),
+            lists: Vec::new(),
+            fields: Vec::new(),
+            ups: Vec::new(),
+            asked: Vec::new(),
+            known: Vec::new(),
+            nest: Nest {
+                is: None,
+                said: true,
+            },
+        };
+        b.switch_to_block(head.block);
+        self.stand_at(b, &head);
+        self.heads.insert(pc, head);
+    }
+
+    /// The end of the loop whose first block is at `pc`.
+    fn loop_end(&self, pc: u32) -> u32 {
+        let own = self.loops.iter().filter(|(start, _)| *start == pc);
+        own.map(|(_, end)| *end).max().unwrap_or(pc)
+    }
+
+    /// The instructions of the loop whose first block is at `pc`.
+    pub(super) fn turn(&self, pc: u32) -> impl Iterator<Item = &DecodedInstr> {
+        let end = self.loop_end(pc) as usize;
+        let own = self.g.code.get(pc as usize..end.max(pc as usize));
+        own.unwrap_or_default().iter().flatten()
+    }
+}

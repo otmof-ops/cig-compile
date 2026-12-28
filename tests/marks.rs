@@ -42,10 +42,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cig_codegen::{built_from, Built, HeldValue, Mode};
+use cig_codegen::{bodies_from, built_from, Built, HeldValue, Mode};
 use cig_native::profile::{Bucket, Function, Left, Profile, Seen, Site};
 use cig_native::tagset::TagSet;
-use cig_native::{value, Rule};
+use cig_native::{value, Arch, Rule};
 use cigscript::cig_bytecode as bc;
 
 #[allow(dead_code)]
@@ -160,6 +160,7 @@ fn operand_sites(f: &bc::Function) -> Vec<(u32, bool, bool)> {
                 | Op::MUL
                 | Op::DIV
                 | Op::MOD
+                | Op::POW
                 | Op::EQ
                 | Op::LT
                 | Op::LE
@@ -168,6 +169,7 @@ fn operand_sites(f: &bc::Function) -> Vec<(u32, bool, bool)> {
                 | Op::MULK
                 | Op::DIVK
                 | Op::MODK
+                | Op::POWK
                 | Op::EQK
                 | Op::LTK
                 | Op::LEK
@@ -497,6 +499,64 @@ fn unmarked(profile: &Profile) -> Profile {
     bare
 }
 
+/// A profile is data from outside. It may be another program's, or nobody's, and have
+/// any record at any instruction. A function gets its body all the same, and what the
+/// picture of its frame says still holds together.
+#[test]
+fn any_record_at_any_instruction_makes_a_body() {
+    let any = |module: &bc::Module, rng: &mut Rng| {
+        let functions = in_order(module);
+        let mut profile = Profile::new([0; 32], 0, 0, 0);
+        for (index, f) in (0u32..).zip(&functions) {
+            let mut record = Function::new(index, Bucket::Reached);
+            for pc in starts(f) {
+                let seen = match rng.below(5) {
+                    0 => Seen::Method {
+                        receiver: a_tag(rng),
+                    },
+                    1 => Seen::Field {
+                        shapes: vec![vec!["x".to_string()]; 1 + rng.below(2)],
+                        more: rng.chance(50),
+                    },
+                    2 => Seen::Call {
+                        callees: vec![rng.below(functions.len() + 1) as u32],
+                        more: rng.chance(50),
+                    },
+                    _ => Seen::Operands {
+                        left: a_tag(rng),
+                        right: a_tag(rng),
+                    },
+                };
+                record.sites.push(Site { pc, seen });
+            }
+            profile.functions.push(record);
+        }
+        profile
+    };
+    // Every script that isn't long, and a few of them in a build that isn't optimized.
+    let of = if cfg!(debug_assertions) { 6 } else { 1 };
+    let mut bodies = 0;
+    for (name, module) in modules().iter().step_by(of) {
+        let functions = in_order(module);
+        let words: usize = functions.iter().map(|f| f.instrs.len()).sum();
+        if words > LARGE / 8 {
+            continue;
+        }
+        let made = |profile: Option<&Profile>| {
+            let mode = Mode::WalkedAudited;
+            let made = bodies_from(module, Rule::Every, Arch::X86_64, mode, profile);
+            let report = made.expect("the generator").report;
+            let said = report.into_iter().map(|o| (o.func, o.compiled, o.why));
+            said.collect::<Vec<_>>()
+        };
+        let plain = made(None);
+        let profile = any(module, &mut Rng::new(named(name)));
+        assert_eq!(plain, made(Some(&profile)), "{name}");
+        bodies += plain.iter().filter(|(_, compiled, _)| *compiled).count();
+    }
+    assert!(bodies >= 300 / of, "{bodies} bodies");
+}
+
 #[test]
 fn no_build_is_less_careful_than_the_last() {
     let modules = modules();
@@ -519,7 +579,7 @@ fn no_build_is_less_careful_than_the_last() {
         for base in 0..bases {
             let mut rng = Rng::new(named(name) + base);
             let mut profile = recorded(module, &mut rng);
-            let built = |rule: Rule, p: &Profile| built_from(module, rule, Mode::Promoted, Some(p));
+            let built = |rule: Rule, p: &Profile| built_from(module, rule, Mode::SHIPS, Some(p));
             let mut was = [built(Rule::Loops, &profile), built(Rule::Every, &profile)];
             for step in 0..steps {
                 // The ways in a build of the profile so far has: where

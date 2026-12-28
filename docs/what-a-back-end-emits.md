@@ -78,6 +78,7 @@ Two rows ask more of aarch64 than of x86-64. **S1**: the test runtime of `bodies
 |---|---|---|---|---|---|
 | S1 | The system's convention at every call of a helper: the stack aligned, caller-saved registers taken as lost | the target's ABI | yes | yes | the test runtime overwrites every caller-saved register |
 | S2 | A call that is almost never made costs the loop no register | decision 0014 | yes, by a function of the body's own | yes, the same | `what_is_in_machine_registers_stays_there_over_a_call_that_is_seldom_made`; the compute set's counts |
+| S3 | Ways aside that split, meet among themselves and come back cost the way that runs no register: one that has a copy of a variable keeps it over the join | decision 0030, section 4 | yes | yes, the same | `flint_does_what_the_ir_says`: random functions of the intermediate form, which have such ways |
 
 ## 7. The machine and the system
 

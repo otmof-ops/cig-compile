@@ -9,7 +9,14 @@ use cigscript::burn::{Kernel, Mode as Burning};
 use cigscript::interp::Interp;
 use cigscript::syntax::span::Span;
 
-const MODES: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+const MODES: [Mode; 6] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Checked,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 const EACH: [(&str, usize); 10] = [
     ("float", 1),
@@ -179,7 +186,13 @@ fn check(interp: &mut Interp, name: &str, args: &[Value], each: &[Compiled]) -> 
         assert!(matches!(stop, Stop::At(_)), "{}: {stop:?}", said());
         let nobody_else = host.again_calls.is_empty() && host.run_calls.is_empty();
         assert!(nobody_else, "{}", said());
-        if host.quick_calls.is_empty() {
+        let leaves = is_mixed && name != "float" || args.iter().any(is_an_end);
+        // A body made from a picture leaves in front of a call that raises.
+        let is_walked = matches!(of.mode, Mode::Walked | Mode::WalkedAudited);
+        if is_walked && stop == Stop::At(of.pc) {
+            assert!(host.quick_calls.is_empty(), "{}", said());
+            assert!(want.is_err() || leaves, "{}: it has an answer", said());
+        } else if host.quick_calls.is_empty() {
             let want = want.as_ref();
             let want = want.unwrap_or_else(|e| panic!("{}: {}", said(), e.message));
             let (got, want) = (&frame[3], want);
@@ -194,7 +207,6 @@ fn check(interp: &mut Interp, name: &str, args: &[Value], each: &[Compiled]) -> 
         } else {
             assert_eq!(host.quick_calls, [of.pc], "{}", said());
             assert!(is_same(&frame[3], &asked), "{}", said());
-            let leaves = is_mixed && name != "float" || args.iter().any(is_an_end);
             assert!(want.is_err() || leaves, "{}: it has an answer", said());
         }
     }

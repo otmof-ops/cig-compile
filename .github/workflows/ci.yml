@@ -78,7 +78,7 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), three more on the Linux ones (`checks`, `placed`, `cigar`), one
+          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), one
           # (`counted`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a run
           # starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
@@ -88,7 +88,7 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "cigar")}),
+                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "objects", "cigar")}),
                    (select(. == "ubuntu-latest") | {os: ., part: "counted"})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
@@ -123,7 +123,13 @@ jobs:
   #              on Windows all four kinds together took the suite alone 22 minutes;
   #   calls      and the ones that nest and that call, for the same reason;
   #   placed     on both Linux systems the ones that call functions on lists and maps, and through
-  #              values: they try native code that is left in the middle of a call, where it loads;
+  #              values, the ones in which one object goes by many names, and the ones with values
+  #              of any kind: they try native code that is left in the middle of a call, where it
+  #              loads;
+  #   objects    and the ones made of objects: whose fields are functions, which are asked for
+  #              names they may not have, and whose last holder goes. One runner compares three to
+  #              five of all these a minute, some twenty builds each, and all seven kinds in one leg
+  #              ran into its limit of 60 minutes;
   #   counted    on ubuntu-latest, with a runtime that counts the lists, maps and scopes a run
   #              leaves behind (`--features count-values`): every script and some programs of each
   #              kind, with native code that comes while they run. A value that machine code
@@ -309,7 +315,8 @@ jobs:
               ;;
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
-            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:60 DIFF_THROUGH_RANDOM=1:60 ;;
+            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_MIXED_RANDOM=1:25 ;;
+            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -318,7 +325,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:40 DIFF_THROUGH_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -411,7 +418,8 @@ jobs:
             generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
-            placed) compared placed-random 50; compared through-random 50 ;;
+            placed) for kind in placed through shared mixed; do compared $kind-random 20; done ;;
+            objects) for kind in objects fields held; do compared $kind-random 25; done ;;
           esac
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,

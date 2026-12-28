@@ -1,0 +1,120 @@
+# A variable gets a new value while its old one goes, and the old one was all that held something a third
+# variable reads. The new one has to arrive, whichever way the code goes on.
+pull of_a_field(q, n) {
+  roll m = {l: [[n, n + 1]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q.x
+  q.x = [7]
+  snuff [v, m, q.x, z]
+}
+pull of_an_item(q, n) {
+  roll m = {l: [[n, n + 1]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q[1]
+  q[1] = "gone"
+  snuff [v, m, q[1], z]
+}
+pull a_number(q, n) {
+  roll m = {l: [[n, n + 1]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q.y
+  z.push(n)
+  q.y = q.x
+  snuff [v, m, q, z]
+}
+pull two_at_once(q, n) {
+  roll a = {l: [[n, "a"]]}
+  roll c = {l: [[n, "c"]]}
+  roll v = 0
+  roll w = 0
+  roll z = [n]
+  v = a.l[0]
+  w = c.l[0]
+  a = q.x
+  c = q.x
+  q.x = {l: [n]}
+  snuff [v, w, a, c, q.x, z]
+}
+pull changed_about(n) {
+  roll a = {l: [[n, "a"]]}
+  roll c = {l: [[n, "c"]]}
+  roll v = 0
+  roll w = 0
+  roll z = [n]
+  v = a.l[0]
+  w = c.l[0]
+  a = c
+  c = z
+  z = [v, w]
+  a.l = [n]
+  snuff [v, w, a, c, z]
+}
+pull around(rows, n) {
+  roll kept = []
+  for i in 0..n {
+    roll m = {l: [[i, i * 2]]}
+    roll last = 0
+    roll z = [i]
+    last = m.l[0]
+    m = rows[i % 3]
+    rows[i % 3] = [i]
+    kept.push([last, m, z])
+  }
+  snuff kept
+}
+# What is written next, a number or the third variable's own value, is written once, and whole.
+pull a_write(q, n) {
+  roll m = {l: [[n, n + 1]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q.x
+  q.x = n
+  snuff [v, m, q.x, z]
+}
+pull a_write_of_an_item(q, n) {
+  roll m = {l: [[n, n + 1]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q[1]
+  q[1] = n
+  snuff [v, m, q[1], z]
+}
+pull moved(q, n) {
+  roll m = {l: [[n, n + 1, "text ${n}"]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q.x
+  q.x = v
+  snuff [m, z]
+}
+pull moved_item(q, n) {
+  roll m = {l: [[n, n + 1, "text ${n}"]]}
+  roll v = 0
+  roll z = [n]
+  v = m.l[0]
+  m = q[1]
+  q[1] = v
+  snuff [m, z]
+}
+for n in 0..3 {
+  exhale of_a_field({x: [n, "x"], y: n}, n), of_an_item([0, [n, "x"], 2], n)
+  exhale a_number({x: [n, "x"], y: n + 0.5}, n), two_at_once({x: [n, "x"]}, n), changed_about(n)
+}
+exhale around([["r"], "s", {t: 1}], 7)
+for n in 0..3 {
+  exhale a_write({x: [n, "x"]}, n), a_write_of_an_item([0, [n, "x"], 2], n)
+  roll q = {x: [n, "x"]}
+  roll l = [0, [n, "x"], 2]
+  exhale moved(q, n), moved_item(l, n)
+  roll after = [[1, 2, 3], [4, 5, 6], "t${n}"]
+  exhale q, l, after
+}

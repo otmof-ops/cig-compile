@@ -1,0 +1,68 @@
+# One variable under two numbers: a function reads it, and what it calls in place writes it.
+roll total = 0
+roll seen = [0]
+pull add(n) {
+  total = total + n
+  snuff total
+}
+pull grow(n) {
+  seen = [n, total]
+  snuff len(seen)
+}
+pull work(n) {
+  roll s = total
+  add(n)
+  s = s * 7 + total
+  total = total + 1
+  s = s * 7 + add(n)
+  s = s * 7 + total + seen[0]
+  grow(n + 1)
+  s = s * 7 + seen[0] + seen[1]
+  seen = [s % 10, 1]
+  snuff s + grow(s % 5) + seen[0]
+}
+pull in_loop(n) {
+  roll s = 0
+  for i in 0..n {
+    s += total
+    add(i)
+    s = (s * 3 + total) % 100003
+    seen = [s, i]
+    grow(i)
+    s += seen[0] * 2 + seen[1]
+  }
+  snuff s
+}
+roll last = 0
+pull put(v) {
+  last = v
+  snuff 0
+}
+pull before_and_after(x, y) {
+  stick a = last
+  put(x)
+  stick b = last
+  put(y)
+  stick c = last
+  last = a
+  snuff [a, b, c, last]
+}
+pull in_turns(all) {
+  roll same = 0
+  for x in all {
+    stick was = last
+    put(x)
+    if last == was {
+      same += 1
+    }
+  }
+  snuff [same, last]
+}
+for i in 0..5 {
+  exhale work(i), total, seen
+}
+for i in 0..5 {
+  exhale before_and_after(i, "t${i}"), before_and_after([i], i + 0.5), before_and_after(null, i % 2 == 0)
+}
+exhale in_turns([1, 1, 2, "a", "a", [1], [1], null, null, 2.5, 2.5, 1]), last
+exhale in_loop(3), in_loop(12), total, seen

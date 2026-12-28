@@ -101,8 +101,8 @@
 //!   an access starts with forgetting those.
 //! - **A view ends with what could end it.** A write to a register the path
 //!   names ([`Emit::written`]), the runtime running anything that adds to a
-//!   list or a map, or takes from one ([`moves`]), or puts a value in the
-//!   place of another ([`replaces`]), and any run of the interpreter.
+//!   list or a map, takes from one or puts a value in the place of another
+//!   ([`moves`]), and any run of the interpreter.
 //!   [`Mode::Audited`] asks the runtime again at each view it takes to
 //!   hold, and stops where the answer is another.
 //!
@@ -236,6 +236,7 @@ mod entry_calls;
 mod in_place;
 mod on_numbers;
 mod texts;
+mod walk;
 
 pub(crate) use called::Entered;
 
@@ -326,12 +327,39 @@ pub enum Mode {
     /// place is looked at too: one that holds a value which owns memory
     /// is a `Defect(pc)`, since the store would leak it.
     Audited,
+    /// What ships: a body is made from a picture of its frame that knows each
+    /// register's value ([`walk`]). A function that has something in it which that
+    /// has no form for is made as in [`Mode::Promoted`].
+    Walked,
+    /// As [`Mode::Walked`], and what the picture says is looked at where it is
+    /// used: that a register's place in the frame has its value, or owns nothing;
+    /// that a list or a map that was asked is still as it was. The body stops with
+    /// `Defect(pc)` where it isn't so. A function that has no form is made as in
+    /// [`Mode::Audited`]. It is how the picture is held to the memory it is of.
+    WalkedAudited,
 }
 
 impl Mode {
+    /// How the bodies are made that a build ships.
+    pub const SHIPS: Mode = Mode::Walked;
+
     /// Whether registers of known type are held in machine registers.
     pub(crate) fn holds(self) -> bool {
-        matches!(self, Mode::Promoted | Mode::Audited)
+        !matches!(self, Mode::Frame | Mode::Checked)
+    }
+
+    /// Whether a function is made from a picture of its frame, where it can be.
+    fn walks(self) -> bool {
+        matches!(self, Mode::Walked | Mode::WalkedAudited)
+    }
+
+    /// How a function is made that can't be.
+    fn one_by_one(self) -> Mode {
+        match self {
+            Mode::Walked => Mode::Promoted,
+            Mode::WalkedAudited => Mode::Audited,
+            mode => mode,
+        }
     }
 }
 
@@ -512,7 +540,7 @@ impl Bodies {
 /// Compile a body for every function of `module` the rule gives one,
 /// with registers of proven type held in machine registers.
 pub fn bodies(module: &BcModule, rule: Rule, arch: impl Into<For>) -> Result<Bodies, Error> {
-    bodies_as(module, rule, arch, Mode::Promoted)
+    bodies_as(module, rule, arch, Mode::SHIPS)
 }
 
 /// [`bodies`], keeping registers as `mode` says.
@@ -689,7 +717,7 @@ fn bodies_knowing(
     frames: Frames<'_>,
     worth: Option<Worth<'_>>,
 ) -> Result<Bodies, Error> {
-    let verified = cfg!(debug_assertions) || mode != Mode::Promoted;
+    let verified = cfg!(debug_assertions) || mode != Mode::SHIPS;
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
@@ -780,10 +808,11 @@ fn bodies_knowing(
                 });
                 continue;
             }
-            Err(e) => {
-                report.push(left(e));
+            Err(NoBody::Left(why)) => {
+                report.push(left(why));
                 continue;
             }
+            Err(NoBody::Refused(why)) => return Err(Error::BodyRefused { func, why }),
         };
         if made.frame_bytes > cig_native::MAX_BODY_FRAME {
             report.push(left(format!(
@@ -883,6 +912,10 @@ impl Settling<'_> {
             None => (each_alone(self.rule, &each), None),
         };
         callees.together = together;
+        callees.reach = Some(match often {
+            Some(often) => often.reach,
+            None => Often::guessed(self.fns).reach,
+        });
         let laid = |(func, may): (u32, Result<May, String>)| {
             let May { flow, looked } = may?;
             let planned = plans.remove(&func).ok_or("nothing was planned for it")?;
@@ -1353,7 +1386,7 @@ pub fn body_section_from(
     arch: impl Into<For>,
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
-    body_section_as(module, hash, rule, arch, Mode::Promoted, profile)
+    body_section_as(module, hash, rule, arch, Mode::SHIPS, profile)
 }
 
 /// [`body_section_from`], with the registers kept as `mode` says: for
@@ -1520,6 +1553,10 @@ struct Callees<'m> {
     typed: Entries,
     /// Which of the ones a body can enter begin in it, once that is settled.
     together: Option<Together>,
+    /// The kinds of value that are expected ([`crate::reach`]).
+    reach: Option<crate::reach::Reach>,
+    /// How many variables each function captures.
+    captures: Vec<u32>,
 }
 
 impl<'m> Callees<'m> {
@@ -1530,13 +1567,20 @@ impl<'m> Callees<'m> {
         typed: &Entries,
     ) -> Callees<'m> {
         let mut callees = Callees {
-            smalls: Smalls::of(functions, records),
+            // The walk makes as good code of a small function that is spliced in as
+            // of one that has a form.
+            smalls: match mode.walks() {
+                true => Smalls::none(functions.len()),
+                false => Smalls::of(functions, records),
+            },
             bares: Bares::of(functions, records.callees()),
             weights: BTreeMap::new(),
             entered: BTreeMap::new(),
             functions: functions.len() as u32,
             typed: Entries::NONE,
             together: None,
+            reach: None,
+            captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -2076,6 +2120,20 @@ fn classes(
     class
 }
 
+/// Why [`compile_one`] gives no body.
+enum NoBody {
+    /// The function stays with the bytecode, for this reason.
+    Left(String),
+    /// What was made of it is wrong, in a build that audits itself.
+    Refused(String),
+}
+
+impl<T: Into<String>> From<T> for NoBody {
+    fn from(why: T) -> NoBody {
+        NoBody::Left(why.into())
+    }
+}
+
 /// One function's body, or `None` when the plan has nothing of it
 /// native; and what the profile's marks took from the build
 /// ([`marks::Narrowed::said`]).
@@ -2090,7 +2148,9 @@ fn compile_one(
     mode: Mode,
     own: Laid,
     worth: &dyn Fn(&[plan::Ring]) -> bool,
-) -> Result<(Option<OneBody>, Vec<String>), String> {
+) -> Result<(Option<OneBody>, Vec<String>), NoBody> {
+    let (walks, audits) = (mode.walks(), mode == Mode::WalkedAudited);
+    let mode = mode.one_by_one();
     if own.plan.resumes.is_empty() {
         return Ok((None, own.narrowed.said));
     }
@@ -2174,446 +2234,497 @@ fn compile_one(
         None => live::live(f, flow),
         Some(_) => live::live_by_way(f, flow),
     };
-    // The registers each loop can write with a plain store: a loop
-    // counts where its first pc starts a block, which is where its
-    // registers are made ready.
-    let is_small = |pc: u32| {
-        (types.call(pc).is_some() || types.entry(pc).is_some()) && plan.how(pc) == How::Native
-    };
-    let plain: Vec<PlainLoop> = plain_loops(f, flow, &types, &code, &live, &is_small)
-        .into_iter()
-        .filter(|l| plan.leaders.contains(&l.start))
-        .collect();
-    // The copies a `push` can do without ([`crate::pushes`]). The checked build
-    // runs every instruction as it stands. A number held on a guess is in a
-    // machine register as a proven one is, and what lies in its place in the
-    // frame may be older.
-    let is_held_before = |pc: u32, r: u32| {
-        let now = types.before(pc).get(r as usize).copied();
-        now.is_some_and(is_held)
-    };
-    let is_plain = |pc: u32, r: u32| {
-        let proven = types.proven_before(pc).get(r as usize).copied();
-        is_held_before(pc, r) || proven.and_then(tag_of).is_some()
-    };
-    let within = |pc: u32| match one.as_ref().map(|one| one.at(pc)) {
-        None => Some(0),
-        Some(at) => (!at.added).then_some(at.within),
-    };
-    // A call that machine code makes is no form: whatever it calls may read and
-    // change what anything else here looks at. (A typed entry does neither.)
-    let is_called = |pc: u32| {
-        let calls = code.get(pc as usize).copied().flatten();
-        let calls = calls.filter(|_| plan.how(pc) == How::Native);
-        calls.is_some_and(|d| match d.op {
-            Op::CALLF => types.call(pc).is_none() && types.entry(pc).is_none(),
-            Op::CALLM | Op::CALLM_L => calls_a_method(f, flow, &d),
-            op => op == Op::CALL,
-        })
-    };
-    let about = pushes::Asked {
-        native: &|pc| plan.how(pc) == How::Native && !is_called(pc),
-        plain: &is_plain,
-        within: &within,
-        cells: &|r| flow.cells.contains(&r),
-    };
-    let pushes = match mode {
-        Mode::Checked => Pushes::default(),
-        _ => pushes::pushes(f, &code, &live, &|d| is_push(f, d), &about),
-    };
-    if let Some((pc, r)) = pushes.reads().find(|(pc, r)| is_held_before(*pc, *r)) {
-        return Err(format!(
-            "register {r} is held at pc {pc}, where a push reads the frame"
-        ));
-    }
-    let left_out = checks_left_out(flow, &plan);
-    if let Some(pc) = left_out.iter().find(|pc| pushes.dropped.contains(pc)) {
-        return Err(format!("the instruction at pc {pc} is left out twice"));
-    }
-    let stores = stores_at(f, &code, &plan, &pushes, &left_out);
-    let stores = |pc| stores(pc) || is_called(pc);
-    let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
-
-    let mut b = Builder::new(called::body_signature());
-    let body_sig = b.import_signature(called::body_signature());
-    // `carry(ctx, stop) -> u64`.
-    let carry_sig = b.import_signature(Signature::new(&[ADDRESS, types::I64], &[types::I64]));
-
-    // `run(ctx, from, to) -> u64`, as `cig_native::Helpers` has it.
-    let run_sig = Signature::new(&[ADDRESS, types::I32, types::I32], &[types::I64]);
-    let run_sig = b.import_signature(run_sig);
-    // `push(ctx, list, value, dst) -> u32`, `copy(ctx, dst, src) -> u32`,
-    // and `clear`, `list` and `fields`, each `(ctx, reg) -> u32`: a context
-    // and so many registers.
-    let mut regs_sig = |n: usize| {
-        let params = [&[ADDRESS][..], &vec![types::I32; n]].concat();
-        b.import_signature(Signature::new(&params, &[types::I32]))
-    };
-    let (push_sig, copy_sig, reg_sig) = (regs_sig(3), regs_sig(2), regs_sig(1));
-    // `take(ctx, dst, at) -> u32` and `look(ctx, at) -> u32`: an address,
-    // after a register in the first.
-    let look_sig = b.import_signature(Signature::new(&[ADDRESS, ADDRESS], &[types::I32]));
-    let keeper = keeper::import(&mut b);
-
-    let entry = b.create_block();
-    let params = b.take_params(entry);
-    b.switch_to_block(entry);
-    let ctx = b.declare_var(ADDRESS);
-    b.def_var(ctx, params[0]);
-    let frame = b.declare_var(ADDRESS);
-    let steps = b.declare_var(types::I64);
-    // Defined on every path before any use: each landing reads them.
-    let null = b.ins().iconst(ADDRESS, 0);
-    b.def_var(frame, null);
-    let zero = b.ins().iconst(types::I64, 0);
-    b.def_var(steps, zero);
-    // Nothing is in view when the body is entered.
-    let not_seen = |b: &mut Builder| {
-        let slot = b.create_slot(InView::SIZE);
-        let view = InView {
-            slot,
-            holder: false,
+    let one_by_one = || -> Result<crate::ir::Function, String> {
+        // The registers each loop can write with a plain store: a loop
+        // counts where its first pc starts a block, which is where its
+        // registers are made ready.
+        let is_small = |pc: u32| {
+            (types.call(pc).is_some() || types.entry(pc).is_some()) && plan.how(pc) == How::Native
         };
-        view.forget(b, null);
-        view
-    };
-    let native = |pc: u32| plan.how(pc) == How::Native && !is_called(pc);
-    let held = |pc: u32, r: u32| {
-        let t = types.before(pc).get(r as usize).copied();
-        t.filter(|t| mode.holds() && is_held(*t))
-    };
-    let alike = |from: u32, to: u32, r: u32| {
-        let now = held(from, r);
-        now == held(to, r) && (now.is_none() || unstored.before(from, r) == unstored.before(to, r))
-    };
-    let asked = paths::Asked {
-        native: &native,
-        alone: &|pc| alone.contains(&pc),
-        alike: &alike,
-    };
-    let Paths { accesses, loans } = paths::paths(f, flow, &code, &live, &asked);
-    let accesses: BTreeMap<u32, Access> = accesses.into_iter().map(|a| (a.start(), a)).collect();
-    // Nor does an access take one of them: it has reads and stores, and what
-    // an index is computed with.
-    let of_accesses = accesses.values().chain(loans.iter().map(|l| &l.access));
-    let mut of_accesses = of_accesses.flat_map(|a| a.from.iter().chain(&a.steps));
-    if let Some(d) = of_accesses.find(|d| pushes.dropped.contains(&d.pc)) {
-        return Err(format!("the copy at pc {} is part of an access", d.pc));
-    }
-    // What the runtime runs by its nature, and not where a test of machine
-    // code fails: a call, a text or a list made, a method.
-    let of_the_runtime = code.iter().flatten().filter(|d| {
-        let class = class_of(f, flow, &types, d);
-        // What stands in front of a check's comparison and is not left out.
-        let asked = flow.names.ahead_at(d.pc).is_some() && !left_out.contains(&d.pc);
-        let runs_there = matches!(
-            class,
-            Class::Quick { .. } | Class::Push | Class::Called(_) | Class::Tried
-        );
-        plan.how(d.pc) != How::Native || asked || runs_there
-    });
-    let spans = plan::loop_spans(&code);
-    let quiet = keeper::quiet(&spans, of_the_runtime.map(|d| d.pc));
-    let loops: Vec<LoopFacts> = spans
-        .iter()
-        .zip(quiet)
-        .map(|((start, end), quiet)| LoopFacts::of(flow, &code, *start, *end, quiet))
-        .collect();
-    // A view of the list or the map in each register that an instruction in a
-    // loop looks into and the loop doesn't write.
-    let is_kept = |pc: u32, r: u32| {
-        let around = innermost(&loops, pc);
-        plan.how(pc) == How::Native && around.is_some_and(|l| !l.written.contains(&r))
-    };
-    let (mut views, mut maps) = (BTreeMap::new(), BTreeMap::new());
-    for d in code.iter().flatten() {
-        let (of, r) = match d.op {
-            Op::GETINDEX => (&mut views, d.b_u),
-            Op::SETINDEX => (&mut views, d.a),
-            // The list `iterprep` made of what the loop walks.
-            Op::ITERNEXT => (&mut views, d.a + 1),
-            Op::GETFIELD => (&mut maps, d.b_u),
-            Op::SETFIELD => (&mut maps, d.a),
-            _ => continue,
+        let plain: Vec<PlainLoop> = plain_loops(f, flow, &types, &code, &live, &is_small)
+            .into_iter()
+            .filter(|l| plan.leaders.contains(&l.start))
+            .collect();
+        // The copies a `push` can do without ([`crate::pushes`]). The checked build
+        // runs every instruction as it stands. A number held on a guess is in a
+        // machine register as a proven one is, and what lies in its place in the
+        // frame may be older.
+        let is_held_before = |pc: u32, r: u32| {
+            let now = types.before(pc).get(r as usize).copied();
+            now.is_some_and(is_held)
         };
-        if is_kept(d.pc, r) {
-            of.entry(r).or_insert_with(|| not_seen(&mut b));
+        let is_plain = |pc: u32, r: u32| {
+            let proven = types.proven_before(pc).get(r as usize).copied();
+            is_held_before(pc, r) || proven.and_then(tag_of).is_some()
+        };
+        let within = |pc: u32| match one.as_ref().map(|one| one.at(pc)) {
+            None => Some(0),
+            Some(at) => (!at.added).then_some(at.within),
+        };
+        // A call that machine code makes is no form: whatever it calls may read and
+        // change what anything else here looks at. (A typed entry does neither.)
+        let is_called = |pc: u32| {
+            let calls = code.get(pc as usize).copied().flatten();
+            let calls = calls.filter(|_| plan.how(pc) == How::Native);
+            calls.is_some_and(|d| match d.op {
+                Op::CALLF => types.call(pc).is_none() && types.entry(pc).is_none(),
+                Op::CALLM | Op::CALLM_L => calls_a_method(f, flow, &d),
+                op => op == Op::CALL,
+            })
+        };
+        let about = pushes::Asked {
+            native: &|pc| plan.how(pc) == How::Native && !is_called(pc),
+            plain: &is_plain,
+            within: &within,
+            cells: &|r| flow.cells.contains(&r),
+        };
+        let pushes = match mode {
+            Mode::Checked => Pushes::default(),
+            _ => pushes::pushes(f, &code, &live, &|d| is_push(f, d), &about),
+        };
+        if let Some((pc, r)) = pushes.reads().find(|(pc, r)| is_held_before(*pc, *r)) {
+            return Err(format!(
+                "register {r} is held at pc {pc}, where a push reads the frame"
+            ));
         }
-    }
-    // And one for each list and map inside another that an access looks into
-    // where it lies.
-    let mut inner = BTreeMap::new();
-    for a in accesses.values().chain(loans.iter().map(|l| &l.access)) {
-        // A register's own list or map has a view of its own.
-        let of_the_path = match a.path.root {
-            Root::Reg(_) => 1,
-            Root::Captured(_) => 0,
+        let left_out = checks_left_out(flow, &plan);
+        if let Some(pc) = left_out.iter().find(|pc| pushes.dropped.contains(pc)) {
+            return Err(format!("the instruction at pc {pc} is left out twice"));
+        }
+        let stores = stores_at(f, &code, &plan, &pushes, &left_out);
+        let stores = |pc| stores(pc) || is_called(pc);
+        let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
+
+        let mut b = Builder::new(called::body_signature());
+        let body_sig = b.import_signature(called::body_signature());
+        // `carry(ctx, stop) -> u64`.
+        let carry_sig = b.import_signature(Signature::new(&[ADDRESS, types::I64], &[types::I64]));
+
+        // `run(ctx, from, to) -> u64`, as `cig_native::Helpers` has it.
+        let run_sig = Signature::new(&[ADDRESS, types::I32, types::I32], &[types::I64]);
+        let run_sig = b.import_signature(run_sig);
+        // `push(ctx, list, value, dst) -> u32`, `copy(ctx, dst, src) -> u32`,
+        // and `clear`, `list` and `fields`, each `(ctx, reg) -> u32`: a context
+        // and so many registers.
+        let mut regs_sig = |n: usize| {
+            let params = [&[ADDRESS][..], &vec![types::I32; n]].concat();
+            b.import_signature(Signature::new(&params, &[types::I32]))
         };
-        for (n, d) in a.steps.iter().enumerate().skip(of_the_path) {
-            let (path, is) = (a.into(n), Is::of(d));
-            let lent = loans
-                .iter()
-                .any(|loan| lent_from(loan) == (path.clone(), is));
-            if lent || settled(&loops, d.pc, &path) {
-                let view = inner.entry((path, is)).or_insert_with(|| not_seen(&mut b));
-                view.holder = lent;
+        let (push_sig, copy_sig, reg_sig) = (regs_sig(3), regs_sig(2), regs_sig(1));
+        // `take(ctx, dst, at) -> u32` and `look(ctx, at) -> u32`: an address,
+        // after a register in the first.
+        let look_sig = b.import_signature(Signature::new(&[ADDRESS, ADDRESS], &[types::I32]));
+        let keeper = keeper::import(&mut b);
+
+        let entry = b.create_block();
+        let params = b.take_params(entry);
+        b.switch_to_block(entry);
+        let ctx = b.declare_var(ADDRESS);
+        b.def_var(ctx, params[0]);
+        let frame = b.declare_var(ADDRESS);
+        let steps = b.declare_var(types::I64);
+        // Defined on every path before any use: each landing reads them.
+        let null = b.ins().iconst(ADDRESS, 0);
+        b.def_var(frame, null);
+        let zero = b.ins().iconst(types::I64, 0);
+        b.def_var(steps, zero);
+        // Nothing is in view when the body is entered.
+        let not_seen = |b: &mut Builder| {
+            let slot = b.create_slot(InView::SIZE);
+            let view = InView {
+                slot,
+                holder: false,
+            };
+            view.forget(b, null);
+            view
+        };
+        let native = |pc: u32| plan.how(pc) == How::Native && !is_called(pc);
+        let held = |pc: u32, r: u32| {
+            let t = types.before(pc).get(r as usize).copied();
+            t.filter(|t| mode.holds() && is_held(*t))
+        };
+        let alike = |from: u32, to: u32, r: u32| {
+            let now = held(from, r);
+            now == held(to, r)
+                && (now.is_none() || unstored.before(from, r) == unstored.before(to, r))
+        };
+        let asked = paths::Asked {
+            native: &native,
+            alone: &|pc| alone.contains(&pc),
+            alike: &alike,
+        };
+        let Paths { accesses, loans } = paths::paths(f, flow, &code, &live, &asked);
+        let accesses: BTreeMap<u32, Access> =
+            accesses.into_iter().map(|a| (a.start(), a)).collect();
+        // Nor does an access take one of them: it has reads and stores, and what
+        // an index is computed with.
+        let of_accesses = accesses.values().chain(loans.iter().map(|l| &l.access));
+        let mut of_accesses = of_accesses.flat_map(|a| a.from.iter().chain(&a.steps));
+        if let Some(d) = of_accesses.find(|d| pushes.dropped.contains(&d.pc)) {
+            return Err(format!("the copy at pc {} is part of an access", d.pc));
+        }
+        // What the runtime runs by its nature, and not where a test of machine
+        // code fails: a call, a text or a list made, a method.
+        let of_the_runtime = code.iter().flatten().filter(|d| {
+            let class = class_of(f, flow, &types, d);
+            // What stands in front of a check's comparison and is not left out.
+            let asked = flow.names.ahead_at(d.pc).is_some() && !left_out.contains(&d.pc);
+            let runs_there = matches!(
+                class,
+                Class::Quick { .. } | Class::Push | Class::Called(_) | Class::Tried
+            );
+            plan.how(d.pc) != How::Native || asked || runs_there
+        });
+        let spans = plan::loop_spans(&code);
+        let quiet = keeper::quiet(&spans, of_the_runtime.map(|d| d.pc));
+        let loops: Vec<LoopFacts> = spans
+            .iter()
+            .zip(quiet)
+            .map(|((start, end), quiet)| LoopFacts::of(flow, &code, *start, *end, quiet))
+            .collect();
+        // A view of the list or the map in each register that an instruction in a
+        // loop looks into and the loop doesn't write.
+        let is_kept = |pc: u32, r: u32| {
+            let around = innermost(&loops, pc);
+            plan.how(pc) == How::Native && around.is_some_and(|l| !l.written.contains(&r))
+        };
+        let (mut views, mut maps) = (BTreeMap::new(), BTreeMap::new());
+        for d in code.iter().flatten() {
+            let (of, r) = match d.op {
+                Op::GETINDEX => (&mut views, d.b_u),
+                Op::SETINDEX => (&mut views, d.a),
+                // The list `iterprep` made of what the loop walks.
+                Op::ITERNEXT => (&mut views, d.a + 1),
+                Op::GETFIELD => (&mut maps, d.b_u),
+                Op::SETFIELD => (&mut maps, d.a),
+                _ => continue,
+            };
+            if is_kept(d.pc, r) {
+                of.entry(r).or_insert_with(|| not_seen(&mut b));
             }
         }
-    }
-
-    // Where what the function captured lies, once the runtime said so.
-    let mut captured = BTreeMap::new();
-    for d in code.iter().flatten() {
-        let one = match d.op {
-            Op::GETUP => flow.captured(d.b_u),
-            Op::SETUP => flow.captured(d.a),
-            _ => continue,
-        };
-        if plan.how(d.pc) == How::Native {
-            captured.entry((one.closure, one.up)).or_insert_with(|| {
-                let slot = b.create_slot(8);
-                b.ins().stack_store(null, slot, 0);
-                slot
-            });
-        }
-    }
-
-    // Which function each register holds that a call through a value asks
-    // about, and what its closure captured, for as long as it holds that one.
-    let mut asked_of = BTreeMap::new();
-    for reg in one.iter().flat_map(Spliced::asked) {
-        let which = b.create_slot(8);
-        b.ins().stack_store(null, which, 0);
-        let of_it = captured
-            .iter()
-            .filter(|((closure, _), _)| *closure == Some(reg));
-        let captured = of_it.map(|(_, slot)| *slot).collect();
-        asked_of.insert(reg, Holds { which, captured });
-    }
-
-    // And for each row that is lent a place in the machine's frame.
-    let mut lent = Vec::with_capacity(loans.len());
-    for loan in &loans {
-        let indexes = match mode {
-            Mode::Audited => loan.access.steps.len() as u32 - 1,
-            _ => 0,
-        };
-        let bytes = Lent::INDEXES as u32 + 8 * indexes;
-        let slot = b.create_slot(bytes);
-        b.ins().stack_store(zero, slot, Lent::IS);
-        lent.push(Lent { slot });
-    }
-    let mut lent_before: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    for (i, loan) in loans.iter().enumerate() {
-        for pc in &loan.within {
-            lent_before.entry(*pc).or_default().push(i);
-        }
-    }
-
-    let blocks: BTreeMap<u32, Block> = plan
-        .leaders
-        .iter()
-        .map(|pc| (*pc, b.create_block()))
-        .collect();
-    for (pc, block) in &blocks {
-        if one.as_ref().is_some_and(|one| one.is_seldom(*pc)) {
-            b.set_cold_block(*block);
-        }
-    }
-    let heads: BTreeMap<u32, Block> = plain.iter().map(|l| (l.start, b.create_block())).collect();
-
-    // The table of the program's functions, where the body reads it: for a call
-    // it makes by itself, and for where the site cells are of its field
-    // instructions, its own and those of the calls it has in place.
-    let reads = |asks: &dyn Fn(&DecodedInstr) -> bool| {
-        let asks = |d: &&DecodedInstr| plan.how(d.pc) == How::Native && asks(d);
-        code.iter().flatten().any(|d| asks(&d))
-    };
-    let is_own = |pc: u32| one.as_ref().is_none_or(|one| one.at(pc).within == 0);
-    // A method finds its function as a field instruction its value.
-    let is_field = |d: &DecodedInstr| {
-        matches!(d.op, Op::GETFIELD | Op::SETFIELD) || calls_a_method(f, flow, d)
-    };
-    let reads_cells = reads(&|d| is_field(d) && is_own(d.pc));
-    let is_typed = |d: &DecodedInstr| types.entry(d.pc).is_some();
-    let is_text = |d: &DecodedInstr| {
-        let k = (d.op == Op::LOADK).then_some(d.b_u);
-        texts::known_text(f, k).is_some()
-    };
-    let reads_table =
-        reads_cells || reads(&|d| is_field(d) || is_called(d.pc) || is_typed(d) || is_text(d));
-    let table = called::Table::of(&mut b, params[0], func, reads_table, reads_cells)?;
-    let mut e = Emit {
-        func,
-        written: guess::written(f, flow, &code),
-        table,
-        nests: flow::has_loops(&code),
-        at: params[1],
-        entered: door.is_some(),
-        body_sig,
-        carry_sig,
-        f,
-        one: one.as_ref(),
-        flow,
-        types: &types,
-        code: &code,
-        plan: &plan,
-        sites,
-        guess: None,
-        guessing,
-        guarded: Vec::new(),
-        after: None,
-        mode,
-        run_sig,
-        push_sig,
-        copy_sig,
-        reg_sig,
-        look_sig,
-        captured,
-        asked: asked_of,
-        views,
-        maps,
-        inner,
-        accesses: &accesses,
-        joins: BTreeMap::new(),
-        loans: &loans,
-        lent: &lent,
-        lent_before: &lent_before,
-        pushes: &pushes,
-        left_out: &left_out,
-        profiled: seen,
-        distance: None,
-        broken: None,
-        loops: &loops,
-        keeper,
-        none: null,
-        ctx,
-        frame,
-        steps,
-        ivar: BTreeMap::new(),
-        fvar: BTreeMap::new(),
-        blocks,
-        live: &live,
-        unstored: &unstored,
-        plain: &plain,
-        heads,
-        edges: BTreeMap::new(),
-        later: Vec::new(),
-        end,
-        filled: false,
-    };
-
-    // The entry: the way of a body that enters this one, and a jump table on
-    // `at` over the resume points' landings.
-    let defect = b.create_block();
-    let mut landings = Vec::with_capacity(plan.resumes.len());
-    for _ in &plan.resumes {
-        landings.push(b.create_block());
-    }
-    let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
-    let is_called = b
-        .ins()
-        .icmp_imm_s(IntCC::Equal, params[1], i64::from(CALLED as i32));
-    b.ins().brif(is_called, by_a_body, by_the_vm);
-    b.switch_to_block(by_the_vm);
-    b.ins().br_table(params[1], defect, &landings);
-    // Where the function goes on that a body calls: at its first instruction, as
-    // when the VM enters it there.
-    b.switch_to_block(by_a_body);
-    let begins = match door.filter(|_| plan.resumes.first() == Some(&0)) {
-        None => {
-            b.set_cold_block(by_a_body);
-            let bits = b.ins().iconst(types::I64, REFUSED as i64);
-            b.ins().return_(&[bits]);
-            None
-        }
-        Some(door) => {
-            let begins = b.create_block();
-            e.is_entered(&mut b, door, (params[2], params[3]), begins)?;
-            Some(begins)
-        }
-    };
-
-    b.switch_to_block(defect);
-    b.set_cold_block(defect);
-    let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-    b.ins().return_(&[bits]);
-
-    // A landing reads what a body finds when it is entered: the frame,
-    // the steps left, and the registers held at that pc.
-    for (pc, blk) in plan.resumes.iter().zip(&landings) {
-        b.switch_to_block(*blk);
-        e.filled = false;
-        e.reload_context(&mut b);
-        if let Some(begins) = begins.filter(|_| *pc == 0) {
-            b.ins().jump(begins, &[]);
-            b.switch_to_block(begins);
-        }
-        // Only the ones that are read again: a register nobody reads
-        // before it is written is not compared, so what the interpreter
-        // left in it (in a body that holds a guess, the value the guess
-        // failed on, in the turn it finished) is no leave here.
-        let (held, unread): (Vec<u32>, Vec<u32>) = (0..flow.reg_count)
-            .filter(|r| e.held(*pc, *r).is_some())
-            .partition(|r| !e.unread(*pc, *r));
-        e.read_back(&mut b, *pc, &held);
-        // Entered inside a loop: the loop may have been started by the
-        // interpreter, which made nothing ready.
-        e.make_ready(&mut b, *pc, |_| true);
-        // After every compare, so that a landing that leaves has
-        // written nothing.
-        for r in &unread {
-            e.free_unread(&mut b, *pc, *r);
-        }
-        // Of the registers of calls in place the pass knows what machine code
-        // leaves in them, and the frame has what the bytecode left: an
-        // argument, or whatever a call the runtime made had there. Nobody
-        // reads it, and a store that takes the register to hold a number would
-        // lose it.
-        if let (Some(one), Some(own)) = (&one, &own_types) {
-            let own = own.proven_before(one.own_at(*pc));
-            let is_plain = |t: Option<&Ty>| t.copied().and_then(tag_of).is_some();
-            for r in (0..flow.reg_count).filter(|r| !is_plain(own.get(*r as usize))) {
-                let taken = is_plain(types.proven_before(*pc).get(r as usize));
-                if taken && !live.before(*pc, r) {
-                    e.free_dead(&mut b, *pc, r);
+        // And one for each list and map inside another that an access looks into
+        // where it lies.
+        let mut inner = BTreeMap::new();
+        for a in accesses.values().chain(loans.iter().map(|l| &l.access)) {
+            // A register's own list or map has a view of its own.
+            let of_the_path = match a.path.root {
+                Root::Reg(_) => 1,
+                Root::Captured(_) => 0,
+            };
+            for (n, d) in a.steps.iter().enumerate().skip(of_the_path) {
+                let (path, is) = (a.into(n), Is::of(d));
+                let lent = loans
+                    .iter()
+                    .any(|loan| lent_from(loan) == (path.clone(), is));
+                if lent || settled(&loops, d.pc, &path) {
+                    let view = inner.entry((path, is)).or_insert_with(|| not_seen(&mut b));
+                    view.holder = lent;
                 }
             }
         }
-        let to = e.block(*pc)?;
-        b.ins().jump(to, &[]);
-    }
 
-    // The blocks, in pc order.
-    for (i, from) in plan.leaders.iter().enumerate() {
-        let to = plan.leaders.get(i + 1).copied().unwrap_or(end);
-        let blk = e.block(*from)?;
-        b.switch_to_block(blk);
-        e.filled = false;
-        // A loop's first block is its entry from outside: its scratch
-        // registers are made ready here, and the loop's own turns come
-        // in past it.
-        if let Some(head) = e.heads.get(from).copied() {
-            e.enter_loop(&mut b, *from);
-            b.ins().jump(head, &[]);
-            b.switch_to_block(head);
+        // Where what the function captured lies, once the runtime said so.
+        let mut captured = BTreeMap::new();
+        for d in code.iter().flatten() {
+            let one = match d.op {
+                Op::GETUP => flow.captured(d.b_u),
+                Op::SETUP => flow.captured(d.a),
+                _ => continue,
+            };
+            if plan.how(d.pc) == How::Native {
+                captured.entry((one.closure, one.up)).or_insert_with(|| {
+                    let slot = b.create_slot(8);
+                    b.ins().stack_store(null, slot, 0);
+                    slot
+                });
+            }
         }
-        e.block_body(&mut b, *from, to)?;
-        // The block is closed: the edge blocks it asked for can be
-        // filled.
-        e.fill_edges(&mut b);
-    }
 
-    if let Some(why) = e.broken.take() {
-        return Err(why);
-    }
-    let func = b.finish();
+        // Which function each register holds that a call through a value asks
+        // about, and what its closure captured, for as long as it holds that one.
+        let mut asked_of = BTreeMap::new();
+        for reg in one.iter().flat_map(Spliced::asked) {
+            let which = b.create_slot(8);
+            b.ins().stack_store(null, which, 0);
+            let of_it = captured
+                .iter()
+                .filter(|((closure, _), _)| *closure == Some(reg));
+            let captured = of_it.map(|(_, slot)| *slot).collect();
+            asked_of.insert(reg, Holds { which, captured });
+        }
 
+        // And for each row that is lent a place in the machine's frame.
+        let mut lent = Vec::with_capacity(loans.len());
+        for loan in &loans {
+            let indexes = match mode {
+                Mode::Audited => loan.access.steps.len() as u32 - 1,
+                _ => 0,
+            };
+            let bytes = Lent::INDEXES as u32 + 8 * indexes;
+            let slot = b.create_slot(bytes);
+            b.ins().stack_store(zero, slot, Lent::IS);
+            lent.push(Lent { slot });
+        }
+        let mut lent_before: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (i, loan) in loans.iter().enumerate() {
+            for pc in &loan.within {
+                lent_before.entry(*pc).or_default().push(i);
+            }
+        }
+
+        let blocks: BTreeMap<u32, Block> = plan
+            .leaders
+            .iter()
+            .map(|pc| (*pc, b.create_block()))
+            .collect();
+        for (pc, block) in &blocks {
+            if one.as_ref().is_some_and(|one| one.is_seldom(*pc)) {
+                b.set_cold_block(*block);
+            }
+        }
+        let heads: BTreeMap<u32, Block> =
+            plain.iter().map(|l| (l.start, b.create_block())).collect();
+
+        // The table of the program's functions, where the body reads it: for a call
+        // it makes by itself, and for where the site cells are of its field
+        // instructions, its own and those of the calls it has in place.
+        let reads = |asks: &dyn Fn(&DecodedInstr) -> bool| {
+            let asks = |d: &&DecodedInstr| plan.how(d.pc) == How::Native && asks(d);
+            code.iter().flatten().any(|d| asks(&d))
+        };
+        let is_own = |pc: u32| one.as_ref().is_none_or(|one| one.at(pc).within == 0);
+        // A method finds its function as a field instruction its value.
+        let is_field = |d: &DecodedInstr| {
+            matches!(d.op, Op::GETFIELD | Op::SETFIELD) || calls_a_method(f, flow, d)
+        };
+        let reads_cells = reads(&|d| is_field(d) && is_own(d.pc));
+        let is_typed = |d: &DecodedInstr| types.entry(d.pc).is_some();
+        let is_text = |d: &DecodedInstr| {
+            let k = (d.op == Op::LOADK).then_some(d.b_u);
+            texts::known_text(f, k).is_some()
+        };
+        let reads_table =
+            reads_cells || reads(&|d| is_field(d) || is_called(d.pc) || is_typed(d) || is_text(d));
+        let table = called::Table::of(&mut b, params[0], func, reads_table, reads_cells)?;
+        let mut e = Emit {
+            func,
+            written: guess::written(f, flow, &code),
+            table,
+            nests: flow::has_loops(&code),
+            at: params[1],
+            entered: door.is_some(),
+            body_sig,
+            carry_sig,
+            f,
+            one: one.as_ref(),
+            flow,
+            types: &types,
+            code: &code,
+            plan: &plan,
+            sites,
+            guess: None,
+            guessing,
+            guarded: Vec::new(),
+            after: None,
+            mode,
+            run_sig,
+            push_sig,
+            copy_sig,
+            reg_sig,
+            look_sig,
+            captured,
+            asked: asked_of,
+            views,
+            maps,
+            inner,
+            accesses: &accesses,
+            joins: BTreeMap::new(),
+            loans: &loans,
+            lent: &lent,
+            lent_before: &lent_before,
+            pushes: &pushes,
+            left_out: &left_out,
+            profiled: seen,
+            distance: None,
+            broken: None,
+            loops: &loops,
+            keeper,
+            none: null,
+            ctx,
+            frame,
+            steps,
+            ivar: BTreeMap::new(),
+            fvar: BTreeMap::new(),
+            blocks,
+            live: &live,
+            unstored: &unstored,
+            plain: &plain,
+            heads,
+            edges: BTreeMap::new(),
+            later: Vec::new(),
+            end,
+            filled: false,
+        };
+
+        // The entry: the way of a body that enters this one, and a jump table on
+        // `at` over the resume points' landings.
+        let defect = b.create_block();
+        let mut landings = Vec::with_capacity(plan.resumes.len());
+        for _ in &plan.resumes {
+            landings.push(b.create_block());
+        }
+        let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
+        let is_called = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, params[1], i64::from(CALLED as i32));
+        b.ins().brif(is_called, by_a_body, by_the_vm);
+        b.switch_to_block(by_the_vm);
+        b.ins().br_table(params[1], defect, &landings);
+        // Where the function goes on that a body calls: at its first instruction, as
+        // when the VM enters it there.
+        b.switch_to_block(by_a_body);
+        let begins = match door.filter(|_| plan.resumes.first() == Some(&0)) {
+            None => {
+                b.set_cold_block(by_a_body);
+                let bits = b.ins().iconst(types::I64, REFUSED as i64);
+                b.ins().return_(&[bits]);
+                None
+            }
+            Some(door) => {
+                let begins = b.create_block();
+                e.is_entered(&mut b, door, (params[2], params[3]), begins)?;
+                Some(begins)
+            }
+        };
+
+        b.switch_to_block(defect);
+        b.set_cold_block(defect);
+        let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
+        b.ins().return_(&[bits]);
+
+        // A landing reads what a body finds when it is entered: the frame,
+        // the steps left, and the registers held at that pc.
+        for (pc, blk) in plan.resumes.iter().zip(&landings) {
+            b.switch_to_block(*blk);
+            e.filled = false;
+            e.reload_context(&mut b);
+            if let Some(begins) = begins.filter(|_| *pc == 0) {
+                b.ins().jump(begins, &[]);
+                b.switch_to_block(begins);
+            }
+            // Only the ones that are read again: a register nobody reads
+            // before it is written is not compared, so what the interpreter
+            // left in it (in a body that holds a guess, the value the guess
+            // failed on, in the turn it finished) is no leave here.
+            let (held, unread): (Vec<u32>, Vec<u32>) = (0..flow.reg_count)
+                .filter(|r| e.held(*pc, *r).is_some())
+                .partition(|r| !e.unread(*pc, *r));
+            e.read_back(&mut b, *pc, &held);
+            // Entered inside a loop: the loop may have been started by the
+            // interpreter, which made nothing ready.
+            e.make_ready(&mut b, *pc, |_| true);
+            // After every compare, so that a landing that leaves has
+            // written nothing.
+            for r in &unread {
+                e.free_unread(&mut b, *pc, *r);
+            }
+            // Of the registers of calls in place the pass knows what machine code
+            // leaves in them, and the frame has what the bytecode left: an
+            // argument, or whatever a call the runtime made had there. Nobody
+            // reads it, and a store that takes the register to hold a number would
+            // lose it.
+            if let (Some(one), Some(own)) = (&one, &own_types) {
+                let own = own.proven_before(one.own_at(*pc));
+                let is_plain = |t: Option<&Ty>| t.copied().and_then(tag_of).is_some();
+                for r in (0..flow.reg_count).filter(|r| !is_plain(own.get(*r as usize))) {
+                    let taken = is_plain(types.proven_before(*pc).get(r as usize));
+                    if taken && !live.before(*pc, r) {
+                        e.free_dead(&mut b, *pc, r);
+                    }
+                }
+            }
+            let to = e.block(*pc)?;
+            b.ins().jump(to, &[]);
+        }
+
+        // The blocks, in pc order.
+        for (i, from) in plan.leaders.iter().enumerate() {
+            let to = plan.leaders.get(i + 1).copied().unwrap_or(end);
+            let blk = e.block(*from)?;
+            b.switch_to_block(blk);
+            e.filled = false;
+            // A loop's first block is its entry from outside: its scratch
+            // registers are made ready here, and the loop's own turns come
+            // in past it.
+            if let Some(head) = e.heads.get(from).copied() {
+                e.enter_loop(&mut b, *from);
+                b.ins().jump(head, &[]);
+                b.switch_to_block(head);
+            }
+            e.block_body(&mut b, *from, to)?;
+            // The block is closed: the edge blocks it asked for can be
+            // filled.
+            e.fill_edges(&mut b);
+        }
+
+        match e.broken.take() {
+            Some(why) => Err(why),
+            None => Ok(b.finish()),
+        }
+    };
     // A body calls nothing but its keeper and the runtime's functions,
     // those through the context: anything else in it that has to be told
     // an address is a defect.
-    let made = target.back_end.compile_to_keep(&func)?;
-    if let Some(refused) = &made.second {
+    let made_of = |func: &crate::ir::Function| {
+        let made = target.back_end.compile_to_keep(func)?;
+        let refused = made.second.clone();
+        let made = target.keeper.behind(target.back_end.arch(), made)?;
+        Ok::<_, String>((made, refused))
+    };
+    // The walk has two versions of each block, and the frame may have no room for all
+    // they hold. Such a function is made the other way, as is one that the back end
+    // refuses.
+    let walk = |audits: bool| {
+        let made = walked(&walk::Given {
+            f,
+            flow,
+            code: &code,
+            // What an instruction writes on one of its two ways is not read before
+            // it on that way.
+            live: &live::live_by_way(f, flow),
+            plan: &plan,
+            door,
+            func,
+            reach: callees.reach.as_ref().ok_or("no kinds are expected")?,
+            one: one.as_ref(),
+            captures: &|func| callees.captures.get(func as usize).copied().unwrap_or(0),
+            left_out: &checks_left_out(flow, &plan),
+            types: &types,
+            sites,
+            audits,
+        });
+        match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {
+            Some(Ok(it)) if it.0.frame_bytes <= cig_native::MAX_BODY_FRAME => Ok(Some(it)),
+            Some(Err(why)) if audits => Err(NoBody::Refused(why)),
+            _ => Ok(None),
+        }
+    };
+    let mut made = None;
+    if walks {
+        made = walk(audits)?;
+        // What looks at the picture takes room too, much more than the body itself.
+        // Where there isn't so much the function is made as it ships: not looked at,
+        // and still by its picture.
+        if made.is_none() && audits {
+            made = walk(false)?;
+        }
+    }
+    let (made, refused) = match made {
+        Some(it) => it,
+        None => made_of(&one_by_one()?)?,
+    };
+    if let Some(refused) = refused {
         said.push(format!("{SECOND_WAY}: {refused}"));
     }
     let Made {
@@ -2622,7 +2733,7 @@ fn compile_one(
         stray,
         faults,
         ..
-    } = target.keeper.behind(target.back_end.arch(), made)?;
+    } = made;
     // The faults are those of the machine's division inside an `srem` and
     // an `sdiv`: a zero divisor, and the least int by -1. No run reaches
     // either: `%` and `/` test for both before they divide.
@@ -2651,6 +2762,47 @@ fn compile_one(
         unweighed: false,
     };
     Ok((Some(made), said))
+}
+
+/// Whether the instruction may run a function of the script's, or change a list
+/// or a map that somebody has.
+fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
+    match d.op {
+        Op::NOP | Op::MOV | Op::LOADK | Op::LOADNULL | Op::LOADBOOL | Op::LOADINT => false,
+        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => false,
+        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::POWK => false,
+        Op::NEG | Op::NOT | Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => false,
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::TEST | Op::TESTN | Op::TESTSET => false,
+        Op::JMP | Op::LOOP | Op::FORPREP | Op::FORLOOP | Op::STEPS => false,
+        Op::GETFIELD | Op::SETFIELD | Op::GETINDEX | Op::SETINDEX | Op::GETUP => false,
+        Op::LISTOF | Op::MAPOF | Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::INTERP_L => false,
+        _ => numbers::call_of(f, d).is_none() && length_of(f, d).is_none(),
+    }
+}
+
+/// The body made from a picture of its frame ([`walk`]), where that way has a form
+/// for all of it and it doesn't take too much code. What was made is held to the IR's
+/// laws in every build. One that audits itself says why there is none for a function
+/// that should have one.
+fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
+    if !walk::has_a_form(given) {
+        return Ok(None);
+    }
+    let mut b = Builder::new(called::body_signature());
+    let entry = b.create_block();
+    let params = b.take_params(entry);
+    b.switch_to_block(entry);
+    let made = walk::body(&mut b, &params, given).and_then(|()| {
+        let f = b.finish();
+        f.check().map_err(|why| why.to_string())?;
+        Ok(f)
+    });
+    match made {
+        Ok(f) => Ok(Some(f)),
+        Err(why) if why == walk::TOO_LONG => Ok(None),
+        Err(why) if given.audits => Err(format!("the walk of {}: {why}", given.f.name)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// An operand of an inline form.
@@ -2686,7 +2838,7 @@ enum Cond {
 /// does, by way of the path's root: its view holds as long as a register's
 /// would, and as long as nothing writes a register the path names
 /// ([`Path::names`]) and nothing is put in the place of a list or a map
-/// ([`replaces`]).
+/// ([`moves`]).
 ///
 /// **It is kept in the machine's frame.** Whatever the runtime runs in an
 /// instruction's place may end a view, so every instruction with a test that
@@ -4657,7 +4809,7 @@ impl Emit<'_> {
     /// memory and a field that holds one that owns none (so nothing is
     /// freed and nothing shared): the value is stored where the
     /// field's lies. A field the map does not have yet is the
-    /// interpreter's to add.
+    /// runtime's to add, and nothing is in view after that ([`moves`]).
     fn setfield(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<(), String> {
         let pc = d.pc;
         let fb = b.create_block();
@@ -5161,6 +5313,7 @@ impl Emit<'_> {
         target: Block,
         joins: bool,
     ) -> Result<(), String> {
+        self.others_ran(b, from)?;
         let touched = self.touched(from, to)?;
         let (regs, unread): (Vec<u32>, Vec<u32>) = (0..self.flow.reg_count)
             .filter(|r| {
@@ -5768,9 +5921,6 @@ impl Emit<'_> {
             self.forget_views(b);
             self.may_write(b, pc, next);
         } else {
-            if replaces(d.op) {
-                self.forget_inner(b, |_| true);
-            }
             for (r, _) in typed::writes(d).regs {
                 self.forget_view(b, r);
             }
@@ -7409,10 +7559,15 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
     false
 }
 
+/// From interface 12 on the runtime adds a field to its map where a body asks it to
+/// write one ([`moves`]). A runtime that did more than this knows of would leave a body
+/// with places that nothing lies at any more.
+const _: () = assert!(cig_native::INTERFACE == 12);
+
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
 /// it: a call of a builtin or a method, an element or a key added, a
-/// store by an index (a map's may add its key).
+/// store by an index or into a field (a map's may add its key).
 fn moves(op: Op) -> bool {
     matches!(
         op,
@@ -7423,15 +7578,8 @@ fn moves(op: Op) -> bool {
             | Op::APPENDLIST
             | Op::INSERTMAP
             | Op::SETINDEX
+            | Op::SETFIELD
     )
-}
-
-/// Whether an instruction the runtime runs may put a value in the place of
-/// a list or a map that lies in another, and free it with that: no register
-/// holds one that is in view by a path. Where it may move one too
-/// ([`moves`]) nothing is in view after it anyway.
-fn replaces(op: Op) -> bool {
-    moves(op) || op == Op::SETFIELD
 }
 
 /// The methods that call a script's function, which the runtime does
