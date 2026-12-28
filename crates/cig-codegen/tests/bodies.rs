@@ -250,10 +250,11 @@ fn work_and_callf_after(before: Vec<Instr>) -> Module {
         Instr::abc(Op::RET, 0, 0, 0),
     ]);
     let mut main = function(7, 0, code);
-    // `fn(a) { r = a + a, forty times over; return r }`: enough
-    // straight code to get a body of its own.
+    // `fn(a) { r = a + a, ninety times over; return r }`: enough
+    // straight code to get a body of its own, and too much to be written
+    // where it is called.
     let mut callee = vec![Instr::abc(Op::ADD, 1, 0, 0)];
-    callee.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 1), 40));
+    callee.extend(std::iter::repeat_n(Instr::abc(Op::ADD, 1, 1, 1), 90));
     callee.push(Instr::abc(Op::RET, 1, 0, 0));
     main.children.push(Function {
         kind: FuncKind::Pull,
