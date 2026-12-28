@@ -1,0 +1,150 @@
+# Where a field lies is known until somebody may have moved it: a new key makes a map move, and two names may
+# be one map. A field gets a value of another kind than it had.
+pull kinds(m) {
+  m.k = 1
+  roll s = m.k
+  m.k = 2.5
+  s += m.k
+  m.k = "t"
+  snuff [s, m]
+}
+pull grown(n) {
+  roll s = 0
+  roll last = null
+  for i in 0..n {
+    stick m = {a: i, b: 2}
+    stick o = m
+    s += o.a + m.b
+    m.c = i
+    s += o.a + m.a * 2 + o.b
+    o.d = [i]
+    o.a = 10
+    s += m.a + o.b + m.c
+    m.e = o
+    m.a = 1.5
+    s += o.a + len(m.d)
+    last = [m.a, o.a, m.b, o.c, m.d]
+  }
+  snuff [s, last]
+}
+# What is written after a new key has to be in the map itself, and not where it lay before. A map moves when
+# it is full, so there is one of each size. A half is a float, and the code goes on as for whatever comes.
+pull sized(n) {
+  roll m = {a: 1, b: 2}
+  if n > 0 {
+    m.k1 = 1
+  }
+  if n > 1 {
+    m.k2 = 2
+  }
+  if n > 2 {
+    m.k3 = 3
+  }
+  if n > 3 {
+    m.k4 = 4
+  }
+  if n > 4 {
+    m.k5 = 5
+  }
+  if n > 5 {
+    m.k6 = 6
+  }
+  if n > 6 {
+    m.k7 = 7
+  }
+  snuff m
+}
+pull written_after(n) {
+  roll all = []
+  roll s = 0
+  for i in 0..n {
+    stick m = sized(i)
+    stick o = m
+    s += m.a + o.b
+    m.more = i
+    o.a = 100 + i
+    m.b = o.a + 0.5
+    all.push(m)
+  }
+  snuff [s, all]
+}
+pull written_aside(n) {
+  roll all = []
+  roll s = 0
+  for i in 0..n {
+    stick m = sized(i)
+    stick o = m
+    s += m.a + o.b
+    s += (2 * i + 1) / 2
+    m.more = i
+    o.a = 100 + i
+    m.b = o.a + 0.5
+    all.push(m)
+  }
+  snuff [s, all]
+}
+exhale written_after(9), written_aside(9)
+pull apart(m, o, n) {
+  roll s = 0
+  for i in 0..n {
+    s += m.a + o.b
+    if i % 3 == 0 {
+      m["k${i}"] = i
+    }
+    o.a = i
+    s += m.a + o.b
+  }
+  snuff s
+}
+exhale kinds({k: null}), kinds({k: [1]}), kinds({a: 1, k: 0.5})
+exhale grown(1), grown(9)
+stick one = {a: 1, b: 2}
+stick other = {a: 1, b: 2}
+exhale apart(one, one, 8), apart(other, one, 8), one, other
+# The program's own maps have ints under these names, and the ones from elsewhere have other things.
+pull total(m, n) {
+  roll s = 0
+  for i in 0..n {
+    s += m.n
+    if m.on {
+      s += 1
+    }
+  }
+  snuff [s, m.n]
+}
+exhale total({n: 1, on: true}, 5), total({n: 2, on: false}, 5)
+for m in json.parse("[{\"n\": 1.5, \"on\": 0}, {\"n\": 2, \"on\": \"x\"}, {\"n\": \"a\", \"on\": true}, {\"n\": null, \"on\": null}]") {
+  try {
+    exhale total(m, 3)
+  } ashtray e {
+    exhale e.kind, e.message
+  }
+}
+# A list goes with the last place that holds it, and what was in it stays for whoever reads it.
+pull taken(m, n) {
+  roll s = 0
+  for i in 0..n {
+    stick x = m.l[0]
+    m.l = [[i, 2], 3]
+    s += x[0] + len(x)
+    stick y = m.l[0]
+    m["l"] = [[7], i]
+    s += y[0]
+    stick z = m.l[0]
+    m.l = null
+    m.l = [z, z]
+  }
+  snuff [s, m]
+}
+pull emptied(xs, n) {
+  roll s = ""
+  for i in 0..n {
+    stick row = xs[i % 2]
+    stick name = row.name
+    xs[i % 2] = {name: "${i}", of: [name]}
+    s = s + name + row.of[0]
+  }
+  snuff [s, xs]
+}
+exhale taken({l: [[1, 2], 3]}, 7), taken({k: 1, l: [[1]]}, 3)
+exhale emptied([{name: "a", of: ["x"]}, {name: "b", of: ["y"]}], 9)

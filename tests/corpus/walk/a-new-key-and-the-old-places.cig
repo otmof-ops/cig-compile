@@ -1,0 +1,61 @@
+# A write that gives a map a new key may move all its values. What was known of the map before is old then: the
+# place of the key itself, of the other fields, and of what a second name of the map reads.
+pull twice(i) {
+  stick m = {a: i}
+  m.b = i
+  m.b = m.b + 1
+  m.b += 10
+  snuff m
+}
+pull beside(i) {
+  stick m = {a: i, z: [i]}
+  stick x = m.a
+  m.b = x + 1
+  m.a = m.a + 10
+  m.z = [m.a, m.b]
+  snuff [x, m]
+}
+pull by_another_name(m, i) {
+  stick n = m
+  stick x = m.a
+  n["k${i}"] = x
+  n.fresh = i
+  m.a = x + 100
+  n.fresh += 1
+  m.fresh += n.a
+  snuff [x, m.a, n.fresh, len(m)]
+}
+pull grows(count) {
+  stick m = {a: 0}
+  roll seen = 0
+  for i in 0..count {
+    seen += m.a
+    m["k${i}"] = i
+    m.a = m.a + i
+    m.last = m.a
+    m.last += seen
+  }
+  snuff m
+}
+pull in_a_loop(all) {
+  roll s = 0
+  for m in all {
+    s += m.a
+    m.b = s
+    m.a = m.b + 1
+    m.b = m.a + m.b
+    s += m.b
+  }
+  snuff s
+}
+for i in 0..4 {
+  exhale twice(i), beside(i), by_another_name({a: i}, i)
+}
+exhale grows(3), grows(9), grows(20)
+stick all = [{a: 1}, {a: 2, b: 3}, {b: 1, a: 4}, {a: 5, c: 1}, {c: 1, a: 6, b: 2}]
+exhale in_a_loop(all), in_a_loop(all)
+exhale all
+stick read = json.parse("[{\"a\": 1}, {\"a\": 2, \"b\": 3}, {\"x\": 0, \"a\": 4}, {\"a\": 5.5, \"c\": 1}]")
+exhale in_a_loop(read), read
+for m in read { exhale by_another_name(m, 7) }
+exhale read

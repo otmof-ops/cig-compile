@@ -7,7 +7,9 @@
 //! suite), and random ones. Two more folders beside them have what loops ask
 //! the runtime for most (`tests/corpus/pushes/`, `tests/corpus/shapes/`), and
 //! one the names that functions have for constants (`tests/corpus/constants/`).
-//! In `tests/corpus/methods/` the functions are in maps, and called by their names.
+//! In `tests/corpus/methods/` the functions are in maps, and called by their names,
+//! and `tests/corpus/walk/` is about what machine code knows from one instruction to
+//! the next.
 //!
 //! Machine code does what a small function does in the place of a call of it
 //! (`crates/cig-codegen/src/calls.rs`), with the types the arguments have
@@ -30,7 +32,8 @@
 
 use super::gen::Rng;
 use super::{words, Case, Run, Step};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// The corpus, by the scripts' names under `tests/corpus/`.
 macro_rules! corpus {
@@ -46,7 +49,9 @@ macro_rules! corpus {
 /// which machine code answers from the tag), with cig's `type_of` and with one
 /// of the script's own. `pushes/` adds
 /// to lists, `shapes/` has fields of maps that differ in their keys, and in
-/// `constants/` functions read names that stand for constants.
+/// `constants/` functions read names that stand for constants. `walk/` has a
+/// script for each road that a body made from a picture of its frame can take
+/// (decision 0030).
 const CORPUS: &[(&str, &str)] = corpus![
     "calls/ints"
     "calls/floats"
@@ -91,6 +96,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "methods/errors"
     "methods/shapes"
     "methods/uncaught"
+    "methods/what-a-method-leaves"
     "pushes/loops"
     "pushes/beside-a-loop"
     "pushes/not-a-list"
@@ -99,6 +105,29 @@ const CORPUS: &[(&str, &str)] = corpus![
     "shapes/several"
     "shapes/in-functions"
     "constants/named"
+    "walk/a-closure-in-place"
+    "walk/a-list-or-a-map"
+    "walk/a-new-key-and-the-old-places"
+    "walk/a-key-that-is-not-there"
+    "walk/a-large-map-is-true"
+    "walk/a-method-of-its-own"
+    "walk/a-new-key-aside"
+    "walk/a-place-that-moves"
+    "walk/captured-by-two"
+    "walk/equal-numbers"
+    "walk/equal-things"
+    "walk/numbers-at-their-edges"
+    "walk/one-list-two-names"
+    "walk/one-map-two-names"
+    "walk/one-value-comes-apart-aside"
+    "walk/one-variable-two-numbers"
+    "walk/order-and-numbers"
+    "walk/places-that-share-a-row"
+    "walk/read-for-the-last-time"
+    "walk/two-that-were-one"
+    "walk/what-a-small-function-is-given"
+    "walk/what-goes-as-another-comes"
+    "walk/what-is-expected-is-no-proof"
 ];
 
 /// Every script of the corpus as a case of the suite.
@@ -121,6 +150,28 @@ pub fn cases() -> Vec<Case> {
         }
     };
     CORPUS.iter().map(case).collect()
+}
+
+/// Every script in the folders of `tests/corpus/` is one of the suite's `cases`: they
+/// are named one by one, and one that nobody names would never run.
+pub fn no_script_is_left_out(cases: &BTreeSet<String>) {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let entries = |folder: &Path| {
+        let read = std::fs::read_dir(folder).expect("a folder of the corpus");
+        read.map(|entry| entry.expect("an entry").path())
+    };
+    for folder in entries(&corpus).filter(|path| path.is_dir()) {
+        for script in entries(&folder).filter(|path| path.extension().is_some_and(|x| x == "cig")) {
+            let of = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let (folder, script) = (of(&folder), of(&script));
+            let name = format!(
+                "tests/corpus/{}/{}",
+                folder.unwrap_or_default(),
+                script.unwrap_or_default()
+            );
+            assert!(cases.contains(&name), "{name} is in no list of the suite's");
+        }
+    }
 }
 
 /// The statements of program `seed`: dropping any of the last ones leaves a

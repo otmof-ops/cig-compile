@@ -854,11 +854,11 @@ fn it_opens_no_file_of_its_own() {
 }
 
 /// A script whose bodies, one for every function, are longer than a
-/// pipe holds: eight functions, each a loop of twenty-four statements.
+/// pipe holds: sixteen functions, each a loop of twenty-four statements.
 #[cfg(unix)]
 fn long_script() -> String {
     let mut source = String::new();
-    for f in 0..8 {
+    for f in 0..16 {
         source.push_str(&format!(
             "pull sum{f}(n) {{\n  roll t = 0\n  for i in 0..n {{\n"
         ));
@@ -979,9 +979,8 @@ fn kept(source: &str) -> Vec<u8> {
 /// What the library gives for a script: `None` when it compiles no
 /// entry and no body.
 fn section_of(source: &str, rule: Rule, arch: Arch) -> Option<Vec<u8>> {
-    let made =
-        cig_codegen::script_section(&lowered(source), arch, rule, cig_codegen::Mode::Promoted)
-            .expect("the generator");
+    let made = cig_codegen::script_section(&lowered(source), arch, rule, cig_codegen::Mode::SHIPS)
+        .expect("the generator");
     match made.section.entries.is_empty() && made.section.bodies.is_empty() {
         true => None,
         false => Some(made.section.to_bytes().expect("a section")),
@@ -1421,8 +1420,9 @@ fn entries_opens_no_file_of_its_own() {
 
 /// Three functions that each work on arguments of unknown type, so
 /// each has a site a profile can give a guess, and a top level that
-/// calls them.
-const GUESSED: &str = "pull add(x, y) { snuff x + y }\npull scale(x, y) { snuff x * y }\npull at(xs, i) { snuff xs[i] }\nexhale add(1, 2) + scale(2, 3) + at([4, 5, 6], 1)\n";
+/// calls them. The numbers are the script's own, and the list is from
+/// data: that it is one, only a record can say.
+const GUESSED: &str = "pull add(x, y) { snuff x + y }\npull scale(x, y) { snuff x * y }\npull at(xs, i) { snuff xs[i] }\nexhale add(1, 2) + scale(2, 3) + at(json.parse(\"[4, 5, 6]\"), 1)\n";
 
 /// A module's functions in the order the VM numbers them: the top
 /// level, then each function's children after it.
@@ -1473,15 +1473,23 @@ fn profile_of(
 /// records: an operands record of one tag a side at every arithmetic,
 /// comparison and index instruction.
 fn ints_everywhere(op: bc::Op) -> Option<Seen> {
+    everywhere(op, TagSet::INT)
+}
+
+/// [`ints_everywhere`] of a run that saw floats.
+fn floats_everywhere(op: bc::Op) -> Option<Seen> {
+    everywhere(op, TagSet::FLOAT)
+}
+
+fn everywhere(op: bc::Op, number: TagSet) -> Option<Seen> {
     use bc::Op;
-    let (int, none) = (TagSet::INT, TagSet::NONE);
     let (left, right) = match op {
-        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => (int, int),
-        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK => (int, int),
-        Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => (int, int),
-        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => (int, int),
-        Op::NEG => (int, none),
-        Op::GETINDEX | Op::SETINDEX => (TagSet::LIST, int),
+        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => (number, number),
+        Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK => (number, number),
+        Op::EQ | Op::LT | Op::LE | Op::EQK | Op::LTK | Op::LEK => (number, number),
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => (number, number),
+        Op::NEG => (number, TagSet::NONE),
+        Op::GETINDEX | Op::SETINDEX => (TagSet::LIST, TagSet::INT),
         _ => return None,
     };
     Some(Seen::Operands { left, right })
@@ -1600,7 +1608,7 @@ fn a_profile_after_the_text_is_of_the_module_the_text_lowers_to() {
         &lowered(GUESSED),
         host(),
         Rule::Every,
-        cig_codegen::Mode::Promoted,
+        cig_codegen::Mode::SHIPS,
         Some(&profile),
     )
     .expect("the generator");
@@ -1919,9 +1927,9 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
 /// where the profile gives a guess: a record of one function's sites
 /// changes that function's code and that of whoever has it in place on a
 /// guess of its own, and no other body's, every body is entered where it
-/// was, and a profile whose records are all past the
-/// cap, of pairs with no inline form, or a field's, a call's or a
-/// method's changes no byte.
+/// was. A record of two kinds, or of a pair with no inline form, gives
+/// no guess and still says what to expect there. One that is a field's, a
+/// call's or a method's changes no byte.
 #[test]
 fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
     let module = module_of(GUESSED);
@@ -1935,11 +1943,12 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
         let r = bodies(&input, host(), &["--rule", "every", "--profile", &count]);
         answer(&r).to_vec()
     };
-    // One function's record at a time: `add` (1), `scale` (2), `at` (3). The
-    // top level has all three in place. The first two take their types from its
-    // arguments, and `at` takes a list, which only the record says.
+    // One function's record at a time: `add` (1), `scale` (2), `at` (3), of floats
+    // where the script's own calls give ints. The top level has all three in place.
+    // The first two take their types from its arguments, and `at` takes a list, which
+    // only the record says.
     for only in 1u32..=3 {
-        let bytes = from(&profile_of(&module, |f| f == only, ints_everywhere));
+        let bytes = from(&profile_of(&module, |f| f == only, floats_everywhere));
         let codes = body_codes(&Section::parse(&bytes).expect("a section"));
         assert_eq!(codes.len(), plain_codes.len());
         for (ours, theirs) in codes.iter().zip(&plain_codes) {
@@ -1957,24 +1966,22 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
             );
         }
     }
-    // Records that give no guess, at the same instructions.
+    // Records that give no guess, at the same instructions. What the operands were
+    // is worth something all the same.
     let (int, float, text) = (TagSet::INT, TagSet::FLOAT, TagSet::STR);
     let sets = |left: TagSet, right: TagSet| Some(Seen::Operands { left, right });
     let guessable = |op: bc::Op| ints_everywhere(op).is_some();
     type Says = Box<dyn Fn(bc::Op) -> Option<Seen>>;
+    let either = int.join(float);
+    for (what, of) in [
+        ("two tags in a set", either),
+        ("a pair with no inline form", text),
+    ] {
+        let says = |op| guessable(op).then(|| sets(of, of)).flatten();
+        let bytes = from(&profile_of(&module, |_| true, says));
+        assert_ne!(bytes, plain_bytes, "{what}");
+    }
     let none: Vec<(&str, Says)> = vec![
-        (
-            "two tags in a set",
-            Box::new(move |op| {
-                guessable(op)
-                    .then(|| sets(int.join(float), int.join(float)))
-                    .flatten()
-            }),
-        ),
-        (
-            "a pair with no inline form",
-            Box::new(move |op| guessable(op).then(|| sets(text, text)).flatten()),
-        ),
         (
             "a field's record",
             Box::new(move |op| {
@@ -2066,12 +2073,8 @@ fn guessed_and_marked(name: &str) -> (Vec<u8>, Profile, Profile) {
     let module = cigscript::lower::module_bytes(&program, name).expect("the script lowers");
     let parsed = bc::parse_module(&module).expect("a module");
     let seen = profile_of(&module, |_| true, ints_everywhere);
-    let built = cig_codegen::built_from(
-        &parsed,
-        Rule::Every,
-        cig_codegen::Mode::Promoted,
-        Some(&seen),
-    );
+    let built =
+        cig_codegen::built_from(&parsed, Rule::Every, cig_codegen::Mode::SHIPS, Some(&seen));
     let across = built[1]
         .held
         .first()
@@ -2125,7 +2128,7 @@ fn the_report_says_what_a_mark_took_and_where() {
         &parsed,
         Rule::Every,
         host(),
-        cig_codegen::Mode::Promoted,
+        cig_codegen::Mode::SHIPS,
         Some(&marked),
     )
     .expect("the generator");
@@ -2467,13 +2470,9 @@ fn auto_reports_a_line_a_function_and_one_for_the_script() {
         answer(&quiet),
         "the report changes no byte of the answer"
     );
-    let (_, judged) = cig_codegen::script_section_auto(
-        &lowered(VOLUME),
-        host(),
-        cig_codegen::Mode::Promoted,
-        &two,
-    )
-    .expect("the generator");
+    let (_, judged) =
+        cig_codegen::script_section_auto(&lowered(VOLUME), host(), cig_codegen::Mode::SHIPS, &two)
+            .expect("the generator");
     assert!(judged.pays);
     let mut want = String::new();
     for w in &judged.functions {

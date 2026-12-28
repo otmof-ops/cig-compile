@@ -1,0 +1,36 @@
+# A value that is read for the last time by an instruction the runtime does aside: a push into a full list, a
+# field that lets go of its last holder, a comparison. Nobody holds it after that.
+pull packed(rows, n) {
+  roll out = []
+  for i in 0..n {
+    roll row = rows[i % len(rows)]
+    out.push(row.l)
+    row.l = [i]
+  }
+  snuff out
+}
+pull replaced(m, n) {
+  roll c = 0
+  for i in 0..n {
+    roll was = m.o
+    m.o = {n: i, l: [i, was.n]}
+    c += was.n
+  }
+  snuff [c, m.o.l]
+}
+pull chained(xs) {
+  roll all = []
+  for x in xs {
+    all.push([x, [x]])
+  }
+  roll t = 0
+  for pair in all {
+    if pair[1] == [t] {
+      t += pair[0]
+    }
+  }
+  snuff [t, len(all)]
+}
+for k in 0..8 {
+  exhale packed([{l: [1]}, {l: [2, 3]}, {l: []}], 5 + k), replaced({o: {n: 1, l: []}}, 4 + k), chained([0, 0, 1, k])
+}

@@ -1,0 +1,51 @@
+# Two registers have one value on every way that the text names, so they have one variable. A value of another
+# kind comes, and what the first version of the code knows can't be so is so in the second: there they differ.
+pull told_apart(a, b, n) {
+  roll x = a
+  roll y = a
+  roll s = b + 1
+  if type_of(b) == "float" {
+    y = b * 2
+  }
+  for i in 0..n {
+    s += x * 100 + y
+  }
+  snuff [s, x, y]
+}
+pull by_a_field(m, n) {
+  roll x = m.a
+  roll y = x
+  roll t = m.b
+  if type_of(t) != "int" {
+    y = m.c
+  }
+  roll s = 0
+  for i in 0..n {
+    s += x
+    s += y * 10
+  }
+  snuff [s, x, y, t]
+}
+pull late(all) {
+  roll x = 0
+  roll y = 0
+  roll s = 0
+  for one in all {
+    x = one.a
+    y = x
+    if type_of(one.b) == "string" {
+      y = one.c
+    }
+    for j in 0..2 {
+      s += x * 3 + y
+    }
+  }
+  snuff [s, x, y]
+}
+stick read = json.parse("[{\"a\": 1, \"b\": \"x\", \"c\": 7}, {\"a\": 2, \"b\": 2.5, \"c\": 8}, {\"a\": 3, \"b\": 3, \"c\": 9}]")
+stick known = [{a: 1, b: 2, c: 3}, {a: 4, b: 5, c: 6}]
+for i in 0..3 {
+  exhale told_apart(i, 2, 3), told_apart(i, 2.5, 3)
+  exhale by_a_field(known[i % 2], 2), by_a_field(read[i], 2)
+}
+exhale late(known), late(read), late(known)

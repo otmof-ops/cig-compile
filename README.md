@@ -149,6 +149,7 @@ A pull request fails on a non-noisy benchmark more than 5% slower than `main`'s 
 | [Texts](docs/decisions/0027-texts-in-machine-code.md) | see how machine code compares two texts where they lie, and one of the program with its bytes in the code |
 | [Methods, lengths and numbers](docs/decisions/0028-methods-lengths-and-numbers.md) | see how machine code calls a function that lies in a map, and what `len` and ten functions on numbers cost now |
 | [Following functions](docs/decisions/0029-the-plan-follows-functions.md) | see how a build finds out whom a call through a value reaches, how often each function is called, and what that decides |
+| [A picture of the frame](docs/decisions/0030-a-body-is-made-from-a-picture-of-its-frame.md) | see how machine code asks each thing once, when it counts a value, and where it goes on when a value isn't what was expected |
 | [Declared types](docs/decisions/0022-declared-types-are-guesses-that-are-checked.md) | see how a `.cigar` file's types reach the machine code: as guesses, each behind a compare, so that a type that lies is caught |
 | [Flint on aarch64](docs/decisions/0024-our-own-on-aarch64.md) | see what it took on two kinds of ARM processor, with the measurements of both |
 | [Stage `c` on Windows and macOS](docs/decisions/0023-stage-c-on-windows-and-macos.md) | see why the machine code is the same bytes on every system, what Windows asks of it, and how each system is held to that |

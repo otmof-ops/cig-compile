@@ -5,6 +5,17 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code is made from a picture of the frame**
+  (otmof-ops/cig-script#388; decision 0030). It was made one bytecode instruction
+  at a time, and each asked again what the one before had found out: which kind a
+  value is, who holds it, where a list's items lie, which shape an object has. In
+  programs made of objects half of the machine instructions were such questions.
+  Now a function is walked once with a picture of what is known in hand, and each
+  thing is asked once. A value goes to the VM's frame, and is counted, only where
+  somebody else looks. Where a value isn't what was expected, the code goes on in a
+  second version of the block, which takes whatever comes. The twelve programs of
+  Are We Fast Yet take 0.71 of the cycles they took, and the seventeen systems
+  programs 0.87.
 - **Machine code calls a function that lies in a map**
   (otmof-ops/cig-script#388; decision 0028). `o.f(x)`, the way a script writes
   an object, was the runtime's to call. Now the body finds the function and

@@ -1,0 +1,43 @@
+# Two values that are mostly numbers of some kind are put in order, and now and then one is something else.
+# Functions of numbers where the number has no answer.
+pull less(a, b) {
+  snuff a < b
+}
+pull ordered(xs, n) {
+  roll c = 0
+  for i in 0..n {
+    stick a = xs[i % len(xs)]
+    stick b = xs[(i + 1) % len(xs)]
+    if a < b {
+      c += 1
+    }
+    if a <= b {
+      c += 10
+    }
+    if a <= 2 {
+      c += 100
+    }
+  }
+  snuff c
+}
+pull tried(f, a, b) {
+  try {
+    snuff f(a, b)
+  } ashtray e {
+    snuff [e.kind, e.message]
+  }
+}
+pull size(a, b) {
+  snuff math.abs(a) + b
+}
+pull held(a, b) {
+  snuff math.clamp(a, b, 2.5)
+}
+exhale ordered([1, 2.5, 3, 0.5], 40)
+stick least = -9223372036854775807 - 1
+for k in 0..12 {
+  exhale tried(less, k, 2.5), tried(less, k / 4, k), tried(less, "a", "b"), tried(less, "a", k), tried(less, k, null)
+  exhale tried(ordered, [k, 1.5, "x"], 6), tried(ordered, ["b", "a"], 4)
+  exhale tried(size, k - 5, 1), tried(size, least, 0), tried(size, -1.5, k), tried(size, "a", 0)
+  exhale tried(held, k / 2.0, 1.0), tried(held, k / 2.0, 3.0), tried(held, 1.5, 0.5)
+}

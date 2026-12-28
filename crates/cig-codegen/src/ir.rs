@@ -608,6 +608,22 @@ impl Function {
         self.blocks[block.index()].cold
     }
 
+    /// A block that only cold ones lead to is hardly ever run either.
+    fn spread_the_cold(&mut self) {
+        let mut warm = vec![false; self.blocks.len()];
+        let mut open: Vec<Block> = self.filled().take(1).collect();
+        while let Some(block) = open.pop() {
+            if warm[block.index()] || self.is_cold(block) {
+                continue;
+            }
+            warm[block.index()] = true;
+            self.each_way(block, |to| open.push(to));
+        }
+        for (block, warm) in self.blocks.iter_mut().zip(warm) {
+            block.cold |= !warm;
+        }
+    }
+
     /// The slots' lengths in bytes, each a number of words. A slot lies on an
     /// address that eight divides.
     pub fn slots(&self) -> &[u32] {
@@ -659,8 +675,9 @@ impl Builder {
     }
 
     /// The function, every block of which was filled.
-    pub fn finish(self) -> Function {
+    pub fn finish(mut self) -> Function {
         debug_assert!(self.here.is_none(), "a block without its end");
+        self.f.spread_the_cold();
         self.f
     }
 
@@ -706,10 +723,20 @@ impl Builder {
         self.here
     }
 
+    /// How many steps were said so far.
+    pub fn steps_so_far(&self) -> usize {
+        self.f.steps.len()
+    }
+
     /// Whether the block being filled seldom runs, as far as was said.
     pub fn is_cold(&self) -> bool {
         self.here
             .is_some_and(|here| self.f.blocks[here.index()].cold)
+    }
+
+    /// Whether `block` is hardly ever run.
+    pub fn is_cold_block(&self, block: Block) -> bool {
+        self.f.is_cold(block)
     }
 
     /// `block` is hardly ever run.

@@ -7,7 +7,14 @@
 use super::*;
 use cig_native::text::Text;
 
-const MODES: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+const MODES: [Mode; 6] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Checked,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 /// A text of `len` bytes of its own, one a character.
 fn of(len: usize) -> String {
@@ -154,11 +161,17 @@ fn values_of_every_kind_are_equal_as_the_runtime_has_it() {
                 let (code, rows) = (&compares.code, &compares.rows);
                 let mut frame = vec![x.clone(), y.clone(), Value::Null];
                 let mut host = Recording {
+                    quick_returns: vec![(0, None)],
                     again_returns: vec![Stop::At(1)],
                     ..Recording::default()
                 };
                 enter(code, rows, 0, &mut frame, 100, &mut host);
-                assert_eq!(host.again_calls, [0], "{said}: the runtime's");
+                // A body made from a picture asks for a bool as for any other value.
+                let is_walked = matches!(mode, Mode::Walked | Mode::WalkedAudited);
+                match is_walked && *op == Op::EQ {
+                    true => assert_eq!(host.quick_calls, [0], "{said}: the runtime's"),
+                    false => assert_eq!(host.again_calls, [0], "{said}: the runtime's"),
+                }
             }
         }
     }
@@ -275,7 +288,7 @@ fn a_text_of_the_program_is_loaded_by_machine_code() {
         Constant::Str("a second, longer than a word".to_string()),
     ];
     let m = module(f);
-    for mode in MODES {
+    for mode in ONE_BY_ONE {
         let (code, rows) = load(&m, Rule::Every, mode);
         let (list, text) = (list_of(ints(&[1])), Value::str("held twice"));
         let mut frame = vec![list.clone(), text.clone(), Value::Null];
@@ -321,7 +334,13 @@ fn a_function_in_place_has_its_own_texts() {
     callee.arity = 2;
     let mut m = loop_that_calls(callee);
     m.main.constants = vec![Constant::Str("not this".to_string()); 3];
-    for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+    for mode in [
+        Mode::Promoted,
+        Mode::Audited,
+        Mode::Frame,
+        Mode::Walked,
+        Mode::WalkedAudited,
+    ] {
         for (given, want) in [("that", "same"), ("this", "that"), ("those", "that")] {
             let (code, rows) = load(&m, Rule::Every, mode);
             assert!(!rows[0].calls.is_empty(), "the call is in place");

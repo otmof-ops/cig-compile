@@ -205,18 +205,26 @@ mod alone;
 mod called;
 #[path = "differential/gen.rs"]
 mod gen;
+#[path = "differential/held.rs"]
+mod held;
 #[path = "differential/late.rs"]
 mod late;
 #[path = "differential/log.rs"]
 mod log;
+#[path = "differential/mixed.rs"]
+mod mixed;
 #[path = "differential/nested.rs"]
 mod nested;
+#[path = "differential/objects.rs"]
+mod objects;
 #[path = "differential/placed.rs"]
 mod placed;
 #[path = "differential/profiled.rs"]
 mod profiled;
 #[path = "differential/real_world.rs"]
 mod real_world;
+#[path = "differential/shared.rs"]
+mod shared;
 #[path = "differential/through.rs"]
 mod through;
 #[path = "differential/typed.rs"]
@@ -867,6 +875,9 @@ fn suite() {
             jobs.push(Job::Case(case));
         }
     }
+    let own = [real_world::cases(), typed::cases(), called::cases()];
+    let own = own.iter().flatten().map(|case| case.script.clone());
+    called::no_script_is_left_out(&own.collect());
     // Small functions called from loops, an edge a script ([`called`]).
     for case in called::cases() {
         if case.script.contains(&filter) {
@@ -920,6 +931,46 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::ThroughRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose lists, maps and variables go by several names
+    // ([`shared`]): DIFF_SHARED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_SHARED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::SharedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose objects are functions over what they share
+    // ([`objects`]): DIFF_OBJECTS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_OBJECTS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::ObjectsRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs in which the last holder of something goes ([`held`]):
+    // DIFF_HELD_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_HELD_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::HeldRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose values are of any kind ([`mixed`]):
+    // DIFF_MIXED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_MIXED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::MixedRandom(seed.wrapping_add(k)));
         }
     }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
@@ -1477,6 +1528,14 @@ enum Job {
     PlacedRandom(u64),
     /// `DIFF_THROUGH_RANDOM`'s program of this seed.
     ThroughRandom(u64),
+    /// `DIFF_SHARED_RANDOM`'s program of this seed.
+    SharedRandom(u64),
+    /// `DIFF_OBJECTS_RANDOM`'s program of this seed.
+    ObjectsRandom(u64),
+    /// `DIFF_HELD_RANDOM`'s program of this seed.
+    HeldRandom(u64),
+    /// `DIFF_MIXED_RANDOM`'s program of this seed.
+    MixedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1529,6 +1588,29 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::ThroughRandom(seed) => {
             let family = ("program through values", through::random_case as MakeCase);
             let stmts = through::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::SharedRandom(seed) => {
+            let family = ("program of shared objects", shared::random_case as MakeCase);
+            let stmts = shared::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::ObjectsRandom(seed) => {
+            let family = (
+                "program of functions in maps",
+                objects::random_case as MakeCase,
+            );
+            let stmts = objects::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::HeldRandom(seed) => {
+            let family = ("program of last holders", held::random_case as MakeCase);
+            let stmts = held::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::MixedRandom(seed) => {
+            let family = ("program of any kinds", mixed::random_case as MakeCase);
+            let stmts = mixed::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::TypedRandom(seed) => {
@@ -2636,11 +2718,18 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
                 ("every-audited", "c (a body for every function, audited)")
             }
             "every" => ("every", "c (a body for every function)"),
+            "every-promoted" => (
+                "every-promoted",
+                "c (every body, one instruction at a time)",
+            ),
             "every-frame" => ("every-frame", "c (every body on the frame)"),
             "every-checked" => ("every-checked", "c (every body checked)"),
             "none" => ("none", "c (no body)"),
             other => {
-                panic!("DIFF_BODIES names `{other}`: every, every-frame, every-checked or none")
+                panic!(
+                    "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
+                     every-checked or none"
+                )
             }
         })
         .collect()
@@ -4146,8 +4235,9 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 
 /// Whether a case is a generated program (`DIFF_RANDOM`,
 /// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
-/// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`) and not one of the suite's own
-/// scripts.
+/// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
+/// `DIFF_OBJECTS_RANDOM`, `DIFF_HELD_RANDOM`, `DIFF_MIXED_RANDOM`) and not one of the
+/// suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4156,6 +4246,10 @@ fn generated(case: &Case) -> bool {
         "called-random/",
         "placed-random/",
         "through-random/",
+        "shared-random/",
+        "objects-random/",
+        "held-random/",
+        "mixed-random/",
     ]
     .iter()
     .any(|kind| case.script.starts_with(kind))

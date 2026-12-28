@@ -1,0 +1,46 @@
+# `x[i] = v` and `x[i]` where nobody can say what `x` is: a list and an int, a map and a text, or an error.
+# And a list that is being sorted while its own order looks into it.
+pull set(x, i, v) {
+  x[i] = v
+  snuff x[i]
+}
+pull all(things, keys, n) {
+  roll out = []
+  for i in 0..n {
+    stick x = things[i % len(things)]
+    stick k = keys[i % len(keys)]
+    x[k] = i
+    out.push(x[k])
+  }
+  snuff out
+}
+pull tried(x, i, v) {
+  try {
+    snuff set(x, i, v)
+  } ashtray e {
+    snuff [e.kind, e.message]
+  }
+}
+stick l = [1, 2, 3]
+stick m = {a: 1}
+exhale all([l, m], [0, "a"], 20), all([m, l], ["b", 2], 11), l, m
+for k in 0..12 {
+  exhale tried(l, k % 5, "x"), tried(m, "k" + str(k), k), tried(l, "0", 1), tried(m, 1, 1), tried(k, 0, 0)
+}
+exhale l, m
+stick held = [3, 1, 2]
+pull by(a, b) {
+  held[0] = a
+  snuff a - b
+}
+pull sorted() {
+  try {
+    held.sort(by)
+    snuff held
+  } ashtray e {
+    snuff [e.kind, e.message]
+  }
+}
+for k in 0..3 {
+  exhale sorted(), held
+}

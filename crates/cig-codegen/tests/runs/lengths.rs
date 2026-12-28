@@ -7,7 +7,14 @@
 use super::*;
 use cig_native::text::Text;
 
-const MODES: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+const MODES: [Mode; 6] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Checked,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 /// `R1 = ` the length of `R0`, in each way the lowering writes that, and the pc
 /// of the instruction that asks.
@@ -136,7 +143,7 @@ fn the_length_of_a_list_that_is_being_changed_is_the_runtimes() {
     };
     let writing = list.borrow_mut();
     for (way, m, pc) in ways() {
-        for mode in MODES {
+        for mode in ONE_BY_ONE {
             let (found, asked) = length(&m, mode, &v);
             assert_eq!((found.as_str(), asked), ("77", vec![pc]), "{way} {mode:?}");
         }
@@ -165,7 +172,7 @@ fn a_number_has_no_length_to_read() {
     );
     f.lists = vec![vec![Operand::Reg(0)]];
     let m = module(f);
-    for mode in MODES {
+    for mode in ONE_BY_ONE {
         let (code, rows) = load(&m, Rule::Every, mode);
         let mut frame = vec![Value::Null; 4];
         let mut host = Recording {

@@ -74,7 +74,7 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
     // It gives back what it was called with.
     let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
     for (way, m, pc, gives) in ways(&f) {
-        for mode in CALLING {
+        for mode in ONE_BY_ONE_CALLING {
             let said = format!("{way}, {mode:?}");
             let bodies = Bodies::of(&m, mode, &[0, 1]);
             let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
@@ -146,7 +146,7 @@ fn a_maps_closure_has_what_it_captured() {
 fn what_is_no_such_call_is_the_runtimes() {
     let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
     for (way, m, pc, _) in ways(&f) {
-        for mode in CALLING {
+        for mode in ONE_BY_ONE_CALLING {
             let bodies = Bodies::of(&m, mode, &[0, 1]);
             let of_two = Bodies::of(&m, mode, &[0, 2]);
             let elsewhere = Bodies::of(&m, mode, &[0, 1]);
@@ -304,6 +304,8 @@ fn a_method_that_stops_finds_the_arguments_of_the_call_in_place_around_it() {
             let mut host = Recording {
                 called_at: 11,
                 again_returns: vec![Stop::At(1)],
+                // A body made from a picture knows that there is no form for it.
+                run_returns: vec![Stop::At(1)],
                 carry_returns: vec![(says, None)],
                 ..knows(1, &o)
             };

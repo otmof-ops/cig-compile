@@ -6,7 +6,14 @@
 use super::*;
 use cig_native::value;
 
-const MODES: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+const MODES: [Mode; 6] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Checked,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 /// `R1 = 1` where `R0` is true, and 0 where it is not, in each shape in which a
 /// value is asked.

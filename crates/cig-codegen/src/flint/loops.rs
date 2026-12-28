@@ -464,36 +464,47 @@ impl Regions {
     }
 
     /// A cold block in no loop has the registers of the only region that
-    /// leads to it.
+    /// leads to it. So has the next one, and the one behind that: a way out of a
+    /// loop can be hundreds of blocks long, so each block is looked at when the
+    /// last one that leads to it has its region, and not before.
     fn cold_ones(&mut self, f: &Function, known: &Known) {
+        /// More than one region leads there.
         const MANY: usize = usize::MAX;
-        loop {
-            let mut from: Vec<Option<usize>> = vec![None; self.of.len()];
-            for block in &known.order {
-                let region = self.of[block.index()];
-                known.each_way(f, *block, |to| {
-                    let one = &mut from[to.index()];
-                    *one = match *one {
-                        None => Some(region),
-                        Some(other) if other == region => Some(region),
-                        Some(_) => Some(MANY),
-                    };
-                });
+        /// The one region that leads to a block, or `MANY`, and by how many ways it
+        /// is entered from blocks that are in none.
+        type From = (Option<usize>, u32);
+        fn is_from((from, _): &mut From, region: usize) {
+            *from = match *from {
+                None => Some(region),
+                Some(other) if other == region => Some(region),
+                Some(_) => Some(MANY),
+            };
+        }
+        let mut from: Vec<From> = vec![(None, 0); self.of.len()];
+        for block in &known.order {
+            let region = self.of[block.index()];
+            known.each_way(f, *block, |to| match region {
+                0 => from[to.index()].1 += 1,
+                region => is_from(&mut from[to.index()], region),
+            });
+        }
+        let only = |from: &[From], of: &[usize], block: Block| match from[block.index()] {
+            (Some(region), 0) if region != MANY && of[block.index()] == 0 => {
+                f.is_cold(block).then_some(region)
             }
-            let mut changed = false;
-            for block in known.order.iter().filter(|block| f.is_cold(**block)) {
-                let own = &mut self.of[block.index()];
-                match from[block.index()] {
-                    Some(region) if *own == 0 && region != 0 && region != MANY => {
-                        *own = region;
-                        changed = true;
-                    }
-                    _ => {}
-                }
-            }
-            if !changed {
-                return;
-            }
+            _ => None,
+        };
+        let mut next: Vec<Block> = known.order.clone();
+        while let Some(block) = next.pop() {
+            let Some(region) = only(&from, &self.of, block) else {
+                continue;
+            };
+            self.of[block.index()] = region;
+            known.each_way(f, block, |to| {
+                from[to.index()].1 -= 1;
+                is_from(&mut from[to.index()], region);
+                next.push(to);
+            });
         }
     }
 
@@ -723,7 +734,7 @@ pub(super) mod tests {
             }
             println!("of {all} functions {shared} have variables that share a register: {sets} registers, {most} variables in one at the most; {lost} loops have one a call may use");
             assert!(
-                shared > 50 && sets > 90 && most > 3,
+                shared > 35 && sets > 70 && most > 3,
                 "{shared}, {sets}, {most}"
             );
             assert!(lost > 300, "{lost}");

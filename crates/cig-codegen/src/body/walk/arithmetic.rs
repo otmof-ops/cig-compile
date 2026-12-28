@@ -1,0 +1,636 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Arithmetic, and the functions of numbers.
+
+use super::*;
+
+impl Walk<'_> {
+    /// Whether `d` compares two numbers of which one is a float.
+    pub(super) fn are_floats(&self, d: &DecodedInstr) -> Made<bool> {
+        let of = |r: u32| -> Made<Option<u8>> {
+            Ok(match self.is(r)? {
+                Is::Number(tag) => Some(tag),
+                _ => None,
+            })
+        };
+        let (x, y) = (of(d.a)?, of(d.b_u)?);
+        Ok(x.is_some() && y.is_some() && (x, y) != (Some(value::INT), Some(value::INT)))
+    }
+
+    pub(super) fn arithmetic(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        x: Of,
+        y: Of,
+    ) -> Made<()> {
+        match (self.is_of(x)?, self.is_of(y)?) {
+            (Is::Another(_), _) | (_, Is::Another(_)) => self.by_the_runtime(b, d),
+            (Is::Number(p), Is::Number(q)) => {
+                if (p, q) != (value::INT, value::INT) && matches!(d.op, Op::MOD | Op::MODK) {
+                    return self.by_the_runtime(b, d);
+                }
+                let x = self.get(b, d.pc, x, p)?;
+                let y = self.get(b, d.pc, y, q)?;
+                self.reckon(b, d, x, y)
+            }
+            (Is::Number(value::FLOAT), _) | (_, Is::Number(value::FLOAT))
+                if !matches!(d.op, Op::MOD | Op::MODK) =>
+            {
+                let (x, y) = (self.as_a_float(b, d.pc, x)?, self.as_a_float(b, d.pc, y)?);
+                self.reckon(b, d, What::Float(x), What::Float(y))
+            }
+            // Where the program is seen to have both, both are done here.
+            (p, q)
+                if ![p, q].contains(&Is::Either)
+                    && self.goes_on_with(b, d.pc, &[(x, value::INT), (y, value::INT)])? =>
+            {
+                let x = self.get(b, d.pc, x, value::INT)?;
+                let y = self.get(b, d.pc, y, value::INT)?;
+                self.reckon(b, d, x, y)
+            }
+            _ => self.mixed(b, d, x, y),
+        }
+    }
+
+    /// The operand as a float, which another number becomes beside one: the body
+    /// leaves at `pc` where it is no number.
+    fn as_a_float(&mut self, b: &mut Builder, pc: u32, of: Of) -> Made<Value> {
+        if let Is::Number(tag) = self.is_of(of)? {
+            let what = self.get(b, pc, of, tag)?;
+            return self.float(b, what);
+        }
+        let what = self.whole_of(b, of)?;
+        let (tag, bits) = self.parts(b, what);
+        let gives = b.declare_var(types::F64);
+        let [float, other, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(other);
+        let is = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, tag, i64::from(value::FLOAT));
+        b.ins().brif(is, float, other);
+        b.switch_to_block(float);
+        let v = b.ins().bitcast(types::F64, bits);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(other);
+        self.has_to_be(b, pc, tag, value::INT);
+        let v = b.ins().fcvt_from_sint(bits);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        Ok(b.use_var(gives))
+    }
+
+    /// Two operands that may be ints or floats, or something else: ints are added
+    /// as ints, other numbers as floats, and anything else is the runtime's.
+    fn mixed(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<()> {
+        let pc = d.pc;
+        let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let ((tx, bx), (ty, by)) = (self.parts(b, x), self.parts(b, y));
+        let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+        // Ints are the likelier ones where nobody knows. With all other ways aside,
+        // what is in registers stays there.
+        let [ints, rest, floats, miss, on] = [(); 5].map(|()| b.create_block());
+        for aside in [rest, floats, miss] {
+            b.set_cold_block(aside);
+        }
+        let is = |b: &mut Builder, tag: Value, one: u8| {
+            b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one))
+        };
+        let (px, py) = (is(b, tx, value::INT), is(b, ty, value::INT));
+        let both = b.ins().band(px, py);
+        b.ins().brif(both, ints, rest);
+
+        b.switch_to_block(ints);
+        let int = |b: &mut Builder, v: Value| {
+            let tag = b.ins().iconst(types::I8, i64::from(value::INT));
+            b.def_var(gives.0, tag);
+            b.def_var(gives.1, v);
+            b.ins().jump(on, &[]);
+        };
+        let float = |b: &mut Builder, v: Value| {
+            let tag = b.ins().iconst(types::I8, i64::from(value::FLOAT));
+            let bits = b.ins().bitcast(types::I64, v);
+            b.def_var(gives.0, tag);
+            b.def_var(gives.1, bits);
+            b.ins().jump(on, &[]);
+        };
+        match d.op {
+            Op::MOD | Op::MODK => {
+                let left = self.remainder(b, pc, bx, by);
+                int(b, left);
+            }
+            Op::DIV | Op::DIVK => {
+                let whole = self.divides(b, pc, bx, by);
+                let (exact, part) = (b.create_block(), b.create_block());
+                b.set_cold_block(part);
+                b.ins().brif(whole, exact, part);
+                b.switch_to_block(exact);
+                let v = b.ins().sdiv(bx, by);
+                int(b, v);
+                b.switch_to_block(part);
+                let (p, q) = (b.ins().fcvt_from_sint(bx), b.ins().fcvt_from_sint(by));
+                let v = b.ins().fdiv(p, q);
+                float(b, v);
+            }
+            op => {
+                let (v, over) = match op {
+                    Op::ADD | Op::ADDK => b.ins().sadd_overflow(bx, by),
+                    Op::SUB | Op::SUBK => b.ins().ssub_overflow(bx, by),
+                    _ => b.ins().smul_overflow(bx, by),
+                };
+                self.leave_if(b, over, pc, false);
+                int(b, v);
+            }
+        }
+
+        b.switch_to_block(rest);
+        if matches!(d.op, Op::MOD | Op::MODK) {
+            b.ins().jump(miss, &[]);
+            b.switch_to_block(floats);
+            b.ins().jump(on, &[]);
+        } else {
+            let number = |b: &mut Builder, tag: Value| {
+                let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+                b.ins().icmp_imm_s(IntCC::UnsignedLessThan, from, 2)
+            };
+            let (nx, ny) = (number(b, tx), number(b, ty));
+            let numbers = b.ins().band(nx, ny);
+            b.ins().brif(numbers, floats, miss);
+            b.switch_to_block(floats);
+            let (p, q) = (as_float(b, px, bx), as_float(b, py, by));
+            let v = match d.op {
+                Op::ADD | Op::ADDK => b.ins().fadd(p, q),
+                Op::SUB | Op::SUBK => b.ins().fsub(p, q),
+                Op::MUL | Op::MULK => b.ins().fmul(p, q),
+                _ => {
+                    let zero = b.ins().f64const(0.0);
+                    let nothing = b.ins().fcmp(FloatCC::Equal, q, zero);
+                    self.leave_if(b, nothing, pc, false);
+                    b.ins().fdiv(p, q)
+                }
+            };
+            float(b, v);
+        }
+
+        b.switch_to_block(miss);
+        self.aside_gives(b, d, gives, None)?;
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
+        self.gives(b, d, what);
+        Ok(())
+    }
+
+    /// The three ints of a loop that counts: where it is, and its limit. Its step is
+    /// one.
+    pub(super) fn window(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<(Value, Value)> {
+        let now = self.as_one(b, d.pc, d.a, value::INT)?;
+        let limit = self.as_one(b, d.pc, d.a + 1, value::INT)?;
+        let step = self.as_one(b, d.pc, d.a + 2, value::INT)?;
+        if self.constants.get(&step.index()) != Some(&1) {
+            let other = b.ins().icmp_imm_s(IntCC::NotEqual, step, 1);
+            self.leave_if(b, other, d.pc, false);
+        }
+        Ok((now, limit))
+    }
+
+    /// What is left of `x` divided by `y`, with the sign of `x`. The body leaves at
+    /// `pc` where `y` is zero.
+    fn remainder(&mut self, b: &mut Builder, pc: u32, x: Value, y: Value) -> Value {
+        if self
+            .constants
+            .get(&y.index())
+            .is_some_and(|y| !matches!(y, -1 | 0))
+        {
+            return b.ins().srem(x, y);
+        }
+        let by = b.declare_var(types::I64);
+        b.def_var(by, y);
+        self.by_no_positive(b, pc, y, |b| {
+            // The machine can't divide the least int by -1. By 1 as much is left.
+            let less = b.ins().icmp_imm_s(IntCC::Equal, y, -1);
+            let one = b.ins().iconst(types::I64, 1);
+            let v = b.ins().select(less, one, y);
+            b.def_var(by, v);
+            None
+        });
+        let by = b.use_var(by);
+        b.ins().srem(x, by)
+    }
+
+    /// Whether `y` divides `x`. The body leaves at `pc` where it is zero, and where
+    /// the quotient is no int: that of the least one and -1.
+    fn divides(&mut self, b: &mut Builder, pc: u32, x: Value, y: Value) -> Value {
+        if self
+            .constants
+            .get(&y.index())
+            .is_none_or(|y| matches!(y, -1 | 0))
+        {
+            self.by_no_positive(b, pc, y, |b| {
+                let less = b.ins().icmp_imm_s(IntCC::Equal, y, -1);
+                let least = b.ins().icmp_imm_s(IntCC::Equal, x, i64::MIN);
+                Some(b.ins().band(less, least))
+            });
+        }
+        let left = b.ins().srem(x, y);
+        b.ins().icmp_imm_s(IntCC::Equal, left, 0)
+    }
+
+    /// Where `y` is not above zero, `aside` runs in a block that seldom does. The
+    /// body leaves at `pc` where it is zero, and where that says so.
+    fn by_no_positive(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        y: Value,
+        aside: impl FnOnce(&mut Builder) -> Option<Value>,
+    ) {
+        let (other, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        let above = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
+        b.ins().brif(above, on, other);
+        b.switch_to_block(other);
+        let zero = b.ins().icmp_imm_s(IntCC::Equal, y, 0);
+        self.leave_if(b, zero, pc, false);
+        if let Some(leaves) = aside(b) {
+            self.leave_if(b, leaves, pc, false);
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+    }
+
+    /// `x / y` of two ints, where nobody knows which of both it is: an int where `y`
+    /// divides `x` and a float where not.
+    fn quotient(b: &mut Builder, x: Value, y: Value, whole: Value) -> What {
+        let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+        let [exact, part, on] = [(); 3].map(|()| b.create_block());
+        if b.is_cold() {
+            for block in [exact, part, on] {
+                b.set_cold_block(block);
+            }
+        }
+        b.ins().brif(whole, exact, part);
+        b.switch_to_block(exact);
+        let tag = b.ins().iconst(types::I8, i64::from(value::INT));
+        let bits = b.ins().sdiv(x, y);
+        b.def_var(gives.0, tag);
+        b.def_var(gives.1, bits);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(part);
+        let tag = b.ins().iconst(types::I8, i64::from(value::FLOAT));
+        let (p, q) = (b.ins().fcvt_from_sint(x), b.ins().fcvt_from_sint(y));
+        let v = b.ins().fdiv(p, q);
+        let bits = b.ins().bitcast(types::I64, v);
+        b.def_var(gives.0, tag);
+        b.def_var(gives.1, bits);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        What::Any(b.use_var(gives.0), b.use_var(gives.1))
+    }
+
+    fn reckon(&mut self, b: &mut Builder, d: &DecodedInstr, x: What, y: What) -> Made<()> {
+        let pc = d.pc;
+        if let (What::Int(x), What::Int(y)) = (x, y) {
+            let (v, over) = match d.op {
+                Op::ADD | Op::ADDK => b.ins().sadd_overflow(x, y),
+                Op::SUB | Op::SUBK => b.ins().ssub_overflow(x, y),
+                Op::MUL | Op::MULK => b.ins().smul_overflow(x, y),
+                Op::MOD | Op::MODK => {
+                    let v = self.remainder(b, pc, x, y);
+                    self.gives(b, d, What::Int(v));
+                    return Ok(());
+                }
+                _ => {
+                    let whole = self.divides(b, pc, x, y);
+                    let what = match tag_of(self.g.leaves(pc)) {
+                        Some(value::FLOAT) => {
+                            self.leave_if(b, whole, pc, true);
+                            let (x, y) = (b.ins().fcvt_from_sint(x), b.ins().fcvt_from_sint(y));
+                            What::Float(b.ins().fdiv(x, y))
+                        }
+                        Some(value::INT) => {
+                            let part = b.ins().icmp_imm_s(IntCC::Equal, whole, 0);
+                            self.leave_if(b, part, pc, true);
+                            What::Int(b.ins().sdiv(x, y))
+                        }
+                        _ if self.is_aside => Self::quotient(b, x, y, whole),
+                        _ => {
+                            // Nobody knows which: with an int the rest needs no question.
+                            let (exact, part) = (b.create_block(), b.create_block());
+                            b.set_cold_block(part);
+                            if b.is_cold() {
+                                b.set_cold_block(exact);
+                            }
+                            b.ins().brif(whole, exact, part);
+                            b.switch_to_block(part);
+                            let was = self.picture.clone();
+                            let (p, q) = (b.ins().fcvt_from_sint(x), b.ins().fcvt_from_sint(y));
+                            let v = b.ins().fdiv(p, q);
+                            self.gives(b, d, What::Float(v));
+                            self.goes_aside(b, d.pc + d.width);
+                            self.picture = was;
+                            b.switch_to_block(exact);
+                            What::Int(b.ins().sdiv(x, y))
+                        }
+                    };
+                    self.gives(b, d, what);
+                    return Ok(());
+                }
+            };
+            self.leave_if(b, over, pc, false);
+            self.gives(b, d, What::Int(v));
+            return Ok(());
+        }
+        let (x, y) = (self.float(b, x)?, self.float(b, y)?);
+        let v = match d.op {
+            Op::ADD | Op::ADDK => b.ins().fadd(x, y),
+            Op::SUB | Op::SUBK => b.ins().fsub(x, y),
+            Op::MUL | Op::MULK => b.ins().fmul(x, y),
+            Op::DIV | Op::DIVK => {
+                let zero = b.ins().f64const(0.0);
+                let nothing = b.ins().fcmp(FloatCC::Equal, y, zero);
+                self.leave_if(b, nothing, pc, false);
+                b.ins().fdiv(x, y)
+            }
+            _ => return Err("the remainder of floats".to_string()),
+        };
+        self.gives(b, d, What::Float(v));
+        Ok(())
+    }
+
+    pub(super) fn float(&self, b: &mut Builder, x: What) -> Made<Value> {
+        match x {
+            What::Float(v) => Ok(v),
+            What::Int(v) => Ok(b.ins().fcvt_from_sint(v)),
+            _ => Err("no number".to_string()),
+        }
+    }
+
+    pub(super) fn builtin(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        does: Number,
+        args: &[Operand],
+    ) -> Made<()> {
+        let mut of = Vec::new();
+        for arg in args {
+            let arg = match arg {
+                Operand::Reg(r) => Of::Reg(u32::from(*r)),
+                Operand::Const(k) => Of::Const(u32::from(*k)),
+            };
+            of.push(arg);
+        }
+        let mut tags = Vec::new();
+        for arg in &of {
+            tags.push(match self.is_of(*arg)? {
+                Is::Number(tag) => Some(tag),
+                _ => None,
+            });
+        }
+        // What the function gives of one is an int, or a float, whatever that is.
+        let floats_first = [value::FLOAT, value::INT];
+        let ints_first = [value::INT, value::FLOAT];
+        let first = match does {
+            Number::Int | Number::Floor | Number::Ceil | Number::Round => floats_first,
+            _ => ints_first,
+        };
+        let mut others = false;
+        for arg in &of {
+            others |= matches!(self.is_of(*arg)?, Is::Another(_));
+        }
+        let all: Vec<(Of, u8)> = of.iter().map(|arg| (*arg, first[0])).collect();
+        let is_known = tags.iter().all(Option::is_some);
+        let what = match &of[..] {
+            _ if others => return self.by_the_runtime(b, d),
+            _ if !is_known && self.goes_on_with(b, d.pc, &all)? => {
+                let mut values = Vec::new();
+                for (arg, tag) in all {
+                    values.push(self.get(b, d.pc, arg, tag)?);
+                }
+                self.number_of(b, d.pc, does, &values)?
+            }
+            _ if !is_known => {
+                let pc = d.pc;
+                self.of_either(b, d, &of, first, |w, b, x| w.number_of(b, pc, does, x))?
+            }
+            _ => {
+                let mixed = tags.iter().any(|tag| *tag != tags[0]);
+                if mixed && matches!(does, Number::Min | Number::Max) {
+                    return self.by_the_runtime(b, d);
+                }
+                let mut values = Vec::new();
+                for (arg, tag) in of.iter().zip(&tags) {
+                    let tag = tag.ok_or("a number of no kind")?;
+                    values.push(self.get(b, d.pc, *arg, tag)?);
+                }
+                self.number_of(b, d.pc, does, &values)?
+            }
+        };
+        self.gives(b, d, what);
+        Ok(())
+    }
+
+    /// What `gives` says of operands that may be all ints or all floats, the first
+    /// of these kinds first. Of anything else it is the runtime's.
+    pub(super) fn of_either(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        of: &[Of],
+        [first, second]: [u8; 2],
+        gives: impl Fn(&mut Self, &mut Builder, &[What]) -> Made<What>,
+    ) -> Made<What> {
+        let mut parts = Vec::new();
+        for x in of {
+            let x = self.whole_of(b, *x)?;
+            parts.push(self.parts(b, x));
+        }
+        let to = (b.declare_var(types::I8), b.declare_var(types::I64));
+        let [ours, rest, others, miss, on] = [(); 5].map(|()| b.create_block());
+        for aside in [rest, others, miss] {
+            b.set_cold_block(aside);
+        }
+        if b.is_cold() {
+            b.set_cold_block(ours);
+            b.set_cold_block(on);
+        }
+        let all_are = |b: &mut Builder, tag: u8| {
+            let mut all: Option<Value> = None;
+            for (is, _) in &parts {
+                let one = b.ins().icmp_imm_s(IntCC::Equal, *is, i64::from(tag));
+                all = Some(match all {
+                    None => one,
+                    Some(so_far) => b.ins().band(so_far, one),
+                });
+            }
+            all.ok_or("a number of nothing")
+        };
+        let is = all_are(b, first)?;
+        b.ins().brif(is, ours, rest);
+        b.switch_to_block(rest);
+        let is = all_are(b, second)?;
+        b.ins().brif(is, others, miss);
+        let mut kinds = Vec::new();
+        for (way, tag) in [(ours, first), (others, second)] {
+            b.switch_to_block(way);
+            let mut values = Vec::new();
+            for (_, bits) in &parts {
+                let v = narrowed(b, tag, *bits);
+                values.push(What::of(tag, v));
+            }
+            let what = gives(self, b, &values)?;
+            kinds.push(what.tag());
+            let (tag, bits) = self.parts(b, what);
+            b.def_var(to.0, tag);
+            b.def_var(to.1, bits);
+            b.ins().jump(on, &[]);
+        }
+        b.switch_to_block(miss);
+        // Where both ways give one kind, so does the runtime.
+        let same = kinds[0].filter(|tag| kinds[1] == Some(*tag));
+        self.aside_gives(b, d, to, same)?;
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let (tag, bits) = (b.use_var(to.0), b.use_var(to.1));
+        Ok(match same {
+            None => What::Any(tag, bits),
+            Some(is) => {
+                let v = narrowed(b, is, bits);
+                What::of(is, v)
+            }
+        })
+    }
+
+    /// The number with the other sign: the body leaves at `pc` where there is none.
+    pub(super) fn negated(&mut self, b: &mut Builder, pc: u32, x: What) -> Made<What> {
+        Ok(match x {
+            What::Int(v) => {
+                let zero = self.int(b, 0);
+                let (v, over) = b.ins().ssub_overflow(zero, v);
+                self.leave_if(b, over, pc, false);
+                What::Int(v)
+            }
+            What::Float(v) => What::Float(b.ins().fneg(v)),
+            _ => return Err("the negation of no number".to_string()),
+        })
+    }
+
+    /// What the function gives of numbers whose kinds are known: the body leaves at
+    /// `pc` where it raises.
+    fn number_of(&mut self, b: &mut Builder, pc: u32, does: Number, of: &[What]) -> Made<What> {
+        Ok(match (does, of) {
+            (Number::Float, [x]) => What::Float(self.float(b, *x)?),
+            (Number::Sqrt, [x]) => {
+                let x = self.float(b, *x)?;
+                let zero = b.ins().f64const(0.0);
+                let below = b.ins().fcmp(FloatCC::LessThan, x, zero);
+                self.leave_if(b, below, pc, false);
+                What::Float(b.ins().sqrt(x))
+            }
+            (Number::Int | Number::Floor | Number::Ceil | Number::Round, [x @ What::Int(_)]) => *x,
+            (Number::Int | Number::Floor | Number::Ceil | Number::Round, [What::Float(x)]) => {
+                What::Int(self.rounded(b, pc, does, *x))
+            }
+            (Number::Abs, [What::Int(x)]) => {
+                let zero = self.int(b, 0);
+                let (other, over) = b.ins().ssub_overflow(zero, *x);
+                self.leave_if(b, over, pc, false);
+                let below = b.ins().icmp_imm_s(IntCC::SignedLessThan, *x, 0);
+                What::Int(b.ins().select(below, other, *x))
+            }
+            (Number::Abs, [What::Float(x)]) => {
+                // The sign is the first bit.
+                let bits = b.ins().bitcast(types::I64, *x);
+                let all = b.ins().iconst(types::I64, i64::MAX);
+                let bits = b.ins().band(bits, all);
+                What::Float(b.ins().bitcast(types::F64, bits))
+            }
+            // The first one, unless the second is less, or more: so of two that
+            // can't be told apart, and beside a NaN, it is the first.
+            (Number::Min | Number::Max, [What::Int(x), What::Int(y)]) => {
+                let how = match does {
+                    Number::Min => IntCC::SignedLessThan,
+                    _ => IntCC::SignedGreaterThan,
+                };
+                let second = b.ins().icmp(how, *y, *x);
+                What::Int(b.ins().select(second, *y, *x))
+            }
+            (Number::Min | Number::Max, [What::Float(x), What::Float(y)]) => {
+                let how = match does {
+                    Number::Min => FloatCC::LessThan,
+                    _ => FloatCC::GreaterThan,
+                };
+                let second = b.ins().fcmp(how, *y, *x);
+                What::Float(b.ins().select(second, *y, *x))
+            }
+            (Number::Clamp, [What::Int(x), What::Int(low), What::Int(high)]) => {
+                let none = b.ins().icmp(IntCC::SignedGreaterThan, *low, *high);
+                self.leave_if(b, none, pc, false);
+                let under = b.ins().icmp(IntCC::SignedLessThan, *x, *low);
+                let x = b.ins().select(under, *low, *x);
+                let over = b.ins().icmp(IntCC::SignedGreaterThan, x, *high);
+                What::Int(b.ins().select(over, *high, x))
+            }
+            (Number::Clamp, [x, low, high]) => {
+                let (x, low) = (self.float(b, *x)?, self.float(b, *low)?);
+                let high = self.float(b, *high)?;
+                // A bound that is a NaN is no bound either.
+                let is_range = b.ins().fcmp(FloatCC::LessThanOrEqual, low, high);
+                let none = b.ins().bxor_imm_s(is_range, 1);
+                self.leave_if(b, none, pc, false);
+                let under = b.ins().fcmp(FloatCC::LessThan, x, low);
+                let x = b.ins().select(under, low, x);
+                let over = b.ins().fcmp(FloatCC::GreaterThan, x, high);
+                What::Float(b.ins().select(over, high, x))
+            }
+            _ => return Err(format!("{does:?} of {} arguments", of.len())),
+        })
+    }
+
+    /// The float `x` as the int `does` makes of it: the body leaves at `pc` where
+    /// there is none.
+    fn rounded(&mut self, b: &mut Builder, pc: u32, does: Number, x: Value) -> Value {
+        const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
+        let (low, high) = (b.ins().f64const(-TWO_TO_63), b.ins().f64const(TWO_TO_63));
+        for (how, bound) in [(FloatCC::GreaterThan, low), (FloatCC::LessThan, high)] {
+            let is = b.ins().fcmp(how, x, bound);
+            let not = b.ins().bxor_imm_s(is, 1);
+            self.leave_if(b, not, pc, false);
+        }
+        let cut = b.ins().fcvt_to_sint(x);
+        if does == Number::Int {
+            return cut;
+        }
+        let back = b.ins().fcvt_from_sint(cut);
+        let one_if = |b: &mut Builder, how: FloatCC, x: Value, y: Value| {
+            let is = b.ins().fcmp(how, x, y);
+            b.ins().uextend(types::I64, is)
+        };
+        match does {
+            Number::Floor => {
+                let past = one_if(b, FloatCC::GreaterThan, back, x);
+                b.ins().isub(cut, past)
+            }
+            Number::Ceil => {
+                let short = one_if(b, FloatCC::LessThan, back, x);
+                b.ins().iadd(cut, short)
+            }
+            // The half goes away from zero. What was cut off is exact.
+            _ => {
+                let rest = b.ins().fsub(x, back);
+                let (half, other) = (b.ins().f64const(0.5), b.ins().f64const(-0.5));
+                let up = one_if(b, FloatCC::GreaterThanOrEqual, rest, half);
+                let down = one_if(b, FloatCC::LessThanOrEqual, rest, other);
+                let more = b.ins().iadd(cut, up);
+                b.ins().isub(more, down)
+            }
+        }
+    }
+}

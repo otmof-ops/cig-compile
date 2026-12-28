@@ -382,7 +382,13 @@ fn a_function_that_holds_an_instruction_the_generator_declines_gets_no_body() {
         assert_eq!(out.report[1].code_bytes, known.report[1].code_bytes);
         // Under every rule that weighs anything, and in every mode.
         for rule in [Rule::Loops, Rule::Every] {
-            for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            for mode in [
+                Mode::Promoted,
+                Mode::Frame,
+                Mode::Checked,
+                Mode::Walked,
+                Mode::WalkedAudited,
+            ] {
                 let out = bodies_declining(&m, rule, arch, mode, &[Op::CALLF]).expect("bodies");
                 assert!(out.bodies.iter().all(|b| b.func != 0), "{rule:?} {mode:?}");
                 assert!(out.report[0].why.contains("`callf` at pc 27"));
@@ -1727,7 +1733,13 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
                 },
             ),
         ] {
-            for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+            for mode in [
+                Mode::Promoted,
+                Mode::Frame,
+                Mode::Checked,
+                Mode::Walked,
+                Mode::WalkedAudited,
+            ] {
                 assert_eq!(
                     bodies_from(&m, Rule::Every, arch, mode, Some(&p))
                         .unwrap()
@@ -1752,11 +1764,127 @@ fn a_profile_changes_the_code_of_a_site_it_gives_a_guess_and_of_no_other() {
     // has two proven ints, and a record of it changes nothing, whatever
     // it says.
     let m = sum_loop();
-    let plain = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
-    for seen in [operands(int, int), operands(float, float)] {
-        let p = profile_of(0, vec![(6, seen)]);
-        let from = bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&p)).unwrap();
-        assert_eq!(from.code, plain.code);
+    for mode in [Mode::Promoted, Mode::Walked] {
+        let of = |p: Option<&Profile>| bodies_from(&m, Rule::Loops, Arch::X86_64, mode, p).unwrap();
+        let plain = of(None);
+        for seen in [operands(int, int), operands(float, float)] {
+            let p = profile_of(0, vec![(6, seen)]);
+            assert_eq!(of(Some(&p)).code, plain.code, "{mode:?}");
+        }
+    }
+}
+
+/// Two registers that hold one value, read by a loop and behind it. The records may say
+/// anything of each site, and of one value two things that can't both be so. The
+/// function has a body all the same, and one that keeps the IR's laws.
+///
+/// ```text
+///  1 mov R2, R0
+///  2 ltj R2, R1 -> 4    somebody looks at it
+///  3 jmp -> 4
+///  4 loadint R4, 0      the window: start,
+///  5 loadint R5, 3        limit,
+///  6 loadint R6, 1        step
+///  7 forprep R4 -> 12
+///  8 steps 1, 1         <- the loop
+///  9 add R8, R0, R7
+/// 10 add R9, R2, R7
+/// 11 forloop R4 -> 8
+/// 12 mul R3, R0, R1
+/// 13 sub R3, R2, R3
+/// 14 ret R3
+/// ```
+#[test]
+fn one_value_is_of_one_kind_whatever_is_said_of_its_registers() {
+    let code = vec![
+        steps(0, 1),
+        Instr::abc(Op::MOV, 2, 0, 0),
+        Instr::abc(Op::LTJ, 2, 1, 1),
+        Instr::asbx(Op::JMP, 0, 0),
+        Instr::asbx(Op::LOADINT, 4, 0),
+        Instr::asbx(Op::LOADINT, 5, 3),
+        Instr::asbx(Op::LOADINT, 6, 1),
+        Instr::asbx(Op::FORPREP, 4, 4),
+        steps(1, 1),
+        Instr::abc(Op::ADD, 8, 0, 7),
+        Instr::abc(Op::ADD, 9, 2, 7),
+        Instr::asbx(Op::FORLOOP, 4, -4),
+        Instr::abc(Op::MUL, 3, 0, 1),
+        Instr::abc(Op::SUB, 3, 2, 3),
+        Instr::abc(Op::RET, 3, 0, 0),
+    ];
+    let m = with_child(function(10, 2, code));
+    let said = [TagSet::INT, TagSet::FLOAT, TagSet::NULL];
+    // What is said of the two registers at the five places that read one of them.
+    for n in 0..said.len().pow(5) {
+        let of = |place: u32| said[n / said.len().pow(place) % said.len()];
+        let sites = vec![
+            (2, operands(of(0), TagSet::INT)),
+            (9, operands(of(1), TagSet::INT)),
+            (10, operands(of(2), TagSet::INT)),
+            (12, operands(of(3), TagSet::INT)),
+            (13, operands(of(4), TagSet::FLOAT)),
+        ];
+        let p = profile_of(1, sites);
+        for to in EACH.into_iter().filter(|to| to.by == BackEnd::Flint) {
+            let made = bodies_from(&m, Rule::Every, to, Mode::WalkedAudited, Some(&p)).unwrap();
+            let f = made.report.iter().find(|f| f.func == 1).expect("a report");
+            assert!(f.compiled, "{to:?}, {n}: {}", f.why);
+        }
+    }
+}
+
+/// The walk has a value for everything an instruction makes, and the frame a word for
+/// each value that another block reads, as a way out does that writes the registers.
+/// Nine hundred sums that may each be too large for an int are more than a body's
+/// frame has words, so the function is made the other way, where a register has one
+/// word whatever is written to it.
+#[test]
+fn a_function_whose_values_have_no_room_is_made_the_other_way() {
+    let last = 9;
+    let mut code = vec![steps(0, 1)];
+    code.extend((1..=last).map(|r| Instr::abc(Op::MULK, r, 0, 0)));
+    for n in 0..100_u32 {
+        let other = |r: u8| 1 + ((u32::from(r) * 7 + n) % u32::from(last)) as u8;
+        code.extend((1..=last).map(|r| Instr::abc(Op::ADD, r, r, other(r))));
+    }
+    code.extend((2..=last).map(|r| Instr::abc(Op::ADD, 1, 1, r)));
+    code.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(u32::from(last) + 1, 1, code);
+    f.constants = vec![Constant::Int(3)];
+    let m = with_child(f);
+    for to in EACH.into_iter().filter(|to| to.by == BackEnd::Flint) {
+        let made = bodies_as(&m, Rule::Every, to, Mode::Walked).unwrap();
+        let f = made.report.iter().find(|f| f.func == 1).expect("a report");
+        assert!(f.compiled, "{to:?}: {}", f.why);
+    }
+}
+
+/// Each sum may be too large for an int, and the way out from there writes all sixty
+/// registers to the frame. A thousand sums make that a body nobody wants to wait for,
+/// so the walk gives it up, and the code is what the other way makes.
+#[test]
+fn a_function_that_takes_too_many_steps_is_made_the_other_way() {
+    let last = 60;
+    let mut code = vec![steps(0, 1)];
+    code.extend((1..=last).map(|r| Instr::abc(Op::MULK, r, 0, 0)));
+    for n in 0..17_u32 {
+        let other = |r: u8| 1 + ((u32::from(r) * 7 + n) % u32::from(last)) as u8;
+        code.extend((1..=last).map(|r| Instr::abc(Op::ADD, r, r, other(r))));
+    }
+    code.extend((2..=last).map(|r| Instr::abc(Op::ADD, 1, 1, r)));
+    code.push(Instr::abc(Op::RET, 1, 0, 0));
+    let mut f = function(u32::from(last) + 1, 1, code);
+    f.constants = vec![Constant::Int(3)];
+    let m = with_child(f);
+    for to in EACH.into_iter().filter(|to| to.by == BackEnd::Flint) {
+        let bytes = |mode| {
+            let made = bodies_as(&m, Rule::Every, to, mode).unwrap();
+            let f = made.report.iter().find(|f| f.func == 1).expect("a report");
+            assert!(f.compiled, "{to:?}: {}", f.why);
+            f.code_bytes
+        };
+        assert_eq!(bytes(Mode::Walked), bytes(Mode::Promoted), "{to:?}");
     }
 }
 
@@ -1920,7 +2048,20 @@ fn a_profile_holds_the_registers_whose_readers_saw_one_holdable_tag() {
 #[test]
 fn in_a_body_that_holds_a_guess_a_native_loops_first_pc_is_a_resume_point() {
     let m = work_then_a_loop();
-    let plain = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+    for mode in [Mode::Promoted, Mode::Walked, Mode::WalkedAudited] {
+        its_resume_points(&m, mode);
+    }
+    // The modes that hold no register leave them alone.
+    let floats = profile_of(1, vec![(46, operands(TagSet::FLOAT, TagSet::FLOAT))]);
+    for mode in [Mode::Frame, Mode::Checked] {
+        let from = bodies_from(&m, Rule::Loops, Arch::X86_64, mode, Some(&floats)).expect("bodies");
+        assert_eq!(from.bodies[0].resumes, vec![0], "{mode:?}");
+    }
+}
+
+fn its_resume_points(m: &Module, mode: Mode) {
+    let of = |p: Option<&Profile>| bodies_from(m, Rule::Loops, Arch::X86_64, mode, p);
+    let plain = of(None).expect("bodies");
     assert_eq!(plain.bodies.len(), 1);
     assert_eq!(plain.bodies[0].func, 1);
     assert_eq!(
@@ -1929,30 +2070,19 @@ fn in_a_body_that_holds_a_guess_a_native_loops_first_pc_is_a_resume_point() {
         "native from its first instruction into the loop: no way back in"
     );
     let floats = profile_of(1, vec![(46, operands(TagSet::FLOAT, TagSet::FLOAT))]);
-    let held =
-        bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, Some(&floats)).expect("bodies");
+    let held = of(Some(&floats)).expect("bodies");
     assert_eq!(held.bodies[0].resumes, vec![0, 45], "the loop's first pc");
     assert_eq!(
         held.report[1].inline, plain.report[1].inline,
         "the same plan"
     );
     // A record that holds nothing (two strings were multiplied: no
-    // machine register holds one) leaves the resume points alone, and
-    // so do the modes that hold no register.
+    // machine register holds one) leaves the resume points alone.
     let strings = profile_of(1, vec![(46, operands(TagSet::STR, TagSet::STR))]);
-    let from = bodies_from(
-        &m,
-        Rule::Loops,
-        Arch::X86_64,
-        Mode::Promoted,
-        Some(&strings),
-    )
-    .expect("bodies");
+    let from = of(Some(&strings)).expect("bodies");
     assert_eq!(from.bodies[0].resumes, vec![0]);
-    assert_eq!(from.code, plain.code);
-    for mode in [Mode::Frame, Mode::Checked] {
-        let from = bodies_from(&m, Rule::Loops, Arch::X86_64, mode, Some(&floats)).expect("bodies");
-        assert_eq!(from.bodies[0].resumes, vec![0], "{mode:?}");
+    if mode == Mode::Promoted {
+        assert_eq!(from.code, plain.code);
     }
 }
 
@@ -1978,53 +2108,53 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
-        (1230, 2_839_465_969_710_930_901),
-        (1080, 12_443_645_271_558_936_142),
+        (1235, 7_002_841_451_030_281_460),
+        (1088, 1_491_744_304_360_669_358),
     ),
     (
         "mod",
-        (981, 10_606_389_079_300_171_980),
-        (836, 4_539_952_487_397_991_261),
+        (989, 2_325_231_402_848_304_604),
+        (844, 3_549_433_570_093_182_898),
     ),
     (
         "eq",
-        (1391, 5_817_218_699_752_584_711),
-        (1256, 15_126_724_012_007_918_438),
+        (1386, 4_566_013_348_345_878_045),
+        (1252, 7_932_663_744_477_731_509),
     ),
     (
         "lt",
-        (1199, 17_412_432_360_321_627_622),
-        (1032, 9_955_288_300_948_791_852),
+        (1194, 10_499_988_964_693_642_231),
+        (1028, 16_899_485_003_581_833_828),
     ),
     (
         "addk",
-        (1125, 4_951_200_074_665_717_369),
-        (980, 2_782_510_563_048_883_584),
+        (1125, 5_871_133_189_171_918_003),
+        (988, 17_137_469_103_906_066_920),
     ),
     (
         "neg",
-        (1069, 756_279_812_889_359_694),
-        (928, 10_883_600_133_481_920_452),
+        (1077, 15_223_197_936_358_828_595),
+        (936, 16_224_132_265_260_101_620),
     ),
     (
         "ltj",
-        (1594, 17_050_948_073_148_339_180),
-        (1432, 2_295_567_317_954_255_108),
+        (1584, 7_115_496_508_257_678_894),
+        (1428, 13_230_759_180_358_544_147),
     ),
     (
         "nej",
-        (1838, 5_129_518_894_519_099_744),
-        (1668, 10_098_165_306_118_896_812),
+        (1823, 3_114_292_405_888_203_727),
+        (1664, 7_957_358_584_679_765_389),
     ),
     (
         "read",
-        (1047, 9_837_908_848_354_089_842),
-        (920, 10_816_408_560_714_726_546),
+        (1052, 2_390_529_874_045_036_877),
+        (924, 7_759_759_059_658_967_986),
     ),
     (
         "write",
-        (883, 17_340_413_223_609_215_443),
-        (808, 15_313_666_225_344_880_652),
+        (883, 2_149_627_477_874_728_238),
+        (812, 15_194_514_747_082_191_551),
     ),
 ];
 
@@ -2071,7 +2201,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.6.0";
+const GENERATOR: &str = "0.7.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2080,10 +2210,10 @@ const GENERATOR: &str = "0.6.0";
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 4] = [
-    (1133, 9_839_628_365_637_187_118),
-    (1008, 11_958_987_365_882_027_940),
-    (864, 3_541_299_833_411_959_700),
-    (924, 695_132_379_304_227_086),
+    (1133, 16_655_345_328_232_079_388),
+    (1008, 17_632_877_426_098_510_101),
+    (832, 16_991_135_706_766_660_272),
+    (908, 12_380_111_628_668_959_033),
 ];
 
 #[test]
@@ -2117,10 +2247,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1364, 2_405_438_510_268_368_027),
-    (1204, 14_335_697_757_238_050_759),
-    (1120, 3_952_662_237_611_746_647),
-    (1268, 5_348_249_574_654_687_042),
+    (1692, 1_228_581_824_609_330_634),
+    (1580, 14_042_641_241_610_927_693),
+    (1440, 4_022_638_223_532_420_211),
+    (1628, 11_899_860_733_833_950_171),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2494,6 +2624,10 @@ mod runs {
             // SAFETY: both are records of the one run.
             let above = unsafe { ctx.top.offset_from(own) };
             self.carry_calls.push((stop, above as usize));
+            // What runs on the way may change a list, and need more registers.
+            self.move_list();
+            self.move_registers(ctx);
+            let frame = self.own.map_or(frame, |(_, frame)| frame);
             (ctx.top, ctx.frame) = (own, frame);
             self.stand(ctx);
             assert!(
@@ -2845,8 +2979,14 @@ mod runs {
             .position(|p| *p == pc)
             .unwrap_or_else(|| panic!("pc {pc} is no resume point of {:?}", rows[0].resumes));
         let mut ctx = Context::new(steps, depth);
-        ctx.frame = frame.as_mut_ptr().cast();
-        host.frame = Some((frame.as_mut_ptr(), frame.len()));
+        // The calls in place have their registers above the function's own, where
+        // the VM's stack goes on.
+        let own = frame.len();
+        let take = |reg: &mut Value| std::mem::replace(reg, Value::Null);
+        let mut stack: Vec<Value> = frame.iter_mut().map(take).collect();
+        stack.resize(own + 64, Value::Null);
+        ctx.frame = stack.as_mut_ptr().cast();
+        host.frame = Some((stack.as_mut_ptr(), own));
         // A cell for every pc a test's function can have.
         if host.sites.len() < 256 {
             host.sites.resize(256, 0);
@@ -2868,10 +3008,13 @@ mod runs {
         records[0].marks = HERE;
         let records = records.as_mut_ptr_range();
         (ctx.top, ctx.top_end) = (records.start, records.end);
-        ctx.regs_end = frame.as_ptr_range().end.cast();
+        ctx.regs_end = stack[..own].as_ptr_range().end.cast();
         let stop = code
             .enter(0, at as u32, &mut ctx, host)
             .expect("a body and a resume point it has");
+        for (reg, value) in frame.iter_mut().zip(stack) {
+            *reg = value;
+        }
         (stop, ctx)
     }
 
@@ -2886,7 +3029,13 @@ mod runs {
     #[test]
     fn a_small_function_is_written_where_a_loop_calls_it() {
         let m = loop_that_calls(add());
-        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Frame,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             for rule in [Rule::Loops, Rule::Every] {
                 let (code, rows) = load(&m, rule, mode);
                 let mut frame = at_the_call(0, 0);
@@ -3218,7 +3367,13 @@ mod runs {
     #[test]
     fn a_function_on_a_list_is_written_where_a_loop_calls_it() {
         let m = loop_that_gives(element());
-        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Frame,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             for rule in [Rule::Loops, Rule::Every] {
                 let (code, rows) = load(&m, rule, mode);
                 let placed = cig_native::Placed {
@@ -3615,7 +3770,12 @@ mod runs {
             Instr::asbx(Op::FORLOOP, 6, -3),
             Instr::abc(Op::RET, 0, 0, 0),
         ]);
-        for mode in [Mode::Promoted, Mode::Audited] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&m, Rule::Every, mode);
             assert!(rows[0].resumes.contains(&9), "{:?}", rows[0].resumes);
             assert_eq!(rows[0].calls.len(), 1);
@@ -4189,7 +4349,14 @@ mod runs {
 
     #[test]
     fn a_loop_runs_to_its_end_in_machine_code_and_the_frame_has_what_is_read_after() {
-        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&sum_loop(), Rule::Loops, mode);
             let mut frame = at_the_loop(0, 0);
             let mut host = Recording::default();
@@ -4208,8 +4375,8 @@ mod runs {
             // Nobody reads the loop's variable after it: a body that holds
             // it in a machine register does not store it.
             let last = match mode {
-                Mode::Promoted | Mode::Audited => "0",
                 Mode::Frame | Mode::Checked => "9",
+                _ => "0",
             };
             assert_eq!(frame[4].repr(), last, "{mode:?}");
         }
@@ -4526,7 +4693,12 @@ mod runs {
             matches!(frame[6], Value::Int(1)),
             "the argument is in the frame"
         );
-        for mode in [Mode::Promoted, Mode::Frame] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&work_and_callf(), Rule::Every, mode);
             let mut frame = calling(0, 1, Value::Null);
             let mut host = Recording {
@@ -4783,7 +4955,13 @@ mod runs {
 
     #[test]
     fn a_loops_items_are_read_where_they_lie() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&count_true(), Rule::Loops, mode);
             let items = list_of(vec![
                 Value::bool(true),
@@ -4807,11 +4985,14 @@ mod runs {
             // The walk's place is not read once the loop has run out of
             // items: a body that holds it does not store it.
             let place = match mode {
-                Mode::Promoted => "0",
+                Mode::Promoted | Mode::Walked | Mode::WalkedAudited => "0",
                 _ => "5",
             };
             assert_eq!(frame[4].repr(), place, "{mode:?}");
-            assert_eq!(frame[5].repr(), "0.5", "{mode:?}: the last item");
+            // Nor is the last item, which a body made from a picture never had there.
+            if !matches!(mode, Mode::Walked | Mode::WalkedAudited) {
+                assert_eq!(frame[5].repr(), "0.5", "{mode:?}: the last item");
+            }
             assert_eq!(ctx.steps_left, 995, "{mode:?}: a step a turn");
         }
     }
@@ -5211,7 +5392,13 @@ mod runs {
 
     #[test]
     fn a_list_of_numbers_is_read_where_it_lies() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&sum_list(), Rule::Loops, mode);
             let mut frame = summing(list_of(ints(&[10, 20, 30, 40])), 0, 0);
             let mut host = Recording::default();
@@ -5284,7 +5471,13 @@ mod runs {
             Instr::abc(Op::RET, 0, 0, 0),
         ];
         let m = module(function(3, 2, read));
-        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Frame,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&m, Rule::Every, mode);
             let inner = list_of(ints(&[7, 8]));
             let outer = list_of(vec![Value::Int(1), inner.clone()]);
@@ -5378,7 +5571,13 @@ mod runs {
                 Value::Null,
             ]
         };
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&fill_list(), Rule::Loops, mode);
             let mut frame = filling(list_of(vec![
                 Value::Null,
@@ -5488,7 +5687,14 @@ mod runs {
             Instr::abc(Op::MAPOF, 5, 0, 0),
         ] {
             let said = form.op().expect("an opcode");
-            for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+            for mode in [
+                Mode::Promoted,
+                Mode::Audited,
+                Mode::Frame,
+                Mode::Checked,
+                Mode::Walked,
+                Mode::WalkedAudited,
+            ] {
                 let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
                 let mut frame = vec![Value::Null; 6];
                 let made = |n: i64| (1, Some((5, Value::Str(format!("made {n}").into()))));
@@ -5633,7 +5839,12 @@ mod runs {
                 Instr::asbx(Op::LOADINT, 2, 1),
             ]
         };
-        for mode in [Mode::Promoted, Mode::Audited] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             // A turn is taken: the loop's variable R3 is 0 after it, and
             // its place had 99 from the question before.
             let mut turn = window(0);
@@ -5750,7 +5961,13 @@ mod runs {
         );
         f.lists = vec![vec![Operand::Reg(6)]];
         let m = module(f);
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&m, Rule::Every, mode);
             let mut frame = vec![Value::Null; 7];
             let mut host = Recording {
@@ -5938,7 +6155,14 @@ mod runs {
     fn a_check_of_a_type_by_its_name_is_a_compare_of_the_tag() {
         for name in NAMES {
             for (shape, m, said) in checks_of(name) {
-                for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                for mode in [
+                    Mode::Promoted,
+                    Mode::Audited,
+                    Mode::Frame,
+                    Mode::Checked,
+                    Mode::Walked,
+                    Mode::WalkedAudited,
+                ] {
                     let (code, rows) = load(&m, Rule::Every, mode);
                     for v in of_each_kind() {
                         let is = v.type_name() == name;
@@ -5993,7 +6217,14 @@ mod runs {
                 f.constants = vec![Constant::Str(name.into()), Constant::Float(1.5)];
                 f.lists = vec![vec![Operand::Reg(0)]];
                 let m = module(f);
-                for mode in [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked] {
+                for mode in [
+                    Mode::Promoted,
+                    Mode::Audited,
+                    Mode::Frame,
+                    Mode::Checked,
+                    Mode::Walked,
+                    Mode::WalkedAudited,
+                ] {
                     let (code, rows) = load(&m, Rule::Every, mode);
                     let mut frame = vec![Value::Null; 4];
                     let mut host = Recording::default();
@@ -6065,7 +6296,13 @@ mod runs {
         };
         for (name, total) in [("int", 45), ("float", 0), ("number", 0)] {
             let m = loop_that_calls(callee(name));
-            for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+            for mode in [
+                Mode::Promoted,
+                Mode::Audited,
+                Mode::Frame,
+                Mode::Walked,
+                Mode::WalkedAudited,
+            ] {
                 let (code, rows) = load(&m, Rule::Loops, mode);
                 let mut frame = at_the_call(0, 0);
                 let mut host = Recording::default();
@@ -6147,7 +6384,13 @@ mod runs {
     #[test]
     fn a_function_with_a_check_is_written_where_a_loop_calls_it() {
         let m = loop_that_calls(checked_add("int"));
-        for mode in [Mode::Promoted, Mode::Audited, Mode::Frame] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Audited,
+            Mode::Frame,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             for rule in [Rule::Loops, Rule::Every] {
                 let (code, rows) = load(&m, rule, mode);
                 let mut frame = at_the_call(0, 0);
@@ -6338,9 +6581,42 @@ mod runs {
         cig_native::layout::field_cell(shape, place * entry, place)
     }
 
+    /// What the runtime doesn't do that way is the bytecode's, and counts as a guess
+    /// that failed: a body that comes to one in every turn is given up for it. An error
+    /// doesn't count.
+    #[test]
+    fn what_the_runtime_leaves_to_the_bytecode_counts_against_the_body() {
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&sum_fields(), Rule::Loops, mode);
+            for (answer, stops) in [(0, Stop::At(8)), (2, Stop::Raised(8))] {
+                // A map without a `y`.
+                let m = record(&[("x", Value::float(2.5))]);
+                let mut sites = vec![0; 256];
+                sites[6] = found(shape_of(&m), 0);
+                let mut host = Recording {
+                    sites,
+                    quick_returns: vec![(answer, None)],
+                    ..Recording::default()
+                };
+                let mut frame = summing_fields(m, Value::Int(0), 0);
+                let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+                assert_eq!(stop, stops, "{mode:?}");
+                assert_eq!(host.quick_calls, [8], "{mode:?}: the `setfield`");
+                let counts = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+                assert_eq!(counts, answer == 0, "{mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_field_is_read_and_written_where_it_lies_once_its_site_knows_the_maps_shape() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&sum_fields(), Rule::Loops, mode);
             let m = record(&[("x", Value::float(2.5)), ("y", Value::Int(0))]);
             let shape = shape_of(&m);
@@ -6496,7 +6772,7 @@ mod runs {
     /// it, so each one is the runtime's, and an audited body goes on.
     #[test]
     fn an_object_with_no_field_is_no_defect() {
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, rows) = load(&sum_fields(), Rule::Loops, mode);
             let empty = Value::record(cigscript::shape::Entries::new());
             assert_ne!(shape_of(&empty), cigscript::shape::NONE);
@@ -6673,7 +6949,29 @@ mod runs {
         )
     }
 
-    const EACH: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+    /// The modes that make a body one instruction after the other. How often one asks
+    /// the runtime, for what, and what a register has that nobody reads any more is
+    /// said of these: a body made from a picture ([`Mode::Walked`]) does either
+    /// where it has to.
+    const ONE_BY_ONE: [Mode; 4] = [Mode::Promoted, Mode::Audited, Mode::Frame, Mode::Checked];
+
+    /// The others. They ask the runtime to do an instruction in place where the old
+    /// ones have it run that one again.
+    fn is_walked(mode: Mode) -> bool {
+        matches!(mode, Mode::Walked | Mode::WalkedAudited)
+    }
+
+    /// Those of them that call a function by its body.
+    const ONE_BY_ONE_CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
+
+    const EACH: [Mode; 6] = [
+        Mode::Promoted,
+        Mode::Audited,
+        Mode::Frame,
+        Mode::Checked,
+        Mode::Walked,
+        Mode::WalkedAudited,
+    ];
 
     #[test]
     fn a_row_is_read_and_written_where_it_lies() {
@@ -6720,7 +7018,7 @@ mod runs {
         };
         let rows = || -> Vec<Value> { (1..5).map(|x| record(&[("x", Value::Int(x))])).collect() };
         let (m, end) = over_rows(sum(6), names(&["x"]));
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let rows = rows();
             let mut host = Recording {
@@ -6739,7 +7037,7 @@ mod runs {
         work.push(Instr::abc(Op::MOV, 9, 2, 0));
         work.push(Instr::abc(Op::CALLM, 8, 1, 1));
         let (m, end) = over_rows(work, names(&["x", "push"]));
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let rows = rows();
             let mut host = Recording {
@@ -6791,7 +7089,7 @@ mod runs {
             Instr::abc(Op::NOP, 0, 0, 0),
         ]);
         let (m, end) = over_rows(work, vec![]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let said = format!("{mode:?}");
             let (code, bodies) = load(&m, Rule::Every, mode);
             let row = list_of(ints(&[1, 2, 3, 4]));
@@ -7006,6 +7304,20 @@ mod runs {
         let want = Value::float(2.0 * one).repr();
         for mode in EACH {
             for by_again in [false, true] {
+                if by_again && is_walked(mode) {
+                    // Where the runtime does nothing in place the body leaves there,
+                    // with the ten in the frame: the first turn has added each once.
+                    let (code, bodies) = load(&m, Rule::Every, mode);
+                    let (mut frame, mut host) = (vec![Value::Null; 22], Recording::default());
+                    let (stop, _) = enter(&code, &bodies, 0, &mut frame, 1_000, &mut host);
+                    assert_eq!(stop, Stop::At(minus), "{mode:?}");
+                    assert_eq!(host.quick_calls, [minus], "{mode:?}");
+                    for r in &ten {
+                        let has = Value::float(0.25 + k(*r)).repr();
+                        assert_eq!(frame[usize::from(*r)].repr(), has, "{mode:?}: R{r}");
+                    }
+                    continue;
+                }
                 let said = format!("{mode:?}, {by_again}");
                 let (code, bodies) = load(&m, Rule::Every, mode);
                 let mut host = Recording::default();
@@ -7040,7 +7352,7 @@ mod runs {
             Instr::abc(Op::MOV, 2, 7, 0),
         ];
         let (m, end) = over_rows(work, vec![]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             for (n, want) in [(Value::Int(5), "11"), (Value::float(0.5), "6.5")] {
                 let said = format!("{mode:?}, {}", n.repr());
                 let (code, bodies) = load(&m, Rule::Every, mode);
@@ -7121,7 +7433,7 @@ mod runs {
     fn what_lies_in_a_captured_list_is_reached_from_the_variable() {
         // `rows[i].x`: no register takes the list or a row.
         let (m, end, site) = of_a_captured_list(&[Instr::abc(Op::MOV, 8, 6, 0)], &[]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let said = format!("{mode:?}");
             let (code, bodies) = load(&m, Rule::Every, mode);
             let (list, rows) = rows_of_x(1..5);
@@ -7250,7 +7562,7 @@ mod runs {
     fn a_captured_variable_nobody_knows_is_the_runtimes_question() {
         let work = vec![Instr::abc(Op::GETUP, 7, 0, 0), Instr::abc(Op::ADD, 2, 2, 7)];
         let (m, end) = over_rows(work, vec![]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let mut host = Recording {
                 quick_returns: vec![(1, Some((7, Value::Int(3)))); 4],
@@ -7324,7 +7636,7 @@ mod runs {
             work.push(Instr::abc(Op::GETFIELD, 8, 7, 1));
             work.push(Instr::abc(Op::ADD, 2, 2, 8));
             let (m, end) = over_rows(work, names(&["x", "y"]));
-            for mode in EACH {
+            for mode in ONE_BY_ONE {
                 let said = format!("{why}, {mode:?}");
                 let (code, bodies) = load(&m, Rule::Every, mode);
                 let mut frame = at_rows(&list_of(vec![row.clone(), Value::Null]), 0, 3);
@@ -7374,7 +7686,7 @@ mod runs {
         let rows = list_of(vec![row.clone(), Value::Int(5)]);
         for (work, root, first) in [(by_field, whole.clone(), 7), (by_index, rows.clone(), 8)] {
             let (m, end) = over_rows(work, names(&["p", "x", "y"]));
-            for mode in EACH {
+            for mode in ONE_BY_ONE {
                 let said = format!("{mode:?} from pc {first}");
                 let (code, bodies) = load(&m, Rule::Every, mode);
                 let mut sites = knowing(&row, &[(first, 0), (first + 2, 1)]);
@@ -7522,7 +7834,7 @@ mod runs {
         work.push(Instr::abc(Op::GETFIELD, 2, 7, 0));
         work.push(Instr::abc(Op::GETFIELD, 8, 7, 1));
         let (m, end) = over_rows(work, names(&["x", "y"]));
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let mut frame = at_rows(&list_of(vec![Value::Int(5)]), 0, 3);
             let mut host = Recording {
@@ -7557,7 +7869,7 @@ mod runs {
         constants.extend(names(&["x"]));
         constants.push(Constant::Int(2));
         let (m, end) = over_rows(work, constants);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let rows = [1, 20, 300, 4000].map(|n| record(&[("x", Value::Int(n))]));
             let whole = record(&[("rows", list_of(rows.to_vec()))]);
@@ -7600,7 +7912,7 @@ mod runs {
         work.extend(index(8, 7, 9));
         work.push(Instr::abc(Op::ADD, 2, 2, 8));
         let (m, end) = over_rows(work, vec![Constant::Int(1), Constant::Int(2)]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let said = format!("{mode:?}");
             let (code, bodies) = load(&m, Rule::Every, mode);
             let grid = list_of(vec![Value::Null, list_of(ints(&[100, 20, 3]))]);
@@ -7623,7 +7935,7 @@ mod runs {
         work.extend(index(8, 7, 8));
         work.push(Instr::abc(Op::ADD, 2, 2, 8));
         let (m, end) = over_rows(work, vec![Constant::Int(1)]);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let grid = list_of([1, 20, 300, 4000].map(|n| list_of(ints(&[n]))).to_vec());
             let mut frame = at_rows(&grid, 4, 0);
@@ -7766,7 +8078,7 @@ mod runs {
         work.push(Instr::asbx(Op::LOADINT, 8, 0));
         work.extend(index(8, 7, 8));
         let (m, end) = over_rows(work, names(&["x"]));
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let row = record(&[("x", Value::Int(3))]);
             let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 0);
@@ -7803,7 +8115,7 @@ mod runs {
         let mut sites = knowing(&whole, &[(6, 0)]);
         sites[7] = found(shape_of(&p), 0);
         sites[11] = found(shape_of(&p), 1);
-        for mode in EACH {
+        for mode in ONE_BY_ONE {
             let (code, bodies) = load(&m, Rule::Every, mode);
             let mut frame = at_rows(&whole, 0, 0);
             let mut host = Recording {
@@ -8078,7 +8390,13 @@ mod runs {
 
     #[test]
     fn a_loops_scratch_registers_are_freed_once_where_it_is_entered() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&two_loops(), Rule::Loops, mode);
             // A string in each scratch register, and one in the inner
             // loop's window, which the outer loop sets before the inner
@@ -8096,7 +8414,11 @@ mod runs {
             // Each register that owned memory was freed by the runtime,
             // once, where the outer loop was entered: three turns of
             // it and six of the inner one asked for nothing more.
-            assert_eq!(host.clear_calls, [5, 6, 10], "{mode:?}");
+            // A body made from a picture has nobody read them, and leaves what
+            // lies there to whoever uses the place next.
+            let walked = is_walked(mode);
+            let freed: &[u32] = if walked { &[] } else { &[5, 6, 10] };
+            assert_eq!(host.clear_calls, freed, "{mode:?}");
             assert!(
                 host.run_calls.is_empty()
                     && host.again_calls.is_empty()
@@ -8108,6 +8430,7 @@ mod runs {
             let left = [frame[5].repr(), frame[10].repr()];
             match mode {
                 Mode::Promoted => assert_eq!(left, ["null", "null"]),
+                _ if walked => assert_eq!(left, ["\"five\"", "\"ten\""], "{mode:?}"),
                 _ => assert_eq!(left, ["1", "-1"], "{mode:?}"),
             }
         }
@@ -8157,7 +8480,13 @@ mod runs {
 
     #[test]
     fn a_body_entered_inside_a_loop_makes_its_scratch_registers_ready_there() {
-        for mode in [Mode::Promoted, Mode::Frame, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Frame,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             // With a body for every function the inner loop's start is
             // a place the VM enters at: the interpreter may have run
             // the outer loop up to there, and made nothing ready.
@@ -8176,7 +8505,13 @@ mod runs {
             // again there, was freed where the body was entered. The
             // outer loop's holds this turn's number and is read after
             // the inner loop: it was left alone.
-            assert_eq!(host.clear_calls, [10], "{mode:?}");
+            // A body made from a picture leaves both.
+            let walked = is_walked(mode);
+            let freed: &[u32] = if walked { &[] } else { &[10] };
+            assert_eq!(host.clear_calls, freed, "{mode:?}");
+            if walked {
+                assert_eq!(frame[10].repr(), "\"ten\"", "{mode:?}");
+            }
         }
     }
 
@@ -8200,14 +8535,25 @@ mod runs {
         // The pass proved `total` an int at the loop's start. A frame
         // that holds a float there is one no run of the bytecode makes:
         // a body that held it would compute with the wrong bits.
-        for mode in [Mode::Promoted, Mode::Checked] {
+        for mode in [
+            Mode::Promoted,
+            Mode::Checked,
+            Mode::Walked,
+            Mode::WalkedAudited,
+        ] {
             let (code, rows) = load(&sum_loop(), Rule::Loops, mode);
             let mut frame = at_the_loop(0, 0);
             frame[0] = Value::float(1.5);
             let mut host = Recording::default();
             let (stop, _) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+            // A body made from a picture holds what the VM brings to what it expects,
+            // proven or not, and leaves it to the VM.
+            let is_walked = matches!(mode, Mode::Walked | Mode::WalkedAudited);
             assert!(
-                matches!(stop, Stop::Defect(5) | Stop::Defect(6)),
+                match stop {
+                    Stop::At(5) => is_walked,
+                    stop => matches!(stop, Stop::Defect(5) | Stop::Defect(6)),
+                },
                 "{mode:?}: {stop:?}"
             );
             assert!(
@@ -8889,7 +9235,7 @@ mod runs {
     ) {
         for wrote in [true, false] {
             for by_again in [false, true] {
-                for mode in [Mode::Frame, Mode::Promoted, Mode::Checked] {
+                for mode in ONE_BY_ONE {
                     let said = format!("{said}, {mode:?}, {wrote}, again: {by_again}");
                     let (code, rows) = load(m, Rule::Every, mode);
                     let mut frame = frame();

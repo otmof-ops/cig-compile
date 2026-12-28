@@ -1,0 +1,681 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Where ways come together: the picture that all of them can be made to fit, and what
+//! each does for that.
+
+use super::*;
+
+impl Walk<'_> {
+    /// How what the ways to `pc` bring is kept from there on. In a loop's first
+    /// block it is also what every turn has to bring back.
+    pub(super) fn meet(&mut self, b: &mut Builder, pc: u32, ways: &[Way], turns: bool) -> Head {
+        // What the VM brings nobody looked at: it is made what the others are. So is
+        // what a second version brings to a loop.
+        let of_the_first = |way: &&Way| !way.unseen && !(turns && way.aside);
+        let mut own: Vec<&Way> = ways.iter().filter(of_the_first).collect();
+        // Another value may come to the same place, so it is a variable's.
+        let apart = turns || own.len() < ways.len();
+        if own.is_empty() {
+            own = ways.iter().filter(|way| !way.unseen).collect();
+        }
+        if own.is_empty() {
+            own = ways.iter().collect();
+        }
+        let mut writes: BTreeMap<u32, Kinds> = BTreeMap::new();
+        let mut reads: BTreeSet<u32> = BTreeSet::new();
+        if turns {
+            for d in self.turn(pc) {
+                let its = typed::writes(d);
+                for (r, _) in its.regs {
+                    let all = writes.entry(r).or_default();
+                    *all = all.or(written_by(self.g, d, r));
+                }
+                if let Some(above) = its.above {
+                    writes.extend((above..self.g.flow.reg_count).map(|r| (r, Kinds::ANY)));
+                }
+                reads.extend(typed::reads(d, self.g.f));
+            }
+        }
+        // Registers that hold the same value have one variable. It is of one kind, the
+        // first one's, whatever the guesses say of the others.
+        let mut same: Vec<(What, What, Kept)> = Vec::new();
+        let mut regs = Vec::with_capacity(self.picture.regs.len());
+        for r in 0..self.picture.regs.len() as u32 {
+            let all = || own.iter().map(|way| way.picture.regs[r as usize]);
+            let first = own[0].picture.regs[r as usize];
+            let is_written = writes.contains_key(&r);
+            let written = writes.get(&r).copied().unwrap_or_default();
+            let likely = self.meets(pc, r, &own, written);
+            // Whether its place may own memory. The way from the VM cleans up what the
+            // others don't have.
+            let owns = own.iter().any(|way| way.picture.regs[r as usize].owns);
+            if !self.is_live(pc, r) {
+                let later = is_written && (written == Kinds::default() || may_own(written));
+                let owns = owns || later;
+                regs.push((Reg { owns, ..Reg::DEAD }, Kept::Frame));
+                continue;
+            }
+            let one = all().all(|reg| reg.what == first.what);
+            let steady = one && !is_written;
+            let constant = match first.what {
+                What::Null => true,
+                What::Int(v) | What::Bool(v) | What::Float(v) => self.is_everywhere(v),
+                _ => false,
+            };
+            let zero = crate::ir::value(0);
+            let looked_at = !turns || reads.contains(&r) || is_written;
+            let (what, kept) = if steady && (constant || !apart && first.what != What::Unseen) {
+                (first.what, Kept::Same)
+            } else if steady
+                && first.what == What::Unseen
+                && (!turns || tag_of(likely).is_none() || !looked_at)
+            {
+                (What::Unseen, Kept::Frame)
+            } else {
+                let tags = || all().map(|reg| reg.what.tag());
+                let tag = match steady {
+                    true => first.what.tag().or(tag_of(likely)),
+                    false if turns => tag_of(likely),
+                    false => {
+                        let same = first.what.tag();
+                        let same = same.filter(|tag| tags().all(|x| x == Some(*tag)));
+                        same.or(tag_of(likely))
+                    }
+                };
+                // Two that nobody has looked at may be anything.
+                let seen = steady && first.what != What::Unseen;
+                let shared = same.iter().find(|(what, ..)| seen && *what == first.what);
+                let shared = shared.map(|(_, is, kept)| (*is, *kept));
+                let has = || self.has_variables(first.what).filter(|_| steady);
+                let shared = shared.or_else(|| has().map(|kept| (first.what, kept)));
+                match (shared, tag) {
+                    (Some((is, kept @ Kept::One(_))), Some(_)) => (is, kept),
+                    (Some((_, kept @ Kept::Two(..))), None) => (What::Any(zero, zero), kept),
+                    (_, Some(value::NULL)) => (What::Null, Kept::Same),
+                    (_, Some(tag)) => {
+                        let kept = Kept::One(b.declare_var(type_of(tag)));
+                        (What::of(tag, zero), kept)
+                    }
+                    (_, None) => {
+                        let two = (b.declare_var(types::I8), b.declare_var(types::I64));
+                        (What::Any(zero, zero), Kept::Two(two.0, two.1))
+                    }
+                }
+            };
+            if steady && !matches!(kept, Kept::Same | Kept::Frame) {
+                same.push((first.what, what, kept));
+            }
+            let stored =
+                what == What::Unseen || all().all(|reg| reg.stored) && !(turns && is_written);
+            // The VM's way has the value itself there, and that is read again.
+            let is_there = what.may_own() && ways.iter().any(|way| way.unseen);
+            let owns = match (stored, turns && what.may_own() || is_there) {
+                (true, _) => what.may_own(),
+                (_, true) => true,
+                _ => owns,
+            };
+            let by = match !is_written && all().all(|reg| reg.by == first.by) {
+                true => first.by,
+                false => By::Nobody,
+            };
+            let reg = Reg {
+                what,
+                stored,
+                owns,
+                likely,
+                by,
+                counted: false,
+            };
+            regs.push((reg, kept));
+        }
+        let nest = own[0].picture.nest;
+        let same = own.iter().all(|way| way.picture.nest.is == nest.is);
+        let same = same && !(turns && nest.is.is_some_and(|n| self.is_deeper_later(pc, n)));
+        let said = own.iter().all(|way| way.picture.nest.said);
+        let mut head = Head {
+            block: b.create_block(),
+            regs,
+            maps: Vec::new(),
+            lists: Vec::new(),
+            fields: Vec::new(),
+            ups: Vec::new(),
+            asked: Vec::new(),
+            known: Vec::new(),
+            nest: match nest.is.filter(|_| same) {
+                Some(n) => Nest {
+                    is: Some(n),
+                    said: said && !turns && own.len() == ways.len(),
+                },
+                None => Nest {
+                    is: None,
+                    said: true,
+                },
+            },
+        };
+        if turns {
+            self.keep_known(b, pc, &own, &writes, &mut head);
+        }
+        if apart {
+            return head;
+        }
+        // Ways that parted a moment ago: what they all know is the same values.
+        let first = &own[0].picture;
+        head.maps = first.maps.clone();
+        head.lists = first.lists.clone();
+        head.fields = first.fields.clone();
+        head.ups = first.ups.clone();
+        for way in &own[1..] {
+            let other = &way.picture;
+            head.ups.retain_mut(|up| {
+                let is = |x: &&Up| (x.up, x.at) == (up.up, up.at);
+                let Some(same) = other.ups.iter().find(is) else {
+                    return false;
+                };
+                if same.holds != up.holds {
+                    let tag = same.holds.tag().filter(|tag| up.holds.tag() == Some(*tag));
+                    up.holds = tag.map_or(Holds::Nobody, Holds::One);
+                }
+                true
+            });
+            head.maps.retain(|map| other.maps.contains(map));
+            head.lists.retain(|list| other.lists.contains(list));
+            head.fields.retain_mut(|field| {
+                let is =
+                    |x: &&Field| (x.block, x.name, x.at) == (field.block, field.name, field.at);
+                let Some(same) = other.fields.iter().find(is) else {
+                    return false;
+                };
+                if same.holds != field.holds {
+                    let tag = same
+                        .holds
+                        .tag()
+                        .filter(|tag| field.holds.tag() == Some(*tag));
+                    field.holds = tag.map_or(Holds::Nobody, Holds::One);
+                }
+                field.or_nowhere |= same.or_nowhere;
+                true
+            });
+        }
+        head
+    }
+
+    /// Whether a way back to the loop at `pc` comes from another depth of loops than
+    /// `n`, which the ways into it bring: where the loop itself says how deep it is.
+    fn is_deeper_later(&self, pc: u32, n: u32) -> bool {
+        let mut is = n;
+        self.turn(pc).any(|d| {
+            if d.op == Op::STEPS && self.g.at(d.pc).within == 0 {
+                is = d.a;
+            }
+            flow::target_of(d) == Some(pc) && is != n
+        })
+    }
+
+    /// What is known of the lists and maps that registers hold all through the
+    /// loop at `pc`, where nothing in it makes anybody forget: it has variables.
+    fn keep_known(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        own: &[&Way],
+        writes: &BTreeMap<u32, Kinds>,
+        head: &mut Head,
+    ) {
+        // Whoever runs in between may change what is known.
+        if self.turn(pc).any(|d| may_run_others(self.g.f, d)) {
+            return;
+        }
+        // The fields that the loop has something to do with, and the ones it
+        // writes; and the registers whose list or map it looks into.
+        let mut used: BTreeSet<u32> = BTreeSet::new();
+        let mut stored: BTreeSet<u32> = BTreeSet::new();
+        let mut into: BTreeSet<u32> = BTreeSet::new();
+        for d in self.turn(pc) {
+            match d.op {
+                Op::SETFIELD => {
+                    stored.insert(self.name(d.b_u));
+                    used.insert(self.name(d.b_u));
+                    into.insert(d.a);
+                }
+                Op::GETFIELD => {
+                    used.insert(self.name(d.c));
+                    into.insert(d.b_u);
+                }
+                Op::GETINDEX => {
+                    into.insert(d.b_u);
+                }
+                Op::SETINDEX => {
+                    into.insert(d.a);
+                }
+                _ => {}
+            }
+        }
+        for r in into {
+            let what = own[0].picture.regs[r as usize].what;
+            let steady = own
+                .iter()
+                .all(|way| way.picture.regs[r as usize].what == what);
+            let is = match head.regs[r as usize].0.what {
+                What::Block(is @ (value::LIST | value::MAP), _) => is,
+                _ => continue,
+            };
+            let again = |asked: &Asked| own[0].picture.regs[asked.r as usize].what == what;
+            let again = what != What::Unseen && head.asked.iter().any(again);
+            if writes.contains_key(&r) || !steady || again {
+                continue;
+            }
+            head.asked.push(Asked {
+                r,
+                is,
+                first: b.declare_var(ADDRESS),
+                other: b.declare_var(types::I64),
+            });
+            let What::Block(_, block) = what else {
+                continue;
+            };
+            for field in own[0].picture.fields.iter().filter(|x| x.block == block) {
+                let is = |x: &Field| (x.block, x.name, x.at) == (block, field.name, field.at);
+                let by_all = own.iter().all(|way| way.picture.fields.iter().any(is));
+                let nowhere = |x: &Field| is(x) && x.or_nowhere;
+                let or_nowhere = own.iter().any(|way| way.picture.fields.iter().any(nowhere));
+                if !by_all || !used.contains(&field.name) {
+                    continue;
+                }
+                let holds = own.iter().map(|way| {
+                    let of = way.picture.fields.iter().find(|x| is(x));
+                    of.map_or(Holds::Nobody, |x| x.holds)
+                });
+                let holds: Vec<Holds> = holds.collect();
+                let same = holds.iter().all(|x| *x == field.holds);
+                let likely = tag_of(self.g.reach.name(self.named(field.name)));
+                let holds = match field.holds {
+                    Holds::This(what)
+                        if same && !stored.contains(&field.name) && what.tag().is_some() =>
+                    {
+                        Holds::This(what)
+                    }
+                    _ => likely.map_or(Holds::Nobody, Holds::One),
+                };
+                let value = match holds {
+                    Holds::This(What::Null) => None,
+                    Holds::This(what) => what.tag().map(|tag| b.declare_var(type_of(tag))),
+                    _ => None,
+                };
+                head.known.push(Known {
+                    r,
+                    name: field.name,
+                    at: b.declare_var(ADDRESS),
+                    or_nowhere,
+                    holds,
+                    value,
+                });
+            }
+        }
+    }
+
+    /// Every register is of the kind that `head` has it as, which is asked for all of
+    /// them at once, or the body leaves at `pc`.
+    fn are_all(&mut self, b: &mut Builder, pc: u32, head: &Head) {
+        let mut odd: Option<Value> = None;
+        let mut seen = Vec::new();
+        for (r, (want, kept)) in (0u32..).zip(&head.regs) {
+            let (Kept::One(_), Some(tag)) = (kept, want.what.tag()) else {
+                continue;
+            };
+            let now = self.picture.regs[r as usize].what;
+            if now.tag().is_some() || now == What::Dead {
+                continue;
+            }
+            let Ok((is, bits)) = self.look(b, r) else {
+                continue;
+            };
+            let other = b.ins().bxor_imm_s(is, i64::from(tag));
+            odd = Some(match odd {
+                None => other,
+                Some(so_far) => b.ins().bor(so_far, other),
+            });
+            seen.push((r, tag, bits));
+        }
+        let Some(odd) = odd else { return };
+        let any = b.ins().icmp_imm_s(IntCC::NotEqual, odd, 0);
+        self.leave_if(b, any, pc, true);
+        for (r, tag, bits) in seen {
+            let v = narrowed(b, tag, bits);
+            self.is_seen_as(r, What::of(tag, v));
+        }
+    }
+
+    /// The end of a way to `head` at `pc`: the registers are made what its picture
+    /// says, and the block is left for it.
+    pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head) -> Made<()> {
+        self.audit(b, pc);
+        // Asking for the kind of one register says it of others with the same value.
+        let brought: Vec<What> = self.picture.regs.iter().map(|reg| reg.what).collect();
+        if b.is_cold() {
+            self.are_all(b, pc, head);
+            self.make_room(b, pc, head);
+        }
+        let mut gives: Vec<(Variable, Value)> = Vec::new();
+        for (r, (want, kept)) in (0u32..).zip(&head.regs) {
+            let now = self.picture.regs[r as usize];
+            match kept {
+                Kept::Frame => {
+                    if want.what != What::Dead {
+                        self.store(b, pc, r);
+                    }
+                }
+                Kept::Same if [now.what, brought[r as usize]].contains(&want.what) => {}
+                Kept::Same => {
+                    let tag = want.what.tag().ok_or("ways that bring different values")?;
+                    let v = self.as_one(b, pc, r, tag)?;
+                    let (is, known) = match want.what {
+                        What::Int(n) => (v, self.constants.get(&n.index()).copied()),
+                        What::Bool(n) => (v, self.others.get(&n.index()).map(|bits| *bits as i64)),
+                        What::Float(n) => (
+                            b.ins().bitcast(types::I64, v),
+                            self.others.get(&n.index()).map(|bits| *bits as i64),
+                        ),
+                        _ => (v, None),
+                    };
+                    if want.what != What::Null {
+                        let known = known.ok_or("ways that bring different values")?;
+                        let other = b.ins().icmp_imm_s(IntCC::NotEqual, is, known);
+                        self.leave_if(b, other, pc, true);
+                    }
+                }
+                Kept::One(var) => {
+                    let tag = want.what.tag().ok_or("one variable for what has two")?;
+                    gives.push((*var, self.as_one(b, pc, r, tag)?));
+                }
+                Kept::Two(tag, bits) => {
+                    let (t, v) = self.look(b, r)?;
+                    gives.extend([(*tag, t), (*bits, v)]);
+                }
+            }
+            if want.stored && want.what != What::Dead {
+                self.store(b, pc, r);
+            }
+        }
+        let owner = |w: &Self, r: u32| {
+            let wants = head.regs.get(r as usize).is_none_or(|(want, _)| want.owns);
+            !wants && w.picture.regs[r as usize].owns
+        };
+        let all: Vec<u32> = (0..head.regs.len() as u32)
+            .filter(|r| owner(self, *r))
+            .collect();
+        if b.is_cold() && all.len() > 1 && !self.picture.regs.iter().any(Reg::is_lent) {
+            // One question for all.
+            self.clean(b, all);
+        } else {
+            for r in all {
+                if owner(self, r) {
+                    self.let_go_of(b, pc, r);
+                }
+            }
+        }
+        for asked in &head.asked {
+            let What::Block(tag, block) = self.picture.regs[asked.r as usize].what else {
+                return Err("a list or a map that a loop lost".to_string());
+            };
+            let (first, other) = match tag {
+                value::MAP => {
+                    let map = self.ask_map(b, pc, block);
+                    (map.first, map.shape)
+                }
+                _ => {
+                    let list = self.ask_list(b, pc, block);
+                    (list.items, list.len)
+                }
+            };
+            gives.extend([(asked.first, first), (asked.other, other)]);
+        }
+        for known in &head.known {
+            let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
+                return Err("a map that a loop lost".to_string());
+            };
+            let (at, is) = match self.field_of(block, known.name) {
+                Some(field) => {
+                    // What isn't in hand is read from its place.
+                    let is_read = match field.holds {
+                        Holds::This(_) => false,
+                        Holds::One(_) => known.value.is_some(),
+                        Holds::Nobody => known.holds.tag().is_some(),
+                    };
+                    let field = match is_read || !known.or_nowhere {
+                        true => self.with_a_place(b, pc, field),
+                        false => field,
+                    };
+                    (field.at, field.holds)
+                }
+                None => (self.find_or_leave(b, pc, block, known.name)?, Holds::Nobody),
+            };
+            gives.push((known.at, at));
+            let Some(tag) = known.holds.tag() else {
+                continue;
+            };
+            let what = match is {
+                Holds::This(what) => Some(what),
+                _ => None,
+            };
+            if let Some(What::Any(there, _)) = what {
+                self.has_to_be(b, pc, there, tag);
+            } else if is.tag().is_none() {
+                let is = b.ins().load(types::I8, at, TAG);
+                self.has_to_be(b, pc, is, tag);
+            } else if is.tag() != Some(tag) {
+                let yes = b.ins().iconst(types::I8, 1);
+                self.leave_if(b, yes, pc, true);
+            }
+            if let Some(var) = known.value {
+                let v = match what {
+                    Some(What::Any(_, bits)) => Some(narrowed(b, tag, bits)),
+                    Some(what) if what.tag() == Some(tag) => payload(what),
+                    _ => None,
+                };
+                let v = match v {
+                    Some(v) => v,
+                    None => b.ins().load(type_of(tag), at, PAYLOAD),
+                };
+                gives.push((var, v));
+            }
+        }
+        match head.nest.is {
+            Some(n) if self.picture.nest.is.is_some_and(|is| is != n) => {
+                return Err(format!("a way to {pc} from another loop"));
+            }
+            is => {
+                if is.is_none() || head.nest.said {
+                    self.say_nest(b);
+                }
+            }
+        }
+        // Two registers have one variable where the ways that `head` was made of
+        // brought one value for both. This way may bring two.
+        let mut given: BTreeMap<usize, Value> = BTreeMap::new();
+        let mut differs: Option<Value> = None;
+        for (var, v) in &gives {
+            let first = *given.entry(var.index()).or_insert(*v);
+            if first == *v {
+                continue;
+            }
+            let bits = |b: &mut Builder, v: Value| match b.type_of(v) {
+                types::F64 => b.ins().bitcast(types::I64, v),
+                _ => v,
+            };
+            let (x, y) = (bits(b, first), bits(b, *v));
+            let other = b.ins().icmp(IntCC::NotEqual, x, y);
+            differs = Some(match differs {
+                None => other,
+                Some(so_far) => b.ins().bor(so_far, other),
+            });
+        }
+        if let Some(differs) = differs {
+            self.leave_if(b, differs, pc, true);
+        }
+        for (var, v) in gives {
+            if self.vars.get(&v.index()) != Some(&var) {
+                b.def_var(var, v);
+            }
+        }
+        b.ins().jump(head.block, &[]);
+        Ok(())
+    }
+
+    /// In a block that seldom runs: the registers that `head` has in the frame are
+    /// written there, all at once where what goes from their places may take along
+    /// what another is lent.
+    fn make_room(&mut self, b: &mut Builder, pc: u32, head: &Head) {
+        let regs = (0u32..).zip(&head.regs);
+        let wanted = regs.filter(|(_, (want, kept))| {
+            (want.stored || matches!(kept, Kept::Frame)) && want.what != What::Dead
+        });
+        let is_due = |r: &u32| !self.picture.regs[*r as usize].stored;
+        let all: Vec<u32> = wanted.map(|(r, _)| r).filter(is_due).collect();
+        let goes = |r: &u32| self.picture.regs[*r as usize].owns && self.is_any_lent_but(pc, *r);
+        if !all.iter().any(goes) {
+            return;
+        }
+        let mut was = self.picture.clone();
+        self.settle(b, pc);
+        for r in all {
+            self.store(b, pc, r);
+            was.regs[r as usize] = self.picture.regs[r as usize];
+        }
+        self.lend_again(b, pc, &was);
+    }
+
+    /// The picture where `head`'s block begins, which is being filled.
+    pub(super) fn stand_at(&mut self, b: &mut Builder, head: &Head) {
+        let vars = &mut self.vars;
+        let mut read: BTreeMap<usize, Value> = BTreeMap::new();
+        let mut value = |b: &mut Builder, var: Variable| {
+            *read.entry(var.index()).or_insert_with(|| {
+                let v = b.use_var(var);
+                vars.insert(v.index(), var);
+                v
+            })
+        };
+        for (r, (reg, kept)) in head.regs.iter().enumerate() {
+            let mut reg = *reg;
+            reg.what = match (kept, reg.what) {
+                (Kept::One(var), what) => {
+                    let v = value(b, *var);
+                    what.tag().map_or(what, |tag| What::of(tag, v))
+                }
+                (Kept::Two(tag, bits), _) => What::Any(value(b, *tag), value(b, *bits)),
+                (_, what) => what,
+            };
+            self.picture.regs[r] = reg;
+        }
+        (self.picture.ahead, self.picture.nest) = (0, head.nest);
+        self.picture.maps = head.maps.clone();
+        self.picture.lists = head.lists.clone();
+        self.picture.fields = head.fields.clone();
+        self.picture.ups = head.ups.clone();
+        for asked in &head.asked {
+            let What::Block(_, block) = self.picture.regs[asked.r as usize].what else {
+                continue;
+            };
+            let (first, other) = (value(b, asked.first), value(b, asked.other));
+            match asked.is {
+                value::MAP => self.picture.maps.push(Map {
+                    block,
+                    first,
+                    shape: other,
+                }),
+                _ => self.picture.lists.push(List {
+                    block,
+                    items: first,
+                    len: other,
+                }),
+            }
+        }
+        for known in &head.known {
+            let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
+                continue;
+            };
+            let holds = match (known.holds, known.value) {
+                (Holds::This(what), Some(var)) => {
+                    let v = value(b, var);
+                    Holds::This(what.tag().map_or(what, |tag| What::of(tag, v)))
+                }
+                (holds, _) => holds,
+            };
+            let at = value(b, known.at);
+            self.picture.fields.push(Field {
+                block,
+                name: known.name,
+                at,
+                or_nowhere: known.or_nowhere,
+                holds,
+            });
+        }
+    }
+
+    /// The variables that have what a register holds, where some do.
+    fn has_variables(&self, what: What) -> Option<Kept> {
+        let of = |v: Value| self.vars.get(&v.index()).copied();
+        match what {
+            What::Any(tag, bits) => Some(Kept::Two(of(tag)?, of(bits)?)),
+            what => Some(Kept::One(of(payload(what)?)?)),
+        }
+    }
+
+    /// Every value of the picture that a variable has is read from it here, where
+    /// several ways have come together: the back end keeps no other value in a
+    /// register over that.
+    pub(super) fn read_anew(&mut self, b: &mut Builder) {
+        let mut read: BTreeMap<usize, Value> = BTreeMap::new();
+        let vars = &mut self.vars;
+        let mut anew = |b: &mut Builder, v: &mut Value| {
+            let Some(var) = vars.get(&v.index()).copied() else {
+                return;
+            };
+            *v = *read.entry(var.index()).or_insert_with(|| {
+                let v = b.use_var(var);
+                vars.insert(v.index(), var);
+                v
+            });
+        };
+        let mut all = |b: &mut Builder, what: &mut What| match what {
+            What::Any(tag, bits) => {
+                anew(b, tag);
+                anew(b, bits);
+            }
+            What::Bool(v) | What::Int(v) | What::Float(v) | What::Block(_, v) => anew(b, v),
+            What::Null | What::Unseen | What::Dead => {}
+        };
+        for reg in &mut self.picture.regs {
+            all(b, &mut reg.what);
+        }
+        for field in &mut self.picture.fields {
+            if let Holds::This(what) = &mut field.holds {
+                all(b, what);
+            }
+        }
+        for up in &mut self.picture.ups {
+            if let Holds::This(what) = &mut up.holds {
+                all(b, what);
+            }
+        }
+        for map in &mut self.picture.maps {
+            for v in [&mut map.block, &mut map.first, &mut map.shape] {
+                anew(b, v);
+            }
+        }
+        for list in &mut self.picture.lists {
+            for v in [&mut list.block, &mut list.items, &mut list.len] {
+                anew(b, v);
+            }
+        }
+        for field in &mut self.picture.fields {
+            for v in [&mut field.block, &mut field.at] {
+                anew(b, v);
+            }
+        }
+        for up in &mut self.picture.ups {
+            anew(b, &mut up.at);
+        }
+    }
+}

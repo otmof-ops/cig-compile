@@ -82,6 +82,93 @@ fn parts(text: &[u8]) -> Vec<(u32, i32, u64)> {
     parts
 }
 
+/// Whether the text at `at` is `text`: to `no` as soon as it can't be.
+pub(super) fn is_the_text(b: &mut Builder, at: Value, text: &str, no: Block) -> Value {
+    let on_if = |b: &mut Builder, yes: Value| {
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(yes, on, no);
+        b.switch_to_block(on);
+    };
+    let said = b.ins().load(types::I64, at, SAID);
+    let said = b.ins().bor_imm_s(said, text::ONE_BYTE as i64);
+    let len = (text.len() << 1 | text::ONE_BYTE) as i64;
+    let mut same = b.ins().icmp_imm_s(IntCC::Equal, said, len);
+    for (bytes, offset, want) in parts(text.as_bytes()) {
+        on_if(b, same);
+        let has = match bytes {
+            1 => {
+                let byte = b.ins().load(types::I8, at, offset);
+                b.ins().uextend(types::I64, byte)
+            }
+            2 => b.ins().uload16(at, offset),
+            4 => b.ins().uload32(at, offset),
+            _ => b.ins().load(types::I64, at, offset),
+        };
+        let want = b.ins().iconst(types::I64, want as i64);
+        same = b.ins().icmp(IntCC::Equal, has, want);
+    }
+    same
+}
+
+/// The two texts whose blocks are at `p` and `q`, which are not one: on in `yes`
+/// when they say the same, and in `no` when not.
+pub(super) fn say_the_same(b: &mut Builder, p: Value, q: Value, (yes, no): (Block, Block)) {
+    let on_if = |b: &mut Builder, go: Value, other: Block| {
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(go, on, other);
+        b.switch_to_block(on);
+    };
+    let one_byte = text::ONE_BYTE as i64;
+    let said = |b: &mut Builder, at: Value| {
+        let said = b.ins().load(types::I64, at, SAID);
+        b.ins().bor_imm_s(said, one_byte)
+    };
+    let (theirs, said) = (said(b, q), said(b, p));
+    let same = b.ins().icmp(IntCC::Equal, said, theirs);
+    on_if(b, same, no);
+    let some = b.ins().icmp_imm_s(IntCC::NotEqual, said, one_byte);
+    on_if(b, some, yes);
+    // The eight bytes in front of the end.
+    let len = b.ins().ushr_imm_u(said, 1);
+    let (pe, qe) = (b.ins().iadd(p, len), b.ins().iadd(q, len));
+    let (x, y) = [pe, qe]
+        .map(|end| b.ins().load(types::I64, end, BYTES - 8))
+        .into();
+    let same = b.ins().icmp(IntCC::Equal, x, y);
+    on_if(b, same, no);
+    let long = b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, 8);
+    on_if(b, long, yes);
+    // The words before them, from the first one.
+    let from = b.declare_var(ADDRESS);
+    let zero = b.ins().iconst(ADDRESS, 0);
+    b.def_var(from, zero);
+    let word = b.create_block();
+    if b.is_cold() {
+        b.set_cold_block(word);
+    }
+    b.ins().jump(word, &[]);
+    b.switch_to_block(word);
+    let i = b.use_var(from);
+    let (px, qx) = (b.ins().iadd(p, i), b.ins().iadd(q, i));
+    let (x, y) = [px, qx]
+        .map(|at| b.ins().load(types::I64, at, BYTES))
+        .into();
+    let same = b.ins().icmp(IntCC::Equal, x, y);
+    on_if(b, same, no);
+    let i = b.use_var(from);
+    let next = b.ins().iadd_imm_s(i, 8);
+    b.def_var(from, next);
+    let left = b.ins().isub(len, next);
+    let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 8);
+    b.ins().brif(more, word, yes);
+}
+
 impl Emit<'_> {
     /// Whether register `r` holds the text `text`.
     pub(super) fn is_text(&mut self, b: &mut Builder, r: u32, text: &str) -> Value {

@@ -309,7 +309,7 @@ jobs:
               ;;
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
-            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:60 DIFF_THROUGH_RANDOM=1:60 ;;
+            placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:40 DIFF_THROUGH_RANDOM=1:40 DIFF_SHARED_RANDOM=1:40 DIFF_OBJECTS_RANDOM=1:40 DIFF_HELD_RANDOM=1:40 DIFF_MIXED_RANDOM=1:40 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -318,7 +318,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:40 DIFF_THROUGH_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -411,7 +411,7 @@ jobs:
             generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
-            placed) compared placed-random 50; compared through-random 50 ;;
+            placed) compared placed-random 50; compared through-random 50; compared shared-random 60 ;;
           esac
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,

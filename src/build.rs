@@ -111,27 +111,29 @@ pub enum Guesses<'a> {
 }
 
 impl Bodies {
-    /// What a build makes: a body for every function with a loop, with
-    /// registers of proven type held in machine registers.
+    /// What a build makes: a body for every function with a loop.
     ///
     /// `CIGCOMPILE_BODIES` changes it, for the compiler's own tests:
     /// `none`, `loops` or `every` for which functions, and
     /// `every-frame` or `every-checked` to give every function a body
     /// that keeps every register in the frame (the second also holds
     /// each type the compiler proved to the register's real value).
-    /// `every-audited` is `every` with each store it leaves out held to
-    /// the frame. A program records which functions were given one; `verify` reads
-    /// the same variable for how.
+    /// `every-audited` is `every` with what the generator knows of the frame and of
+    /// lists and maps held to the memory it is of. `every-promoted` makes each body
+    /// one instruction at a time, as a build makes the few it can't walk. A program
+    /// records which functions were given one; `verify` reads the same variable for
+    /// how.
     pub fn made_by(by: Option<BackEnd>) -> Bodies {
         use cig_codegen::Mode;
         use cig_native::Rule;
         let (rule, mode) = match std::env::var("CIGCOMPILE_BODIES").as_deref() {
-            Ok("none") => (Rule::None, Mode::Promoted),
-            Ok("every") => (Rule::Every, Mode::Promoted),
+            Ok("none") => (Rule::None, Mode::SHIPS),
+            Ok("every") => (Rule::Every, Mode::SHIPS),
+            Ok("every-promoted") => (Rule::Every, Mode::Promoted),
             Ok("every-frame") => (Rule::Every, Mode::Frame),
             Ok("every-checked") => (Rule::Every, Mode::Checked),
-            Ok("every-audited") => (Rule::Every, Mode::Audited),
-            _ => (Rule::Loops, Mode::Promoted),
+            Ok("every-audited") => (Rule::Every, Mode::WalkedAudited),
+            _ => (Rule::Loops, Mode::SHIPS),
         };
         let declared = std::env::var("CIGCOMPILE_DECLARED").map_or(true, |v| v != "0");
         Bodies {

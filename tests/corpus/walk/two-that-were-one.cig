@@ -1,0 +1,43 @@
+# Two variables that begin with one value share a place in a loop that changes neither, and come apart in one
+# that changes one of them. What is half a number, or comes with a new key, goes another way to the next loop.
+pull apart(r, x, n) {
+  roll z = x
+  roll u = n
+  r.o = {n: 5}
+  x.push(11.5)
+  for i in 0..2 {
+    u = (u + i) % 40
+  }
+  r.n = z[3] * n
+  for i in 0..2 {
+    u = (u + i) % 40
+  }
+  snuff [n, u]
+}
+pull together(m, n, k) {
+  roll a = n
+  roll b = n
+  roll s = 0
+  if k > 2 {
+    b = n / 2
+  }
+  m["k${k}"] = k
+  m.new = b
+  for i in 0..3 {
+    s += a * 100 + b
+  }
+  if k % 2 == 0 {
+    a = b
+  }
+  for i in 0..3 {
+    s += a * 100 + b
+  }
+  snuff [s, a, b]
+}
+stick rows = [1, 2, 3]
+stick own = {n: 1, l: rows, o: {n: 2}}
+stick all = [own]
+exhale apart(own, own.l, 8), own
+for k in 0..6 {
+  exhale together({}, 7, k), together({new: 1}, 8, k), together(all[0], 9, k)
+}

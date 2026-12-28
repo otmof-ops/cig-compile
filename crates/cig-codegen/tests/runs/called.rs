@@ -13,7 +13,13 @@ use cig_native::{block, value, Frame};
 use std::rc::Rc;
 
 /// The modes in which a body makes its calls.
-pub(super) const CALLING: [Mode; 3] = [Mode::Promoted, Mode::Audited, Mode::Frame];
+pub(super) const CALLING: [Mode; 5] = [
+    Mode::Promoted,
+    Mode::Audited,
+    Mode::Frame,
+    Mode::Walked,
+    Mode::WalkedAudited,
+];
 
 /// A module's bodies, each open to the others.
 pub(super) struct Bodies {
@@ -341,7 +347,7 @@ fn a_function_value_is_entered_with_what_it_captured() {
     // and one that others have too in one of its own.
     for (ups, is_shared) in [(1, false), (1, true), (3, false), (3, true)] {
         let m = calls_a_value(gives_what_it_captured(ups));
-        for mode in CALLING {
+        for mode in ONE_BY_ONE_CALLING {
             let said = format!("{ups} captured, {is_shared}, {mode:?}");
             let bodies = Bodies::of(&m, mode, &[0, 1]);
             let (kept, old) = (list_of(ints(&[7])), list_of(vec![]));
@@ -505,20 +511,30 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
         assert_eq!(host.stood, [[NEW | 3]], "{said}");
         assert_eq!(host.stood_steps, [0], "{said}");
         assert_eq!(its[2].repr(), "9", "{said}");
-        // The runtime makes the sum, and the function goes on to its return.
-        let mut host = Recording {
-            called_at: 3,
-            again_returns: vec![Stop::At(2)],
-            again_writes: vec![(2, Value::str("ab"))],
-            ..Recording::default()
+        // The runtime makes the sum, and the function goes on to its return. A
+        // body made from a picture has it made in place.
+        let walked = is_walked(mode);
+        let ab = || (2, Value::str("ab"));
+        let mut host = match walked {
+            true => Recording {
+                quick_returns: vec![(1, Some(ab()))],
+                ..Recording::default()
+            },
+            false => Recording {
+                again_returns: vec![Stop::At(2)],
+                again_writes: vec![ab()],
+                ..Recording::default()
+            },
         };
+        host.called_at = 3;
         let mut its = regs(texts(), &nobody);
         let came = bodies.enter(0, &mut its, PLENTY, &mut host);
         assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 1]), "{said}");
-        assert_eq!(
-            (&host.again_calls, &host.stood),
-            (&vec![1], &vec![vec![NEW | 3]])
-        );
+        let asked = match walked {
+            true => &host.quick_calls,
+            false => &host.again_calls,
+        };
+        assert_eq!((asked, &host.stood), (&vec![1], &vec![vec![NEW | 3]]));
         assert_eq!(host.stood_steps, [999], "{said}");
         assert!(host.carry_calls.is_empty(), "{said}");
         assert_eq!(its[2].repr(), "\"ab\"", "{said}");
@@ -534,6 +550,8 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
             let mut host = Recording {
                 called_at: 3,
                 again_returns: vec![Stop::Raised(1)],
+                // It says there that there is an error.
+                quick_returns: vec![(2, None)],
                 carry_returns: vec![(says, None)],
                 ..Recording::default()
             };
@@ -560,7 +578,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
     f.children = vec![sum()];
     f.callees = vec![2];
     let m = loop_that_calls(f);
-    for mode in CALLING {
+    for mode in ONE_BY_ONE_CALLING {
         let said = format!("{mode:?}");
         let bodies = Bodies::of(&m, mode, &[0, 2, 2]);
         assert_eq!(bodies.rows[0].calls.len(), 1, "{said}: `f` is in place");
@@ -691,12 +709,16 @@ fn a_list_is_looked_at_again_after_a_call() {
             moves_list: Some(0),
             again_returns: vec![Stop::At(2)],
             again_writes: vec![(2, Value::Int(0))],
+            quick_returns: vec![(1, Some((2, Value::Int(0))))],
             ..Recording::default()
         };
         let came = bodies.enter(0, &mut its, PLENTY, &mut host);
         assert_eq!((came.stop, came.calls), (Stop::At(13), vec![0, 1]));
+        // What it read first nobody reads again, and a body made from a picture
+        // doesn't write that to the frame.
+        let first = if is_walked(mode) { "null" } else { "1" };
         let read = [6, 7].map(|r: usize| its[r].repr());
-        assert_eq!(read, ["1", "101"], "{mode:?}");
+        assert_eq!(read, [first, "101"], "{mode:?}");
     }
 }
 
@@ -725,11 +747,14 @@ fn a_caller_finds_its_registers_where_the_call_left_them() {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let own = vec![Value::str("a"), Value::str("b"), Value::Int(21)];
         let mut its = regs(own, &Value::Null);
+        // A body made from a picture has it do the sum in place, or stops there: the
+        // runtime carries the call on.
         let mut host = Recording {
             called_at: 4,
             moves_to: vec![Value::Null; PLENTY.regs + 40],
             again_returns: vec![Stop::At(2)],
             again_writes: vec![(2, Value::str("ab"))],
+            carry_returns: vec![(Stop::At(4), Some((3, Value::str("ab"))))],
             ..Recording::default()
         };
         let came = bodies.enter(0, &mut its, PLENTY, &mut host);
@@ -785,8 +810,13 @@ fn a_return_lets_go_of_what_the_callers_register_held() {
                 // The host is asked with nothing to clear first, while the
                 // register below still holds what was called: it looks there for
                 // the function. Then it frees that, where the result was.
-                assert_eq!(host.clear_calls, [1, 1], "{said}");
-                assert_eq!(host.below_at_clear, ["[]", "2"], "{said}");
+                // A body made from a picture asks it once.
+                let (asks, below): (&[u32], &[&str]) = match is_walked(mode) {
+                    true => (&[1], &["[]"]),
+                    false => (&[1, 1], &["[]", "2"]),
+                };
+                assert_eq!(host.clear_calls, asks, "{said}");
+                assert_eq!(host.below_at_clear, below, "{said}");
                 assert_eq!(host.stood, [[NEW | 3]], "{said}");
                 assert_eq!(last.strong_count(), 0, "{said}: it is gone");
             }

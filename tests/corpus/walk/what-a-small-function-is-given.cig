@@ -1,0 +1,103 @@
+# A small function is written where it is called, and what it is given stays in a
+# register of its caller. The runtime makes the first call of a function that lies in a
+# map: it reads the map where the small function has it, so it has to be there by then.
+# Each function here is called for the first time from inside another one.
+pull one() { snuff 1 }
+pull two() { snuff 2 }
+pull three() { snuff 3 }
+pull four() { snuff 4 }
+pull five() { snuff 5 }
+pull six() { snuff [6] }
+pull seven() { snuff { n: 7 } }
+pull fails() { cough "no size" }
+pull fails_later(n) {
+  if n > 0 { cough "no more than ${n}" }
+  snuff n
+}
+
+pull size_of(o) { snuff o.size() }
+pull handed_on(o) { snuff size_of(o) + 10 }
+pull twice(o) { snuff [o.size(), o.size()] }
+pull and_its_name(o) {
+  stick n = o.size()
+  snuff [n, o.name]
+}
+pull and_no_more(o) {
+  stick n = o.size()
+  o = null
+  snuff n
+}
+pull of_two(a, b) { snuff [b.size(), a.size(), b.name] }
+pull in_a_loop(all) {
+  roll seen = []
+  for i in 0..len(all) {
+    stick p = all[i]
+    seen.push(size_of(p))
+  }
+  snuff seen
+}
+
+stick a = { size: one, name: "a" }
+exhale size_of(a), size_of(a)
+stick b = { name: "b", size: two }
+exhale handed_on(b), handed_on(a)
+stick c = { size: three, name: "c", more: 0 }
+exhale twice(c)
+stick d = { size: four, name: "d" }
+exhale and_its_name(d), and_no_more(d)
+stick e = { n: 0, size: five, name: "e" }
+exhale of_two(a, e), of_two(e, e)
+exhale in_a_loop([a, { size: six }, b, { size: seven }])
+
+# What it makes fail is caught outside of the small function, which is run no more.
+for o in [{ size: fails }, { size: 5 }, { name: "none" }, { size: fails_later }, null] {
+  try {
+    exhale size_of(o)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+  try {
+    exhale handed_on(o)
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
+
+# The functions of an object share what their maker has, and one of its fields has the
+# name of a function.
+pull channel(name) {
+  roll items = []
+  roll state = { closed: false, next: 0 }
+  pull closed() { snuff state.closed }
+  pull close() { state.closed = true }
+  pull send(v) {
+    if state.closed { cough "closed" }
+    items.push(v)
+    snuff len(items)
+  }
+  pull receive() {
+    if state.next >= len(items) { snuff null }
+    stick v = items[state.next]
+    state.next += 1
+    snuff v
+  }
+  snuff { closed: closed, close: close, send: send, receive: receive, name: name }
+}
+pull is_closed(ch) { snuff ch.closed() }
+pull received(ch) { snuff ch.receive() }
+pull closes(ch) { ch.close() }
+pull sends(ch, v) {
+  if ch.closed() { cough "${ch.name} is closed" }
+  snuff ch.send(v)
+}
+stick first = channel("first")
+stick second = channel("second")
+exhale received(first), sends(first, 3), received(first), is_closed(first)
+closes(second)
+for ch in [first, second] {
+  try {
+    exhale is_closed(ch), sends(ch, 4)
+  } ashtray e {
+    exhale e.message, e.line
+  }
+}

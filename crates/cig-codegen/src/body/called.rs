@@ -92,6 +92,14 @@ fn holds_registers_alone(f: &BcFunction) -> bool {
 }
 
 impl Entered {
+    pub(super) fn starts(&self) -> bool {
+        self.starts
+    }
+
+    pub(super) fn loops(&self) -> bool {
+        self.loops
+    }
+
     /// What there is to know of function `func`, `f`, where it can be called so.
     pub(crate) fn of(func: u32, f: &BcFunction) -> Option<Entered> {
         if func == 0 || !holds_registers_alone(f) || row(func, ROW_CALLS).is_none() {
@@ -232,6 +240,64 @@ impl Door {
             deep: depths.into_iter().max().unwrap_or(0),
             captures: f.upvalues.len() as u32,
         }
+    }
+}
+
+impl Door {
+    /// How many registers the function has, without those of its calls in place.
+    pub(super) fn own_registers(&self) -> u32 {
+        self.regs
+    }
+
+    /// The record of a call of this function: to
+    /// `refused` where there is no room for it. It gives the steps that are left.
+    pub(super) fn record(
+        &self,
+        b: &mut Builder,
+        ctx: Value,
+        r0: Value,
+        marks: Value,
+        rows: Value,
+        refused: Block,
+    ) -> Result<Value, String> {
+        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
+        let new = b.ins().iadd_imm_s(top, FRAME);
+        // Room for the frames too that the runtime may have to make of the calls in
+        // place.
+        let last = match self.deep {
+            0 => new,
+            deep => b.ins().iadd_imm_s(new, FRAME * i64::from(deep)),
+        };
+        let top_end = b.ins().load(ADDRESS, ctx, CTX_TOP_END);
+        let fits = b.ins().icmp(IntCC::UnsignedLessThan, last, top_end);
+        let (on, has_room) = (b.create_block(), b.create_block());
+        b.ins().brif(fits, on, refused);
+        b.switch_to_block(on);
+        let end = i64::from(self.all_regs) * value::SIZE as i64;
+        let end = b.ins().iadd_imm_s(r0, end);
+        let regs_end = b.ins().load(ADDRESS, ctx, CTX_REGS_END);
+        let fits = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, regs_end);
+        b.ins().brif(fits, has_room, refused);
+        b.switch_to_block(has_room);
+        let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
+        b.ins().store(marks, new, FRAME_MARKS);
+        b.ins().store(steps, new, FRAME_ENTERED);
+        b.ins().store(new, ctx, CTX_TOP);
+        let calls = row(self.func, ROW_CALLS).ok_or(TOO_HIGH)?;
+        let so_far = b.ins().load(types::I64, rows, calls);
+        let more = b.ins().iadd_imm_s(so_far, 1);
+        b.ins().store(more, rows, calls);
+        Ok(steps)
+    }
+
+    /// The call is over: its record goes, and the caller finds its registers.
+    pub(super) fn is_over(b: &mut Builder, ctx: Value, frame: Value) {
+        let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
+        let callers = b.ins().iadd_imm_s(top, -FRAME);
+        b.ins().store(callers, ctx, CTX_TOP);
+        b.ins().store(frame, ctx, CTX_FRAME);
+        let bits = b.ins().iconst(types::I64, RETURNED as i64);
+        b.ins().return_(&[bits]);
     }
 }
 
@@ -502,6 +568,23 @@ impl Emit<'_> {
             self.share_any(b, tag, bits);
         }
         Ok((tag, bits))
+    }
+
+    /// Whoever ran the instruction at `pc` may have called functions, and each left
+    /// what it had in its registers. Those lie above the calling function's own,
+    /// where calls in place have theirs, and what writes to one of them may take it
+    /// for one that holds a number: no instruction puts anything else there. So they
+    /// are cleared. (What a `call` leaves, the types know of.)
+    pub(super) fn others_ran(&mut self, b: &mut Builder, pc: u32) -> Result<(), String> {
+        let d = self.instr(pc)?;
+        if self.one.is_none() || matches!(d.op, Op::CALL | Op::CALLF) || !may_run_others(self.f, &d)
+        {
+            return Ok(());
+        }
+        for r in self.registers_at(pc)?..self.flow.reg_count {
+            self.lies_ready(b, pc, r);
+        }
+        Ok(())
     }
 
     /// Register `r`, which is none of the function's own, holds nothing: what an

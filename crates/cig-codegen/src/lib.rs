@@ -212,6 +212,16 @@ pub enum Error {
         /// Cranelift's trap code.
         what: String,
     },
+    /// What was made of a function from a picture of its frame was refused: a
+    /// register that nobody has a value for, a value that isn't there where it's
+    /// used. A build that ships makes such a function the other way. One that audits
+    /// itself ([`Mode::WalkedAudited`]) stops here, or nobody would hear of it.
+    BodyRefused {
+        /// The function's index.
+        func: u32,
+        /// What is wrong with it.
+        why: String,
+    },
     /// A body produced a relocation this generator cannot resolve.
     /// Step 1 has no body-to-body call; any relocation is a defect.
     BodyStrayReloc {
@@ -259,6 +269,9 @@ impl core::fmt::Display for Error {
                 at.0, at.1
             ),
             Error::Format(e) => write!(f, "the section's writer refused: {e}"),
+            Error::BodyRefused { func, why } => {
+                write!(f, "the body of function {func} is refused: {why}")
+            }
             Error::BodyTrap { func, what } => {
                 write!(f, "body of function {func} has a reachable trap: {what}")
             }
@@ -1111,7 +1124,7 @@ pub fn body_section_asked(
         running,
         ..body::Frames::NONE
     };
-    let bodied = body::bodies_worth(module.module(), to, Mode::Promoted, profile, frames, &worth)?;
+    let bodied = body::bodies_worth(module.module(), to, Mode::SHIPS, profile, frames, &worth)?;
     let rule = pays::Rule::new(&volumes, &bodied.rings, &bodied.calls);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {
@@ -1125,7 +1138,7 @@ pub fn body_section_asked(
     judged.model = asked.model;
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
-    let (how, none) = ((to, Mode::Promoted), Entries::NONE);
+    let (how, none) = ((to, Mode::SHIPS), Entries::NONE);
     let mut unasked = tries::Unasked::of(module.module(), how, profile, none);
     let all = 0..u32::try_from(functions.len()).unwrap_or(u32::MAX);
     let wanted = all.filter(|func| match asked.model {

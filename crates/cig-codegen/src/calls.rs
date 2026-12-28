@@ -114,6 +114,11 @@ pub(crate) struct Small {
 pub(crate) struct Smalls(Vec<Option<Arc<Small>>>);
 
 impl Smalls {
+    /// None of so many functions.
+    pub(crate) fn none(count: usize) -> Smalls {
+        Smalls(vec![None; count])
+    }
+
     /// Those of `functions`, the module's in the VM's order. `records` are a
     /// profile's; none are known without one.
     pub(crate) fn of(functions: &[&BcFunction], records: &Records) -> Smalls {

@@ -305,6 +305,43 @@ now and then, or on one that the calling function has too. A family has up to
 six, and a record holds four. The loops make new ones as well, by a function
 that is in place itself, and call them at once, later, or in another loop.
 `tests/corpus/through/` has the scripts by hand.
+
+A **shared random mode** (`DIFF_SHARED_RANDOM=<seed>:<count>`) makes programs in
+which one list, map or variable goes by several names. Machine code remembers
+what it learned of a value: how many items a list has and where they lie, where
+a map has a field and what is in it, who holds what
+([decision 0030](decisions/0030-a-body-is-made-from-a-picture-of-its-frame.md)).
+All of that is known by one name, and ends when the value changes under another.
+So the programs give a few objects many names, and read, write, grow, shrink,
+replace and drop them in any order. `tests/corpus/walk/` has the scripts by hand.
+
+An **objects random mode** (`DIFF_OBJECTS_RANDOM=<seed>:<count>`) makes programs
+whose objects are functions over variables they share: a channel, a counter, a
+stack. Small functions are given such an object and call what lies in it, without
+arguments, with one or with two. They are written where they are called, and what
+they were given stays in a register of the caller. The runtime makes the first
+call of each function, so it has to find the object where the small function has
+it. The other modes call such functions with an argument, which a register of the
+small function's own holds then.
+
+A **held random mode** (`DIFF_HELD_RANDOM=<seed>:<count>`) makes programs in
+which the last holder of something goes. A register that got its value from a
+field, an item or another register is lent it, and machine code counts it only
+when whoever holds it is about to let go. In the shared mode that moment seldom
+comes, since the script's own variables hold every object too. Here each list
+and map is made for one call, and nothing but the function's variables and each
+other hold them. Most statements only move values about: out of the middle of
+something, into something else, or away. The generator knows the kind of every
+variable, so that nearly all of them do something.
+
+A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
+values are of any kind, one after another at the same place: ints, floats,
+texts, bools, null, lists and maps, from lists of all of them and from
+`json.parse`. Machine code is made for the kinds it may expect, and has a second
+version for whatever else comes, which hardly runs in programs that keep a
+variable to one kind. Some of the functions reckon with numbers of both kinds, at
+their edges too. The others compare, ask what counts as true, ask for the kind,
+and move values about.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

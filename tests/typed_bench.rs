@@ -70,7 +70,7 @@ fn program_of(name: &str, file: &str, text: &str, rows: Option<&[TypeRow]>) -> (
         &lowered,
         cig_codegen::For { arch, by },
         cig_native::Rule::Loops,
-        cig_codegen::Mode::Promoted,
+        cig_codegen::Mode::SHIPS,
         profile.as_ref(),
     )
     .unwrap_or_else(|e| panic!("{file} is not compiled: {e}"));

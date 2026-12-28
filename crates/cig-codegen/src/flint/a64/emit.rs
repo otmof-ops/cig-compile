@@ -1256,7 +1256,7 @@ impl Making<'_> {
             }
             match entry.at {
                 At::Register(_) => {}
-                At::Variable(var) if !self.known.changed[to.index()].contains(&var) => {
+                At::Variable(var) if !self.known.is_changed(to, var) => {
                     // Nor was a variable written that has its register here.
                     let region = &self.regions.all[self.region];
                     let kept = region.register(var).filter(|r| region.shares(*r));
@@ -1290,6 +1290,15 @@ impl Making<'_> {
                 state.count[r as usize] += 1;
             }
             state.values.push(new);
+        }
+        // A register that has a variable's word has it there too. A way aside
+        // that had another use for the register loads it again.
+        for (var, r) in &self.state.variables {
+            let is_taken = state.variables.iter().any(|(_, x)| x == r);
+            let is_free = state.count[*r as usize] == 0 && !is_taken;
+            if is_free && self.known.is_live(to, *var) {
+                state.variables.push((*var, *r));
+            }
         }
         Ok(state)
     }
@@ -1325,7 +1334,10 @@ impl Making<'_> {
                     At::Register(r) => self.place(entry.v) == Ok(register(r)),
                     At::Home => self.is_home(entry),
                     At::Variable(_) => true,
-                })
+                }) && fixed
+                    .variables
+                    .iter()
+                    .all(|(var, r)| self.variable(*var) == register(*r))
             })
     }
 
@@ -1345,6 +1357,9 @@ impl Making<'_> {
             if let At::Register(r) = entry.at {
                 moves.push((r, self.place(entry.v)?));
             }
+        }
+        for (var, r) in &fixed.variables {
+            moves.push((*r, self.variable(*var)));
         }
         self.moves(moves)
     }

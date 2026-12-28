@@ -6,11 +6,16 @@ name: differential-random
 # compiles to native code, a thousand nested ones, which read and
 # write inside lists and records that lie in one another, and three times
 # five hundred whose loops call small functions: on numbers, on lists, maps
-# and texts, and through a value that holds one of several. A program that
-# differs is shrunk to its smallest form and printed with its seed:
+# and texts, and through a value that holds one of several. And five hundred in
+# which one list, map or variable goes by several names, five hundred whose objects
+# are functions over what they share, five hundred in which the last holder of
+# something goes, and five hundred with values of any kind at the same place. A
+# program that differs is shrunk to its smallest form and printed with its seed:
 # DIFF_RANDOM=<seed>:1 (or DIFF_TYPED_RANDOM=<seed>:1,
 # DIFF_NESTED_RANDOM=<seed>:1, DIFF_CALLED_RANDOM=<seed>:1,
-# DIFF_PLACED_RANDOM=<seed>:1 or DIFF_THROUGH_RANDOM=<seed>:1) with
+# DIFF_PLACED_RANDOM=<seed>:1, DIFF_THROUGH_RANDOM=<seed>:1,
+# DIFF_SHARED_RANDOM=<seed>:1, DIFF_OBJECTS_RANDOM=<seed>:1,
+# DIFF_HELD_RANDOM=<seed>:1 or DIFF_MIXED_RANDOM=<seed>:1) with
 # DIFF_FILTER=random/ replays it.
 #
 # A system's programs are compared in parts, a job each with its share of
@@ -136,7 +141,7 @@ jobs:
             exit 0
           fi
           echo "part $PART of $PARTS: $n random, $n typed and $n nested programs, seeds $first to $(( first + n - 1 )), of the night's $COUNT from seed $SEED, and $(( n / 2 )) of each kind that calls from the first of them on"
-          export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n" DIFF_NESTED_RANDOM="$first:$n" DIFF_CALLED_RANDOM="$first:$(( n / 2 ))" DIFF_PLACED_RANDOM="$first:$(( n / 2 ))" DIFF_THROUGH_RANDOM="$first:$(( n / 2 ))"
+          export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n" DIFF_NESTED_RANDOM="$first:$n" DIFF_CALLED_RANDOM="$first:$(( n / 2 ))" DIFF_PLACED_RANDOM="$first:$(( n / 2 ))" DIFF_THROUGH_RANDOM="$first:$(( n / 2 ))" DIFF_SHARED_RANDOM="$first:$(( n / 2 ))" DIFF_OBJECTS_RANDOM="$first:$(( n / 2 ))" DIFF_HELD_RANDOM="$first:$(( n / 2 ))" DIFF_MIXED_RANDOM="$first:$(( n / 2 ))"
           # And a few of each kind that calls, made to last and left to choose for themselves what
           # they run on: where native code loads.
           if [ "$RUNNER_OS" = Linux ]; then export DIFF_ALONE="$first:$(( (n + 49) / 50 ))"; fi
@@ -220,7 +225,7 @@ jobs:
             # shellcheck disable=SC2016 # the backticks are Markdown
             echo 'Replay one with `DIFF_RANDOM=<seed>:1 DIFF_FILTER=random/ CIGSCRIPT_SRC=<checkout> cargo test --release --test differential`, a typed one with `DIFF_TYPED_RANDOM=<seed>:1` in place of `DIFF_RANDOM=<seed>:1`, a nested one with `DIFF_NESTED_RANDOM=<seed>:1`, and one that calls with `DIFF_CALLED_RANDOM=<seed>:1`, a placed one with `DIFF_PLACED_RANDOM=<seed>:1` and one through values with `DIFF_THROUGH_RANDOM=<seed>:1`, and one that was left alone with `DIFF_ALONE=<seed>:1`.'
             for log in "${logs[@]}"; do
-              grep -Eq 'the smallest (typed |nested |called |placed )?program (through values )?that differs|^DIFFERS +alone-random/' "$log" || continue
+              grep -Eq 'the smallest ([a-z]+ )?program ([a-z ]+ )?that differs|^DIFFERS +alone-random/' "$log" || continue
               found=1
               os=${log##*/differential-}
               os=${os%.log}
@@ -232,7 +237,7 @@ jobs:
               # that closes the pipe early fails the step, and so does a
               # `grep -v` that prints nothing: the issue is then never
               # written.
-              awk '/the smallest (typed |nested |called |placed )?program (through values )?that differs|^DIFFERS +alone-random\// { on = 1 }
+              awk '/the smallest ([a-z]+ )?program ([a-z ]+ )?that differs|^DIFFERS +alone-random\// { on = 1 }
                    on { print; if (++n == 150) { print "(cut at 150 lines: the rest is in the log of the run)"; exit } }
                    /^\r?$/ { on = 0 }' "$log"
               awk '/^differential:/ { on = 1 }

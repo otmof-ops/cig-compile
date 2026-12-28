@@ -1,0 +1,83 @@
+# The program's text puts lists under `v`, a text or null under `w` and ints under `n`. What a file
+# brings has anything there. Who compares two such values, or adds one up in a loop, may expect what
+# the text says and has to look all the same: 1 equals 1.0, and 0.0 equals -0.0.
+
+pull same_lists(a, b) {
+  snuff a.v == b.v
+}
+
+pull same_texts(a, b) {
+  snuff a.w == b.w
+}
+
+pull other_texts(a, b) {
+  if a.w != b.w {
+    snuff true
+  }
+  snuff false
+}
+
+pull crossed(a, b) {
+  snuff a.w == b.v
+}
+
+pull same(a, b) {
+  snuff [same_lists(a, b), same_texts(a, b), other_texts(a, b), crossed(a, b)]
+}
+
+pull total(m, times) {
+  roll s = 0
+  for i in 0..times {
+    s += m.n
+  }
+  snuff s
+}
+
+pull most(all, by) {
+  roll best = by
+  for m in all {
+    if m.n > best {
+      best = m.n
+    }
+  }
+  snuff best
+}
+
+stick written = [{v: [1], w: "a", n: 1}, {v: [1], w: null, n: 2}, {v: [2], w: "1", n: 3}]
+stick read = json.parse("[{\"v\": 1, \"w\": 1, \"n\": 1.5}, {\"v\": 1.0, \"w\": 1.0, \"n\": 2}, {\"v\": 0.0, \"w\": -0.0, \"n\": 0.25}, {\"v\": -0.0, \"w\": 0.0, \"n\": -7}, {\"v\": \"1\", \"w\": [1], \"n\": 1e3}, {\"v\": [1], \"w\": \"1\", \"n\": 0}, {\"v\": null, \"w\": true, \"n\": -0.0}, {\"v\": true, \"w\": null, \"n\": 9}]")
+
+roll all = []
+for m in written {
+  all.push(m)
+}
+for m in read {
+  all.push(m)
+}
+
+for a in all {
+  roll row = ""
+  for b in all {
+    for one in same(a, b) {
+      row = if_so(one, row)
+    }
+    row += " "
+  }
+  exhale row
+}
+for m in all {
+  exhale total(m, 3), most([m, written[0], m], 0), most(all, m.n)
+}
+for m in [{n: "x"}, {n: null}, {n: [1]}] {
+  try {
+    exhale total(m, 2)
+  } ashtray e {
+    exhale e.kind, e.message
+  }
+}
+
+pull if_so(yes, row) {
+  if yes {
+    snuff row + "1"
+  }
+  snuff row + "0"
+}

@@ -1,0 +1,552 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Comparisons, and what counts as true.
+
+use super::*;
+
+impl Walk<'_> {
+    /// Whether what `d` asks of `x` and `y` holds: that they are equal, or in order.
+    /// Nothing where the runtime has to say.
+    pub(super) fn compare(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        x: Of,
+        y: Of,
+    ) -> Made<Option<Value>> {
+        let pc = d.pc;
+        if matches!(d.op, Op::EQ | Op::EQJ | Op::NEJ | Op::EQK) {
+            return self.equal(b, d, x, y);
+        }
+        let or_equal = matches!(d.op, Op::LE | Op::LEJ | Op::LEK);
+        match (self.is_of(x)?, self.is_of(y)?) {
+            (Is::Number(p), Is::Number(q)) => {
+                let (x, y) = (self.get(b, pc, x, p)?, self.get(b, pc, y, q)?);
+                self.ordered(b, pc, x, y, or_equal).map(Some)
+            }
+            (Is::Another(_), _) | (_, Is::Another(_)) => Ok(None),
+            (p, q)
+                if ![p, q].contains(&Is::Either)
+                    && self.goes_on_with(b, pc, &[(x, value::INT), (y, value::INT)])? =>
+            {
+                let x = self.get(b, pc, x, value::INT)?;
+                let y = self.get(b, pc, y, value::INT)?;
+                self.ordered(b, pc, x, y, or_equal).map(Some)
+            }
+            (p, q) => {
+                let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+                let ((tx, bx), (ty, by)) = (self.parts(b, x), self.parts(b, y));
+                let is = |b: &mut Builder, tag: Value| {
+                    b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::INT))
+                };
+                let (px, py) = (is(b, tx), is(b, ty));
+                let holds = b.declare_var(types::I8);
+                let [ints, rest, on] = [(); 3].map(|()| b.create_block());
+                let (floats, others) = (b.create_block(), b.create_block());
+                for aside in [rest, floats, others] {
+                    b.set_cold_block(aside);
+                }
+                let both = b.ins().band(px, py);
+                b.ins().brif(both, ints, rest);
+                b.switch_to_block(ints);
+                let v = self.ordered(b, pc, What::Int(bx), What::Int(by), or_equal)?;
+                b.def_var(holds, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(rest);
+                let number = |b: &mut Builder, tag: Value| {
+                    let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+                    b.ins().icmp_imm_s(IntCC::UnsignedLessThan, from, 2)
+                };
+                let (nx, ny) = (number(b, tx), number(b, ty));
+                let numbers = b.ins().band(nx, ny);
+                b.ins().brif(numbers, floats, others);
+                // Two texts have an order too, and the runtime knows it. Anything
+                // else is an error.
+                b.switch_to_block(others);
+                if matches!((p, q), (Is::Nobody, _) | (_, Is::Nobody)) {
+                    let v = self.says_aside(b, d)?;
+                    b.def_var(holds, v);
+                    b.ins().jump(on, &[]);
+                } else {
+                    let yes = b.ins().iconst(types::I8, 1);
+                    self.leave_if(b, yes, pc, true);
+                    b.def_var(holds, yes);
+                    b.ins().jump(on, &[]);
+                }
+                b.switch_to_block(floats);
+                let (p, q) = (as_float(b, px, bx), as_float(b, py, by));
+                let v = self.ordered(b, pc, What::Float(p), What::Float(q), or_equal)?;
+                b.def_var(holds, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                Ok(Some(b.use_var(holds)))
+            }
+        }
+    }
+
+    /// The runtime compares what `d` does, in a block that seldom runs: whether it
+    /// holds. The picture is the one before it.
+    fn says_aside(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<Value> {
+        let Some(target) = flow::target_of(d) else {
+            let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+            self.aside_gives(b, d, gives, Some(value::BOOL))?;
+            let bits = b.use_var(gives.1);
+            return Ok(b.ins().ireduce(types::I8, bits));
+        };
+        let was = self.picture.clone();
+        self.whole(b, d.pc);
+        let given = self.given_there(d.pc, d.pc + d.width);
+        self.give(b, d.pc, &given);
+        let which = match self.g.at(d.pc).within {
+            0 => HLP_AGAIN,
+            _ => HLP_AGAIN_IN,
+        };
+        self.has_what_they_read(d.pc, d.pc + d.width);
+        let own = self.says_where(b, d.pc);
+        let stop = self.seldom(b, which, own, types::I64);
+        self.took_back(&given);
+        let (yes, no) = (
+            self.stands_at(d.pc, target),
+            self.stands_at(d.pc, d.pc + d.width),
+        );
+        let at = |b: &mut Builder, pc: u32| {
+            let bits = Stop::At(pc).bits() as i64;
+            b.ins().icmp_imm_s(IntCC::Equal, stop, bits)
+        };
+        let (jumped, went_on) = (at(b, yes), at(b, no));
+        let either = b.ins().bor(jumped, went_on);
+        let (here, out) = (b.create_block(), b.create_block());
+        b.set_cold_block(here);
+        b.set_cold_block(out);
+        b.ins().brif(either, here, out);
+        b.switch_to_block(out);
+        self.stops_there(b, d.pc, &given, stop);
+        b.switch_to_block(here);
+        let ctx = b.use_var(self.ctx);
+        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
+        b.def_var(self.frame, frame);
+        let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
+        let left = match self.picture.ahead {
+            0 => left,
+            ahead => b.ins().iadd_imm_s(left, -ahead),
+        };
+        b.def_var(self.steps, left);
+        self.is_outside(b, d.pc);
+        // It can be asked again: nothing has changed.
+        self.lend_again(b, d.pc, &was);
+        self.picture = was;
+        // A `nej` jumps where they are not equal.
+        Ok(match d.op {
+            Op::NEJ => went_on,
+            _ => jumped,
+        })
+    }
+
+    /// Whether two numbers are in order. A NaN is in none, and an error.
+    fn ordered(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        x: What,
+        y: What,
+        or_equal: bool,
+    ) -> Made<Value> {
+        if let (What::Int(x), What::Int(y)) = (x, y) {
+            let how = match or_equal {
+                true => IntCC::SignedLessThanOrEqual,
+                false => IntCC::SignedLessThan,
+            };
+            return Ok(b.ins().icmp(how, x, y));
+        }
+        let (x, y) = (self.float(b, x)?, self.float(b, y)?);
+        let nan = b.ins().fcmp(FloatCC::Unordered, x, y);
+        self.leave_if(b, nan, pc, false);
+        let how = match or_equal {
+            true => FloatCC::LessThanOrEqual,
+            false => FloatCC::LessThan,
+        };
+        Ok(b.ins().fcmp(how, x, y))
+    }
+
+    /// Whether two values are equal, as the runtime has it. It is asked where two
+    /// lists or two maps have to be looked through, and where nobody knows either.
+    fn equal(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<Option<Value>> {
+        let pc = d.pc;
+        let (kx, ky) = (self.kinds_of(x)?, self.kinds_of(y)?);
+        let null = |of: Of| match of {
+            Of::Reg(r) => self.what(r).map(|what| what == What::Null),
+            Of::Const(_) => Ok(false),
+        };
+        for (is_null, other) in [(null(x)?, y), (null(y)?, x)] {
+            if is_null {
+                let other = self.whole_of(b, other)?;
+                let (tag, _) = self.parts(b, other);
+                let is = i64::from(value::NULL);
+                return Ok(Some(b.ins().icmp_imm_s(IntCC::Equal, tag, is)));
+            }
+        }
+        // One of them is of one kind: the other is asked whether it is the same.
+        let (one, other) = match (tag_of(kx), tag_of(ky)) {
+            (Some(tag), _) if tag != value::NULL => ((x, tag), y),
+            (_, Some(tag)) if tag != value::NULL => ((y, tag), x),
+            _ => return self.alike(b, d, x, y).map(Some),
+        };
+        let (one, tag) = one;
+        if matches!(tag, value::LIST | value::MAP) {
+            return self.alike(b, d, x, y).map(Some);
+        }
+        let others = tag_of(self.kinds_of(other)?).filter(|tag| *tag != value::NULL);
+        let one = self.get(b, pc, one, tag)?;
+        if let Some(tag) = others {
+            self.get(b, pc, other, tag)?;
+        }
+        let other = self.whole_of(b, other)?;
+        Ok(Some(self.same(b, one, other)?))
+    }
+
+    /// Whether two values of any kinds are equal. Two lists or two maps that are
+    /// not one are the runtime's to look through.
+    fn alike(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<Value> {
+        let likely = self.kinds_of(x)?.or(self.kinds_of(y)?);
+        let (kx, ky) = (self.can_be(x)?, self.can_be(y)?);
+        let number = |kinds: Kinds| kinds.may_be(Kinds::INT.or(Kinds::FLOAT));
+        let numbers = number(kx) && number(ky);
+        let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let ((tx, bx), (ty, by)) = (self.parts(b, x), self.parts(b, y));
+        let holds = b.declare_var(types::I8);
+        let on = b.create_block();
+        let gives = |b: &mut Builder, v: Value| {
+            b.def_var(holds, v);
+            b.ins().jump(on, &[]);
+        };
+        let is = |b: &mut Builder, one: u8| b.ins().icmp_imm_s(IntCC::Equal, tx, i64::from(one));
+        let [same, differ, one, two] = [(); 4].map(|()| b.create_block());
+        let alike = b.ins().icmp(IntCC::Equal, tx, ty);
+        b.ins().brif(alike, same, differ);
+        // Of two kinds: equal where one is an int and the other the float of it.
+        b.switch_to_block(differ);
+        if numbers {
+            let from = |b: &mut Builder, tag: Value| {
+                let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+                b.ins().icmp_imm_s(IntCC::UnsignedLessThan, from, 2)
+            };
+            let (nx, ny) = (from(b, tx), from(b, ty));
+            let numbers = b.ins().band(nx, ny);
+            let (mixed, no) = (b.create_block(), b.create_block());
+            b.set_cold_block(mixed);
+            b.ins().brif(numbers, mixed, no);
+            b.switch_to_block(mixed);
+            let px = is(b, value::INT);
+            let py = b.ins().icmp_imm_s(IntCC::Equal, ty, i64::from(value::INT));
+            let (p, q) = (as_float(b, px, bx), as_float(b, py, by));
+            let v = b.ins().fcmp(FloatCC::Equal, p, q);
+            gives(b, v);
+            b.switch_to_block(no);
+        }
+        let no = b.ins().iconst(types::I8, 0);
+        gives(b, no);
+        b.switch_to_block(same);
+        if kx.may_be(Kinds::FLOAT) && ky.may_be(Kinds::FLOAT) {
+            // Two floats: a NaN is not equal to itself, and 0.0 is to -0.0.
+            let (floats, others) = (b.create_block(), b.create_block());
+            if !likely.may_be(Kinds::FLOAT) {
+                b.set_cold_block(floats);
+            }
+            let float = is(b, value::FLOAT);
+            b.ins().brif(float, floats, others);
+            b.switch_to_block(floats);
+            let (p, q) = (
+                b.ins().bitcast(types::F64, bx),
+                b.ins().bitcast(types::F64, by),
+            );
+            let v = b.ins().fcmp(FloatCC::Equal, p, q);
+            gives(b, v);
+            b.switch_to_block(others);
+        }
+        let equal = b.ins().icmp(IntCC::Equal, bx, by);
+        b.ins().brif(equal, one, two);
+        b.switch_to_block(one);
+        let yes = b.ins().iconst(types::I8, 1);
+        gives(b, yes);
+        b.switch_to_block(two);
+        let owns = Self::owns(b, tx);
+        let (plain, has) = (b.create_block(), b.create_block());
+        b.set_cold_block(has);
+        b.ins().brif(owns, has, plain);
+        // Two nulls, whatever lies behind them, and two bools.
+        b.switch_to_block(plain);
+        let null = is(b, value::NULL);
+        let (p, q) = (
+            b.ins().ireduce(types::I8, bx),
+            b.ins().ireduce(types::I8, by),
+        );
+        let bools = b.ins().icmp(IntCC::Equal, p, q);
+        let is_bool = is(b, value::BOOL);
+        let bools = b.ins().band(bools, is_bool);
+        let v = b.ins().bor(null, bools);
+        gives(b, v);
+        b.switch_to_block(has);
+        let [texts, no_text, many, other] = [(); 4].map(|()| b.create_block());
+        for aside in [texts, no_text, many, other] {
+            b.set_cold_block(aside);
+        }
+        let is_text = is(b, value::STR);
+        b.ins().brif(is_text, texts, no_text);
+        b.switch_to_block(texts);
+        let (yes, not) = (b.create_block(), b.create_block());
+        b.set_cold_block(yes);
+        b.set_cold_block(not);
+        texts::say_the_same(b, bx, by, (yes, not));
+        for (way, is) in [(yes, 1), (not, 0)] {
+            b.switch_to_block(way);
+            let v = b.ins().iconst(types::I8, is);
+            gives(b, v);
+        }
+        b.switch_to_block(no_text);
+        let from = b.ins().iadd_imm_s(tx, -i64::from(value::LIST));
+        let has_items = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, from, 2);
+        b.ins().brif(has_items, many, other);
+        b.switch_to_block(other);
+        let no = b.ins().iconst(types::I8, 0);
+        gives(b, no);
+        b.switch_to_block(many);
+        let v = self.says_aside(b, d)?;
+        // What it says of a `nej` is that it jumped.
+        gives(b, v);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        Ok(b.use_var(holds))
+    }
+
+    /// Whether `other` is equal to `one`, whose kind is known and no list's or map's.
+    pub(super) fn same(&mut self, b: &mut Builder, one: What, other: What) -> Made<Value> {
+        let is = |b: &mut Builder, tag: Value, one: u8| {
+            b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one))
+        };
+        match (one, other) {
+            (What::Int(x), What::Int(y)) => Ok(b.ins().icmp(IntCC::Equal, x, y)),
+            (What::Int(_) | What::Float(_), What::Int(_) | What::Float(_)) => {
+                let (x, y) = (self.float(b, one)?, self.float(b, other)?);
+                Ok(b.ins().fcmp(FloatCC::Equal, x, y))
+            }
+            (What::Bool(x), What::Bool(y)) => Ok(b.ins().icmp(IntCC::Equal, x, y)),
+            (What::Int(_) | What::Float(_), What::Any(tag, bits)) => {
+                let int = is(b, tag, value::INT);
+                let float = is(b, tag, value::FLOAT);
+                let x = self.float(b, one)?;
+                let y = b.ins().bitcast(types::F64, bits);
+                let floats = b.ins().fcmp(FloatCC::Equal, x, y);
+                let floats = b.ins().band(float, floats);
+                let ints = match one {
+                    What::Int(x) => b.ins().icmp(IntCC::Equal, x, bits),
+                    _ => {
+                        let y = b.ins().fcvt_from_sint(bits);
+                        b.ins().fcmp(FloatCC::Equal, x, y)
+                    }
+                };
+                Ok(b.ins().select(int, ints, floats))
+            }
+            (What::Bool(x), What::Any(tag, bits)) => {
+                let is_bool = is(b, tag, value::BOOL);
+                let y = b.ins().ireduce(types::I8, bits);
+                let same = b.ins().icmp(IntCC::Equal, x, y);
+                Ok(b.ins().band(is_bool, same))
+            }
+            (What::Block(value::STR, x), other) => self.same_text(b, x, other),
+            (other, What::Block(value::STR, x)) => self.same_text(b, x, other),
+            (What::Block(tag, x), What::Block(of, y)) if tag == of => {
+                Ok(b.ins().icmp(IntCC::Equal, x, y))
+            }
+            (What::Block(tag, x), What::Any(of, y)) => {
+                let alike = is(b, of, tag);
+                let same = b.ins().icmp(IntCC::Equal, x, y);
+                Ok(b.ins().band(alike, same))
+            }
+            _ => Ok(b.ins().iconst(types::I8, 0)),
+        }
+    }
+
+    /// Whether `other` is the text at `x`.
+    fn same_text(&mut self, b: &mut Builder, x: Value, other: What) -> Made<Value> {
+        let y = match other {
+            What::Block(value::STR, y) => y,
+            What::Any(_, y) => y,
+            _ => return Ok(b.ins().iconst(types::I8, 0)),
+        };
+        let holds = b.declare_var(types::I8);
+        let [no, yes, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(no);
+        if let What::Any(tag, _) = other {
+            let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+            only_if(b, is, no);
+        }
+        // One that stands in the program is compared with its bytes in the code.
+        let known = |v: Value| {
+            let k = self.texts.get(&v.index()).copied();
+            let text = texts::known_text(self.g.f, k)?;
+            texts::is_in_the_code(text).then(|| text.to_string())
+        };
+        let (known, asked) = match (known(x), known(y)) {
+            (Some(text), _) => (Some(text), y),
+            (None, Some(text)) => (Some(text), x),
+            (None, None) => (None, y),
+        };
+        match known {
+            Some(text) => {
+                let same = texts::is_the_text(b, asked, &text, no);
+                b.def_var(holds, same);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(yes);
+                b.ins().jump(on, &[]);
+            }
+            None => {
+                let one = b.ins().icmp(IntCC::NotEqual, x, y);
+                only_if(b, one, yes);
+                texts::say_the_same(b, x, y, (yes, no));
+                b.switch_to_block(yes);
+                let v = b.ins().iconst(types::I8, 1);
+                b.def_var(holds, v);
+                b.ins().jump(on, &[]);
+            }
+        }
+        b.switch_to_block(no);
+        let v = b.ins().iconst(types::I8, 0);
+        b.def_var(holds, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        Ok(b.use_var(holds))
+    }
+
+    /// Whether the value in register `r` is a true one. Nothing where the runtime
+    /// has to say.
+    pub(super) fn truth(&mut self, b: &mut Builder, pc: u32, r: u32) -> Made<Option<Value>> {
+        if self.what(r)?.tag().is_none() {
+            let likely = self.picture.regs[r as usize].likely;
+            if let Some(tag) = tag_of(likely) {
+                self.as_one(b, pc, r, tag)?;
+            } else if let Some(tag) = tag_of(likely.without(Kinds::NULL)) {
+                // Null, or one other kind.
+                let (is, bits) = self.look(b, r)?;
+                let holds = b.declare_var(types::I8);
+                let [some, none, on] = [(); 3].map(|()| b.create_block());
+                let null = b.ins().icmp_imm_s(IntCC::Equal, is, i64::from(value::NULL));
+                b.ins().brif(null, none, some);
+                b.switch_to_block(some);
+                self.has_to_be(b, pc, is, tag);
+                let v = narrowed(b, tag, bits);
+                let v = self.is_true(b, pc, What::of(tag, v));
+                b.def_var(holds, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(none);
+                let v = b.ins().iconst(types::I8, 0);
+                b.def_var(holds, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                self.read_anew(b);
+                return Ok(Some(b.use_var(holds)));
+            } else {
+                let (tag, bits) = self.look(b, r)?;
+                let holds = self.is_true_whatever(b, pc, tag, bits);
+                self.read_anew(b);
+                return Ok(Some(holds));
+            }
+        }
+        let what = self.what(r)?;
+        Ok(Some(self.is_true(b, pc, what)))
+    }
+
+    /// Whether a value of any kind is a true one. A bool first, then what owns no
+    /// memory, and the others aside.
+    fn is_true_whatever(&mut self, b: &mut Builder, pc: u32, tag: Value, bits: Value) -> Value {
+        let holds = b.declare_var(types::I8);
+        let is = |b: &mut Builder, one: u8| b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one));
+        let gives = |b: &mut Builder, v: Value, on: Block| {
+            b.def_var(holds, v);
+            b.ins().jump(on, &[]);
+        };
+        let [a_bool, other, plain, owns, on] = [(); 5].map(|()| b.create_block());
+        let [text, no_text, list, no_list, map, one] = [(); 6].map(|()| b.create_block());
+        for aside in [owns, text, no_text, list, no_list, map, one] {
+            b.set_cold_block(aside);
+        }
+        let is_bool = is(b, value::BOOL);
+        b.ins().brif(is_bool, a_bool, other);
+        b.switch_to_block(a_bool);
+        let v = b.ins().ireduce(types::I8, bits);
+        gives(b, v, on);
+        b.switch_to_block(other);
+        let has = Self::owns(b, tag);
+        b.ins().brif(has, owns, plain);
+        b.switch_to_block(plain);
+        let some = b.ins().icmp_imm_s(IntCC::NotEqual, bits, 0);
+        let float = b.ins().bitcast(types::F64, bits);
+        let zero = b.ins().f64const(0.0);
+        let float = b.ins().fcmp(FloatCC::NotEqual, float, zero);
+        let is_float = is(b, value::FLOAT);
+        let v = b.ins().select(is_float, float, some);
+        let not_null = b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, tag, i64::from(value::NULL));
+        let v = b.ins().band(v, not_null);
+        gives(b, v, on);
+        b.switch_to_block(owns);
+        let is_text = is(b, value::STR);
+        b.ins().brif(is_text, text, no_text);
+        b.switch_to_block(text);
+        let v = self.is_true(b, pc, What::Block(value::STR, bits));
+        gives(b, v, on);
+        b.switch_to_block(no_text);
+        let is_list = is(b, value::LIST);
+        b.ins().brif(is_list, list, no_list);
+        b.switch_to_block(list);
+        let v = self.is_true(b, pc, What::Block(value::LIST, bits));
+        gives(b, v, on);
+        b.switch_to_block(no_list);
+        let is_map = is(b, value::MAP);
+        b.ins().brif(is_map, map, one);
+        b.switch_to_block(map);
+        let v = self.is_true(b, pc, What::Block(value::MAP, bits));
+        gives(b, v, on);
+        b.switch_to_block(one);
+        let v = b.ins().iconst(types::I8, 1);
+        gives(b, v, on);
+        b.switch_to_block(on);
+        b.use_var(holds)
+    }
+
+    /// Whether a value whose kind is known is a true one. The body leaves at `pc`
+    /// where only the runtime can say.
+    fn is_true(&mut self, b: &mut Builder, pc: u32, what: What) -> Value {
+        match what {
+            What::Null => b.ins().iconst(types::I8, 0),
+            What::Bool(v) => v,
+            What::Int(v) => b.ins().icmp_imm_s(IntCC::NotEqual, v, 0),
+            What::Float(v) => {
+                let zero = b.ins().f64const(0.0);
+                b.ins().fcmp(FloatCC::NotEqual, v, zero)
+            }
+            What::Block(value::STR, at) => {
+                let said = b.ins().load(types::I64, at, texts::SAID);
+                let len = b.ins().ushr_imm_u(said, 1);
+                b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
+            }
+            What::Block(value::LIST, at) => {
+                let len = b.ins().load(types::I64, at, LEN);
+                b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
+            }
+            What::Block(value::MAP, at) => {
+                // One that has no shape may keep its entries elsewhere, and then its
+                // block has no length ([`block::SHAPE`]).
+                let len = b.ins().load(types::I64, at, LEN);
+                let shape = b.ins().uload32(at, SHAPE);
+                let either = b.ins().bor(len, shape);
+                let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
+                self.leave_if(b, nobody_says, pc, true);
+                b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
+            }
+            _ => b.ins().iconst(types::I8, 1),
+        }
+    }
+}

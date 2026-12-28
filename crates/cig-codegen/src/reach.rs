@@ -22,6 +22,11 @@
 //! is new. Which parameters a call hands its arguments to hangs on whom it calls,
 //! so those roads are laid as the functions arrive.
 //!
+//! **What kinds of value a place may hold** goes the same roads ([`Kinds`]): from
+//! constants, literals, arithmetic and what the runtime's functions give. A sum
+//! of two ints is an int, and what is read from a field is what somebody put in
+//! one of that name.
+//!
 //! A register holds one thing after another. So a read of one is of what was
 //! written last on each way to it: where ways come together there is a place for
 //! what the register holds there, with a road from each.
@@ -38,7 +43,8 @@ use cigscript::cig_bytecode::opcode::Op;
 use crate::body;
 use crate::flow::{self, HandlerFlow};
 use crate::methods;
-use crate::types as typed;
+use crate::numbers::{self, Number};
+use crate::types::{self as typed, Ty};
 
 /// How many functions a place may hold before it says nothing of any.
 const MOST: usize = 16;
@@ -55,7 +61,60 @@ pub(crate) struct Part<'f> {
     pub(crate) end: u32,
 }
 
-/// The functions that each call through a value may reach.
+/// Kinds of value, a bit for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Kinds(u16);
+
+impl Kinds {
+    pub(crate) const NULL: Kinds = Kinds(1);
+    pub(crate) const BOOL: Kinds = Kinds(1 << 1);
+    pub(crate) const INT: Kinds = Kinds(1 << 2);
+    pub(crate) const FLOAT: Kinds = Kinds(1 << 3);
+    pub(crate) const TEXT: Kinds = Kinds(1 << 4);
+    pub(crate) const LIST: Kinds = Kinds(1 << 5);
+    pub(crate) const MAP: Kinds = Kinds(1 << 6);
+    pub(crate) const FUNCTION: Kinds = Kinds(1 << 7);
+    /// Nobody knows: one of these or something else.
+    pub(crate) const ANY: Kinds = Kinds(u16::MAX);
+    /// What [`Kinds::ANY`] alone may be.
+    const ELSE: Kinds = Kinds(1 << 15);
+    const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
+    /// The ones that have a place of their own, for what is known to be one.
+    const EACH: [Kinds; 9] = [
+        Kinds::NULL,
+        Kinds::BOOL,
+        Kinds::INT,
+        Kinds::FLOAT,
+        Kinds::TEXT,
+        Kinds::LIST,
+        Kinds::MAP,
+        Kinds::NUMBER,
+        Kinds::ANY,
+    ];
+
+    pub(crate) const fn or(self, other: Kinds) -> Kinds {
+        Kinds(self.0 | other.0)
+    }
+
+    pub(crate) fn without(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & !other.0)
+    }
+
+    pub(crate) fn both(self, other: Kinds) -> Kinds {
+        Kinds(self.0 & other.0)
+    }
+
+    pub(crate) fn may_be(self, kind: Kinds) -> bool {
+        self.0 & kind.0 != 0
+    }
+
+    fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// The functions that each call through a value may reach, and the kinds of what
+/// the instructions leave.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Reach {
     /// The program's own calls, by the function they are in and their pc.
@@ -63,9 +122,79 @@ pub(crate) struct Reach {
     /// The calls of a builtin or a method that calls what it is given
     /// (`xs.map(f)`).
     given: BTreeMap<(u32, u32), Vec<u32>>,
+    /// The kinds of what an instruction leaves in its first register (of what a
+    /// loop takes from a list or a map, in the one for that).
+    leaves: BTreeMap<(u32, u32), Kinds>,
+    /// The kinds of each function's parameters.
+    parameters: Vec<Vec<Kinds>>,
+    /// The kinds of what a register holds where a block begins, by function, pc
+    /// and register: of the ones that are read from there on.
+    starts: BTreeMap<(u32, u32, u32), Kinds>,
+    /// The kinds of what is stored under a name.
+    names: BTreeMap<String, Kinds>,
+    /// The captured variables, by the function that has captured one and its
+    /// number there: the kinds of what each holds, and whether it is shared with
+    /// the function it is in.
+    ups: BTreeMap<(u32, u32), (Kinds, bool)>,
+    /// The kinds of what each function returns.
+    results: Vec<Kinds>,
 }
 
 impl Reach {
+    /// The kinds of what the variable holds that `func` has captured as `up`.
+    #[allow(dead_code)]
+    pub(crate) fn up(&self, func: u32, up: u32) -> Kinds {
+        self.ups
+            .get(&(func, up))
+            .map_or(Kinds::ANY, |(kinds, _)| *kinds)
+    }
+
+    /// The kinds of what `func` returns.
+    #[allow(dead_code)]
+    pub(crate) fn result(&self, func: u32) -> Kinds {
+        self.results
+            .get(func as usize)
+            .copied()
+            .unwrap_or(Kinds::ANY)
+    }
+
+    /// Whether somebody else may write it: it lies in a place of its own then, and
+    /// else in the closure, for good.
+    #[allow(dead_code)]
+    pub(crate) fn is_shared(&self, func: u32, up: u32) -> bool {
+        self.ups.get(&(func, up)).is_none_or(|(_, shared)| *shared)
+    }
+
+    /// The kinds of what the instruction at `pc` of `func` leaves. None at all
+    /// where nobody is seen to put anything there.
+    #[allow(dead_code)]
+    pub(crate) fn leaves(&self, func: u32, pc: u32) -> Kinds {
+        self.leaves.get(&(func, pc)).copied().unwrap_or_default()
+    }
+
+    /// The kinds of what function `func` is called with in its parameter `n`.
+    #[allow(dead_code)]
+    pub(crate) fn parameter(&self, func: u32, n: u32) -> Kinds {
+        let of = self.parameters.get(func as usize);
+        of.and_then(|of| of.get(n as usize))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The kinds of what register `r` of `func` holds where the block at `pc`
+    /// begins. None at all for one that is not read from there on.
+    #[allow(dead_code)]
+    pub(crate) fn starts(&self, func: u32, pc: u32, r: u32) -> Kinds {
+        let at = (func, pc, r);
+        self.starts.get(&at).copied().unwrap_or_default()
+    }
+
+    /// The kinds of what is stored under `name` in a map.
+    #[allow(dead_code)]
+    pub(crate) fn name(&self, name: &str) -> Kinds {
+        self.names.get(name).copied().unwrap_or_default()
+    }
+
     /// The functions that the call of a value at `pc` of function `func` may
     /// reach: those that take as many arguments as it has. None where nothing is
     /// known, or too many are.
@@ -115,6 +244,31 @@ impl Reach {
             all.sort_unstable();
             all.dedup();
         }
+        let kinds = |place: Place| roads.held.get(place).map_or(Kinds::default(), |h| h.kinds);
+        let leaves = roads.leaves.iter().map(|(at, place)| (*at, kinds(*place)));
+        reach.leaves = leaves.filter(|(_, kinds)| !kinds.is_none()).collect();
+        let starts = roads.starts.iter().map(|(at, place)| (*at, kinds(*place)));
+        reach.starts = starts.filter(|(_, kinds)| !kinds.is_none()).collect();
+        for (func, part) in (0u32..).zip(parts) {
+            for up in 0..part.f.upvalues.len() as u32 {
+                let Some(of) = roads.captured(func, up) else {
+                    continue;
+                };
+                let place = roads.variables.get(&of).copied().unwrap_or(NOWHERE);
+                let shared = roads.shared.contains(&of);
+                reach.ups.insert((func, up), (kinds(place), shared));
+            }
+        }
+        let results = (0..parts.len()).map(|func| kinds(roads.results + func));
+        reach.results = results.collect();
+        let names = roads.names.iter();
+        reach.names = names
+            .map(|(name, place)| (name.to_string(), kinds(*place)))
+            .collect();
+        for func in 0..parts.len() as u32 {
+            let each = (0..roads.arity(func)).map(|n| kinds(roads.parameter(func, n)));
+            reach.parameters.push(each.collect());
+        }
         reach
     }
 }
@@ -136,6 +290,8 @@ struct Held {
     few: Vec<u32>,
     /// More than [`MOST`].
     many: bool,
+    /// The kinds of all that may be there.
+    kinds: Kinds,
 }
 
 /// What goes from a place to the next.
@@ -143,6 +299,76 @@ struct Held {
 enum Goes {
     One(u32),
     Many,
+    Kinds(Kinds),
+}
+
+/// What an instruction works out from other values, as far as the kinds go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Does {
+    /// `x + y`, which joins texts and lists as well.
+    Add,
+    /// Any arithmetic that is an int of two ints.
+    Reckon,
+    /// Of two ints it is either, by which they are.
+    Divide,
+    /// A number as it is, with another sign or not.
+    Same,
+    /// An int of ints, and a float where one of them is.
+    All,
+    /// One of them.
+    Either,
+}
+
+impl Does {
+    /// The kinds of what comes out where these go in.
+    fn gives(self, of: &[Kinds]) -> Kinds {
+        let numbers = |of: &[Kinds]| {
+            let ints = of.iter().all(|k| k.may_be(Kinds::INT));
+            let all = of.iter().all(|k| k.may_be(Kinds::NUMBER));
+            let floats = all && of.iter().any(|k| k.may_be(Kinds::FLOAT));
+            let int = if ints { Kinds::INT } else { Kinds::default() };
+            let float = if floats {
+                Kinds::FLOAT
+            } else {
+                Kinds::default()
+            };
+            int.or(float)
+        };
+        if of.contains(&Kinds::ANY) {
+            return match self {
+                Does::Reckon | Does::Divide | Does::Same | Does::All => Kinds::NUMBER,
+                _ => Kinds::ANY,
+            };
+        }
+        let joined = Kinds::TEXT.or(Kinds::LIST);
+        match self {
+            Does::Add => {
+                let joined = of.iter().fold(joined, |all, k| all.both(*k));
+                numbers(of).or(joined)
+            }
+            Does::Reckon | Does::Same | Does::All => numbers(of),
+            Does::Divide => match numbers(of).is_none() {
+                true => Kinds::default(),
+                false => Kinds::NUMBER,
+            },
+            Does::Either => of.iter().fold(Kinds::default(), |all, k| all.or(*k)),
+        }
+    }
+}
+
+/// A value that is worked out from others.
+struct Worked {
+    does: Does,
+    of: Vec<Place>,
+    gives: Place,
+}
+
+/// A road that is there once a place holds a value of a kind: an item comes out of
+/// a list, and a letter out of a text.
+struct Where {
+    is: Kinds,
+    from: Place,
+    to: Place,
 }
 
 /// A call of what is in a place.
@@ -190,6 +416,20 @@ struct Roads<'f> {
     sites: Vec<Site>,
     /// The sites that call what is in a place.
     called: BTreeMap<Place, Vec<usize>>,
+    /// The places that hold a value of one kind each, in the order of
+    /// [`Kinds::EACH`].
+    kinds: Place,
+    worked: Vec<Worked>,
+    /// Those that rest on what is in a place.
+    rests: BTreeMap<Place, Vec<usize>>,
+    /// The roads that hang on the kind of what is in a place.
+    hangs: BTreeMap<Place, Vec<Where>>,
+    /// What each instruction leaves.
+    leaves: BTreeMap<(u32, u32), Place>,
+    /// What each register holds where a block begins.
+    starts: BTreeMap<(u32, u32, u32), Place>,
+    /// The variables that lie in a place of their own.
+    shared: BTreeSet<Variable>,
 }
 
 impl<'f> Roads<'f> {
@@ -214,6 +454,7 @@ impl<'f> Roads<'f> {
         let parameters = each(|f| usize::from(f.arity));
         let (results, made) = (take(parts.len()), take(parts.len()));
         let (items, any_name, out_of_one) = (take(1), take(1), take(1));
+        let kinds = take(Kinds::EACH.len());
         let mut roads = Roads {
             parts,
             around,
@@ -231,6 +472,13 @@ impl<'f> Roads<'f> {
             to: vec![Vec::new(); next],
             sites: Vec::new(),
             called: BTreeMap::new(),
+            kinds,
+            worked: Vec::new(),
+            rests: BTreeMap::new(),
+            hangs: BTreeMap::new(),
+            leaves: BTreeMap::new(),
+            starts: BTreeMap::new(),
+            shared: BTreeSet::new(),
         };
         roads.road(items, out_of_one);
         roads.road(any_name, out_of_one);
@@ -240,6 +488,9 @@ impl<'f> Roads<'f> {
             let writes = writes.filter_map(|d| roads.captured(func, d.a));
             let writes: Vec<Variable> = writes.collect();
             roads.written.extend(writes);
+            let code = part.code.iter().flatten();
+            let own = code.filter(|d| d.op == Op::CELLNEW).map(|d| (func, d.a));
+            roads.shared.extend(own);
         }
         roads
     }
@@ -307,6 +558,46 @@ impl<'f> Roads<'f> {
         place
     }
 
+    /// The place of a value of these kinds, which are one of [`Kinds::EACH`].
+    fn of_kind(&self, kinds: Kinds) -> Place {
+        let n = Kinds::EACH.iter().position(|k| *k == kinds);
+        self.kinds + n.unwrap_or(Kinds::EACH.len() - 1)
+    }
+
+    /// A value that is worked out from those in these places.
+    fn work(&mut self, does: Does, of: Vec<Place>) -> Place {
+        let gives = self.from(&[]);
+        for from in &of {
+            self.rests.entry(*from).or_default().push(self.worked.len());
+        }
+        self.worked.push(Worked { does, of, gives });
+        gives
+    }
+
+    /// What comes out of a list, a text or a map that is in `from`, one at a time
+    /// or by a key: of a map its values, or the keys where `keys` says so.
+    fn out_of(&mut self, from: Place, keys: bool) -> Place {
+        let gives = self.from(&[]);
+        let of_a_map = match keys {
+            true => self.of_kind(Kinds::TEXT),
+            false => self.out_of_one,
+        };
+        let each = [
+            (Kinds::LIST, self.items),
+            (Kinds::TEXT, self.of_kind(Kinds::TEXT)),
+            (Kinds::MAP, of_a_map),
+            // Of something that the program has from elsewhere nobody knows it.
+            (Kinds::ELSE, self.of_kind(Kinds::ANY)),
+        ];
+        let hangs = self.hangs.entry(from).or_default();
+        hangs.extend(each.map(|(is, from)| Where {
+            is,
+            from,
+            to: gives,
+        }));
+        gives
+    }
+
     /// What is in `from` goes on to `to`.
     fn road(&mut self, from: Place, to: Place) {
         if from == NOWHERE || to == NOWHERE || from == to {
@@ -347,6 +638,15 @@ impl<'f> Roads<'f> {
         // The registers that a function made so far has captured. Before that
         // they held other things, which it never sees.
         let mut shared: BTreeSet<u32> = BTreeSet::new();
+        // What each `for` takes from what it goes over, by its first register.
+        let mut turns: BTreeMap<u32, Place> = BTreeMap::new();
+        let anything = self.of_kind(Kinds::ANY);
+        let konst: Vec<Place> = f
+            .constants
+            .iter()
+            .map(|k| self.of_kind(kind_of(k)))
+            .collect();
+        let konst = |k: u32| konst.get(k as usize).copied().unwrap_or(anything);
         let mut block = 0;
         for d in part.code.iter().flatten().take_while(|d| d.pc < part.end) {
             if ways.come_from.contains_key(&d.pc) {
@@ -366,14 +666,40 @@ impl<'f> Roads<'f> {
             let read = |r: u32| now.get(&r).copied().unwrap_or(NOWHERE);
             let operand = |o: &Operand| match o {
                 Operand::Reg(r) => read(u32::from(*r)),
-                Operand::Const(_) => NOWHERE,
+                Operand::Const(k) => konst(u32::from(*k)),
             };
             let window = |from: u32, n: u32| (from..from.saturating_add(n)).map(read).collect();
             let text = |r: u32| texts.get(&r).copied();
             // Where the value is that the instruction leaves in its `A`.
-            let mut gives = NOWHERE;
+            let mut gives = anything;
             match d.op {
                 Op::MOV => gives = read(d.b_u),
+                Op::LOADK => gives = konst(d.b_u),
+                Op::LOADNULL => gives = self.of_kind(Kinds::NULL),
+                Op::LOADINT => gives = self.of_kind(Kinds::INT),
+                Op::LOADBOOL | Op::EQ | Op::LT | Op::LE | Op::NOT | Op::EQK | Op::LTK | Op::LEK => {
+                    gives = self.of_kind(Kinds::BOOL)
+                }
+                Op::NEWLIST => gives = self.of_kind(Kinds::LIST),
+                Op::NEWMAP => gives = self.of_kind(Kinds::MAP),
+                Op::INTERP | Op::INTERP_L => gives = self.of_kind(Kinds::TEXT),
+                Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW => {
+                    let of = vec![read(d.b_u), read(d.c)];
+                    gives = self.work(arithmetic(d.op), of);
+                }
+                Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::POWK => {
+                    let of = vec![read(d.b_u), konst(d.c)];
+                    gives = self.work(arithmetic(d.op), of);
+                }
+                Op::NEG => {
+                    let of = vec![read(d.b_u)];
+                    gives = self.work(Does::Same, of);
+                }
+                Op::ITERPREP => {
+                    let from = read(d.a);
+                    let item = self.out_of(from, true);
+                    turns.insert(d.a, item);
+                }
                 // Where it jumps it writes nothing.
                 Op::TESTSET => {
                     let (from, had) = (read(d.b_u), now.get(&d.a).copied());
@@ -425,9 +751,10 @@ impl<'f> Roads<'f> {
                     }
                 }
                 Op::GETINDEX => {
+                    let of = read(d.b_u);
                     gives = match text(d.c) {
                         Some(name) => self.name(name),
-                        None => self.out_of_one,
+                        None => self.out_of(of, false),
                     }
                 }
                 Op::SETINDEX | Op::INSERTMAP => {
@@ -442,6 +769,7 @@ impl<'f> Roads<'f> {
                 Op::LISTOF => {
                     let each: Vec<Place> = typed::operands(d, f).iter().map(operand).collect();
                     each.iter().for_each(|from| self.road(*from, self.items));
+                    gives = self.of_kind(Kinds::LIST);
                 }
                 Op::MAPOF => {
                     let (pairs, _) = typed::operands(d, f).as_chunks::<2>();
@@ -459,6 +787,7 @@ impl<'f> Roads<'f> {
                         let to = self.name(name);
                         self.road(from, to);
                     }
+                    gives = self.of_kind(Kinds::MAP);
                 }
                 Op::RET => {
                     let from = read(d.a);
@@ -509,12 +838,22 @@ impl<'f> Roads<'f> {
                 // The runtime's own. What it is given it may keep in a list or a
                 // map, and what it gives may come out of one.
                 Op::CALLM | Op::CALLB | Op::CALLM_L | Op::CALLB_L => {
-                    let args: Vec<Place> = match d.op {
-                        Op::CALLM | Op::CALLB => window(d.a + 1, d.c),
+                    let mut of: Vec<Place> = match d.op {
+                        Op::CALLM => window(d.a, d.c + 1),
+                        Op::CALLB => window(d.a + 1, d.c),
                         _ => typed::operands(d, f).iter().map(operand).collect(),
                     };
+                    let name = named(f, d);
+                    let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
+                    gives = match numbers::call_of(f, d) {
+                        Some((does, _)) => self.number(does, &of),
+                        None => self.library(name, &of),
+                    };
+                    if is_method && !of.is_empty() {
+                        of.remove(0);
+                    }
                     let calls = body::calls_back(f, d);
-                    for from in args {
+                    for from in of {
                         match calls {
                             true => self.site(Site {
                                 func,
@@ -524,20 +863,34 @@ impl<'f> Roads<'f> {
                                 result: self.items,
                                 by_the_runtime: true,
                             }),
-                            false => self.road(from, self.items),
+                            false if KEEPS.contains(&name) => self.road(from, self.items),
+                            // Any other may keep a function.
+                            false => self.hangs.entry(from).or_default().push(Where {
+                                is: Kinds::FUNCTION,
+                                from,
+                                to: self.items,
+                            }),
                         }
                     }
-                    gives = self.out_of_one;
                 }
                 _ => {}
             }
             // What it leaves goes to the register for whoever reads that after
             // the code came together.
-            for (r, _) in typed::writes(d).regs {
-                let place = match d.op {
-                    Op::ITERNEXT if r == d.a + 3 => self.items,
-                    _ if r == d.a => gives,
-                    _ => NOWHERE,
+            for (r, ty) in typed::writes(d).regs {
+                let place = match (d.op, ty) {
+                    (Op::ITERNEXT, _) if r == d.a + 3 => {
+                        let item = turns.get(&d.a).copied().unwrap_or(anything);
+                        self.leaves.insert((func, d.pc), item);
+                        item
+                    }
+                    _ if r == d.a && d.op != Op::FORLOOP => {
+                        self.leaves.insert((func, d.pc), gives);
+                        gives
+                    }
+                    (_, Ty::Int) => self.of_kind(Kinds::INT),
+                    (_, Ty::Null) => self.of_kind(Kinds::NULL),
+                    _ => anything,
                 };
                 self.road(place, own + r as usize);
                 if shared.contains(&r) {
@@ -554,6 +907,9 @@ impl<'f> Roads<'f> {
         }
         ways.ends.insert(block, now);
         self.lead_together(func, &mut ways);
+        let starts = ways.starts.iter();
+        self.starts
+            .extend(starts.map(|((block, r), place)| ((func, *block, *r), *place)));
     }
 
     /// What register `r` holds where `block` begins.
@@ -576,6 +932,11 @@ impl<'f> Roads<'f> {
             if block == 0 {
                 let parameter = self.parameter(func, r as usize);
                 self.road(parameter, to);
+                // Whoever starts the program may leave anything there. (A script
+                // reads nothing that it hasn't written, and takes nothing.)
+                if func == 0 {
+                    self.road(self.of_kind(Kinds::ANY), to);
+                }
             }
             for from in from {
                 let place = match from {
@@ -594,38 +955,148 @@ impl<'f> Roads<'f> {
         }
     }
 
+    /// What one of the builtins on numbers gives of what is in these places.
+    fn number(&mut self, does: Number, of: &[Place]) -> Place {
+        match does {
+            Number::Float | Number::Sqrt => self.of_kind(Kinds::FLOAT),
+            Number::Int | Number::Floor | Number::Ceil | Number::Round => self.of_kind(Kinds::INT),
+            Number::Abs => self.work(Does::Same, of.to_vec()),
+            Number::Min | Number::Max => self.work(Does::Either, of.to_vec()),
+            Number::Clamp => self.work(Does::All, of.to_vec()),
+        }
+    }
+
+    /// What the runtime's function or method `name` gives, called with what is in
+    /// these places: a method's receiver first.
+    fn library(&mut self, name: &str, of: &[Place]) -> Place {
+        let last = name.rsplit('.').next().unwrap_or(name);
+        let kind = match name {
+            "len" | "index_of" | "count" | "to_int" | "time.now_ms" | "time.mono_ns"
+            | "fs.size" | "fs.modified_ms" => Kinds::INT,
+            "to_float" => Kinds::FLOAT,
+            "sum" | "inc" | "math.pow" | "math.round" => Kinds::NUMBER,
+            "bool" | "contains" | "starts_with" | "ends_with" | "is_empty" | "any" | "all"
+            | "has" | "fs.exists" | "fs.is_file" | "fs.is_dir" | "path.is_abs" | "text.matches"
+            | "env.has" => Kinds::BOOL,
+            "str" | "repr" | "type_of" | "upper" | "lower" | "trim" | "trim_start" | "trim_end"
+            | "replace" | "pad_left" | "pad_right" | "join" | "json.stringify" | "fs.read_text"
+            | "text.replace" | "text.template" | "path.join" | "path.base" | "path.dir"
+            | "path.ext" | "path.stem" => Kinds::TEXT,
+            // What these lists have in them.
+            "range" | "split" | "lines" | "chars" | "keys" | "fs.read_lines" | "fs.list"
+            | "fs.glob" | "text.split" | "path.parts" => {
+                let item = match last {
+                    "range" => Kinds::INT,
+                    _ => Kinds::TEXT,
+                };
+                self.road(self.of_kind(item), self.items);
+                Kinds::LIST
+            }
+            "enumerate" | "entries" | "zip" | "chunks" => {
+                self.road(self.of_kind(Kinds::LIST), self.items);
+                Kinds::LIST
+            }
+            "values" | "map" | "filter" | "sort" | "sort_by" | "unique" | "flatten" => {
+                self.road(self.any_name, self.items);
+                Kinds::LIST
+            }
+            // What it is called on, or a part of it.
+            "slice" | "reverse" | "repeat" | "copy" | "merge" => {
+                return of
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| self.of_kind(Kinds::ANY));
+            }
+            // One of its items, or null.
+            "pop" | "remove" | "first" | "last" | "min" | "max" | "get" | "reduce" => {
+                let mut from = vec![self.out_of_one, self.of_kind(Kinds::NULL)];
+                from.extend(of.get(2).filter(|_| name == "get"));
+                return self.from(&from);
+            }
+            _ => return self.from(&[self.out_of_one, self.of_kind(Kinds::ANY)]),
+        };
+        self.of_kind(kind)
+    }
+
     fn hand_over(&mut self, args: &[Place], func: u32) {
         for (n, from) in args.iter().enumerate() {
             self.road(*from, self.parameter(func, n));
         }
     }
 
-    /// Let every function go where the roads lead.
+    /// Let every function, and every kind, go where the roads lead.
     fn go(&mut self) {
-        let each = (0..self.parts.len() as u32).rev();
-        let mut on_their_way: Vec<(Place, Goes)> = each
-            .map(|func| (self.made + func as usize, Goes::One(func)))
-            .collect();
+        let mut on_their_way: Vec<(Place, Goes)> = Vec::new();
+        for func in (0..self.parts.len() as u32).rev() {
+            let made = self.made + func as usize;
+            on_their_way.push((made, Goes::Kinds(Kinds::FUNCTION)));
+            on_their_way.push((made, Goes::One(func)));
+        }
+        for (n, kinds) in Kinds::EACH.iter().enumerate() {
+            on_their_way.push((self.kinds + n, Goes::Kinds(*kinds)));
+        }
+        // What the program reads and never puts there, it has from elsewhere.
+        let put: BTreeSet<Place> = self.to.iter().flatten().copied().collect();
+        let read = self.names.values().copied().chain([self.items]);
+        let elsewhere = read.filter(|place| !put.contains(place));
+        on_their_way.extend(elsewhere.map(|place| (place, Goes::Kinds(Kinds::ANY))));
         while let Some((place, goes)) = on_their_way.pop() {
             let Some(goes) = self.arrives(place, goes) else {
                 continue;
             };
             let on = self.to.get(place).into_iter().flatten();
             on_their_way.extend(on.map(|to| (*to, goes)));
-            // Whom a call reaches is known only now, and so is where its
-            // arguments and its result go: with what is there already.
-            let Goes::One(callee) = goes else { continue };
-            for at in self.called.get(&place).cloned().unwrap_or_default() {
-                for (from, to) in self.roads_of(at, callee) {
-                    self.road(from, to);
-                    let held = self.held.get(from);
-                    let few = held.into_iter().flat_map(|held| &held.few);
-                    on_their_way.extend(few.map(|func| (to, Goes::One(*func))));
-                    if held.is_some_and(|held| held.many) {
-                        on_their_way.push((to, Goes::Many));
+            match goes {
+                // Whom a call reaches is known only now, and so is where its
+                // arguments and its result go: with what is there already.
+                Goes::One(callee) => {
+                    for at in self.called.get(&place).cloned().unwrap_or_default() {
+                        for (from, to) in self.roads_of(at, callee) {
+                            self.road_now(from, to, &mut on_their_way);
+                        }
                     }
                 }
+                Goes::Kinds(_) => {
+                    for at in self.rests.get(&place).into_iter().flatten() {
+                        let Some(worked) = self.worked.get(*at) else {
+                            continue;
+                        };
+                        let kinds = worked.of.iter().map(|of| self.kinds_in(*of));
+                        let kinds = worked.does.gives(&kinds.collect::<Vec<_>>());
+                        on_their_way.push((worked.gives, Goes::Kinds(kinds)));
+                    }
+                    let now = self.kinds_in(place);
+                    if let Some(hangs) = self.hangs.get_mut(&place) {
+                        let laid = hangs.extract_if(.., |road| now.may_be(road.is));
+                        for road in laid.collect::<Vec<_>>() {
+                            self.road_now(road.from, road.to, &mut on_their_way);
+                        }
+                    }
+                }
+                Goes::Many => {}
             }
+        }
+    }
+
+    fn kinds_in(&self, place: Place) -> Kinds {
+        self.held
+            .get(place)
+            .map_or(Kinds::default(), |held| held.kinds)
+    }
+
+    /// A road that is laid while things are on their way: what is in `from`
+    /// already goes on to `to` as well.
+    fn road_now(&mut self, from: Place, to: Place, on_their_way: &mut Vec<(Place, Goes)>) {
+        self.road(from, to);
+        let Some(held) = self.held.get(from) else {
+            return;
+        };
+        on_their_way.extend(held.few.iter().map(|func| (to, Goes::One(*func))));
+        if held.many {
+            on_their_way.push((to, Goes::Many));
+        }
+        if !held.kinds.is_none() {
+            on_their_way.push((to, Goes::Kinds(held.kinds)));
         }
     }
 
@@ -649,16 +1120,64 @@ impl<'f> Roads<'f> {
 
     /// What is new in `place` when this arrives there.
     fn arrives(&mut self, place: Place, goes: Goes) -> Option<Goes> {
-        let held = self.held.get_mut(place).filter(|held| !held.many)?;
-        if let Goes::One(func) = goes {
-            let at = held.few.binary_search(&func).err()?;
-            if held.few.len() < MOST {
-                held.few.insert(at, func);
-                return Some(goes);
+        let held = self.held.get_mut(place).filter(|_| place != NOWHERE)?;
+        match goes {
+            Goes::Kinds(kinds) => {
+                let all = held.kinds.or(kinds);
+                let is_new = all != held.kinds;
+                held.kinds = all;
+                return is_new.then_some(goes);
             }
+            _ if held.many => return None,
+            Goes::One(func) => {
+                let at = held.few.binary_search(&func).err()?;
+                if held.few.len() < MOST {
+                    held.few.insert(at, func);
+                    return Some(goes);
+                }
+            }
+            Goes::Many => {}
         }
         held.many = true;
         Some(Goes::Many)
+    }
+}
+
+/// The methods and functions that put what they are given into a list or a map.
+const KEEPS: [&str; 6] = ["push", "insert", "set", "extend", "merge", "get"];
+
+/// The kind of a constant.
+fn kind_of(k: &Constant) -> Kinds {
+    match k {
+        Constant::Int(_) => Kinds::INT,
+        Constant::Float(_) => Kinds::FLOAT,
+        Constant::Bool(_) => Kinds::BOOL,
+        Constant::Str(_) => Kinds::TEXT,
+        #[allow(unreachable_patterns)]
+        _ => Kinds::ANY,
+    }
+}
+
+/// What an instruction on numbers does.
+fn arithmetic(op: Op) -> Does {
+    match op {
+        Op::ADD | Op::ADDK => Does::Add,
+        Op::DIV | Op::DIVK | Op::POW | Op::POWK => Does::Divide,
+        _ => Does::Reckon,
+    }
+}
+
+/// The name of the runtime's function or method that `d` calls.
+fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
+    match d.op {
+        Op::CALLB | Op::CALLB_L => {
+            let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize);
+            builtin.map_or("", |builtin| builtin.name)
+        }
+        _ => match f.constants.get(d.b_u as usize) {
+            Some(Constant::Str(name)) => name.as_str(),
+            _ => "",
+        },
     }
 }
 
@@ -759,6 +1278,121 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The kinds of what the function `f` of `src` returns, a letter for each: null,
+    /// bool, int, float, text, list, map, a function (`p`), or anything (`?`).
+    fn gives(src: &str) -> String {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let func = functions.iter().position(|f| f.name == "f").expect("an f");
+        said(Often::guessed(&functions).reach.result(func as u32))
+    }
+
+    fn said(kinds: Kinds) -> String {
+        if kinds == Kinds::ANY {
+            return "?".to_string();
+        }
+        let each = [
+            (Kinds::NULL, 'n'),
+            (Kinds::BOOL, 'b'),
+            (Kinds::INT, 'i'),
+            (Kinds::FLOAT, 'f'),
+            (Kinds::TEXT, 't'),
+            (Kinds::LIST, 'l'),
+            (Kinds::MAP, 'm'),
+            (Kinds::FUNCTION, 'p'),
+        ];
+        let some = each.iter().filter(|(kind, _)| kinds.may_be(*kind));
+        some.map(|(_, letter)| *letter).collect()
+    }
+
+    /// Each of these functions `f`, called like that, gives these kinds.
+    fn each_gives(those: &[(&str, &str, &str)]) {
+        for (f, calls, kinds) in those {
+            let src = format!("pull f(x) {{\n  {f}\n}}\n{calls}\n");
+            assert_eq!(gives(&src), *kinds, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_sum_is_of_the_kinds_that_go_into_it() {
+        each_gives(&[
+            ("snuff x + 1", "f(2)", "i"),
+            ("snuff x + 1", "f(2.5)", "f"),
+            ("snuff x + 1", "f(2)\nf(2.5)", "if"),
+            ("snuff x + x", "f(\"a\")", "t"),
+            ("snuff x + x", "f([1])", "l"),
+            // A text and a number make an error, and nothing else.
+            ("snuff x + 1", "f(\"a\")", ""),
+            ("snuff x * 2", "f(2)", "i"),
+            ("snuff x / 2", "f(2)", "if"),
+            ("snuff -x", "f(2.5)", "f"),
+            ("snuff x < 2", "f(2)", "b"),
+            ("snuff math.min(x, 2.5)", "f(1)", "if"),
+            ("snuff math.floor(x)", "f(1.5)", "i"),
+        ]);
+    }
+
+    #[test]
+    fn a_field_has_what_anybody_put_under_its_name() {
+        each_gives(&[
+            ("snuff x.n", "f({n: 1})", "i"),
+            // Of another map, which nobody hands to `f`.
+            ("snuff x.n", "f({n: 1})\nstick other = {n: \"a\"}", "it"),
+            ("snuff x.n", "stick m = {n: 1}\nm.n = null\nf(m)", "ni"),
+            // Nobody puts one there, so what there is comes from elsewhere.
+            ("snuff x.n", "f({m: 1})", "?"),
+            ("snuff x.n", "f(json.parse(\"{}\"))", "?"),
+        ]);
+    }
+
+    #[test]
+    fn an_item_comes_out_of_a_list_and_a_letter_out_of_a_text() {
+        each_gives(&[
+            ("snuff x[0]", "f([1, 2])", "i"),
+            ("snuff x[0]", "f(\"ab\")", "t"),
+            // All lists are one list.
+            ("snuff x[0]", "f([1])\nstick other = [\"a\"]", "it"),
+            ("snuff x[0]", "stick l = [1]\nl.push(2.5)\nf(l)", "if"),
+            ("snuff x[0]", "f(json.parse(\"[]\"))", "?"),
+            (
+                "roll last = null\n  for y in x {\n    last = y\n  }\n  snuff last",
+                "f([true])",
+                "nb",
+            ),
+            ("snuff len(x)", "f([1])", "i"),
+            ("snuff \"${x}\"", "f(1)", "t"),
+        ]);
+    }
+
+    #[test]
+    fn a_variable_that_others_write_has_all_their_kinds() {
+        // Null is what it holds until the script has come to its line.
+        let src = |code: &str| format!("roll v = 1\npull f() {{\n  snuff v\n}}\n{code}\nf()\n");
+        assert_eq!(gives(&src("")), "i");
+        assert_eq!(gives(&src("v = \"a\"")), "it");
+        assert_eq!(gives(&src("pull g() {\n  v = [1]\n}\ng()")), "nil");
+    }
+
+    #[test]
+    fn what_a_call_gives_goes_to_who_called() {
+        assert_eq!(
+            gives("pull g(y) { snuff y }\npull f(x) { snuff g(x) }\nf(1)\n"),
+            "i"
+        );
+        assert_eq!(
+            gives("pull g(y) { snuff y }\npull f(x) { snuff g(x) }\nf(1)\ng(\"a\")\n"),
+            "it"
+        );
+        assert_eq!(
+            gives("pull f(h) { snuff h(1) }\nf(pack(x) => x + 0.5)\n"),
+            "f"
+        );
+        // Nobody calls it.
+        assert_eq!(gives("pull f(x) { snuff x }\n"), "");
     }
 
     /// Of three functions that take one argument and one that takes two.

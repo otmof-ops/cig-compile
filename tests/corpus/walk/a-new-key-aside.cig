@@ -1,0 +1,69 @@
+# A write that gives a map a new key, in the second version of the code (what comes in front of it is not what the
+# program says it is). The map has another shape then, and its values may lie elsewhere.
+# A text where the program only ever puts a number: the rest runs in the second version of the code. The fifth
+# key and the ninth have no room where the others lie.
+pull told_first(m, i, told) {
+  stick is_one = told.only == 1
+  stick a = m.a
+  m.fresh = i
+  m.a = a + 1
+  stick c = m.a + m.c
+  m.other = [c]
+  m.c = m.c * 2
+  snuff [is_one, a, c, m]
+}
+pull many_more(m, i, told) {
+  stick is_one = told.only == 1
+  roll s = m.a
+  m.e = s + 1
+  s += m.a * m.e
+  m.f = s + 1
+  s += m.a * m.f
+  m.g = s + 1
+  s += m.a * m.g
+  m.h = s + 1
+  s += m.a * m.h
+  m.i = s + 1
+  s += m.a * m.i + m.c
+  m.a = s
+  snuff [is_one, s, m]
+}
+# `n` is another map most of the time, and once it is `m` itself: what was known of it is old then as well.
+pull maybe_the_same(m, n, i, told) {
+  stick is_one = told.only == 1
+  stick before = n.a
+  m.fresh = i
+  stick after = n.a
+  n.a = after + before
+  n.c = n.a + n.b
+  snuff [is_one, before, after, n.a, n.c, m.a]
+}
+pull made(a) {
+  snuff {v: 0, a: a, b: 2, c: 3}
+}
+stick told = [{only: 1}, {only: 2}]
+stick read_there = json.parse("[{\"only\": \"x\"}, {\"only\": null}, {\"only\": 1}]")
+stick numbered = [{v: 1, a: 1, b: 2, c: 3}, {v: 2, a: 4, b: 5, c: 6}]
+stick named = json.parse("[{\"v\": \"x\", \"a\": 1, \"b\": 2, \"c\": 3}, {\"v\": null, \"a\": 4, \"b\": 5, \"c\": 6}, {\"v\": [1], \"a\": 7, \"b\": 8, \"c\": 9}]")
+pull all_of_them() {
+  for m in numbered {
+    exhale many_more({v: m.v, a: m.a, b: m.b, c: m.c}, 1, told[0]), told_first(m, 1, told[1])
+  }
+  for m in named {
+    for by in read_there {
+      exhale many_more({v: m.v, a: m.a, b: m.b, c: m.c}, 2, by)
+    }
+    exhale told_first(m, 2, read_there[0])
+  }
+}
+pull by_two_names() {
+  for by in [told[0], read_there[0], read_there[1], told[1]] {
+    for i in 0..4 {
+      exhale maybe_the_same(made(i), made(i * 2), i, by)
+    }
+    stick one = made(5)
+    exhale maybe_the_same(one, one, 9, by), one
+  }
+}
+all_of_them()
+by_two_names()
