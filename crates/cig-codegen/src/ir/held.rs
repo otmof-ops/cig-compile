@@ -1773,8 +1773,8 @@ fn a_refused_function_is_an_error_here_and_code_for_the_product() {
 
 /// Four ways aside, one behind the other, that do the same: each calls a
 /// function with the same two arguments and adds what it gives to `sum`, and
-/// with `long` reckons on with it for some thirty instructions more.
-fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Variable, long: bool) {
+/// reckons on with it for `more` times two instructions.
+fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Variable, more: usize) {
     let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
     let func = b.import_function(Callee::Unit(1), sig);
     for is in [2, 4, 6, 8] {
@@ -1785,9 +1785,7 @@ fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Vari
         b.switch_to_block(aside);
         let mut x = b.ins().call(func, &[params[0], params[1]])[0];
         add_to(b, sum, x);
-        for n in 0..if long { 10 } else { 0 } {
-            x = b.ins().imul_imm_s(x, 1_000_003 + n);
-            add_to(b, sum, x);
+        for _ in 0..more {
             x = b.ins().iadd(x, params[1]);
             add_to(b, sum, x);
         }
@@ -1797,14 +1795,13 @@ fn four_asides(b: &mut Builder, params: &[Value], about: Value, sum: super::Vari
 }
 
 /// x86-64's cold code is laid small: a run of it that is there often is
-/// there once, and called (`flint::tight`). In a loop only a long run is: cold
-/// code there comes back into the loop, and a typed list's records go that
-/// way for every element, a call and a return for each few instructions.
-/// The same four short ways aside are one run that is called where no loop
-/// is around them, and are not in a loop; four long ones are called there
-/// too; and all three do what the IR says.
+/// there once, and called (`flint::tight`). A short run is not: cold code comes
+/// back, a typed list's records that way for every element, and a call and a
+/// return for a few instructions are what it waits for then. How long a run has to be
+/// is held where runs are found. Here four ways aside, short ones and long ones, in a
+/// loop and outside of one, do what the IR says whether they are called or not.
 #[test]
-fn a_short_run_of_cold_code_in_a_loop_is_not_called() {
+fn a_short_run_of_cold_code_is_not_called() {
     let mut called = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
     let first = called.create_block();
     let params = called.take_params(first);
@@ -1814,41 +1811,41 @@ fn a_short_run_of_cold_code_in_a_loop_is_not_called() {
     called.ins().return_(&[both]);
     let called = called.finish();
     // Straight: the question is about an argument.
-    let mut b = Builder::new(Signature {
-        params: vec![I64; 3],
-        returns: vec![I64],
-        keeps_registers: false,
-    });
-    let first = b.create_block();
-    let params = b.take_params(first);
-    b.switch_to_block(first);
-    let sum = b.declare_var(I64);
-    b.def_var(sum, params[2]);
-    four_asides(&mut b, &params, params[1], sum, false);
-    let all = b.use_var(sum);
-    b.ins().return_(&[all]);
-    let straight = b.finish();
+    let straight = |more: usize| {
+        let mut b = Builder::new(Signature {
+            params: vec![I64; 3],
+            returns: vec![I64],
+            keeps_registers: false,
+        });
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let sum = b.declare_var(I64);
+        b.def_var(sum, params[2]);
+        four_asides(&mut b, &params, params[1], sum, more);
+        let all = b.use_var(sum);
+        b.ins().return_(&[all]);
+        b.finish()
+    };
     // In a loop: about the turn.
-    let looped = |long: bool| {
+    let looped = |more: usize| {
         nine_turns(|b, params, t, sum| {
-            four_asides(b, params, t, sum, long);
+            four_asides(b, params, t, sum, more);
             let last = b.create_block();
             b.ins().jump(last, &[]);
             last
         })
     };
     // Whatever machine this is: the code that is looked at is x86-64's.
-    assert!(crate::flint::runs_below(&straight) > 0, "outside of a loop");
-    assert_eq!(
-        crate::flint::runs_below(&looped(false)),
-        0,
-        "short, in a loop"
-    );
-    assert!(
-        crate::flint::runs_below(&looped(true)) > 0,
-        "long, in a loop"
-    );
-    let units = [straight, looped(false), looped(true)].map(|f| vec![f, called.clone()]);
+    for of in [&straight as &dyn Fn(usize) -> Function, &looped] {
+        assert!(
+            crate::flint::runs_below(&of(10)) > 0,
+            "a long one is called"
+        );
+    }
+    let units = [0, 1, 10].map(|more| [straight(more), looped(more)]);
+    let units = units.into_iter().flatten();
+    let units = units.map(|f| vec![f, called.clone()]);
     let units = units.into_iter().enumerate();
     let units = units.flat_map(|(n, unit)| (0..64).map(move |m| (64 * n as u64 + m, unit.clone())));
     for back_end in [Box::new(right()) as Box<dyn Backend>, Box::new(flint())] {

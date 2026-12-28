@@ -183,6 +183,8 @@ struct Walk<'a> {
     seconds: BTreeMap<u32, Vec<Way>>,
     /// That version is being made. It takes whatever comes: no way leads aside from it.
     is_aside: bool,
+    /// The blocks from which every way ends in an error ([`flow::lost`]).
+    lost: BTreeSet<u32>,
     ctx: Variable,
     /// How the body was entered.
     at: Value,
@@ -335,6 +337,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         asides: BTreeMap::new(),
         seconds: BTreeMap::new(),
         is_aside: false,
+        lost: flow::lost(g.code, &g.plan.leaders, &g.flow.succs),
         everywhere: BTreeMap::new(),
         constants: BTreeMap::new(),
         others: BTreeMap::new(),

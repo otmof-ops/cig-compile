@@ -5,6 +5,17 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Cold code is called less** (otmof-ops/cig-script#388; decision 0011, amended),
+  on x86-64. Equal runs of code that seldom runs are there once, and called. In a
+  program made of objects that code isn't seldom, and a processor goes on from one
+  jump a cycle. A run of less than 16 bytes stays where it is now, and a way that
+  ends in an error is out of the way of the other. The twelve programs of Are We
+  Fast Yet take 0.96 of the cycles they took, List 0.83 and CD 0.89, and their code
+  is 6% longer. Of 84 programs one takes 0.8% more, and none more than that.
+- **A value could get lost where ways meet.** Where two values that one variable
+  held share a register on one way and not on another, and registers waited for
+  each other in two circles, a third one's word was written over. Random functions
+  of a new kind show it, one in 100,000, on x86-64. No program did.
 - **Larger functions are written where they are called**
   (otmof-ops/cig-script#388; decision 0031). A function of up to 80 instructions
   of bytecode is, and up to 600 in all in one function: it was 40 and 200. Towers
