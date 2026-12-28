@@ -2673,8 +2673,20 @@ fn compile_one(
             None => Ok(b.finish()),
         }
     };
-    let walked = match walks {
-        true => walked(&walk::Given {
+    // A body calls nothing but its keeper and the runtime's functions,
+    // those through the context: anything else in it that has to be told
+    // an address is a defect.
+    let made_of = |func: &crate::ir::Function| {
+        let made = target.back_end.compile_to_keep(func)?;
+        let refused = made.second.clone();
+        let made = target.keeper.behind(target.back_end.arch(), made)?;
+        Ok::<_, String>((made, refused))
+    };
+    // The walk has two versions of each block, and the frame may have no room for all
+    // they hold. Such a function is made the other way, as is one that the back end
+    // refuses.
+    let walk = |audits: bool| {
+        let made = walked(&walk::Given {
             f,
             flow,
             code: &code,
@@ -2691,28 +2703,24 @@ fn compile_one(
             types: &types,
             sites,
             audits,
-        })
-        .map_err(NoBody::Refused)?,
-        false => None,
+        });
+        match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {
+            Some(Ok(it)) if it.0.frame_bytes <= cig_native::MAX_BODY_FRAME => Ok(Some(it)),
+            Some(Err(why)) if audits => Err(NoBody::Refused(why)),
+            _ => Ok(None),
+        }
     };
-    // A body calls nothing but its keeper and the runtime's functions,
-    // those through the context: anything else in it that has to be told
-    // an address is a defect.
-    let made_of = |func: &crate::ir::Function| {
-        let made = target.back_end.compile_to_keep(func)?;
-        let refused = made.second.clone();
-        let made = target.keeper.behind(target.back_end.arch(), made)?;
-        Ok::<_, String>((made, refused))
-    };
-    // The walk has two versions of each block, and the frame may have no room for all
-    // they hold. Such a function is made the other way, as is one that the back end
-    // refuses.
-    let walked = match walked.map(|func| made_of(&func)) {
-        Some(Ok(it)) if it.0.frame_bytes <= cig_native::MAX_BODY_FRAME => Some(it),
-        Some(Err(why)) if audits => return Err(NoBody::Refused(why)),
-        _ => None,
-    };
-    let (made, refused) = match walked {
+    let mut made = None;
+    if walks {
+        made = walk(audits)?;
+        // What looks at the picture takes room too, much more than the body itself.
+        // Where there isn't so much the function is made as it ships: not looked at,
+        // and still by its picture.
+        if made.is_none() && audits {
+            made = walk(false)?;
+        }
+    }
+    let (made, refused) = match made {
         Some(it) => it,
         None => made_of(&one_by_one()?)?,
     };
