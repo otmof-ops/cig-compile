@@ -73,6 +73,37 @@ impl Walk<'_> {
         }
         Field {
             or_nowhere: false,
+            or_none: false,
+            ..field
+        }
+    }
+
+    /// A field that is known, of a map that has its key: the body leaves at `pc` where
+    /// only `?.` has read it, and null is all that it found.
+    pub(super) fn with_its_key(&mut self, b: &mut Builder, pc: u32, field: Field) -> Field {
+        let null = match field.holds {
+            _ if !field.or_none => return field,
+            Holds::This(What::Null) => None,
+            Holds::This(What::Any(tag, _)) => {
+                let null = i64::from(value::NULL);
+                Some(b.ins().icmp_imm_s(IntCC::Equal, tag, null))
+            }
+            Holds::This(_) => {
+                return Field {
+                    or_none: false,
+                    ..field
+                }
+            }
+            Holds::One(_) | Holds::Nobody => return self.with_a_place(b, pc, field),
+        };
+        let nowhere = b.ins().icmp_imm_s(IntCC::Equal, field.at, 0);
+        let none = match null {
+            Some(null) => b.ins().band(null, nowhere),
+            None => nowhere,
+        };
+        self.leave_if(b, none, pc, true);
+        Field {
+            or_none: false,
             ..field
         }
     }
@@ -278,8 +309,7 @@ impl Walk<'_> {
         let (next, name) = (d.pc + d.width, self.name(d.c));
         let likely = self.g.leaves(d.pc);
         // `o?.name` of null is null.
-        let after = self.g.code.get(next as usize).copied().flatten();
-        let is_safe = after.is_some_and(|after| after.op == Op::NOP && after.a == 1);
+        let is_safe = self.is_safe(d);
         let may_be_null = self.kinds_of(Of::Reg(d.b_u))?.may_be(Kinds::NULL);
         let what = if is_safe && may_be_null {
             let (tag, _) = self.look(b, d.b_u)?;
@@ -313,6 +343,13 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Whether the field instruction `d` is `o?.name`.
+    fn is_safe(&self, d: &DecodedInstr) -> bool {
+        let after = self.g.code.get((d.pc + d.width) as usize);
+        let after = after.copied().flatten();
+        after.is_some_and(|after| after.op == Op::NOP && after.a == 1)
+    }
+
     /// What the field holds that `d` names, in a map.
     fn field_value(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<What> {
         let (pc, name) = (d.pc, self.name(d.c));
@@ -321,8 +358,12 @@ impl Walk<'_> {
             false => self.g.leaves(pc),
         };
         let block = self.as_one(b, pc, d.b_u, value::MAP)?;
+        let is_safe = self.is_safe(d);
         if let Some(mut field) = self.field_of(block, name) {
             self.audit_field(b, field);
+            if !is_safe {
+                field = self.with_its_key(b, pc, field);
+            }
             let what = match field.holds {
                 Holds::This(what) => what,
                 holds => {
@@ -387,6 +428,7 @@ impl Walk<'_> {
             name,
             at: b.use_var(at),
             or_nowhere: !self.is_written(name),
+            or_none: is_safe,
             holds: Holds::This(what),
         };
         if !self.is_aside {
@@ -458,6 +500,7 @@ impl Walk<'_> {
             name,
             at: b.use_var(at),
             or_nowhere: false,
+            or_none: false,
             holds: Holds::This(what),
         };
         self.now_holds(field, true);

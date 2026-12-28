@@ -324,6 +324,14 @@ call of each function, so it has to find the object where the small function has
 it. The other modes call such functions with an argument, which a register of the
 small function's own holds then.
 
+A **fields random mode** (`DIFF_FIELDS_RANDOM=<seed>:<count>`) makes programs that
+ask maps for names they may not have. Machine code takes a field from where an
+earlier read found it. That read may have been `m?.a`, which gives null where a map
+has no such name, and then `m.a` is still an error. So the maps come from literals
+over five names, with some of them in any order. They pass through variables, lists,
+fields and calls. Half of the programs have functions that give a map another name or
+take one from it, and the reads are somewhere else.
+
 A **held random mode** (`DIFF_HELD_RANDOM=<seed>:<count>`) makes programs in
 which the last holder of something goes. A register that got its value from a
 field, an item or another register is lent it, and machine code counts it only

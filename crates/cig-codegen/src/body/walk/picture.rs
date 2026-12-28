@@ -210,6 +210,9 @@ pub(super) struct Field {
     /// `at` may be zero: the runtime gave what the field holds, of a map that has no
     /// shape or no such key.
     pub(super) or_nowhere: bool,
+    /// Only `?.` has read it, which gives null where the map has no such key. A read
+    /// without the question mark is an error there.
+    pub(super) or_none: bool,
     pub(super) holds: Holds,
 }
 
@@ -310,6 +313,8 @@ pub(super) struct Known {
     pub(super) at: Variable,
     /// As [`Field::or_nowhere`].
     pub(super) or_nowhere: bool,
+    /// As [`Field::or_none`].
+    pub(super) or_none: bool,
     pub(super) holds: Holds,
     pub(super) value: Option<Variable>,
 }

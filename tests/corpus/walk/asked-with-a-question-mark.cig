@@ -1,0 +1,158 @@
+# `m?.a` gives null where a map has no such key, and `m.a` is an error there. What the
+# first one found is remembered. So here the second one comes behind it: at once, behind
+# one of two ways, around a loop and in one, and in a small function. The maps have the
+# key, have it with null, or haven't got it, and some are larger than a shape is.
+pull at_once(m) {
+  stick was = m?.a
+  snuff [was, m.a]
+}
+pull behind_one_way(m, first) {
+  roll was = 0
+  if first { was = m?.a } else { was = m.a }
+  snuff [was, m.a]
+}
+pull behind_either(m, first) {
+  roll was = 0
+  if first { was = m?.a } else { was = m?.b }
+  snuff [was, m.b, m.a]
+}
+pull read_on_one_way(m, first) {
+  roll was = m?.a
+  if first { was = m.a } else { was = 5 }
+  snuff [was, m.a]
+}
+pull read_on_the_other(m, first) {
+  roll was = m?.a
+  if first { was = 5 } else { was = m.a }
+  snuff [was, m.a]
+}
+pull before_a_loop(m, n) {
+  roll seen = [m?.a]
+  for i in 0..n { seen.push(m.a) }
+  snuff seen
+}
+pull in_a_loop(m, n) {
+  roll none = 0
+  roll t = 0
+  for i in 0..n {
+    if m?.a == null { none += 1 }
+    if i == 2 { t = m.a }
+  }
+  snuff [none, t]
+}
+pull learned_again(m, n) {
+  roll last = m.b
+  for i in 0..n {
+    stick was = m?.a
+    m.more = i
+    last = [was, m?.a, m.a]
+  }
+  snuff last
+}
+pull only_asked(m) {
+  stick one = m?.a
+  if one == null { snuff [m?.a, m?.b] }
+  snuff [one, m?.a, m.a, m.b]
+}
+pull asks(m) { snuff m?.a }
+pull reads(m) { snuff m.a }
+pull by_small_ones(m) {
+  stick was = asks(m)
+  snuff [was, reads(m), asks(m)]
+}
+
+# Nobody ever stores a `z`, so null is all that is expected of one.
+pull none_at_once(m) {
+  stick was = m?.z
+  snuff m.z
+}
+pull none_behind_a_way(m, first) {
+  roll t = 0
+  if first { if m?.z == null { t += 1 } } else { t = m?.b }
+  snuff [t, m.z]
+}
+pull none_read_on_one_way(m, first) {
+  roll t = 0
+  if m?.z == null { t = 1 }
+  if first { t = m.z } else { t += 5 }
+  t = m.z
+  snuff t
+}
+pull none_read_on_the_other(m, first) {
+  roll t = 0
+  if m?.z == null { t = 1 }
+  if first { t += 5 } else { t = m.z }
+  t = m.z
+  snuff t
+}
+pull none_in_a_loop(m, n) {
+  roll t = 0
+  for i in 0..n {
+    if m?.z == null { t += 1 }
+    if i == 2 { t = m.z }
+  }
+  snuff t
+}
+pull none_before_a_loop(m, n) {
+  roll t = 0
+  if m?.z == null { t = 1 }
+  for i in 0..n { t = m.z }
+  snuff t
+}
+pull asks_z(m) { snuff m?.z }
+pull reads_z(m) { snuff m.z }
+pull none_by_small_ones(m) {
+  stick was = asks_z(m)
+  if was == null { snuff [was, reads_z(m)] }
+  snuff was
+}
+
+pull large(n) {
+  roll m = {b: 2}
+  for i in 0..n { m["k${i}"] = i }
+  snuff m
+}
+stick with_a = large(300)
+with_a.a = 1
+stick with_null = large(300)
+with_null.a = null
+# Every one is called by its name with a map that no list held, so that what it's given
+# is known to be a map.
+pull all_ways(m) {
+  try { exhale 0, at_once(m) } ashtray e { exhale 0, e.message, e.line }
+  try { exhale 1, behind_one_way(m, true) } ashtray e { exhale 1, e.message, e.line }
+  try { exhale 2, behind_one_way(m, false) } ashtray e { exhale 2, e.message, e.line }
+  try { exhale 3, behind_either(m, true) } ashtray e { exhale 3, e.message, e.line }
+  try { exhale 4, behind_either(m, false) } ashtray e { exhale 4, e.message, e.line }
+  try { exhale 5, read_on_one_way(m, true) } ashtray e { exhale 5, e.message, e.line }
+  try { exhale 6, read_on_one_way(m, false) } ashtray e { exhale 6, e.message, e.line }
+  try { exhale 7, read_on_the_other(m, true) } ashtray e { exhale 7, e.message, e.line }
+  try { exhale 8, read_on_the_other(m, false) } ashtray e { exhale 8, e.message, e.line }
+  try { exhale 9, before_a_loop(m, 3) } ashtray e { exhale 9, e.message, e.line }
+  try { exhale 10, before_a_loop(m, 0) } ashtray e { exhale 10, e.message, e.line }
+  try { exhale 11, in_a_loop(m, 2) } ashtray e { exhale 11, e.message, e.line }
+  try { exhale 12, in_a_loop(m, 4) } ashtray e { exhale 12, e.message, e.line }
+  try { exhale 13, learned_again(m, 2) } ashtray e { exhale 13, e.message, e.line }
+  try { exhale 14, only_asked(m) } ashtray e { exhale 14, e.message, e.line }
+  try { exhale 15, by_small_ones(m) } ashtray e { exhale 15, e.message, e.line }
+  try { exhale 16, none_at_once(m) } ashtray e { exhale 16, e.message, e.line }
+  try { exhale 17, none_behind_a_way(m, true) } ashtray e { exhale 17, e.message, e.line }
+  try { exhale 18, none_behind_a_way(m, false) } ashtray e { exhale 18, e.message, e.line }
+  try { exhale 19, none_read_on_one_way(m, true) } ashtray e { exhale 19, e.message, e.line }
+  try { exhale 20, none_read_on_one_way(m, false) } ashtray e { exhale 20, e.message, e.line }
+  try { exhale 21, none_read_on_the_other(m, true) } ashtray e { exhale 21, e.message, e.line }
+  try { exhale 22, none_read_on_the_other(m, false) } ashtray e { exhale 22, e.message, e.line }
+  try { exhale 23, none_in_a_loop(m, 2) } ashtray e { exhale 23, e.message, e.line }
+  try { exhale 24, none_in_a_loop(m, 4) } ashtray e { exhale 24, e.message, e.line }
+  try { exhale 25, none_before_a_loop(m, 2) } ashtray e { exhale 25, e.message, e.line }
+  try { exhale 26, none_by_small_ones(m) } ashtray e { exhale 26, e.message, e.line }
+}
+for again in 0..2 {
+  all_ways({a: 1, b: 2})
+  all_ways({b: 2, a: null})
+  all_ways({b: 2})
+  all_ways({b: 2, c: 3})
+  all_ways(with_a)
+  all_ways(with_null)
+  all_ways(large(300))
+}

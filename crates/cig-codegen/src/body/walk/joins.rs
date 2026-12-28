@@ -194,6 +194,7 @@ impl Walk<'_> {
                     field.holds = tag.map_or(Holds::Nobody, Holds::One);
                 }
                 field.or_nowhere |= same.or_nowhere;
+                field.or_none |= same.or_none;
                 true
             });
         }
@@ -277,8 +278,12 @@ impl Walk<'_> {
             for field in own[0].picture.fields.iter().filter(|x| x.block == block) {
                 let is = |x: &Field| (x.block, x.name, x.at) == (block, field.name, field.at);
                 let by_all = own.iter().all(|way| way.picture.fields.iter().any(is));
-                let nowhere = |x: &Field| is(x) && x.or_nowhere;
-                let or_nowhere = own.iter().any(|way| way.picture.fields.iter().any(nowhere));
+                let some = |says: &dyn Fn(&Field) -> bool| {
+                    let mut of = own.iter().flat_map(|way| &way.picture.fields);
+                    of.any(|x| is(x) && says(x))
+                };
+                let or_nowhere = some(&|x| x.or_nowhere);
+                let or_none = some(&|x| x.or_none);
                 if !by_all || !used.contains(&field.name) {
                     continue;
                 }
@@ -307,6 +312,7 @@ impl Walk<'_> {
                     name: field.name,
                     at: b.declare_var(ADDRESS),
                     or_nowhere,
+                    or_none,
                     holds,
                     value,
                 });
@@ -444,6 +450,7 @@ impl Walk<'_> {
                     };
                     let field = match is_read || !known.or_nowhere {
                         true => self.with_a_place(b, pc, field),
+                        false if !known.or_none => self.with_its_key(b, pc, field),
                         false => field,
                     };
                     (field.at, field.holds)
@@ -608,6 +615,7 @@ impl Walk<'_> {
                 name: known.name,
                 at,
                 or_nowhere: known.or_nowhere,
+                or_none: known.or_none,
                 holds,
             });
         }
