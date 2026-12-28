@@ -693,7 +693,12 @@ fn the_bytes_are_the_same_on_every_host() {
     let held = [
         (x86_64, BackEnd::Cranelift, 3384, 1_855_261_701_473_151_325),
         (x86_64, BackEnd::Flint, 2960, 1_204_994_361_984_653_551),
-        (aarch64, BackEnd::Cranelift, 3216, 14_089_241_066_825_232_798),
+        (
+            aarch64,
+            BackEnd::Cranelift,
+            3216,
+            14_089_241_066_825_232_798,
+        ),
         (aarch64, BackEnd::Flint, 3296, 9_099_863_711_835_792_762),
     ];
     let made = held.map(|(arch, by, _, _)| {
