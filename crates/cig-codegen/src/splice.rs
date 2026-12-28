@@ -68,11 +68,12 @@ use crate::ops::{self, Answer};
 use crate::plan;
 use crate::types as typed;
 
-/// The instructions a function has at most that is written where it is called.
-pub(crate) const MOST: u32 = 40;
+/// The instructions a function has at most that is written where it is called: the
+/// methods of an object that does something have 40 to 80 (decision 0031).
+pub(crate) const MOST: u32 = 80;
 
 /// The instructions all of them add to one function at most.
-pub(crate) const SUM: u32 = 200;
+pub(crate) const SUM: u32 = 600;
 
 /// How deep they nest.
 pub(crate) const DEEP: usize = 3;

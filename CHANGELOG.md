@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Larger functions are written where they are called**
+  (otmof-ops/cig-script#388; decision 0031). A function of up to 80 instructions
+  of bytecode is, and up to 600 in all in one function: it was 40 and 200. Towers
+  takes 0.69 of the cycles it took, Bounce 0.64, and the ray tracer 0.83. The
+  machine code grows by 15 to 18% in programs that have such functions.
 - **An object that is filled field by field keeps its code going**
   (otmof-ops/cig-script#388; cig-script's decisions 0032 and 0033). A field that a
   map hasn't got yet was the interpreter's to add, so machine code stopped there
