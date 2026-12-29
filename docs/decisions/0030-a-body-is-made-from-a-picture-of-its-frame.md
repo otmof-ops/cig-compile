@@ -33,7 +33,7 @@ Letting go has one order, wherever it happens. Everything lent that is read late
 
 A function that returns leaves what it had in its registers, and whoever uses such a place next lets go of it. Calls in place have registers there too. So after anything that may have run a function, nobody takes those places for empty. (The older generator did, and a list could stay counted for good.)
 
-A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. For that the runtime has to find the frame of the function that ends, and the caller's again behind it. So where a closure was made in place, a register of the caller holds it too while it runs.
+A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. The runtime is told where it lies, and needs no frame for that ([0036](0036-machine-code-fills-what-the-runtime-makes.md)).
 
 ### 4. A way aside has a road of its own
 
@@ -52,6 +52,8 @@ The two versions don't meet until a loop begins. A loop's first block has one ve
 [0029](0029-the-plan-follows-functions.md) follows functions to the calls that may find them. The kinds of values go the same roads: a sum of two ints is an int, and what is read from a field is what somebody put in one of that name. **It's an expectation.** Each is asked once, where the value comes from, and the body leaves where it isn't so. A profile, and the types a CigarScript program declares, say more.
 
 Expectations are of registers, and two registers can hold one value. A value is of one kind, whatever is expected of the second register that has it.
+
+**A value that surely is something else ends its way.** Two expectations can contradict each other: one was asked, and it's a list, and the next instruction expects an int. The body leaves there, whatever comes. So nothing is made of what would follow, and where ways come together that one isn't among them. Going on as if it were the int leaves a picture that says both, and the block behind it finds a list that a loop lost, or a count that nobody knows of.
 
 ### 7. Steps are counted a block at a time
 

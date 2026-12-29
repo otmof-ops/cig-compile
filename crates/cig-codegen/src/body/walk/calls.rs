@@ -21,9 +21,6 @@ impl Walk<'_> {
         if d.op == Op::CALLF && of.is_none() {
             return self.by_the_runtime(b, d);
         }
-        if d.op == Op::CALL {
-            self.keep_what_runs(b, d);
-        }
         self.whole(b, pc);
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
@@ -51,26 +48,6 @@ impl Walk<'_> {
         self.was_run(&BTreeSet::from([pc]), pc + d.width);
         self.is_back(b, d, of.1);
         Ok(())
-    }
-
-    /// The body that `d` calls lets go of its function when it returns, and before that
-    /// of what lies in its registers: a function in place may have left the same one
-    /// there. If nothing else holds it, it goes, and the runtime has to find the body's
-    /// frame for that and the caller's again behind it. So a register of the caller that
-    /// had it too holds it until it gets another value.
-    fn keep_what_runs(&mut self, b: &mut Builder, d: &DecodedInstr) {
-        let runs = self.picture.regs[d.a as usize];
-        let is_above = matches!(runs.by, By::Place(r) if r > d.a);
-        if b.is_cold() || !runs.is_lent() || !is_above {
-            return;
-        }
-        let had = |r: &u32| {
-            let reg = &self.picture.regs[*r as usize];
-            reg.is_lent() && reg.what == runs.what && !self.is_live(d.pc, *r)
-        };
-        if let Some(r) = (0..d.a).rev().find(had) {
-            self.store(b, d.pc, r);
-        }
     }
 
     /// The typed entry that the call `d` goes to, where its arguments are of the
@@ -105,7 +82,6 @@ impl Walk<'_> {
         d: &DecodedInstr,
         entry: &crate::entries::Entry,
     ) -> Made<()> {
-        const SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
         const RESULT: i32 = SLOTS + 8 * cig_native::MAX_ARGS as i32;
         let (pc, next) = (d.pc, d.pc + d.width);
         let mut args = Vec::new();
@@ -443,7 +419,11 @@ impl Walk<'_> {
         b.set_cold_block(runtimes);
         let name = self.name(d.b_u);
         let known = self.field_of(block, name);
-        let asked = self.ask_map(b, pc, block);
+        let lies = match known {
+            None => self.in_a_record(b, pc, block, name)?,
+            Some(_) => None,
+        };
+        let asked = self.ask_map(b, block);
         self.whole(b, pc);
         let at = match known {
             Some(field) => {
@@ -453,6 +433,7 @@ impl Walk<'_> {
                 }
                 field.at
             }
+            None if lies.is_some() => lies.unwrap_or(asked.first),
             None => {
                 let (cells, cell) = self.cell(b, pc)?;
                 let of = b.ins().uload32(cells, cell + SITE_SHAPE);
@@ -511,6 +492,8 @@ impl Walk<'_> {
             owns: true,
             likely: self.g.leaves(pc),
             by: By::Place(above),
+            from: None,
+            older: None,
             counted: false,
         };
         self.is_back(b, d, true);

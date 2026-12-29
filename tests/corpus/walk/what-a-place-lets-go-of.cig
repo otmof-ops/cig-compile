@@ -1,0 +1,182 @@
+# A field, an item or a variable gets another value, and what was there goes: by machine code, which hands it to the
+# runtime if nobody else has it. What it was the last to hold goes too, but not what somebody still reads, or what is
+# on its way into the very place. And a value that nobody reads again moves: its register has nothing after that.
+
+# What is read later lies in the value that goes.
+pull inside_goes(o, n) {
+  stick inner = o.v.w
+  stick deeper = o.v.w[1]
+  o.v = n
+  snuff [inner, deeper, o.v]
+}
+pull item_goes(xs, n) {
+  stick inner = xs[1].w
+  stick text = xs[1].t
+  xs[1] = n
+  snuff [inner, text, xs]
+}
+# The new value lies in the one that goes.
+pull next_of(o) {
+  o.v = o.v.w
+  snuff o
+}
+pull rest_of(xs) {
+  xs[0] = xs[0][1]
+  xs[0] = xs[0][0]
+  snuff xs
+}
+pull shorter(list) {
+  roll n = 0
+  for i in 0..5 {
+    if list.next != null {
+      list.next = list.next.next
+      n += 1
+    }
+  }
+  snuff [n, list]
+}
+# The same value again, and one that is there twice.
+pull itself(o) {
+  stick v = o.v
+  o.v = v
+  o.w = o.v
+  o.v = o.w
+  o.w = null
+  snuff o
+}
+# In every turn of a loop the last holder goes: a map, a list, a text, a function.
+pull replaced(n) {
+  roll o = {m: {n: 0}, l: [0], t: "t", f: pack(x) => x + n, k: 0}
+  roll seen = 0
+  for i in 0..n {
+    o.m = {n: i, m: o.m.n}
+    o.l = [i, o.l[0]]
+    o.t = "${o.t}${i}"
+    stick f = o.f
+    o.f = pack(x) => x * i
+    seen += f(1) + o.m.m + o.l[1]
+    o.k = o.l
+  }
+  snuff [seen, o.m, o.l, o.t, o.k, o.f(2)]
+}
+# A register that is read for the last time gives what it has: to a list, a field, an item, a literal.
+pull gives(a, b, c) {
+  roll xs = [0]
+  stick t = "${a}!"
+  xs.push(t)
+  stick m = {b: b}
+  xs.push(m)
+  stick l = [c, c]
+  xs[0] = l
+  stick o = {v: 0, w: xs}
+  stick k = [a, [b]]
+  o.v = k
+  snuff o
+}
+# One that is read again doesn't, nor does one that another register was lent the value of.
+pull keeps(a) {
+  roll xs = []
+  stick t = [a]
+  stick u = t
+  xs.push(t)
+  xs.push(t)
+  stick m = {t: t, u: u}
+  t.push(1)
+  m.t = u
+  m.u = [m.t, u]
+  xs[0] = null
+  snuff [xs, m, u, len(u)]
+}
+pull itself_in(xs) {
+  stick ys = xs
+  stick n = len(xs)
+  xs.push([ys[0], n])
+  xs = [xs, ys]
+  snuff [len(xs), xs[0] == xs[1], ys]
+}
+for i in 0..4 {
+  exhale inside_goes({v: {w: [i, [i]], x: 0}, u: 0}, i), item_goes([0, {w: [i], t: "t${i}"}, 2], [i])
+  exhale next_of({v: {w: {w: [i]}}, u: 1}), rest_of([[0, [[i], 1]], 2])
+  exhale shorter({n: 0, next: {n: 1, next: {n: 2, next: {n: 3, next: null}}}}), itself({v: [i], w: "w"})
+  exhale replaced(i * 3), gives(i, "b", [i]), keeps(i), itself_in([[i]])
+}
+
+# What goes is the last holder of the very map, or the list, that it goes from: the two hold each other, and a register
+# that nobody reads again has the one only as long as the other is there.
+pull cut(n) {
+  roll m = {v: null, n: n}
+  roll x = {back: m, n: n + 1}
+  m.v = x
+  stick p = m.v.back
+  m = null
+  x = null
+  p.v = n
+  snuff n
+}
+pull cut_list(n) {
+  roll a = [null, n]
+  roll b = [a, n]
+  a[0] = b
+  stick p = a[0][0]
+  a = null
+  b = null
+  p[0] = n
+  snuff n
+}
+# The same where the code knows each field's place and writes there by itself: what comes has to lie there before the
+# old value goes, since the place goes with that.
+pull opened(i, by) {
+  roll x = {v: {w: 0, n: i}}
+  roll r = x.v
+  r.w = x
+  x = i
+  r.w = by
+  snuff x
+}
+pull opened_item(i, by) {
+  roll x = [[0, i]]
+  roll r = x[0]
+  r[0] = x
+  x = i
+  r[0] = by
+  snuff x
+}
+roll s = 0
+for i in 0..1200 { s += cut(i) + cut_list(i) + opened(i, i) + opened(i, 0.5) + opened(i, null) + opened_item(i, i) }
+exhale s
+
+# The same of maps that no literal of this program made, whose fields are looked for.
+stick text = "{\"v\": {\"w\": [1, [2]], \"next\": null}, \"w\": \"w\", \"next\": {\"next\": {\"next\": null}}, \"u\": [[3, [[4], 5]], 6]}"
+for i in 0..3 {
+  exhale inside_goes(json.parse(text), {i: i}), next_of(json.parse(text)), itself(json.parse(text))
+  exhale shorter(json.parse(text)), rest_of(json.parse(text).u)
+}
+
+# A variable of another function: a number in the place of what it had, and what it had is read later.
+pull holder() {
+  roll v = [1, [2]]
+  roll count = 0
+  snuff {
+    put: pack(n) { v = n },
+    get: pack() => v,
+    swap: pack(n) {
+      stick had = v[1]
+      v = n
+      count += 1
+      snuff [had, count]
+    }
+  }
+}
+pull through(h, n) {
+  stick was = h.get()
+  h.put(n)
+  stick now = h.get()
+  h.put([now, [was]])
+  snuff [was, now, h.swap(n), h.get()]
+}
+for i in 0..4 {
+  stick h = holder()
+  exhale through(h, i), h.get()
+  h.put(["again", [i]])
+  exhale h.swap(i + 0.5), h.get()
+}

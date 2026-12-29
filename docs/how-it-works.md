@@ -471,6 +471,10 @@ from the plan's, and one that left nothing out must be it byte for
 byte. A build with everything left out is the stage b program again
 and is not made; the scripts with a build in which something was left
 out and something kept have a floor (`some`).
+The program that runs is then made once more by an analysis that lies
+(`cig_codegen::misled`): two of three kinds of value it names are others, and
+most field instructions are told a literal that made some other map. All it says
+is a guess, and a program made from wrong ones has to do the same.
 Before it builds any script so, the suite builds one of its own from
 64 seeds: the same seed twice gives the same bytes, and among them is
 a build with a function compiled where one it calls is not, and one
@@ -708,6 +712,23 @@ it to the module's hash, and calls the same two functions with it
 (`body_section_from`, `script_section_from`; with no profile they are
 the two above). It shares nothing else with `cigcompile
 build` ([its command line](commands.md#cig-cherry)).
+
+## The steps that machine code counts
+
+A body whose guesses fail too often is given up, and the run goes on as
+bytecode. What it prints is right, so no comparison sees it, and only a clock
+would say that the program has become slower. But a run has the same steps
+whoever makes its machine code. It can say how many of them machine code
+counted, and how many ways into that code were closed for the rest of the run.
+`tests/steps.rs` holds both numbers to a table (`tests/steps.tsv`), for whole
+programs: CigScript's ports of Are We Fast Yet and its `bench/compute`.
+
+```sh
+CIGSCRIPT_SRC=../cig-script cargo test --release --test steps
+```
+
+It fails where a number has moved by more than a hundredth, up or down. A
+change that means to move one puts the new ones in with `CIG_STEPS=write`.
 
 ## The CigarScript comparison
 

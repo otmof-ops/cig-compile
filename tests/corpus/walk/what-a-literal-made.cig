@@ -1,0 +1,148 @@
+# Machine code asks a map once whether it has the shape of the literal that made it, and
+# then knows where all its fields lie. So here are maps of one literal and of several, with
+# the same keys in another order, with a key more, one less or one that a program computed,
+# from a function, a list, a field, a capture and from data.
+pull point(x, y) { snuff { x: x, y: y, name: "p" } }
+pull turned(x, y) { snuff { y: y, x: x, name: "t" } }
+pull larger(x, y) { snuff { x: x, y: y, name: "l", z: x + y } }
+pull sum(p) { snuff p.x * 10 + p.y }
+pull both(p, q) { snuff [p.x, q.y, p.name, q.name] }
+pull moves(p, by) {
+  p.x = p.x + by
+  p.y += by
+  p.name = "${p.name}${by}"
+  snuff p
+}
+
+# One literal only, whose place has made nothing when the loop begins.
+pull many(n) {
+  roll all = []
+  roll t = 0
+  for i in 0..n {
+    stick p = point(i, i + 1)
+    t += p.x + p.y
+    all.push(p)
+  }
+  for p in all { t += sum(p) }
+  snuff t
+}
+exhale many(1), many(12)
+
+# Two literals by turns at one place, and then a third with the same keys and one more.
+pull by_turns(n) {
+  roll seen = []
+  for i in 0..n {
+    roll p = point(i, 2)
+    if i % 3 == 1 { p = turned(i, 3) }
+    if i % 3 == 2 { p = larger(i, 4) }
+    seen.push(sum(p))
+    moves(p, i)
+    seen.push(p.name)
+    seen.push(sum(p))
+  }
+  snuff seen
+}
+exhale by_turns(7)
+exhale both(point(1, 2), turned(3, 4)), both(larger(5, 6), point(7, 8))
+
+# A key more, by its name and by a computed one, and one taken out, before and behind the
+# reads of the same function.
+pull changed(p, how) {
+  stick before = p.x
+  if how == 1 { p.w = 5 }
+  if how == 2 { p["k${before}"] = 6 }
+  if how == 3 { p.remove("x") }
+  if how == 4 { p.remove("name") }
+  p.y = 7
+  snuff [before, p?.x, p.y, p?.w, p?.name, p.keys()]
+}
+for how in [0, 1, 2, 3, 4] {
+  exhale changed(point(1, 2), how), changed(turned(1, 2), how)
+}
+
+# A literal whose maps lose their first key in a function far from the reads, so that the
+# others move up: behind a read that knows no literal, behind one of two ways, and in a
+# loop that loses it half way.
+pull pair(a, b) { snuff { a: a, b: b, c: a * b } }
+pull loses(p) { p.remove("a") }
+pull behind_another(p) {
+  stick w = p?.w
+  snuff [w, p.b, p.c]
+}
+pull behind_one_way(p, first, second) {
+  stick w = p?.w
+  roll t = 0
+  if first { t = p.b } else { t = 5 }
+  t += p.c
+  if second { t += 1 } else { t += p.b }
+  snuff [t, p.b, p.c, w]
+}
+pull behind_the_other(p, first) {
+  stick w = p?.w
+  roll t = 0
+  if first { t = 5 } else { t = p.b }
+  snuff [t, p.c, p.b, w]
+}
+pull in_a_loop(p, n, at) {
+  roll t = p.b
+  for i in 0..n {
+    t = t * 10 + p.b
+    if i == at { loses(p) }
+  }
+  snuff [t, p]
+}
+stick less = pair(3, 4)
+loses(less)
+for p in [pair(3, 4), less] {
+  exhale behind_another(p)
+  for first in [true, false] {
+    exhale behind_the_other(p, first)
+    for second in [true, false] { exhale behind_one_way(p, first, second) }
+  }
+}
+exhale in_a_loop(pair(1, 2), 5, 9), in_a_loop(pair(1, 2), 5, 2), in_a_loop(pair(5, 6), 3, 0)
+
+# Maps in maps, lists and captured variables. `next` is null in the last one.
+pull node(v, next) { snuff { v: v, next: next } }
+pull linked(n) {
+  roll head = null
+  for i in 0..n { head = node(i, head) }
+  roll t = 0
+  roll at = head
+  while at != null {
+    t = t * 3 % 1000 + at.v
+    at.v = -at.v
+    at = at.next
+  }
+  snuff [t, head]
+}
+exhale linked(5)
+pull counter() {
+  stick state = { n: 0, last: null }
+  pull more(by) {
+    state.n += by
+    state.last = { by: by, was: state.last }
+    snuff state.n
+  }
+  snuff { more: more, state: state }
+}
+stick c = counter()
+exhale c.more(2), c.more(3), c.state.last.by, c.state.last.was.by, c.state
+
+# Data with the literal's keys, and with others.
+for text in ["{\"x\": 1, \"y\": 2, \"name\": \"d\"}", "{\"y\": 1, \"x\": 2, \"name\": \"e\"}", "{\"x\": 1.5, \"y\": [2], \"name\": null, \"z\": 0}", "{\"x\": 3}"] {
+  try {
+    exhale sum(json.parse(text)), both(json.parse(text), point(8, 9))
+  } ashtray e {
+    exhale e.kind, e.message, e.line
+  }
+}
+
+# A function in a field, beside fields of the same map.
+pull area(s) { snuff s.w * s.h }
+pull shape(w, h) { snuff { w: w, h: h, area: area, twice: pack(x) => x * 2 } }
+pull uses(s) { snuff [s.area(s), s.twice(s.w), s.h] }
+for i in 1..4 { exhale uses(shape(i, i + 1)) }
+stick odd = shape(1, 1)
+odd.area = 3
+try { exhale uses(odd) } ashtray e { exhale e.message, e.line }

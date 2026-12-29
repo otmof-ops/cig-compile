@@ -300,6 +300,10 @@ jobs:
         run: |
           (cd cigarscript-src && cargo build --release --locked --bin cigar)
           CIGARSCRIPT_SRC="$PWD/cigarscript-src" cargo test --release --locked --test cigar_corpus -- --nocapture
+      # Whole programs, so optimized; `scripts` builds the compiler so for the suite below.
+      - name: the steps that machine code counts
+        if: matrix.part == 'scripts' && runner.os == 'Linux'
+        run: CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test steps -- --nocapture
       - name: the differential suite (#7)
         if: matrix.part != 'checks' && matrix.part != 'cigar'
         shell: bash

@@ -1,0 +1,87 @@
+# A field is read, and what came out of it is asked for its kind on one of two ways only. Behind both it is still the
+# value that was read, and the next one to read the field gets it from there. A body that had lost it would need the
+# place where the field lies, which it doesn't have where the runtime found it: it would be left in every turn, and
+# print the same. The steps that machine code counts of this script are in tests/steps.tsv.
+roll some = [1, 2, 3]
+roll half = 0.5
+roll all = [{l: some, x: half, n: 7, m: {a: 1}, z: null, o: {n: 1}}]
+# Nobody calls it, and it may put anything there.
+pull may_put_anything(r, s) { s.o = {n: r.n, l: r.l, x: r.x, m: r.m, z: r.z} }
+pull last(l) {
+  if len(l) == 0 { snuff 0 }
+  snuff l[len(l) - 1]
+}
+pull in_a_call(o, n) {
+  roll t = 0
+  for i in 0..n {
+    t += last(o.l)
+    t += o.l[0]
+  }
+  snuff t
+}
+pull a_list(o, n) {
+  roll t = 0
+  for i in 0..n {
+    stick l = o.l
+    if i % 2 == 0 { t += l[1] }
+    stick again = o.l
+    t += again[0]
+  }
+  snuff t
+}
+pull a_float(o, n) {
+  roll t = 0
+  for i in 0..n {
+    stick x = o.x
+    if i % 2 == 0 { t += x * 2.0 }
+    t += o.x
+  }
+  snuff t
+}
+pull an_int(o, n) {
+  roll t = 0
+  for i in 0..n {
+    stick x = o.n
+    if i % 3 == 0 { t += x + 1 }
+    t += o.n
+  }
+  snuff t
+}
+pull a_map(o, n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = o.m
+    if i % 2 == 0 { t += m.a }
+    stick again = o.m
+    t += again.a
+  }
+  snuff t
+}
+pull nothing(o, n) {
+  roll t = 0
+  for i in 0..n {
+    stick z = o.z
+    if z != null { t += z }
+    if o.z == null { t += 1 }
+  }
+  snuff t
+}
+pull on_each_way_another(o, n) {
+  roll t = 0
+  for i in 0..n {
+    roll x = o.n
+    if i % 2 == 0 { x = o.l }
+    if i % 2 == 0 { t += x[0] } else { t += x + 1 }
+    t += len(o.l) + o.n
+  }
+  snuff t
+}
+all[0]["one more"] = 1
+for turn in 0..3 {
+  try {
+    exhale in_a_call(all[0], 2000), a_list(all[0], 2000), a_float(all[0], 2000), an_int(all[0], 2000)
+    exhale a_map(all[0], 2000), nothing(all[0], 2000), on_each_way_another(all[0], 2000)
+  } ashtray e {
+    exhale e.message
+  }
+}

@@ -1,0 +1,30 @@
+# A name gets another map, and the older one waits in the register's place until that is used. It holds what another name
+# was lent out of it. Then the runtime is asked for something: every register goes to its place, and the older one goes.
+# What was lent has to stay. A body that was left there each time would print the same; the steps that machine code counts
+# of this script are in tests/steps.tsv.
+pull asks_the_runtime(big, rows, n) {
+  roll e = 0
+  roll i = 0
+  roll h = 0
+  h = {l: [[n, 1], [n]]}
+  e = h.l[0]
+  h = big.o
+  big.l = rows
+  if len([n, 3]) < 2 { i = len(big.o.p) }
+  roll g = [[n, 1], [n]]
+  roll a = g[-1]
+  snuff a[0] + e[1] + h.n + i
+}
+roll t = 0
+for i in 0..1000 {
+  try {
+    roll big = {l: [[i, 1], [2]], o: {p: [i, 3], n: 4, x: null}, p: [i + 5], n: 6, x: null}
+    t += asks_the_runtime(big, [[i, 7], [8]], i) + len(big.l)
+  } ashtray e { exhale e.message }
+  for k in 0..4 {
+    try {
+      t += asks_the_runtime({l: [[k, 1], [2]], o: {p: [k, 3], n: 4, x: null}, p: [k + 5], n: 6, x: null}, [[k, 7]], k)
+    } ashtray e { exhale e.message }
+  }
+}
+exhale t

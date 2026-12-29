@@ -1,0 +1,91 @@
+# A name is lent something out of a list or a map, and the register that had the list or the map gets a new one. What was
+# lent goes with the old one, unless it's held before. A body that left there instead would be left in every call and
+# print the same, so each function runs some thousand times, and the steps that machine code counts of this script are in
+# tests/steps.tsv.
+pull by_a_field(l, i) {
+  roll o = {v: l, w: [i]}
+  stick y = o.w
+  o = {v: l, w: 0}
+  snuff y[0] + o.w
+}
+pull by_an_item(l, i, k) {
+  roll o = [l, [i]]
+  stick y = o[k]
+  o = {a: i}
+  snuff y[0] + o.a
+}
+pull from_further_down(i) {
+  roll o = {v: {w: [[i, 1]]}}
+  stick y = o.v.w[0]
+  stick v = o.v
+  stick z = v.w
+  o = [i]
+  snuff y[1] + z[0][0] + o[0]
+}
+pull one_after_the_other(l, i) {
+  roll o = {v: l, w: [i]}
+  stick x = o.w
+  o = {v: x, w: [i + 1]}
+  stick y = o.w
+  o = [x, y]
+  stick z = o[1]
+  o = [z[0] + x[0] + y[0]]
+  snuff o[0] + z[0] + x[0]
+}
+pull drained(s, i) {
+  stick items = s.items
+  s = {items: null, n: i}
+  roll t = s.n
+  for x in items { t += x }
+  snuff t
+}
+# The list stays where it was, though the register is another one's by then, until its place is needed.
+pull with_what_waits(i, o) {
+  roll l = [[i, 1], [i]]
+  stick y = l[0]
+  l = o.x
+  o.x = [i]
+  stick was = l
+  l = 5
+  snuff y[1] + len(was) + l + o.x[0]
+}
+# The list moves into the map, since nobody reads `l` again, and then the map goes. `y` was lent it from `l`'s place.
+pull from_where_it_moved_to(i) {
+  roll l = [i, 1]
+  roll y = l
+  roll o = {v: l}
+  l = i
+  o = {v: i}
+  roll t = y[1] + o.v + l
+  y = o
+  snuff t + y.v
+}
+# The same of something inside of the list that moves.
+pull from_inside_of_what_moved(i) {
+  roll l = [[i, 1], i]
+  roll y = l[0]
+  roll o = {v: l}
+  l = i
+  o = {v: i}
+  roll t = y[1] + o.v + l
+  y = o
+  snuff t + y.v
+}
+# What a function in place made lies in a register above, and the first push to a literal is the runtime's.
+pull pair(a, b) { snuff {a: a, b: b} }
+pull behind_a_push(i) {
+  stick all = [[i]]
+  stick p = pair([i], i)
+  all.push(pair(i, 0))
+  roll q = {a: 0, b: null}
+  if i % 2 == 0 { q = {a: 1, b: p} }
+  snuff p.a[0] + len(all) + q.a
+}
+roll t = 0
+for i in 0..10000 {
+  stick l = [i]
+  t += by_a_field(l, i) + by_an_item(l, i, 1) + from_further_down(i) + one_after_the_other(l, i)
+  t += drained({items: [i, 1], n: 0}, i) + with_what_waits(i, {x: [i, i]}) + behind_a_push(i)
+  t += from_where_it_moved_to(i) + from_inside_of_what_moved(i)
+}
+exhale t

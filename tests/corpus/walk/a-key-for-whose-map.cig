@@ -1,0 +1,28 @@
+# One function gives a key to whatever map it gets: one that came out of a text, and maps of many literals. From then on
+# each of those has another shape than its literal's, and a value of another kind under a name. Whoever reads their fields
+# elsewhere may not wait for the literal's shape, nor for the kinds that are in its text. The steps that machine code
+# counts of this script are in tests/steps.tsv.
+roll a = {n: 1, l: [1, 2]}
+roll b = {n: 2, l: [3], t: "b"}
+roll c = {l: [4], n: 3}
+roll d = {n: 4, l: [5], u: null}
+roll e = {t: "e", n: 5, l: [6]}
+roll f = {n: 6, w: 0, l: [7]}
+pull gives(m, i) {
+  m["k${i}"] = i
+  m.n = 0.5
+  snuff m
+}
+pull reads(n) {
+  roll t = 0
+  for i in 0..n {
+    t += a.n + b.n + c.n + d.n + e.n + f.n
+    t += a.l[0] + f.l[0]
+  }
+  snuff t
+}
+exhale gives(json.parse("{\"n\": 7}"), 0)
+exhale len(gives(f, 1)), len(gives(e, 1)), len(gives(d, 1)), len(gives(c, 1)), len(gives(b, 1)), len(gives(a, 1))
+for turn in 0..3 {
+  try { exhale reads(3000) } ashtray e { exhale e.message }
+}

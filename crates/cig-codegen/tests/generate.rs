@@ -688,18 +688,13 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for interface 12: the code is what it was, and the section's
+    // Updated for interface 14: the code is what it was, and the section's
     // footer says for which interface it was made.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 1_855_261_701_473_151_325),
-        (x86_64, BackEnd::Flint, 2928, 1_306_095_924_994_789_468),
-        (
-            aarch64,
-            BackEnd::Cranelift,
-            3216,
-            14_089_241_066_825_232_798,
-        ),
-        (aarch64, BackEnd::Flint, 3296, 9_099_863_711_835_792_762),
+        (x86_64, BackEnd::Cranelift, 3384, 18_158_713_922_536_549_171),
+        (x86_64, BackEnd::Flint, 2928, 8_493_710_939_205_858_674),
+        (aarch64, BackEnd::Cranelift, 3216, 9_825_622_837_692_562_664),
+        (aarch64, BackEnd::Flint, 3296, 6_099_983_195_188_404_452),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -738,6 +733,72 @@ fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, S
         .find(|b| b.func == at)
         .expect("an outcome");
     (of.compiled, of.why.clone())
+}
+
+/// A loop that looks into a list which the loop before it asked about, and that one may
+/// have been told that it is something else.
+const ASKED_TWICE: &str = r#"
+roll all = {g: [[1, 2, 3], [4, 5, 6], [7, 8, 9]], l: [1, 2, 3], n: 3}
+pull asked_twice(rows, m, by) {
+  roll t = 0
+  for i in 0..5 {
+    t += m.g[i % 3][i % 3]
+    t += rows[i % 3]?.none ?? 1
+  }
+  for i in 0..5 { rows[i % 3].c = by }
+  for i in 0..5 { t += m.l[i % m.n] + rows[i % 3].c }
+  snuff t
+}
+exhale asked_twice([{a: 1}, {a: 3}, {a: 5}], all, 0)
+"#;
+
+/// A loop whose variables get values that only a list holds, which goes in the same turn.
+const LENT_ROUND: &str = r#"
+pull pair(a, b) { snuff [a, b] }
+pull lent_round(items, n) {
+  roll xs = items
+  roll t = 0
+  roll u = 1.5
+  roll k = 1
+  for i in 0..n {
+    roll x = xs[i % xs.len()]
+    xs[i % xs.len()] = pair(i, u)
+    t = pair(k, x)
+    if i > 3 { k = x } else { u = t }
+  }
+  snuff [t, u, k, xs]
+}
+exhale lent_round([4.0, 0.5], 31)
+"#;
+
+/// What the analysis says of a value is a guess. Where it's wrong a function's machine code
+/// is slower, and there is some all the same: a build that audits itself refuses nothing.
+/// Two wrong guesses about one value contradict each other, and the way behind the second
+/// ends there. Made to its end, it brings what the next block has no room for.
+#[test]
+fn a_function_has_its_body_however_wrong_the_analysis_is() {
+    let made = |lowered: &cigscript::lower::Lowered| {
+        let mode = cig_codegen::Mode::WalkedAudited;
+        cig_codegen::script_section(lowered, Arch::X86_64, cig_codegen::Rule::Every, mode)
+    };
+    for (name, src) in [("asked_twice", ASKED_TWICE), ("lent_round", LENT_ROUND)] {
+        let program = cigscript::syntax::parse(src).expect("parses");
+        let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+        let right = made(&lowered).expect("made").section.to_bytes();
+        let right = right.expect("bytes");
+        let mut others = 0;
+        for lie in 0..26 {
+            let wrong = cig_codegen::misled(lie, || made(&lowered));
+            let wrong = wrong.unwrap_or_else(|why| panic!("`{name}` under lie {lie}: {why}"));
+            let (compiled, why) = body_of(&wrong, src, name);
+            assert!(compiled, "`{name}` under lie {lie} has no body: {why}");
+            others += usize::from(wrong.section.to_bytes().expect("bytes") != right);
+        }
+        assert!(
+            others > 20,
+            "`{name}`: only {others} of 26 lies changed any code"
+        );
+    }
 }
 
 /// A script whose top level calls `work`, a function of `statements`

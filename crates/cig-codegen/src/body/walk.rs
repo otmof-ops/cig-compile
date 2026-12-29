@@ -45,6 +45,7 @@ mod exits;
 mod holders;
 mod instructions;
 mod joins;
+mod making;
 mod objects;
 mod picture;
 mod roads;
@@ -88,6 +89,7 @@ const ROW_ARITY: i32 = cig_native::layout::FUNCTION_ARITY as i32;
 const ROW_CONSTS: i32 = cig_native::layout::FUNCTION_CONSTS as i32;
 const REGS_END: i32 = cig_native::layout::CONTEXT_REGS_END as i32;
 const CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
+const SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
 const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
 
 type Made<T> = Result<T, String>;
@@ -201,6 +203,10 @@ struct Walk<'a> {
     one_sig: Sig,
     two_sig: Sig,
     carry_sig: Sig,
+    /// Of who makes a block: how much room it is to have, and its address.
+    made_sig: Sig,
+    /// Of who lets values go: how many, and where they lie.
+    goes_sig: Sig,
     body_sig: Sig,
     picture: Picture,
     /// The first pc of the block that is filled, and the one that is made.
@@ -211,6 +217,8 @@ struct Walk<'a> {
     exits: Vec<Exit>,
     /// The block that is filled has its end.
     filled: bool,
+    /// The roads are made that leave the body.
+    leaves: bool,
     /// The way that is made comes from the VM.
     unseen: bool,
     /// The constants that are made where the function begins, by their tag and payload.
@@ -225,12 +233,22 @@ struct Walk<'a> {
     /// anybody can name that: a variable is written at the ends of the ways to the
     /// block that begins by reading it.
     vars: BTreeMap<usize, Variable>,
+    /// By its payload, each value that somebody asked for its kind: as it was before that.
+    unasked: BTreeMap<usize, What>,
+    /// By its payload, what each value was read out of: which list or map, and by which
+    /// field or as an item.
+    out_of: BTreeMap<usize, (Value, By)>,
+    /// The blocks that this body made itself.
+    made: BTreeSet<Value>,
     /// Each loop: its first pc and the one behind it.
     loops: Vec<(u32, u32)>,
     /// The kinds that each register is of at some time.
     ever: Vec<Kinds>,
     /// The names of the fields that the function writes.
     written: BTreeSet<u32>,
+    /// The shape of each literal whose maps the function looks into, by the function it
+    /// is in and its pc.
+    shapes: BTreeMap<(u32, u32), Variable>,
     /// The registers whose values a call in place was lent, and that its frame has to
     /// have where the bytecode goes on at a pc: read there, though no instruction does.
     due: BTreeSet<(u32, u32)>,
@@ -279,6 +297,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
     let two_sig = sig(&[ADDRESS, types::I32, types::I32], types::I32);
     let carry_sig = sig(&[ADDRESS, types::I64], types::I64);
+    let made_sig = sig(&[ADDRESS, types::I32], types::I64);
+    let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
+    let goes_sig = b.import_signature(goes_sig);
     let body_sig = b.import_signature(called::body_signature());
     let closure = b.declare_var(ADDRESS);
     // A method lies above the function's own registers, with what it is given.
@@ -314,6 +335,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         one_sig,
         two_sig,
         carry_sig,
+        made_sig,
+        goes_sig,
         body_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -326,6 +349,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
                 is: None,
                 said: true,
             },
+            is_over: false,
         },
         from: 0,
         here: 0,
@@ -333,6 +357,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         heads: BTreeMap::new(),
         exits: Vec::new(),
         filled: false,
+        leaves: false,
         unseen: false,
         asides: BTreeMap::new(),
         seconds: BTreeMap::new(),
@@ -343,9 +368,13 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         others: BTreeMap::new(),
         texts: BTreeMap::new(),
         vars: BTreeMap::new(),
+        unasked: BTreeMap::new(),
+        out_of: BTreeMap::new(),
+        made: BTreeSet::new(),
         loops: plan::loop_spans(g.code),
         ever,
         written: BTreeSet::new(),
+        shapes: BTreeMap::new(),
         due: due(g),
         broken: None,
         nests: flow::has_loops(g.code),
@@ -354,6 +383,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();
     w.written = written;
     w.make_constants(b);
+    w.read_shapes(b)?;
     w.enter(b, params, rows)?;
     w.blocks(b)?;
     w.leave_at_last(b);

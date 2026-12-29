@@ -1,0 +1,97 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0036: Machine code fills what the runtime makes
+
+**Status:** accepted and built, 2026-12-28 (cig-script#388, S5: experiment E16, its first step).
+
+- Related: [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md) (who holds what), [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) (a literal's shape)
+
+## Context
+
+`{x: a, y: b, z: c}`, made and dropped, took machine code 770 instructions, and 15% of them were the heap's. The rest was the way there and back. Machine code had the three values in registers. It wrote them to the VM's frame and asked the runtime to run the instruction. The runtime looked up which function had asked, read the instruction, read the values out of the frame, counted them and put them into a new map. And machine code read them out of that again for the first `o.x`.
+
+Letting go went the same way. The last holder of a value is the runtime's to take away, and it was told a register's number. So it had to find the frame of whoever asked, though all it did was free some memory.
+
+In four of the twelve programs of Are We Fast Yet, 35 to 50% of all cycles went into this.
+
+## The decision
+
+### 1. The runtime gives a block, and machine code fills it
+
+The runtime does what only it can: a new list or map with nothing in it and room for so many values (cig-native's `new_map` and `new_list`, interface 14). Machine code counts the values, asks for the block, and writes each value, then how many there are, and for a map its shape. Nothing else is asked of the runtime in between. Then the block goes to its register's place, which is its one holder.
+
+That's for literals of up to 32 values, which is as many keys as a map with a shape has, and for `[]` and `{}`. A larger one is the runtime's.
+
+### 2. The first map of a literal is the runtime's
+
+A shape gets its number while the program runs, and a literal's place in the code keeps the one that its maps have. Machine code reads it there each time. Where there is none yet, the runtime makes the map as before, which is how the place learns it.
+
+There are 65,536 shapes and no more, and no more than 1,024 different keys go on from one of them. A literal that runs for the first time when either is used up gets none, and its maps are the runtime's each time. Nobody says where in such a map a value lies, so the body leaves behind it, as where a guess failed, and is given up if that goes on.
+
+### 3. What was put there is known
+
+The picture has the new map with everything about it: the literal it is of, where its values lie, and what each field holds. So `o.x` behind a literal reads nothing, and a field that the code writes lies at a distance it knows, until somebody else may have changed the map.
+
+**A loop may give the map one more key,** and in the turns behind that it has another shape. A loop's beginning that went on knowing it for one of its literal's would be left in each of them. So the analysis of the program says of every instruction that puts a value into a map whether it may add a key to a literal's: by the name, and by whose maps may come there. A loop that has such an instruction knows no more of the map than where its values lie. It knows all of a map that it only writes to, and of one beside it that gets the key.
+
+An instruction in front of a loop ends that knowledge in the same way. The run that got the key goes on aside, where nothing is known of any map, so the way behind the instruction is one that no run takes. But the loop's beginning is made from what its ways know, and that one said the literal's shape.
+
+### 4. What nobody reads again gives its own holder
+
+A value that goes into a list or a map had one holder more from then on, and one less when its register was used again. Where nobody reads the register again, its place gives the holder it was, and is empty. So it is for the parts of a literal, for what is pushed, and for what is written to a field or an item.
+
+### 5. Letting go needs no frame
+
+`let_go(n, at)` lets go of the `n` values that lie one behind the other from an address on. What lies there says of what kind it is, so nothing else has to be told. A frame's registers are such places. A field's old value goes by way of the context, once the new one lies in the field: the old one may be the last holder of the very map.
+
+**What was lent from inside of it has a holder first.** `y = o.w` only lends `y` what the field holds. When `o` gets another value, the old map may go, and with it all that nobody else held. So a register that is lent something from inside of a list or a map knows which one it came out of, as long as that lies in a register's place. Before that one goes from there, whoever came out of it and is read again counts its value. Nobody else does.
+
+Where something goes in code that seldom runs, everything that is lent has a holder more meanwhile, and gives it back behind that. One question for all of them asks whether that was anybody's last. The body leaves then, and each register counts what it is lent on the way out, before anything else goes.
+
+The call is an ordinary one where a loop's next turn most often lets go of what this one made: when a register or a field gets something the body has just made, and when a call through a value returns. Elsewhere it goes through the keeper of [0014](0014-a-seldom-call-keeps-the-registers.md), which is slower and less code.
+
+None of the three helpers makes the runtime stand up a frame, since none of them looks at one. So a closure that ends with the call it runs in costs no more than any other value, and the caller needn't hold it meanwhile, as it did under [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md).
+
+## What it gives
+
+In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:
+
+| programs | user cycles |
+|---|---:|
+| Are We Fast Yet (12) | **0.816** (0.812 to 0.823) |
+| small ones that only make things (20) | **0.636** (0.628 to 0.639) |
+| `bench/systems` (17) | 0.896 (0.890 to 0.906) |
+| cig-script's `bench/compute` (25) | 0.907 (0.901 to 0.918) |
+| maps of more than 32 keys, and keys that aren't there (10) | 0.888 (0.882 to 0.895) |
+| a `try` in each turn, errors caught (9) | 0.742 (0.740 to 0.748) |
+
+- **By itself:** CD 0.64, Queens 0.70, Havlak 0.76, Bounce 0.78, Permute 0.79, Json 0.80, Towers 0.84, List 0.87, Storage 0.87; binary trees 0.41, the ray tracer 0.61. A loop that makes a map or a list of three to twenty values in each turn takes 0.29 to 0.46.
+- **The machine code** of seven of the ports is 0.58 of what it was.
+- **One program of 93 takes more than 1.03:** `dispatch`, 1.05 (1.02 to 1.09), which reads a map by a text that the code doesn't say. It takes eight instructions more a turn of 460, in the runtime.
+- What `try` and errors gain is the runtime's (cig-script #424), and so is part of what the small programs do, since cig starts in 0.69 of the cycles (#422).
+
+## What was considered
+
+- **Handing over the tag and the block** of what is let go of. The places are 28 bytes of code each where that took 41, and one call can clear a run of registers. The machine code of seven ports is 0.72 to 0.93 of what it was, and was 1.00 to 1.12 of it that way.
+- **The keeper everywhere, or nowhere.** With it everywhere a loop that makes a closure and calls it took 1.03 of its cycles, and takes 0.87 now. One that puts a new object in a field takes 0.79 of what it took that way. But with an ordinary call wherever a field is written, the port of Towers took 1.03 of its cycles, though it never makes that call. And with one for each register that is written over, the ports' code grew by 1 to 7%, and none of them took fewer instructions.
+- **At most eight values.** With 32, a literal of 20 fields takes 0.52 of the instructions that the runtime's way took, and no program's code grew.
+- **One call for a function's leftover registers,** where a function begins. It saves another 5 to 13% of the code. But such a value mostly has another holder, and counting it down in place is quicker: the port of List took 1.08 to 1.17 of its instructions with the call.
+- **A holder for whoever is lent something, one register after the other.** Before a call each value goes to its place, and each time something older may go from there. With all of them counted first nothing is lent meanwhile, and nobody has to be asked behind it: the port of List takes 0.91 of the cycles and 0.75 of the code that it took with one after the other.
+- **Leaving the body at the first map of a literal.** 1 to 2% less code, for a way out that each literal takes once, though nothing in the body is wrong.
+- **Remembering a list's items** as the picture remembers a map's fields. It changed no byte in seven ports. cig Flint knows already what was stored at an address, where one way leads there. Behind a map literal two ways come together, and there it doesn't.
+
+## How it's held
+
+- `tests/corpus/walk/what-is-made-in-place.cig`: literals of every size up to 10 and of 32 and 33, with values of every kind, read, written, grown, nested, kept and thrown away. `into-itself.cig`: lists and maps that are put into themselves, and very deep ones that go at once. `more-shapes-than-there-are.cig`: literals that get no shape. `what-a-place-lets-go-of.cig`: what goes from a field, an item, a variable or a register when it gets another value, where that was the last holder of what is read next, of the new value, or of the very map it goes from.
+- **Steps.** A body that leaves in every turn of a loop, because it expects what is never so, prints what it should and is only slow. So three scripts are held by the steps that machine code counts of them (`tests/steps.rs`): `a-key-more-and-a-loop.cig`, `lent-by-what-goes.cig` and `asked-on-one-way.cig`, whose functions run some thousand turns each.
+- An audited build holds each new block to what the picture says of it, right behind the literal: how many values, room for them, one holder, nobody in it, and what each field and each item is.
+- **Planted mistakes:** 30, one at a time, and 28 are seen. They are a value not counted or counted twice, one item too many or one place too far, another shape or none, an old value that stays or goes too early, a field remembered as its neighbor, a map that got no shape taken for one that has the literal's, a register read after its holder went. Another output shows them, or a crash, or values left behind, or a build that audits itself, or the steps.
+  - Six were seen by nothing at first. The rules about who holds what are always in time, so nothing ever fell into the net under them. Two functions need the net now: one with a map under two names, and one with more links than are remembered. Two more hold a rule each.
+  - One led to a fault of the rules themselves: `v = s.head.value`, `s.head = s.head.next` and then `v` left the body in every turn of a loop.
+  - Two are still seen by nothing. Nobody holds what lies above a push, and since values stay in their places nothing depends on that any more. And two ways out share their code only where both have counted the same: no program here has two that haven't.
+- In cig-script, a test fills blocks as machine code does and holds them to the runtime's own: equal, held once, the same after a key more and one less, and nothing left behind.
+
+## What would undo it
+
+A heap that costs so little that the call for a block is most of what is left. Then the next step is to make no block at all: of an object that never leaves its function, the picture has every field already.

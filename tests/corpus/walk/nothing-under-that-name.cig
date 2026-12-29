@@ -1,0 +1,26 @@
+# `o?.name` is null where the map has no such field yet, though the program puts a bool or a number there somewhere. A body
+# that was left at every null would print the same, so the functions run some thousand turns, and the steps that machine
+# code counts of this script are in tests/steps.tsv.
+pull job(n) {
+  roll state = {n: n, t: "t"}
+  pull finish() { state.done = true }
+  pull fail(i) { state.failed = i }
+  pull is_done() { snuff state?.done == true }
+  pull failed_at() { snuff state?.failed ?? -1 }
+  snuff {finish: finish, fail: fail, is_done: is_done, failed_at: failed_at}
+}
+pull asks(j, n) {
+  roll t = 0
+  for i in 0..n {
+    if j.is_done() { t += 1 }
+    t += j.failed_at()
+  }
+  snuff t
+}
+roll jobs = [job(1), job(2)]
+for turn in 0..3 {
+  try { exhale asks(jobs[0], 3000), asks(jobs[1], 3000) } ashtray e { exhale e.message }
+}
+jobs[0].finish()
+jobs[0].fail(7)
+try { exhale asks(jobs[0], 3000), asks(jobs[1], 3000) } ashtray e { exhale e.message }

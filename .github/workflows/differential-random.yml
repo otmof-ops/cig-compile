@@ -59,6 +59,10 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      # The account runs 20 jobs at once, 5 of them on macOS. GitHub starts a nightly when it
+      # has room, on 2026-12-28 nine hours late, and then all of its jobs stood in front of a
+      # pull request. So it leaves slots for one.
+      max-parallel: 8
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
         part: [1, 2, 3, 4, 5, 6, 7, 8]

@@ -1,0 +1,115 @@
+# Something is read from inside of what a field or an item holds, then the field or the item gets something else, and then
+# what was read is used: `v = s.head.value; s.head = s.head.next` takes the first of a linked list. All that held `v` was
+# the node, which goes with that. A body that was left there each time would print the same, so the functions run some
+# thousand times, and the steps that machine code counts of this script are in tests/steps.tsv.
+pull push(s, v) { s.head = {value: v, next: s.head} }
+pull pop(s) {
+  stick v = s.head.value
+  s.head = s.head.next
+  snuff v
+}
+# The same where it can't run in its caller.
+pull pop_by_itself(s) {
+  try {
+    stick v = s.head.value
+    s.head = s.head.next
+    snuff v
+  } ashtray e { snuff null }
+}
+pull a_stack(n) {
+  stick s = {head: null, n: 0}
+  roll t = 0
+  for i in 0..n {
+    push(s, [i])
+    push(s, [i, 1])
+    t += pop(s)[1] + pop_by_itself(s)[0]
+  }
+  snuff t
+}
+pull a_field_of_a_field(n) {
+  stick m = {a: {b: [0]}, c: 0}
+  roll t = 0
+  for i in 0..n {
+    stick y = m.a.b
+    m.a = {b: [i]}
+    t += y[0]
+  }
+  snuff t
+}
+pull an_item_of_an_item(n) {
+  stick l = [[[0]], 0]
+  roll t = 0
+  for i in 0..n {
+    stick y = l[0][0]
+    l[0] = [[i]]
+    t += y[0]
+  }
+  snuff t
+}
+# Three links down, two of them at once, and a link in the middle goes.
+pull further_down(n) {
+  stick m = {a: [{b: {c: [0], d: [1]}}]}
+  roll t = 0
+  for i in 0..n {
+    stick y = m.a[0].b.c
+    stick z = m.a[0].b.d
+    m.a[0] = {b: {c: [i], d: y}}
+    t += y[0] + z[0]
+  }
+  snuff t
+}
+# Somebody else holds what goes, every other time.
+pull not_always_the_last(n) {
+  stick m = {a: {b: [0]}}
+  roll kept = null
+  roll t = 0
+  for i in 0..n {
+    if i % 2 == 0 { kept = m.a }
+    stick y = m.a.b
+    m.a = {b: [i]}
+    t += y[0]
+  }
+  snuff t + kept.b[0]
+}
+# What goes holds itself and what was read of it.
+pull a_ring(n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = {a: {v: [i], up: null}}
+    m.a.up = m.a
+    stick y = m.a.v
+    m.a = {v: y, up: null}
+    t += y[0] + len(m.a.v)
+  }
+  snuff t
+}
+# One map under two names. What is read by the one goes with a field that is written by the other, and nobody can tell
+# before that: the value has a holder more while anything goes.
+pull under_two_names(n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = {f: {g: [i, 1]}, h: [[i, 2]]}
+    stick both = [m, m]
+    stick a = both[0]
+    stick b = both[1]
+    stick v = a.f.g
+    stick w = a.h[0]
+    b.f = null
+    b.h = [i]
+    t += v[1] + w[1] + a.h[0]
+  }
+  snuff t
+}
+# More links than are remembered of a value.
+pull far_down(n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {v: [i, 3]}}}}}}}}}}}
+    stick v = m.a.a.a.a.a.a.a.a.a.a.v
+    m.a = null
+    t += v[1]
+  }
+  snuff t
+}
+exhale a_stack(5000), a_field_of_a_field(5000), an_item_of_an_item(5000)
+exhale further_down(5000), not_always_the_last(5000), a_ring(300), under_two_names(3000), far_down(3000)

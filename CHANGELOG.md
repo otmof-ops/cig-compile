@@ -5,6 +5,21 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code fills lists and maps by itself** (otmof-ops/cig-script#388; decision
+  0036). `{x: a, y: b}` and `[a, b]` were the runtime's to make: machine code wrote the
+  values to the VM's frame, and the runtime read them back out of it. Now it asks for an
+  empty block, puts the values there itself, and knows them from then on, so `o.x`
+  behind a literal reads nothing. A value that nobody reads again moves instead of being
+  counted twice, and what a program lets go of no longer needs the VM's frame. With the
+  next change, the twelve programs of Are We Fast Yet take 0.82 of the cycles they took,
+  binary trees 0.41, and twenty small programs that only make things 0.64.
+- **A map is asked once what it is** (otmof-ops/cig-script#388; decisions 0032 and
+  0033). Each place that reads a field kept the last shape it had met, and asked for the
+  shape and for the field's distance each time. The analysis knows lists and maps by the
+  place that makes them now, so a function reads a literal's shape where it's entered,
+  asks each map for it once, and has every field at a distance it knows. And nobody asks
+  any more whether a list or a map is borrowed: none is while machine code runs. The
+  machine code of seven of those programs is 0.58 of what it was.
 - **A variable outside a loop stays in its register** (otmof-ops/cig-script#388;
   decision 0035), on x86-64. It was written to its word in the frame each time,
   and five registers stood idle there. Now it goes there where somebody needs the

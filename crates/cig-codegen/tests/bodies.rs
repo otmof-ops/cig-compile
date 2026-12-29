@@ -1354,14 +1354,14 @@ fn the_same_input_gives_the_same_bytes_for_either_machine_on_every_host() {
         })
     }
     let m = sum_loop();
-    for (to, held) in EACH.into_iter().zip(SUM_LOOP) {
+    let made = EACH.map(|to| {
         let a = bodies(&m, Rule::Loops, to).expect("bodies");
         let b = bodies(&m, Rule::Loops, to).expect("bodies");
         assert_eq!(a.code, b.code, "{to:?}: twice the same");
         assert_eq!(a.bodies, b.bodies);
-        let made = (a.code.len(), fnv(&a.code));
-        assert_eq!(made, held, "{to:?}: the generator's bytes changed");
-    }
+        (a.code.len(), fnv(&a.code))
+    });
+    assert_eq!(made, SUM_LOOP, "the generator's bytes changed, of {EACH:?}");
     let arm = bodies(&m, Rule::Loops, Arch::Aarch64).expect("bodies");
     assert_eq!(arm.code.len() % 4, 0, "whole instructions");
     // A mode is part of the input: the same function, other bytes.
@@ -2239,7 +2239,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.9.0";
+const GENERATOR: &str = "0.10.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2285,10 +2285,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1692, 1_228_581_824_609_330_634),
-    (1580, 14_042_641_241_610_927_693),
-    (1408, 4_591_920_033_805_986_484),
-    (1628, 11_899_860_733_833_950_171),
+    (1478, 17_365_099_162_792_018_146),
+    (1312, 15_380_430_216_862_563_483),
+    (1248, 3_691_876_086_993_580_769),
+    (1444, 7_764_137_661_296_473_712),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2303,8 +2303,10 @@ mod runs {
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
     use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::io::Write;
+    use std::rc::Rc;
 
     mod called;
     mod entry_calls;
@@ -2379,6 +2381,9 @@ mod runs {
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
         quick_returns: Vec<(u32, Option<(u32, Value)>)>,
+        /// `quick` gives the map in this register a key of this name where it is asked
+        /// for the instruction at this pc.
+        quick_adds: Option<(u32, u32, &'static str)>,
         /// `quick` and `again` put other items into the list this register
         /// holds, each a hundred more than the one that was there, and keep the
         /// old ones.
@@ -2813,6 +2818,12 @@ mod runs {
                 let found = self.regs().iter().map(Value::repr).collect();
                 self.quick_frames.push(found);
             }
+            if let Some((_, reg, name)) = self.quick_adds.filter(|(at, ..)| *at == pc) {
+                let Value::Map(map) = &self.regs()[reg as usize] else {
+                    panic!("R{reg} has no map");
+                };
+                map.borrow_mut().add_field(name, Value::Int(0));
+            }
             if self.quick_returns.is_empty() {
                 return 0;
             }
@@ -2896,6 +2907,17 @@ mod runs {
                 Some(value) => std::ptr::from_mut(value).cast_const(),
                 None => std::ptr::null(),
             }
+        }
+        fn new_map(room: u32) -> u64 {
+            wreck_registers();
+            let entries = cigscript::shape::Entries::with_capacity(room as usize);
+            cig_native::block::given_up(Rc::new(RefCell::new(entries)))
+        }
+        fn new_list(room: u32) -> u64 {
+            wreck_registers();
+            let items = Vec::with_capacity(room as usize).into();
+            let list: cigscript::value::List = Rc::new(RefCell::new(items));
+            cig_native::block::given_up(list)
         }
     }
 
@@ -5529,8 +5551,13 @@ mod runs {
             assert_eq!(frame[0].repr(), "[7, 8]", "{mode:?}");
             // The last holder is the runtime's to take away. By then the
             // element has the register's share: this test, the host, the list
-            // it was in, and that.
-            assert_eq!((host.clear_calls, host.held_at_clear), (vec![0], vec![4]));
+            // it was in, and that. A body made from a picture says where the list
+            // lies, and no host hears of it.
+            let asked = match is_walked(mode) {
+                true => (vec![], vec![]),
+                false => (vec![0], vec![4]),
+            };
+            assert_eq!((host.clear_calls, host.held_at_clear), asked, "{mode:?}");
             host.watched = None;
             assert_eq!(holders(&inner), 2, "{mode:?}: this test and the register");
         }
@@ -5714,7 +5741,9 @@ mod runs {
     /// The five instructions that name their operands in a list are one
     /// question of the runtime each, and it finds every register of the
     /// list as the bytecode would have left it: what a body holds in a
-    /// machine register is in the frame before it is asked.
+    /// machine register is in the frame before it is asked. A body made from a
+    /// picture fills a list by itself, and a map once its place has a shape, which
+    /// it never gets from this host.
     #[test]
     fn a_list_form_is_the_runtimes_and_finds_its_operands_in_the_frame() {
         for form in [
@@ -5735,15 +5764,27 @@ mod runs {
             ] {
                 let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
                 let mut frame = vec![Value::Null; 6];
-                let made = |n: i64| (1, Some((5, Value::Str(format!("made {n}").into()))));
+                // A map is what the literal makes: the body goes by that.
+                let made = |n: i64| match said {
+                    Op::MAPOF => {
+                        record(&[("k", Value::Int(n)), ("w", Value::Int(n * (n + 1) / 2))])
+                    }
+                    _ => Value::Str(format!("made {n}").into()),
+                };
                 let mut host = Recording {
-                    quick_returns: (0..4).map(made).collect(),
+                    quick_returns: (0..4).map(|n| (1, Some((5, made(n))))).collect(),
                     ..Recording::default()
                 };
                 let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
                 assert!(matches!(stop, Stop::At(9)), "{said:?} {mode:?}: {stop:?}");
-                assert_eq!(host.quick_calls, [7, 7, 7, 7], "{said:?} {mode:?}");
                 assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
+                if is_walked(mode) && said == Op::LISTOF {
+                    assert!(host.quick_calls.is_empty(), "{mode:?}");
+                    assert_eq!(frame[0].repr(), "6", "{mode:?}");
+                    assert_eq!(frame[5].repr(), "[\"k\", 3, \"w\", 6]", "{mode:?}");
+                    continue;
+                }
+                assert_eq!(host.quick_calls, [7, 7, 7, 7], "{said:?} {mode:?}");
                 let mut total = 0;
                 for (i, found) in host.quick_frames.iter().enumerate() {
                     total += i;
@@ -5751,7 +5792,7 @@ mod runs {
                     assert_eq!(found[0], total.to_string(), "{said:?} {mode:?}: total");
                 }
                 assert_eq!(frame[0].repr(), "6", "{said:?} {mode:?}");
-                assert_eq!(frame[5].repr(), "\"made 3\"", "{said:?} {mode:?}");
+                assert_eq!(frame[5].repr(), made(3).repr(), "{said:?} {mode:?}");
             }
         }
     }
@@ -6613,9 +6654,9 @@ mod runs {
 
     /// The cell of a field instruction that found its field at `place` of a
     /// map of shape `shape`, as the runtime writes it: the field's value is
-    /// `place` entries, each a key and a value, from the map's first.
+    /// `place` entries from the map's first.
     fn found(shape: u32, place: u16) -> u64 {
-        let entry = std::mem::size_of::<(cigscript::value::Text, Value)>() as u16;
+        let entry = cig_native::block::ENTRY as u16;
         cig_native::layout::field_cell(shape, place * entry, place)
     }
 
@@ -6642,6 +6683,340 @@ mod runs {
                 assert_eq!(host.quick_calls, [8], "{mode:?}: the `setfield`");
                 let counts = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
                 assert_eq!(counts, answer == 0, "{mode:?}");
+            }
+        }
+    }
+
+    /// `fn(a, b) { m = {x: a, y: b, z: 3}; l = [m.x, m, b]; m = [a]; return l }`.
+    ///
+    /// ```text
+    /// 0 mapof R2, ["x", R0, "y", R1, "z", 3]
+    /// 1 getfield R3, R2, "x"
+    /// 2 listof R4, [R3, R2, R1]
+    /// 3 listof R2, [R0]
+    /// 4 ret R4
+    /// ```
+    fn makes() -> Module {
+        let mut f = function(
+            5,
+            2,
+            vec![
+                Instr::abc(Op::MAPOF, 2, 0, 0),
+                Instr::abc(Op::GETFIELD, 3, 2, 0),
+                Instr::abc(Op::LISTOF, 4, 1, 0),
+                Instr::abc(Op::LISTOF, 2, 2, 0),
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+        );
+        f.constants = ["x", "y", "z"].map(|k| Constant::Str(k.into())).to_vec();
+        f.constants.push(Constant::Int(3));
+        let (reg, konst) = (Operand::Reg, Operand::Const);
+        f.lists = vec![
+            vec![konst(0), reg(0), konst(1), reg(1), konst(2), konst(3)],
+            vec![reg(3), reg(2), reg(1)],
+            vec![reg(0)],
+        ];
+        module(f)
+    }
+
+    /// The body fills lists and maps by itself, once the literal's place has a shape: the
+    /// runtime gives the blocks and is asked for nothing else. Each value has as many
+    /// holders as there are places that have it. One that nobody reads again gave its
+    /// own: the register is empty.
+    #[test]
+    fn what_a_literal_has_is_put_there_by_the_body() {
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&makes(), Rule::Every, mode);
+            let whole = |a: &Value, b: &Value| {
+                record(&[("x", a.clone()), ("y", b.clone()), ("z", Value::Int(3))])
+            };
+            let shape = shape_of(&whole(&Value::Null, &Value::Null));
+            for known in [true, false] {
+                let (a, b) = (list_of(ints(&[1])), list_of(ints(&[2])));
+                let mut frame = vec![a.clone(), b.clone(), Value::Null, Value::Null, Value::Null];
+                let mut host = Recording::default();
+                if known {
+                    host.sites = vec![u64::from(shape)];
+                } else {
+                    // The first map of a literal is the runtime's.
+                    host.quick_returns = vec![(1, Some((2, whole(&a, &b))))];
+                }
+                let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(stop, Stop::At(4), "{mode:?} {known}");
+                let asked: &[u32] = if known { &[] } else { &[0] };
+                assert_eq!(host.quick_calls, asked, "{mode:?} {known}");
+                assert!(host.stood.is_empty() && host.clear_calls.is_empty());
+                assert_eq!(frame[4].repr(), "[[1], {x: [1], y: [2], z: 3}, [2]]");
+                assert_eq!(frame[2].repr(), "[[1]]", "{mode:?} {known}");
+                // `a` is held here, by the map, by both lists; `b` here, by the map and
+                // by one. Nobody reads either register after that.
+                assert_eq!((holders(&a), holders(&b)), (4, 3), "{mode:?} {known}");
+                assert_eq!([0, 1, 3].map(|r: usize| frame[r].repr()), ["null"; 3]);
+                let Value::List(made) = &frame[4] else {
+                    panic!("a list");
+                };
+                let Value::Map(map) = &made.borrow()[1] else {
+                    panic!("a map");
+                };
+                // The literal's shape, and one holder: the list. Its register went on.
+                assert_eq!((map.borrow().shape(), Rc::strong_count(map)), (shape, 1));
+            }
+        }
+    }
+
+    /// What only the register of a new list held goes when the list comes there, and no
+    /// frame is asked for: nobody has to know which register that was.
+    #[test]
+    fn the_last_holder_goes_with_no_word_of_a_register() {
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&makes(), Rule::Every, mode);
+            let shape = shape_of(&record(&["x", "y", "z"].map(|k| (k, Value::Null))));
+            let inner = list_of(ints(&[7]));
+            let old = list_of(vec![inner.clone(), inner.clone()]);
+            let mut frame = vec![Value::Int(1), Value::Int(2), old, Value::Null, Value::Null];
+            let mut host = Recording {
+                sites: vec![u64::from(shape)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(4), "{mode:?}");
+            assert_eq!(
+                holders(&inner),
+                1,
+                "{mode:?}: the list that held it is gone"
+            );
+            assert!(host.clear_calls.is_empty() && host.quick_calls.is_empty());
+            assert_eq!(frame[4].repr(), "[1, {x: 1, y: 2, z: 3}, 2]");
+        }
+    }
+
+    /// `fn(n) { m = {x: n}; t = 0; for i in 0..3 { for j in 0..2 { t += m.x }; t += m.x };
+    /// return t }`. A field that the outer loop knows is found again behind the inner one,
+    /// where nothing of the map is known any more: by the literal that made it. No
+    /// instruction asks its own place in the code, and no such place knows a shape.
+    #[test]
+    fn a_field_is_found_again_behind_an_inner_loop() {
+        let mut f = function(
+            12,
+            1,
+            vec![
+                Instr::abc(Op::MAPOF, 1, 0, 0),
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 3),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 12),
+                steps(1, 1),
+                Instr::asbx(Op::LOADINT, 7, 0),
+                Instr::asbx(Op::LOADINT, 8, 2),
+                Instr::asbx(Op::LOADINT, 9, 1),
+                Instr::asbx(Op::FORPREP, 7, 4),
+                steps(2, 1),
+                Instr::abc(Op::GETFIELD, 11, 1, 0),
+                Instr::abc(Op::ADD, 2, 2, 11),
+                Instr::asbx(Op::FORLOOP, 7, -4),
+                Instr::abc(Op::GETFIELD, 11, 1, 0),
+                Instr::abc(Op::ADD, 2, 2, 11),
+                Instr::asbx(Op::FORLOOP, 3, -12),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("x".into())];
+        f.lists = vec![vec![Operand::Const(0), Operand::Reg(0)]];
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
+            let mut frame = vec![Value::Null; 12];
+            frame[0] = Value::Int(5);
+            let shape = shape_of(&record(&[("x", Value::Null)]));
+            let mut host = Recording {
+                sites: vec![u64::from(shape)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(18), "{mode:?}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+            assert_eq!(frame[2].repr(), "45", "{mode:?}");
+            assert!(
+                host.quick_calls.is_empty(),
+                "{mode:?}: {:?}",
+                host.quick_calls
+            );
+        }
+    }
+
+    /// `fn(n) { m = {x: n}; t = 0; for i in 0..4 { t += m.x; m.y = i }; return t }`. The map
+    /// has another shape than its literal's from the first turn on. A loop that went on
+    /// knowing it for one of the literal's would be left at each turn's end.
+    #[test]
+    fn a_loop_that_gives_a_map_a_key_waits_for_no_literals_shape() {
+        let mut f = function(
+            8,
+            1,
+            vec![
+                Instr::abc(Op::MAPOF, 1, 0, 0),
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 4),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 5),
+                steps(1, 1),
+                Instr::abc(Op::GETFIELD, 7, 1, 0),
+                Instr::abc(Op::ADD, 2, 2, 7),
+                Instr::abc(Op::SETFIELD, 1, 1, 6),
+                Instr::asbx(Op::FORLOOP, 3, -5),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("x".into()), Constant::Str("y".into())];
+        f.lists = vec![vec![Operand::Const(0), Operand::Reg(0)]];
+        let one = shape_of(&record(&[("x", Value::Null)]));
+        let two = shape_of(&record(&[("x", Value::Null), ("y", Value::Null)]));
+        let mut sites = vec![0; 12];
+        (sites[0], sites[7], sites[9]) = (u64::from(one), found(two, 0), found(two, 1));
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
+            let mut frame = vec![Value::Null; 8];
+            frame[0] = Value::Int(5);
+            let mut host = Recording {
+                sites: sites.clone(),
+                // Both fields once, in the turn that the map is the literal's in.
+                quick_returns: vec![(1, Some((7, Value::Int(5)))), (1, None)],
+                quick_adds: Some((9, 1, "y")),
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(host.quick_calls, [7, 9], "{mode:?}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+            assert_eq!((stop, &*frame[2].repr()), (Stop::At(11), "20"), "{mode:?}");
+            assert_eq!(frame[1].repr(), "{x: 5, y: 3}", "{mode:?}");
+        }
+    }
+
+    /// `fn(n) { m = {x: n}; m.y = n; t = 0; for i in 0..4 { t += m.x }; return t }`. The
+    /// first version of a body has the way that asks the runtime for `m.y = n` in it, and
+    /// nobody ran that yet. What it leaves is a map of another shape than the literal's,
+    /// so the loop's head, which is made from that way, may not wait for the literal's.
+    #[test]
+    fn a_map_with_a_key_more_is_not_its_literals_in_the_loop_behind_it() {
+        let mut f = function(
+            8,
+            1,
+            vec![
+                Instr::abc(Op::MAPOF, 1, 0, 0),
+                Instr::abc(Op::SETFIELD, 1, 1, 0),
+                Instr::asbx(Op::LOADINT, 2, 0),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                Instr::asbx(Op::LOADINT, 4, 4),
+                Instr::asbx(Op::LOADINT, 5, 1),
+                Instr::asbx(Op::FORPREP, 3, 4),
+                steps(1, 1),
+                Instr::abc(Op::GETFIELD, 7, 1, 0),
+                Instr::abc(Op::ADD, 2, 2, 7),
+                Instr::asbx(Op::FORLOOP, 3, -4),
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("x".into()), Constant::Str("y".into())];
+        f.lists = vec![vec![Operand::Const(0), Operand::Reg(0)]];
+        let one = shape_of(&record(&[("x", Value::Null)]));
+        let two = shape_of(&record(&[("x", Value::Null), ("y", Value::Null)]));
+        let mut sites = vec![0; 12];
+        (sites[0], sites[1], sites[8]) = (u64::from(one), found(two, 1), found(two, 0));
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
+            let mut frame = vec![Value::Null; 8];
+            frame[0] = Value::Int(5);
+            let mut host = Recording {
+                sites: sites.clone(),
+                quick_returns: vec![(1, None)],
+                quick_adds: Some((1, 1, "y")),
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+            assert_eq!((stop, &*frame[2].repr()), (Stop::At(11), "20"), "{mode:?}");
+            assert_eq!(host.quick_calls, [1], "{mode:?}: the key, and no field");
+            // This host gives a new key 0, whatever is written.
+            assert_eq!(frame[1].repr(), "{x: 5, y: 0}", "{mode:?}");
+        }
+    }
+
+    /// `fn(l, n) { o = {v: l, w: [n]}; y = o.w; o = [n]; return y }`. The map goes when its
+    /// register gets the list, and it was all that held what `y` is lent. So `y` holds it
+    /// before that: a body that let it go would have to leave there, in every call.
+    #[test]
+    fn what_is_read_out_of_a_map_outlives_it() {
+        let mut f = function(
+            5,
+            2,
+            vec![
+                Instr::abc(Op::LISTOF, 4, 1, 0),
+                Instr::abc(Op::MAPOF, 2, 0, 0),
+                Instr::abc(Op::GETFIELD, 3, 2, 1),
+                Instr::abc(Op::LISTOF, 2, 1, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("v".into()), Constant::Str("w".into())];
+        let (reg, konst) = (Operand::Reg, Operand::Const);
+        f.lists = vec![vec![konst(0), reg(0), konst(1), reg(4)], vec![reg(1)]];
+        let shape = shape_of(&record(&[("v", Value::Null), ("w", Value::Null)]));
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
+            let l = list_of(ints(&[1]));
+            let mut frame = vec![Value::Null; 5];
+            (frame[0], frame[1]) = (l.clone(), Value::Int(7));
+            let mut host = Recording {
+                sites: vec![0, u64::from(shape), 0, 0, 0],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+            assert_eq!((stop, &*frame[3].repr()), (Stop::At(4), "[7]"), "{mode:?}");
+            assert_eq!(holders(&frame[3]), 1, "{mode:?}: the map is gone");
+            assert_eq!(frame[2].repr(), "[7]", "{mode:?}");
+            assert!(host.quick_calls.is_empty() && host.clear_calls.is_empty());
+        }
+    }
+
+    /// `fn(o, i) { x = o.l; if i { t = x[i] }; y = o.l; return y }`. The runtime finds the
+    /// field the first time, and doesn't say where it lies. Only the way through the `if`
+    /// asks what the value is. Behind both it is that value still, so the second read asks
+    /// nobody: it has it.
+    #[test]
+    fn what_one_of_two_ways_asked_for_its_kind_is_the_same_value_behind_both() {
+        let mut f = function(
+            5,
+            2,
+            vec![
+                Instr::abc(Op::GETFIELD, 2, 0, 0),
+                Instr::asbx(Op::TESTN, 1, 2),
+                Instr::abc(Op::GETINDEX, 3, 2, 1),
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::GETFIELD, 4, 0, 0),
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+        );
+        f.constants = vec![Constant::Str("l".into())];
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
+            for i in [Value::Null, Value::Int(1)] {
+                let l = list_of(ints(&[4, 5]));
+                let o = record(&[("l", l.clone())]);
+                let mut frame = vec![o, i.clone(), Value::Null, Value::Null, Value::Null];
+                let mut host = Recording {
+                    quick_returns: vec![(1, Some((2, l.clone())))],
+                    ..Recording::default()
+                };
+                let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                let said = format!("{mode:?}, {}", i.repr());
+                assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+                assert_eq!((stop, &*frame[4].repr()), (Stop::At(5), "[4, 5]"), "{said}");
+                assert_eq!(
+                    host.quick_calls,
+                    [0],
+                    "{said}: the first read, and no other"
+                );
             }
         }
     }
@@ -7420,7 +7795,8 @@ mod runs {
             ],
             vec![],
         );
-        // `text = i`: what the variable holds has to be freed.
+        // `text = i`: what the variable holds has to be freed. A body made from a
+        // picture writes the number and hands over the text.
         let (over, over_end) = over_rows(vec![Instr::abc(Op::SETUP, 0, 6, 0)], vec![]);
         for mode in EACH {
             let said = format!("{mode:?}");
@@ -7447,6 +7823,11 @@ mod runs {
             let mut frame = at_rows(&Value::Null, 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             assert_eq!(stop, Stop::At(over_end), "{said}");
+            if is_walked(mode) {
+                assert!(host.quick_calls.is_empty(), "{said}");
+                assert_eq!(host.captures[0].repr(), "3", "{said}: the last turn's");
+                continue;
+            }
             assert_eq!(host.quick_calls, [6; 4], "{said}");
             assert_eq!(host.captures[0].repr(), text, "{said}: not written over");
         }
@@ -8201,7 +8582,8 @@ mod runs {
         // `total = total + m.xs[k]; m.xs = other`, with `other` in `R9`. The
         // first store has the last holder of a list, which the runtime frees
         // (here it does nothing, and the list stays). This test holds the
-        // second one, so the next stores are machine code's.
+        // second one, so the next stores are machine code's. A body made from a
+        // picture does the first one too.
         let mut work = vec![Instr::abc(Op::GETFIELD, 7, 0, 0)];
         work.extend(index(8, 7, 1));
         work.push(Instr::abc(Op::ADD, 2, 2, 8));
@@ -8209,7 +8591,11 @@ mod runs {
         let (m, end) = over_rows(work, names(&["xs"]));
         for mode in EACH {
             let (code, bodies) = load(&m, Rule::Every, mode);
-            for (kept, total, asked) in [(false, "8", 4), (true, "62", 0)] {
+            let by_the_runtime = match is_walked(mode) {
+                true => ("62", 0),
+                false => ("8", 4),
+            };
+            for (kept, (total, asked)) in [(false, by_the_runtime), (true, ("62", 0))] {
                 let (first, other) = (list_of(ints(&[1, 2])), list_of(ints(&[10, 20])));
                 let whole = record(&[("xs", first.clone())]);
                 let mut frame = at_rows(&whole, 1, 0);

@@ -22,14 +22,15 @@ impl Walk<'_> {
             self.settle(b, pc);
         }
         self.say_nest(b);
-        for r in 0..self.g.flow.reg_count {
-            if self.is_live(pc, r) {
-                if self.picture.regs[r as usize].what == What::Dead {
-                    self.broken = Some(format!("R{r} is read from {pc} on, and nowhere"));
-                }
-                self.store(b, pc, r);
-            }
+        let read = (0..self.g.flow.reg_count).filter(|r| self.is_live(pc, *r));
+        let read: Vec<u32> = read.collect();
+        if let Some(r) = read
+            .iter()
+            .find(|r| self.picture.regs[**r as usize].what == What::Dead)
+        {
+            self.broken = Some(format!("R{r} is read from {pc} on, and nowhere"));
         }
+        self.store_all(b, pc, read);
         let ctx = b.use_var(self.ctx);
         let left = b.use_var(self.steps);
         let left = match self.picture.ahead {

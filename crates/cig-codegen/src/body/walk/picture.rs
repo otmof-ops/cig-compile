@@ -122,6 +122,13 @@ pub(super) struct Reg {
     pub(super) likely: Kinds,
     /// Who lends it, where it is lent.
     pub(super) by: By,
+    /// Where it is lent from inside of something, the list or the map that it was reached
+    /// through and that a register's place holds: it may go with that one. None where
+    /// nobody can say which.
+    pub(super) from: Option<Value>,
+    /// The list or the map that lies in its place where the value isn't stored, if anybody
+    /// knows.
+    pub(super) older: Option<Value>,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
@@ -133,6 +140,30 @@ impl Reg {
         !self.stored && self.what.may_own()
     }
 
+    /// The list or the map that lies in its place, if anybody knows of one.
+    pub(super) fn lies(&self) -> Option<Value> {
+        match (self.stored, self.what) {
+            (true, What::Block(_, at)) => Some(at),
+            (true, _) => None,
+            (false, _) => self.older,
+        }
+    }
+
+    /// The one that goes if what lies inside of this register's value goes with anything.
+    pub(super) fn root(&self) -> Option<Value> {
+        match self.is_lent() {
+            true => self.from,
+            false => self.lies(),
+        }
+    }
+
+    /// Whether a way out of the body does the same with both: it writes a register to its
+    /// place, and by whom that was lent is nothing to it.
+    pub(super) fn leaves_as(&self, other: &Reg) -> bool {
+        let says = |reg: &Reg| (reg.what, reg.stored, reg.owns, reg.counted);
+        says(self) == says(other)
+    }
+
     /// Whoever entered the body left it there.
     pub(super) const fn found(likely: Kinds) -> Reg {
         Reg {
@@ -141,6 +172,8 @@ impl Reg {
             owns: true,
             likely,
             by: By::Nobody,
+            from: None,
+            older: None,
             counted: false,
         }
     }
@@ -151,6 +184,8 @@ impl Reg {
         owns: false,
         likely: Kinds::NULL,
         by: By::Nobody,
+        from: None,
+        older: None,
         counted: false,
     };
 
@@ -161,20 +196,25 @@ impl Reg {
         owns: true,
         likely: Kinds::ANY,
         by: By::Nobody,
+        from: None,
+        older: None,
         counted: false,
     };
 }
 
-/// A map that was asked: nobody reads or changes it just now.
+/// A map that was looked into.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Map {
     pub(super) block: Value,
     /// Where its first value lies.
     pub(super) first: Value,
     pub(super) shape: Value,
+    /// The literal that it has the shape of, by its function and pc, where somebody
+    /// asked: its fields lie where that one's keys say.
+    pub(super) like: Option<(u32, u32)>,
 }
 
-/// A list that was asked: nobody reads or changes it just now.
+/// A list that was looked into.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct List {
     pub(super) block: Value,
@@ -242,6 +282,11 @@ pub(super) struct Picture {
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     pub(super) nest: Nest,
+    /// The body has left by now, whatever a run brings: a register is of another kind than
+    /// it was taken for. No run comes here, and what the picture says of that register
+    /// contradicts whoever took it so. The way ends behind the instruction, and nothing
+    /// that is made elsewhere rests on it.
+    pub(super) is_over: bool,
 }
 
 impl Picture {
@@ -259,6 +304,7 @@ impl Picture {
             ups: Vec::new(),
             ahead: self.ahead,
             nest: self.nest,
+            is_over: self.is_over,
         }
     }
 
@@ -304,6 +350,8 @@ pub(super) struct Asked {
     pub(super) is: u8,
     pub(super) first: Variable,
     pub(super) other: Variable,
+    /// As [`Map::like`], of a map.
+    pub(super) like: Option<(u32, u32)>,
 }
 
 /// A field that is known all through a loop, of the map in register `r`.

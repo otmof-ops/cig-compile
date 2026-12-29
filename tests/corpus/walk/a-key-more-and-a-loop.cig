@@ -1,0 +1,70 @@
+# A literal makes a map, and the map gets a key that the literal hasn't got: in front of a loop, in an outer loop's turn,
+# on one of two ways, under another name of the map, and in the loop itself. From there on it has another shape, and
+# nothing may wait for the literal's. A body that did would be left in every turn and print the same, so each function
+# runs some thousand turns, and the steps that machine code counts of this script are in tests/steps.tsv.
+pull in_front(n) {
+  roll m = {a: 1, t: 0}
+  m.b = 2
+  for i in 0..n { m.t += m.a }
+  snuff m.t + m.b
+}
+pull in_an_outer_turn(n, k) {
+  roll all = 0
+  for j in 0..n {
+    roll m = {a: 1, t: 0}
+    m.b = j
+    for i in 0..k { m.t += m.a }
+    all += m.t + m.b
+  }
+  snuff all
+}
+pull on_one_of_two_ways(n, k) {
+  roll all = 0
+  for j in 0..n {
+    roll m = {a: 1, t: 0}
+    if j % 2 == 1 { m.b = j }
+    for i in 0..k { m.t += m.a }
+    all += m.t + len(m)
+  }
+  snuff all
+}
+pull under_another_name(n, k) {
+  roll all = 0
+  for j in 0..n {
+    roll m = {a: 1, t: 0}
+    stick held = [m]
+    stick p = held[0]
+    p.b = j
+    for i in 0..k { m.t += m.a }
+    all += m.t + m.b
+  }
+  snuff all
+}
+pull in_the_loop(n, k) {
+  roll all = 0
+  for j in 0..n {
+    roll m = {a: 1, t: 0}
+    for i in 0..k {
+      m.t += m.a
+      if i == 3 { m.late = j }
+    }
+    all += m.t + m.late
+  }
+  snuff all
+}
+pull beside_it(n, k) {
+  roll all = 0
+  for j in 0..n {
+    stick m = {a: 1, t: 0}
+    stick other = {n: 0}
+    for i in 0..k {
+      m.t += m.a
+      if i == 3 { other.late = j }
+      other.n += 1
+    }
+    all += m.t + other.late + other.n
+  }
+  snuff all
+}
+exhale in_front(30000), in_an_outer_turn(300, 100), on_one_of_two_ways(300, 100), under_another_name(300, 100)
+exhale in_the_loop(300, 100), beside_it(300, 100)

@@ -21,6 +21,27 @@ impl Walk<'_> {
         b.switch_to_block(on);
     }
 
+    /// The runtime promises that nobody borrows a list or a map while machine code runs
+    /// (interface 13), so a body reads and writes them without a question. In a build
+    /// that audits the one at `block` is held to it.
+    pub(super) fn nobody_borrows(&mut self, b: &mut Builder, block: Value) {
+        if self.g.audits {
+            let busy = b.ins().load(types::I64, block, BUSY);
+            let is = b.ins().icmp_imm_s(IntCC::NotEqual, busy, 0);
+            self.is_so(b, is);
+        }
+    }
+
+    /// A map that passes for one of a literal's has its fields where that one puts them,
+    /// so it has a shape. In a build that audits the one at `block` is held to it.
+    pub(super) fn has_a_shape(&mut self, b: &mut Builder, block: Value) {
+        if self.g.audits {
+            let is = b.ins().uload32(block, SHAPE);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, is, 0);
+            self.is_so(b, none);
+        }
+    }
+
     /// Whether another value than `what` lies at `at`. Of a null and of a bool the
     /// other bytes say nothing.
     fn is_another(&mut self, b: &mut Builder, at: Value, offset: i32, what: What) -> Value {
