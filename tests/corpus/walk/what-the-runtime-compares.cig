@@ -1,0 +1,102 @@
+# What machine code can't say of two values by itself: whether what is in two lists or two maps is the same, and which of
+# two texts comes first. The runtime says it, and nothing was guessed: a loop that asks in every turn stays machine code.
+# Two lists that are one, that are alike, and that aren't.
+pull same(x, y) { snuff [x == y, x != y] }
+stick points = json.parse("[[1, 2], [1, 2], [1, 3], [1, 2, 3], [], [[1, 2], {\"k\": [1]}], [[1, 2], {\"k\": [1]}], {\"k\": 1}, {\"k\": 1.0}, {\"k\": 1, \"l\": 2}, {\"l\": 2, \"k\": 1}, {}, null, 1, \"text\"]")
+pull all_pairs(xs) {
+  roll n = 0
+  for i in 0..len(xs) {
+    for j in 0..len(xs) {
+      if xs[i] == xs[j] { n += i * 100 + j }
+      if xs[i] != xs[j] { n -= 1 }
+    }
+  }
+  snuff n
+}
+for turn in 0..60 { all_pairs(points) }
+exhale all_pairs(points), same([1], [1]), same([1], [2]), same({a: [1]}, {a: [1]}), same([], {}), same([1], null), same([1], "1")
+# In a loop that runs long, with something that is lent and read behind it.
+pull finds(n) {
+  roll found = 0
+  stick wanted = {at: [3, 4]}
+  for i in 0..n {
+    stick here = [i % 5, i % 7]
+    stick at = wanted.at
+    if here == at { found += at[1] }
+    if here != at { found += 0 } else { found += here[0] }
+  }
+  snuff found
+}
+exhale finds(7000)
+# One that holds itself, and two that hold each other: a comparison of them ends.
+pull holds_itself() {
+  stick a = [1]
+  a.push(a)
+  stick b = [1]
+  b.push(b)
+  stick c = {next: null}
+  stick d = {next: c}
+  c.next = d
+  snuff [a == b, a != b, a == [1, a], c == d, c != {next: null}]
+}
+for turn in 0..70 { holds_itself() }
+exhale holds_itself()
+# Texts in order, of every length around eight and sixteen bytes, alike but for one byte, and with others than ASCII.
+pull sorted(xs) {
+  stick out = xs.copy()
+  for i in 1..len(out) {
+    stick x = out[i]
+    roll j = i - 1
+    while j >= 0 and x < out[j] {
+      out[j + 1] = out[j]
+      j -= 1
+    }
+    out[j + 1] = x
+  }
+  snuff out
+}
+stick words = []
+for n in [0, 1, 2, 7, 8, 9, 15, 16, 17, 31] {
+  stick word = "a word as long as this one is not".slice(0, n)
+  words.push(word)
+  words.push(word + "b")
+  words.push("b" + word)
+  words.push(word + "é")
+}
+for turn in 0..40 { sorted(words) }
+exhale sorted(words)
+pull in_order(xs) {
+  roll n = 0
+  for i in 1..len(xs) {
+    if xs[i - 1] <= xs[i] { n += 1 }
+    if xs[i - 1] > xs[i] { n += 1000 }
+    if xs[i - 1] >= xs[i] { n += 100000 }
+    if xs[i] < "a word" { n += 10000000 }
+  }
+  snuff n
+}
+for turn in 0..60 { in_order(words) }
+exhale in_order(words), in_order(sorted(words))
+# Numbers, texts and what has no order at one place: the error is the script's to catch, in every turn if it likes.
+stick nan = 1e308 * 10.0 - 1e308 * 10.0
+stick mixed = [1, "one", 2.5, "two", null, [1], nan, 2.0, 3, {k: 1}]
+pull tries(xs) {
+  roll n = 0
+  roll said = ""
+  for i in 1..len(xs) {
+    try {
+      if xs[i - 1] < xs[i] { n += 1 } else { n += 100 }
+    } ashtray e {
+      n += 10000
+      said = e.message
+    }
+  }
+  snuff [n, said]
+}
+for turn in 0..80 { tries(mixed) }
+exhale tries(mixed), tries([1, 2, "x"]), tries(["x", "y", 1]), tries([1.5, 2, 2.0]), tries([1, nan, 2.0])
+pull orders(x, y) {
+  try { snuff x < y } ashtray e { snuff [e.kind, e.message, e.line] }
+}
+for turn in 0..80 { orders("a", "b") }
+exhale orders("a", "b"), orders("b", "a"), orders("a", 1), orders([1], [2]), orders(null, null), orders(1, 2), orders(2.5, 1)

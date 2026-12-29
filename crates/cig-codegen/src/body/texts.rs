@@ -28,7 +28,7 @@ pub(super) const SAID: i32 = text::SAID as i32;
 pub(super) const ONE_BYTE: i64 = text::ONE_BYTE as i64;
 /// Where the bytes of a text begin on the 64-bit machines that this makes code
 /// for, whatever machine it runs on.
-const BYTES: i32 = 16;
+pub(super) const BYTES: i32 = 16;
 const ROW_CONSTS: i32 = cig_native::layout::FUNCTION_CONSTS as i32;
 const _: () = {
     // The two words are side by side, the length in the first of them: bytes

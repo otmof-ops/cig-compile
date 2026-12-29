@@ -65,8 +65,7 @@ fn text_of(text: &str, asked: bool) -> Value {
 /// asked, which gives 77.
 fn length(m: &Module, mode: Mode, v: &Value) -> (String, Vec<u32>) {
     let (code, rows) = load(m, Rule::Every, mode);
-    let held = list_of(vec![]);
-    let mut frame = vec![v.clone(), held.clone(), Value::Null, Value::Null];
+    let mut frame = vec![v.clone(), Value::Null, Value::Null, Value::Null];
     let mut host = Recording {
         quick_returns: vec![(1, Some((1, Value::Int(77))))],
         reads_nothing: true,
@@ -75,8 +74,6 @@ fn length(m: &Module, mode: Mode, v: &Value) -> (String, Vec<u32>) {
     let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
     assert!(matches!(stop, Stop::At(_)), "{stop:?}");
     assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
-    // What the result's register had is let go of.
-    assert_eq!(holders(&held), 1, "this test alone");
     (frame[1].repr(), host.quick_calls)
 }
 
@@ -103,8 +100,47 @@ fn a_list_and_a_text_have_their_length_beside_them() {
     }
 }
 
-/// A text of more than one byte a character, one nobody has looked at yet, a map,
-/// which may have a function under the name, and what has no length.
+/// Whether machine code reads a map's size where `len` asks for it: the walk does, for the
+/// builtin. A map may have a function of its own under the method's name.
+fn reads_a_maps(way: &str, mode: Mode) -> bool {
+    way.starts_with("callb") && matches!(mode, Mode::Walked | Mode::WalkedAudited)
+}
+
+/// A map's size is in its block where its keys have a shape, an empty one's too. One of so many
+/// keys that it's a table says nothing there, and the runtime is asked.
+#[test]
+fn a_map_with_a_shape_has_its_size_beside_it() {
+    let names: Vec<String> = (0..40).map(|n| format!("k{n}")).collect();
+    let of = |n: usize| {
+        let fields: Vec<_> = names[..n]
+            .iter()
+            .map(|k| (k.as_str(), Value::Int(1)))
+            .collect();
+        record(&fields)
+    };
+    for (way, m, pc) in ways() {
+        for mode in MODES {
+            for n in [0, 1, 2, 3, 31, 32, 33, 40] {
+                let (found, asked) = length(&m, mode, &of(n));
+                match reads_a_maps(way, mode) && n <= 32 {
+                    true => assert_eq!(
+                        (found, asked),
+                        (n.to_string(), vec![]),
+                        "{way} {mode:?} {n}"
+                    ),
+                    false => assert_eq!(
+                        (found, asked),
+                        ("77".into(), vec![pc]),
+                        "{way} {mode:?} {n}"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// A text of more than one byte a character, one nobody has looked at yet, a map
+/// where it may have a function under the name, and what has no length.
 #[test]
 fn any_other_length_is_the_runtimes() {
     let values = [
@@ -120,7 +156,11 @@ fn any_other_length_is_the_runtimes() {
     ];
     for (way, m, pc) in ways() {
         for mode in MODES {
-            for v in &values {
+            let of_maps = reads_a_maps(way, mode);
+            for v in values
+                .iter()
+                .filter(|v| !(of_maps && matches!(v, Value::Map(_))))
+            {
                 let (found, asked) = length(&m, mode, v);
                 assert_eq!(
                     (found.as_str(), asked),

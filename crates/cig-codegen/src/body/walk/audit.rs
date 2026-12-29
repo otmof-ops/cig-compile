@@ -42,6 +42,23 @@ impl Walk<'_> {
         }
     }
 
+    /// The runtime promises that a character of one byte is its own text for that one
+    /// ([`cig_native::Context::letters`]), so nobody has to hold it. In a build that audits
+    /// the text at `text`, whose byte is `byte`, is held to it.
+    pub(super) fn is_the_kept_one(&mut self, b: &mut Builder, text: Value, byte: Value) {
+        if self.g.audits {
+            let ctx = b.use_var(self.ctx);
+            let row = b.ins().load(ADDRESS, ctx, CTX_LETTERS);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, row, 0);
+            self.is_so(b, none);
+            let far = b.ins().imul_imm_s(byte, 8);
+            let at = b.ins().iadd(row, far);
+            let kept = b.ins().load(types::I64, at, 0);
+            let other = b.ins().icmp(IntCC::NotEqual, kept, text);
+            self.is_so(b, other);
+        }
+    }
+
     /// Whether another value than `what` lies at `at`. Of a null and of a bool the
     /// other bytes say nothing.
     fn is_another(&mut self, b: &mut Builder, at: Value, offset: i32, what: What) -> Value {
@@ -95,13 +112,34 @@ impl Walk<'_> {
                 says(b, owns);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && self.is_live(pc, r) {
+            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
             }
         }
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
+        }
+    }
+
+    /// In a build that audits: no register's place owns anything, which is what a
+    /// function that returns leaves.
+    pub(super) fn audit_nothing_left(&mut self, b: &mut Builder) {
+        if !self.g.audits {
+            return;
+        }
+        let frame = b.use_var(self.frame);
+        let mut all: Option<Value> = None;
+        for r in 0..self.g.flow.reg_count {
+            let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+            all = Some(match all {
+                None => tag,
+                Some(so_far) => b.ins().bor(so_far, tag),
+            });
+        }
+        if let Some(all) = all {
+            let owns = Self::owns(b, all);
+            self.is_so(b, owns);
         }
     }
 

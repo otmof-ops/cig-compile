@@ -48,6 +48,8 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/seldom-calls-2026-12-24.tsv` | 43 programs and statements before and after a body's seldom calls kept the machine's registers (decision 0014), in millions |
 | `results/micro-2026-12-27-before.tsv`, `micro-2026-12-27.tsv`, `micro-as-built-2026-12-27.tsv` | the micro programs before machine code called machine code and with it, every instruction that has machine code as machine code, and as a build makes them |
 | `results/compute-2026-12-27-before.tsv`, `compute-2026-12-27-after.tsv`, `awfy-2026-12-27.tsv`, `systems-2026-12-27.tsv` | the 25 compute programs, twelve of Are We Fast Yet in CigScript (cig-script's `bench/field`) and the seventeen of cigar-script's `bench/systems`, before and after, in millions of instructions and cycles |
+| `choices.py` | does the plan choose right? Each loop of a file such as `tests/loops.txt` with the machine code the plan gives it, with all of it and with none, in cycles and instructions a turn |
+| `making.txt`, `results/making-2026-12-29.tsv` | loops that make a list or a map of so many values in each turn, and their rows |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it
@@ -742,6 +744,45 @@ Measured on the build that ships, all of them, which the afternoon's weren't.
 `awfy-2026-12-27-evening.tsv`, `systems-2026-12-27-evening.tsv`, `compute-2026-12-27-evening-before.tsv` and `compute-2026-12-27-evening.tsv`: 0.86, 0.82 and 0.94 of the cycles (geometric means over 12, 17 and 25 programs).
 
 As a build makes them (`micro-as-built-2026-12-27-evening.tsv`), the same four of the 65 are more than 2% slower built than as bytecode: `call-leaves` 1.28, `str-lt` 1.11, `list-add` 1.04 and `char-get` 1.04 in instructions.
+
+## Measured on 2026-12-29: what a body makes by itself
+
+A body makes lists and maps by itself since decision 0036, and makes the list of `[x].repeat(n)` longer where it lies. The plan still had each at the price of a call of the runtime, with the same work under it either way. So a loop that does little else than make a list stayed bytecode, though machine code takes half of its cycles.
+
+`making.txt` has a bare loop (`s += i`), and the same with a list or a map of so many values made in each turn: `gone` at the end of the turn, or `kept` until the next one has its own. `choices.py` builds each program as anybody builds it (`plan`) and with a body for every function (`every`), and starts the first once more on its bytecode (`none`). What a program takes to start is taken off. Machine instructions a turn beyond the bare loop's, and the cycles of the whole turn over those on bytecode (`results/making-2026-12-29.tsv`; `kept` costs what `gone` does):
+
+| made in each turn | machine code | bytecode | cycles |
+|---|---:|---:|---:|
+| a list of nothing | 223 | 252 | 0.64 |
+| a map of nothing | 247 | 281 | 0.62 |
+| a list of one value | 302 | 427 | 0.61 |
+| a map of one value | 332 | 446 | 0.60 |
+| a list of two | 320 | 465 | 0.53 |
+| a map of two | 351 | 490 | 0.59 |
+| a list of eight | 430 | 689 | 0.55 |
+| a map of eight | 461 | 757 | 0.57 |
+| a list of 32 | 872 | 1,587 | 0.56 |
+| a map of 32 | 905 | 1,825 | 0.52 |
+| `[null].repeat(8)` | 634 | 1,480 | 0.33 |
+
+In the plan's unit of 2.6 instructions that is `made`: 90 for one with nothing in it, and 115 and 7 for each value for any other. Left to the interpreter it is 102, and 152 and 16. `repeated` is what `repeat` takes beside the literal in front of it: 128, and 405.
+
+**Does the plan choose right?** `choices.py` asks it of every program that `tests/loops.txt` makes, each of which does one thing to one kind of value.
+
+CHOICES
+
+**The order of two texts** (30 December). `a < b` was the interpreter's to say, through a door that writes the frame home. It's one question to the runtime since decision 0027's last change, and none where one side has a single byte. Instructions a turn, beside the same loop with two ints:
+
+| | machine code | bytecode |
+|---|---:|---:|
+| `c < "t"` | +10 | +59 |
+| `a < b`, the first characters differ | +81 | +10 |
+| five characters, the third differs | +100 | +80 |
+| 47 characters, the last differs | +417 | +346 |
+
+So asking from machine code costs what the bytecode pays, and is no reason to leave a loop there. In the plan's unit that's 35 for `StrOrd`, where it was 184. (Nearly all of the 417 is the C library's `memcmp`, a byte at a time in the build that ships.)
+
+**What only an error leads to is weighed by itself.** A handler was a part of the loop around it, as if each turn ran it. Once a list was cheap to make, a loop that raises in every turn and makes a list in its handler got machine code for the handler alone, and took 1.32 of the instructions: the VM unwinds to a handler, so machine code there begins with a way into the body, and it ended with one out of it. Now a handler that leads back to the interpreter's code pays for both ways. One that leads into machine code pays for neither, since the body is entered behind it in any case. And one that lies between the two halves of a stretch belongs to the stretch: cut out, it cost each turn one more run of the interpreter, and `checked-records` took 1.09 of the instructions.
 
 ## Measured on 2026-12-23: how far a prediction is over the count
 
