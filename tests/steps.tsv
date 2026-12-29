@@ -1,5 +1,5 @@
 program	steps	closed
-awfy/bounce	13364205	0
+awfy/bounce	13364200	0
 awfy/cd	2680835	0
 awfy/havlak	74398943	0
 awfy/json	1578257	0
@@ -36,6 +36,8 @@ compute/strbuild	0	0
 compute/strings	120000	0
 compute/trees	2708854	0
 compute/words	201996	0
+walk/a-builtin-is-a-value	3751	0
+walk/a-character-from-two-ways	20368	0
 walk/a-closure-in-place	1293	0
 walk/a-key-for-whose-map	27012	0
 walk/a-key-more-and-a-loop	458165	0
@@ -47,6 +49,7 @@ walk/a-method-of-its-own	27	0
 walk/a-new-key-and-the-old-places	274	0
 walk/a-new-key-aside	443	0
 walk/a-place-that-moves	780	0
+walk/a-way-aside-gives-it-back	1295	0
 walk/asked-on-one-way	218070	0
 walk/asked-with-a-question-mark	2597	0
 walk/captured-by-two	239	0
@@ -57,8 +60,10 @@ walk/lent-by-what-goes	674995	0
 walk/more-shapes-than-there-are	93	0
 walk/nothing-under-that-name	123027	0
 walk/numbers-at-their-edges	6840	0
+walk/one-character-of-a-text	21856	0
 walk/one-list-two-names	1166	0
 walk/one-map-two-names	740	0
+walk/one-thing-so-many-times	116553	0
 walk/one-value-comes-apart-aside	228	0
 walk/one-variable-two-numbers	497	0
 walk/order-and-numbers	654	0
@@ -66,10 +71,12 @@ walk/places-that-share-a-row	5163	0
 walk/read-for-the-last-time	711	0
 walk/taken-from-the-front	181294	0
 walk/two-that-were-one	434	0
+walk/what-a-call-leaves	31270	0
 walk/what-a-literal-made	536	0
 walk/what-a-place-lets-go-of	50906	0
 walk/what-a-small-function-is-given	87	0
 walk/what-goes-as-another-comes	243	0
 walk/what-is-expected-is-no-proof	3282	0
 walk/what-is-made-in-place	1806	0
+walk/what-the-runtime-compares	172556	0
 walk/what-waits-in-a-place	54995	0
