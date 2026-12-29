@@ -1,0 +1,119 @@
+# `[x].repeat(n)`: the list of one is gone when the other is there, so machine code has the runtime make it longer where it
+# lies. Whoever else holds it keeps it as it was, and what is wrong with `n` is said as ever.
+pull of_nothing(n) { snuff [null].repeat(n) }
+pull filled(x, n) { snuff [x].repeat(n) }
+pull or_error(x, n) {
+  try { snuff filled(x, n) } ashtray e { snuff [e.message, e.line] }
+}
+for turn in 0..30 { of_nothing(turn) }
+exhale len(of_nothing(40)), of_nothing(3), of_nothing(1), of_nothing(0)
+exhale filled(7, 3), filled(0.5, 2), filled(true, 2), filled("text", 3), filled([1], 2), filled({k: 1}, 2)
+exhale or_error(1, -1), or_error(1, 2.5), or_error(1, "2"), or_error(1, null), or_error(1, 99999999999)
+exhale or_error(1, 9223372036854775807), or_error(1, -9223372036854775807)
+# So many as are written down, few and many.
+pull written_down(i) {
+  stick a = [i].repeat(4)
+  stick b = [null].repeat(1)
+  stick c = [a].repeat(33)
+  stick d = ["d"].repeat(1025)
+  a[1] = b
+  b[0] = i
+  snuff [len(a), len(b), len(c), len(d), a[0], a[1][0], c[32][1][0], d[1024], c[0] == c[32]]
+}
+for turn in 0..30 { written_down(turn) }
+exhale written_down(5)
+# Each has one holder more for every time it is there.
+pull shared(n) {
+  roll t = 0
+  for i in 0..n {
+    stick x = {k: i}
+    stick xs = [x].repeat(i % 5)
+    if len(xs) > 2 {
+      xs[0].k += 1
+      xs[1] = null
+      t += xs[2].k + x.k
+    }
+  }
+  snuff t
+}
+exhale shared(3000)
+# The list of one is somebody else's as well.
+pull has_it_too(n) {
+  roll t = 0
+  for i in 0..n {
+    stick one = [i]
+    stick all = one.repeat(3)
+    one[0] = 5
+    all[1] = 7
+    t += len(one) + one[0] + all[0] + all[1] + all[2]
+  }
+  snuff t
+}
+exhale has_it_too(3000)
+# What is in the list is read before, and used behind it.
+pull is_read(n) {
+  roll t = 0
+  for i in 0..n {
+    stick l = [[i, 1]]
+    stick inner = l[0]
+    stick all = l.repeat(i % 3 + 1)
+    all[0] = i
+    t += inner[1] + len(all) + l[0][0]
+  }
+  snuff t
+}
+exhale is_read(3000)
+# How often is worked out while the list is there: by what changes the thing, by what makes others, and by an error.
+pull changes(o, i) {
+  o.v = [i]
+  snuff i % 4 + 1
+}
+pull fails(i) {
+  if i % 7 == 6 { cough "no number" }
+  snuff i % 7
+}
+pull worked_out(n) {
+  roll t = 0
+  stick o = {v: [0]}
+  for i in 0..n {
+    stick xs = [o.v].repeat(changes(o, i))
+    t += xs[len(xs) - 1][0] + o.v[0]
+    try { t += len([o.v].repeat(fails(i))) } ashtray e { t += len(e.message) }
+  }
+  snuff t
+}
+exhale worked_out(3000)
+# In itself, over and over, and two things at once.
+pull nested(n) {
+  roll xs = null
+  for i in 0..n { xs = [xs].repeat(2) }
+  roll deep = 0
+  while xs != null {
+    xs = xs[1]
+    deep += 1
+  }
+  snuff deep
+}
+exhale nested(400)
+pull two(i) { snuff [i, "b"].repeat(i % 3) }
+for turn in 0..30 { two(turn) }
+exhale two(2), two(1), two(0)
+# A text has a `repeat` too, and a map may have one of its own.
+stick own = {repeat: pack(n) => "own ${n}"}
+pull whose(x, n) { snuff x.repeat(n) }
+roll said = []
+for turn in 0..60 { said = [whose("ab", 2), whose([1], 2), whose(own, 2)] }
+exhale said
+# It goes on like any other list: it grows, and it is read to its end.
+pull goes_on(n) {
+  roll t = 0
+  for i in 0..n {
+    stick xs = [1].repeat(i % 4)
+    xs.push(i)
+    xs.push(2)
+    for x in xs { t += x }
+    t += xs.pop() + len(xs)
+  }
+  snuff t
+}
+exhale goes_on(3000)

@@ -291,7 +291,7 @@ impl Walk<'_> {
     }
 
     /// The end of the loop whose first block is at `pc`.
-    fn loop_end(&self, pc: u32) -> u32 {
+    pub(super) fn loop_end(&self, pc: u32) -> u32 {
         let own = self.loops.iter().filter(|(start, _)| *start == pc);
         own.map(|(_, end)| *end).max().unwrap_or(pc)
     }

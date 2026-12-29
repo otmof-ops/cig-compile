@@ -267,6 +267,8 @@ const HLP_CAPTURED_IN: i32 = cig_native::layout::HELPERS_CAPTURED_IN as i32;
 const HLP_NEW_MAP: i32 = cig_native::layout::HELPERS_NEW_MAP as i32;
 const HLP_NEW_LIST: i32 = cig_native::layout::HELPERS_NEW_LIST as i32;
 const HLP_LET_GO: i32 = cig_native::layout::HELPERS_LET_GO as i32;
+const HLP_REPEATED: i32 = cig_native::layout::HELPERS_REPEATED as i32;
+const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -274,6 +276,8 @@ const SITE_SHAPE: i32 = cig_native::layout::FIELD_SHAPE as i32;
 const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_WAYS: i32 = cig_native::layout::CONTEXT_WAYS as i32;
+/// The row of the texts of one byte, or null ([`cig_native::Context::letters`]).
+const CTX_LETTERS: i32 = cig_native::layout::CONTEXT_LETTERS as i32;
 const WAY_SITE: i32 = cig_native::layout::WAY_SITE as i32;
 const WAY_CELL: i32 = cig_native::layout::WAY_CELL as i32;
 // The 64-bit layout, whatever the host: the code made here is x86-64 or
@@ -305,6 +309,8 @@ const _: () = {
     assert!(HLP_NEW_MAP == 136);
     assert!(HLP_NEW_LIST == 144);
     assert!(HLP_LET_GO == 152);
+    assert!(HLP_REPEATED == 160);
+    assert!(HLP_COMPARES == 168);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -7581,7 +7587,7 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// write one ([`moves`]). A runtime that did more than this knows of would leave a body
 /// with places that nothing lies at any more. From interface 14 on it gives new blocks
 /// that a body fills, and takes the last holder of one back.
-const _: () = assert!(cig_native::INTERFACE == 14);
+const _: () = assert!(cig_native::INTERFACE == 15);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -7662,9 +7668,19 @@ fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
 /// Whether `d` is a method call machine code has a form for: a `push`
 /// of one value (`xs.push(v)`), which a list answers.
 fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
-    d.op == Op::CALLM
-        && d.c == 1
-        && matches!(f.constants.get(d.b_u as usize), Some(Constant::Str(name)) if name == "push")
+    has_one(f, d, "push")
+}
+
+/// Whether `d` is a list's or a text's `repeat` of so many times.
+fn is_repeat(f: &BcFunction, d: &DecodedInstr) -> bool {
+    has_one(f, d, "repeat")
+}
+
+/// Whether `d` calls the method `name` with one argument, which is in the register behind
+/// that of what it is called on.
+fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
+    let is = |k: &Constant| matches!(k, Constant::Str(own) if own.as_str() == name);
+    d.op == Op::CALLM && d.c == 1 && f.constants.get(d.b_u as usize).is_some_and(is)
 }
 
 /// What machine code can do with the instruction `d` ([`Class`]): which

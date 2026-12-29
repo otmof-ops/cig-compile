@@ -61,6 +61,7 @@ impl Walk<'_> {
             let constant = match first.what {
                 What::Null => true,
                 What::Int(v) | What::Bool(v) | What::Float(v) => self.is_everywhere(v),
+                What::Block(value::STR, v) => self.is_everywhere(v),
                 _ => false,
             };
             let zero = crate::ir::value(0);
@@ -440,9 +441,18 @@ impl Walk<'_> {
                         ),
                         _ => (v, None),
                     };
-                    if want.what != What::Null {
-                        let known = known.ok_or("ways that bring different values")?;
-                        let other = b.ins().icmp_imm_s(IntCC::NotEqual, is, known);
+                    let other = match want.what {
+                        What::Null => None,
+                        // One of the program's texts is always the same block.
+                        What::Block(value::STR, text) => {
+                            Some(b.ins().icmp(IntCC::NotEqual, v, text))
+                        }
+                        _ => {
+                            let known = known.ok_or("ways that bring different values")?;
+                            Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
+                        }
+                    };
+                    if let Some(other) = other {
                         self.leave_if(b, other, pc, true);
                     }
                 }

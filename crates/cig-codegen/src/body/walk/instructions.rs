@@ -310,6 +310,7 @@ impl Walk<'_> {
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             Op::CALLM | Op::CALLM_L if methods::call_of(self.g.f, d).is_some() => {
                 self.call_method(b, d)?;
             }
@@ -378,6 +379,9 @@ impl Walk<'_> {
             Some(Constant::Bool(is)) => Ok(What::Bool(self.bool(b, *is))),
             // The function's constants hold it for as long as the program runs.
             Some(Constant::Str(_)) => {
+                if let Some(text) = self.read.get(&k) {
+                    return Ok(What::Block(value::STR, *text));
+                }
                 let (func, own) = match self.g.one {
                     Some(one) => one.constant(k),
                     None => (self.g.func, k),

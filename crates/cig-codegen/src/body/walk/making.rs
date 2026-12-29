@@ -23,6 +23,10 @@ const MOST: usize = 32;
 /// items to be filled.
 const _: () = assert!(MOST <= cigscript::shape::RECORD);
 
+/// A list that is repeated right behind its literal gets the room for that at once, up to so
+/// many items.
+const AT_ONCE: usize = 1024;
+
 impl Walk<'_> {
     /// `mapof A, L`: a map of a literal's keys. Its place in the code keeps the shape that
     /// its maps have, from the first one on. That one is the runtime's to make, and so
@@ -55,7 +59,8 @@ impl Walk<'_> {
 
         b.switch_to_block(makes);
         let laid = (block::ENTRY_VALUE as i32, block::ENTRY as i32);
-        let block = self.filled(b, next, HLP_NEW_MAP, laid, (&of, &parts));
+        let new = (HLP_NEW_MAP, parts.len());
+        let block = self.filled(b, next, new, laid, (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
         b.ins().store(shape, block, SHAPE);
         b.def_var(made, block);
@@ -131,9 +136,73 @@ impl Walk<'_> {
         }
         let parts = self.all_of(b, values)?;
         let (next, laid) = (d.pc + d.width, (0, value::SIZE as i32));
-        let block = self.filled(b, next, HLP_NEW_LIST, laid, (values, &parts));
+        let new = (HLP_NEW_LIST, self.room_for(d, parts.len()));
+        let block = self.filled(b, next, new, laid, (values, &parts));
         self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
         self.knows_the_list(b, block, &parts);
+        Ok(())
+    }
+
+    /// How many items the list that `d` makes gets room for: the `n` it has, or as many as
+    /// it has behind the next two instructions, where these say how often it is repeated.
+    fn room_for(&self, d: &DecodedInstr, n: usize) -> usize {
+        let behind = |d: &DecodedInstr| {
+            let next = self.g.code.get((d.pc + d.width) as usize);
+            next.copied().flatten()
+        };
+        let times = behind(d).filter(|times| {
+            let is = |it: DecodedInstr| it.a == d.a && is_repeat(self.g.f, &it);
+            times.op == Op::LOADINT && times.a == d.a + 1 && behind(times).is_some_and(is)
+        });
+        let all = times.and_then(|times| usize::try_from(times.b_s).ok()?.checked_mul(n));
+        all.filter(|all| (n..=AT_ONCE).contains(all)).unwrap_or(n)
+    }
+
+    /// `callm A, "repeat", 1` of a list that only `R(A)` holds, as the one is that
+    /// `[null].repeat(n)` makes for it: the runtime makes that very list longer
+    /// ([`cig_native::Helpers::repeated`]), and there is no second one. Whether anybody else
+    /// holds it the runtime sees. Where that is so it runs the instruction, as it does for
+    /// whatever else there is a `repeat` of, and where there is an error.
+    pub(super) fn repeats(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
+        let was = self.picture.regs[r as usize];
+        let (true, What::Block(value::LIST, before)) = (was.stored, was.what) else {
+            return self.by_the_runtime(b, d);
+        };
+        if !self.kinds_of(Of::Reg(r + 1))?.may_be(Kinds::INT) {
+            return self.by_the_runtime(b, d);
+        }
+        let times = self.as_one(b, pc, r + 1, value::INT)?;
+        // Who is lent the list, or an item of it, has that for itself from here on.
+        self.hold_what_is_lent(b, (pc, next), By::Place(r), None);
+        let frame = b.use_var(self.frame);
+        let at = b.ins().iadd_imm_s(frame, i64::from(Self::slot(r)));
+        let block = self.helper(b, HLP_REPEATED, self.repeated_sig, &[times, at]);
+        let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+        b.def_var(gives.1, block);
+        let (not, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(not);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        let done = b.ins().icmp_imm_s(IntCC::NotEqual, block, 0);
+        b.ins().brif(done, on, not);
+        b.switch_to_block(not);
+        self.aside_gives(b, d, gives, Some(value::LIST))?;
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        // The list it was is gone, or somebody has it who asks anew.
+        self.picture.lists.retain(|list| list.block != before);
+        let block = b.use_var(gives.1);
+        self.has_another(r);
+        self.picture.regs[r as usize] = Reg {
+            what: What::Block(value::LIST, block),
+            stored: true,
+            owns: true,
+            ..Reg::found(Kinds::LIST)
+        };
+        self.made.insert(block);
+        self.nobody_borrows(b, block);
         Ok(())
     }
 
@@ -191,15 +260,15 @@ impl Walk<'_> {
         of.map(|of| self.whole_of(b, of)).collect()
     }
 
-    /// The address of a new block, which the function of the runtime's at `by` makes, with
-    /// what these operands are in it: the first so many bytes behind where its items begin,
-    /// and each so many behind the one before. It is held once, and lies nowhere yet. The
-    /// instruction goes on at `next`.
+    /// The address of a new block, which the function of the runtime's at `by` makes with
+    /// room for so many, with what these operands are in it: the first so many bytes behind
+    /// where its items begin, and each so many behind the one before. It is held once, and
+    /// lies nowhere yet. The instruction goes on at `next`.
     fn filled(
         &mut self,
         b: &mut Builder,
         next: u32,
-        by: i32,
+        (by, room): (i32, usize),
         (first, step): (i32, i32),
         (of, parts): (&[Operand], &[What]),
     ) -> Value {
@@ -210,7 +279,7 @@ impl Walk<'_> {
             };
             self.holds_too(b, next, r, *what);
         }
-        let room = b.ins().iconst(types::I32, parts.len() as i64);
+        let room = b.ins().iconst(types::I32, room as i64);
         let block = self.helper(b, by, self.made_sig, &[room]);
         let items = b.ins().load(ADDRESS, block, ITEMS);
         for (n, what) in (0..).zip(parts) {

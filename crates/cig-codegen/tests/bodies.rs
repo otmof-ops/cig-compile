@@ -2301,7 +2301,7 @@ mod runs {
     use super::*;
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
-    use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
+    use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -2311,8 +2311,11 @@ mod runs {
     mod called;
     mod entry_calls;
     mod lengths;
+    mod letters;
     mod methods;
     mod numbers;
+    mod orders;
+    mod repeats;
     mod texts;
     mod truth;
 
@@ -2408,6 +2411,8 @@ mod runs {
         /// The table of what site cells held before, as the runtime keeps it:
         /// two numbers a row.
         ways: Vec<u64>,
+        /// The runtime's texts of one character, where it has any.
+        letters: Vec<cig_native::text::Text>,
         /// What the function captured, one a variable, and which of them
         /// `captured` was asked for, in order.
         captures: Vec<Value>,
@@ -2915,10 +2920,45 @@ mod runs {
         }
         fn new_list(room: u32) -> u64 {
             wreck_registers();
+            ROOMS.with_borrow_mut(|all| all.push(room));
             let items = Vec::with_capacity(room as usize).into();
             let list: cigscript::value::List = Rc::new(RefCell::new(items));
             cig_native::block::given_up(list)
         }
+        /// Another list each time, and the one before is gone.
+        fn repeated(value: &mut Value, times: i64) -> bool {
+            wreck_registers();
+            let Value::List(list) = &*value else {
+                panic!("{} is no list", value.repr());
+            };
+            if times < 1 || Rc::strong_count(list) > 1 {
+                return false;
+            }
+            let items = list.borrow().to_vec();
+            let all = items.len() * times as usize;
+            *value = Value::list(items.into_iter().cycle().take(all).collect());
+            true
+        }
+        fn compares(how: Compare, x: &Value, y: &Value) -> Option<bool> {
+            wreck_registers();
+            COMPARED.set(COMPARED.get() + 1);
+            let order = || match (x, y) {
+                (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            };
+            match how {
+                Compare::Equal => Some(x.equals(y)),
+                Compare::Less => order().map(std::cmp::Ordering::is_lt),
+                Compare::LessOrEqual => order().map(std::cmp::Ordering::is_le),
+            }
+        }
+    }
+
+    thread_local! {
+        /// How much room each list was to have that a body asked for, in order.
+        static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often a body asked what the runtime says of two values.
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// `m`'s bodies under `rule` and `mode`, mapped and armed, with
@@ -3053,6 +3093,11 @@ mod runs {
         }
         host.ways.resize(2 * WAYS, 0);
         ctx.ways = host.ways.as_ptr();
+        if !host.letters.is_empty() {
+            // A text is the address of its block.
+            const { assert!(size_of::<cig_native::text::Text>() == 8) }
+            ctx.letters = host.letters.as_ptr().cast();
+        }
         let func = rows[0].func as usize;
         let functions = Functions::of([0; 64]);
         let constants = |func: usize| constants_at(rows, func).cast();

@@ -1,0 +1,135 @@
+# The characters of a text by their places. The runtime keeps one text for each character of one byte, and machine code
+# takes it from there where it knows that every character of the text is one. For all others, and where there is none, the
+# runtime is asked, and says what it always did.
+pull at(s, i) { snuff s[i] }
+pull or_error(s, i) {
+  try { snuff s[i] } ashtray e { snuff e.message }
+}
+# Each one from either end, and the first that isn't there.
+pull all_of(s) {
+  roll seen = []
+  for i in 0..len(s) + 1 { seen.push(or_error(s, i)) }
+  for i in 1..len(s) + 2 { seen.push(or_error(s, -i)) }
+  snuff seen
+}
+exhale all_of(""), all_of("a"), all_of("é"), all_of("ab"), all_of("aé"), all_of("日本"), all_of("a😀b")
+exhale all_of(json.parse("\"\\u0000\\u007f\\u0080 ~\""))
+# In a loop of its own: a text of one byte a character, and then others.
+pull count(s, what) {
+  roll n = 0
+  for i in 0..len(s) {
+    stick c = s[i]
+    if c == what { n += 1 }
+    if c == "é" or c == "日" { n += 100 }
+  }
+  snuff n
+}
+stick texts = ["the tea at ten", "thé à dix heures", "", "日本t", "t", "a line\nand a tab\t"]
+for turn in 0..40 {
+  for s in texts { if count(s, "t") > 1000 { exhale "never" } }
+}
+exhale texts.map(pack(s) => count(s, "t"))
+# Long ones: the runtime reads such a text whole only for a character far in it.
+stick long = "0123456789".repeat(40)
+stick wide = long + "é" + long
+pull ends(s) { snuff [s[0], s[-1], s[63], s[64], s[len(s) - 1], s[200]] }
+for turn in 0..30 { ends(long) }
+exhale ends(long), ends(wide), ends(long + "x"), ends("é" + long)
+# A text that grows while it is read, first by characters of one byte, then by one of two.
+pull grows(n) {
+  roll s = "ab"
+  roll said = ""
+  for i in 0..n {
+    if i == 70 { s += "é" } else { s += s[i] }
+    if i > n - 5 or i % 40 == 0 { said += s[-1] + s[i] }
+  }
+  snuff [len(s), said, s.slice(66, 80)]
+}
+exhale grows(200)
+# What is read is held by whoever gets it, and by nobody but the runtime until then.
+pull kept(s) {
+  stick first = s[0]
+  roll m = {c: null, all: []}
+  roll t = s
+  for i in 0..len(s) {
+    m.c = t[i]
+    m.all.push(t[i])
+    stick c = t[i]
+    t = t + c
+    m.all[0] = c
+  }
+  stick held = pack() => first + m.c
+  snuff [first, m.c, m.all, held(), t]
+}
+for turn in 0..20 { kept("held") }
+exhale kept("held"), kept("né")
+# As a name in a map, and read again out of a field.
+pull tally(s) {
+  stick m = {}
+  stick p = {text: s, at: 0, c: ""}
+  while p.at < len(p.text) {
+    p.c = p.text[p.at]
+    if m.has(p.c) { m[p.c] += 1 } else { m[p.c] = 1 }
+    p.at += 1
+  }
+  snuff m
+}
+for turn in 0..20 { tally("abracadabra") }
+exhale tally("abracadabra"), tally("naïveté")
+# What may be a text, a list or a map, at one place.
+pull any_of(x, i) { snuff x[i] }
+stick things = ["text", [1, 2, 3, 4], "tëxt", {k: "v"}]
+roll out = []
+for turn in 0..60 {
+  for x in things {
+    if type_of(x) == "map" { out = [any_of(x, "k")] } else { out.push(any_of(x, turn % 4)) }
+  }
+}
+exhale out
+# What a character is, by what comes before and behind it, and by itself.
+pull kinds(s) {
+  roll said = ""
+  for i in 0..len(s) {
+    stick c = s[i]
+    if c >= "0" and c <= "9" { said += "0" } else if c >= "a" and c <= "z" { said += "a" } else if c == " " or c == "\n" { said += "_" } else if "z" < c { said += "é" } else if c < "0" { said += "." } else { said += "A" }
+    if c != s[i] or c < s[i] or c > s[i] { said += "!" }
+    if not (c <= s[i]) or not (c >= s[i]) or c == "ab" or c == "" { said += "?" }
+  }
+  snuff said
+}
+for turn in 0..40 { kinds("let x7 = [1, 23]") }
+exhale kinds("let x7 = [1, 23]\n"), kinds("Größe 42 日本~{"), kinds(""), kinds("é")
+# Characters of two texts held against each other: how many places have to change so that one is the other.
+pull distance(s, t) {
+  roll row = range(0, len(t) + 1)
+  for i in 0..len(s) {
+    roll before = row[0]
+    row[0] = i + 1
+    for j in 0..len(t) {
+      stick here = row[j + 1]
+      roll cost = before
+      if s[i] != t[j] { cost += 1 }
+      row[j + 1] = math.min(cost, row[j] + 1, here + 1)
+      before = here
+    }
+  }
+  snuff row[len(t)]
+}
+for turn in 0..20 { distance("sitting", "kitten") }
+exhale distance("sitting", "kitten"), distance("Größe", "Grüße"), distance("", "abc"), distance("日本語", "日本"), distance("é", "e")
+pull is_in_order(s) {
+  for i in 1..len(s) { if s[i] < s[i - 1] { snuff i } }
+  snuff -1
+}
+for turn in 0..40 { is_in_order("abcxyz") }
+exhale is_in_order("abcxyz"), is_in_order("abcéü日本"), is_in_order("日é"), is_in_order("éa"), is_in_order("aéb")
+# No character is put into a text, and none is found under what is no whole number.
+pull adds(s, i, v) {
+  try { s[i] += v } ashtray e { snuff [e.message, e.line] }
+  snuff s
+}
+pull finds(s, i) {
+  try { snuff at(s, i) } ashtray e { snuff [e.message, e.line] }
+}
+for turn in 0..20 { adds("text", 1, "x") }
+exhale adds("text", 1, "x"), adds("text", 1, 1), adds("text", 9, "x"), adds("", 0, "x"), finds("text", 1.0), finds("text", "1"), finds("text", null), finds(null, 1)
