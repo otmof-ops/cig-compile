@@ -501,7 +501,12 @@ impl Walk<'_> {
             b.def_var(gives.1, bits);
             b.ins().jump(on, &[]);
             b.switch_to_block(on);
-            self.picture = was;
+            // A register that has got something for its own on the way through the field has
+            // it here too.
+            let after = std::mem::replace(&mut self.picture, was);
+            for (reg, after) in self.picture.regs.iter_mut().zip(&after.regs) {
+                reg.owns |= after.owns;
+            }
             self.read_anew(b);
             What::Any(b.use_var(gives.0), b.use_var(gives.1))
         } else {
@@ -564,7 +569,10 @@ impl Walk<'_> {
         }
         let map = self.ask_map(b, block);
         let (there, miss) = self.find(b, pc, map)?;
-        let before = self.picture.clone();
+        // Before the ways part: the one that knows the shape has to say it too.
+        let mut before = self.picture.clone();
+        self.keep_what_it_lent(&mut before, d);
+        self.picture = before.clone();
         let what = self.read(b, pc, there, likely, Holds::Nobody);
         // The two ways bring the same: where it lies, and the value.
         let (at, on) = (b.declare_var(ADDRESS), b.create_block());
@@ -915,7 +923,138 @@ impl Walk<'_> {
         Ok(is(list, value::LIST)? && is(index, value::INT)?)
     }
 
+    /// Whether `d` reads a character of a text, by what is known or expected. What
+    /// `s[i] += v` reads is none: that is an error, and the runtime says so. Two `nop`s
+    /// are behind it.
+    fn is_letter(&self, d: &DecodedInstr) -> Made<bool> {
+        let is = |r: u32, tag: u8| -> Made<bool> {
+            let likely = tag_but_null(self.picture.regs[r as usize].likely);
+            Ok(self.what(r)?.tag().or(likely) == Some(tag))
+        };
+        let is_nop = |n: u32| {
+            let after = self.g.code.get((d.pc + d.width + n) as usize);
+            after.copied().flatten().is_some_and(|d| d.op == Op::NOP)
+        };
+        Ok(is(d.b_u, value::STR)? && is(d.c, value::INT)? && !(is_nop(0) && is_nop(1)))
+    }
+
+    /// `s[i]` of a text. The runtime keeps one text for each character of one byte, and where
+    /// every character of `s` is known to be one, it's one of those: the byte says which
+    /// ([`cig_native::Context::letters`]). Nothing is made, and nobody has to hold it.
+    ///
+    /// The runtime does it where that isn't known yet, or no such text was asked for so far,
+    /// and for a character from the end and one that isn't there. It reads a short text whole
+    /// then, and knows it from there on.
+    fn letter(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let text = self.as_one(b, pc, d.b_u, value::STR)?;
+        let index = self.as_one(b, pc, d.c, value::INT)?;
+        let ctx = b.use_var(self.ctx);
+        let row = b.ins().load(ADDRESS, ctx, CTX_LETTERS);
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let len = b.ins().ushr_imm_u(said, 1);
+        let is_there = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
+        let one_byte = b.ins().iconst(types::I64, texts::ONE_BYTE);
+        let bit = b.ins().band(said, one_byte);
+        let is_one_byte = b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
+        let has_row = b.ins().icmp_imm_s(IntCC::NotEqual, row, 0);
+        let is = b.ins().band(is_there, is_one_byte);
+        let is = b.ins().band(is, has_row);
+        let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
+        let one = b.declare_var(types::I64);
+        let [has, miss, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(miss);
+        if b.is_cold() {
+            b.set_cold_block(has);
+            b.set_cold_block(on);
+        }
+        b.ins().brif(is, has, miss);
+        b.switch_to_block(has);
+        let at = b.ins().iadd(text, index);
+        let byte = b.ins().load(types::I8, at, texts::BYTES);
+        let byte = b.ins().uextend(types::I64, byte);
+        b.def_var(one, byte);
+        let far = b.ins().imul_imm_s(byte, 8);
+        let at = b.ins().iadd(row, far);
+        let letter = b.ins().load(types::I64, at, 0);
+        b.def_var(gives.1, letter);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(miss);
+        if self.is_aside {
+            self.aside_gives(b, d, gives, Some(value::STR))?;
+            let text = b.use_var(gives.1);
+            let byte = Self::only_byte(b, text);
+            b.def_var(one, byte);
+        } else {
+            self.kept_letter(b, d, gives.1, one)?;
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        let (text, byte) = (b.use_var(gives.1), b.use_var(one));
+        self.letters.insert(text.index(), (byte, !self.is_aside));
+        let what = What::Block(value::STR, text);
+        // In the second version it may be a new text, which its register's place holds.
+        let by = match self.is_aside {
+            true => By::Place(d.a),
+            false => By::Always,
+        };
+        self.set(b, next, d.a, what, Kinds::TEXT);
+        self.is_lent(d.a, by, None);
+        Ok(())
+    }
+
+    /// The runtime does `s[i]` in a block that seldom runs. A character of one byte is the
+    /// text that it keeps for that one, as the one that machine code finds is: `gives` is lent
+    /// that, and `one` is its byte. Any other is a new text, which only its register's place
+    /// holds. The code goes on with that one aside.
+    fn kept_letter(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        gives: Variable,
+        one: Variable,
+    ) -> Made<()> {
+        let (r, next) = (d.a, d.pc + d.width);
+        let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
+        self.done_aside(b, d);
+        let text = self.as_one(b, next, r, value::STR)?;
+        let byte = Self::only_byte(b, text);
+        self.letters.insert(text.index(), (byte, false));
+        let is_kept = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, byte, NO_BYTE);
+        self.or_aside(b, is_kept, next);
+        self.is_the_kept_one(b, text, byte);
+        // What its place holds of it is given back with whatever else was counted for this.
+        let mut before = was.clone();
+        before.regs[r as usize] = Reg {
+            what: What::Block(value::STR, text),
+            stored: false,
+            owns: false,
+            by: By::Always,
+            ..was.regs[r as usize]
+        };
+        self.lend_again(b, next, &before);
+        b.def_var(gives, text);
+        b.def_var(one, byte);
+        self.picture = was;
+        Ok(())
+    }
+
+    /// The byte of a text that has just one, and [`NO_BYTE`] of any other.
+    fn only_byte(b: &mut Builder, text: Value) -> Value {
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let len = b.ins().ushr_imm_u(said, 1);
+        let is = b.ins().icmp_imm_s(IntCC::Equal, len, 1);
+        let byte = b.ins().load(types::I8, text, texts::BYTES);
+        let byte = b.ins().uextend(types::I64, byte);
+        let none = b.ins().iconst(types::I64, NO_BYTE);
+        b.ins().select(is, byte, none)
+    }
+
     pub(super) fn getindex(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        if self.is_letter(d)? {
+            return self.letter(b, d);
+        }
         let likely = self.g.leaves(d.pc);
         let of = [(Of::Reg(d.b_u), value::LIST), (Of::Reg(d.c), value::INT)];
         if self.is_item(d.b_u, d.c)? || self.goes_on_with(b, d.pc, &of)? {

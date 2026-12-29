@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// How many texts of the program are read where a function begins, at the most.
+const MOST_READ: usize = 32;
+
 impl Walk<'_> {
     /// What register `r` holds.
     pub(super) fn what(&self, r: u32) -> Made<What> {
@@ -113,9 +116,51 @@ impl Walk<'_> {
         }
     }
 
+    /// The texts of the program that a loop goes on with are read there too, so the loop
+    /// knows each for what it is, and a comparison with one has its bytes in the code. The
+    /// bytecode loads them in front of the loop. Of more than [`MOST_READ`] the others are
+    /// texts like any in the loops: whoever calls the function pays for each that is read.
+    pub(super) fn read_texts(&mut self, b: &mut Builder) -> Made<()> {
+        let loads = self.g.code.iter().flatten();
+        let loads = loads.filter(|d| d.op == Op::LOADK).filter(|d| {
+            let text = texts::known_text(self.g.f, Some(d.b_u));
+            text.is_some_and(texts::is_in_the_code)
+        });
+        let loads: Vec<(u32, u32, u32)> = loads.map(|d| (d.pc, d.a, d.b_u)).collect();
+        if loads.is_empty() {
+            return Ok(());
+        }
+        // Where each loop begins and ends, what it writes in a turn, and from which register
+        // on it writes them all.
+        let starts: BTreeSet<u32> = self.loops.iter().map(|(start, _)| *start).collect();
+        let turns = starts.into_iter().map(|start| {
+            let (mut own, mut above) = (BTreeSet::new(), u32::MAX);
+            for its in self.turn(start).map(typed::writes) {
+                own.extend(its.regs.iter().map(|(r, _)| *r));
+                above = above.min(its.above.unwrap_or(u32::MAX));
+            }
+            (start..self.loop_end(start), own, above)
+        });
+        let turns: Vec<(std::ops::Range<u32>, BTreeSet<u32>, u32)> = turns.collect();
+        let goes_on = |(pc, r, _): &&(u32, u32, u32)| {
+            turns.iter().any(|(own, writes, above)| {
+                let writes = r >= above || writes.contains(r);
+                !own.contains(pc) && self.is_live(own.start, *r) && !writes
+            })
+        };
+        let all: BTreeSet<u32> = loads.iter().filter(goes_on).map(|(.., k)| *k).collect();
+        for k in all.into_iter().take(MOST_READ) {
+            if let What::Block(_, text) = self.konst(b, k)? {
+                self.read.insert(k, text);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `v` is a constant that is made where the function begins.
     pub(super) fn is_everywhere(&self, v: Value) -> bool {
-        self.everywhere.values().any(|made| *made == v)
+        let mut all = self.everywhere.values().chain(self.read.values());
+        all.any(|made| *made == v)
     }
 
     /// The payload of register `r`, which is a value of `tag`: the body leaves at

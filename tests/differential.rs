@@ -201,6 +201,8 @@
 
 #[path = "differential/alone.rs"]
 mod alone;
+#[path = "differential/builtins.rs"]
+mod builtins;
 #[path = "differential/called.rs"]
 mod called;
 #[path = "differential/fields.rs"]
@@ -965,6 +967,16 @@ fn suite() {
             jobs.push(Job::FieldsRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs that call builtins as values ([`builtins`]):
+    // DIFF_BUILTINS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_BUILTINS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::BuiltinsRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs in which the last holder of something goes ([`held`]):
     // DIFF_HELD_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_HELD_RANDOM").ok().and_then(|v| {
@@ -1546,6 +1558,8 @@ enum Job {
     ObjectsRandom(u64),
     /// `DIFF_FIELDS_RANDOM`'s program of this seed.
     FieldsRandom(u64),
+    /// `DIFF_BUILTINS_RANDOM`'s program of this seed.
+    BuiltinsRandom(u64),
     /// `DIFF_HELD_RANDOM`'s program of this seed.
     HeldRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
@@ -1620,6 +1634,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::FieldsRandom(seed) => {
             let family = ("program of fields", fields::random_case as MakeCase);
             let stmts = fields::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::BuiltinsRandom(seed) => {
+            let family = (
+                "program of builtins as values",
+                builtins::random_case as MakeCase,
+            );
+            let stmts = builtins::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::HeldRandom(seed) => {
@@ -4262,8 +4284,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// Whether a case is a generated program (`DIFF_RANDOM`,
 /// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
-/// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_HELD_RANDOM`,
-/// `DIFF_MIXED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
+/// `DIFF_HELD_RANDOM`, `DIFF_MIXED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4275,6 +4297,7 @@ fn generated(case: &Case) -> bool {
         "shared-random/",
         "objects-random/",
         "fields-random/",
+        "builtins-random/",
         "held-random/",
         "mixed-random/",
     ]

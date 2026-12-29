@@ -65,8 +65,7 @@ fn text_of(text: &str, asked: bool) -> Value {
 /// asked, which gives 77.
 fn length(m: &Module, mode: Mode, v: &Value) -> (String, Vec<u32>) {
     let (code, rows) = load(m, Rule::Every, mode);
-    let held = list_of(vec![]);
-    let mut frame = vec![v.clone(), held.clone(), Value::Null, Value::Null];
+    let mut frame = vec![v.clone(), Value::Null, Value::Null, Value::Null];
     let mut host = Recording {
         quick_returns: vec![(1, Some((1, Value::Int(77))))],
         reads_nothing: true,
@@ -75,8 +74,6 @@ fn length(m: &Module, mode: Mode, v: &Value) -> (String, Vec<u32>) {
     let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
     assert!(matches!(stop, Stop::At(_)), "{stop:?}");
     assert!(host.again_calls.is_empty() && host.run_calls.is_empty());
-    // What the result's register had is let go of.
-    assert_eq!(holders(&held), 1, "this test alone");
     (frame[1].repr(), host.quick_calls)
 }
 

@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+"""Build cigcompile and cig-cherry as a release is built: from a profile of what they do (decision 0038).
+
+    python3 ci/build-release.py TARGET
+
+It leaves target/TARGET/release/{cigcompile,cig-cherry}, where `cargo build --release --target TARGET` leaves its own.
+In between it
+
+1. builds the two with counters, and a runtime for the programs they make, in target/counting;
+2. trains them: they compile every script of the repository, for both processors, by the plan's rule and with a body
+   for every function;
+3. builds them again from those counts;
+4. holds the result to a compiler that has none of it: the same scripts give the same machine code.
+
+TARGET has to be one that this machine can run. It needs the toolchain's `llvm-tools` component, and adds it with rustup
+where it is missing. A target that can't be built from a profile (PLAIN) is built without one. cig is built so since its
+decision 0014, and this follows its scripts/build-release.py.
+"""
+
+import concurrent.futures
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BINS = ["cigcompile", "cig-cherry"]
+
+# What it is trained on: every script of these folders. Those that don't compile count as well: a refusal is work.
+TRAINING = ["bench", "docs/research/data/plan-costs", "tests/corpus"]
+
+# How each is compiled: for which processor, and by which rule.
+WAYS = [("x86-64", []), ("aarch64", []), ("x86-64", ["--rule", "every"]), ("aarch64", ["--rule", "every"])]
+
+# Targets that rustc links at a fixed address, though their code may lie anywhere: ci/static-pie.sh links these.
+FIXED = ["aarch64-unknown-linux-musl"]
+
+# Built without a profile, and why. Try each again when rust-toolchain.toml moves.
+PLAIN = {
+    "aarch64-pc-windows-msvc": "llvm-profdata refuses what is counted there: the linker puts zeros before the names of "
+    "the functions, and it reads them as a name that is empty (Rust 1.99.1)",
+}
+
+
+def say(text):
+    print(f"build-release: {text}", flush=True)
+
+
+def fail(text):
+    sys.exit(f"build-release: {text}")
+
+
+def rustc(*args):
+    return subprocess.run(["rustc", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def profdata():
+    """The toolchain's own llvm-profdata: it reads what this rustc's build writes."""
+    host = re.search(r"^host: (\S+)$", rustc("-vV"), re.M).group(1)
+    folder = pathlib.Path(rustc("--print", "sysroot").strip(), "lib", "rustlib", host, "bin")
+    for _ in range(2):
+        found = shutil.which("llvm-profdata", path=str(folder))
+        if found:
+            return found
+        subprocess.run(["rustup", "component", "add", "llvm-tools"], cwd=ROOT, check=True)
+    fail(f"no llvm-profdata in {folder}")
+
+
+def build(target, folder, flags, bins):
+    """The programs `bins` for `target`, with rustc's `flags` beside the ones of .cargo/config.toml, by name."""
+    env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
+    # The C in them neither counts nor is built from the counts. Where the C compiler is a clang, its build hands it
+    # rustc's profile flags, and Apple's counts in an older layout: two layouts in one program end in a crash.
+    if "msvc" not in target:
+        name = f"CFLAGS_{target.replace('-', '_')}"
+        env[name] = f"{env.get(name, '')} -fno-profile-generate -fno-profile-use".strip()
+    if target in FIXED:
+        name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
+        env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
+        env[name] = str(ROOT / "ci" / "static-pie.sh")
+    start = time.time()
+    subprocess.run(
+        ["cargo", "build", "--release", "--locked", "--target", target, "--target-dir", str(folder)]
+        + [word for name in bins for word in ("--bin", name)]
+        + ["--config", f"target.{target}.rustflags={json.dumps(flags)}"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+    )
+    say(f"built {' and '.join(bins)} in {time.time() - start:.0f} s")
+    end = ".exe" if "windows" in target else ""
+    return {name: folder / target / "release" / (name + end) for name in bins}
+
+
+def scripts():
+    """The training set."""
+    found = [path for folder in TRAINING for path in sorted((ROOT / folder).rglob("*.cig"))]
+    if len(found) < 100:
+        fail(f"{len(found)} scripts in {', '.join(TRAINING)}: say in this file where they are now")
+    return found
+
+
+def environment(**more):
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(("CIG", "LLVM_PROFILE"))}
+    return {**kept, "NO_COLOR": "1", **more}
+
+
+def compiled(cherry, path, arch, rule, **env):
+    """What cig-cherry says to a script: its exit status and its answer."""
+    with open(path, "rb") as text:
+        ran = subprocess.run(
+            [str(cherry), "entries", "--arch", arch, *rule], stdin=text, capture_output=True, timeout=600, env=environment(**env)
+        )
+    # A script that isn't taken ends with 3. A signal, a fault or a failure of the generator is another thing.
+    if ran.returncode not in (0, 3):
+        said = ran.stderr.decode(errors="replace").strip()[-600:]
+        fail(f"cig-cherry ended with {ran.returncode} on {path.name} for {arch} {' '.join(rule)}: {said}")
+    return ran.returncode, ran.stdout
+
+
+class Counts:
+    """What the training counted: a file for each run, gathered into one profile a few at a time."""
+
+    AT_ONCE = 64
+
+    def __init__(self, tool, folder):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        self.tool, self.folder, self.whole, self.runs = tool, folder, folder / "whole.profdata", 0
+
+    def of(self, jobs):
+        """Runs `jobs`, functions that take the file their counts go to."""
+        for first in range(0, len(jobs), self.AT_ONCE):
+            some = [(job, self.folder / f"{first + n}.profraw") for n, job in enumerate(jobs[first : first + self.AT_ONCE])]
+            with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+                for done in [pool.submit(job, str(own)) for job, own in some]:
+                    done.result()
+            files = [own for _, own in some]
+            for own in files:
+                if not own.exists():
+                    fail(f"a run left no counts ({own.name})")
+            before, after = [self.whole] if self.whole.exists() else [], self.folder / "next.profdata"
+            subprocess.run([self.tool, "merge", "-o", after, *before, *files], check=True)
+            os.replace(after, self.whole)
+            for own in files:
+                own.unlink()
+            self.runs += len(files)
+
+
+def train(made, counts):
+    start, all_of_them = time.time(), scripts()
+    jobs = [
+        lambda own, path=path, arch=arch, rule=rule: compiled(made["cig-cherry"], path, arch, rule, LLVM_PROFILE_FILE=own)
+        for path in all_of_them
+        for arch, rule in WAYS
+    ]
+    counts.of(jobs)
+    # And whole programs, as `cigcompile build` makes them: the runtime is copied and the parts are put together.
+    with tempfile.TemporaryDirectory(prefix="cigcompile-build-") as home:
+
+        def program(own, path, n):
+            args = [made["cigcompile"], "build", path, "-o", pathlib.Path(home, f"{n}.out"), "--runtime", made["cig-runtime"]]
+            env = environment(LLVM_PROFILE_FILE=own, HOME=home, USERPROFILE=home, CIG_SEAL_KEY="file")
+            subprocess.run([str(a) for a in args], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, timeout=600, env=env)
+
+        some = [path for path in all_of_them if path.parent.name == "bench"]
+        counts.of([lambda own, path=path, n=n: program(own, path, n) for n, path in enumerate(some)])
+    say(f"trained on {len(all_of_them)} scripts, {counts.runs} runs, in {time.time() - start:.0f} s")
+
+
+def check(new, old):
+    """The trained compiler says to every script what the counting one said, byte for byte."""
+    work = [(path, arch, rule) for path in scripts() for arch, rule in WAYS]
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        theirs = pool.map(lambda job: compiled(old, *job, LLVM_PROFILE_FILE=os.devnull), work)
+        ours = pool.map(lambda job: compiled(new, *job), work)
+        whole = hashlib.sha256()
+        for (path, arch, rule), ours_, theirs_ in zip(work, ours, theirs):
+            if ours_ != theirs_:
+                fail(f"{path.name} for {arch} {' '.join(rule)} is other machine code from the trained compiler")
+            whole.update(ours_[1])
+    say(f"{len(work)} answers are the same as without a profile, sha256 {whole.hexdigest()[:16]}")
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+        sys.exit(__doc__)
+    target, folder = sys.argv[1], pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    if target in PLAIN:
+        say(f"no profile for {target}: {PLAIN[target]}")
+        return build(target, folder, [], BINS)
+    counts = Counts(profdata(), folder / "counting" / "counts")
+    # Each run is told where its counts go. The folder is for one that is not.
+    generate = f"-Cprofile-generate={counts.folder.as_posix()}"
+    counting = build(target, folder / "counting", [generate], [*BINS, "cig-runtime"])
+    train(counting, counts)
+    made = build(target, folder, [f"-Cprofile-use={counts.whole.as_posix()}"], BINS)
+    check(made["cig-cherry"], counting["cig-cherry"])
+
+
+if __name__ == "__main__":
+    main()

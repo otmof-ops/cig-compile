@@ -354,6 +354,7 @@ fn versions_are_this_builds_constants() {
         ("auto", "1".to_string()),
         ("running", "1".to_string()),
         ("try", "1".to_string()),
+        ("threads", "1".to_string()),
     ];
     let image = ("image", hash_of(env!("CARGO_BIN_EXE_cig-cherry")));
     let want = want.into_iter().chain(made_by).chain([image]);
@@ -760,6 +761,21 @@ fn bodies_of_a_module_are_the_stage_c_bodies_byte_for_byte() {
     }
 }
 
+/// Whether strace is there, and a word where it isn't.
+#[cfg(target_os = "linux")]
+fn has_strace() -> bool {
+    let version = Command::new("strace")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let there = version.is_ok_and(|s| s.success());
+    if !there {
+        println!("skipped: strace is not installed");
+    }
+    there
+}
+
 /// The paths a run of `cig-cherry` opens or tries to, in order, with
 /// what the run came to; `None` where strace cannot trace.
 #[cfg(target_os = "linux")]
@@ -811,14 +827,7 @@ fn opened_by_starting() -> Option<Vec<String>> {
 #[cfg(target_os = "linux")]
 #[test]
 fn it_opens_no_file_of_its_own() {
-    let has_strace = Command::new("strace")
-        .arg("-V")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !has_strace {
-        println!("skipped: strace is not installed");
+    if !has_strace() {
         return;
     }
     let module = module_of(LOOPS);
@@ -851,6 +860,39 @@ fn it_opens_no_file_of_its_own() {
         return;
     };
     assert_eq!(paths, starting, "compiling opens what starting opens");
+}
+
+/// However many functions are made at a time, the answer and the report are the same bytes, and
+/// no file is opened for it.
+#[cfg(unix)]
+#[test]
+fn the_answer_is_the_same_with_any_number_of_threads() {
+    let module = module_of(&long_script());
+    let args = [
+        "bodies",
+        "--arch",
+        name(host()),
+        "--report",
+        "--rule",
+        "every",
+    ];
+    let one = cherry(&args, &module);
+    assert_eq!(one.code, Some(0), "{}", one.err);
+    assert!(one.out.len() > 1 << 16, "{} bytes", one.out.len());
+    for threads in ["1", "2", "3", "8", "64"] {
+        let more = cherry(&[&args[..], &["--threads", threads]].concat(), &module);
+        assert_eq!(more.code, Some(0), "{threads}: {}", more.err);
+        assert!(more.out == one.out, "{threads} threads give other bytes");
+        assert_eq!(more.err, one.err, "{threads} threads");
+    }
+    #[cfg(target_os = "linux")]
+    if has_strace() {
+        let more = [&args[..], &["--threads", "8"]].concat();
+        if let (Some((_, one)), Some((_, eight))) = (opened(&args, &module), opened(&more, &module))
+        {
+            assert_eq!(one, eight, "threads open what one opens");
+        }
+    }
 }
 
 /// A script whose bodies, one for every function, are longer than a
