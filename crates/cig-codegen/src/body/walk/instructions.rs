@@ -270,9 +270,19 @@ impl Walk<'_> {
             }
             Op::FORLOOP => {
                 let (now, limit) = self.window(b, d)?;
-                let one = self.int(b, 1);
-                let (n, over) = b.ins().sadd_overflow(now, one);
-                self.leave_if(b, over, pc, false);
+                let n = if self.counted_by(target()?) == Some(d.a) {
+                    // An index below the limit isn't the last int there is.
+                    if self.g.audits {
+                        let past = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, now, limit);
+                        self.is_so(b, past);
+                    }
+                    b.ins().iadd_imm_s(now, 1)
+                } else {
+                    let one = self.int(b, 1);
+                    let (n, over) = b.ins().sadd_overflow(now, one);
+                    self.leave_if(b, over, pc, false);
+                    n
+                };
                 let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
                 let (again, out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);

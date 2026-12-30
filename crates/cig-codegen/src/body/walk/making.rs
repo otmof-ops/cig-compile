@@ -203,6 +203,11 @@ impl Walk<'_> {
         let bare = self.bare_shape(b, word);
         let other = b.ins().icmp(IntCC::NotEqual, word, bare);
         self.leave_if(b, other, next, true);
+        // What the fields go by was read where the body began, and there was none then.
+        let own = (self.g.function_at(pc), self.g.at(pc).pc);
+        if let Some(shape) = self.shapes.get(&self.g.reach.stands_for(own)) {
+            b.def_var(*shape, word);
+        }
         b.def_var(made, block);
         self.lend_again(b, next, &after);
         b.ins().jump(on, &[]);
@@ -231,7 +236,11 @@ impl Walk<'_> {
             block,
             first,
             word: self.word_of(b, block),
-            like: Some((self.g.function_at(pc), self.g.at(pc).pc)),
+            like: Some(
+                self.g
+                    .reach
+                    .stands_for((self.g.function_at(pc), self.g.at(pc).pc)),
+            ),
         };
         self.picture.maps.push(map);
         self.made.insert(block);

@@ -6,6 +6,7 @@
 //! on such a picture.
 
 use super::*;
+use crate::ir::CheckedOp;
 
 /// What a register holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -343,6 +344,14 @@ pub(super) enum Holds {
 }
 
 impl Holds {
+    /// The value, where it is in hand.
+    pub(super) fn what(self) -> Option<What> {
+        match self {
+            Holds::This(what) => Some(what),
+            _ => None,
+        }
+    }
+
     pub(super) fn tag(self) -> Option<u8> {
         match self {
             Holds::Nobody => None,
@@ -379,6 +388,14 @@ pub(super) struct Keyed {
     pub(super) holds: Holds,
 }
 
+/// A sum, a difference or a product of two ints that is one: the question was asked.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Sum {
+    pub(super) op: CheckedOp,
+    pub(super) of: (Value, Value),
+    pub(super) is: Value,
+}
+
 /// A variable that the function captured: where it lies, and what it holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Up {
@@ -399,6 +416,8 @@ pub(super) struct Picture {
     /// The tags of values that are ints or floats, whichever: something was reckoned with
     /// them that nothing else can do, and the way goes on. They own no memory.
     pub(super) numbers: Vec<Value>,
+    /// What was reckoned of ints since ways came together.
+    pub(super) sums: Vec<Sum>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     /// The body has left by now, whatever a run brings: a register is of another kind than
@@ -458,6 +477,7 @@ impl Picture {
             keys: Vec::new(),
             ups: Vec::new(),
             numbers: self.numbers.clone(),
+            sums: Vec::new(),
             ahead: self.ahead,
             is_over: self.is_over,
             called: self.called,
@@ -540,9 +560,17 @@ pub(super) struct Asked {
     pub(super) like: Option<(u32, u32)>,
 }
 
-/// A field that is known all through a loop, of the map in register `r`.
+/// Which map a head knows a field of: the one in a register, or an item that it knows, by its
+/// number in [`Head::ahead`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Whose {
+    Reg(u32),
+    Item(usize),
+}
+
+/// A field that is known all through a loop, or that every way to a block knows of its own map.
 pub(super) struct Known {
-    pub(super) r: u32,
+    pub(super) of: Whose,
     pub(super) name: u32,
     pub(super) at: Variable,
     /// As [`Field::or_nowhere`].
@@ -554,7 +582,8 @@ pub(super) struct Known {
 }
 
 /// An item that every turn of a loop reads, of the list in one register and by the index in
-/// another, both of which the loop leaves alone. Each way in reads it.
+/// another, both of which the loop leaves alone. Each way in reads it. Or one that is read
+/// where ways have come together, and that every way knows by an index of its own.
 pub(super) struct Ahead {
     pub(super) list: u32,
     pub(super) index: u32,
@@ -563,6 +592,10 @@ pub(super) struct Ahead {
     pub(super) kept: Kept,
     /// Of an item that is a list: where its items lie, and how many there are.
     pub(super) into: Option<(Variable, Variable)>,
+    /// As [`Map::like`], of an item that is a map.
+    pub(super) like: Option<(u32, u32)>,
+    /// It's read right behind the head, whoever comes there.
+    pub(super) is_certain: bool,
 }
 
 /// The start of a block that several ways lead to.
@@ -693,6 +726,31 @@ pub(super) fn makes_one(d: &DecodedInstr) -> bool {
         Op::CALLM_L,
     ];
     is_literal || is_a_text || d.op == Op::CLOSURE || calls.contains(&d.op)
+}
+
+/// Whether what each of several ways knows (`all`) is worth to be known where they come together:
+/// at most one of them knows nothing. And which tag it has, if that is one and no guess: a way
+/// that knows nothing asks for the one that is `expected`, as whoever comes behind would.
+pub(super) fn same_tag(all: &[Option<What>], expected: Option<u8>) -> Option<Option<u8>> {
+    let mut known = all.iter().flatten();
+    let tag = known.next()?.tag();
+    let lacks = all.iter().filter(|what| what.is_none()).count();
+    if lacks > 1 || tag == Some(value::NULL) {
+        return None;
+    }
+    let is_one = known.all(|what| what.tag() == tag);
+    let is_expected = |tag: &u8| expected == Some(*tag) || lacks == 0;
+    let is_one_kind = |tag: &u8| tag_of(kinds_with(*tag)) == Some(*tag);
+    Some(tag.filter(|tag| is_one && is_expected(tag) && is_one_kind(tag)))
+}
+
+/// The literal that `picture` knows a map to have the shape of.
+pub(super) fn like_in(picture: &Picture, what: What) -> Option<(u32, u32)> {
+    let What::Block(value::MAP, block) = what else {
+        return None;
+    };
+    let map = picture.maps.iter().find(|map| map.block == block)?;
+    map.like
 }
 
 /// The payload that is known by its tag.

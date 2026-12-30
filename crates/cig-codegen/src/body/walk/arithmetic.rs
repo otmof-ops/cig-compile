@@ -4,6 +4,10 @@
 //! Arithmetic, and the functions of numbers.
 
 use super::*;
+use crate::ir::CheckedOp;
+
+/// So many sums are remembered at the most: what is reckoned again is soon.
+const SUMS: usize = 32;
 
 impl Walk<'_> {
     /// Whether `d` compares two numbers of which one is a float.
@@ -488,10 +492,10 @@ impl Walk<'_> {
     fn reckon(&mut self, b: &mut Builder, d: &DecodedInstr, x: What, y: What) -> Made<()> {
         let pc = d.pc;
         if let (What::Int(x), What::Int(y)) = (x, y) {
-            let (v, over) = match d.op {
-                Op::ADD | Op::ADDK => b.ins().sadd_overflow(x, y),
-                Op::SUB | Op::SUBK => b.ins().ssub_overflow(x, y),
-                Op::MUL | Op::MULK => b.ins().smul_overflow(x, y),
+            let op = match d.op {
+                Op::ADD | Op::ADDK => CheckedOp::Add,
+                Op::SUB | Op::SUBK => CheckedOp::Sub,
+                Op::MUL | Op::MULK => CheckedOp::Mul,
                 Op::MOD | Op::MODK => {
                     let v = self.remainder(b, pc, x, y);
                     self.gives(b, d, What::Int(v));
@@ -534,7 +538,29 @@ impl Walk<'_> {
                     return Ok(());
                 }
             };
+            // The same of the same two is asked once.
+            let is = |sum: &&Sum| {
+                let of = [(sum.of.0, x), (sum.of.1, y)];
+                sum.op == op && of.iter().all(|(a, b)| self.is_same(*a, *b))
+            };
+            if let Some(sum) = self.picture.sums.iter().find(is) {
+                self.gives(b, d, What::Int(sum.is));
+                return Ok(());
+            }
+            let (v, over) = match op {
+                CheckedOp::Add => b.ins().sadd_overflow(x, y),
+                CheckedOp::Sub => b.ins().ssub_overflow(x, y),
+                CheckedOp::Mul => b.ins().smul_overflow(x, y),
+            };
             self.leave_if(b, over, pc, false);
+            if self.picture.sums.len() == SUMS {
+                self.picture.sums.remove(0);
+            }
+            self.picture.sums.push(Sum {
+                op,
+                of: (x, y),
+                is: v,
+            });
             self.gives(b, d, What::Int(v));
             return Ok(());
         }

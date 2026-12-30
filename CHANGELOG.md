@@ -5,6 +5,20 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Where two ways meet, each brings what it knows of its own item**
+  (otmof-ops/cig-script#388; decision 0041, amended). A heap looks for the smaller of two
+  children, `if heap[child + 1].n < heap[child].n { child += 1 }`, and then read
+  `heap[child].n` again, though either way had just read it. It stays known now, and
+  `child + 1` is worked out once and not three times.
+- **Literals with the same keys are one to a field** (otmof-ops/cig-script#388; decision
+  0032, amended). Where a map may come from two places that write the same keys, a field in
+  it asked its own place in the code for a shape and a distance. Both have one shape, so it
+  lies where the literal says. A script with a heap of such records takes 0.91 of its cycles.
+- **A loop over a range counts in one register** (otmof-ops/cig-script#388; decision 0043).
+  Its index and its variable were two, each turn asked whether the index was the last int
+  there is, and what a turn left was written behind the question whether there's another
+  one. `for i in 0..n { s += xs[i] }` takes 17 instructions a turn where it took 22, and the
+  small programs of `bench/compute` 0.98 of what they took.
 - **A function with a loop, or with a `try`, goes in place of its call**
   (otmof-ops/cig-script#388; decision 0018, amended). One with a loop does if it calls nobody
   and has sixty instructions at most. One with a loop that calls itself has its short way in

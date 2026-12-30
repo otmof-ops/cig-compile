@@ -52,6 +52,7 @@ walk/a-list-from-data-with-two-holders	28	0
 walk/a-list-or-a-map	391	0
 walk/a-list-that-begins-further-on	301043	0
 walk/a-list-that-is-walked	54274	5
+walk/a-loop-that-counts	17782	1
 walk/a-map-has-its-own-len	33653	7
 walk/a-map-has-its-own-len-in-a-try	72812	9
 walk/a-method-of-both	1669	0
@@ -75,6 +76,7 @@ walk/equal-things	1950	0
 walk/in-order-with-a-text	92146	0
 walk/into-itself	552249	0
 walk/lent-by-what-goes	674995	0
+walk/literals-with-the-same-keys	4962	0
 walk/more-shapes-than-there-are	93	0
 walk/nothing-under-that-name	123033	0
 walk/numbers-at-their-edges	12168	2
@@ -107,6 +109,7 @@ walk/what-a-place-lets-go-of	50932	0
 walk/what-a-raise-takes-along	25078	14
 walk/what-a-small-function-is-given	104	0
 walk/what-a-turn-leaves	11193	0
+walk/what-each-way-knows	3644	0
 walk/what-functions-share	2854	0
 walk/what-goes-as-another-comes	303	0
 walk/what-grows-in-its-place	213589	0

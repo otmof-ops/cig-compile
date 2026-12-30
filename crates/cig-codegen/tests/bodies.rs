@@ -2287,10 +2287,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (495, 12_512_251_230_034_457_156),
-    (536, 10_641_597_857_537_407_253),
-    (576, 6_052_355_616_048_863_488),
-    (636, 2_720_838_737_440_207_674),
+    (474, 2_084_872_378_980_709_504),
+    (512, 3_689_769_131_942_577_762),
+    (480, 10_750_703_957_658_149_409),
+    (604, 17_223_292_333_755_898_541),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2311,10 +2311,12 @@ mod runs {
     use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
+    mod alike;
     mod alone;
     mod bets;
     mod budgets;
     mod called;
+    mod counted;
     mod entry_calls;
     mod growing;
     mod items;
@@ -2332,6 +2334,7 @@ mod runs {
     mod tries;
     mod truth;
     mod walked;
+    mod ways;
 
     /// A host that answers from a script and records how it was asked.
     #[derive(Default)]

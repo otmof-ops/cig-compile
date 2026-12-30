@@ -6,9 +6,10 @@
 //! Lists of numbers, and lists of such lists, under several names, so that two of them are one
 //! list now and then. An item is read and written by a constant, by a loop's variable or by what
 //! comes of some sum, and two indexes are one now and then as well. Items and rows change places,
-//! rows get longer and shorter, and one is put for another in the loop that reads it. The numbers
-//! are of both kinds, and so are their quotients, some of which are rounded. What raises is
-//! caught in between, or ends the function.
+//! rows get longer and shorter, and one is put for another in the loop that reads it. Of two items
+//! the smaller one is taken, by whichever index that has. The numbers are of both kinds, and so are
+//! their quotients, some of which are rounded. What raises is caught in between, or ends the
+//! function.
 //!
 //! What the programs look for is an item that machine code takes for what it was when it looked
 //! last, and a number that it takes for one of the other kind. Every table is printed at the end.
@@ -188,7 +189,7 @@ impl Gen {
 
     /// One statement, or a few that belong together.
     fn step(&mut self, deep: u64) -> String {
-        match self.rng.below(24) {
+        match self.rng.below(27) {
             0..=4 => {
                 let to = self.one(&PLAIN);
                 self.write(to)
@@ -255,11 +256,39 @@ impl Gen {
                 let steps = self.steps(2, deep + 1);
                 format!("try {{\n{steps}\n}} ashtray e {{ x = len(e.message) }}")
             }
+            24..=26 => self.pick(),
             _ => {
                 let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
                 format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
             }
         }
+    }
+
+    /// The smaller one of two items is taken, or so: whichever that is, somebody has just looked at
+    /// it. But not where a question before that ends it, or where somebody writes in between.
+    fn pick(&mut self) -> String {
+        self.kept += 1;
+        let at = format!("at_{}", self.kept);
+        let (mine, other) = (self.index(), self.index());
+        let behind = match self.rng.chance(50) {
+            true => format!("[{}]", self.index()),
+            false => String::new(),
+        };
+        let of = match behind.is_empty() {
+            true => self.one(&ROWS),
+            false => self.one(&TABLES),
+        };
+        let is = self.one(&["<", "<=", ">", "!="]);
+        let also = match self.rng.below(3) {
+            0 => format!("{} and ", self.test()),
+            _ => String::new(),
+        };
+        let writes = match self.rng.below(4) {
+            0 => format!("{of}[{other}]{behind} = {}\n", self.number(2)),
+            _ => String::new(),
+        };
+        let to = self.one(&PLAIN);
+        format!("roll {at} = {mine}\nif {also}{of}[{other}]{behind} {is} {of}[{at}]{behind} {{\n{writes}{at} = {other}\n}}\n{to} += {of}[{at}]{behind}")
     }
 
     fn steps(&mut self, most: u64, deep: u64) -> String {

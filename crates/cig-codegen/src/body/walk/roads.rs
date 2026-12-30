@@ -195,6 +195,20 @@ impl Walk<'_> {
         self.asides.entry(pc).or_default().push(way);
     }
 
+    /// Where not `fine` this way goes on in the second version of the block at `pc`, from its
+    /// beginning.
+    pub(super) fn or_second(&mut self, b: &mut Builder, fine: Value, pc: u32) {
+        let (on, other) = (b.create_block(), b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(fine, on, other);
+        let way = self.way(other);
+        self.seconds.entry(pc).or_default().push(way);
+        b.switch_to_block(on);
+    }
+
     /// What these ways bring to `pc` is made one picture, and the code goes on there.
     fn come_together(&mut self, b: &mut Builder, pc: u32, ways: Vec<Way>) -> Made<()> {
         if let [way] = &ways[..] {
@@ -477,6 +491,30 @@ impl Walk<'_> {
     pub(super) fn loop_end(&self, pc: u32) -> u32 {
         let own = self.loops.iter().filter(|(start, _)| *start == pc);
         own.map(|(_, end)| *end).max().unwrap_or(pc)
+    }
+
+    /// The first register of the loop at `pc` if that counts and does nothing else with its numbers:
+    /// it is come to by its own `forprep` and `forloop` alone, and no turn writes any of the four.
+    /// So wherever somebody is in it, the index is below the limit, and where a turn begins the
+    /// loop's variable is the index.
+    pub(super) fn counted_by(&self, pc: u32) -> Option<u32> {
+        let mut from = self.g.flow.succs.iter().filter(|(_, to)| to.contains(&pc));
+        let from = [from.next(), from.next(), from.next()].map(|way| way.map(|(from, _)| *from));
+        let [Some(first), Some(last), None] = from else {
+            return None;
+        };
+        let at = |pc: u32| self.g.code.get(pc as usize).copied().flatten();
+        let (first, last) = (at(first)?, at(last)?);
+        let is = first.op == Op::FORPREP && last.op == Op::FORLOOP && first.a == last.a;
+        let own = first.a..first.a + 4;
+        let writes = |d: &DecodedInstr| {
+            let its = typed::writes(d);
+            let above = its.above.is_some_and(|above| above < own.end);
+            above || its.regs.iter().any(|(r, _)| own.contains(r))
+        };
+        let is = is && first.pc + first.width == pc && last.pc + last.width == self.loop_end(pc);
+        let others = self.turn(pc).filter(|d| d.pc != last.pc);
+        (is && !others.into_iter().any(writes)).then_some(first.a)
     }
 
     /// The instructions of the loop whose first block is at `pc`.
