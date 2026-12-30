@@ -18,6 +18,10 @@
 //! programs.
 //!
 //! `CIG_STEPS=write` writes the table anew, for a change that means to move a number.
+//!
+//! And there are loops that do one thing each (`tests/loops.txt`), some hundred things to
+//! every kind of value. They have no table: machine code counts at least one step a turn,
+//! and closes no way.
 
 #![cfg(all(
     target_os = "linux",
@@ -84,9 +88,110 @@ fn cigs(cig: &Path) -> Vec<Program> {
     ports.chain(compute).collect()
 }
 
+/// The list of the loops that do one thing.
+const LOOPS: &str = include_str!("loops.txt");
+
+/// How many turns each of them takes: a way in is closed after 64 guesses that failed.
+const TURNS: u64 = 2_000;
+
+/// Five values of each kind. They are read as JSON, so nobody knows them before the
+/// program runs.
+const KINDS: [(&str, &str); 10] = [
+    ("ints", "[1, 2, 3, 4, 5]"),
+    ("floats", "[1.5, 2.5, 3.5, 4.5, 5.5]"),
+    ("both", "[1, 2.5, 3, 4.5, 5]"),
+    ("texts", r#"["a", "bc", "a", "d", "bc"]"#),
+    (
+        "words",
+        r#"["one two", "three", "12", "four five six", "7"]"#,
+    ),
+    ("bools", "[true, false, true, true, false]"),
+    ("nulls", "[1, null, 3, null, 5]"),
+    (
+        "lists",
+        "[[1, 2, 3], [4, 5, 6], [7, 8, 9], [1, 1, 1], [2, 2, 2]]",
+    ),
+    (
+        "maps",
+        r#"[{"n": 1, "t": "a", "l": [1, 2]}, {"n": 2, "t": "b", "l": [3, 4]},
+            {"n": 3, "t": "c", "l": [5, 6]}, {"n": 4, "t": "d", "l": [7, 8]},
+            {"n": 5, "t": "e", "l": [9, 1]}]"#,
+    ),
+    (
+        "fmaps",
+        r#"[{"n": 1.5, "t": "a"}, {"n": 2.5, "t": "b"}, {"n": 3.5, "t": "c"},
+            {"n": 4.5, "t": "d"}, {"n": 5.5, "t": "e"}]"#,
+    ),
+];
+
+/// The functions that some of the loops call.
+const CALLED: &str = "pull two(a, b) { snuff a }
+pull plus(a, b) { snuff a + b }
+pull square(x) { snuff x * x }
+pull down(n) { if n < 1 { snuff 0 }; snuff n + down(n - 1) }
+pull maybe(x) { if x > 3 { snuff null }; snuff x }
+roll seen = null
+pull count(x) { seen = x }
+pull refuse(x) { cough x }
+pull over(a, b) { snuff a / b }
+pull tried(a, b) { try { snuff a / b } ashtray { snuff 1 } }
+";
+
+/// The loops, written into `folder`: a program for each kind of value that one is for.
+fn loops(folder: &Path) -> Vec<Program> {
+    let mut programs = Vec::new();
+    let text: Vec<&str> = LOOPS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    for one in text
+        .split(|line| line.is_empty())
+        .filter(|one| !one.is_empty())
+    {
+        let (name, kinds) = one[0].split_once(": ").expect("a name and its kinds");
+        let (mut before, mut gives, mut turn) = (String::new(), "s", String::new());
+        for line in &one[1..] {
+            match (
+                line.strip_prefix("  before "),
+                line.strip_prefix("  gives "),
+            ) {
+                (Some(first), _) => before += &format!("  {first}\n"),
+                (_, Some(shown)) => gives = shown,
+                _ => turn += &format!("{line}\n"),
+            }
+        }
+        for kind in kinds.split(' ') {
+            let (_, values) = KINDS.iter().find(|(is, _)| *is == kind).expect("a kind");
+            let values = values.replace('"', "\\\"").replace('\n', " ");
+            let script = format!(
+                "{CALLED}pull work(d, n) {{\n  roll s = 0\n{before}  for i in 0..n {{\n{turn}  }}\n  \
+                 snuff [s, {gives}]\n}}\nexhale work(json.parse(\"{values}\"), {TURNS})\n"
+            );
+            let name = format!("{name}, {kind}");
+            let file = folder.join(format!("{}.cig", name.replace([' ', ','], "-")));
+            std::fs::write(&file, script).expect("the script is written");
+            programs.push(Program {
+                name,
+                file,
+                args: Vec::new(),
+            });
+        }
+    }
+    programs
+}
+
+/// Which functions of a program get machine code.
+#[derive(Clone, Copy, PartialEq)]
+enum Bodies {
+    /// Those that the plan chooses, as in anybody's build.
+    Planned,
+    /// Each of them.
+    Every,
+}
+
 /// The steps that the program's machine code counted in one run, and the ways into it
 /// that the run closed.
-fn counted(program: &Program) -> (u64, u64) {
+fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
     let dir = tempfile::tempdir().expect("a folder");
     let (made, stats) = (dir.path().join("program"), dir.path().join("stats"));
     let from = program.file.parent().expect("a folder");
@@ -103,6 +208,9 @@ fn counted(program: &Program) -> (u64, u64) {
             .env("CIG_MAX_STEPS", "0")
             .env("CIG_INTERNAL_NATIVE_STATS", &stats)
             .stdin(Stdio::null());
+        if bodies == Bodies::Every {
+            c.env("CIGCOMPILE_BODIES", "every");
+        }
         let out = c.output().expect("it runs");
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -134,14 +242,14 @@ fn counted(program: &Program) -> (u64, u64) {
 }
 
 /// Each of them, four at a time.
-fn all_counted(programs: &[Program]) -> Vec<(u64, u64)> {
+fn all_counted(programs: &[Program], bodies: Bodies) -> Vec<(u64, u64)> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let take = || {
         let mut some = Vec::new();
         loop {
             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match programs.get(n) {
-                Some(program) => some.push((n, counted(program))),
+                Some(program) => some.push((n, counted(program, bodies))),
                 None => return some,
             }
         }
@@ -170,7 +278,7 @@ fn machine_code_counts_the_steps_it_did() {
     programs.sort_by(|a, b| a.name.cmp(&b.name));
     let least = if cig.is_some() { 60 } else { 30 };
     assert!(programs.len() >= least, "{} programs", programs.len());
-    let now = all_counted(&programs);
+    let now = all_counted(&programs, Bodies::Planned);
 
     let mut table = String::from("program\tsteps\tclosed\n");
     for (program, (steps, closed)) in programs.iter().zip(&now) {
@@ -214,4 +322,124 @@ fn machine_code_counts_the_steps_it_did() {
          Then `CIG_STEPS=write` puts the new numbers in:\n{}",
         moved.join("\n")
     );
+}
+
+/// Loops that the plan leaves to the bytecode, and machine code would take as long: the
+/// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
+/// ends in an error.
+const LEFT: [&str; 15] = [
+    "concat, texts",
+    "filter, ints",
+    "first and last, ints",
+    "in a text, ints",
+    "in a text, texts",
+    "join, texts",
+    "map of items, ints",
+    "method sum, both",
+    "method sum, floats",
+    "method sum, ints",
+    "reduce, ints",
+    "sorted, ints",
+    "try and finally, ints",
+    "try that calls what only raises, ints",
+    "upper, words",
+];
+
+/// Whatever a loop does and whichever kind of value it does it to: it stays in machine
+/// code. A comparison of two lists closed the way in after 64 turns once, since it counted
+/// as a guess that failed, and so did one of two texts.
+#[test]
+fn a_loop_that_does_one_thing_stays_in_machine_code() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let programs = loops(folder.path());
+    assert!(programs.len() >= 270, "{} programs", programs.len());
+    let mut left = Vec::new();
+    for (program, (steps, closed)) in programs.iter().zip(all_counted(&programs, Bodies::Every)) {
+        if steps < TURNS || closed > 0 {
+            let name = &program.name;
+            left.push(format!(
+                "{name}: {steps} steps in machine code, {closed} ways closed"
+            ));
+        }
+    }
+    let all = programs.len();
+    let some = left.join("\n");
+    assert!(
+        left.is_empty(),
+        "{} of {all} loops go on as bytecode:\n{some}",
+        left.len()
+    );
+    // And in a build as anybody's, but for the ones it's as well to leave.
+    let planned = programs.iter().zip(all_counted(&programs, Bodies::Planned));
+    let planned = planned.filter(|(_, (steps, _))| *steps == 0);
+    let mut planned: Vec<&str> = planned.map(|(program, _)| program.name.as_str()).collect();
+    planned.sort_unstable();
+    assert_eq!(
+        planned, LEFT,
+        "what the plan makes no machine code for: is it as well?"
+    );
+}
+
+/// Each turn of this loop calls a function that divides by zero, and catches the error.
+/// Nothing in the code says so, and no guess of the loop's fails. The runtime counts such
+/// an error as one that did (cig-script's decision 0008), so the way in is closed after a
+/// while, and the rest of the turns is bytecode. The function goes on as machine code.
+#[test]
+fn a_loop_that_calls_what_raises_each_time_goes_on_as_bytecode() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let programs = loops(folder.path());
+    let mut programs = programs.iter();
+    let program = programs.find(|p| p.name == "try that calls what raises, ints");
+    let (steps, closed) = counted(program.expect("the loop"), Bodies::Planned);
+    assert!(steps > 0 && closed > 0, "{steps} steps, {closed} closed");
+    // The loop has four steps a turn, and the function one.
+    assert!(steps < 2 * TURNS, "{steps} steps in {TURNS} turns");
+}
+
+/// An error that a loop catches itself ends its machine code, which is entered again at the
+/// catch. That costs more than any form saves in such a turn. So it counts as a guess that
+/// failed, whether an instruction of the loop's raised it, the runtime or a `cough`, and the
+/// ways in are closed after 64 of them. A loop that raises once in a thousand turns keeps its machine
+/// code.
+#[test]
+fn a_loop_that_raises_in_each_turn_goes_on_as_bytecode() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let counted = |name: &str, tries: &str, turns: u64| {
+        let turn = format!("    try {{\n      {tries}\n    }} ashtray {{\n      s += 1\n    }}\n");
+        let script = format!(
+            "pull work(d, n) {{\n  roll s = 0\n  for i in 0..n {{\n{turn}  }}\n  snuff s\n}}\n\
+             exhale work(json.parse(\"[1, 2, 3]\"), {turns})\n"
+        );
+        let file = folder.path().join(format!("{name}.cig"));
+        std::fs::write(&file, script).expect("the script is written");
+        let program = Program {
+            name: name.to_string(),
+            file,
+            args: Vec::new(),
+        };
+        counted(&program, Bodies::Planned)
+    };
+    let raises = [
+        ("index", "s += d[i + 3]"),
+        ("division", "s += i / (i - i)"),
+        // With enough in front of it for the plan to want machine code.
+        ("runtime", "s += i * 3 + i % 7\n      s += int(\"no\")"),
+        (
+            "cough",
+            "if i >= 0 {\n        cough i\n      }\n      s += 1",
+        ),
+    ];
+    for (name, tries) in raises {
+        let (steps, closed) = counted(name, tries, TURNS);
+        assert!(
+            steps > 0 && closed > 0,
+            "{name}: {steps} steps, {closed} closed"
+        );
+        assert!(steps < TURNS, "{name}: {steps} steps in {TURNS} turns");
+    }
+    // Two hundred errors, and some four thousand steps between two of them.
+    let seldom = "if i % 1000 == 7 {\n        s += d[3]\n      }\n      s += d[i % 3]";
+    let (steps, closed) = counted("seldom", seldom, 200_000);
+    assert_eq!(closed, 0, "{steps} steps");
+    assert!(steps > 3 * 200_000, "{steps} steps");
 }

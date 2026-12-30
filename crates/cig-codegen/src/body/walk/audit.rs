@@ -17,7 +17,7 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
         b.switch_to_block(on);
     }
 
@@ -26,7 +26,7 @@ impl Walk<'_> {
     /// that audits the one at `block` is held to it.
     pub(super) fn nobody_borrows(&mut self, b: &mut Builder, block: Value) {
         if self.g.audits {
-            let busy = b.ins().load(types::I64, block, BUSY);
+            let busy = b.ins().load(types::I32, block, BUSY);
             let is = b.ins().icmp_imm_s(IntCC::NotEqual, busy, 0);
             self.is_so(b, is);
         }
@@ -36,9 +36,46 @@ impl Walk<'_> {
     /// so it has a shape. In a build that audits the one at `block` is held to it.
     pub(super) fn has_a_shape(&mut self, b: &mut Builder, block: Value) {
         if self.g.audits {
-            let is = b.ins().uload32(block, SHAPE);
-            let none = b.ins().icmp_imm_s(IntCC::Equal, is, 0);
+            let word = self.word_of(b, block);
+            let shape = self.bare_shape(b, word);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, shape, 0);
             self.is_so(b, none);
+        }
+    }
+
+    /// Where the word of a map is a shape and nothing else, its values lie behind its head,
+    /// and that is where a body goes without another look. And no map's word is zero. In a
+    /// build that audits the one at `block` is held to both, each time somebody looks into
+    /// it. (With a bit above the shape a body goes by the address, which can't be wrong.)
+    pub(super) fn told_where(&mut self, b: &mut Builder, block: Value) {
+        if self.g.audits {
+            let word = self.word_of(b, block);
+            let shape = self.bare_shape(b, word);
+            let plain = b.ins().icmp(IntCC::Equal, word, shape);
+            let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
+            let behind = b.ins().iadd_imm_s(block, i64::from(VALUES));
+            let elsewhere = b.ins().icmp(IntCC::NotEqual, first, behind);
+            let wrong = b.ins().band(plain, elsewhere);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, word, 0);
+            let wrong = b.ins().bor(wrong, none);
+            self.is_so(b, wrong);
+        }
+    }
+
+    /// The runtime promises that a character of one byte is its own text for that one
+    /// ([`cig_native::Context::letters`]), so nobody has to hold it. In a build that audits
+    /// the text at `text`, whose byte is `byte`, is held to it.
+    pub(super) fn is_the_kept_one(&mut self, b: &mut Builder, text: Value, byte: Value) {
+        if self.g.audits {
+            let ctx = b.use_var(self.ctx);
+            let row = b.ins().load(ADDRESS, ctx, CTX_LETTERS);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, row, 0);
+            self.is_so(b, none);
+            let far = b.ins().imul_imm_s(byte, 8);
+            let at = b.ins().iadd(row, far);
+            let kept = b.ins().load(types::I64, at, 0);
+            let other = b.ins().icmp(IntCC::NotEqual, kept, text);
+            self.is_so(b, other);
         }
     }
 
@@ -73,8 +110,8 @@ impl Walk<'_> {
     }
 
     /// In a build that audits: the place of each register that is read from `pc` on has
-    /// the value that the picture says, and no place owns anything that it doesn't
-    /// know of.
+    /// the value that the picture says, what it is lent has a holder, and no place owns
+    /// anything that it doesn't know of.
     pub(super) fn audit(&mut self, b: &mut Builder, pc: u32) {
         if !self.g.audits {
             return;
@@ -95,9 +132,27 @@ impl Walk<'_> {
                 says(b, owns);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && self.is_live(pc, r) {
+            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
+            }
+            let at = match reg.what {
+                // On its way out a body may have the last one: nothing goes before it is
+                // counted.
+                _ if self.leaves || !reg.is_lent() || !self.is_live(pc, r) => None,
+                What::Any(tag, bits) => {
+                    let owns = Self::owns(b, tag);
+                    Some(self.owned_or_nothing(b, owns, bits))
+                }
+                what => what.at(),
+            };
+            if let Some(at) = at {
+                // Memory that was freed has none, or more than there can be.
+                let holders = b.ins().load(types::I64, at, COUNT);
+                let others = b.ins().iadd_imm_s(holders, -1);
+                let most = b.ins().ushr_imm_u(others, 32);
+                let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
+                says(b, none);
             }
         }
         if let Some(wrong) = wrong {
@@ -105,9 +160,43 @@ impl Walk<'_> {
         }
     }
 
+    /// In a build that audits: no register's place owns anything, which is what a
+    /// function that returns leaves.
+    pub(super) fn audit_nothing_left(&mut self, b: &mut Builder) {
+        if !self.g.audits {
+            return;
+        }
+        let frame = b.use_var(self.frame);
+        let mut all: Option<Value> = None;
+        for r in 0..self.g.flow.reg_count {
+            let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+            all = Some(match all {
+                None => tag,
+                Some(so_far) => b.ins().bor(so_far, tag),
+            });
+        }
+        if let Some(all) = all {
+            let owns = Self::owns(b, all);
+            self.is_so(b, owns);
+        }
+    }
+
+    /// Whether the field that `d` writes may have what `d` puts there already. For
+    /// `m.out = m.out + x` the runtime makes the text longer where it lies, if the field and
+    /// the sum's first operand are all that hold it, and gives the field the longer one at
+    /// once (cig-script's decision 0033, point 9). That's a text as before, and may lie
+    /// elsewhere.
+    pub(super) fn has_the_sum(&self, d: &DecodedInstr) -> bool {
+        let mut before = self.g.code[..d.pc as usize].iter().rev().flatten();
+        before.next().is_some_and(|sum| {
+            sum.pc + sum.width == d.pc && typed::grows_where_it_goes(sum, d, self.g.f)
+        })
+    }
+
     /// In a build that audits: the field still holds what it held, if it has a place.
     pub(super) fn audit_field(&mut self, b: &mut Builder, field: Field) {
         if !self.g.audits || !field.or_nowhere {
+            self.lies_in(b, field.block, field.at);
             return self.audit_holds(b, field.at, field.holds);
         }
         let (there, on) = (b.create_block(), b.create_block());
@@ -118,9 +207,25 @@ impl Walk<'_> {
         let nowhere = b.ins().icmp_imm_s(IntCC::Equal, field.at, 0);
         b.ins().brif(nowhere, on, there);
         b.switch_to_block(there);
+        self.lies_in(b, field.block, field.at);
         self.audit_holds(b, field.at, field.holds);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+    }
+
+    /// In a build that audits: `at` is the place of one of the values that the map at `block`
+    /// has, by the address and the number in its head. (Values that moved leave behind what
+    /// they were. So a body that looks for them where they lay mostly finds the right one,
+    /// and only its place gives it away.)
+    pub(super) fn lies_in(&mut self, b: &mut Builder, block: Value, at: Value) {
+        if self.g.audits {
+            let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
+            let len = b.ins().uload32(block, MAP_LEN);
+            let far = b.ins().isub(at, first);
+            let all = b.ins().imul_imm_s(len, block::ENTRY as i64);
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, far, all);
+            self.is_so(b, outside);
+        }
     }
 
     /// In a build that audits: what is said to lie at `at` lies there.

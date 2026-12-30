@@ -5,6 +5,97 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The fields of an object lie in its block** (otmof-ops/cig-script#388; decision 0039).
+  A list or a map of up to 32 values is one block in cig now, where it was two. The word
+  that says a map's shape says by a bit whether its values lie there, and machine code
+  holds that word to a shape it knows anyway. So it goes on to the field and asks nothing
+  more, and a loop that goes from one object to the next waits for one load at each where it
+  waited for two. Seven of the ports of Are We Fast Yet take 0.85 of the cycles they took,
+  Storage 0.78, Json 0.82 and List 0.84.
+- **A straight way asks for its steps once** (otmof-ops/cig-script#388; decision 0030,
+  amended). Machine code takes the steps of a block where the block begins, and a
+  block ended at every read of an item and at every call in place. Now it goes on until
+  something jumps there. Queens takes 0.93 of the instructions it took, Towers 0.94, and
+  machine code is 0.974 as large.
+- **What a call is given is lent** (otmof-ops/cig-script#388; decision 0038). A caller
+  wrote each argument into the frame of the function it called and counted a holder for
+  it, and the function loaded it there again and let go of it. The first four come in
+  registers of the machine's now. The caller holds them for as long as the call takes,
+  and the function counts one only where it keeps it. Nine programs of Are We Fast Yet
+  take 0.925 of the cycles they took in the mean (List 0.80, Permute 0.87, CD 0.89),
+  and machine code is 1.15 times as large.
+- **A loop takes a number in two kinds** (#388, decision 0038). `half = n / 2` with an odd
+  `n` in front of a loop left the machine code for the whole loop.
+- **A `try` is no instruction in machine code** (otmof-ops/cig-script#388; decision
+  0008, amended). The interpreter opened each `try` and closed it, so a loop with one
+  in each turn was mostly left to it. CigScript finds the `try` that takes an error by
+  where that was raised now, and machine code has nobody to ask. A loop with a `try` in
+  each turn takes 0.15 to 0.19 of the cycles it took, a script that turns texts into
+  numbers 0.83 and one that checks records 0.59. A loop in a catch has machine code as
+  any other does. An error that's caught ends the machine code it's raised in, which is
+  entered again at the catch. So a loop that raises in each turn is the bytecode's after
+  64 errors, and takes 1.10 of the cycles it took. A `try` with a `finally` or with a
+  burn inside is opened by the interpreter as before.
+- **A function that shares a variable with one inside it is made as any other**
+  (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
+  reads a variable of the script's was made one instruction at a time, and called
+  nothing by itself. Now only what names the variable is the interpreter's. In front of
+  the same 25 programs such a variable cost 1.16 times the cycles, in one of them 3.3
+  times. It costs 1.02 now.
+- **A function with a `try` is made as any other** (otmof-ops/cig-script#388; decision
+  0030, amended). It was made one instruction at a time, with every register in the VM's
+  frame, and so was a script's own code if it had a `try` anywhere. Now only what the
+  catch reads is in the frame, and only inside the `try`, where an error may come from
+  each instruction. An empty `try` in front of 25 small programs cost 1.16 times the
+  cycles, in one of them 4.5 times. It costs nothing that can be measured now. And a
+  function that has one gets the small functions it calls written in place.
+- **The plan knows what it costs to make a list** (otmof-ops/cig-script#388). It had
+  each at the price of a call of the runtime, so a loop that does little else than make
+  lists or maps stayed bytecode, for which machine code takes 0.52 to 0.64 of the
+  cycles. And what only an error leads to is weighed by itself: the VM comes to a
+  handler, so machine code there may have to pay for a way in and a way out. A test holds
+  133 loops that do one thing each, 277 programs for as many kinds of values, to staying
+  in machine code.
+- **A function leaves nothing behind** (otmof-ops/cig-script#388; decision 0037).
+  One that returned left in its registers what they had, and each call began with a
+  look at all of its own for that. Who returns lets go of it now, and mostly knows
+  what it is without asking. Seven programs of Are We Fast Yet take 0.96 of the
+  cycles they took (Permute 0.91, Towers and Queens 0.94), and their machine code is
+  0.83 of its size.
+- **A character of a text, and a list of so many places, need no call of the
+  interpreter's** (otmof-ops/cig-script#388; decisions 0027 and 0036, amended).
+  Machine code finds `s[i]` by itself where each character of the text is a byte, and
+  `[null].repeat(n)` makes one list where it made two. Of the twelve programs of Are We
+  Fast Yet, Storage takes 0.64 of the cycles it took and Sieve 0.73.
+- **A map's own `len` may change what machine code knows** (otmof-ops/cig-script#388;
+  decision 0028, amended). A map can have a function of its own under the name of any
+  method. For `o.len()` machine code went on behind the call with the lists, maps and fields
+  it had read in front of it, though that function may have put others there: such a
+  program could crash. No release has the code that did it. Found by reading.
+- **How many keys a map has is a load** (otmof-ops/cig-script#388; decision 0028,
+  amended). Machine code had `len` for lists and texts and asked the interpreter for a
+  map's, with a frame stood up for it. Each check that a value is a record asks for it, so
+  CigarScript paid most: CD of Are We Fast Yet takes 0.61 of the cycles it took there.
+- **Comparing two lists, two maps or two texts keeps a loop in machine code**
+  (otmof-ops/cig-script#388; decision 0027, amended). Such a comparison counted as a
+  guess that failed, and after 64 of them the loop went on as bytecode to its end.
+  The interpreter is asked with the two values alone now. A loop that compares two
+  lists takes 0.43 of the instructions it took, and one that puts two texts in order
+  0.28.
+- **A script's own loops know what stands in front of them** (otmof-ops/cig-script#388;
+  decision 0027, amended). Of a script's own code, and of a function that runs once, only
+  the loops are machine code. A loop found the texts and the numbers it works with in the
+  VM's frame, and knew no more of them than their kind. Now it knows which constants the
+  bytecode has loaded there: a loop at the top level of a script that puts the characters
+  of a text in order takes 0.08 of the cycles it took.
+- **A loop knows the texts it compares with** (otmof-ops/cig-script#388; decision 0027,
+  amended). `c == " "` in a loop compared two texts that machine code knew nothing
+  of, since the bytecode loads the space in front of the loop. It has the bytes in the
+  code now. And a character that was read by its place is compared by its byte, in
+  order too: `c >= "0" and c <= "9"` is two comparisons of numbers. With this and the
+  two changes above, a loop that counts the words of a text by its characters takes
+  0.06 of the cycles it took, and the twelve programs of Are We Fast Yet take 0.88:
+  Json 0.57 and Havlak 0.92.
 - **Machine code fills lists and maps by itself** (otmof-ops/cig-script#388; decision
   0036). `{x: a, y: b}` and `[a, b]` were the runtime's to make: machine code wrote the
   values to the VM's frame, and the runtime read them back out of it. Now it asks for an
