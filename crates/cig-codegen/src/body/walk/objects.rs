@@ -1272,6 +1272,10 @@ impl Walk<'_> {
             self.set(b, next, index, What::Int(none), Kinds::INT);
             return Ok(());
         }
+        // What lies where the index comes goes first. It may have been all that held what another
+        // register is lent, and then the body leaves: in front of this, since behind it the loop's
+        // register has a list that nobody has read yet.
+        self.lie_empty(b, pc, vec![index]);
         let (tag, bits) = self.look(b, d.a)?;
         self.set(b, next, index, What::Int(none), Kinds::INT);
         let gives = b.declare_var(types::I64);

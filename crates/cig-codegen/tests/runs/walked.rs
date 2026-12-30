@@ -181,6 +181,50 @@ fn what_is_no_list_is_the_runtimes_to_begin() {
     }
 }
 
+/// `v = m[0]; [0][0]; for x in xs { s += x }; return [s, v]`, where the list `[0]` lies in the
+/// place that the loop has its index in. It goes there, and that may be the end of what `v` is
+/// lent: a body that has to leave for that leaves in front of the `iterprep`. Behind it the
+/// bytecode would look for a list in a register that has none yet.
+#[test]
+fn what_lies_in_the_place_of_the_index_goes_before_the_loop_begins() {
+    let mut f = function(
+        9,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 6, 0),
+            Instr::abc(Op::GETINDEX, 7, 1, 6),
+            Instr::abc(Op::LISTOF, 4, 0, 0),
+            Instr::abc(Op::GETINDEX, 8, 4, 6),
+            Instr::abc(Op::MOV, 2, 0, 0),
+            Instr::abc(Op::ITERPREP, 2, 0, 0),
+            Instr::asbx(Op::ITERNEXT, 2, 3),
+            steps(1, 1),
+            Instr::abc(Op::ADD, 6, 6, 5),
+            Instr::asbx(Op::LOOP, 0, -4),
+            Instr::abc(Op::LISTOF, 2, 1, 0),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    f.lists = vec![
+        vec![Operand::Reg(6)],
+        vec![Operand::Reg(6), Operand::Reg(7)],
+    ];
+    let m = module(f);
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        let (xs, v) = (list_of(ints(&[5, 6, 7])), list_of(ints(&[1])));
+        let mut frame = vec![Value::Null; 9];
+        (frame[0], frame[1]) = (xs.clone(), list_of(vec![v.clone()]));
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        let made = (stop, frame[2].repr());
+        assert_eq!(made, (Stop::At(11), "[18, [1]]".into()), "{mode:?}");
+        assert!(host.run_calls.is_empty(), "{mode:?}: {:?}", host.run_calls);
+        drop(frame);
+        assert_eq!((holders(&xs), holders(&v)), (1, 1), "{mode:?}");
+    }
+}
+
 /// Which loops of these are begun so, by the bytecode alone.
 #[test]
 fn a_loop_that_may_write_to_a_list_is_the_runtimes_to_begin() {
