@@ -266,6 +266,10 @@ impl Walk<'_> {
             }
             regs.push((reg, kept));
         }
+        let is_written = |r: u32| turns && writes.contains_key(&r);
+        for r in self.lose_their_lender(pc, ways, &mut regs, is_written) {
+            empty.remove(&r);
+        }
         // Each way lets go of what it has left there. But not where a register that is read
         // may have been lent it, or something from inside of it: that would need a holder
         // of its own then. What a loop's turns lend nobody knows yet. And where a way that
@@ -607,6 +611,57 @@ impl Walk<'_> {
             Whose::Item(n) => {
                 let ahead = head.ahead.get(n)?;
                 self.item_in(picture, ahead.list, ahead.index)?.holds.what()
+            }
+        }
+    }
+
+    /// Which registers have their own places for holders in a head that is made of `regs`,
+    /// though somebody else lends them what they have on each of the ways.
+    ///
+    /// A way writes home what the head has there ([`Walk::fit`]), and what lay in that place
+    /// goes: the text that `last` has behind `last = s; s = s.slice(0, 7)`, where the new `s` is
+    /// in no place yet. On that way `last` gets a holder of its own, and nobody's place lends
+    /// it any more. So the head has it at home, and each way puts it there. That may have
+    /// something go in its turn, and somebody else be lent that.
+    fn lose_their_lender(
+        &self,
+        pc: u32,
+        ways: &[Way],
+        regs: &mut [(Reg, Kept)],
+        is_written: impl Fn(u32) -> bool,
+    ) -> Vec<u32> {
+        let mut lost = Vec::new();
+        loop {
+            let before = lost.len();
+            for way in ways {
+                let own = &way.picture.regs;
+                let is_put_home = |q: &u32| {
+                    let (now, (want, kept)) = (&own[*q as usize], &regs[*q as usize]);
+                    let has_it = want.stored || matches!(kept, Kept::Frame);
+                    let has_it = has_it && want.what != What::Dead;
+                    now.owns && !now.stored && (has_it || now.loses_its_holder(*q, want))
+                };
+                let goes: Vec<u32> = (0..own.len() as u32).filter(is_put_home).collect();
+                for r in 0..own.len() as u32 {
+                    let want = regs[r as usize].0;
+                    let is_lent = own[r as usize].is_lent() && want.is_lent();
+                    let may_go = |q: &u32| *q != r && way.picture.may_go_from(*q, r);
+                    if is_lent && !is_written(r) && self.is_live(pc, r) && goes.iter().any(may_go) {
+                        let home = Reg {
+                            stored: true,
+                            owns: true,
+                            by: By::Nobody,
+                            from: None,
+                            waits: false,
+                            ..want
+                        };
+                        regs[r as usize].0 = home;
+                        lost.push(r);
+                    }
+                }
+            }
+            if lost.len() == before {
+                return lost;
             }
         }
     }
@@ -1077,6 +1132,17 @@ impl Walk<'_> {
         if self.leaves_behind(b, pc, head, &all, turns) {
             Self::ends(b, self.g.at(self.here).pc);
             return Ok(());
+        }
+        // All that is written home is there by now. What is read from here on has its holder where
+        // the head says, and never in a place that goes.
+        let is_read = |r: &&u32| {
+            let reg = &self.picture.regs[**r as usize];
+            reg.stored && reg.what.may_own() && self.is_live(pc, **r)
+        };
+        if let Some(r) = all.iter().find(is_read) {
+            return Err(format!(
+                "R{r} is read from {pc} on, and what holds it would go"
+            ));
         }
         if b.is_cold() && all.len() > 1 && !self.picture.regs.iter().any(Reg::is_lent) {
             // One question for all.
