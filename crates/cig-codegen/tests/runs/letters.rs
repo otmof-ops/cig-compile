@@ -5,6 +5,7 @@
 //! byte, machine code takes it from the runtime's row of texts of one character, and asks
 //! for nothing. Everything else is the runtime's.
 
+use super::called::{apart, Bodies, PLENTY};
 use super::*;
 use cig_native::text::Text;
 
@@ -188,6 +189,82 @@ fn a_new_text_goes_with_its_place() {
     }
 }
 
+/// A character of two bytes is a new text, which its register's place alone has, and the code
+/// goes on aside with it. A copy of it comes to a loop whose head is made of the usual way: there
+/// the runtime has the text for good. So the way aside gives the copy a holder. What the first
+/// register had goes in front of the call, and the called function takes the text out of the
+/// list that has it too.
+#[test]
+fn a_copy_of_a_new_text_has_a_holder_in_a_loop() {
+    // `r = [0]; r[0]; r = "é"[0]; t = r; while i < 1 { xs[0] = t; g(xs, s); i += 1 }; snuff t`,
+    // and `g(xs, s) { xs[0] = null; snuff s + s }`, whose sum the runtime makes.
+    let g = apart(
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::abc(Op::LOADNULL, 3, 0, 0),
+            Instr::abc(Op::SETINDEX, 0, 2, 3),
+            Instr::abc(Op::ADD, 4, 1, 1),
+        ],
+        (5, 4),
+    );
+    let mut main = function(
+        12,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abx(Op::LOADK, 2, 1),
+            Instr::asbx(Op::LOADINT, 4, 0),
+            Instr::asbx(Op::LOADINT, 5, 1),
+            Instr::asbx(Op::LOADINT, 11, 0),
+            Instr::abc(Op::LISTOF, 3, 0, 0),
+            Instr::abc(Op::GETINDEX, 6, 3, 4),
+            Instr::abc(Op::GETINDEX, 3, 2, 4),
+            Instr::abc(Op::MOV, 7, 3, 0),
+            Instr::abc(Op::LTJ, 4, 5, 1),
+            Instr::asbx(Op::JMP, 0, 7),
+            steps(1, 1),
+            Instr::abc(Op::SETINDEX, 0, 11, 7),
+            Instr::abc(Op::MOV, 9, 0, 0),
+            Instr::abc(Op::MOV, 10, 1, 0),
+            Instr::abc(Op::CALLF, 8, 2, 0),
+            Instr::abc(Op::ADDK, 4, 4, 0),
+            Instr::asbx(Op::LOOP, 0, -9),
+            steps(0, 1),
+            ret(7),
+        ],
+    );
+    main.constants = vec![Constant::Int(1), Constant::Str("é".into())];
+    main.lists = vec![vec![Operand::Reg(4)]];
+    main.children = vec![g];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in MODES {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let given = Value::str("é");
+        let mut regs = vec![Value::Null; PLENTY.regs];
+        (regs[0], regs[1]) = (list_of(ints(&[1])), Value::str("a"));
+        let mut host = Recording {
+            called_at: 9,
+            quick_returns: vec![
+                (1, Some((3, given.clone()))),
+                (1, Some((4, Value::str("aa")))),
+            ],
+            watched: Some(given.clone()),
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let calls = vec![0, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(19), calls), "{mode:?}");
+        assert_eq!(regs[7].repr(), given.repr(), "{mode:?}");
+        // This test has it twice, and whoever holds it for the call.
+        assert_eq!(host.held_at_quick.last(), Some(&3), "{mode:?}");
+        host.watched = None;
+        drop(regs);
+        assert_eq!(holders(&given), 1, "{mode:?}");
+    }
+}
+
 /// `R2 = R0[i]`, `R3` a text of the program or `R0[j]`, and `R3 = R2 op R3`, or the other way
 /// round.
 fn held_against(text: &str, i: i16, other: Result<&str, i16>, op: Op, turned: bool) -> Module {
@@ -278,7 +355,9 @@ fn characters_are_held_against_each_other_by_their_bytes() {
                         };
                         let said = format!("{mode:?} {op:?}: {x:?} {y:?}");
                         assert_eq!(is, is_so(op, x, y), "{said}");
-                        let by_the_runtime = op != Op::EQ && other.len() != 1;
+                        // One of the two is a single byte for certain, or both are longer.
+                        let long = !c.is_ascii() && other.len() != 1;
+                        let by_the_runtime = op != Op::EQ && long;
                         assert_eq!(asked, usize::from(by_the_runtime), "{said}");
                     }
                 }
@@ -385,8 +464,8 @@ fn counts_below(front: &[Instr], end: &[Instr]) -> (Module, u32) {
 
 /// Where only a loop is machine code, the bytecode runs what stands in front of it, and the
 /// body finds that in the frame. It knows the text there for the program's own if every way to
-/// the loop loads that one, and no turn writes another. Then no character is held against it
-/// but by its byte. The runtime is asked of any other.
+/// the loop loads that one, and no turn writes another. Then it goes on with that one alone:
+/// whoever comes in with another block there leaves, though it says the same.
 #[test]
 fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
     let row = row();
@@ -399,15 +478,18 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
     ];
     for mode in MODES {
         // In front of the loop, at a turn's end, which constant the frame has, how many of
-        // the characters are below, and how often the runtime says so.
-        for (front, end, k, below, asked) in [
-            (&[text(0)][..], &[][..], 0, 3, 0),
-            (&two_roads, &[], 0, 3, 4),
-            (&two_roads, &[], 2, 1, 4),
-            (&[text(0)], &[text(2)], 0, 2, 4),
-        ] {
+        // the characters are below, and whether the loop knows the text.
+        for ((front, end, k, below, knows), is_own) in [
+            (&[text(0)][..], &[][..], 0, 3, true),
+            (&two_roads, &[], 0, 3, false),
+            (&two_roads, &[], 2, 1, false),
+            (&[text(0)], &[text(2)], 0, 2, false),
+        ]
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)])
+        {
             let (m, head) = counts_below(front, end);
-            let said = format!("{mode:?} {front:?} {end:?} {k}");
+            let said = format!("{mode:?} {front:?} {end:?} {k} {is_own}");
             let (code, rows) = load(&m, Rule::Loops, mode);
             assert_eq!(rows[0].resumes, [head], "{said}: the loop alone");
             // SAFETY: the constants of what `load` gave last are there for as long as the test
@@ -416,7 +498,12 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
             let bats = constant(3);
             assert!(matches!(&bats, Value::Str(text) if Text::is_one_byte(text)));
             let mut frame = vec![Value::Null; 9];
-            (frame[0], frame[1], frame[2]) = (bats, Value::Int(0), constant(k));
+            let own = constant(k);
+            let text = match (&own, is_own) {
+                (Value::Str(text), false) => Value::str(text),
+                _ => own,
+            };
+            (frame[0], frame[1], frame[2]) = (bats, Value::Int(0), text);
             (frame[3], frame[4], frame[5]) = (Value::Int(0), Value::Int(4), Value::Int(1));
             frame[6] = Value::Int(0);
             let mut host = Recording {
@@ -425,11 +512,17 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
             };
             COMPARED.set(0);
             let (stop, ctx) = enter(&code, &rows, head, &mut frame, 100, &mut host);
-            let last = m.main.instrs.len() as u32 - 1;
-            assert_eq!(stop, Stop::At(last), "{said}");
-            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+            let leaves = knows && !is_own;
+            let (at, n) = match leaves {
+                true => (head, 0),
+                false => (m.main.instrs.len() as u32 - 1, below),
+            };
+            assert_eq!(stop, Stop::At(at), "{said}");
+            let guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            assert_eq!(guess, leaves, "{said}");
+            // No character is held against it but by its byte.
             let found = (frame[1].repr(), COMPARED.get());
-            assert_eq!(found, (below.to_string(), asked), "{said}");
+            assert_eq!(found, (n.to_string(), 0), "{said}");
         }
     }
 }

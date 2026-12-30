@@ -1,0 +1,57 @@
+# A `finally` with a function in it is one block that every way out goes through, and one without is written out for
+# each. In one function both may stand, behind one another and in one another. An error goes through the written-out
+# one's own block and on from its end: to the next one around, or out. Nobody else is ever there.
+
+stick z = {n: 0, one: 1}
+
+# One behind the other, in both orders. Whatever the second one reads lay there before the first.
+pull behind(big, n) {
+  roll t = big
+  try { if n % 5 == 3 { cough "three ${n}" }; t += 1 } finally { t += 10 }
+  try { t += n } finally {
+    t += big
+    z.one = [z.n + t].map(pack(v) => v + n)[0]
+  }
+  try { if n % 5 == 4 { cough "four ${n}" } } finally { z.n = t }
+  snuff [t, big, z.one]
+}
+
+# The written-out one inside, in a loop with ways out of its own, and the error is caught further out.
+pull inside(xs, n) {
+  roll said = []
+  try {
+    for i in 0..n {
+      stick x = xs[i % len(xs)]
+      try {
+        if x == 2 { continue }
+        if x == 5 { break }
+        if x == 7 { cough "seven at ${i}" }
+        if x == 9 { snuff said }
+        said.push(x)
+      } finally { said.push(i) }
+    }
+  } ashtray e { said.push(e.message) } finally {
+    said.push([len(said)].map(pack(v) => v * n)[0])
+  }
+  snuff said
+}
+
+# The other way round, with what the inner one leaves for behind it.
+pull outside(xs, n) {
+  roll t = 0
+  for i in 0..n {
+    try {
+      try { t += xs[i] } finally { t += [i].map(pack(v) => v + n)[0] }
+      if t > 60 { snuff "t ${t}" }
+    } ashtray e { t += len(e.message) } finally { t += 1 }
+  }
+  snuff t
+}
+
+for i in 0..80 {
+  roll all = []
+  try { all.push(behind(i, i)) } ashtray e { all.push(e.message) }
+  all.push(inside([1, 2, 3, i % 10], i % 9))
+  all.push(outside([1, 2, 3], i % 7))
+  if i % 7 < 3 { exhale i, all, z }
+}

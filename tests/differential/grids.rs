@@ -1,0 +1,295 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! Random programs over tables of numbers.
+//!
+//! Lists of numbers, and lists of such lists, under several names, so that two of them are one
+//! list now and then. An item is read and written by a constant, by a loop's variable or by what
+//! comes of some sum, and two indexes are one now and then as well. Items and rows change places,
+//! rows get longer and shorter, and one is put for another in the loop that reads it. The numbers
+//! are of both kinds, and so are their quotients, some of which are rounded. What raises is
+//! caught in between, or ends the function.
+//!
+//! What the programs look for is an item that machine code takes for what it was when it looked
+//! last, and a number that it takes for one of the other kind. Every table is printed at the end.
+//!
+//! `DIFF_GRIDS_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk like
+//! `DIFF_RANDOM`'s when one differs.
+
+use super::gen::Rng;
+use super::placed;
+use super::Case;
+
+/// Numbers of both kinds, and one past which a float has no halves any more.
+const NUMBERS: [&str; 14] = [
+    "0",
+    "1",
+    "2",
+    "3",
+    "7",
+    "10",
+    "-1",
+    "-4",
+    "0.0",
+    "0.5",
+    "2.5",
+    "-1.5",
+    "1e10",
+    "4503599627370497",
+];
+
+/// The variables of a program: tables, rows and numbers.
+const TABLES: [&str; 3] = ["a", "b", "c"];
+const ROWS: [&str; 2] = ["p", "q"];
+const PLAIN: [&str; 3] = ["x", "y", "z"];
+
+/// Whoever raises is over, and what it did to the tables is there.
+const TRIED: &str = "pull tried(a, b, given, n) {\ntry { snuff work(a, b, given, n) } ashtray e { snuff [e.message, a, b, given] }\n}";
+
+/// The statements of program `seed`: dropping any of the last ones leaves a program.
+pub fn program(seed: u64) -> Vec<String> {
+    let mut g = Gen {
+        rng: Rng::new(seed ^ 0x7AB1_E5E5),
+        counters: Vec::new(),
+        kept: 0,
+    };
+    let mut out = vec![g.work(), TRIED.to_string()];
+    for k in 0..2 + g.rng.below(2) {
+        out.push(format!("stick t{k} = {}", g.table()));
+        let other = match g.rng.chance(50) {
+            true => format!("t{k}"),
+            false => g.table(),
+        };
+        let (given, turns) = (g.row(), g.one(&["1", "3", "30"]));
+        out.push(format!("exhale tried(t{k}, {other}, {given}, {turns})"));
+        out.push(format!("exhale t{k}"));
+    }
+    out
+}
+
+/// A random program as a case of the suite.
+pub fn random_case(seed: u64, stmts: &[String]) -> Case {
+    placed::case(format!("grids-random/{seed}"), stmts)
+}
+
+struct Gen {
+    rng: Rng,
+    /// What counts the loops around a statement, the innermost last.
+    counters: Vec<&'static str>,
+    /// How many items were put aside so far, each under a name of its own.
+    kept: u64,
+}
+
+impl Gen {
+    fn one<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.rng.below(all.len() as u64) as usize]
+    }
+
+    fn row(&mut self) -> String {
+        let all = [(); 3].map(|()| self.one(&NUMBERS));
+        format!("[{}]", all.join(", "))
+    }
+
+    fn table(&mut self) -> String {
+        let all = [(); 3].map(|()| self.row());
+        format!("[{}]", all.join(", "))
+    }
+
+    /// Mostly one that a list of three has.
+    fn index(&mut self) -> String {
+        match self.rng.below(8) {
+            0..=4 if !self.counters.is_empty() => {
+                let counters = self.counters.clone();
+                let counter = self.one(&counters);
+                match self.rng.chance(60) {
+                    true => counter.to_string(),
+                    false => format!("({counter} + {}) % 3", 1 + self.rng.below(3)),
+                }
+            }
+            5 => format!("math.floor({} / 2) % 3", self.one(&NUMBERS)),
+            6 => format!("int({} / 3) % 3", self.one(&PLAIN)),
+            _ => self.one(&["0", "1", "2", "-1"]).to_string(),
+        }
+    }
+
+    /// A row of a table.
+    fn row_of_one(&mut self) -> String {
+        format!("{}[{}]", self.one(&TABLES), self.index())
+    }
+
+    fn item(&mut self) -> String {
+        match self.rng.below(10) {
+            0..=4 => format!("{}[{}]", self.row_of_one(), self.index()),
+            5..=7 => format!("{}[{}]", self.one(&ROWS), self.index()),
+            _ => self.one(&PLAIN).to_string(),
+        }
+    }
+
+    /// A number, or what comes of some.
+    fn number(&mut self, deep: u64) -> String {
+        if deep > 2 || self.rng.chance(25) {
+            return match self.rng.chance(35) {
+                true => self.one(&NUMBERS).to_string(),
+                false => self.item(),
+            };
+        }
+        let x = self.number(deep + 1);
+        match self.rng.below(9) {
+            0..=4 => {
+                let op = self.one(&["+", "-", "*", "+", "-", "*", "/", "%"]);
+                let y = match "/%".contains(op) && self.rng.chance(85) {
+                    true => self.one(&["2", "3", "7", "10", "0.5", "-3"]).to_string(),
+                    false => self.number(deep + 1),
+                };
+                format!("({x} {op} {y})")
+            }
+            5 => {
+                let by = self.one(&["2", "2", "3", "3", "10", "1024", "0.5", "-2", "y"]);
+                format!("math.floor({x} / {by})")
+            }
+            6 => format!("int({x} / {})", self.one(&["2", "2", "4", "7", "8", "z"])),
+            7 => format!("math.{}({x})", self.one(&["abs", "floor", "ceil"])),
+            _ => {
+                let of = self.one(&["min", "max"]);
+                format!("math.{of}({x}, {})", self.number(deep + 1))
+            }
+        }
+    }
+
+    /// The same, and mostly one that doesn't grow from turn to turn.
+    fn small(&mut self) -> String {
+        let x = self.number(0);
+        match self.rng.chance(70) {
+            true => format!("({x}) % 1000"),
+            false => x,
+        }
+    }
+
+    fn test(&mut self) -> String {
+        match self.rng.below(6) {
+            0..=2 => {
+                let is = self.one(&["<", "<=", "==", "!=", ">"]);
+                format!("{} {is} {}", self.number(1), self.number(1))
+            }
+            3 => format!("{} == {}", self.row_of_one(), self.one(&ROWS)),
+            4 => {
+                let (by, left) = (2 + self.rng.below(4), self.rng.below(3));
+                format!("{} % {by} == {left}", self.one(&PLAIN))
+            }
+            _ => format!("{}.len() > {}", self.one(&ROWS), 2 + self.rng.below(4)),
+        }
+    }
+
+    /// `to` gets a number, or one more or less.
+    fn write(&mut self, to: &str) -> String {
+        let how = self.one(&["=", "+=", "+=", "-=", "*="]);
+        format!("{to} {how} {}", self.small())
+    }
+
+    /// One statement, or a few that belong together.
+    fn step(&mut self, deep: u64) -> String {
+        match self.rng.below(24) {
+            0..=4 => {
+                let to = self.one(&PLAIN);
+                self.write(to)
+            }
+            5..=8 => {
+                let to = format!("{}[{}]", self.row_of_one(), self.index());
+                self.write(&to)
+            }
+            9 | 10 => {
+                let to = format!("{}[{}]", self.one(&ROWS), self.index());
+                self.write(&to)
+            }
+            // Two items change places, or one with itself.
+            11 => {
+                let j = self.index();
+                let x = format!("{}[{j}]", self.row_of_one());
+                let y = format!("{}[{j}]", self.row_of_one());
+                self.kept += 1;
+                let kept = format!("kept_{}", self.kept);
+                format!("stick {kept} = {x}\n{x} = {y}\n{y} = {kept}")
+            }
+            12 => format!("{} = {}", self.one(&ROWS), self.row_of_one()),
+            13 => {
+                let to = self.row_of_one();
+                let row = match self.rng.below(3) {
+                    0 => self.one(&ROWS).to_string(),
+                    1 => format!("[{}, 1, 2.5]", self.number(2)),
+                    _ => self.row_of_one(),
+                };
+                format!("{to} = {row}")
+            }
+            14 => format!("{} = {}", self.one(&TABLES), self.one(&TABLES)),
+            15 => {
+                let row = match self.rng.chance(60) {
+                    true => self.one(&ROWS).to_string(),
+                    false => self.row_of_one(),
+                };
+                format!("{row}.push({})", self.number(1))
+            }
+            16 => {
+                let row = self.one(&ROWS);
+                format!("if {row}.len() > 3 {{ {row}.pop() }}")
+            }
+            17 if deep < 3 => {
+                let test = self.test();
+                format!("if {test} {{\n{}\n}}", self.steps(2, deep + 1))
+            }
+            18..=20 if deep < 3 && self.counters.len() < 3 => {
+                let counter = ["i", "j"][self.counters.len() - 1];
+                let turns = self.one(&["2", "3", "3", "3", "4"]);
+                self.counters.push(counter);
+                let steps = self.steps(3, deep + 1);
+                self.counters.pop();
+                format!("for {counter} in 0..{turns} {{\n{steps}\n}}")
+            }
+            21 => {
+                let row = match self.rng.chance(60) {
+                    true => self.one(&ROWS).to_string(),
+                    false => self.row_of_one(),
+                };
+                format!("for v in {row} {{ {} += v }}", self.one(&PLAIN))
+            }
+            22 if deep < 3 => {
+                let steps = self.steps(2, deep + 1);
+                format!("try {{\n{steps}\n}} ashtray e {{ x = len(e.message) }}")
+            }
+            _ => {
+                let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
+                format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
+            }
+        }
+    }
+
+    fn steps(&mut self, most: u64, deep: u64) -> String {
+        let all: Vec<String> = (0..1 + self.rng.below(most + 1))
+            .map(|_| self.step(deep))
+            .collect();
+        all.join("\n")
+    }
+
+    /// The function that does it all, in a loop of `n` turns.
+    fn work(&mut self) -> String {
+        let last = match self.rng.chance(50) {
+            true => "a0[0]".to_string(),
+            false => self.row(),
+        };
+        let table = format!("[{}, given, {last}]", self.row());
+        self.counters.push("turn % 3");
+        let steps: Vec<String> = (0..4 + self.rng.below(5)).map(|_| self.step(1)).collect();
+        self.counters.pop();
+        [
+            "pull work(a0, b0, given, n) {",
+            "roll a = a0\nroll b = b0",
+            &format!("roll c = {table}"),
+            "roll p = a[0]\nroll q = given",
+            "roll x = 1\nroll y = 2.5\nroll z = n",
+            "for turn in 0..n {",
+            &steps.join("\n"),
+            "if p.len() > 6 { p = [x, 1, 2] }\nif q.len() > 6 { q = [1, y, 2] }",
+            "}\nsnuff [a, b, c, p, q, x, y, z]\n}",
+        ]
+        .join("\n")
+    }
+}

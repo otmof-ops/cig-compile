@@ -24,7 +24,8 @@
 //!
 //! **What hardly ever runs is no use.** What is counted is what the warm
 //! blocks do. A cold block that only one region leads to has that region's
-//! registers, so that it reads a variable where it is.
+//! registers, so that it reads a variable where it is. It may be in a loop around that
+//! one: a way out of a loop that goes on in the one around.
 //!
 //! **Which registers there are** is each machine's to say ([`Machine`]), and
 //! nothing else here is any machine's.
@@ -222,7 +223,7 @@ impl Regions {
             }
         }
         if this.all.iter().any(|region| !region.kept.is_empty()) {
-            this.cold_ones(f, known);
+            this.cold_ones(f, known, &around);
             this.find_stale(f, known);
         }
         this
@@ -463,15 +464,16 @@ impl Regions {
         self.give(0, given, loops, inside);
     }
 
-    /// A cold block in no loop has the registers of the only region that
-    /// leads to it. So has the next one, and the one behind that: a way out of a
-    /// loop can be hundreds of blocks long, so each block is looked at when the
-    /// last one that leads to it has its region, and not before.
-    fn cold_ones(&mut self, f: &Function, known: &Known) {
+    /// A cold block in no loop, or in one that has others inside, has the registers of
+    /// the only region that leads to it. So has the next one, and the one behind that: a
+    /// way out of a loop can be hundreds of blocks long, so each block is looked at when
+    /// the last one that leads to it has its region, and not before. `around` says of
+    /// each region which one it lies in.
+    fn cold_ones(&mut self, f: &Function, known: &Known, around: &[usize]) {
         /// More than one region leads there.
         const MANY: usize = usize::MAX;
         /// The one region that leads to a block, or `MANY`, and by how many ways it
-        /// is entered from blocks that are in none.
+        /// is entered from blocks of which nobody knows yet.
         type From = (Option<usize>, u32);
         fn is_from((from, _): &mut From, region: usize) {
             *from = match *from {
@@ -481,25 +483,30 @@ impl Regions {
             };
         }
         let mut from: Vec<From> = vec![(None, 0); self.of.len()];
+        let has_others = |region: usize| (1..around.len()).any(|n| around[n] == region);
+        let has_others: Vec<bool> = (0..around.len()).map(has_others).collect();
+        let mut open = vec![false; self.of.len()];
         for block in &known.order {
             let region = self.of[block.index()];
-            known.each_way(f, *block, |to| match region {
-                0 => from[to.index()].1 += 1,
-                region => is_from(&mut from[to.index()], region),
+            open[block.index()] = region == 0 || has_others[region] && f.is_cold(*block);
+            known.each_way(f, *block, |to| match open[block.index()] {
+                true => from[to.index()].1 += 1,
+                false => is_from(&mut from[to.index()], region),
             });
         }
-        let only = |from: &[From], of: &[usize], block: Block| match from[block.index()] {
-            (Some(region), 0) if region != MANY && of[block.index()] == 0 => {
+        let only = |from: &[From], open: &[bool], block: Block| match from[block.index()] {
+            (Some(region), 0) if region != MANY && open[block.index()] => {
                 f.is_cold(block).then_some(region)
             }
             _ => None,
         };
         let mut next: Vec<Block> = known.order.clone();
         while let Some(block) = next.pop() {
-            let Some(region) = only(&from, &self.of, block) else {
+            let Some(region) = only(&from, &open, block) else {
                 continue;
             };
             self.of[block.index()] = region;
+            open[block.index()] = false;
             known.each_way(f, block, |to| {
                 from[to.index()].1 -= 1;
                 is_from(&mut from[to.index()], region);

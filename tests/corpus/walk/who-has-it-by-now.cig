@@ -1,0 +1,207 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# A register gets its value from another one, or from a field, and is lent it by that. Later the lender has something
+# else, and what still has the value is a field that the next call writes to, or the register's own place. Then the
+# value has to be held for the call. The lists that are made behind it take the room of one that went too early.
+
+pull takes_out(o) {
+  o.x = null
+  stick other = [70, 80]
+  roll sum = 0
+  for k in 0..2 { sum += other[k] }
+  snuff sum
+}
+
+# The loop writes over the first variable, and is left at its head: nothing there says who has the list by now.
+pull copied_behind_a_loop(o, n) {
+  roll first = [1, 2]
+  roll second = [9, 9]
+  roll sum = second[0]
+  second = first
+  o.x = first
+  roll i = 0
+  while i < n {
+    sum += second[0] + first[1]
+    first = [i, i]
+    i += 1
+  }
+  stick third = second
+  sum += takes_out(o)
+  stick more = [5, 6]
+  snuff sum + third[0] + third[1] * 10 + more[0]
+}
+
+pull written_over_behind_a_loop(o, n) {
+  roll first = [1, 2]
+  roll second = first
+  o.x = first
+  roll sum = 0
+  roll i = 0
+  while i < n {
+    sum += second[0] + first[1]
+    first = [i, i]
+    i += 1
+  }
+  stick third = second
+  second = [8, 8]
+  sum += takes_out(o) + second[0]
+  stick more = [5, 6]
+  snuff sum + third[0] + third[1] * 10 + more[0]
+}
+
+# The same in the loop: from its second turn on the field alone has what the variable was lent.
+pull read_in_each_turn(o, n) {
+  roll first = [1, 2]
+  roll second = first
+  o.x = first
+  roll sum = 0
+  roll i = 0
+  while i < n {
+    sum += second[1] + first[0]
+    first = [i, i]
+    sum += takes_out(o)
+    stick more = [i, 6]
+    sum += second[0] + more[1]
+    o.x = second
+    i += 1
+  }
+  sum += takes_out(o)
+  snuff sum + second[1]
+}
+
+pull given_and_kept(o, given) {
+  o.x = null
+  stick other = [70, 80]
+  roll sum = 0
+  for k in 0..2 { sum += given[k] + other[k] }
+  snuff sum
+}
+
+pull given_behind_a_loop(o, n) {
+  roll first = [1, 2]
+  roll second = [3, 4]
+  roll sum = second[1]
+  second = first
+  roll i = 0
+  while i < n {
+    sum += second[1] + first[0]
+    first = [i, i]
+    i += 1
+  }
+  o.x = second
+  snuff sum + given_and_kept(o, second)
+}
+
+for n in 0..5 {
+  exhale copied_behind_a_loop({x: null}, n), written_over_behind_a_loop({x: null}, n)
+  exhale read_in_each_turn({x: null}, n), given_behind_a_loop({x: null}, n)
+}
+
+# An error's way back to a loop's head has every value at home, and what it was copied from has nothing any more. The
+# second loop's variables have something older in their places.
+pull takes_three(a, b, c) {
+  snuff a[0] + b[0] + c
+}
+
+pull caught_in_a_loop(numbers, more, turns) {
+  roll said = 0
+  roll one = numbers
+  roll other = [1]
+  for i in 0..turns {
+    try {
+      said += takes_three(one, more)
+    } ashtray e {
+      said += one.len()
+    }
+  }
+  one = numbers
+  for i in 0..turns {
+    try {
+      said += takes_three(one, other, i, one)
+    } ashtray e {
+      stick here = [i, i]
+      said += one[0] * 10 + other[0] + here[1]
+    }
+  }
+  snuff said + one[1]
+}
+
+roll all = 0
+for turn in 0..30 {
+  all += caught_in_a_loop([turn, 2], [3], turn % 6)
+}
+exhale all
+
+# A character of one byte is a text that the runtime has for good. One of two bytes is a new text that its variable alone
+# has, and the code goes on aside with it. It comes to the loops here, whose heads are made of the usual way.
+pull clears(o, k) {
+  o.x = null
+  roll sum = 0
+  roll other = "k${k}"
+  for i in 0..2 {
+    other = other + "xy"
+    sum += len(other)
+  }
+  snuff sum
+}
+
+pull a_letter(text, o, turns) {
+  roll letter = text + "!"
+  roll said = len(letter)
+  letter = text[0]
+  for i in 0..turns {
+    o.x = letter
+    said += clears(o, i)
+    if letter == "é" { said += 1000 }
+    if letter == "a" { said += 100 }
+  }
+  snuff "${said} ${letter}"
+}
+
+pull a_letters_copy(text, o, turns) {
+  roll first = text + "?"
+  roll said = len(first)
+  first = text[0]
+  roll letter = first
+  for i in 0..turns {
+    o.x = letter
+    said += clears(o, i)
+    if letter == "é" { said += 1000 }
+    if letter == "a" { said += 100 }
+  }
+  snuff "${said} ${letter}"
+}
+
+for n in 0..5 {
+  exhale a_letter("abc", {x: null}, n), a_letter("éa", {x: null}, n)
+  exhale a_letters_copy("abc", {x: null}, n), a_letters_copy("éa", {x: null}, n)
+}
+
+# An argument is lent for as long as the call takes. Behind an error that is caught here its variable's own place has it.
+pull raises_at_times(v) {
+  roll sum = 0
+  for k in 0..2 { sum += v[k] }
+  if sum % 2 == 0 { cough "even" }
+  snuff sum
+}
+
+pull given_and_caught(given, o, turns) {
+  roll one = [7, 7]
+  roll said = one[0]
+  one = given
+  for i in 0..turns {
+    o.x = one
+    said += takes_out(o) + one[0] * 10
+    try {
+      said += raises_at_times([i, 1])
+    } ashtray {
+      said += one[1]
+    }
+  }
+  snuff said + one[1]
+}
+
+roll caught = 0
+for turn in 0..30 { caught += given_and_caught([turn, 2], {x: null}, turn % 6) }
+exhale caught
