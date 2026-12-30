@@ -409,6 +409,11 @@ impl Spliced {
 
     /// How many registers of the one function there are up to the last one of the
     /// function that the instruction at `pc` is of.
+    /// How many registers the function itself has.
+    pub(crate) fn own_registers(&self) -> u32 {
+        self.regs
+    }
+
     pub(crate) fn registers_at(&self, pc: u32) -> Option<u32> {
         match self.at(pc).within.checked_sub(1) {
             None => Some(self.regs),

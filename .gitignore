@@ -1,1 +1,4 @@
 /target
+
+# What Python keeps of the scripts under docs/research and ci.
+__pycache__/
