@@ -1,0 +1,248 @@
+# Functions that have a `try` themselves, called in loops. Machine code calls them by itself, and a
+# frame is only made where something is raised. What the function had by then, what its catch reads,
+# who catches it, and where it goes on have to be as if there had been one all along.
+
+pull half(x) {
+  if x % 2 == 1 {
+    cough "odd ${x}"
+  }
+  snuff x / 2
+}
+
+# Nothing is raised, or now and then, or always. It returns out of the `try`, behind it, out of the catch.
+pull out_of_it(x) {
+  try {
+    snuff half(x)
+  } ashtray {
+    snuff 0 - x
+  }
+}
+
+pull behind_it(x) {
+  roll y = 1
+  try {
+    y = half(x)
+  } ashtray e {
+    y = len(e.message)
+  }
+  snuff y + x
+}
+
+pull its_own(a, i) {
+  roll s = 0
+  try {
+    s = a[i]
+    s += 100 / (i - 2)
+  } ashtray e {
+    snuff "${e.kind} at ${e.line}: ${e.message}"
+  }
+  snuff s
+}
+
+# What the catch reads is what the caller lent: a field's list, an item, more of them than go in
+# registers, and what the function has written over.
+pull reads_them(l, m, a, b, c, d) {
+  roll n = len(l)
+  try {
+    n += half(a) + m.k
+    a = "written"
+    n += half(b)
+    l = [n]
+    n += half(c)
+  } ashtray {
+    snuff [l, m.k, a, b, c, d, n]
+  }
+  snuff n
+}
+
+# The catch raises, and so does what stands behind the `try`. Who called takes it, or the next one.
+pull raises_again(x) {
+  try {
+    snuff half(x)
+  } ashtray e {
+    cough "again: ${e.message}"
+  }
+}
+
+pull raises_behind(x) {
+  roll y = 0
+  try {
+    y = x + 1
+  } ashtray {
+    y = 0 - 1
+  }
+  snuff half(y)
+}
+
+pull takes(f, x) {
+  try {
+    snuff f(x)
+  } ashtray e {
+    snuff "${e.message} (${e.line})"
+  }
+}
+
+# Through several functions: with a `try` that takes it, without, and with one it isn't raised in.
+pull passes(x) {
+  stick y = half(x)
+  snuff y + 1
+}
+
+pull not_in_there(x) {
+  try {
+    x += 0
+  } ashtray {
+    x = 0
+  }
+  snuff passes(x)
+}
+
+pull deep(x, n) {
+  if n == 0 {
+    snuff not_in_there(x)
+  }
+  try {
+    snuff deep(x, n - 1) + 1
+  } ashtray e {
+    if n % 2 == 0 {
+      cough "${n}, ${e.message}"
+    }
+    snuff 1000 * n
+  }
+}
+
+# With loops, inside of the `try` and around it, and out of it by `break` and `continue`.
+pull loops(n) {
+  roll s = 0
+  for i in 0..n {
+    try {
+      if i % 5 == 4 {
+        continue
+      }
+      for k in 0..3 {
+        if k == 2 {
+          break
+        }
+        s += half(i * 2 + k * (i % 3))
+      }
+      if s > 60 {
+        break
+      }
+    } ashtray {
+      s += 1
+    }
+  }
+  snuff s
+}
+
+# One in another, and one in a catch.
+pull nested(x) {
+  roll out = []
+  try {
+    try {
+      out.push(half(x))
+    } ashtray e {
+      out.push(e.message)
+      out.push(half(x + 2))
+    }
+    out.push(half(x + 1))
+  } ashtray e {
+    out.push("out: ${e.message}")
+    try {
+      out.push(half(x * 3))
+    } ashtray {
+      out.push("in the catch")
+    }
+  }
+  snuff out
+}
+
+# Closures and what they share, an object's functions, a function given to a builtin.
+pull counter() {
+  roll n = 0
+  roll failed = []
+  snuff {
+    add: pack(x) {
+      try {
+        n += half(x)
+        snuff n
+      } ashtray e {
+        failed.push(x)
+        snuff failed
+      }
+    },
+    n: pack() => n,
+  }
+}
+
+pull uses(o, turns) {
+  roll s = 0
+  for i in 0..turns {
+    stick got = o.add(i)
+    if type_of(got) == "list" {
+      s += len(got)
+    } else {
+      s += got
+    }
+  }
+  snuff [s, o.n()]
+}
+
+roll shared = 0
+pull top_level(x) {
+  shared += 1
+  try {
+    shared += half(x)
+  } ashtray {
+    shared -= 1
+  }
+  shared -= 1
+  snuff shared
+}
+
+for turn in 0..3 {
+  roll s = 0
+  roll said = []
+  for i in 0..40 {
+    s += out_of_it(i) + behind_it(i) + loops(i) + out_of_it(i * 2)
+    if i % 13 == turn {
+      said.push(its_own([1, 2, 3, 4], i % 6))
+      said.push(takes(raises_again, i))
+      said.push(takes(raises_behind, i))
+      said.push(takes(pack(x) => deep(x, 4), i))
+      said.push(nested(i))
+    }
+  }
+  exhale s, said
+  stick o = {l: [1, 2], m: {k: 5}, all: [[7], [8, 9]]}
+  roll seen = []
+  for i in 0..30 {
+    stick got = reads_them(o.l, o.m, i, i * 2, i * 3, o.all[1])
+    if i % 7 == turn {
+      seen.push(got)
+    }
+    o.l = [i, i]
+  }
+  exhale seen, o
+  exhale uses(counter(), 25), [0, 1, 2, 3].map(out_of_it), [0, 1, 2, 3].map(behind_it)
+  for i in 0..20 {
+    top_level(i)
+  }
+  exhale shared
+}
+exhale deep(6, 40), takes(pack(x) => deep(x, 41), 7)
+# Nobody takes this one: its trace has every function that it came through.
+pull last(x) {
+  try {
+    snuff x
+  } ashtray {
+    snuff 0
+  }
+}
+pull and_then(x) {
+  last(x)
+  snuff raises_again(x)
+}
+for i in 0..10 {
+  and_then(i * 2 + i / 9)
+}

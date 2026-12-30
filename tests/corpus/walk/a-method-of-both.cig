@@ -1,0 +1,130 @@
+# Objects whose functions lie under names that texts, lists and maps have a method of too. Where
+# a map is expected machine code calls the function by itself, and asks first: whoever else comes
+# there has the method that it always had.
+
+# A class and one made from it, as the ports of Are We Fast Yet write them.
+pull has_some(self, is) {
+  for x in self.items { if is(x) { snuff true } }
+  snuff false
+}
+pull by_value(self, x) { snuff has_some(self, pack(y) => y == x) }
+pull by_name(self, x) { snuff has_some(self, pack(y) => y.name == x.name) }
+stick SET = {contains: by_value, size: pack(self) => len(self.items)}
+stick NAMES = SET.merge({contains: by_name})
+pull adds(self, x) {
+  if not self.cls.contains(self, x) { self.items.push(x) }
+}
+pull sets(n) {
+  stick a = {cls: SET, items: []}
+  stick b = {cls: NAMES, items: []}
+  for i in 0..n {
+    adds(a, i % 7)
+    adds(b, {name: "n${i % 5}", at: i})
+  }
+  snuff [a.cls.size(a), b.cls.size(b), b.items.map(pack(x) => x.at)]
+}
+exhale sets(40)
+
+# One place, and whoever comes: an object, a map that has no such function, a map that has
+# something else under the name, a text, a list, and what has no method at all.
+stick own = {contains: pack(x) => "own ${x}", get: pack(k) => [k], len: pack() => -1}
+stick other = {n: 1, contains: pack(x) => x, get: pack(k) => null, len: pack() => "long"}
+stick all = [own, "a text with b", ["b", "c"], other, {b: 3, n: 4}, {contains: 5, get: 6, len: 7}, null, 8]
+pull asks(o, x) { snuff o.contains(x) }
+pull gets(o, k) { snuff o.get(k) }
+pull sizes(o) { snuff o.len() }
+pull each(what, of, x, turns) {
+  roll out = []
+  for i in 0..turns {
+    for o in of {
+      try { out.push(what(o, x)) } ashtray e { out.push("${e.kind}: ${e.message} at ${e.line}") }
+    }
+  }
+  snuff out
+}
+exhale each(asks, all, "b", 2)
+exhale each(gets, all, "b", 2)
+exhale each(pack(o, x) => sizes(o), all, 0, 2)
+# The two that it's mostly called with.
+pull mostly(o, n) {
+  roll s = 0
+  for i in 0..n { if o.contains(i) { s += 1 }; s += o.len() }
+  snuff s
+}
+exhale mostly({contains: pack(x) => x % 3 == 0, len: pack() => 2}, 30)
+exhale mostly([1, 2, 3], 30)
+
+# The function goes, comes back as another one, and as no function.
+pull changes(n) {
+  stick m = {get: pack(k) => "first ${k}", a: 1}
+  roll out = []
+  for i in 0..n {
+    out.push(m.get("a"))
+    if i == 2 { m.get = pack(k) => i }
+    if i == 4 { m.remove("get") }
+    if i == 6 { m.get = "no function" }
+    if i == 8 { m["get"] = pack(k) => [k, i] }
+  }
+  snuff out
+}
+exhale changes(11)
+
+# Methods that machine code has forms of its own for.
+pull forms(o, n) {
+  roll out = []
+  for i in 0..n {
+    out.push([o.push(i), o.len(), o.repeat(2), o.slice(1, 2)])
+  }
+  snuff out
+}
+exhale forms({push: pack(x) => x + 1, len: pack() => 5, repeat: pack(k) => k, slice: pack(a, b) => a + b}, 3)
+pull stack() {
+  roll items = []
+  snuff {
+    push: pack(x) { items = items + [x]; snuff len(items) },
+    pop: pack() { stick last = items.last(); items = items.slice(0, -1); snuff last },
+    len: pack() => len(items),
+  }
+}
+pull works(n) {
+  stick s = stack()
+  roll t = 0
+  for i in 0..n {
+    t += s.push(i)
+    if i % 3 == 0 { t += s.pop() * s.len() }
+  }
+  snuff [t, s.len()]
+}
+exhale works(20)
+
+# What it gives and what it changes: the object itself, what the one that calls it has read.
+pull grows(n) {
+  stick m = {n: [1], set: null}
+  m.set = pack(k, v) { m.n = m.n + [v]; m["k${k}"] = v; snuff m.n }
+  roll seen = 0
+  for i in 0..n {
+    stick before = m.n
+    stick made = m.set(i, i * 2)
+    seen += len(before) * 100 + len(m.n) * 10 + len(made)
+  }
+  snuff [seen, m.n.sum(), m.keys().len()]
+}
+exhale grows(6)
+
+# An error in the function, a wrong count, and a call that is one in place.
+pull fails(o, i) {
+  try { snuff o.find(i) } ashtray e { snuff "${e.message} at ${e.line}" }
+}
+pull in_place(o, n) {
+  roll out = []
+  for i in 0..n { out.push(fails(o, i)); out.push(asks(o, i)) }
+  snuff out
+}
+exhale in_place({find: pack(i) { if i % 2 == 1 { cough "odd ${i}" }; snuff i }, contains: pack(x) => 10 / (x - 1)}, 1)
+exhale in_place({find: pack(i, j) => i, contains: pack(x) => x}, 2)
+pull one_error(o, n) {
+  roll t = 0
+  for i in 0..n { try { t += o.count(i) } ashtray e { t += 1000 } }
+  snuff t
+}
+exhale one_error({count: pack(i) => 100 / (i % 4)}, 12)

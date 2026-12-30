@@ -1,0 +1,128 @@
+# A `try` in each turn. An error finds its handler by where it was raised, whoever ran that: in the first
+# statement of a `try` and in the last, in a catch, in a call, and in a function that a builtin calls.
+pull at(xs, i) {
+  snuff xs[i]
+}
+
+pull caught(xs, i) {
+  try {
+    snuff at(xs, i) + 1
+  } ashtray e {
+    snuff -e.line
+  }
+}
+
+pull places(xs, n) {
+  stick log = []
+  roll t = 0
+  for i in 0..n {
+    try {
+      t += xs[i % 7]
+      try {
+        if i % 11 == 3 {
+          cough "eleven"
+        }
+        if i % 13 == 5 {
+          continue
+        }
+        t += 12 / (i % 4 - 1)
+      } ashtray e {
+        t += 1
+        if i % 3 == 0 {
+          cough {code: i, message: e.message}
+        }
+        log.push(i)
+      }
+      if i == n - 5 {
+        break
+      }
+      t += caught(xs, i % 8)
+      t += at(xs, i % 9)
+    } ashtray e {
+      t = (t * 3 + e.line) % 1000003
+    }
+    t += i
+  }
+  snuff [t, len(log)]
+}
+
+pull loops_in_it(n) {
+  roll s = 0
+  for i in 0..n {
+    try {
+      for k in 0..40 {
+        s += k
+        if k * k == i {
+          s += 1 / (i % 2)
+        }
+      }
+      s -= 1
+    } ashtray {
+      s = s % 9973
+    }
+  }
+  snuff s
+}
+
+pull called_back(n) {
+  roll s = 0
+  for i in 0..n {
+    try {
+      s += [i % 5, i % 3].map(pack(x) => 6 / x)[0]
+    } ashtray e {
+      s += len(e.kind)
+    }
+  }
+  snuff s
+}
+
+# With a `finally` the interpreter keeps a record of it, and of every other in the function.
+pull and_finally(n) {
+  roll s = 0
+  for i in 0..n {
+    try {
+      try {
+        s += 6 / (i % 4)
+      } ashtray e {
+        s += e.line
+        if i % 8 == 0 {
+          cough "again"
+        }
+      }
+    } ashtray {
+      s += 1000
+    } finally {
+      s = s % 99991
+    }
+  }
+  snuff s
+}
+
+exhale places([1, 2, 3, 4, 5, 6], 3000)
+exhale loops_in_it(600)
+exhale called_back(500)
+exhale and_finally(900)
+roll t = 0
+for i in 0..2000 {
+  try {
+    t += i
+    if i % 100 == 99 {
+      cough "a hundred"
+    }
+  } ashtray e {
+    t -= len(e.message)
+  }
+}
+exhale t
+places([1], 9)
+try {
+  places("none", 2)
+  exhale places(null, 2)
+} ashtray e {
+  exhale "never"
+}
+try {
+  exhale at([1, 2], 2)
+} ashtray e {
+  exhale e.message, e.line
+}
