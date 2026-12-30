@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# A call's result goes where the last turn's lies, and that goes before the function is called. What somebody still
+# has, or the call itself reads, or hangs on it, has to stay.
+
+pull fresh(n) {
+  roll all = []
+  for i in 0..n { all.push([i, n]) }
+  snuff all
+}
+pull next_of(node) {
+  roll at = node
+  for i in 0..1 { at = at.next }
+  snuff at
+}
+pull linked(n) {
+  roll first = null
+  for i in 0..n { first = {value: [i], next: first} }
+  snuff first
+}
+pull shorter(list) {
+  roll out = []
+  for i in 1..list.len() { out.push(list[i]) }
+  snuff out
+}
+pull both(a, b) {
+  roll n = 0
+  for i in 0..2 { n += a.len() + b.len() }
+  snuff [a, b, n]
+}
+
+# Read once a turn, and kept by nobody or now and then by a list.
+pull turns(n) {
+  roll kept = []
+  roll sum = 0
+  for i in 0..n {
+    stick now = fresh(i % 7 + 1)
+    sum += now.len() + now[0][1]
+    if i % 5 == 0 { kept.push(now) }
+  }
+  for one in kept { sum += one[0][1] * 100 }
+  snuff [sum, kept.len(), kept[1]]
+}
+exhale turns(40)
+
+# The call reads it: whole, a part of it, and a part of a part.
+pull itself(n) {
+  roll now = fresh(n)
+  roll seen = 0
+  while now.len() > 1 {
+    now = shorter(now)
+    seen += now[0][0]
+  }
+  snuff [now, seen]
+}
+exhale itself(12)
+pull along(n) {
+  roll at = linked(n)
+  roll seen = []
+  while at.next != null {
+    at = next_of(at)
+    seen.push(at.value[0])
+  }
+  snuff seen
+}
+exhale along(9)
+pull inside(n) {
+  roll now = [fresh(2), fresh(3), 0]
+  roll seen = 0
+  for i in 0..n {
+    now = both(now[1], now[0])
+    seen += now[2] + now[0].len()
+  }
+  snuff [now, seen]
+}
+exhale inside(7)
+
+# An object's function: the object goes to the register of the result.
+pull make(self, n) {
+  self.made += 1
+  roll out = []
+  for i in 0..n { out.push(self.made + i) }
+  snuff out
+}
+pull again(self) {
+  roll most = self
+  for i in 0..2 { if most.depth < 6 { most = {depth: most.depth + 1, make: make, again: again, made: most.made, of: most} } }
+  snuff most
+}
+pull objects(n) {
+  stick maker = {depth: 0, make: make, again: again, made: 0}
+  roll sum = 0
+  for i in 0..n {
+    stick got = maker.make(maker, i % 4 + 1)
+    sum += got[got.len() - 1]
+  }
+  roll self = maker
+  for i in 0..5 { self = self.again(self) }
+  snuff [sum, maker.made, self.depth, self.of.of.depth]
+}
+exhale objects(30)
+
+# And one that goes wrong, with a catch that reads what was there.
+pull may_fail(i) {
+  roll out = []
+  for k in 0..i { out.push(k) }
+  if i % 3 == 2 { cough "at ${i}" }
+  snuff out
+}
+pull caught(n) {
+  roll last = [-1]
+  roll seen = []
+  for i in 0..n {
+    try {
+      last = may_fail(i)
+    } ashtray e {
+      seen.push([i, last.len()])
+    }
+    stick one = may_fail(i / 1 % 2)
+    seen.push(one.len())
+  }
+  snuff [seen, last]
+}
+exhale caught(9)
