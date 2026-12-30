@@ -228,6 +228,11 @@ struct Walk<'a> {
     ways: BTreeMap<u32, Vec<Way>>,
     heads: BTreeMap<u32, Head>,
     exits: Vec<Exit>,
+    /// The registers that something waits in on some way out; how the ways out end that let
+    /// go of what these have; and what they come back with ([`Walk::leaves_with`]).
+    waiting: BTreeSet<u32>,
+    tails: BTreeMap<Vec<u32>, Block>,
+    stop: Variable,
     /// The block that is filled has its end.
     filled: bool,
     /// The roads are made that leave the body.
@@ -383,6 +388,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         ways: BTreeMap::new(),
         heads: BTreeMap::new(),
         exits: Vec::new(),
+        waiting: BTreeSet::new(),
+        tails: BTreeMap::new(),
+        stop: b.declare_var(types::I64),
         filled: false,
         leaves: false,
         unseen: false,

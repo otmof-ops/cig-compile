@@ -494,7 +494,8 @@ pub(super) fn sum() -> Function {
 /// more. It goes before the next function is called, which may make something as large.
 #[test]
 fn what_the_last_call_gave_is_gone_while_the_next_one_runs() {
-    // `r = same(x); r = sum(a, b); snuff r`: the runtime makes the sum of two texts.
+    // `r = same(x); r[0]; r = sum(a, b); snuff r`: the runtime makes the sum of two
+    // texts. A result that nobody reads goes at once, so somebody has to.
     let same = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
     let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
     let mut main = function(
@@ -504,6 +505,8 @@ fn what_the_last_call_gave_is_gone_while_the_next_one_runs() {
             steps(0, 1),
             copy(4, 0),
             Instr::abc(Op::CALLF, 3, 1, 0),
+            Instr::asbx(Op::LOADINT, 4, 0),
+            Instr::abc(Op::GETINDEX, 4, 3, 4),
             copy(4, 1),
             copy(5, 2),
             Instr::abc(Op::CALLF, 3, 2, 1),
@@ -526,10 +529,144 @@ fn what_the_last_call_gave_is_gone_while_the_next_one_runs() {
         };
         let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
         let calls = vec![0, 1, 1];
-        assert_eq!((came.stop, came.calls), (Stop::At(6), calls), "{said}");
+        assert_eq!((came.stop, came.calls), (Stop::At(8), calls), "{said}");
         // This test has it twice, and no register any more.
         assert_eq!(host.held_at_quick, [2], "{said}");
         assert_eq!(regs[3].repr(), "\"ab\"", "{said}");
+    }
+}
+
+/// The body has no steps left behind the call, and nobody reads the register again that has
+/// the result in its place and another list since. The bytecode, which goes on, has written
+/// that over the result, so nothing of it is left there.
+#[test]
+fn what_a_call_gave_is_gone_where_the_body_leaves_after_it_was_written_over() {
+    // `r = same(x); i = r[0]; r = y; if i < r[0] {}`, and a statement for which there is no
+    // step.
+    let same = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    let mut main = function(
+        7,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 4, 0, 0),
+            Instr::abc(Op::CALLF, 3, 1, 0),
+            Instr::asbx(Op::LOADINT, 4, 0),
+            Instr::abc(Op::GETINDEX, 5, 3, 4),
+            Instr::abc(Op::MOV, 3, 1, 0),
+            Instr::abc(Op::GETINDEX, 6, 3, 4),
+            Instr::abc(Op::LTJ, 5, 6, 1),
+            Instr::asbx(Op::JMP, 0, 0),
+            steps(0, 1),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    main.children = vec![same];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 1]);
+        let (x, y) = (list_of(ints(&[1])), list_of(ints(&[2])));
+        let mut regs = regs(vec![x.clone(), y.clone()]);
+        let mut host = Recording {
+            called_at: 4,
+            ..Recording::default()
+        };
+        // One for each function's beginning.
+        let two = Room { steps: 2, ..PLENTY };
+        let came = bodies.enter(0, &mut regs, two, &mut host);
+        let calls = vec![0, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(9), calls), "{said}");
+        assert_eq!(regs[5].repr(), "1", "{said}");
+        assert_ne!(regs[3].repr(), x.repr(), "{said}");
+        is_accounted_for(&x, &regs, 0, &said);
+        is_accounted_for(&y, &regs, 0, &said);
+    }
+}
+
+/// A register was lent its value by another one, which a loop writes over. Where the loop is
+/// left at its head nothing says so any more. The call that follows takes the value out of
+/// the list that has it too, so it has to be held for that long. The register had something
+/// older once, so what lies in its place goes in front of the call.
+#[test]
+fn who_lent_a_value_and_has_another_now_holds_it_for_no_call() {
+    // `r = [0]; r[0]; r = q; while i < 2 { r[i]; q[0]; q = [i]; i += 1 }; t = r; r = 0;
+    // g(xs, s); snuff t[0]`,
+    // and `g(xs, s) { xs[0] = null; snuff s + s }`, whose sum the runtime makes.
+    let g = apart(
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::abc(Op::LOADNULL, 3, 0, 0),
+            Instr::abc(Op::SETINDEX, 0, 2, 3),
+            Instr::abc(Op::ADD, 4, 1, 1),
+        ],
+        (5, 4),
+    );
+    let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+    // The loop reads the lender and makes a list for it, or it gets a number and nobody
+    // reads it.
+    let of_a_list = [
+        Instr::abc(Op::GETINDEX, 6, 1, 11),
+        Instr::abc(Op::LISTOF, 1, 0, 0),
+    ];
+    let of_a_number = [Instr::abc(Op::NOP, 0, 0, 0), copy(1, 4)];
+    for ([reads, writes], what) in [(of_a_list, "a list"), (of_a_number, "a number")] {
+        let mut main = function(
+            12,
+            3,
+            vec![
+                steps(0, 1),
+                Instr::asbx(Op::LOADINT, 4, 0),
+                Instr::abc(Op::LISTOF, 3, 0, 0),
+                Instr::abc(Op::GETINDEX, 6, 3, 4),
+                copy(3, 1),
+                Instr::asbx(Op::LOADINT, 5, 2),
+                Instr::asbx(Op::LOADINT, 11, 0),
+                Instr::abc(Op::LTJ, 4, 5, 1),
+                Instr::asbx(Op::JMP, 0, 6),
+                steps(1, 1),
+                Instr::abc(Op::GETINDEX, 6, 3, 4),
+                reads,
+                writes,
+                Instr::abc(Op::ADDK, 4, 4, 0),
+                Instr::asbx(Op::LOOP, 0, -8),
+                steps(0, 1),
+                copy(7, 3),
+                Instr::asbx(Op::LOADINT, 3, 0),
+                copy(9, 0),
+                copy(10, 2),
+                Instr::abc(Op::CALLF, 8, 2, 0),
+                Instr::abc(Op::GETINDEX, 6, 7, 3),
+                Instr::abc(Op::RET, 6, 0, 0),
+            ],
+        );
+        main.constants = vec![Constant::Int(1)];
+        main.lists = vec![vec![Operand::Reg(4)]];
+        main.children = vec![g.clone()];
+        main.callees = vec![1];
+        let m = module(main);
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let said = format!("{what}, {mode:?}");
+            let bodies = Bodies::of(&m, mode, &[0, 2]);
+            let v = list_of(ints(&[7, 8]));
+            let mut regs = regs(vec![list_of(vec![v.clone()]), v.clone(), Value::str("a")]);
+            let mut host = Recording {
+                called_at: 9,
+                quick_returns: vec![(1, Some((4, Value::str("aa"))))],
+                watched: Some(v.clone()),
+                ..Recording::default()
+            };
+            let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+            let calls = vec![0, 1];
+            assert_eq!((came.stop, came.calls), (Stop::At(22), calls), "{said}");
+            assert_eq!(regs[6].repr(), "7", "{said}");
+            host.watched = None;
+            is_accounted_for(&v, &regs, 0, &said);
+            // This test has it twice, and whoever holds it for the call.
+            assert_eq!(host.held_at_quick, [3], "{said}");
+        }
     }
 }
 

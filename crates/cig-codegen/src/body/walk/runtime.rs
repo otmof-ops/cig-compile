@@ -82,7 +82,10 @@ impl Walk<'_> {
         }
         let own = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(own).bits() as i64);
-        called::comes_back(b, bits);
+        match stop(pc) == Stop::At(pc) {
+            true => self.leaves_with(b, pc, bits),
+            false => called::comes_back(b, bits),
+        }
     }
 
     /// The context says which call in place the body is in at `pc`, if it is in

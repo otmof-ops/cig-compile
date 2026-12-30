@@ -137,9 +137,10 @@ pub(super) struct Reg {
     /// The list or the map that lies in its place where the value isn't stored, if anybody
     /// knows.
     pub(super) older: Option<Value>,
-    /// What lies in its place where the value isn't stored is something that the register
-    /// had, and owns memory as far as anybody can say. If not, the place may own something
-    /// all the same: a run may have come in from the bytecode, which left it there.
+    /// What lies in its place is something that the register had before it was written over,
+    /// and owns memory as far as anybody can say. The value isn't stored then, or nobody
+    /// reads it. If this isn't so the place may own something all the same: a run may have
+    /// come in from the bytecode, which left it there.
     pub(super) waits: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
@@ -191,10 +192,16 @@ impl Reg {
     pub(super) fn has_something(&self) -> bool {
         self.owns
             && match self.what {
-                What::Dead => !self.is_seldom_left(),
+                What::Dead => self.waits || !self.is_seldom_left(),
                 what if self.stored => what.may_own() && may_own(self.likely),
                 _ => self.waits,
             }
+    }
+
+    /// Whether something waits there that the register had before the value it has now, or
+    /// before the last one it had: the bytecode has written over that.
+    pub(super) fn has_older(&self) -> bool {
+        self.owns && self.waits && (self.what == What::Dead || !self.stored)
     }
 
     /// So it is with a register that nobody reads, and mostly nothing lies there.
@@ -214,6 +221,7 @@ impl Reg {
                     true => self.likely,
                     false => Kinds::ANY,
                 },
+                waits: self.has_older(),
                 ..Reg::LEFT
             },
             false => Reg::DEAD,
@@ -373,6 +381,12 @@ pub(super) struct Picture {
 }
 
 impl Picture {
+    /// The registers whose places have something older than what the bytecode has there.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = u32> + '_ {
+        let all = (0u32..).zip(&self.regs);
+        all.filter(|(_, reg)| reg.has_older()).map(|(r, _)| r)
+    }
+
     /// Whether what register `r` is lent may go when something goes from the place of
     /// register `place`: it was lent from there, or it hangs on what lies there, or nobody
     /// knows.

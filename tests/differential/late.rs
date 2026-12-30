@@ -44,8 +44,9 @@
 //!
 //! - **In a build that counts values** (`--features count-values`) each of
 //!   these runs also leaves as many lists, maps and scopes behind as one on the
-//!   bytecode does. A value that machine code forgets to free changes nothing a
-//!   script prints.
+//!   bytecode does, and has no more at a time ([`super::alive`]). A value that
+//!   machine code forgets to free, or frees too late, changes nothing a script
+//!   prints.
 //!
 //! The rows cannot tell a run whose code came and was never entered from one
 //! that went on in it. So the scripts with a run that counted steps in machine
@@ -59,8 +60,8 @@ use cig_native::format::Section;
 use cig_native::Rule;
 
 use super::{
-    as_a_user_runs_it, canon, copy_tree, engines, generated, journals, native_line, report, run,
-    run_folders, tree, warmed_way, what_warm_said, Case, Outcome, Said, Sandbox, Tally, Tools,
+    alive, as_a_user_runs_it, canon, copy_tree, engines, generated, journals, native_line, report,
+    run, run_folders, tree, warmed_way, what_warm_said, Case, Outcome, Said, Sandbox, Tally, Tools,
     Unit, WarmedWay,
 };
 
@@ -308,7 +309,7 @@ pub fn native_code_comes_at_any_step(
     let (work, home) = (root.join("work"), root.join("home"));
     let stats = root.join("late-stats");
     let recorded = root.join("late.cigprof");
-    let left = root.join("late-left");
+    let values = alive::Counts::under(root);
     let launcher = every(tools, &root.join("late-cherry"));
     // `cig` in this case's sandbox, as a user runs it.
     let cig = || {
@@ -369,20 +370,16 @@ pub fn native_code_comes_at_any_step(
         let kept = root.join("late-home");
         let _ = std::fs::remove_dir_all(&kept);
         std::fs::rename(&home, &kept).expect("the warmed home put aside");
-        // How many values a run left behind, in a build that counts them
-        // (the `count-values` feature): what the bytecode leaves is what a
-        // cycle holds, and native code leaves no more.
-        let alive = || {
-            let text = std::fs::read_to_string(&left).ok()?;
-            text.trim().parse::<i64>().ok()
-        };
         (sandbox.lay_out)();
         copy_tree(&kept, &home).expect("the warmed home put back");
         let mut c = cig();
         as_a_user_runs_it(&mut c, case);
-        c.env("CIG_NATIVE", "0").env("CIG_INTERNAL_LIVE", &left);
+        // How many values the bytecode has and leaves, in a build that counts them:
+        // what it leaves is what a cycle holds.
+        c.env("CIG_NATIVE", "0");
+        values.ask(&mut c);
         run_it(c, None);
-        let by_bytecode = alive();
+        let by_bytecode = values.said();
         assert_eq!(by_bytecode.is_some(), cfg!(feature = "count-values"));
         // A run whose code comes as `at` says it, with these variables set too, and
         // what it said of that.
@@ -394,21 +391,22 @@ pub fn native_code_comes_at_any_step(
             as_a_user_runs_it(&mut c, case);
             c.env("CIG_INTERNAL_NATIVE_AT", at)
                 .env("CIG_INTERNAL_NATIVE_STATS", &stats)
-                .env("CIG_INTERNAL_LIVE", &left)
                 .env_remove("CIG_NATIVE")
                 .envs(with);
+            values.ask(&mut c);
             let (got, engines) = run_it(c, budget);
             let lines = std::fs::read_to_string(&stats).unwrap_or_default();
             let line = match lines.lines().collect::<Vec<_>>()[..] {
                 [one] => native_line(one).filter(|line| line.refused == 0),
                 _ => None,
             };
-            let lost = alive().filter(|n| budget.is_none() && Some(*n) != by_bytecode);
+            // A budget ends a run wherever it is.
+            let kept = match budget {
+                None => alive::wrong(values.said(), by_bytecode),
+                Some(_) => None,
+            };
             let wrong = match (&engines[..], line) {
-                ([on], Some(_)) if on == "vm" && lost.is_some() => Some(format!(
-                    "it leaves {lost:?} lists, maps and scopes behind, and the bytecode {by_bytecode:?}"
-                )),
-                ([on], Some(_)) if on == "vm" => None,
+                ([on], Some(_)) if on == "vm" => kept,
                 (_, None) => Some(format!("not one line with nothing refused: {lines:?}")),
                 _ => Some(format!("its record names the engine {engines:?}")),
             };

@@ -131,9 +131,10 @@ jobs:
   #              five of all these a minute, some twenty builds each, and all seven kinds in one leg
   #              ran into its limit of 60 minutes;
   #   counted    on ubuntu-latest, with a runtime that counts the lists, maps and scopes a run
-  #              leaves behind (`--features count-values`): every script and some programs of each
-  #              kind, with native code that comes while they run. A value that machine code
-  #              forgets to free changes nothing a script prints: only the count says so;
+  #              leaves behind and has at a time (`--features count-values`): every script and some
+  #              programs of each kind, with native code that comes while they run. A value that
+  #              machine code forgets to free, or frees too late, changes nothing a script prints:
+  #              only the counts say so;
   #   fenced     on ubuntu-latest, with a runtime whose freed blocks nobody can touch
   #              (`--features fence-heap`): the corpora, and generated programs in a loop
   #              (`DIFF_LOOPED_RANDOM`). Machine code that reads a list which is gone mostly finds
@@ -334,7 +335,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;

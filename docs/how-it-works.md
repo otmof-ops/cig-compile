@@ -348,6 +348,18 @@ other hold them. Most statements only move values about: out of the middle of
 something, into something else, or away. The generator knows the kind of every
 variable, so that nearly all of them do something.
 
+A **large random mode** (`DIFF_LARGE_RANDOM=<seed>:<count>`) makes programs whose
+variables get lists of a hundred rows from calls, one after the other. They hand them
+on, are written over, and get the next ones. A list that stays a little too long changes
+nothing that a program prints. A build that counts values (`--features count-values`)
+says how many there are at a time, and that is held to the bytecode's number.
+
+A **lenders random mode** (`DIFF_LENDERS_RANDOM=<seed>:<count>`) makes programs whose
+variables are copies of each other, of arguments, and of what a field or an item has.
+Functions take a value out of a field while a variable has it still, errors are caught in
+between, and a loop leaves some of the variables as they were in front of it. Only `len`
+and `==` look at a value before the end, since machine code does these by itself.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from

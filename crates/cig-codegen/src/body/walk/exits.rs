@@ -8,6 +8,8 @@ use super::*;
 impl Walk<'_> {
     pub(super) fn leave_at_last(&mut self, b: &mut Builder) {
         self.leaves = true;
+        let waiting = self.exits.iter().flat_map(|exit| exit.picture.waiting());
+        self.waiting = waiting.collect();
         while let Some(exit) = self.exits.pop() {
             if self.is_too_long(b) {
                 self.broken = Some(TOO_LONG.to_string());
@@ -27,6 +29,38 @@ impl Walk<'_> {
             }
             self.stops(b, Stop::At, exit.pc);
         }
+        for (older, end) in std::mem::take(&mut self.tails) {
+            b.switch_to_block(end);
+            self.give_up(b, &older);
+            let stop = b.use_var(self.stop);
+            called::comes_back(b, stop);
+        }
+    }
+
+    /// The body comes back with `stop`, and the bytecode goes on at `pc`. That has written
+    /// over what waits in the place of a register that nobody reads, and may call something
+    /// next. So this goes here, as it does in front of a call ([`Walk::makes_way`]).
+    /// Whatever is read has a holder of its own by now.
+    ///
+    /// The ways out that let go of the same registers have one end. So each does it for all
+    /// that nobody reads where it goes, and that wait on some way out.
+    pub(super) fn leaves_with(&mut self, b: &mut Builder, pc: u32, stop: Value) {
+        // A call in place finds what it was lent where it has its arguments.
+        let given = self.g.one.map_or(&[][..], |one| one.due(pc));
+        let is_left = |r: &u32| !self.is_live(pc, *r) && given.iter().all(|lent| lent.to != *r);
+        let mut older: BTreeSet<u32> = self.picture.waiting().filter(is_left).collect();
+        if older.is_empty() {
+            return called::comes_back(b, stop);
+        }
+        older.extend(self.waiting.iter().copied().filter(is_left));
+        let older: Vec<u32> = older.into_iter().collect();
+        b.def_var(self.stop, stop);
+        let end = *self.tails.entry(older).or_insert_with(|| {
+            let end = b.create_block();
+            b.set_cold_block(end);
+            end
+        });
+        b.ins().jump(end, &[]);
     }
 
     /// The runtime counts this way out.

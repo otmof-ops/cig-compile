@@ -26,6 +26,10 @@ impl Walk<'_> {
         let mut reads: BTreeSet<u32> = BTreeSet::new();
         // The registers that a turn makes something for.
         let mut anew: BTreeSet<u32> = BTreeSet::new();
+        // And those that it writes more than once: what the first one put there may wait
+        // behind the last one. So may what a register had in front of the loop, once a turn
+        // has written it.
+        let mut twice: BTreeSet<u32> = BTreeSet::new();
         if turns {
             for d in self.turn(pc) {
                 let its = typed::writes(d);
@@ -38,6 +42,9 @@ impl Walk<'_> {
                     anew.insert(d.a + 1);
                 }
                 for (r, _) in its.regs {
+                    if writes.contains_key(&r) {
+                        twice.insert(r);
+                    }
                     let all = writes.entry(r).or_default();
                     *all = all.or(written_by(self.g, d, r));
                 }
@@ -58,8 +65,9 @@ impl Walk<'_> {
         // first one's, whatever the guesses say of the others.
         let mut same: Vec<(What, What, Kept)> = Vec::new();
         let mut regs = Vec::with_capacity(self.picture.regs.len());
-        // The registers that nobody reads, and whose places may own something.
-        let mut left: Vec<(u32, bool)> = Vec::new();
+        // The registers that nobody reads, and whose places may own something; whether a
+        // turn may put that there; and whether it writes the register at all.
+        let mut left: Vec<(u32, bool, bool)> = Vec::new();
         for r in 0..self.picture.regs.len() as u32 {
             if self.is_shared(r) {
                 regs.push((Reg::found(Kinds::ANY), Kept::Frame));
@@ -90,7 +98,7 @@ impl Walk<'_> {
                 }
                 let later = is_written && (written == Kinds::default() || may_own(written));
                 if owns || later {
-                    left.push((r, later));
+                    left.push((r, later, is_written));
                 }
                 regs.push((Reg::DEAD, Kept::Frame));
                 continue;
@@ -167,14 +175,16 @@ impl Walk<'_> {
             }
             let stored =
                 what == What::Unseen || all().all(|reg| reg.stored) && !(turns && is_written);
-            // The VM's way has the value itself there, and that is read again.
-            let is_there = what.may_own() && ways.iter().any(|way| way.unseen);
-            let owns = match (stored, turns && what.may_own() || is_there) {
+            // The VM's way has the value itself there, and that is read again. So may any that
+            // comes to a loop aside, or from further down in it, where an error is caught.
+            let comes_home = turns || ways.iter().any(|way| way.unseen);
+            let is_there = what.may_own() && comes_home;
+            let owns = match (stored, is_there) {
                 (true, _) => what.may_own(),
                 (_, true) => true,
                 _ => owns,
             };
-            // What some were lent for good, others have in its own place, as the VM's way has.
+            // What some were lent for good, others have in its own place, as those have.
             let own_place = |reg: Reg| reg.stored || [By::Always, By::Place(r)].contains(&reg.by);
             let by = match !is_written {
                 true if all().all(|reg| reg.by == first.by) => match first.by {
@@ -184,8 +194,9 @@ impl Walk<'_> {
                 true if all().all(own_place) => By::Place(r),
                 _ => By::Nobody,
             };
-            // A turn may leave there what it has put into the register.
-            let put_there = turns && is_written && may_own(written);
+            // A turn may leave there what it has put into the register, of whatever kind that
+            // is if nobody knows.
+            let put_there = is_written && (written == Kinds::default() || may_own(written));
             let reg = Reg {
                 what,
                 stored,
@@ -211,7 +222,7 @@ impl Walk<'_> {
         // its end, it would come and go in heaps, which costs a heap more.
         let lent = turns && regs.iter().any(|(reg, _): &(Reg, Kept)| reg.may_lose_it());
         let is_plain: Vec<bool> = regs.iter().map(|(reg, _)| !reg.what.may_own()).collect();
-        for (r, later) in left {
+        for (r, later, is_written) in left {
             let is_left = |way: &&Way| way.picture.regs[r as usize].is_left();
             let lends = |way: &Way| self.lends(&way.picture, pc, r, &is_plain);
             let stays = lent || anew.contains(&r);
@@ -224,8 +235,13 @@ impl Walk<'_> {
                     true => Kinds::ANY,
                     false => Kinds::NULL,
                 };
+                let is_older = |way: &&Way| way.picture.regs[r as usize].has_older();
+                let has_something = |way: &&Way| way.picture.regs[r as usize].has_something();
                 regs[r as usize].0 = Reg {
                     likely,
+                    waits: later && twice.contains(&r)
+                        || is_written && own.iter().any(has_something)
+                        || own.iter().any(is_older),
                     ..Reg::LEFT
                 };
             }
@@ -612,7 +628,12 @@ impl Walk<'_> {
                     gives.extend([(*tag, t), (*bits, v)]);
                 }
             }
-            if want.stored && want.what != What::Dead {
+            // What the head says is lent for good, or by its own place, has to be so on this way
+            // too: it may be one that the head wasn't made of.
+            let is_kept = |reg: &Reg| [By::Always, By::Place(r)].contains(&reg.by);
+            let now = &self.picture.regs[r as usize];
+            let is_lost = want.is_lent() && is_kept(want) && now.is_lent() && !is_kept(now);
+            if want.stored && want.what != What::Dead || is_lost {
                 self.store(b, pc, r);
             }
             if self.picture.is_over {

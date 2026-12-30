@@ -6,6 +6,7 @@
 
 use cigscript::cig_bytecode::module::RESERVED_U32;
 
+use super::holders::DEEP;
 use super::*;
 
 /// An argument as a call hands it over.
@@ -69,12 +70,28 @@ impl Walk<'_> {
     /// Whether whoever lends this register's value lets go of nothing while a function
     /// runs that was called from here, whose registers begin behind `below`, and none of
     /// what the result takes the place of.
-    fn is_lent_for(&self, d: &DecodedInstr, reg: &Reg, below: u32) -> bool {
-        match reg.by {
-            By::Always => true,
-            By::Place(q) => q < below && q != d.a,
-            _ => false,
+    ///
+    /// Who lends it was said where the register got it, and may be so no longer. The place it
+    /// was lent from has something else by now, and what holds the value is its own place, or
+    /// another map that the function may write to. The bytecode brings it home too where it
+    /// comes into a loop. So that place's register has to have this very value still, and to
+    /// have it there.
+    pub(super) fn is_lent_for(&self, d: &DecodedInstr, reg: &Reg, below: u32) -> bool {
+        let mut by = reg.by;
+        for _ in 0..DEEP {
+            let By::Place(q) = by else {
+                return by == By::Always;
+            };
+            let lender = &self.picture.regs[q as usize];
+            if q >= below || q == d.a || lender.what != reg.what {
+                return false;
+            }
+            if lender.stored || lender.by == By::Place(q) {
+                return true;
+            }
+            by = lender.by;
         }
+        false
     }
 
     /// The registers with the functions of the calls in place that the instruction at `pc`
@@ -101,7 +118,9 @@ impl Walk<'_> {
     /// The call `d` is about to be made, of a function whose registers begin behind
     /// `below`, with these arguments. Nobody looks at this one's frame while that one runs
     /// well, so there only goes to its place what the called one could take from somebody:
-    /// a value that is read again and is lent by a field, an item or nobody knows whom.
+    /// a value that is read again and is lent by a field, an item or nobody knows whom. So is
+    /// one that a call in place around this one was lent: where the called function raises, the
+    /// runtime makes a frame of that call and reads it.
     ///
     /// The first arguments are handed over in registers of the machine's, and are lent for
     /// as long as the call takes. One that would have no holder until then the call holds
@@ -130,7 +149,8 @@ impl Walk<'_> {
         let due = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
             let may_go = reg.is_lent() && *r != d.a && !self.is_lent_for(d, reg, below);
-            there.contains(r) || may_go && self.is_live(next, *r)
+            let is_read = self.is_live(next, *r) || self.due.contains(&(pc, *r));
+            there.contains(r) || may_go && is_read
         };
         let due: Vec<u32> = (0..below.saturating_add(1).min(self.g.flow.reg_count))
             .filter(due)
@@ -797,7 +817,9 @@ impl Walk<'_> {
     fn is_whole_behind(&mut self, b: &mut Builder, d: &DecodedInstr, call: &Calling) {
         let result = &mut self.picture.regs[d.a as usize];
         *result = result.or_another();
-        let read = self.read_behind(d);
+        // What a call in place around this one was lent, and nobody reads again, may be gone.
+        let mut read = self.read_behind(d);
+        read.retain(|r| self.is_live(d.pc + d.width, *r));
         let is_lost = |r: &&u32| {
             let reg = &self.picture.regs[**r as usize];
             reg.what == What::Dead || reg.is_lent() && !self.is_lent_for(d, reg, call.below)

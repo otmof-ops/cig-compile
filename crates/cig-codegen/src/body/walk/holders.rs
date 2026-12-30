@@ -8,7 +8,7 @@ use super::*;
 
 /// How far back the way to a value is followed. Two maps may hold each other, and nobody goes
 /// round for ever.
-const DEEP: usize = 8;
+pub(super) const DEEP: usize = 8;
 
 impl Walk<'_> {
     /// Register `r` is about to have another value. If it had a function that runs in
@@ -587,16 +587,17 @@ impl Walk<'_> {
             if reg.counted || !reg.has_something() {
                 continue;
             }
-            // What nobody has written over yet a loop's turns leave to each other.
-            let is_older = !reg.stored && reg.what != What::Dead;
-            if r == d.a && !reads_it {
+            // What a register had that nobody has written over is there for the bytecode too.
+            let is_older = reg.has_older();
+            if r == d.a && !reads_it || is_older && !self.is_live(d.pc, r) {
                 self.goes_from(b, d.pc, r, self.is_made(r));
                 self.picture.regs[r as usize] = Reg::DEAD;
-            } else if is_older && !self.picture.may_go_from(r, r) {
+            } else if is_older && reg.by != By::Place(r) && self.is_lent_for(d, &reg, below) {
                 self.goes_from(b, d.pc, r, false);
                 self.picture.regs[r as usize].older = None;
-            } else if is_older && self.is_live(d.pc, r) {
-                // It may be all that holds the register's own value.
+            } else if is_older {
+                // What lies there may as well be the register's own value, and nobody else
+                // have it, whoever was said to lend it.
                 self.store(b, d.pc, r);
             }
         }
@@ -739,9 +740,9 @@ impl Walk<'_> {
     /// their places, and what lay there goes. The `others` have a holder less again.
     ///
     /// Where a value's own holder is gone by then, it is kept too, if the code goes on taking
-    /// the register's place for one that may own something: it can as well be this. Otherwise
-    /// the body leaves at `next`. Taking the first of a linked list comes here each time:
-    /// `v = s.head.value; s.head = s.head.next`, and all that held `v` was the node.
+    /// the place of a register that has it for one that may own something: it can as well be
+    /// this. Otherwise the body leaves at `next`. Taking the first of a linked list comes here
+    /// each time: `v = s.head.value; s.head = s.head.next`, and all that held `v` was the node.
     fn give_back(&mut self, b: &mut Builder, next: u32, keep: &[u32], others: Vec<What>) {
         for r in keep {
             if self.picture.regs[*r as usize].owns {
@@ -749,16 +750,25 @@ impl Walk<'_> {
             }
             self.write(b, *r);
         }
-        let mut gone = None;
-        for what in others {
-            self.one_less(b, what, &mut gone);
-        }
-        let Some(gone) = gone else { return };
         let owns = |r: &u32| self.picture.regs[*r as usize].owns;
         let homes: Vec<u32> = self.all_lent(next).into_iter().filter(owns).collect();
-        if homes.is_empty() {
-            return self.leave_if(b, gone, next, true);
+        let is_theirs = |w: &Self, what: &What| {
+            let mut all = homes.iter().map(|r| w.picture.regs[*r as usize].what);
+            all.any(|its| its == *what)
+        };
+        let (theirs, rest): (Vec<What>, Vec<What>) =
+            (others.into_iter()).partition(|what| is_theirs(self, what));
+        let (mut gone, mut lost) = (None, None);
+        for what in theirs {
+            self.one_less(b, what, &mut gone);
         }
+        for what in rest {
+            self.one_less(b, what, &mut lost);
+        }
+        if let Some(lost) = lost {
+            self.leave_if(b, lost, next, true);
+        }
+        let Some(gone) = gone else { return };
         let (kept, on) = (b.create_block(), b.create_block());
         b.set_cold_block(kept);
         b.set_cold_block(on);
