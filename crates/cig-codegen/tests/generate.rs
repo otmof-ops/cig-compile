@@ -776,17 +776,37 @@ pull lent_round(items, n) {
 exhale lent_round([4.0, 0.5], 31)
 "#;
 
+/// A loop whose counter was taken for something else on the way in. The loop's end can't
+/// count it then, and is made all the same, with its ways out.
+const COUNTED_WRONG: &str = r#"
+pull counted_wrong(all, o, n) {
+  roll seen = []
+  for i in 0..n {
+    stick p = all[i % len(all)]
+    try { seen.push(o.swap(i, i)) } ashtray e { seen.push(e.message) }
+    o = p
+  }
+  snuff seen
+}
+exhale counted_wrong([{swap: pack(a, b) => a + b}], {swap: 1}, 4)
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
-/// ends there. Made to its end, it brings what the next block has no room for.
+/// ends there. Made to its end, it brings what the next block has no room for, and has ways
+/// out that miss a register.
 #[test]
 fn a_function_has_its_body_however_wrong_the_analysis_is() {
     let made = |lowered: &cigscript::lower::Lowered| {
         let mode = cig_codegen::Mode::WalkedAudited;
         cig_codegen::script_section(lowered, Arch::X86_64, cig_codegen::Rule::Every, mode)
     };
-    for (name, src) in [("asked_twice", ASKED_TWICE), ("lent_round", LENT_ROUND)] {
+    for (name, src) in [
+        ("asked_twice", ASKED_TWICE),
+        ("lent_round", LENT_ROUND),
+        ("counted_wrong", COUNTED_WRONG),
+    ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
         let right = made(&lowered).expect("made").section.to_bytes();

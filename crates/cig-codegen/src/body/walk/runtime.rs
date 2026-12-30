@@ -14,6 +14,14 @@ impl Walk<'_> {
         b.ins().load(gives, ctx, CTX_LEFT)
     }
 
+    /// There is no body: a run that came here would go wrong. Where none does, that is no
+    /// reason ([`Picture::is_over`]).
+    fn refuses(&mut self, why: String) {
+        if !self.picture.is_over {
+            self.broken = Some(why);
+        }
+    }
+
     /// Everything the runtime may look at is as the bytecode would have it at
     /// `pc`: the registers that are read again, and the steps.
     pub(super) fn whole(&mut self, b: &mut Builder, pc: u32) {
@@ -28,7 +36,8 @@ impl Walk<'_> {
             .iter()
             .find(|r| self.picture.regs[**r as usize].what == What::Dead)
         {
-            self.broken = Some(format!("R{r} is read from {pc} on, and nowhere"));
+            let r = *r;
+            self.refuses(format!("R{r} is read from {pc} on, and nowhere"));
         }
         self.store_all(b, pc, read);
         let ctx = b.use_var(self.ctx);
@@ -123,7 +132,7 @@ impl Walk<'_> {
             let has = &self.picture.regs[lent.to as usize];
             if has.what == What::Dead || !has.stored {
                 let r = lent.to;
-                self.broken = Some(format!("the runtime reads R{r} at {from}, which was lent"));
+                self.refuses(format!("the runtime reads R{r} at {from}, which was lent"));
             }
         }
     }
@@ -140,7 +149,7 @@ impl Walk<'_> {
                 what => what,
             };
             if what == What::Dead {
-                self.broken = Some(format!("what R{} lent is gone at {pc}", lent.from));
+                self.refuses(format!("what R{} lent is gone at {pc}", lent.from));
                 continue;
             }
             let to = &mut self.picture.regs[lent.to as usize];
