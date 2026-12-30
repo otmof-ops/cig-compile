@@ -83,3 +83,91 @@ exhale by_a_value(counts_up, list, 7), by_a_value(keeps, list, 7)
 for i in 0..5 {
   exhale without_a_loop(list)
 }
+
+# The function that the runtime calls has few registers and calls one with many, which is machine code and lies over what
+# was left above. It keeps lists in its own registers, and writes them there without a look at what a place had.
+pull keeps_lists(a, b, c, d, e, f) {
+  roll m1 = [a, b]
+  roll m2 = [c, d]
+  roll m3 = [e, f]
+  roll m4 = [m1, m2]
+  roll s = 0
+  for i in 0..2 {
+    s = s + a + e + f
+    m1.push(i)
+    m2.push(s)
+    m3.push(m1[0])
+    m4.push(m3[1])
+  }
+  snuff s + len(m1) + len(m2) + len(m3) + len(m4)
+}
+pull calls_on(x, l) {
+  roll n = x
+  stick up = pack(by) { n = n + by }
+  up(1)
+  stick t = keeps_lists(n, 1, 2, 3, 4, 5)
+  snuff t + len(l) + keeps_lists(1, n, 2, 3, 4, 5)
+}
+pull after_10(l) {
+  roll v0 = l[0]
+  roll v1 = l[1]
+  roll v2 = l[2]
+  roll v3 = l[0]
+  roll v4 = l[1]
+  roll v5 = l[2]
+  roll v6 = l[0]
+  roll v7 = l[1]
+  roll v8 = l[2]
+  roll v9 = l[0]
+  roll got = l.slice(0, 3)
+  got.push([v9, v0])
+  snuff got
+}
+pull after_13(l) {
+  roll v0 = l[0]
+  roll v1 = l[1]
+  roll v2 = l[2]
+  roll v3 = l[0]
+  roll v4 = l[1]
+  roll v5 = l[2]
+  roll v6 = l[0]
+  roll v7 = l[1]
+  roll v8 = l[2]
+  roll v9 = l[0]
+  roll v10 = l[1]
+  roll v11 = l[2]
+  roll v12 = l[0]
+  roll got = l.slice(0, 3)
+  got.push([v12, v0])
+  snuff got
+}
+pull after_16(l) {
+  roll v0 = l[0]
+  roll v1 = l[1]
+  roll v2 = l[2]
+  roll v3 = l[0]
+  roll v4 = l[1]
+  roll v5 = l[2]
+  roll v6 = l[0]
+  roll v7 = l[1]
+  roll v8 = l[2]
+  roll v9 = l[0]
+  roll v10 = l[1]
+  roll v11 = l[2]
+  roll v12 = l[0]
+  roll v13 = l[1]
+  roll v14 = l[2]
+  roll v15 = l[0]
+  roll got = l.slice(0, 3)
+  got.push([v15, v0])
+  snuff got
+}
+pull further_on(l, n) {
+  roll all = 0
+  for i in 0..n { all = all + calls_on(i, after_10(l)) }
+  for i in 0..n { all = all + calls_on(i, after_13(l)) }
+  for i in 0..n { all = all + calls_on(i, after_16(l)) }
+  snuff all
+}
+exhale further_on([[1], [2], [3], 4], 30)
+exhale further_on(["a", "b", "c"], 30)
