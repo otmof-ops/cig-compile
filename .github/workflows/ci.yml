@@ -88,7 +88,7 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "objects", "cigar")}),
+                   ({os: ., part: ("scripts", "walk", "generated", "typed", "calls", "placed", "objects", "cigar")}),
                    (select(. == "ubuntu-latest") | {os: ., part: ("counted", "fenced")})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
@@ -111,6 +111,10 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
+  #   walk       on both Linux systems the scripts of `corpus/walk`, which `scripts` leaves out
+  #              there (`DIFF_WITHOUT`): its seventy made what machine code reads and holds hard
+  #              to get right, many of them walk large lists, and with them `scripts` took 55
+  #              minutes and then ran into its limit of 60;
   #   checks     on both Linux systems what `scripts` does ahead of the suite elsewhere (together
   #              they took one runner past its limit of 40 minutes), and on ubuntu-latest what
   #              holds the suite itself;
@@ -318,7 +322,8 @@ jobs:
         run: |
           features=()
           case "$PART" in
-            scripts) ;;
+            scripts) if [ "$RUNNER_OS" = Linux ]; then export DIFF_WITHOUT=corpus/walk/; fi ;;
+            walk) export DIFF_FILTER=corpus/walk/ ;;
             generated)
               export DIFF_FILTER=random/ DIFF_RANDOM=1:100
               if [ "$RUNNER_OS" = macOS ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
@@ -425,6 +430,7 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
           }
           case "$PART" in
+            walk) compared tests/corpus/walk 60 ;;
             generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;

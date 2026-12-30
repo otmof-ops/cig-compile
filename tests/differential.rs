@@ -8,7 +8,8 @@
 //!
 //! `CIGSCRIPT_SRC` names the checkout (the version cigcompile pins; checked).
 //! The interpreter is this build's `cig-runtime`: `cig` of that version.
-//! `DIFF_FILTER=<text>` runs only the cases whose name holds it. A run that
+//! `DIFF_FILTER=<text>` runs only the cases whose name holds it, and
+//! `DIFF_WITHOUT=<text>` leaves those out: another job has them. A run that
 //! compares nothing fails, whatever left it nothing to compare.
 //! Without `CIGSCRIPT_SRC` the suite says so and passes: CI always sets it.
 //! `DIFF_AS=cigar` builds each script as a mild `.cigar` file (the same text,
@@ -856,11 +857,14 @@ fn suite() {
         }
     }
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
+    let without = std::env::var("DIFF_WITHOUT").unwrap_or_default();
+    let is_asked_for =
+        |name: &str| name.contains(&filter) && (without.is_empty() || !name.contains(&without));
     // Every job, in the order the log shows them: a job's number in this
     // list is its place in the log, however many are compared at once.
     let mut jobs: Vec<Job> = all_cases(&src)
         .into_iter()
-        .filter(|c| c.script.contains(&filter))
+        .filter(|c| is_asked_for(&c.script))
         .map(Job::Case)
         .collect();
     if "explain pages".contains(filter.as_str()) {
@@ -870,7 +874,7 @@ fn suite() {
     // edges and their overflows, text past ASCII.
     for (name, text) in gen::edges() {
         let case = edge_case(name, &text);
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -879,7 +883,7 @@ fn suite() {
     // 13,000-line program to parity; `cig run` vs the program holds the
     // live entry points (--version, help, toolchains --markdown).
     for case in real_world::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -889,7 +893,7 @@ fn suite() {
     // Stage `c` is one more value in `programs` later; the comparison
     // loop already reads each `(stage, path)` row it finds.
     for case in typed::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -898,7 +902,7 @@ fn suite() {
     called::no_script_is_left_out(&own.collect());
     // Small functions called from loops, an edge a script ([`called`]).
     for case in called::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -907,7 +911,7 @@ fn suite() {
     // versus `0.0`. Both sides run each one.
     for (name, text) in gen::typed_edges() {
         let case = edge_case(&format!("typed-{name}"), &text);
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -1088,7 +1092,7 @@ fn suite() {
         });
         let written = programs_left_to_warm_themselves(&src);
         for case in written.into_iter().chain(made.into_iter().flatten()) {
-            if case.script.contains(&filter) {
+            if is_asked_for(&case.script) {
                 jobs.push(Job::LeftAlone(case));
             }
         }
@@ -1110,7 +1114,9 @@ fn suite() {
     // run in which nothing differs because nothing was compared.
     if tally.passed == 0 && tally.failed.is_empty() {
         tally.failed.push(if tally.skipped.is_empty() {
-            format!("nothing was compared: no case's name holds {filter:?} (DIFF_FILTER)")
+            format!(
+                "nothing was compared: no case's name holds {filter:?} (DIFF_FILTER) and not {without:?} (DIFF_WITHOUT)"
+            )
         } else {
             format!(
                 "nothing was compared: all {} cases were skipped",
