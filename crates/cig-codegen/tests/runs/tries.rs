@@ -5,6 +5,7 @@
 //! the catch and comes into the body there. So the frame has to be whole for the catch, and
 //! the body begins there with nothing but what lies in it.
 
+use super::called::{regs, sum, Bodies, Room, PLENTY};
 use super::*;
 use cigscript::cig_bytecode::module::{HandlerEntry, RESERVED_U32};
 
@@ -179,5 +180,109 @@ fn an_error_in_a_call_in_place_comes_to_the_try_around_it() {
         // This one, the function's register, and the call's argument, which the bytecode goes
         // on with in there.
         assert_eq!(holders(&xs), 3, "{mode:?}");
+    }
+}
+
+/// `x = 1; t = 7; try { x = a + 1; t = f(a, b); x = 5 } ashtray e { return [READ, e] }
+/// return [t]`, where `a`, `b`, `x`, `e` and `t` are the first five registers, and `f` adds
+/// them up.
+fn calls(read: u16) -> Module {
+    let mut main = function(
+        7,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::LOADINT, 4, 7),
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::ADDK, 2, 0, 0),
+            Instr::abc(Op::MOV, 5, 0, 0),
+            Instr::abc(Op::MOV, 6, 1, 0),
+            Instr::abc(Op::CALLF, 4, 2, 0), // pc 6
+            Instr::asbx(Op::LOADINT, 2, 5),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::JMP, 0, 2),
+            Instr::abc(Op::LISTOF, 5, 0, 0), // pc 10, the catch
+            Instr::abc(Op::RET, 5, 0, 0),
+            Instr::abc(Op::LISTOF, 5, 1, 0),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    let list = |regs: &[u16]| regs.iter().map(|r| Operand::Reg(*r)).collect();
+    main.constants = vec![Constant::Int(1)];
+    main.lists = vec![list(&[read, 3]), list(&[4])];
+    main.handlers = vec![HandlerEntry {
+        pc_start: 3,
+        pc_end: 9,
+        handler_pc: 10,
+        catch_reg: 3,
+        finally_pc: RESERVED_U32,
+    }];
+    main.children = vec![sum()];
+    main.callees = vec![1];
+    module(main)
+}
+
+/// A body that calls another one writes nothing to its frame for it. Where that one goes wrong
+/// the frame gets what the catch reads.
+#[test]
+fn a_catch_finds_what_was_written_before_a_call_that_went_wrong() {
+    let m = calls(2);
+    for mode in MODES {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let own = || regs(vec![Value::Int(7), Value::Int(2)]);
+        // It goes well.
+        let mut its = own();
+        let mut host = Recording {
+            run_returns: vec![Stop::At(3), Stop::At(9)],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::At(13), vec![0, 1]),
+            "{said}"
+        );
+        assert_eq!(its[5].repr(), "[9]", "{said}");
+        // The budget ends at the function's first step, and the runtime says so.
+        let mut its = own();
+        let mut host = Recording {
+            run_returns: vec![Stop::At(3)],
+            carry_returns: vec![(Stop::Raised(6), None)],
+            ..Recording::default()
+        };
+        let none = Room { steps: 0, ..PLENTY };
+        let came = bodies.enter(0, &mut its, none, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::Raised(6), vec![0, 1]),
+            "{said}"
+        );
+        assert_eq!(host.carry_calls, [(Stop::At(0), 1)], "{said}");
+        assert_eq!(its[2].repr(), "8", "{said}: `x` is the new one");
+    }
+}
+
+/// The lowering lets no catch read what the register of a call's result had before. If one
+/// does the runtime makes the call, with the frame whole.
+#[test]
+fn a_call_whose_register_a_catch_reads_is_the_runtimes() {
+    let m = calls(4);
+    for mode in MODES {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let mut its = regs(vec![Value::Int(7), Value::Int(2)]);
+        let mut host = Recording {
+            run_returns: vec![Stop::At(3), Stop::Raised(6)],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::Raised(6), vec![0, 0]),
+            "{said}"
+        );
+        assert_eq!(host.run_calls, [(2, 3), (6, 7)], "{said}");
+        assert_eq!(its[4].repr(), "7", "{said}: `t` is the old one");
     }
 }

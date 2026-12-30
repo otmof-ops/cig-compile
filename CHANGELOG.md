@@ -5,6 +5,15 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a call is given is lent** (otmof-ops/cig-script#388; decision 0038). A caller
+  wrote each argument into the frame of the function it called and counted a holder for
+  it, and the function loaded it there again and let go of it. The first four come in
+  registers of the machine's now. The caller holds them for as long as the call takes,
+  and the function counts one only where it keeps it. Nine programs of Are We Fast Yet
+  take 0.925 of the cycles they took in the mean (List 0.80, Permute 0.87, CD 0.89),
+  and machine code is 1.15 times as large.
+- **A loop takes a number in two kinds** (#388, decision 0038). `half = n / 2` with an odd
+  `n` in front of a loop left the machine code for the whole loop.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called

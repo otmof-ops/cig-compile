@@ -9,7 +9,8 @@
 
 use super::*;
 use cig_native::frames::IN_PLACE;
-use cig_native::{block, value, Frame};
+use cig_native::layout::{returned, ARGUMENTS, REFUSED};
+use cig_native::{block, value, Frame, Record};
 use std::rc::Rc;
 
 /// The modes in which a body makes its calls.
@@ -69,6 +70,48 @@ impl Bodies {
     ) -> Came {
         let at = self.rows[0].resumes.iter().position(|p| *p == pc);
         let at = at.unwrap_or_else(|| panic!("pc {pc} of {:?}", self.rows[0].resumes));
+        let (mut ctx, _records) = self.context(regs, room, host);
+        let own = ctx.top;
+        let stop = self.code.enter(0, at as u32, &mut ctx, host);
+        assert_eq!(ctx.top, own, "the body stands at its own record");
+        let calls = self.rows.iter().map(|row| row.func as usize);
+        Came {
+            stop: stop.expect("a body and a resume point it has"),
+            steps: ctx.steps_left,
+            nest: ctx.nest,
+            calls: calls.map(|func| self.functions.take_calls(func)).collect(),
+        }
+    }
+
+    /// Call function `func` as the runtime does, on a record of the runtime's own: what
+    /// the body gives back, and what the function gave.
+    pub(super) fn call(
+        &self,
+        (func, closure): (u32, Option<*const u8>),
+        args: &[Value; ARGUMENTS],
+        (regs, room): (&mut [Value], Room),
+        host: &mut Recording,
+    ) -> (u64, Value) {
+        let (mut ctx, _records) = self.context(regs, room, host);
+        let own = ctx.top;
+        let body = self.rows.iter().position(|row| row.func == func);
+        let (body, on) = (body.expect("its body"), Record::Ours(closure));
+        let mut gave = Value::Null;
+        let what = self
+            .code
+            .enter_called(body, on, (args, &mut gave), &mut ctx, host);
+        assert_eq!(ctx.top, own, "the runtime's record is on top again");
+        (what.expect("a body"), gave)
+    }
+
+    /// The context that a run on `regs` finds, and its records: the runtime's own is the
+    /// first.
+    fn context(
+        &self,
+        regs: &mut [Value],
+        room: Room,
+        host: &mut Recording,
+    ) -> (Context, Vec<Frame>) {
         let mut ctx = Context::new(room.steps, room.calls as i64);
         ctx.frame = regs.as_mut_ptr().cast();
         ctx.regs_end = regs[..room.regs].as_ptr_range().end.cast();
@@ -85,18 +128,10 @@ impl Bodies {
         ctx.functions = self.functions.first();
         let mut records = vec![Frame::default(); 1 + room.calls];
         records[0].marks = HERE;
-        let records = records.as_mut_ptr_range();
-        (ctx.top, ctx.top_end) = (records.start, records.end);
+        let all = records.as_mut_ptr_range();
+        (ctx.top, ctx.top_end) = (all.start, all.end);
         host.own = Some((ctx.top, ctx.frame));
-        let stop = self.code.enter(0, at as u32, &mut ctx, host);
-        assert_eq!(ctx.top, records.start, "the body stands at its own record");
-        let calls = self.rows.iter().map(|row| row.func as usize);
-        Came {
-            stop: stop.expect("a body and a resume point it has"),
-            steps: ctx.steps_left,
-            nest: ctx.nest,
-            calls: calls.map(|func| self.functions.take_calls(func)).collect(),
-        }
+        (ctx, records)
     }
 }
 
@@ -158,7 +193,7 @@ pub(super) fn regs(own: Vec<Value>) -> Vec<Value> {
 }
 
 /// None of these registers holds a list: what a call leaves above its result.
-fn have_nothing(regs: &[Value], said: &str) {
+pub(super) fn have_nothing(regs: &[Value], said: &str) {
     for (r, v) in regs.iter().enumerate() {
         assert!(!matches!(v, Value::List(_)), "{said}: {r}: {}", v.repr());
     }
@@ -754,8 +789,10 @@ fn a_caller_finds_its_registers_where_the_call_left_them() {
         };
         let came = bodies.enter(0, &mut its, PLENTY, &mut host);
         assert_eq!((came.stop, came.calls), (Stop::At(5), vec![0, 1]));
+        // A body made from a picture knows that nobody reads the result.
+        let result = if is_walked(mode) { "null" } else { "\"ab\"" };
         let there = [2, 3, 6].map(|r: usize| host.moves_to[r].repr());
-        assert_eq!(there, ["21", "\"ab\"", "42"], "{mode:?}");
+        assert_eq!(there, ["21", result, "42"], "{mode:?}");
         assert!(
             its.iter().all(Value::is_null),
             "{mode:?}: nobody wrote here"
@@ -808,6 +845,124 @@ fn a_return_lets_go_of_what_the_callers_register_held() {
                 |v: &Value| holders(v) - its[..2].iter().filter(|r| r.repr() == v.repr()).count();
             assert_eq!((of(&x), of(&y)), (2, 1), "{said}");
             have_nothing(&its[3..], &said);
+        }
+    }
+}
+
+/// `f(x, y) { snuff y }`, as the runtime calls it: on the record that the runtime has, with
+/// the arguments in no register. They stay the runtime's, and what the function gives has a
+/// holder more. Where there is no room nothing is done.
+#[test]
+fn the_runtime_lends_a_body_what_it_calls_it_with() {
+    let m = calls_once(apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1)));
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let (x, y) = (list_of(ints(&[1])), list_of(ints(&[2])));
+        let args = [x.clone(), y.clone(), Value::Null, Value::Null];
+        let mut host = Recording::default();
+        let mut regs = regs(Vec::new());
+        let small = Room { regs: 3, ..PLENTY };
+        let (what, gave) = bodies.call((1, None), &args, (&mut regs, small), &mut host);
+        assert_eq!((what, gave.repr()), (REFUSED, "null".into()), "{said}");
+        let (what, gave) = bodies.call((1, None), &args, (&mut regs, PLENTY), &mut host);
+        assert_eq!(returned(what), Some(value::LIST), "{said}");
+        assert_eq!(gave.repr(), "[2]", "{said}");
+        // This test, the arguments and what came back.
+        assert_eq!((holders(&x), holders(&y)), (2, 3), "{said}");
+        have_nothing(&regs, &said);
+        assert_eq!(bodies.functions.take_calls(1), 1, "{said}");
+        was_left_alone(&host, &said);
+    }
+}
+
+/// A body that every call gives two numbers is called with a text. One that is made from a
+/// picture refuses it, and where the runtime comes in at the first instruction after that it
+/// stops there, on a guess. The older ones take what comes.
+#[test]
+fn a_body_refuses_what_no_call_gives_it() {
+    let mut m = calls_once(apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1)));
+    m.main.instrs[1] = Instr::asbx(Op::LOADINT, 3, 1);
+    m.main.instrs[2] = Instr::asbx(Op::LOADINT, 4, 2);
+    for mode in CALLING {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let y = Value::str("text");
+        let args = [Value::Int(1), y.clone(), Value::Null, Value::Null];
+        let mut host = Recording::default();
+        let mut regs = regs(Vec::new());
+        let (what, gave) = bodies.call((1, None), &args, (&mut regs, PLENTY), &mut host);
+        match is_walked(mode) {
+            true => {
+                assert_eq!((what, gave.repr()), (REFUSED, "null".into()), "{mode:?}");
+                assert_eq!(bodies.functions.take_calls(1), 0, "{mode:?}");
+                let at = bodies.rows.iter().position(|row| row.func == 1);
+                let (mut ctx, _records) = bodies.context(&mut regs, PLENTY, &mut host);
+                let stop = bodies
+                    .code
+                    .enter(at.expect("a body"), 0, &mut ctx, &mut host);
+                assert_eq!(stop, Some(Stop::At(0)), "{mode:?}");
+                assert_eq!(ctx.flags, Context::LEFT_ON_A_GUESS, "{mode:?}");
+            }
+            false => assert_eq!(gave.repr(), "\"text\"", "{mode:?}"),
+        }
+        was_left_alone(&host, "nothing to ask for");
+    }
+}
+
+/// `main() { snuff f(3) }`, of a closure `f` that it makes over so many variables of its
+/// own: ints, and a list as the last one.
+fn makes_a_closure(f: Function) -> Module {
+    let last = f.upvalues.len() as u8 - 1;
+    let own = last + 1;
+    let mut code = vec![steps(0, 1)];
+    code.extend((0..last).map(|r| Instr::asbx(Op::LOADINT, r, 1)));
+    code.extend([
+        Instr::abc(Op::NEWLIST, last, 0, 0),
+        Instr::abx(Op::CLOSURE, own, 0),
+        Instr::asbx(Op::LOADINT, own + 1, 3),
+        Instr::abc(Op::CALL, own, 1, 0),
+        Instr::abc(Op::RET, own, 0, 0),
+    ]);
+    let mut main = function(u32::from(own) + 2, 0, code);
+    main.children = vec![f];
+    module(main)
+}
+
+/// A function whose value lies in no register: the runtime says where its block is.
+#[test]
+fn a_function_that_the_runtime_calls_finds_what_it_captured() {
+    for (ups, mode) in [1, 2]
+        .iter()
+        .flat_map(|ups| CALLING.map(|mode| (*ups, mode)))
+    {
+        let said = format!("{ups} captured, {mode:?}");
+        let m = makes_a_closure(gives_what_it_captured(ups));
+        let bodies = Bodies::of(&m, mode, &[0, 1]);
+        let kept = list_of(ints(&[7]));
+        let (_block, apart) = shared(&kept);
+        // The walk knows that nobody shares it in this module.
+        let each = [Some(words(&kept)), (!is_walked(mode)).then_some(apart)];
+        for captured in each.into_iter().flatten() {
+            let mut captures = vec![words(&Value::Int(1)); usize::from(ups) - 1];
+            captures.push(captured);
+            let of = Closure::of(&bodies, 1, captures);
+            let at = std::ptr::from_ref(&*of.block).cast::<u8>();
+            let args = [const { Value::Null }; ARGUMENTS];
+            let mut host = Recording {
+                captured_at: of.variables(),
+                ..Recording::default()
+            };
+            let mut regs = regs(Vec::new());
+            let (what, gave) = bodies.call((1, Some(at)), &args, (&mut regs, PLENTY), &mut host);
+            assert_eq!(returned(what), Some(value::LIST), "{said}: {what:#x}");
+            assert_eq!(gave.repr(), "[7]", "{said}");
+            drop(gave);
+            assert_eq!(holders(&kept), 1, "{said}");
+            have_nothing(&regs, &said);
+            was_left_alone(&host, &said);
+            // The audited body asks where each one is, and holds what it found to it.
+            let asked = if mode == Mode::Audited { ups } else { 0 };
+            assert_eq!(host.captured_calls.len(), usize::from(asked), "{said}");
         }
     }
 }

@@ -50,6 +50,9 @@ impl Walk<'_> {
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let bits = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
+        if self.picture.regs[r as usize].is_new {
+            self.made.insert(bits);
+        }
         self.is_seen_as(r, What::Any(tag, bits));
         Ok((tag, bits))
     }
@@ -305,6 +308,19 @@ impl Walk<'_> {
     pub(super) fn has_to_be(&mut self, b: &mut Builder, pc: u32, is: Value, tag: u8) {
         let other = b.ins().icmp_imm_s(IntCC::NotEqual, is, i64::from(tag));
         self.leave_if(b, other, pc, true);
+    }
+
+    /// The body leaves at `pc`, in a block that seldom runs: a guess was wrong.
+    pub(super) fn guessed_wrong(&mut self, b: &mut Builder, pc: u32) {
+        let out = b.create_block();
+        b.set_cold_block(out);
+        b.ins().jump(out, &[]);
+        self.exits.push(Exit {
+            block: out,
+            pc,
+            picture: self.picture.of_a_way_out(self.g.audits),
+            guessed: true,
+        });
     }
 
     /// The body leaves at `pc` where `no`.

@@ -62,9 +62,10 @@ use crate::loaded::{self, Loaded};
 use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
+use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
@@ -194,7 +195,7 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered.
+    /// How the body was entered ([`called::entered_as`]).
     at: Value,
     frame: Variable,
     steps: Variable,
@@ -215,7 +216,6 @@ struct Walk<'a> {
     compares_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
-    body_sig: Sig,
     picture: Picture,
     /// The first pc of the block that is filled, and the one that is made.
     from: u32,
@@ -314,7 +314,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
-    let body_sig = b.import_signature(called::body_signature());
     let closure = b.declare_var(ADDRESS);
     // A method lies above the function's own registers, with what it is given.
     let methods = g
@@ -341,10 +340,11 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             *all = Kinds::ANY;
         }
     }
+    let at = called::entered_as(b, params[1]);
     let mut w = Walk {
         g,
         ctx,
-        at: params[1],
+        at,
         frame,
         steps,
         cells,
@@ -359,7 +359,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         repeated_sig,
         compares_sig,
         goes_sig,
-        body_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
             maps: Vec::new(),
@@ -372,6 +371,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
                 said: true,
             },
             is_over: false,
+            called: false,
         },
         from: 0,
         here: 0,

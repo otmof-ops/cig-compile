@@ -140,12 +140,21 @@ pub(super) struct Reg {
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
+    /// The runtime made it just now, and nobody has looked at it: its place alone holds
+    /// it, as often as not. A loop makes one in each turn, and lets go of it there.
+    pub(super) is_new: bool,
 }
 
 impl Reg {
     /// It has a value that owns memory, or may, and somebody else holds it.
     pub(super) fn is_lent(&self) -> bool {
         !self.stored && self.what.may_own()
+    }
+
+    /// It is lent what a field, an item or nobody knows what has, which may go with
+    /// something else.
+    pub(super) fn may_lose_it(&self) -> bool {
+        self.is_lent() && !matches!(self.by, By::Always | By::Place(_))
     }
 
     /// The list or the map that lies in its place, if anybody knows of one.
@@ -158,8 +167,11 @@ impl Reg {
     }
 
     /// The one that goes if what lies inside of this register's value goes with anything.
+    /// Of a value that is lent for good, or by its own place, that is itself.
     pub(super) fn root(&self) -> Option<Value> {
+        let its = self.what.at();
         match self.is_lent() {
+            true if self.by == By::Always || its.is_some() && self.older == its => its,
             true => self.from,
             false => self.lies(),
         }
@@ -219,6 +231,7 @@ impl Reg {
             from: None,
             older: None,
             counted: false,
+            is_new: false,
         }
     }
 
@@ -231,6 +244,7 @@ impl Reg {
         from: None,
         older: None,
         counted: false,
+        is_new: false,
     };
 
     /// Nobody reads it before it is written, and its place owns nothing. So it is with
@@ -244,6 +258,7 @@ impl Reg {
         from: None,
         older: None,
         counted: false,
+        is_new: false,
     };
 }
 
@@ -332,6 +347,9 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
+    /// Another body called the function, on every way here. So nobody has to ask who
+    /// entered it where it returns.
+    pub(super) called: bool,
 }
 
 impl Picture {
@@ -363,6 +381,7 @@ impl Picture {
             ahead: self.ahead,
             nest: self.nest,
             is_over: self.is_over,
+            called: self.called,
         }
     }
 
@@ -443,6 +462,8 @@ pub(super) struct Head {
     /// its place for the next one.
     pub(super) anew: BTreeSet<u32>,
     pub(super) nest: Nest,
+    /// As [`Picture::called`].
+    pub(super) called: bool,
 }
 
 /// A place where the body leaves.

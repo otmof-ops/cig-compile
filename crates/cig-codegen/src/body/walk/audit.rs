@@ -17,7 +17,7 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
         b.switch_to_block(on);
     }
 
@@ -90,8 +90,8 @@ impl Walk<'_> {
     }
 
     /// In a build that audits: the place of each register that is read from `pc` on has
-    /// the value that the picture says, and no place owns anything that it doesn't
-    /// know of.
+    /// the value that the picture says, what it is lent has a holder, and no place owns
+    /// anything that it doesn't know of.
     pub(super) fn audit(&mut self, b: &mut Builder, pc: u32) {
         if !self.g.audits {
             return;
@@ -115,6 +115,24 @@ impl Walk<'_> {
             if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
+            }
+            let at = match reg.what {
+                // On its way out a body may have the last one: nothing goes before it is
+                // counted.
+                _ if self.leaves || !reg.is_lent() || !self.is_live(pc, r) => None,
+                What::Any(tag, bits) => {
+                    let owns = Self::owns(b, tag);
+                    Some(self.owned_or_nothing(b, owns, bits))
+                }
+                what => what.at(),
+            };
+            if let Some(at) = at {
+                // Memory that was freed has none, or more than there can be.
+                let holders = b.ins().load(types::I64, at, COUNT);
+                let others = b.ins().iadd_imm_s(holders, -1);
+                let most = b.ins().ushr_imm_u(others, 32);
+                let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
+                says(b, none);
             }
         }
         if let Some(wrong) = wrong {

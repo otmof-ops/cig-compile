@@ -251,7 +251,7 @@ const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
 const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
 const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
-use cig_native::layout::{CALLED, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
+use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
 use cig_native::layout::{WAY_BITS, WAY_SIZE, WAY_SPREAD};
 const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
 const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
@@ -2322,8 +2322,7 @@ fn compile_one(
         let stores = |pc| stores(pc) || is_called(pc);
         let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
 
-        let mut b = Builder::new(called::body_signature());
-        let body_sig = b.import_signature(called::body_signature());
+        let mut b = Builder::new(called::body_signature(f.arity as usize));
         // `carry(ctx, stop) -> u64`.
         let carry_sig = b.import_signature(Signature::new(&[ADDRESS, types::I64], &[types::I64]));
 
@@ -2544,9 +2543,8 @@ fn compile_one(
             written: guess::written(f, flow, &code),
             table,
             nests: flow::has_loops(&code),
-            at: params[1],
+            at: called::entered_as(&mut b, params[1]),
             entered: door.is_some(),
-            body_sig,
             carry_sig,
             f,
             one: one.as_ref(),
@@ -2607,12 +2605,10 @@ fn compile_one(
             landings.push(b.create_block());
         }
         let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
-        let is_called = b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, params[1], i64::from(CALLED as i32));
+        let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, e.at, 0);
         b.ins().brif(is_called, by_a_body, by_the_vm);
         b.switch_to_block(by_the_vm);
-        b.ins().br_table(params[1], defect, &landings);
+        b.ins().br_table(e.at, defect, &landings);
         // Where the function goes on that a body calls: at its first instruction, as
         // when the VM enters it there.
         b.switch_to_block(by_a_body);
@@ -2620,12 +2616,12 @@ fn compile_one(
             None => {
                 b.set_cold_block(by_a_body);
                 let bits = b.ins().iconst(types::I64, REFUSED as i64);
-                b.ins().return_(&[bits]);
+                called::comes_back(&mut b, bits);
                 None
             }
             Some(door) => {
                 let begins = b.create_block();
-                e.is_entered(&mut b, door, (params[2], params[3]), begins)?;
+                e.is_entered(&mut b, door, &params, begins)?;
                 Some(begins)
             }
         };
@@ -2633,7 +2629,7 @@ fn compile_one(
         b.switch_to_block(defect);
         b.set_cold_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(&mut b, bits);
 
         // A landing reads what a body finds when it is entered: the frame,
         // the steps left, and the registers held at that pc.
@@ -2820,7 +2816,8 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
 /// why there is none for a function that should have one.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
-    let mut b = Builder::new(called::body_signature());
+    let arguments = usize::from(given.f.arity);
+    let mut b = Builder::new(called::body_signature(arguments));
     let entry = b.create_block();
     let params = b.take_params(entry);
     b.switch_to_block(entry);
@@ -3219,11 +3216,11 @@ struct Emit<'a> {
     table: called::Table,
     /// The function has a loop that counts its nesting.
     nests: bool,
-    /// What the body was entered with: a resume index, or [`CALLED`].
+    /// What the body was entered with: a resume index, or less than zero where another
+    /// body called its function ([`called::entered_as`]).
     at: Value,
     /// Another body can enter this one, and gets its result.
     entered: bool,
-    body_sig: Sig,
     carry_sig: Sig,
     f: &'a BcFunction,
     /// Where each instruction is from, in a function that is made of several
@@ -3540,7 +3537,7 @@ impl Emit<'_> {
         }
         let pc = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn block(&self, pc: u32) -> Result<Block, String> {
@@ -5449,7 +5446,7 @@ impl Emit<'_> {
         let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
         self.load_due(b, from);
-        b.ins().return_(&[stop]);
+        called::comes_back(b, stop);
         Ok(())
     }
 
@@ -5971,7 +5968,7 @@ impl Emit<'_> {
         self.flush_steps(b);
         // Which call in place this is in was said before the runtime ran it.
         let bits = b.ins().iconst(types::I64, Stop::Raised(at).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
         b.switch_to_block(ran);
         self.is_back(b, pc);
         self.hide(b, &read);
@@ -7595,8 +7592,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// with places that nothing lies at any more. From interface 14 on it gives new blocks
 /// that a body fills, and takes the last holder of one back. From interface 15 on a
 /// function that returns leaves nothing in its registers, and a body looks at none of
-/// its own when it is entered.
-const _: () = assert!(cig_native::INTERFACE == 15);
+/// its own when it is entered. From interface 16 on a call hands over its first
+/// arguments and its result in registers of the machine's.
+const _: () = assert!(cig_native::INTERFACE == 16);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw

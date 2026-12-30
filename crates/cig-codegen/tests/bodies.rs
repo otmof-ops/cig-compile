@@ -2146,53 +2146,53 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 const WITH_NO_PROFILE: [(&str, Print, Print); 10] = [
     (
         "add",
-        (1235, 7_002_841_451_030_281_460),
-        (1088, 1_491_744_304_360_669_358),
+        (1243, 15_465_165_630_101_160_596),
+        (1100, 14_211_628_362_187_821_804),
     ),
     (
         "mod",
-        (989, 2_325_231_402_848_304_604),
-        (844, 3_549_433_570_093_182_898),
+        (1005, 17_305_906_373_038_047_738),
+        (848, 12_231_861_083_726_292_564),
     ),
     (
         "eq",
-        (1386, 4_566_013_348_345_878_045),
-        (1252, 7_932_663_744_477_731_509),
+        (1412, 152_243_441_296_611_605),
+        (1256, 1_617_155_443_491_066_187),
     ),
     (
         "lt",
-        (1194, 10_499_988_964_693_642_231),
-        (1028, 16_899_485_003_581_833_828),
+        (1211, 8_398_096_460_232_714_184),
+        (1048, 6_518_831_439_654_367_463),
     ),
     (
         "addk",
-        (1125, 5_871_133_189_171_918_003),
-        (988, 17_137_469_103_906_066_920),
+        (1141, 4_117_016_005_464_397_053),
+        (1000, 11_760_147_133_814_493_792),
     ),
     (
         "neg",
-        (1077, 15_223_197_936_358_828_595),
-        (936, 16_224_132_265_260_101_620),
+        (1093, 9_112_953_243_207_280_929),
+        (948, 16_464_770_306_943_532_881),
     ),
     (
         "ltj",
-        (1584, 7_115_496_508_257_678_894),
-        (1428, 13_230_759_180_358_544_147),
+        (1625, 17_919_790_514_673_714_939),
+        (1464, 2_194_890_557_466_231_924),
     ),
     (
         "nej",
-        (1823, 3_114_292_405_888_203_727),
-        (1664, 7_957_358_584_679_765_389),
+        (1862, 562_398_379_844_100_082),
+        (1704, 10_342_461_881_312_955_165),
     ),
     (
         "read",
-        (1052, 2_390_529_874_045_036_877),
-        (924, 7_759_759_059_658_967_986),
+        (1066, 11_424_839_448_997_063_718),
+        (936, 2_756_943_870_259_480_732),
     ),
     (
         "write",
-        (883, 2_149_627_477_874_728_238),
-        (812, 15_194_514_747_082_191_551),
+        (897, 14_369_352_469_761_768_084),
+        (804, 13_412_569_547_825_779_285),
     ),
 ];
 
@@ -2239,7 +2239,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.11.0";
+const GENERATOR: &str = "0.12.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2248,10 +2248,10 @@ const GENERATOR: &str = "0.11.0";
 /// read again and that the frame does not have. Both were just read
 /// from it, so neither is.
 const GUESSED_ADD: [(usize, u64); 4] = [
-    (1133, 16_655_345_328_232_079_388),
-    (1008, 17_632_877_426_098_510_101),
-    (832, 7_169_182_686_594_468_864),
-    (908, 12_380_111_628_668_959_033),
+    (1168, 10_798_409_396_343_373_410),
+    (1004, 17_845_825_010_412_950_969),
+    (864, 13_197_355_060_803_257_864),
+    (936, 5_658_655_324_493_959_855),
 ];
 
 #[test]
@@ -2272,23 +2272,23 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
     assert_ne!(GENERATOR, "0.1.0");
     let m = two_args(Op::ADD);
     let p = profile_of(0, vec![(0, operands(TagSet::INT, TagSet::INT))]);
-    for (to, want) in EACH.into_iter().zip(GUESSED_ADD) {
+    let made = EACH.map(|to| {
         let code = every(&m, to, Some(&p)).code;
-        assert_eq!(
-            (code.len(), fingerprint(&code)),
-            want,
-            "{to:?}: what a guess compiles to changed, and the generator's version moves with it"
-        );
-    }
+        (code.len(), fingerprint(&code))
+    });
+    assert_eq!(
+        made, GUESSED_ADD,
+        "what a guess compiles to changed, and the generator's version moves with it"
+    );
 }
 
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1435, 12_846_564_860_314_459_397),
-    (1320, 14_694_093_992_844_208_896),
-    (1248, 8_456_223_327_182_517_569),
-    (1448, 8_661_936_764_004_968_486),
+    (1467, 234_406_898_043_913_344),
+    (1360, 12_915_066_646_345_476_144),
+    (1312, 974_688_853_468_957_891),
+    (1488, 7_153_719_054_680_872_033),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2726,6 +2726,11 @@ mod runs {
                 for (name, value) in fields {
                     map.insert(name.as_str().into(), value);
                 }
+            }
+            // As the runtime does. The context may still say where the registers of a
+            // function were that the body called by itself.
+            if let Some((frame, _)) = self.frame {
+                ctx.frame = frame.cast();
             }
             self.run_returns.remove(0)
         }

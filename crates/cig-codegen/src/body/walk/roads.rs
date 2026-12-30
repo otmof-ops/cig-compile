@@ -98,7 +98,7 @@ impl Walk<'_> {
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
     pub(super) fn ends(b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -285,6 +285,7 @@ impl Walk<'_> {
                 is: None,
                 said: true,
             },
+            called: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
