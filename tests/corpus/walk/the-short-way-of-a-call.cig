@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# Functions that call themselves and soon end for some arguments. A call that isn't in place has that short way in front
+# of it, behind a question whether the arguments take it. At least half of the calls of a tree end there.
+
+stick o = {moves: 0, calls: 0, last: null}
+
+pull moves(o, from, to) {
+  o.moves += 1
+  o.last = [from, to]
+}
+
+pull discs(o, n, from, to) {
+  if n == 1 {
+    moves(o, from, to)
+  } else {
+    stick other = 3 - from - to
+    discs(o, n - 1, from, other)
+    moves(o, from, to)
+    discs(o, n - 1, other, to)
+  }
+}
+
+# One with a loop is never in place. What it does in front of its test it does once.
+pull swaps(v, i, j) {
+  stick t = v[i]
+  v[i] = v[j]
+  v[j] = t
+}
+
+pull permutes(o, v, n) {
+  o.calls += 1
+  if n != 0 {
+    permutes(o, v, n - 1)
+    for i in 0..n {
+      swaps(v, n - 1, i)
+      permutes(o, v, n - 1)
+      swaps(v, n - 1, i)
+    }
+  }
+}
+
+# Trees, with a value that is lent on the way down and one that is made on the way up.
+pull tree(depth, name) {
+  if depth == 0 { snuff [name] }
+  snuff [name, tree(depth - 1, name + "l"), tree(depth - 1, name + "r")]
+}
+
+pull size(t) {
+  if len(t) == 1 { snuff 1 }
+  snuff 1 + size(t[1]) + size(t[2])
+}
+
+pull deepest(t, seen) {
+  if t == null { snuff seen }
+  stick a = deepest(t.a, seen + 1)
+  stick b = deepest(t.b, seen + 1)
+  if a > b { snuff a }
+  snuff b
+}
+
+# It asks of two arguments, and gives back one of them.
+pull sum(v, from, to) {
+  if to <= from { snuff 0 }
+  stick rest = (from + to) % 2
+  stick at = (from + to - rest) / 2
+  snuff sum(v, from, at) + v[at] + sum(v, at + 1, to)
+}
+
+pull longest(texts, from, best) {
+  if from == len(texts) { snuff best }
+  stick next = longest(texts, from + 1, texts[from])
+  if len(next) > len(best) { snuff next }
+  snuff best
+}
+
+pull ackermann(m, n) {
+  if m == 0 { snuff n + 1 }
+  if n == 0 { snuff ackermann(m - 1, 1) }
+  snuff ackermann(m - 1, ackermann(m, n - 1))
+}
+
+# An error on the short way, one of the question itself, and numbers that change their kind on the way.
+pull falls(n, kept) {
+  if n == 0 {
+    o.last = kept
+    cough "at ${len(kept)}"
+  }
+  snuff falls(n - 1, kept) + falls(n - 1, [n])
+}
+
+pull compares(n, least) {
+  if n < least { snuff n }
+  roll next = least
+  if n == 3 { next = "three" }
+  snuff compares(n - 1, least) + compares(n - 1, next)
+}
+
+pull halves(x) {
+  if x < 1 { snuff x }
+  snuff halves(x / 2) + halves(x / 3)
+}
+
+for n in 1..9 {
+  discs(o, n, 0, 1)
+  exhale o.moves, o.last
+}
+for n in 0..6 {
+  stick v = [0, 1, 2, 3, 4, 5]
+  permutes(o, v, n)
+  exhale o.calls, v
+}
+for depth in 0..7 {
+  stick t = tree(depth, "t")
+  exhale size(t), t[0], depth
+  if depth == 3 { exhale t }
+}
+exhale deepest(null, 0), deepest({a: {a: null, b: {a: null, b: null}}, b: {a: null, b: null}}, 0)
+for n in 0..9 { exhale sum([1, 2, 3, 4, 5, 6, 7, 8], 0, n), longest(["a", "bcd", "éñ", "bc", "e"], n % 6, "x") }
+for m in 0..3 { exhale ackermann(m, 4), ackermann(2, m) }
+for n in 0..5 {
+  try { exhale falls(n, [n, n]) } ashtray e { exhale e.message, o.last }
+  try { exhale compares(n, 1) } ashtray e { exhale e.message }
+}
+exhale halves(100), halves(7.5), halves(0)
