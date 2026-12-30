@@ -51,6 +51,8 @@ pub(super) enum Constant {
 pub(super) struct Folded {
     pub f: Function,
     pub constants: Vec<Option<Constant>>,
+    /// The ways through it, for whoever changes what its blocks do and not where they lead.
+    pub ways: Ways,
     /// How many writes went before a question.
     #[allow(dead_code)] // asked by a test
     pub early: usize,
@@ -170,6 +172,7 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
     let folded = Folded {
         constants: this.constants,
         f: out,
+        ways: this.ways,
         early: 0,
         taken: 0,
     };

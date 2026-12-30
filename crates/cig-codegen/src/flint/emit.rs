@@ -64,10 +64,12 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use super::at_once::in_order;
+use super::counts::in_memory;
 use super::fold::folded;
 use super::known::{Known, Same};
 use super::later::{Later, NEVER};
 use super::loops::{together, Any, Machine, Region, Regions};
+use super::reads::{beside, is_read_by};
 use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
@@ -253,6 +255,21 @@ enum Asked {
     Answered(Cc),
 }
 
+/// What was left in memory for the next step to read, which alone uses it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Unread {
+    v: Value,
+    at: Mem,
+}
+
+impl Unread {
+    /// The registers its address takes.
+    fn holds(&self) -> u32 {
+        let index = self.at.index.map_or(0, |(r, _)| 1 << r.0);
+        1 << self.at.base.0 | index
+    }
+}
+
 /// What is called.
 enum Target {
     Function(Callee),
@@ -278,7 +295,7 @@ type Defect = String;
 /// The code of `f`. With `shared`, variables whose lives never meet have one
 /// register in a loop; without, each has its own.
 pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
-    let folded = folded(f);
+    let folded = beside(in_memory(folded(f)));
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
     let regions = match shared {
@@ -311,6 +328,7 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         asm: Asm::default(),
         state: State::default(),
         asked: None,
+        unread: None,
         told: None,
         held: 0,
         turn: 0,
@@ -447,6 +465,8 @@ struct Making<'a> {
     back: Vec<(State, usize, Block)>,
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
+    /// What the next step reads by itself. The registers of its address are held until then.
+    unread: Option<Unread>,
     /// The register whose word the flags tell of, all eight bytes, and how
     /// long the code was when they did. In this block: one that comes by
     /// another way has other flags.
@@ -855,6 +875,9 @@ impl Making<'_> {
             Some(Same::Var(var)) => return Ok(self.variable(var)),
             None => {}
         }
+        if let Some(unread) = self.unread.filter(|unread| unread.v == v) {
+            return Ok(Place::Mem(unread.at));
+        }
         let entry = self.entry(v).map(|n| self.state.values[n]);
         let own = match entry.map(|e| (e.at, e.home)) {
             Some((At::Register(r), _)) => return Ok(register(r)),
@@ -922,6 +945,7 @@ impl Making<'_> {
 
     /// One use of `v` is done.
     fn used(&mut self, v: Value) {
+        self.unread.take_if(|unread| unread.v == v);
         self.here[v.index()] -= 1;
         if self.left(v) > 0 {
             return;
@@ -1258,8 +1282,46 @@ impl Making<'_> {
         }
     }
 
+    /// Whether what `op` reads as `v` is left where it lies for the next step, which can take it
+    /// from there and alone uses it.
+    fn is_left(&self, op: &Op, v: Value, after: Option<usize>) -> bool {
+        let next = after.map(|at| self.f.step(at).0);
+        self.known.uses[v.index()] == 1 && next.is_some_and(|next| is_read_by(op, v, next))
+    }
+
+    fn is_unread(&self, v: Value) -> bool {
+        self.unread.is_some_and(|unread| unread.v == v)
+    }
+
+    /// `v` goes to a register, if it was left where it lies and is wanted in one after all.
+    fn read_now(&mut self, v: Value) -> Result<(), Defect> {
+        let Some(Unread { at, .. }) = self.unread.take_if(|unread| unread.v == v) else {
+            return Ok(());
+        };
+        let to = match self.f.type_of(v) {
+            Type::F64 => {
+                let to = self.free_xmm()?;
+                self.asm.fload(to, at);
+                any(to)
+            }
+            ty => {
+                let to = self.free_reg()?;
+                match ty {
+                    Type::I8 => self.asm.load_b(to, at),
+                    ty => self.asm.load(size(ty), to, at),
+                }
+                to.0
+            }
+        };
+        self.state.count[to as usize] += 1;
+        self.state.values.push(Entry::new(v, At::Register(to)));
+        self.held &= !(1 << to);
+        Ok(())
+    }
+
     /// The register `v` is in, or is loaded to. It is not written to.
     fn reg(&mut self, v: Value) -> Result<Reg, Defect> {
+        self.read_now(v)?;
         let r = match self.place(v)? {
             Place::Reg(r) => r,
             Place::Mem(at) => {
@@ -1280,6 +1342,7 @@ impl Making<'_> {
     }
 
     fn xmm(&mut self, v: Value) -> Result<Xmm, Defect> {
+        self.read_now(v)?;
         let x = match self.place(v)? {
             Place::Xmm(x) => x,
             Place::Mem(at) => {
@@ -1333,6 +1396,7 @@ impl Making<'_> {
 
     /// A register that has what `v` is, and may be written to.
     fn take(&mut self, v: Value) -> Result<Reg, Defect> {
+        self.read_now(v)?;
         let from = self.place(v)?;
         if let Some(r) = self.wanted_for(from) {
             self.move_to(Reg(r), from)?;
@@ -1355,6 +1419,7 @@ impl Making<'_> {
     }
 
     fn take_xmm(&mut self, v: Value) -> Result<Xmm, Defect> {
+        self.read_now(v)?;
         let from = self.place(v)?;
         if let Some(r) = self.wanted_for(from) {
             self.move_to_float(Xmm(r - 16), from)?;
@@ -1465,7 +1530,7 @@ impl Making<'_> {
                 continue;
             }
             self.cut(May::Run);
-            self.held = 0;
+            self.held = self.unread.map_or(0, |unread| unread.holds());
             self.state.free.append(&mut self.freed);
             let (step, makes) = self.f.step(at);
             let after = (at + 1..steps.end).find(|at| !self.known.idle[*at]);
@@ -2453,6 +2518,10 @@ impl Making<'_> {
                     self.used(x);
                     return self.compare(turned(how), y, n);
                 }
+                let (how, x, y) = match self.is_unread(x) {
+                    true => (turned(how), y, x),
+                    false => (how, x, y),
+                };
                 let size = size(self.f.type_of(x));
                 let a = self.reg(x)?;
                 match self.operand(y)? {
@@ -2474,6 +2543,12 @@ impl Making<'_> {
                     FloatCC::GreaterThan => (x, y, Flags::One(Cc::A)),
                     FloatCC::GreaterThanOrEqual => (x, y, Flags::One(Cc::Ae)),
                     FloatCC::Unordered => (x, y, Flags::One(Cc::P)),
+                };
+                // Which of the two comes first says nothing here.
+                let is_either = matches!(flags, Flags::Equal | Flags::NotEqual | Flags::One(Cc::P));
+                let (x, y) = match is_either && self.is_unread(x) {
+                    true => (y, x),
+                    false => (x, y),
                 };
                 let a = self.xmm(x)?;
                 match self.float_operand(y)? {
@@ -2585,6 +2660,8 @@ impl Making<'_> {
         let constant = |v: Value| matches!(self.known.same[v.index()], Some(Same::Int(_)));
         let turn = match (constant(x), constant(y)) {
             (true, false) => true,
+            (false, false) if self.is_unread(x) => true,
+            (false, false) if self.is_unread(y) => false,
             (false, false) => !self.is_last(x) && self.is_last(y),
             _ => false,
         };
@@ -2758,10 +2835,17 @@ impl Making<'_> {
                 self.make(v, to.0);
             }
             Op::ToFloat(x) => {
-                let from = self.reg(*x)?;
+                let from = match self.place(*x)? {
+                    Place::Mem(at) if self.left(*x) == 1 => Place::Mem(at),
+                    _ => Place::Reg(self.reg(*x)?),
+                };
                 let to = self.target_xmm()?;
                 self.asm.fzero(to);
-                self.asm.float_of(to, from);
+                match from {
+                    Place::Mem(at) => self.asm.float_of_m(to, at),
+                    Place::Reg(from) => self.asm.float_of(to, from),
+                    _ => return Err("a float for an int".to_string()),
+                }
                 self.used(*x);
                 self.make(v, any(to));
             }
@@ -2832,6 +2916,11 @@ impl Making<'_> {
             Op::Load(ty, at, on) => {
                 let from = Mem::at(self.reg(*at)?, *on);
                 self.used(*at);
+                if self.is_left(op, v, after) {
+                    self.unread = Some(Unread { v, at: from });
+                    self.wanted = None;
+                    return Ok(());
+                }
                 if *ty == Type::F64 {
                     let to = self.target_xmm()?;
                     self.asm.fload(to, from);
@@ -2861,6 +2950,14 @@ impl Making<'_> {
                 self.put(to, size(self.f.type_of(*x)), from)?;
                 self.used(*x);
                 self.used(*at);
+            }
+            Op::AddTo(at, on, n) | Op::AddToCmp(_, at, on, n) => {
+                let to = Mem::at(self.reg(*at)?, *on);
+                self.used(*at);
+                self.asm.alu_i_to_m(Alu::Add, Size::Q, to, *n as i32);
+                if let Op::AddToCmp(how, ..) = op {
+                    self.question(v, Asked::Answered(cc(*how)), after)?;
+                }
             }
             Op::SlotLoad(slot, on) => {
                 let to = self.target()?;
