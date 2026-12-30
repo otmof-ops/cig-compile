@@ -307,7 +307,10 @@ impl Walk<'_> {
         let block = self.brings_steps(b, to, block);
         if let Some(head) = self.heads.remove(&to) {
             b.switch_to_block(block);
-            self.fit(b, to, &head)?;
+            match self.left_by_a_turn(b, to, &head) {
+                true => Self::ends(b, self.g.at(self.here).pc),
+                false => self.fit(b, to, &head)?,
+            }
             self.heads.insert(to, head);
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
@@ -379,6 +382,7 @@ impl Walk<'_> {
             known: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
+            empty: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,

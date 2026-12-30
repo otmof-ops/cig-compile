@@ -2807,6 +2807,7 @@ fn compile_one(
     // refuses.
     let walk = |audits: bool| {
         let made = walked(&walk::Given {
+            left: None,
             f,
             flow,
             code: &code,
@@ -2917,17 +2918,36 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
 /// why there is none for a function that should have one.
+///
+/// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
+/// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
+/// places that have no value of their own. If one does, another walk knows where.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
     let arguments = usize::from(given.f.arity);
-    let mut b = Builder::new(called::body_signature(arguments));
-    let entry = b.create_block();
-    let params = b.take_params(entry);
-    b.switch_to_block(entry);
-    let made = walk::body(&mut b, &params, given).and_then(|()| {
+    let through = |known: Option<&walk::Left>, seen: &mut walk::Left| {
+        let mut b = Builder::new(called::body_signature(arguments));
+        let entry = b.create_block();
+        let params = b.take_params(entry);
+        b.switch_to_block(entry);
+        let given = walk::Given {
+            left: known,
+            ..*given
+        };
+        walk::body(&mut b, &params, &given, seen)?;
         let f = b.finish();
         f.check().map_err(|why| why.to_string())?;
-        Ok(f)
-    });
+        Ok::<_, String>(f)
+    };
+    let is_too_long = |made: &Result<_, String>| matches!(made, Err(why) if why == walk::TOO_LONG);
+    let mut seen = walk::Left::new();
+    let mut made = through(Some(&walk::Left::new()), &mut seen);
+    if !seen.is_empty() && !is_too_long(&made) {
+        let known = seen.clone();
+        made = through(Some(&known), &mut seen);
+        if made.is_err() && seen != known && !is_too_long(&made) {
+            made = through(None, &mut seen);
+        }
+    }
     match made {
         Ok(f) => Ok(Some(f)),
         Err(why) if why == walk::TOO_LONG => Ok(None),

@@ -103,8 +103,16 @@ const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
 
 type Made<T> = Result<T, String>;
 
+/// The places in the frame in which a turn of a loop leaves something: by the loop's first pc
+/// and the register. A walk sees that where a turn ends ([`Walk::left_by_a_turn`]).
+pub(super) type Left = BTreeSet<(u32, u32)>;
+
 /// What a body is made of.
 pub(super) struct Given<'a> {
+    /// What the walk before this one has seen turns leave behind. Each other place that has no
+    /// value of its own a loop's head takes for an empty one ([`Walk::meet`]). With `None` a
+    /// head takes none for empty that a turn may leave something in.
+    pub(super) left: Option<&'a Left>,
     pub(super) f: &'a BcFunction,
     pub(super) flow: &'a Flow,
     pub(super) code: &'a [Option<DecodedInstr>],
@@ -287,6 +295,8 @@ struct Walk<'a> {
     own_cells: BTreeMap<u32, Variable>,
     /// The registers with a text that a loop makes longer (`s = s + x`), each with the loop.
     growing: Vec<(u32, (u32, u32))>,
+    /// What a turn leaves in places that its loop's head took for empty ones.
+    left: Left,
     /// The function has loops.
     nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
@@ -306,8 +316,13 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
-/// The body of a function in `b`, whose entry block takes `params`.
-pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()> {
+/// Why there is no body: a turn of a loop left what the next one reads, or something from inside
+/// of it, in a place that was taken for an empty one. The next walk knows that.
+const LEFT_BEHIND: &str = "a turn left what the next one reads";
+
+/// The body of a function in `b`, whose entry block takes `params`. What the walk saw that
+/// turns `left` behind goes there, whether it made a body or not.
+pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, left: &mut Left) -> Made<()> {
     let keeper = keeper::import(b);
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
@@ -429,6 +444,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         own_cells: BTreeMap::new(),
         growing: growing(g, &loops),
         loops,
+        left: Left::new(),
         nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
         seldom: Vec::new(),
@@ -436,14 +452,22 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let writes = g.code.iter().flatten().filter(|d| d.op == Op::SETFIELD);
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();
     w.written = written;
-    w.make_constants(b);
-    w.begin_with_no_cell(b);
-    w.read_shapes(b)?;
-    w.read_texts(b)?;
-    w.enter(b, params, rows)?;
-    w.blocks(b)?;
-    w.leave_at_last(b);
-    w.broken.map_or(Ok(()), Err)
+    let made = w.whole_body(b, params, rows);
+    left.append(&mut w.left);
+    made
+}
+
+impl Walk<'_> {
+    fn whole_body(&mut self, b: &mut Builder, params: &[Value], rows: Value) -> Made<()> {
+        self.make_constants(b);
+        self.begin_with_no_cell(b);
+        self.read_shapes(b)?;
+        self.read_texts(b)?;
+        self.enter(b, params, rows)?;
+        self.blocks(b)?;
+        self.leave_at_last(b);
+        self.broken.take().map_or(Ok(()), Err)
+    }
 }
 
 /// The registers that a frame of a call in place wants something of, though no

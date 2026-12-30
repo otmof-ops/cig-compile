@@ -70,6 +70,19 @@ impl Walk<'_> {
         // The registers that nobody reads, and whose places may own something; whether a
         // turn may put that there; and whether it writes the register at all.
         let mut left: Vec<(u32, bool, bool)> = Vec::new();
+        // Whether each way into a loop can empty the place of a register: what lies there isn't
+        // the value itself, if that owns memory and `is_read`, and nothing that is read was lent
+        // it. Then the head has it for empty, if no turn is known to leave anything there, and no
+        // turn has to ask.
+        let seen = self.g.left.filter(|_| turns);
+        let can_be_empty = |w: &Self, r: u32, is_read: bool| {
+            let is_needed = |way: &Way| {
+                let reg = way.picture.regs[r as usize];
+                reg.owns && (reg.stored && is_read || w.lends(&way.picture, pc, r, &[]))
+            };
+            seen.is_some_and(|seen| !seen.contains(&(pc, r))) && !ways.iter().any(is_needed)
+        };
+        let mut empty: BTreeSet<u32> = BTreeSet::new();
         for r in 0..self.picture.regs.len() as u32 {
             if self.is_shared(r) {
                 regs.push((Reg::found(Kinds::ANY), Kept::Frame));
@@ -184,11 +197,15 @@ impl Walk<'_> {
             // comes to a loop aside, or from further down in it, where an error is caught.
             let comes_home = turns || ways.iter().any(|way| way.unseen || way.short);
             let is_there = what.may_own() && comes_home;
-            let owns = match (stored, is_there) {
+            let mut owns = match (stored, is_there) {
                 (true, _) => what.may_own(),
                 (_, true) => true,
                 _ => owns,
             };
+            if owns && !stored && can_be_empty(self, r, what.may_own()) {
+                empty.insert(r);
+                owns = false;
+            }
             // What some were lent for good, others have in its own place, as those have.
             let own_place = |reg: Reg| reg.stored || [By::Always, By::Place(r)].contains(&reg.by);
             let by = match !is_written {
@@ -232,6 +249,10 @@ impl Walk<'_> {
             let lends = |way: &Way| self.lends(&way.picture, pc, r, &is_plain);
             let stays = lent || anew.contains(&r);
             if stays || own.iter().any(is_left) || ways.iter().any(lends) {
+                if can_be_empty(self, r, false) {
+                    empty.insert(r);
+                    continue;
+                }
                 let mostly = |way: &&Way| {
                     let reg = way.picture.regs[r as usize];
                     reg.owns && !reg.is_seldom_left() && !b.is_cold_block(way.block)
@@ -267,6 +288,7 @@ impl Walk<'_> {
             known: Vec::new(),
             letters: Vec::new(),
             anew,
+            empty,
             nest: match nest.is.filter(|_| same) {
                 Some(n) => Nest {
                     is: Some(n),
@@ -558,6 +580,28 @@ impl Walk<'_> {
                 let by = (self.g.function_at(d.pc), self.g.at(d.pc).pc);
                 self.g.reach.may_grow(by, at)
             })
+    }
+
+    /// A turn of the loop at `pc` ends here. What it leaves in places that the loop's `head` took
+    /// for empty ones goes here, and the next walk knows of it. But that may be a value that the
+    /// next turn reads, or be lent to one: then there is no body before that walk, and this is
+    /// true.
+    pub(super) fn left_by_a_turn(&mut self, b: &Builder, pc: u32, head: &Head) -> bool {
+        let is_left = |r: &u32| self.picture.regs[*r as usize].owns;
+        let left: Vec<u32> = head.empty.iter().copied().filter(is_left).collect();
+        let is_needed = |r: &u32| {
+            let reg = &self.picture.regs[*r as usize];
+            let is_read = reg.stored && reg.what.may_own() && self.is_live(pc, *r);
+            is_read || self.lends(&self.picture, pc, *r, &[])
+        };
+        let lends = left.iter().any(is_needed);
+        if lends || !b.is_cold() {
+            self.left.extend(left.into_iter().map(|r| (pc, r)));
+        }
+        if lends {
+            self.broken = Some(LEFT_BEHIND.to_string());
+        }
+        lends
     }
 
     /// Every register is of the kind that `head` has it as, which is asked for all of

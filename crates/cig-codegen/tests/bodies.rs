@@ -2286,10 +2286,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1467, 234_406_898_043_913_344),
-    (1360, 12_915_066_646_345_476_144),
-    (1312, 974_688_853_468_957_891),
-    (1488, 7_153_719_054_680_872_033),
+    (523, 2_206_508_380_866_071_196),
+    (560, 10_388_318_851_797_557_521),
+    (576, 8_819_275_521_185_195_459),
+    (672, 8_221_157_877_565_097_977),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2312,6 +2312,7 @@ mod runs {
     mod called;
     mod entry_calls;
     mod growing;
+    mod left;
     mod lengths;
     mod letters;
     mod methods;
