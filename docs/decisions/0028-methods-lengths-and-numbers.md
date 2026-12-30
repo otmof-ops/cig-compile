@@ -19,7 +19,11 @@ Some names are no method of any text, list or map in the runtime. Under such a n
 
 The registers of that function lie above all of the caller's, with the function's value first. The arguments of such a call may lie anywhere, and the caller may still read what's behind them. The runtime puts the call in the same place, so either of the two can finish what the other began. The result moves down to the call's own register.
 
-Which names those are is asked of the runtime itself. A call under one of its names (`o.get(x)`) stays with it.
+Which names those are is asked of the runtime itself.
+
+**And how many arguments its methods take** (amended on 30 December 2026). `o.cls.contains(o, x)` is how a script calls a function of a class: it lies in a map, and has the object as its first argument. A text and a list have a method `contains`, with one argument. So a call with two is a function of the script's or an error, as under any other name. It had stayed with the runtime for its name alone. Havlak of Are We Fast Yet makes 665,170 such calls. For each the runtime stood a frame up, found that it has no such method, and had the interpreter make the call. With the body making it Havlak takes 0.84 of the instructions and 0.81 of the cycles it took. The other ports don't have such calls, and take what they took.
+
+**Where a method takes just as many** (`o.get(k)`, `o.len()`) the program says whose it is, as far as anybody knows. The analysis that follows functions through the module ([0029](0029-the-plan-follows-functions.md)) goes into the maps that have a function under the name. If one may be there, and nothing but a map comes to the call, or never did in the runs that a profile is of, the body calls that function by itself. It asks for a map first. A text or a list that comes all the same goes aside, where the runtime calls its method, and counts as no guess that failed. A map without such a function has the runtime's method, if there is one.
 
 ### 2. A length is read
 
@@ -29,7 +33,7 @@ Which names those are is asked of the runtime itself. A call under one of its na
 
 **And a map's own `len` is a function like any other** (amended on 30 December 2026). A map can have a function under the name of any method, and `o.len()` calls that one. It may change the map, a list that somebody holds, a shared variable. A body made from a picture of its frame (0030) forgot what it knew behind every other method, and not behind this one, since for a list and a text it's a load. A program whose maps have such a function could read a list that was gone, and crash. So
 - every method may run a function of the script's (`may_run_others`), unless whoever asks knows that `x` is a list or a text;
-- of a value that's known to be a map the runtime does the call, and all that's known is forgotten;
+- of a value that's known to be a map the runtime does the call, unless the body calls the map's own function by itself (section 1), and all that's known is forgotten;
 - where nobody knows what `x` is, a map leaves the body, and the bytecode calls whatever it has;
 - what the runtime does aside, so that the code goes on with what it knew, may run no function at all, and a body that has such a place isn't made.
 

@@ -1,0 +1,304 @@
+# Loops over a list. Where nothing in the loop writes to one, machine code begins it with the list itself: a holder more
+# at the most, and nobody is asked. What the loop then loses is a name, a field, an item that held the list, or the last
+# holder it had. Where something does write, the runtime takes a copy first.
+
+# Nobody but the loop has the list any more: the name is given another value, or none, while it's walked.
+pull its_name_goes(n) {
+  roll all = 0
+  for i in 0..n {
+    roll xs = [i, i + 1, [i]]
+    for x in xs {
+      xs = null
+      all += len(str(x))
+    }
+    roll ys = [[i], [i + 1]]
+    for y in ys {
+      ys = [y, ys]
+      all += y[0]
+    }
+    all += len(ys)
+  }
+  snuff all
+}
+exhale its_name_goes(90)
+
+# A field had it, or a field of what a field had, or an item of a list that's walked itself.
+pull its_field_goes(n) {
+  roll all = 0
+  for i in 0..n {
+    stick o = {l: [[i], [i, i]], of: {l: [i, "text", null]}}
+    for x in o.l {
+      o.l = x
+      all += len(x)
+    }
+    for x in o.of.l {
+      o.of = {l: x}
+      all += len(str(x))
+    }
+    all += len(o.l)
+    roll rows = [[1, 2], [3], [], [4, i]]
+    for row in rows {
+      rows = null
+      for x in row {
+        row = null
+        all += x
+      }
+    }
+  }
+  snuff all
+}
+exhale its_field_goes(90)
+
+# Nobody had it but the loop from the beginning.
+pull nobody_had_it(n) {
+  roll all = 0
+  for i in 0..n {
+    for x in [i, i * 0.5, "a${i}", null, [i]] { all += len(str(x)) }
+    for x in [i] + [i + 1] { all += x }
+    for x in [[i, 1]] { for y in x { all += y } }
+    for c in "några ord" { if c == "å" { all += 1 } }
+    for k in {a: i, b: 2} { all += len(k) }
+    for x in [] { all += 1000000 }
+  }
+  snuff all
+}
+exhale nobody_had_it(90)
+
+# The same list twice at once and one behind the other, and a loop that is left early and begun again.
+pull twice(xs, n) {
+  roll all = 0
+  for i in 0..n {
+    for x in xs { for y in xs { if x <= y { all += x * y } } }
+    for x in xs {
+      if x == 3 { continue }
+      if x > 4 { break }
+      all += x
+    }
+    for x in xs { all -= 1 }
+  }
+  snuff all
+}
+exhale twice([1, 2, 3, 4, 5, 6], 70)
+
+# Out of the middle of the loop: with a result, by an error that is caught in it, by one that is caught around it.
+pull first_over(rows, least) {
+  for row in rows { for x in row { if x > least { snuff [x, row] } } }
+  snuff null
+}
+pull or_an_error(xs, bad) {
+  roll all = 0
+  for x in xs {
+    try {
+      if x == bad { cough "no ${x}" }
+      all += x
+    } ashtray e { all += len(e.message) }
+  }
+  try {
+    for x in xs {
+      xs = null
+      if x == bad { cough x }
+      all += 1
+    }
+  } ashtray e { all += len(e.message) }
+  snuff [all, xs]
+}
+roll found = []
+for i in 0..80 {
+  found = [first_over([[1, i], [i + 1, 5], [70]], 60), or_an_error([4, i, 7, 9], i % 10)]
+  if i % 20 == 0 { exhale found }
+}
+exhale found
+
+# Something in the loop is not what it was every time before, so the bytecode goes on in its middle, and machine code comes
+# back into the loop at a later turn or behind it.
+pull odd_ones(xs, n) {
+  roll all = 0
+  for i in 0..n {
+    for x in xs {
+      if type_of(x) == "int" { all += x } else { all += len(x) }
+      if x == "ten chars." { all += 0.5 }
+    }
+  }
+  snuff all
+}
+exhale odd_ones([1, 2, 3, 4], 80)
+exhale odd_ones([1, 2, "ten chars.", 4, [5], 6], 80)
+exhale odd_ones(["a", "ten chars.", [1, 2]], 80)
+
+# Written to all the same: by the loop, under another name, by a function that it calls, by one that a map has under the
+# name of a method that lists have too, by what a builtin calls. Each loop sees what was there when it began.
+pull put(xs, x) { if len(xs) < 9 { xs.push(x) } }
+stick has_its_own = {kept: [], push: pack(self, x) { put(self.kept, x) }}
+pull written_to(n) {
+  roll all = 0
+  for i in 0..n {
+    stick xs = [1, 2, 3]
+    stick other = xs
+    for x in xs {
+      xs.push(x * 10)
+      all += x
+    }
+    for x in xs {
+      other[0] = x
+      all += x
+    }
+    for x in xs {
+      other[-1] = x + 100
+      all += x
+    }
+    for x in xs {
+      put(xs, x + 1)
+      all += x
+    }
+    has_its_own.kept = xs
+    for x in xs {
+      has_its_own.push(has_its_own, 5)
+      all += x
+    }
+    for x in xs {
+      [x].each(pack(v) { xs.pop() })
+      all += x
+    }
+    stick by_a_chain = [1, 2, 3]
+    for x in by_a_chain {
+      if i < 3 { light([pack() { by_a_chain[-1] = x * 50 }], {quiet: true}) }
+      all += x
+    }
+    all += len(xs) * 1000
+  }
+  snuff all
+}
+exhale written_to(70)
+
+# A sum is another list, however it's written: the loop goes on over the one that it began with, which it holds.
+pull added_to(n) {
+  roll all = 0
+  for i in 0..n {
+    roll xs = [1, 2, 3]
+    for x in xs {
+      xs = xs + [x]
+      all += x
+    }
+    for x in xs {
+      xs += xs
+      all += x
+    }
+    stick o = {l: [1, 2, 3], t: "a"}
+    for x in o.l {
+      o.l = o.l + [x * 2]
+      o.t = o.t + "b"
+      all += x
+    }
+    for x in o.l {
+      o.l += [x]
+      all += x
+    }
+    all += len(xs) * 100 + len(o.l) * 10000 + len(o.t)
+  }
+  snuff all
+}
+exhale added_to(70)
+
+# An error ends the loop, or a turn of it, and the catch gives the place that the list came from something else: a field, a
+# variable, an item. Whoever raises has done that itself, too, in place, as a call, and as a map's own function.
+pull puts_and_raises(o, x) {
+  o.l = [x, x + 1]
+  cough "put ${x}"
+}
+pull puts_deep(o, x, n) {
+  if n > 0 { puts_deep(o, x, n - 1) } else { puts_and_raises(o, x) }
+}
+stick raiser = {l: null, put: pack(self, o, x) { puts_deep(o, x, 1) }}
+pull ends_in_an_error(n) {
+  roll all = 0
+  for i in 0..n {
+    stick o = {l: [i, i + 1, i + 2], of: [[i, 1], [i, 2]]}
+    try {
+      for x in o.l {
+        all += x
+        if x == i + 1 { cough "at ${x}" }
+      }
+    } ashtray e {
+      o.l = [len(e.message), i]
+      all += o.l[0]
+    }
+    for x in o.l {
+      try {
+        all += x
+        puts_and_raises(o, x)
+      } ashtray { all += len(o.l) }
+    }
+    for x in o.l {
+      try { puts_deep(o, x, 2) } ashtray { all += x }
+    }
+    try {
+      for x in o.l {
+        raiser.put(raiser, o, x)
+        all += 1000000
+      }
+    } ashtray {
+      stick l = o.l
+      o.l = null
+      for x in l { all += x }
+    }
+    roll row = o.of[0]
+    try {
+      for x in o.of[0] {
+        o.of[0] = [x]
+        row = null
+        if x == 1 { cough "one" }
+        all += x
+      }
+    } ashtray {
+      o.of[0] = [2, 3]
+      for x in o.of[0] { all += x }
+    } finally { all += len(o.of) }
+  }
+  snuff all
+}
+exhale ends_in_an_error(70)
+
+# An item is kept and written to while its list is walked. It's the list's own item, not a copy.
+pull its_items_change(n) {
+  stick rows = [[0], [1], [2]]
+  roll last = null
+  for i in 0..n {
+    for row in rows {
+      if last != null { last.n = row }
+      last = {n: row, i: i}
+    }
+    for row in rows { row[0] = row[0] + 1 }
+  }
+  snuff [rows, last]
+}
+exhale its_items_change(80)
+
+# A list with itself in it, whose loop is the last that has it.
+pull holds_itself(n) {
+  roll all = 0
+  for i in 0..n {
+    roll xs = [1, null, 3]
+    xs[1] = xs
+    for x in xs {
+      xs = 0
+      if type_of(x) == "list" { all += len(x) } else { all += x }
+    }
+  }
+  snuff all
+}
+exhale holds_itself(80)
+
+# In the main code, over a list that a function shares.
+roll shared = [1, 2, 3]
+pull give(xs) { shared = xs }
+roll sum = 0
+for i in 0..80 {
+  for x in shared { sum += x }
+  for x in shared {
+    give([x, i])
+    sum += x
+  }
+  shared = shared + [1]
+  if len(shared) > 5 { shared = [i] }
+}
+exhale sum, shared

@@ -38,7 +38,19 @@ What a call gives is handed over in the same spirit: the callee's register is mo
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a burn, has no calls in place. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that has a burn has no calls in place, nor has one where a call ends a cell of the function's own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9): the runtime ends it where it makes a frame. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+
+**A call of itself that stays a call has the function's short way in front of it** (2026-12-30). `if disks == 1 { .. } else { .. }`: half of the calls of a tree or more end at once, and each of these was a whole call. Where a function begins with a test of its arguments, calls itself twice or more on one side of that and is soon at its end on the other, a question asks in the caller what the test asks. Where the arguments take the short way its instructions are there, up to 24 of them with those in front of the test. Where they don't, the call is made as if nobody had asked.
+
+- The question looks at arguments alone, and at numbers that stand there for good. So whatever the function does in front of its test it does once, on either way.
+- A function with a loop has none: the runtime makes no frame in place of one, though none of its loops is on the short way. (Permute of Are We Fast Yet is such a one, and 58% of its calls end at once.)
+- The short ways have a sum of their own, 300 instructions with what they call. So they take no room from what is in place without them.
+- It is no part of the call: machine code that leaves at one stands in front of that, and the interpreter makes it.
+- The short way counts its own steps, and is a call in place to the runtime like any other. In place of the long side an instruction stands that leaves to the interpreter. Nobody comes to it who was asked before.
+- Only the function's own body has it. Whoever calls it from outside does so with a tree in front of it.
+- Behind the call the machine code goes on with what the call left, and the short way is made to fit that. So the call's own way doesn't pay for the other one.
+- The first level of such a function is in place already. So it depends on the height at which a tree is entered whether its leaves are calls. At the one height it is entered at, this wins nothing and costs 3 to 6%; at the other it saves 16 to 46% of a walk over a tree or of the discs of a tower. Which one a program gets is chance.
+- It takes no part of the depth that calls in place nest to, since otherwise what it calls would be calls again.
 
 ### 5. What the plan weighs
 
@@ -109,6 +121,7 @@ Its 144 calls in place are nearly all in functions that a run of `help` does not
 - Native code that comes at any step of a run, and is left and gone back to after any number of steps: that is where a body meets a frame the bytecode left in the middle of a call.
 - The audited build looks at every register it takes for granted, at every place a store was left out, and at every view it kept. Both rules of section 6 come from it.
 - The one function is bytecode, so the VM runs it in the crate's own tests, beside the functions it was made from.
+- `tests/corpus/walk/the-short-way-of-a-call.cig`: towers, permutations, trees, sums of halves, texts and Ackermann's function, whose calls end early, with errors on the short way and in the question.
 
 ## What would undo it
 
