@@ -419,6 +419,27 @@ pub fn reads(d: &DecodedInstr, f: &Function) -> Vec<u32> {
     out
 }
 
+/// Whether the VM may make longer what `d` makes in the place into which `next`, the
+/// instruction behind it, puts it: `m.out = m.out + x` (cig-script's decision 0033, point 9).
+/// `d` is a sum then, or a text in quotes, that writes the register of its first operand. The
+/// VM finds the place by the registers that `next` reads.
+pub(crate) fn grows_where_it_goes(d: &DecodedInstr, next: &DecodedInstr, f: &Function) -> bool {
+    let first = match d.op {
+        Op::ADD | Op::ADDK => Some(d.b_u),
+        Op::INTERP_L => match operands(d, f).first() {
+            Some(Operand::Reg(r)) => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    };
+    first == Some(d.a)
+        && match next.op {
+            Op::SETFIELD | Op::SETINDEX => next.c == d.a,
+            Op::SETUP | Op::CELLSET | Op::MOV => next.b_u == d.a,
+            _ => false,
+        }
+}
+
 /// The operands of a list form, each where it lies: the list of `f`
 /// that `d` names. None for any other instruction.
 pub(crate) fn operands<'f>(d: &DecodedInstr, f: &'f Function) -> &'f [Operand] {
