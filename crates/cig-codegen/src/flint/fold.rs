@@ -19,6 +19,11 @@
 //! to do. Of the slots' words it is known over every way whether they are zero
 //! ([`super::blank`]).
 //!
+//! **A place that is so many bytes on** from an address is said so in the
+//! instruction that reads or writes there, and not made by a sum first
+//! ([`Folding::by_its_base`]). And of two places that lie so and so far from one
+//! address it is known that they are two.
+//!
 //! The function that comes out does what the one that went in does. A step
 //! that nobody uses any more is still in it: whoever makes code of it leaves
 //! that out ([`super::known`]).
@@ -56,6 +61,12 @@ pub(super) struct Folded {
 
 /// How many operations are remembered: what is asked again is asked soon.
 const MANY: usize = 48;
+
+/// Whether each of the machines reads or writes a word or a byte so many bytes on from a
+/// register in one instruction.
+fn is_near(on: i64) -> bool {
+    (-256..4096).contains(&on)
+}
 
 /// What is known where a step is looked at, of what was made on the way to it.
 #[derive(Clone, Default)]
@@ -229,6 +240,32 @@ impl Folding<'_> {
         }
     }
 
+    /// `op` reads or writes a place whose address is a sum with a constant: then it says how
+    /// far that lies from what the sum began with, in `f`, which has all before it as it will
+    /// be. Mostly nobody else needs the sum, and it is left out.
+    fn by_its_base(&self, op: &mut Op, f: &Function) {
+        let (Op::Load(_, at, on) | Op::Load16(at, on) | Op::Load32(at, on) | Op::Store(_, at, on)) =
+            op
+        else {
+            return;
+        };
+        loop {
+            let (step, makes) = f.step(self.from[at.index()] as usize);
+            // What a block takes is made by no step.
+            if !makes.contains(&(at.index() as u32)) {
+                return;
+            }
+            let Step::Op(Op::IntImmOp(IntImmOp::Add, x, n)) = step else {
+                return;
+            };
+            let far = i64::from(*on).checked_add(*n);
+            let Some(far) = far.filter(|far| is_near(*far)) else {
+                return;
+            };
+            (*at, *on) = (*x, far as i32);
+        }
+    }
+
     /// The value a step makes that was made before, by what is still so.
     fn again(&mut self, step: &Step, makes: Value) -> Option<Value> {
         let seen = &mut self.seen;
@@ -343,6 +380,9 @@ impl Folding<'_> {
             // The older value where one is known to be the same.
             let mut step = step.clone();
             step.each_use_mut(|v| *v = self.is[v.index()]);
+            if let Step::Op(op) = &mut step {
+                self.by_its_base(op, out);
+            }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
                     let v = crate::ir::value(makes.start);
@@ -490,7 +530,53 @@ impl Folding<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::random;
+    use crate::ir::types::I64;
+    use crate::ir::{random, Builder, Signature};
+
+    /// A place is said by the address that its sums began with. So a store to one word of a
+    /// block leaves what is known of another, and nobody makes the sums.
+    #[test]
+    fn a_place_is_said_by_what_its_sum_began_with() {
+        let made = |first: i64, second: i64| {
+            let mut b = Builder::new(Signature::new(&[I64], &[I64]));
+            let block = b.create_block();
+            let at = b.take_params(block)[0];
+            b.switch_to_block(block);
+            let values = b.ins().iadd_imm_s(at, first);
+            let field = b.ins().iadd_imm_s(values, second);
+            let x = b.ins().load(I64, field, 8);
+            b.ins().store(x, values, 8);
+            // It is what was read there before: the store went to another word.
+            let y = b.ins().load(I64, field, 8);
+            let z = b.ins().iadd(x, y);
+            b.ins().return_(&[z]);
+            let f = folded(&b.finish()).f;
+            assert_eq!(f.check(), Ok(()));
+            let ops = (0..f.len()).filter_map(|at| match f.step(at).0 {
+                Step::Op(op) => Some(op.clone()),
+                _ => None,
+            });
+            (at, ops.collect::<Vec<Op>>())
+        };
+        let (at, ops) = made(48, 32);
+        let places: Vec<(Value, i32)> = ops.iter().filter_map(place).collect();
+        assert_eq!(places, [(at, 88), (at, 56)], "{ops:?}");
+        let sums = |ops: &[Op]| {
+            let is = |op: &&Op| matches!(op, Op::IntImmOp(..));
+            ops.iter().filter(is).count()
+        };
+        assert_eq!(sums(&ops), 0, "{ops:?}");
+        // One that lies further away than an instruction says is made as before.
+        let (_, ops) = made(48, 1 << 20);
+        assert_eq!(sums(&ops), 2, "{ops:?}");
+
+        fn place(op: &Op) -> Option<(Value, i32)> {
+            match op {
+                Op::Load(_, at, on) | Op::Store(_, at, on) => Some((*at, *on)),
+                _ => None,
+            }
+        }
+    }
 
     /// The random functions that hold these passes to the interpreter have
     /// what each of them looks for.
