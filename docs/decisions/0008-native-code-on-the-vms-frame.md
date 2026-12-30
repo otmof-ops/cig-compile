@@ -60,7 +60,7 @@
 - **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it. (Where somebody reads it again and the frame does not have it: "What is stored, and when", below.)
 - **Proven, never guessed.** #34 keeps speculation (types that a profile or the VM saw) apart from inference, and so does this: a body tests no guess. What is not proven is read with its tag (section 4).
 - **A proven type is still checked where it comes from the frame** (at a resume point, after a stretch the interpreter ran): one compare a register. A value of another type there is a defect in the type pass, and the run stops with an internal error naming the place: never a wrong answer ([0006](0006-native-code-in-a-program.md), section 5).
-- **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that.
+- **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that. (Since 2026-12-30 it does, and only what the catch reads has to be in the frame: [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 8.)
 
 ### 6. What native code knows of a value
 

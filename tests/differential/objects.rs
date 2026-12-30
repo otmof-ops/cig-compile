@@ -20,6 +20,10 @@
 //! small function gets objects of several makers. Now and then an object lacks a name, or
 //! a call has an argument too many.
 //!
+//! In half of the programs the functions lie under the names of methods that every list or
+//! text has (`len`, `push`), and change the object itself: a field that whoever calls them
+//! has read already, or a new key, which moves all the others.
+//!
 //! `DIFF_OBJECTS_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk
 //! like `DIFF_RANDOM`'s when one differs.
 
@@ -37,14 +41,19 @@ const NAMES: [(&str, u64); 6] = [
     ("swap", 2),
 ];
 
+/// The names of methods that they lie under in every other program, in the same order.
+const METHODS: [&str; 6] = ["len", "pop", "keys", "push", "has", "replace"];
+
 const CAUGHT: &str = "ashtray e {\nexhale e.kind, e.message, e.line\n}";
 
 /// The statements of program `seed`: dropping any of the last ones leaves a
 /// program.
 pub fn program(seed: u64) -> Vec<String> {
+    let mut itself = Rng::new(seed ^ 0x5E1F_0B1E);
     let mut g = Gen {
         rng: Rng::new(seed ^ 0x0B1E_C75A),
         helpers: 0,
+        itself: itself.chance(50).then_some(itself),
     };
     let mut out = Vec::new();
     let makers = 1 + g.rng.below(3);
@@ -72,8 +81,9 @@ pub fn program(seed: u64) -> Vec<String> {
         let one = g.at_the_top(makers);
         out.push(one);
     }
+    let (size, shut) = (g.under("size"), g.under("shut"));
     out.push(format!(
-        "for a in all {{\ntry {{\nexhale a.n, a.size(), a.shut()\n}} {CAUGHT}\n}}"
+        "for a in all {{\ntry {{\nexhale a.n, a.{size}(), a.{shut}()\n}} {CAUGHT}\n}}"
     ));
     out
 }
@@ -87,11 +97,23 @@ struct Gen {
     rng: Rng,
     /// How many small functions there are, which one that comes later may call.
     helpers: u64,
+    /// The objects' functions have the names of methods and change the object itself: what
+    /// says how. It's drawn apart, so that the other programs are what they were.
+    itself: Option<Rng>,
 }
 
 impl Gen {
     fn one_of<'s>(&mut self, of: &[&'s str]) -> &'s str {
         of[self.rng.below(of.len() as u64) as usize]
+    }
+
+    /// The name that the function `name` lies under in an object.
+    fn under(&self, name: &'static str) -> &'static str {
+        let at = NAMES.iter().position(|(one, _)| *one == name);
+        match (&self.itself, at) {
+            (Some(_), Some(at)) => METHODS[at],
+            _ => name,
+        }
     }
 
     fn made(&mut self, k: u64) -> String {
@@ -106,6 +128,9 @@ impl Gen {
             "roll n = n0".to_string(),
             "roll l = l0".to_string(),
         ];
+        if self.itself.is_some() {
+            out.push("roll me = null".to_string());
+        }
         let shared: Vec<String> = self
             .names(3)
             .into_iter()
@@ -121,12 +146,15 @@ impl Gen {
         let mut under: Vec<String> = Vec::new();
         for (name, _) in &all {
             if !self.rng.chance(7) {
-                under.push(format!("{name}: {name}"));
+                under.push(format!("{}: {name}", self.under(name)));
             }
         }
         let at = self.rng.below(under.len() as u64 + 1) as usize;
         under.insert(at, "n: n0".to_string());
-        out.push(format!("snuff {{{}}}\n}}", under.join(", ")));
+        out.push(match self.itself {
+            Some(_) => format!("me = {{{}}}\nsnuff me\n}}", under.join(", ")),
+            None => format!("snuff {{{}}}\n}}", under.join(", ")),
+        });
         out.join("\n")
     }
 
@@ -145,6 +173,15 @@ impl Gen {
     fn function(&mut self, name: &str, takes: u64, before: &[(&str, u64)]) -> String {
         let params = ["", "x", "x, y"][takes as usize];
         let mut out = vec![format!("pull {name}({params}) {{")];
+        if let Some(itself) = &mut self.itself {
+            out.extend(match itself.below(7) {
+                0 | 1 => Some("me.n = me.n + 1".to_string()),
+                2 => Some("me.n = [n]".to_string()),
+                3 => Some("me[\"k${n}\"] = n\nme.n = n".to_string()),
+                4 => Some("me = {n: me.n}".to_string()),
+                _ => None,
+            });
+        }
         for _ in 0..self.rng.below(3) {
             let to = self.one_of(&["size", "take", "shut", "put", "next"]);
             let v = self.inner(takes);
@@ -199,6 +236,7 @@ impl Gen {
     /// A call of one of the functions in `o`.
     fn call(&mut self, o: &str, x: &str) -> String {
         let (name, takes) = NAMES[self.rng.below(NAMES.len() as u64) as usize];
+        let name = self.under(name);
         let takes = match self.rng.chance(3) {
             true => (takes + 1) % 3,
             false => takes,
@@ -214,6 +252,10 @@ impl Gen {
 
     /// Something of the object `o` or of `x`, or what a small function makes of them.
     fn asked(&mut self, o: &str, x: &str) -> String {
+        if self.itself.as_mut().is_some_and(|itself| itself.chance(35)) {
+            // What it has in front of a call and behind it, where one place reads both.
+            return format!("[{o}.n, {}, {o}.n]", self.call(o, x));
+        }
         match self.rng.below(12) {
             0..=6 => self.call(o, x),
             7 | 8 if self.helpers > 0 => {
@@ -245,7 +287,8 @@ impl Gen {
     }
 
     fn name(&mut self) -> &'static str {
-        NAMES[self.rng.below(NAMES.len() as u64) as usize].0
+        let name = NAMES[self.rng.below(NAMES.len() as u64) as usize].0;
+        self.under(name)
     }
 
     /// An object, where the program's own variables are in reach.
