@@ -25,10 +25,13 @@ use super::*;
 /// The words of a block, for the generator's instructions.
 const COUNT: i32 = block::COUNT as i32;
 const BUSY: i32 = block::BUSY as i32;
-const ROOM: i32 = block::ROOM as i32;
-const ITEMS: i32 = block::ITEMS as i32;
-const LEN: i32 = block::LEN as i32;
+const LIST_ITEMS: i32 = block::LIST_ITEMS as i32;
+const LIST_LEN: i32 = block::LIST_LEN as i32;
+const LIST_ROOM: i32 = block::LIST_ROOM as i32;
 const SHAPE: i32 = block::SHAPE as i32;
+const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
+const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
+const MAP_LEN: i32 = block::MAP_LEN as i32;
 
 impl Emit<'_> {
     /// Whether a value of `tag` owns memory.
@@ -63,14 +66,21 @@ impl Emit<'_> {
         is: Is,
         fb: Block,
     ) -> (Value, Value) {
-        let busy = b.ins().load(types::I64, at, BUSY);
+        let busy = b.ins().load(types::I32, at, BUSY);
         let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
         self.only_if(b, quiet, fb);
-        let items = b.ins().load(ADDRESS, at, ITEMS);
         match is {
-            Is::List => (items, b.ins().load(types::I64, at, LEN)),
+            Is::List => {
+                let items = b.ins().load(ADDRESS, at, LIST_ITEMS);
+                (items, b.ins().load(types::I64, at, LIST_LEN))
+            }
             Is::Map => {
-                let shape = b.ins().uload32(at, SHAPE);
+                let items = b.ins().load(ADDRESS, at, MAP_ITEMS);
+                // The values are found by their address, wherever they lie. So of the word
+                // only the shape is of use here.
+                let word = b.ins().uload32(at, SHAPE);
+                let bits = b.ins().iconst(types::I64, SHAPE_BITS);
+                let shape = b.ins().band(word, bits);
                 let some = b.ins().icmp_imm_s(IntCC::NotEqual, shape, 0);
                 self.only_if(b, some, fb);
                 let first = b.ins().iadd_imm_s(items, block::ENTRY_VALUE as i64);
@@ -81,7 +91,7 @@ impl Emit<'_> {
 
     /// The map whose block is at `at` has no entry.
     pub(super) fn has_no_entry(&self, b: &mut Builder, at: Value) -> Value {
-        let entries = b.ins().load(types::I64, at, LEN);
+        let entries = b.ins().uload32(at, MAP_LEN);
         b.ins().icmp_imm_s(IntCC::Equal, entries, 0)
     }
 
@@ -151,10 +161,10 @@ impl Emit<'_> {
                 b.ins().brif(is_list, list, other);
 
                 b.switch_to_block(list);
-                let busy = b.ins().load(types::I64, at, BUSY);
+                let busy = b.ins().load(types::I32, at, BUSY);
                 let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
                 self.only_if(b, quiet, runtimes);
-                let items = b.ins().load(types::I64, at, LEN);
+                let items = b.ins().load(types::I64, at, LIST_LEN);
                 b.def_var(count, items);
                 b.ins().jump(gives, &[]);
 
@@ -201,14 +211,14 @@ impl Emit<'_> {
         let is_list = self.tag_is(b, list, value::LIST);
         self.only_if(b, is_list, fb);
         let at = self.bits(b, list);
-        let busy = b.ins().load(types::I64, at, BUSY);
+        let busy = b.ins().load(types::I32, at, BUSY);
         let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
         self.only_if(b, quiet, fb);
-        let len = b.ins().load(types::I64, at, LEN);
-        let room = b.ins().load(types::I64, at, ROOM);
+        let len = b.ins().load(types::I64, at, LIST_LEN);
+        let room = b.ins().load(types::I64, at, LIST_ROOM);
         let fits = b.ins().icmp(IntCC::UnsignedLessThan, len, room);
         self.only_if(b, fits, fb);
-        let items = b.ins().load(ADDRESS, at, ITEMS);
+        let items = b.ins().load(ADDRESS, at, LIST_ITEMS);
         let far = b.ins().imul_imm_s(len, value::SIZE as i64);
         let place = b.ins().iadd(items, far);
         b.ins().store(tag, place, value::TAG as i32);
@@ -216,6 +226,6 @@ impl Emit<'_> {
             b.ins().store(bits, place, value::PAYLOAD as i32);
         }
         let more = b.ins().iadd_imm_s(len, 1);
-        b.ins().store(more, at, LEN);
+        b.ins().store(more, at, LIST_LEN);
     }
 }
