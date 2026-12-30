@@ -448,6 +448,8 @@ pub(crate) type Said = (Step, Range<u32>);
 #[derive(Clone, Debug, Default)]
 struct Filled {
     cold: bool,
+    /// It runs when somebody has come there, and lies behind the other code all the same.
+    apart: bool,
     params: Vec<Value>,
     /// Its steps, without the one that begins it and with its end.
     steps: Range<usize>,
@@ -609,10 +611,21 @@ impl Function {
         self.blocks[block.index()].cold
     }
 
-    /// A block that only cold ones lead to is hardly ever run either.
+    /// Whether a block lies behind the other code that runs.
+    pub fn is_apart(&self, block: Block) -> bool {
+        self.blocks[block.index()].apart
+    }
+
+    pub(crate) fn set_apart(&mut self, block: Block) {
+        self.blocks[block.index()].apart = true;
+    }
+
+    /// A block that only cold ones lead to is hardly ever run either, but one that was laid
+    /// apart: that runs once somebody is there.
     fn spread_the_cold(&mut self) {
         let mut warm = vec![false; self.blocks.len()];
         let mut open: Vec<Block> = self.filled().take(1).collect();
+        open.extend(self.filled().filter(|block| self.is_apart(*block)));
         while let Some(block) = open.pop() {
             if warm[block.index()] || self.is_cold(block) {
                 continue;
@@ -663,6 +676,8 @@ pub struct Builder {
     f: Function,
     /// The block being filled, until its end was said.
     here: Option<Block>,
+    /// New blocks are laid apart.
+    apart: bool,
 }
 
 impl Builder {
@@ -672,7 +687,11 @@ impl Builder {
             signature,
             ..Function::default()
         };
-        Builder { f, here: None }
+        Builder {
+            f,
+            here: None,
+            apart: false,
+        }
     }
 
     /// The function, every block of which was filled.
@@ -703,7 +722,10 @@ impl Builder {
 
     /// A new block, to be filled later.
     pub fn create_block(&mut self) -> Block {
-        self.f.blocks.push(Filled::default());
+        self.f.blocks.push(Filled {
+            apart: self.apart,
+            ..Filled::default()
+        });
         Block(self.f.blocks.len() as u32 - 1)
     }
 
@@ -738,6 +760,17 @@ impl Builder {
     /// Whether `block` is hardly ever run.
     pub fn is_cold_block(&self, block: Block) -> bool {
         self.f.is_cold(block)
+    }
+
+    /// Whether the blocks that are made from here on are laid apart: they run, once somebody is
+    /// there, and their code lies behind the other code that does.
+    pub fn lays_apart(&mut self, are: bool) {
+        self.apart = are;
+    }
+
+    /// `block` is one of those.
+    pub fn set_block_apart(&mut self, block: Block) {
+        self.f.set_apart(block);
     }
 
     /// `block` is hardly ever run.
