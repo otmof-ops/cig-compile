@@ -30,6 +30,9 @@ jobs:
     name: what changed
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
       test_oses: ${{ steps.filter.outputs.test_oses }}
@@ -43,8 +46,18 @@ jobs:
         env:
           GH_EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A merge whose tree is the one that a pull request's run was green on: nothing is left
+          # to check but the cases that the Macs left out there (`DIFF_HALF`, in the suite's step).
+          repeats=false
+          if [ "$GH_EVENT" = push ] && head=$(git rev-parse -q --verify 'HEAD^2') &&
+            [ "$(git rev-parse 'HEAD^2^{tree}')" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --event pull_request --commit "$head" \
+              --json conclusion --jq 'any(.[]; .conclusion == "success")' || true)
+            if [ "$green" = true ]; then repeats=true; fi
+          fi
           case "$GH_EVENT" in
             pull_request)
               base="$BASE_SHA"
@@ -78,9 +91,9 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), one
-          # (`counted`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a run
-          # starts five macOS jobs and no more.
+          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), two
+          # (`counted`, `fenced`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a
+          # run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -88,8 +101,8 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "objects", "cigar")}),
-                   (select(. == "ubuntu-latest") | {os: ., part: "counted"})
+                   ({os: ., part: ("scripts", "walk", "generated", "typed", "calls", "placed", "objects", "cigar")}),
+                   (select(. == "ubuntu-latest") | {os: ., part: ("counted", "fenced")})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
                    ({os: ., part: ("generated", "typed", "calls", "warmed", "warmed-random")})
@@ -98,6 +111,12 @@ jobs:
                  end]')
           else
             test_legs='[{"os":"ubuntu-latest","part":"checks","lints":true}]'
+          fi
+          if [ "$repeats" = true ]; then
+            echo "the pull request's run was green on this very tree: the Macs run every case, and nothing else runs again"
+            code_changed=false
+            test_oses='["ubuntu-latest"]'
+            test_legs='[{"os":"macos-latest","part":"all"},{"os":"macos-15-intel","part":"scripts"},{"os":"macos-15-intel","part":"generated"}]'
           fi
           {
             echo "code_changed=$code_changed"
@@ -111,6 +130,10 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
+  #   walk       on both Linux systems the scripts of `corpus/walk`, which `scripts` leaves out
+  #              there (`DIFF_WITHOUT`): its seventy made what machine code reads and holds hard
+  #              to get right, many of them walk large lists, and with them `scripts` took 55
+  #              minutes and then ran into its limit of 60;
   #   checks     on both Linux systems what `scripts` does ahead of the suite elsewhere (together
   #              they took one runner past its limit of 40 minutes), and on ubuntu-latest what
   #              holds the suite itself;
@@ -131,9 +154,15 @@ jobs:
   #              five of all these a minute, some twenty builds each, and all seven kinds in one leg
   #              ran into its limit of 60 minutes;
   #   counted    on ubuntu-latest, with a runtime that counts the lists, maps and scopes a run
-  #              leaves behind (`--features count-values`): every script and some programs of each
-  #              kind, with native code that comes while they run. A value that machine code
-  #              forgets to free changes nothing a script prints: only the count says so;
+  #              leaves behind and has at a time (`--features count-values`): every script and some
+  #              programs of each kind, with native code that comes while they run. A value that
+  #              machine code forgets to free, or frees too late, changes nothing a script prints:
+  #              only the counts say so;
+  #   fenced     on ubuntu-latest, with a runtime whose freed blocks nobody can touch
+  #              (`--features fence-heap`): the corpora, and generated programs in a loop
+  #              (`DIFF_LOOPED_RANDOM`). Machine code that reads a list which is gone mostly finds
+  #              it still, and one that takes a hold of it and lets go again changes nothing that
+  #              `counted` could see. Here the program ends;
   #   cigar      on both Linux systems, every program of the CigarScript this pins, under `cigar run`
   #              and compiled by both back ends (tests/cigar_corpus.rs), in place of the suite;
   #   warmed     on Windows, every script the warmed way and no program run (`DIFF_WARMED=only`):
@@ -175,7 +204,10 @@ jobs:
   #     warmed, and code that comes while a script runs, try the code and the runtime around it,
   #     which Linux's legs and Windows' do; they are left out on the Macs for their time. The
   #     account runs five macOS jobs at once for everything it owns, so no job is added there:
-  #     macos-15-intel's `generated` took 47 minutes before there was a warmed row.
+  #     macos-15-intel's `generated` took 47 minutes before there was a warmed row. On a pull
+  #     request each of their legs runs every second case (`DIFF_HALF`), by its number the even
+  #     ones or the odd ones: they took 66 and 75 minutes, and everything else was through in 55.
+  #     The run on main after the merge has them all.
   #   - Windows has to show the same and its own besides: how its exceptions pass frames of
   #     native code and where its stack ends. So it runs the warmed way on every script and on
   #     the generated programs that have native code, and has code come in the middle of both.
@@ -305,14 +337,19 @@ jobs:
         if: matrix.part == 'scripts' && runner.os == 'Linux'
         run: CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test steps -- --nocapture
       - name: the differential suite (#7)
-        if: matrix.part != 'checks' && matrix.part != 'cigar'
+        if: matrix.part != 'checks' && matrix.part != 'cigar' && matrix.part != 'fenced'
         shell: bash
         env:
           PART: ${{ matrix.part }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$PULL_REQUEST" ]; then
+            if [ $((PULL_REQUEST % 2)) = 0 ]; then export DIFF_HALF=even; else export DIFF_HALF=odd; fi
+          fi
           features=()
           case "$PART" in
-            scripts) ;;
+            scripts) if [ "$RUNNER_OS" = Linux ]; then export DIFF_WITHOUT=corpus/walk/; fi ;;
+            walk) export DIFF_FILTER=corpus/walk/ ;;
             generated)
               export DIFF_FILTER=random/ DIFF_RANDOM=1:100
               if [ "$RUNNER_OS" = macOS ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
@@ -329,7 +366,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -414,17 +451,46 @@ jobs:
           # does not check on its own, and has none: at least 50 of the 60 do.
           compared() { # KIND LEAST
             local n
+            if [ -n "${DIFF_HALF:-}" ]; then set -- "$1" $(($2 / 2)); fi
             n=$(awk -v kind="$1" '($1 == "same" || $1 == "DIFFERS") && index($2, kind "/") == 1 && !seen[$2]++ { n++ } END { print n + 0 }' suite.log)
             echo "$n $1 programs were compared"
             [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
           }
           case "$PART" in
+            walk) compared tests/corpus/walk 60 ;;
             generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
             placed) for kind in placed through shared mixed; do compared $kind-random 20; done ;;
             objects) for kind in objects fields held; do compared $kind-random 25; done ;;
           esac
+      # Who reads or writes what was freed ends there (decision 0030, "A heap with a fence"), and
+      # its program differs. Each program is built as the plan builds it, with a body for every
+      # function, and from the profile its runs recorded and one that lies: those are the ways to
+      # a value's last read. The generated ones run in a loop, where each way in and out meets
+      # what the turn before left. Budgets, the warmed way and the second back end ask nothing
+      # more of who holds what. The suite says how many blocks had a fence, and holds that to a
+      # floor.
+      - name: the suite on a heap with a fence
+        if: matrix.part == 'fenced'
+        shell: bash
+        run: |
+          export DIFF_BODIES=every DIFF_PROFILE=seen,lies DIFF_BACKENDS=flint DIFF_WARMED=0 DIFF_BUDGETS=0
+          export CIGSCRIPT_SRC="$PWD/cigscript-src"
+          cargo test --release --features fence-heap --test differential --no-run
+          if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
+          DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
+          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 \
+            cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
+          # A filter that matched nothing would pass: count the programs that were compared.
+          compared() { # LOG LEAST
+            local n
+            n=$(awk '($1 == "same" || $1 == "DIFFERS") && !seen[$2]++ { n++ } END { print n + 0 }' "$1")
+            echo "$n programs were compared ($1)"
+            [ "$n" -ge "$2" ] || { echo "::error::$n programs were compared, and at least $2 should be ($1)"; exit 1; }
+          }
+          compared fenced-corpus.log 180
+          compared fenced-random.log 120
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.
