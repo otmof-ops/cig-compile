@@ -1,0 +1,493 @@
+# Each instruction that can raise, made to raise in a `try` in a loop. What was written just in front of it is there for the catch, and what it
+# would have written is as it was: `x` is the turn's, `r` what an earlier turn left.
+pull raises(v, at) {
+  if v == at { cough "at ${v}" }
+  snuff v * 10
+}
+pull passes(v, at) { snuff raises(v, at) + 1 }
+pull added(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = x + xs[i % 5]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale added([1, 2, "a", 4, 5], 75)
+pull added_one(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 5] + 1
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale added_one([1, 2, null, 4, 5], 75)
+pull taken_from(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = 7 - xs[i % 5]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale taken_from([1, "b", 3, 4, 5], 75)
+pull times(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 5] * 3
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale times([1, 2, 3, {}, 5], 75)
+pull divided(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = math.floor(40 / xs[i % 5])
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale divided([1, 2, 0, 4, 8], 75)
+pull what_is_left(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = 40 % xs[i % 5]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale what_is_left([1, 2, 3, 0, 5], 75)
+pull turned(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = -xs[i % 5]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale turned([1, 2, "a", 4, 5], 75)
+pull too_large(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 5] + 10
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale too_large([1, 2, 9223372036854775807, 4, 5], 75)
+pull in_order(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      if xs[i % 5] < 3 { r = 1 } else { r = 2 }
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale in_order([1, 2, "a", 4, 5], 75)
+pull no_such_place(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = [3, 4, 5][xs[i % 5]]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_such_place([1, 2, 7, 0, -9], 75)
+pull no_place_at_all(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = [3, 4, 5][xs[i % 5]]
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_place_at_all([1, 2, "a", 0, 1], 75)
+pull no_such_name(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3].v
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_such_name([{v: 1}, {w: 2}, {v: 3, w: 1}], 75)
+pull a_name_of_nothing(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3].v
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale a_name_of_nothing([{v: 1}, null, {v: 3, w: 1}], 75)
+pull no_map_to_write(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      xs[i % 3].v = x
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_map_to_write([{v: 1}, 5, {v: 3, w: 1}], 75)
+pull no_place_to_write(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      [3, 4, 5][xs[i % 5]] = x
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_place_to_write([0, 1, 9, 2, 0], 75)
+pull from_a_call(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = raises(xs[i % 5], 4)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale from_a_call([1, 2, 3, 4, 5], 75)
+pull from_a_call_in_a_call(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = passes(xs[i % 5], 2)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale from_a_call_in_a_call([1, 2, 3, 4, 5], 75)
+pull no_function(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3](x)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_function([pack(v) => v + 1, 3, pack(v) => v * 2], 75)
+pull too_many(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3](x)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale too_many([pack(v) => v + 1, pack() => 4, pack(v) => v * 2], 75)
+pull no_such_method(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3].go(x)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_such_method([{go: pack(v) => v + 1}, {stay: 1}, {go: pack(v) => v * 2}], 75)
+pull a_method_that_raises(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3].go(x)
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale a_method_that_raises([{go: pack(v) => v + 1}, {go: pack(v) => v % 0}, {go: pack(v) => v * 2}], 75)
+pull no_root(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = int(math.sqrt(xs[i % 5]))
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_root([1, 4, -9, 16, 25], 75)
+pull no_number(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = int(xs[i % 5])
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_number(["1", "2", "3x", "4", "5"], 75)
+pull nothing_to_take(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      r = xs[i % 3].slice(0, 9).pop() + 0
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale nothing_to_take([[1, 2], [], [3]], 75)
+pull coughed(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      if xs[i % 5] == 3 { cough "own" } else { r = x }
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale coughed([1, 2, 3, 4, 5], 75)
+pull no_turns(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      for q in 0..xs[i % 5] { r = q }
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale no_turns([1, 2, "a", 4, 5], 75)
+pull nothing_to_walk(xs, n) {
+  roll x = 0
+  roll r = 0
+  roll got = 0
+  roll said = null
+  for i in 0..n {
+    try {
+      x = i * 2
+      for q in xs[i % 3] { r = q }
+      x += 1
+    } ashtray e {
+      got += x * 100 + r
+      said = e.message
+    }
+  }
+  snuff [x, r, got, said]
+}
+exhale nothing_to_walk([[1], 7, [2, 3]], 75)

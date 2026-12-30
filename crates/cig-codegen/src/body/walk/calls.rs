@@ -22,6 +22,7 @@ impl Walk<'_> {
             return self.by_the_runtime(b, d);
         }
         self.whole(b, pc);
+        self.makes_room(b, pc, d.a + 1 + d.b_u);
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
         let body = match of {
@@ -84,6 +85,8 @@ impl Walk<'_> {
     ) -> Made<()> {
         const RESULT: i32 = SLOTS + 8 * cig_native::MAX_ARGS as i32;
         let (pc, next) = (d.pc, d.pc + d.width);
+        // The runtime may have to make the call after all.
+        self.makes_room(b, pc, d.a + 1 + entry.takes.len() as u32);
         let mut args = Vec::new();
         for (n, ty) in (0..).zip(&entry.takes) {
             let tag = match ty {
@@ -320,6 +323,20 @@ impl Walk<'_> {
         let frame = b.ins().iadd_imm_s(theirs, -first);
         b.def_var(self.frame, frame);
         result(b, frame, below);
+        if let Some((tag, bits)) = gives {
+            // It moves down to its register, where the runtime puts it too if that makes
+            // the call. The place above is there for certain only here.
+            let was = self.picture.clone();
+            if self.picture.regs[d.a as usize].owns {
+                self.goes(b, d.a, |w, b| w.gives_up(b, (d.a, 1), false));
+            }
+            let frame = b.use_var(self.frame);
+            let (tag, bits) = (b.use_var(tag), b.use_var(bits));
+            b.ins().store(tag, frame, Self::slot(d.a) + TAG);
+            b.ins().store(bits, frame, Self::slot(d.a) + PAYLOAD);
+            self.is_empty_now(b, below);
+            self.picture = was;
+        }
         let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         let left = match self.picture.ahead {
             0 => left,
@@ -415,6 +432,12 @@ impl Walk<'_> {
             return self.by_the_runtime(b, d);
         };
         let block = self.as_one(b, pc, map, value::MAP)?;
+        // Where the runtime makes the call, what they are is known behind it too.
+        for arg in &args {
+            if let Operand::Reg(r) = arg {
+                self.look_if_unseen(b, u32::from(*r))?;
+            }
+        }
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
         let name = self.name(d.b_u);
@@ -425,6 +448,7 @@ impl Walk<'_> {
         };
         let asked = self.ask_map(b, block);
         self.whole(b, pc);
+        self.makes_room(b, pc, above);
         let at = match known {
             Some(field) => {
                 if field.or_nowhere {
@@ -461,20 +485,18 @@ impl Walk<'_> {
         let mut given = vec![What::Block(value::FUNC, held)];
         for arg in &args {
             given.push(match arg {
-                Operand::Reg(r) => {
-                    self.look_if_unseen(b, u32::from(*r))?;
-                    self.what(u32::from(*r))?
-                }
+                Operand::Reg(r) => self.what(u32::from(*r))?,
                 Operand::Const(k) => self.konst(b, u32::from(*k))?,
             });
         }
         for (r, what) in (above..).zip(given) {
-            self.picture.regs[r as usize] = Reg {
+            let reg = &mut self.picture.regs[r as usize];
+            *reg = Reg {
                 what,
-                likely: Kinds::ANY,
+                stored: false,
+                owns: reg.owns,
                 ..Reg::found(Kinds::ANY)
             };
-            self.picture.regs[r as usize].stored = false;
             self.store(b, pc, r);
         }
         let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
@@ -482,19 +504,14 @@ impl Walk<'_> {
         let on = self.goes_in(b, d, (body, runtimes), false, below, Some(gives));
         b.switch_to_block(on);
         self.was_run(&BTreeSet::from([pc]), pc + d.width);
-        // The result lies where the function did, or, where the runtime made the
-        // call, in its register: the place that has it holds it, and the register
-        // is lent it.
+        // Nothing is left above, and the result lies in its register.
+        for reg in &mut self.picture.regs[above as usize..] {
+            *reg = Reg::DEAD;
+        }
         let (tag, bits) = (b.use_var(gives.0), b.use_var(gives.1));
         self.picture.regs[d.a as usize] = Reg {
             what: What::Any(tag, bits),
-            stored: false,
-            owns: true,
-            likely: self.g.leaves(pc),
-            by: By::Place(above),
-            from: None,
-            older: None,
-            counted: false,
+            ..Reg::found(self.g.leaves(pc))
         };
         self.is_back(b, d, true);
         Ok(())

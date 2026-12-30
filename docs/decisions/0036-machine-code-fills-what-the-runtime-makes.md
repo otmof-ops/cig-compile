@@ -53,6 +53,18 @@ The call is an ordinary one where a loop's next turn most often lets go of what 
 
 None of the three helpers makes the runtime stand up a frame, since none of them looks at one. So a closure that ends with the call it runs in costs no more than any other value, and the caller needn't hold it meanwhile, as it did under [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md).
 
+### 6. A list of one thing is made longer where it lies
+
+`[null].repeat(n)` is how a script makes a list of `n` places. That was two lists: one of one thing, and the one that `repeat` made of it. The first was gone right behind it. Where the register that `repeat` is called on holds the list itself, the runtime makes that very list longer (cig-native's `repeated`, interface 15). Each thing in it has a holder more for every time that it's there, and no other list is made.
+
+Whether anybody else has the list too is the runtime's to see, by its count. It says no to that, to an `n` under one, and to more values than a program may make at once, and changes nothing then. The runtime runs the instruction as before, so an error has its words and its line.
+
+The list may lie somewhere else after it, as with C's `realloc`. So whoever was lent something from inside of it has a holder first, as in section 5.
+
+Where the program says `n` right behind the literal, the list gets the room at once.
+
+Storage of Are We Fast Yet makes 5,461 such lists in a turn, and takes 0.64 of the cycles it took. Sieve makes one of 5,000 and takes 0.73.
+
 ## What it gives
 
 In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:
@@ -78,6 +90,8 @@ In builds as they ship, beside the version before (0035), ten rounds on one perf
 - **At most eight values.** With 32, a literal of 20 fields takes 0.52 of the instructions that the runtime's way took, and no program's code grew.
 - **One call for a function's leftover registers,** where a function begins. It saves another 5 to 13% of the code. But such a value mostly has another holder, and counting it down in place is quicker: the port of List took 1.08 to 1.17 of its instructions with the call.
 - **A holder for whoever is lent something, one register after the other.** Before a call each value goes to its place, and each time something older may go from there. With all of them counted first nothing is lent meanwhile, and nobody has to be asked behind it: the port of List takes 0.91 of the cycles and 0.75 of the code that it took with one after the other.
+- **Filling a repeated list in machine code.** How many values a program may make at once is the runtime's to know, so it's called in any case. A loop there is one for all bodies, and ten values take less than a call.
+- **Making no list at the literal,** only at the `repeat`. It would save one move of the items where `n` is worked out in between. But every way out of the body in between would have to make it.
 - **Leaving the body at the first map of a literal.** 1 to 2% less code, for a way out that each literal takes once, though nothing in the body is wrong.
 - **Remembering a list's items** as the picture remembers a map's fields. It changed no byte in seven ports. cig Flint knows already what was stored at an address, where one way leads there. Behind a map literal two ways come together, and there it doesn't.
 
@@ -90,6 +104,7 @@ In builds as they ship, beside the version before (0035), ten rounds on one perf
   - Six were seen by nothing at first. The rules about who holds what are always in time, so nothing ever fell into the net under them. Two functions need the net now: one with a map under two names, and one with more links than are remembered. Two more hold a rule each.
   - One led to a fault of the rules themselves: `v = s.head.value`, `s.head = s.head.next` and then `v` left the body in every turn of a loop.
   - Two are still seen by nothing. Nobody holds what lies above a push, and since values stay in their places nothing depends on that any more. And two ways out share their code only where both have counted the same: no program here has two that haven't.
+- `tests/corpus/walk/one-thing-so-many-times.cig`: lists of numbers, texts, maps that all of them share and of themselves, `n` written down and worked out by what changes the thing, by what makes others, and by an error. In the generator's tests the runtime gives a repeated list another address each time.
 - In cig-script, a test fills blocks as machine code does and holds them to the runtime's own: equal, held once, the same after a key more and one less, and nothing left behind.
 
 ## What would undo it
