@@ -13,13 +13,13 @@ exclude = ["main-src", "cigscript-src", "cigarscript-src", "cigo-src", "fuzz"]
 # tag, as here; between cig's releases the pin is a commit of cig-script's
 # main.
 [workspace.dependencies]
-cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "12cd5169aa04e10ccf3a715678ab2db53665e405" }
+cigscript = { git = "https://github.com/otmof-ops/cig-script", rev = "8c17b442c573d91b6bbb9941b71801bb9178793b" }
 # What a program and its compiler agree on about native code (stage c):
 # the `native` section's layout. cig-script's crate, at cigscript's pin.
-cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "12cd5169aa04e10ccf3a715678ab2db53665e405" }
+cig-native = { git = "https://github.com/otmof-ops/cig-script", rev = "8c17b442c573d91b6bbb9941b71801bb9178793b" }
 # The heap of cig's static builds, and their `memcpy`.
-cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "12cd5169aa04e10ccf3a715678ab2db53665e405" }
-cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "12cd5169aa04e10ccf3a715678ab2db53665e405" }
+cig-heap = { git = "https://github.com/otmof-ops/cig-script", rev = "8c17b442c573d91b6bbb9941b71801bb9178793b" }
+cig-copy = { git = "https://github.com/otmof-ops/cig-script", rev = "8c17b442c573d91b6bbb9941b71801bb9178793b" }
 
 [package]
 name = "cigcompile"
@@ -66,6 +66,10 @@ alloc-count = []
 # the process ends (`CIG_INTERNAL_LIVE`), for the suite: native code that loses
 # a value prints what it should, and only this says so. Never in a release.
 count-values = ["cigscript/bench-stats"]
+# The same runtime, and each small block of it lies in pages of its own, which go when it's
+# freed: whoever reads a value that has no holder any more ends there. For the suite's `fenced`
+# leg, and for finding out who it was (`gdb` stops at the instruction).
+fence-heap = ["count-values"]
 
 [dependencies]
 cigscript = { workspace = true }
@@ -80,7 +84,7 @@ cig-codegen = { path = "crates/cig-codegen" }
 # that `cigar check` is, and what `cigar run` runs, at a cigar-script commit.
 # cigar-script pins cigscript at the commit this workspace does, by `rev` as
 # here, so the build holds one cig: the two pins move together.
-cigarscript = { git = "https://github.com/otmof-ops/cigar-script", rev = "0e1d4f0f2494770aa1764584c95ce3a2f8aed5cf" }
+cigarscript = { git = "https://github.com/otmof-ops/cigar-script", rev = "e49fb59f280176415204825321b74ccd10e3e90d" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

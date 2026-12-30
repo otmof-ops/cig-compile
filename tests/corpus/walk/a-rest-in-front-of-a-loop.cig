@@ -1,0 +1,66 @@
+# A division of ints that leaves a rest gives a float. Whoever made machine code of it for the ints goes another way
+# with that, and comes to a loop that reads it in every turn: the loop is machine code for both.
+pull half_of(n, turns) {
+  stick half = n / 2
+  roll sum = 0
+  for i in 0..turns {
+    sum += half + i
+  }
+  snuff [half, sum]
+}
+# The int is known by what was made of it, and only some calls divide.
+pull at_times(n, k, turns) {
+  roll whole = n + 0
+  roll part = whole
+  if k > 2 {
+    part = whole / 4
+  }
+  roll sum = 0
+  for i in 0..turns {
+    sum += whole * 100 + part
+  }
+  if k % 2 == 0 {
+    whole = part
+  }
+  for i in 0..turns {
+    sum += whole - part
+  }
+  snuff [sum, whole, part]
+}
+# A new key on the way sends the code another way as well.
+pull with_a_key(m, n, turns) {
+  roll part = n / 8
+  m.new = part
+  roll most = 0
+  for i in 0..turns {
+    if part * i > most {
+      most = part * i
+    }
+  }
+  snuff [most, m.new]
+}
+# The loop changes it, or gives it to somebody else.
+pull changes(n, turns) {
+  roll x = n / 2
+  roll y = x
+  for i in 0..turns {
+    x = x + y
+    if x > 1000 {
+      x = y
+    }
+  }
+  snuff [x, y]
+}
+pull gives(n, turns) {
+  stick third = n / 3
+  stick all = []
+  for i in 0..turns {
+    all.push(third)
+    all[0] = third + len(all)
+  }
+  snuff [len(all), all[0], all[-1]]
+}
+for n in 5..9 {
+  exhale half_of(n, 200), at_times(n, n - 4, 100), with_a_key({n: n}, n, 150), with_a_key({new: 1}, n, 150)
+  exhale changes(n, 120), gives(n, 60), half_of(n + 0.5, 10), half_of(n, 0)
+}

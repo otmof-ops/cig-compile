@@ -227,13 +227,14 @@ fn texts(
     r: u32,
 ) -> BTreeMap<u32, Holds> {
     let mut before: BTreeMap<u32, Holds> = BTreeMap::new();
-    if flow.has_a_finally() || flow.cells.contains(&r) {
+    if flow.goes_on_unseen() || flow.cells.contains(&r) {
         return before;
     }
     let Some(first) = flow.pcs.first() else {
         return before;
     };
-    let caught = flow.handler_entries.iter().map(|h| h.handler_pc);
+    let caught = flow.handler_entries.iter();
+    let caught = caught.flat_map(|h| [h.handler_pc, h.finally_pc]);
     let mut work: Vec<u32> = caught.chain([*first]).collect();
     before.extend(work.iter().map(|pc| (*pc, Holds::Other)));
     while let Some(pc) = work.pop() {

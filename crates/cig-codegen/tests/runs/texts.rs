@@ -145,8 +145,8 @@ fn values_of_every_kind_are_equal_as_the_runtime_has_it() {
         others.chain(left.iter().map(|x| (x, x)))
     };
     let is_one = |x: &Value, y: &Value| match (x, y) {
-        (Value::List(a), Value::List(b)) => std::rc::Rc::ptr_eq(a, b),
-        (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+        (Value::List(a), Value::List(b)) => cigscript::held::Held::ptr_eq(a, b),
+        (Value::Map(a), Value::Map(b)) => cigscript::held::Held::ptr_eq(a, b),
         _ => true,
     };
     for (op, m) in &compared() {
