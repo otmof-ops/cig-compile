@@ -55,11 +55,21 @@ Expectations are of registers, and two registers can hold one value. A value is 
 
 **A value that surely is something else ends its way.** Two expectations can contradict each other: one was asked, and it's a list, and the next instruction expects an int. The body leaves there, whatever comes. So nothing is made of what would follow, and where ways come together that one isn't among them. Going on as if it were the int leaves a picture that says both, and the block behind it finds a list that a loop lost, or a count that nobody knows of.
 
+**What was reckoned with is a number** (amended 2026-12-30). Where a field had an int in one place of the program and a float in another, nobody knows which it has now. But once something is taken from it, or added to it that is a number, it was one of both: anything else is an error there, and the body has left. So the picture knows its tag for a number's (`Picture::numbers`). Whoever writes the result over it doesn't ask whether the old value owns memory, and only writes the tag. Ways that come together keep what all of them know. An audited build looks at each such tag. `i_body.vx -= dx * j_body.mass * mag` is three instructions of twelve less, six times in NBody takes 0.93 of the instructions it took and 0.94 of the cycles.
+
 ### 7. Steps are counted a block at a time
 
 At its start a block takes all its steps, if there are so many. If not, the body leaves there, and the bytecode stops at the exact step. A way aside gives back what was taken for the instructions it didn't come to.
 
 **Amended 2026-12-30: a straight way is one block** (otmof-ops/cig-script#388, idea I138). The blocks were the plan's. The plan also cuts behind each read of an item and where a call in place begins and ends, for passes of its own, and at every cut the code asked for steps again: thirteen times for one move in Towers. A block of the walk begins now only where something jumps to, where the runtime enters, and where the interpreter's instructions begin or end. Queens and Sieve take 0.93 of the instructions they took, Towers 0.94 and Permute 0.95. Over 65 programs it is 0.991, and machine code is 0.974 as large.
+
+**Amended 2026-12-30: a block takes what is sure to run behind it, too** (otmof-ops/cig-script#388). By single steps 5% of machine code's instructions asked for steps, in Bounce 14%: behind each `if` a block begins. How many steps are *ahead* where a block begins is one number for each block now, and every way to it brings that many (`walk/ahead.rs`).
+
+- **It's the steps of what each way from there runs,** up to a loop's beginning, a return or a call. Where the ways differ it's the fewest, and an `if` whose condition holds asks for its own. Where each way has something to do and nobody else leads there it's the most, and the others give back what they don't need, which takes no question.
+- **A way with more gives back, and one with fewer asks.** So any choice is right, and it's about the price alone. The way out of a loop gives back what the next turn would have taken.
+- **A loop's beginning has nothing ahead,** since the VM may come in there. So a loop asks once a turn. A call that takes steps of its own ends what is ahead: behind it somebody has to ask in any case.
+
+Bounce takes 0.87 of the instructions it took and 0.88 of the cycles, Mandelbrot 0.95 of the instructions, Towers 0.96, List 0.97 of both; ten ports together 0.967 and 0.98. It's held by random functions of `if`s, loops and returns, each entered with every number of steps up to what it needs: the bytecode goes on from where the body leaves, and ends as if it had run alone (`runs/budgets.rs`).
 
 ### 8. An error is caught in the frame
 

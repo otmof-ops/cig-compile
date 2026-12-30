@@ -35,6 +35,7 @@
 //! what is proven. It goes on into the second versions of other blocks, and comes
 //! back where a loop begins, which has one version.
 
+mod ahead;
 mod arithmetic;
 mod audit;
 mod calls;
@@ -70,7 +71,7 @@ use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
     tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
-    Of, Picture, Reg, Up, Way, What,
+    Of, Older, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -286,6 +287,8 @@ struct Walk<'a> {
     own_cells: BTreeMap<u32, Variable>,
     /// The function has loops.
     nests: bool,
+    /// How many steps are ahead where each block begins, and how many it takes there.
+    paid: BTreeMap<u32, (i64, i64)>,
 }
 
 /// A body of more steps than this is made the other way. Every way out writes what is
@@ -378,6 +381,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             lists: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
+            numbers: Vec::new(),
             ahead: 0,
             nest: Nest {
                 is: None,
@@ -420,6 +424,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         broken: None,
         own_cells: BTreeMap::new(),
         nests: flow::has_loops(g.code),
+        paid: BTreeMap::new(),
     };
     let writes = g.code.iter().flatten().filter(|d| d.op == Op::SETFIELD);
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();

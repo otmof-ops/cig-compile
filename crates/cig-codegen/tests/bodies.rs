@@ -2308,6 +2308,7 @@ mod runs {
     use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
+    mod budgets;
     mod called;
     mod entry_calls;
     mod lengths;
@@ -8104,7 +8105,7 @@ mod runs {
     fn what_is_in_machine_registers_stays_there_over_a_call_that_is_seldom_made() {
         // In every turn of the loop outside ten floats start at `R1`. In
         // every turn of the loop inside each has a number of its own added,
-        // and `a - i`, with an `a` that is no number, asks the runtime, by
+        // and `a * i`, with an `a` that is a text, asks the runtime, by
         // `quick` or by `again`: all ten live over that. Then they are added
         // up. Nothing but calls that are seldom made lies between.
         let ten: Vec<u8> = (3..13).collect();
@@ -8120,8 +8121,8 @@ mod runs {
         code.push(Instr::asbx(Op::FORPREP, 17, 13));
         code.push(steps(2, 1));
         code.extend(ten.iter().map(|r| Instr::abc(Op::ADDK, *r, *r, *r)));
-        let minus = code.len() as u32;
-        code.push(Instr::abc(Op::SUB, 21, 0, 20));
+        let times = code.len() as u32;
+        code.push(Instr::abc(Op::MUL, 21, 0, 20));
         code.push(Instr::asbx(Op::FORLOOP, 17, -13));
         code.push(steps(1, 1));
         code.extend(ten.iter().map(|r| Instr::abc(Op::ADD, 2, 2, *r)));
@@ -8142,9 +8143,10 @@ mod runs {
                     // with the ten in the frame: the first turn has added each once.
                     let (code, bodies) = load(&m, Rule::Every, mode);
                     let (mut frame, mut host) = (vec![Value::Null; 22], Recording::default());
+                    frame[0] = Value::str("a");
                     let (stop, _) = enter(&code, &bodies, 0, &mut frame, 1_000, &mut host);
-                    assert_eq!(stop, Stop::At(minus), "{mode:?}");
-                    assert_eq!(host.quick_calls, [minus], "{mode:?}");
+                    assert_eq!(stop, Stop::At(times), "{mode:?}");
+                    assert_eq!(host.quick_calls, [times], "{mode:?}");
                     for r in &ten {
                         let has = Value::float(0.25 + k(*r)).repr();
                         assert_eq!(frame[usize::from(*r)].repr(), has, "{mode:?}: R{r}");
@@ -8156,12 +8158,13 @@ mod runs {
                 let mut host = Recording::default();
                 match by_again {
                     true => {
-                        host.again_returns = vec![Stop::At(minus + 1); 6];
+                        host.again_returns = vec![Stop::At(times + 1); 6];
                         host.again_writes = vec![(21, Value::Int(7)); 6];
                     }
                     false => host.quick_returns = vec![(1, Some((21, Value::Int(7)))); 6],
                 }
                 let mut frame = vec![Value::Null; 22];
+                frame[0] = Value::str("a");
                 let (stop, _) = enter(&code, &bodies, 0, &mut frame, 1_000, &mut host);
                 assert_eq!(
                     (stop, frame[2].repr()),

@@ -166,6 +166,16 @@ impl Walk<'_> {
                 says(b, none);
             }
         }
+        for tag in self.picture.numbers.clone() {
+            let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+            let none = b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, from, 2);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
+        }
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
         }

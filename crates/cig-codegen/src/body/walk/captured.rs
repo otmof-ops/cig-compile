@@ -207,7 +207,7 @@ impl Walk<'_> {
         let what = self.what(d.b_u)?;
         let (up, at) = (OWN_CELL | d.a, self.ask_cell(b, d.pc, d.a));
         let known = self.picture.ups.iter().find(|known| known.up == up);
-        let had = known.and_then(|known| known.holds.tag());
+        let had = known.map_or(Older::Unknown, |known| self.older(known.holds));
         self.replaces(b, d, (at, had), what, (Some(d.b_u), None));
         self.up_holds(up, Holds::This(what));
         Ok(())
@@ -258,7 +258,7 @@ impl Walk<'_> {
             return Ok(());
         }
         let known = self.picture.ups.iter().find(|known| known.up == d.a);
-        let had = known.and_then(|known| known.holds.tag());
+        let had = known.map_or(Older::Unknown, |known| self.older(known.holds));
         self.replaces(b, d, (at, had), what, (None, None));
         self.up_holds(d.a, Holds::This(what));
         Ok(())
