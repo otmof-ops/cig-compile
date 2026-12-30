@@ -18,8 +18,10 @@
 //!
 //! And each machine's own:
 //!
-//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, `later` says
-//!   what is asked for when, for that one, and `tight` lays its code down;
+//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, `places` has an item's
+//!   address said by whoever reads it, `counts` adds to a word in memory there, `reads` puts what one
+//!   operation reads right in front of it, `later` says what is asked for when, and `tight`
+//!   lays its code down;
 //! - [`a64`] is aarch64's instructions as words, with its pass and what lays
 //!   its code down behind it.
 //!
@@ -29,6 +31,7 @@
 pub mod a64;
 mod at_once;
 mod blank;
+mod counts;
 mod early;
 mod emit;
 mod fold;
@@ -38,6 +41,8 @@ mod later;
 mod live;
 mod loops;
 mod parts;
+mod places;
+mod reads;
 mod taken;
 mod tight;
 mod ways;
@@ -123,11 +128,19 @@ pub(crate) fn with_variables_together<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// `f` with what is known before it runs said in its place, for the test that
-/// holds the one to the other.
+/// `f` with what is known before it runs said in its place, as `arch`'s pass begins with it.
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) fn folded(f: &Function) -> Function {
-    fold::folded(f).f
+fn begun(f: &Function, arch: Arch) -> fold::Folded {
+    match arch {
+        Arch::X86_64 => reads::beside(counts::in_memory(fold::folded_by_index(f))),
+        Arch::Aarch64 => fold::folded(f),
+    }
+}
+
+/// The same, for the test that holds the one to the other.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn folded(f: &Function, arch: Arch) -> Function {
+    begun(f, arch).f
 }
 
 /// `f` with a register for each variable of the code in no loop, as far as
@@ -155,7 +168,7 @@ pub(crate) fn with_registers_borrowed_at_once<T>(f: impl FnOnce() -> T) -> (T, (
 /// those whose lives never meet.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn shared_registers(f: &Function, arch: Arch) -> usize {
-    let folded = fold::folded(f);
+    let folded = begun(f, arch);
     let known = known::Known::of(&folded.f, &folded.constants).expect("a function");
     let machine = match arch {
         Arch::X86_64 => &emit::MACHINE,
@@ -185,7 +198,7 @@ pub(crate) fn taken(f: &Function) -> usize {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn shown(f: &Function, arch: Arch) -> String {
     use std::fmt::Write as _;
-    let folded = fold::folded(f);
+    let folded = begun(f, arch);
     let known = known::Known::of(&folded.f, &folded.constants).expect("a function");
     let machine = match arch {
         Arch::X86_64 => &emit::MACHINE,
