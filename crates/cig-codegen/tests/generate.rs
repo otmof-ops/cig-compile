@@ -692,7 +692,7 @@ fn the_bytes_are_the_same_on_every_host() {
     // footer says for which interface it was made.
     let held = [
         (x86_64, BackEnd::Cranelift, 3384, 10_488_127_665_198_597_255),
-        (x86_64, BackEnd::Flint, 2928, 12_032_057_670_220_202_606),
+        (x86_64, BackEnd::Flint, 2928, 9_835_803_162_659_163_602),
         (
             aarch64,
             BackEnd::Cranelift,

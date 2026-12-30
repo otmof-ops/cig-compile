@@ -288,6 +288,13 @@ pub enum Op {
     /// The first value is put at the address that is the second, and so many
     /// bytes on.
     Store(Value, Value, i32),
+    /// The word at an address and so many bytes on gets a constant added to it, wrapped around.
+    /// This and the next are said by x86-64's back end alone, of what was a read, a sum and a
+    /// store (`flint::counts`).
+    AddTo(Value, i32, i64),
+    /// The same, and whether it holds of what lies there then and zero: an `i8`. Only of
+    /// whether they are equal, or not.
+    AddToCmp(IntCC, Value, i32, i64),
     /// The word of a slot that starts so many bytes on.
     SlotLoad(Slot, i32),
     /// The `i64` is put there.
@@ -377,6 +384,8 @@ macro_rules! each_use {
                 | Op::Load(_, x, _)
                 | Op::Load16(x, _)
                 | Op::Load32(x, _)
+                | Op::AddTo(x, ..)
+                | Op::AddToCmp(_, x, ..)
                 | Op::SlotStore(x, ..) => used(x),
                 Op::IntOp(_, x, y)
                 | Op::Checked(_, x, y)
@@ -420,7 +429,12 @@ impl Step {
             Step::Read(_) => true,
             Step::Op(op) => !matches!(
                 op,
-                Op::Store(..) | Op::SlotStore(..) | Op::Call(..) | Op::CallAt(..)
+                Op::Store(..)
+                    | Op::AddTo(..)
+                    | Op::AddToCmp(..)
+                    | Op::SlotStore(..)
+                    | Op::Call(..)
+                    | Op::CallAt(..)
             ),
             _ => false,
         }

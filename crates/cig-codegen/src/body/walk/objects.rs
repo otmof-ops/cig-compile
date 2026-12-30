@@ -13,10 +13,6 @@ const _: () = assert!(value::STR < value::MAP && value::LIST < value::MAP);
 /// So many fields are remembered at the most.
 const REMEMBERED: usize = 256;
 
-/// What a body has for the shape of a literal that nobody ran yet, or whose maps have
-/// none: one that no map has. A map without a shape is none of that literal's.
-const NOT_YET: i64 = -1;
-
 impl Walk<'_> {
     /// The site cell of the field instruction at `pc`: the cells of its function, and
     /// how far it lies from the first.
@@ -167,12 +163,16 @@ impl Walk<'_> {
     /// fields than it was made for has its values elsewhere, and its word is no shape: on a
     /// way aside the shape is taken out of it and compared again, and the values are found
     /// by their address.
+    ///
+    /// It's four bytes here too, and what it's held to as well, so that x86-64 compares the
+    /// two where the map's lies.
     pub(super) fn word_of(&self, b: &mut Builder, block: Value) -> Value {
-        b.ins().uload32(block, SHAPE)
+        b.ins().load(types::I32, block, SHAPE)
     }
 
     /// The shape in a map's `word`, zero for none.
     pub(super) fn bare_shape(&self, b: &mut Builder, word: Value) -> Value {
+        let word = b.ins().uextend(types::I64, word);
         let bits = b.ins().iconst(types::I64, SHAPE_BITS);
         b.ins().band(word, bits)
     }
@@ -181,6 +181,7 @@ impl Walk<'_> {
     /// values. A map without a shape has a word that no site knows: it isn't zero, as that
     /// of a site is that has met no map. (So the one bit is taken off and not the other.)
     pub(super) fn shape_in(&self, b: &mut Builder, word: Value) -> Value {
+        let word = b.ins().uextend(types::I64, word);
         let rest = b.ins().iconst(types::I64, !ELSEWHERE);
         b.ins().band(word, rest)
     }
@@ -205,8 +206,8 @@ impl Walk<'_> {
 
     /// The shape that each literal gives its maps whose fields the function names, read
     /// from the literal's own place in the code, which has it from the first one on.
-    /// Before that it's none that a map has. Then the body leaves at the first such map,
-    /// and finds the shape when it is entered again.
+    /// Before that it's zero there, and no map's word is that. Then the body leaves at the
+    /// first such map, and finds the shape when it is entered again.
     ///
     /// Where the literal stands for others ([`crate::reach::Reach::alike`]) one of those may
     /// have made maps when it hasn't. Then its place gets the shape from there, as if it had.
@@ -231,8 +232,8 @@ impl Walk<'_> {
     /// The shape that the maps of the literal at `at` have, or none that a map has, in a
     /// variable.
     fn finds_shape(&mut self, b: &mut Builder, at: (u32, u32)) -> Made<Variable> {
-        let shape = b.declare_var(types::I64);
-        let not_yet = b.ins().iconst(types::I64, NOT_YET);
+        let shape = b.declare_var(types::I32);
+        let not_yet = b.ins().iconst(types::I32, 0);
         b.def_var(shape, not_yet);
         let on = self.like_this_one(b);
         let others = self.g.reach.alike(at).to_vec();
@@ -245,10 +246,8 @@ impl Walk<'_> {
         }
         b.ins().brif(cells, there, next);
         b.switch_to_block(there);
-        let of = b.ins().uload32(cells, cell);
+        let of = b.ins().load(types::I32, cells, cell);
         if others.is_empty() {
-            let none = b.ins().icmp_imm_s(IntCC::Equal, of, 0);
-            let of = b.ins().select(none, not_yet, of);
             b.def_var(shape, of);
         } else {
             let has = self.like_this_one(b);
@@ -267,13 +266,12 @@ impl Walk<'_> {
             let place = self.literals_place(b, other)?;
             b.ins().brif(place.0, there, next);
             b.switch_to_block(there);
-            let of = b.ins().uload32(place.0, place.1);
+            let of = b.ins().load(types::I32, place.0, place.1);
             b.ins().brif(of, found, next);
             b.switch_to_block(found);
             b.def_var(shape, of);
             b.ins().brif(cells, keeps, on);
             b.switch_to_block(keeps);
-            let of = b.ins().ireduce(types::I32, of);
             b.ins().store(of, cells, cell);
             b.ins().jump(on, &[]);
         }
@@ -453,7 +451,7 @@ impl Walk<'_> {
     /// and that is no map's word.)
     pub(super) fn find(&mut self, b: &mut Builder, pc: u32, map: Map) -> Made<(Value, Block)> {
         let (cells, cell) = self.cell(b, pc)?;
-        let of = b.ins().uload32(cells, cell + SITE_SHAPE);
+        let of = b.ins().load(types::I32, cells, cell + SITE_SHAPE);
         let other = b.ins().icmp(IntCC::NotEqual, of, map.word);
         let (miss, on) = (b.create_block(), b.create_block());
         b.set_cold_block(miss);
@@ -519,13 +517,14 @@ impl Walk<'_> {
         leaves: impl FnOnce(&mut Self, &mut Builder, Value),
     ) -> Value {
         let at = b.declare_var(ADDRESS);
-        let of = b.ins().uload32(cells, cell + SITE_SHAPE);
+        let of = b.ins().load(types::I32, cells, cell + SITE_SHAPE);
         let distance = b.ins().uload16(cells, cell + SITE_OFFSET);
         let place = b.ins().iadd(map.first, distance);
         b.def_var(at, place);
         let other = b.ins().icmp(IntCC::NotEqual, of, map.word);
         let on = self.on_aside(b, other);
         let shape = self.shape_in(b, map.word);
+        let of = b.ins().uextend(types::I64, of);
         let other = b.ins().icmp(IntCC::NotEqual, of, shape);
         leaves(self, b, other);
         let first = b.ins().load(ADDRESS, map.block, MAP_ITEMS);

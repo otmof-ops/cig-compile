@@ -578,7 +578,7 @@ impl Walk<'_> {
                 is: value::MAP,
                 like: Some(like),
                 first: b.declare_var(ADDRESS),
-                other: b.declare_var(types::I64),
+                other: b.declare_var(types::I32),
             }),
         }
         head.known.push(Known {
@@ -815,7 +815,7 @@ impl Walk<'_> {
             let grows = like.is_some_and(|at| self.may_grow(pc, at));
             let (first, other) = match is {
                 value::LIST => self.variables_of_a_list(b, own, what),
-                _ => (b.declare_var(ADDRESS), b.declare_var(types::I64)),
+                _ => (b.declare_var(ADDRESS), b.declare_var(types::I32)),
             };
             head.asked.push(Asked {
                 r,
@@ -1164,6 +1164,17 @@ impl Walk<'_> {
                 return Err("a list or a map that a loop lost".to_string());
             };
             let (first, other) = match tag {
+                // An analysis that is wrong may say a map on one way and a list on another.
+                // Nobody comes here then, and if anybody did: no map's word is zero, and no
+                // index is below it.
+                _ if tag != asked.is => match asked.is {
+                    value::MAP => {
+                        let none = b.ins().iconst(types::I32, 0);
+                        gives.push((asked.other, none));
+                        continue;
+                    }
+                    _ => (b.ins().iconst(ADDRESS, 0), b.ins().iconst(types::I64, 0)),
+                },
                 value::MAP => {
                     let map = match asked.like {
                         Some(at) => self.ask_record(b, pc, block, at)?,
@@ -1311,7 +1322,12 @@ impl Walk<'_> {
             }
         }
         for asked in &head.asked {
-            all.extend([(asked.first, ADDRESS), (asked.other, types::I64)]);
+            // The word of a map's shape, or how long a list is.
+            let of = match asked.is {
+                value::MAP => types::I32,
+                _ => types::I64,
+            };
+            all.extend([(asked.first, ADDRESS), (asked.other, of)]);
         }
         for ahead in &head.ahead {
             all.push((ahead.at, ADDRESS));

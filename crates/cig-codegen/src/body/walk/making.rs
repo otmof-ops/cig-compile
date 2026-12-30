@@ -201,6 +201,7 @@ impl Walk<'_> {
         // behind it, as where a guess failed.
         let word = self.word_of(b, block);
         let bare = self.bare_shape(b, word);
+        let bare = b.ins().ireduce(types::I32, bare);
         let other = b.ins().icmp(IntCC::NotEqual, word, bare);
         self.leave_if(b, other, next, true);
         // What the fields go by was read where the body began, and there was none then.
@@ -466,6 +467,7 @@ impl Walk<'_> {
         if is_map {
             let said = self.word_of(b, block);
             let shape = self.bare_shape(b, said);
+            let shape = b.ins().ireduce(types::I32, shape);
             wrong.push(b.ins().icmp(IntCC::NotEqual, said, shape));
         } else {
             let room = word(b, LIST_ROOM);

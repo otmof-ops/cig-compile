@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What one operation wants from memory it takes there itself, on x86-64**
+  (otmof-ops/cig-script#388; decision 0045). `cmp r, [m]` stands for a read and a
+  comparison, and one more holder of a block is one instruction where it was three. A cold
+  block that wants the same word reads it again. A map's shape is compared where it lies.
+  Fifteen programs take 0.97 of their cycles and 0.94 of their instructions, and a large
+  program's machine code is 5% smaller.
 - **A loop over a list begins in machine code though it writes to another list**
   (otmof-ops/cig-script#388; decision 0040, amended). It looks once whether that's the one it
   walks, and has the runtime copy it if so. Before, any write to any list, and any call that
