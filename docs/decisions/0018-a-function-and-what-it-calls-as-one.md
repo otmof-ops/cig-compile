@@ -126,9 +126,25 @@ The function in place may write a variable while its caller still has what that 
 
 **Nobody has counted these calls, so less goes in place of them.** A function that calls others has captured them, and with no profile it was a call itself until now. The program knows of nearly all of these calls whom they reach. With all that fits in place, three deep, Havlak of Are We Fast Yet took three times the work to compile and ran no faster, `json` ran 2% slower, and the machine code of cig-orchestrator's script grew by a quarter. So with no profile:
 
-- the function has 20 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)), or 40 where the call is in a loop of the function that makes it. A run comes to such a call again and again, and to one outside of every loop once. Most of what the calls outside add runs seldom: with 40 for every call the five functions that set up what Havlak works on have 782,000 bytes of machine code, and 208,000 with 20 there. Of 90 programs none runs slower for it by a hundredth. With 10 there `cd` takes 3.5% more instructions;
+- the function has 20 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)), or 40 where the call is in a loop of the function that makes it. A run comes to such a call again and again, and to one outside of every loop once;
 - what it calls in its turn goes in only where every run of it comes to that call;
 - those together add 100 instructions to a function at most, and not 600. With none of them `cd` and a loop that makes functions ran 4 to 5% slower, and with 200 nothing ran faster.
+
+What each of these limits costs and buys (47 programs: the ports of Are We Fast Yet, `bench/compute` and ten everyday scripts, built with no profile; instructions are the mean of their ratios to the first row, and the last column is the program that takes the most beside that):
+
+| instructions a function has at most, in a loop and elsewhere | machine code, all 47 | Havlak | CD | cig-orchestrator's script | instructions | the most that one takes |
+|---|---:|---:|---:|---:|---:|---|
+| 40 and 40 | 6.12 MB | 2.61 | 1.26 | 7.73 | 1 | |
+| **40 and 20** | 4.96 | 1.72 | 1.01 | 7.56 | 0.9999 | 1.000 |
+| 40 and 10 | 4.70 | 1.53 | 1.00 | 7.54 | 1.0003 | 1.035, CD |
+| 20 and 20 | 4.83 | 1.59 | 1.01 | 7.33 | 0.9995 | 1.003, Havlak |
+| none in place | 4.27 | 1.34 | 0.92 | 7.08 | 1.007 | 1.114, CD |
+
+- **More outside of loops buys nothing.** With 40 there the five functions that set up what Havlak works on have 782,000 bytes, and 208,000 with 20. CD's `recurse` has 283,000 and 88,000: one call of a function with 24 instructions, which brings along what it calls, is 195,000 of them.
+- **Fewer there costs CD.** It asks four times whether a line goes through a square, by a function of 17 instructions.
+- **Fewer in loops costs the script that everybody writes.** None of the 47 shows it, but a loop at the top that calls a function of 25 instructions, which writes three variables, takes 1.93 times the cycles where that is a call.
+
+`tests/steps.rs` holds each program's machine code to a table, and all of them together.
 
 With these rules Havlak takes 1.4 times the work, `cd` and `json` 1.1, NBody 1.3, an everyday script 1.0 to 1.4 and cig-orchestrator's 1.1, whose machine code is 7% longer. Nothing that we measured runs slower but NBody, by 1.7% (it calls its step from a function in place, which writes what it hands over into the frame first).
 

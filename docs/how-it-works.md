@@ -794,6 +794,11 @@ CIGSCRIPT_SRC=../cig-script cargo test --release --test steps
 It fails where a number has moved by more than a hundredth, up or down. A
 change that means to move one puts the new ones in with `CIG_STEPS=write`.
 
+The table has the bytes of each program's machine code as well, for x86-64: more
+than anybody needs is work for whoever compiles and starts a program, and nothing
+else says so. A program may move by a tenth, and all of them together by a
+twentieth. Beyond that the test names the function that grew most.
+
 ## The CigarScript comparison
 
 `cigar run` is the reference for a `.cigar` file, as `cig run` is for a
