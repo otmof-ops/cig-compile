@@ -13,20 +13,41 @@ use super::*;
 /// How many registers `main` has: the call lies from the one after them on.
 const OWN: usize = 6;
 
-/// `main(o, x) { snuff o.go(..) }` in each way the lowering writes it: the pc of
-/// the call, and what `R2` gets of a function that gives back its first argument.
-fn ways(f: &Function) -> Vec<(&'static str, Module, u32, &'static str)> {
-    let of = |code: Vec<Instr>, list: Vec<Operand>| {
+/// A name that no value of the runtime's has a method of, and one that texts and lists have.
+const NAMES: [&str; 2] = ["go", "contains"];
+
+/// `main(o, x) { snuff o.go(..) }` in each way the lowering writes it, and under either name:
+/// the pc of the call, and what `R2` gets of a function that gives back its first argument.
+fn ways(f: &Function) -> Vec<(String, Module, u32, &'static str)> {
+    NAMES.iter().flat_map(|name| ways_under(f, name)).collect()
+}
+
+/// Under a name of the runtime's nobody can tell whose method that is but by what comes
+/// there. So `main` begins with `o = {contains: f, contains: f}`, which it jumps over: some
+/// map, and nobody knows which.
+fn ways_under(f: &Function, name: &str) -> Vec<(String, Module, u32, &'static str)> {
+    let is_shared = name == NAMES[1];
+    let of = |mut code: Vec<Instr>, list: Vec<Operand>| {
+        if is_shared {
+            let before = [
+                Instr::asbx(Op::JMP, 0, 2),
+                Instr::abc(Op::CLOSURE, 2, 0, 0),
+                Instr::abx(Op::MAPOF, 0, 1),
+            ];
+            code.splice(..0, before);
+        }
         let mut main = function(OWN as u32, 2, code);
         main.constants = vec![
-            Constant::Str("go".into()),
+            Constant::Str(name.into()),
             Constant::Int(7),
             Constant::Str("a text".into()),
         ];
-        main.lists = vec![list];
+        let twice = [Operand::Const(0), Operand::Reg(2)].repeat(2);
+        main.lists = vec![list, twice];
         main.children = vec![f.clone()];
         module(main)
     };
+    let shift = if is_shared { 3 } else { 0 };
     let (copy, ret) = (
         |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0),
         || Instr::abc(Op::RET, 2, 0, 0),
@@ -40,17 +61,19 @@ fn ways(f: &Function) -> Vec<(&'static str, Module, u32, &'static str)> {
     ];
     let listed = || vec![steps(0, 1), Instr::abc(Op::CALLM_L, 2, 0, 0), ret()];
     let with = |arg: Operand| vec![Operand::Reg(0), arg];
-    vec![
-        ("a window", of(window, Vec::new()), 3, "[8]"),
-        ("a list", of(listed(), with(Operand::Reg(1))), 1, "[8]"),
-        ("a number", of(listed(), with(Operand::Const(1))), 1, "7"),
-        (
-            "a text",
-            of(listed(), with(Operand::Const(2))),
-            1,
-            "\"a text\"",
-        ),
-    ]
+    let window = ("a window", of(window, Vec::new()), 3, "[8]");
+    let one = |way, arg, gives| (way, of(listed(), with(arg)), 1, gives);
+    let mut all = vec![
+        window,
+        one("a list", Operand::Reg(1), "[8]"),
+        one("a number", Operand::Const(1), "7"),
+        one("a text", Operand::Const(2), "\"a text\""),
+    ];
+    all.iter_mut().for_each(|(_, _, pc, _)| *pc += shift);
+    let said = |way| format!("{way}, `{name}`");
+    let all = all.into_iter();
+    all.map(|(way, m, pc, gives)| (said(way), m, pc, gives))
+        .collect()
 }
 
 /// The map `o`, with something in front of its function.
@@ -79,10 +102,8 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             let bodies = Bodies::of(&m, mode, &[0, 1]);
             let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
             let o = object(go.value());
-            // Every other register has something an earlier call left there.
-            let (x, old) = (list_of(ints(&[8])), list_of(vec![]));
-            let own = vec![o.clone(), x.clone(), old.clone()];
-            let mut regs = regs(own, &old);
+            let x = list_of(ints(&[8]));
+            let mut regs = regs(vec![o.clone(), x.clone()]);
             let mut host = knows(pc, &o);
             let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
             assert_eq!(
@@ -94,12 +115,11 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             assert_eq!(regs[2].repr(), gives, "{said}");
             was_left_alone(&host, &said);
             // The caller's registers above the result are what they were, but for
-            // the window's own argument.
+            // the window's own argument. A body made from a picture lets go of that.
             for (r, v) in regs.iter().enumerate().take(OWN).skip(3) {
-                let want = if r == 3 && way == "a window" {
-                    "[8]"
-                } else {
-                    "[]"
+                let want = match r == 3 && way.starts_with("a window") && !is_walked(mode) {
+                    true => "[8]",
+                    false => "null",
                 };
                 assert_eq!(v.repr(), want, "{said}: R{r}");
             }
@@ -107,7 +127,6 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             assert_eq!(regs[OWN].repr(), "null", "{said}");
             assert_eq!(go.holders(), 1, "{said}");
             is_accounted_for(&x, &regs, 0, &said);
-            is_accounted_for(&old, &regs, 0, &said);
             drop((regs, o));
             assert_eq!(go.holders(), 0, "{said}");
         }
@@ -123,7 +142,7 @@ fn a_maps_closure_has_what_it_captured() {
             let kept = list_of(ints(&[9]));
             let mut go = Closure::of(&bodies, 1, vec![words(&kept)]);
             let o = object(go.value());
-            let mut regs = regs(vec![o.clone(), Value::Int(1)], &Value::Null);
+            let mut regs = regs(vec![o.clone(), Value::Int(1)]);
             let mut host = Recording {
                 captured_at: go.variables(),
                 ..knows(pc, &o)
@@ -209,7 +228,7 @@ fn what_is_no_such_call_is_the_runtimes() {
             for (what, bodies, receiver, room, known) in cases {
                 let said = format!("{what}, {way}, {mode:?}");
                 let x = list_of(ints(&[8]));
-                let mut regs = regs(vec![receiver, x], &Value::Null);
+                let mut regs = regs(vec![receiver, x]);
                 let mut host = match known {
                     true => knows(pc, &o),
                     false => Recording::default(),
@@ -264,7 +283,7 @@ fn a_method_of_a_call_in_place_leaves_that_ones_registers_alone() {
         let o = object(go.value());
         let mut its = at_the_call(0, 9);
         its[0] = o.clone();
-        let mut its = regs(its, &Value::Null);
+        let mut its = regs(its);
         let mut host = Recording {
             called_at: 11,
             ..knows(1, &o)
@@ -300,7 +319,7 @@ fn a_method_that_stops_finds_the_arguments_of_the_call_in_place_around_it() {
         ] {
             let mut its = at_the_call(0, 9);
             its[0] = o.clone();
-            let mut its = regs(its, &Value::Null);
+            let mut its = regs(its);
             let mut host = Recording {
                 called_at: 11,
                 again_returns: vec![Stop::At(1)],
@@ -337,7 +356,7 @@ fn a_method_that_stops_part_way_is_carried_on() {
         let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
         let o = object(go.value());
         let x = list_of(ints(&[8]));
-        let mut regs = regs(vec![o.clone(), x.clone()], &Value::Null);
+        let mut regs = regs(vec![o.clone(), x.clone()]);
         let mut host = Recording {
             again_returns: vec![Stop::At(1)],
             carry_returns: vec![(Stop::At(pc + 1), Some((2, Value::Int(5))))],

@@ -1,0 +1,695 @@
+# Loops that do one thing each, to values that the program has from elsewhere (`d`, five of them out of JSON), one
+# program for each kind of value named behind the colon. `tests/steps.rs` makes them, runs each for some thousand
+# turns, and holds them to this: machine code counts the turns, and no way into it is closed. A thing that machine
+# code can't do in a loop is found here before a program finds it.
+#
+#   what it does: kinds
+#     before STATEMENT      in front of the loop
+#     gives EXPRESSION      what the program shows at the end, beside `s`
+#     the turn's statements, `i` its number
+#
+# The kinds are in the test, and so are the functions that some of them call.
+
+add: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = a + b
+
+sub: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = a - b
+
+mul: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = a * b
+
+div: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = a / b
+
+mod: ints
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = a % b
+
+sum: ints floats both
+    s += d[i % 5]
+
+sum of three: ints floats both
+    stick a = d[i % 5]
+    s = a * a + a - 1
+
+neg: ints floats both
+    s = -d[i % 5]
+
+less: ints floats both texts words
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a < b {
+      s += 1
+    }
+
+less or equal: ints floats both texts words
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a <= b {
+      s += 1
+    }
+
+equal: ints floats both texts bools nulls lists maps
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a == b {
+      s += 1
+    }
+
+not equal: ints floats both texts bools nulls lists maps
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a != b {
+      s += 1
+    }
+
+equal to a constant: ints texts bools nulls
+    stick a = d[i % 5]
+    if a == 3 {
+      s += 1
+    }
+
+is null: ints texts nulls
+    stick a = d[i % 5]
+    if a == null {
+      s += 1
+    }
+
+is true: ints bools nulls texts lists
+    if d[i % 5] {
+      s += 1
+    }
+
+not: ints bools nulls
+    stick a = not d[i % 5]
+    if a {
+      s += 1
+    }
+
+and or: ints bools nulls
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a and b or a {
+      s += 1
+    }
+
+or gives: ints bools nulls texts
+  before roll r = null
+  gives r
+    stick a = d[i % 5] or 7
+    r = a
+
+field: maps
+    s += d[i % 5].n
+
+field twice: maps
+    stick m = d[i % 5]
+    s += m.n + m.n
+
+field write: maps
+  gives d
+    stick m = d[i % 5]
+    m.n = m.n + 1
+
+field text: maps
+    if d[i % 5].t == "c" {
+      s += 1
+    }
+
+field list: maps
+    s += d[i % 5].l[1]
+
+field len: maps
+    s += len(d[i % 5].l)
+
+field gets any: maps
+  gives d
+    stick m = d[i % 5]
+    m.n = d[(i + 1) % 5].n
+
+new field: maps
+    stick m = {n: d[i % 5].n}
+    s += m.n
+
+safe field: maps
+    s += d[i % 5]?.n
+
+grid: lists
+    s += d[i % 5][i % 3]
+
+grid write: lists
+  gives d
+    d[i % 5][i % 3] = i
+
+list write: ints
+  gives d
+    d[i % 5] = d[(i + 1) % 5]
+
+list bump: ints
+  gives d
+    d[i % 5] += 1
+
+own list gets any: ints
+  before roll xs = [0, 0, 0]
+  gives xs
+    xs[i % 3] = d[i % 5]
+
+items: ints floats texts
+  before roll r = null
+  gives r
+    for x in d {
+      r = x
+    }
+
+sum of items: ints floats both
+    for x in d {
+      s += x
+    }
+
+sum of rows: lists
+    for r in d {
+      for x in r {
+        s += x
+      }
+    }
+
+sum of fields: maps
+    for m in d {
+      s += m.n
+    }
+
+push: ints texts lists
+  before roll xs = []
+  gives xs
+    xs.push(d[i % 5])
+    if len(xs) > 50 {
+      xs = []
+    }
+
+push and pop: ints
+  before roll xs = [1, 2]
+    xs.push(d[i % 5])
+    s += xs.pop()
+
+len: texts lists
+    s += len(d[i % 5])
+
+concat: texts
+  before roll t = ""
+  gives t
+    t = d[i % 5] + "x"
+
+in a text: ints texts
+  before roll t = ""
+  gives t
+    t = "a ${d[i % 5]} b"
+
+index by any: ints
+  before stick xs = [9, 8, 7, 6, 5, 4]
+    s += xs[d[i % 5]]
+
+key by any: texts
+  before stick m = {a: 1, bc: 2, d: 3}
+    s += m[d[i % 5]]
+
+key write: texts
+  before roll m = {a: 1}
+  gives m
+    m[d[i % 5]] = i
+
+has key: texts
+  before stick m = {a: 1, bc: 2}
+    if m.has(d[i % 5]) {
+      s += 1
+    }
+
+floor of a quotient: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.floor(a / b)
+
+min: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.min(a, b)
+
+max: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.max(a, b)
+
+abs: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.abs(a)
+
+int: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = int(a)
+
+float: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = float(a)
+
+sqrt: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.sqrt(a)
+
+floor: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.floor(a)
+
+round: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.round(a)
+
+clamp: ints floats both
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    s = math.clamp(a, 2, 4)
+
+call: ints floats both texts
+    s = two(d[i % 5], d[(i + 1) % 5])
+
+call adds: ints floats both
+    s = plus(d[i % 5], d[(i + 1) % 5])
+
+captured gets any: ints floats both
+  before stick bump = pack(x) => count(x)
+    bump(d[i % 5])
+
+captured sum: ints floats both
+  before roll t = 0
+  before stick add = pack(x) {
+  before t = t + x
+  before snuff t
+  before }
+  gives t
+    add(d[i % 5])
+
+map of items: ints
+    s = d.map(pack(x) => x + 1)[0]
+
+sorted: ints
+    s = d.sort()[0]
+
+while any: ints
+    roll k = 0
+    while k < d[i % 5] {
+      k += 1
+    }
+    s += k
+
+for to any: ints
+    for k in 0..d[i % 5] {
+      s += k
+    }
+
+running max: ints floats both
+    stick a = d[i % 5]
+    if a > s {
+      s = a
+    }
+
+swap: ints floats both
+  gives d
+    stick a = d[0]
+    d[0] = d[1]
+    d[1] = a
+
+list of any: ints floats both
+  before roll r = null
+  gives r
+    r = [d[i % 5], d[(i + 1) % 5]]
+
+map of any: ints floats both
+  before roll r = null
+  gives r
+    r = {a: d[i % 5], b: i}
+
+mean: ints floats both
+    s += d[i % 5] / 5
+
+bits: ints
+    stick a = d[i % 5]
+    s = a * 2 + a % 2
+
+chars: texts
+  before roll r = ""
+  gives r
+    for c in d[i % 5] {
+      r = c
+    }
+
+text item: texts
+  before roll r = ""
+  gives r
+    r = d[i % 5][0]
+
+field floats: fmaps
+    s += d[i % 5].n
+
+sum of fields floats: fmaps
+    for m in d {
+      s += m.n
+    }
+
+field product: fmaps
+    stick m = d[i % 5]
+    s = m.n * m.n + 1
+
+field less: fmaps
+    if d[i % 5].n < 3 {
+      s += 1
+    }
+
+key of text: maps
+    s += d[i % 5]["n"]
+
+get: maps
+    s += d[i % 5].get("n")
+
+safe missing: maps
+  before roll r = null
+  gives r
+    r = d[i % 5]?.zz
+
+keys: maps
+  before roll r = null
+  gives r
+    for k in d[i % 5] {
+      r = k
+    }
+
+copy of a map: maps
+  before roll r = null
+  gives r
+    stick m = d[i % 5]
+    r = {n: m.n, t: m.t, l: m.l}
+
+from the end: ints floats both texts
+  before roll r = null
+  gives r
+    r = d[-1]
+
+from the end by a name: ints floats both
+    stick k = -1 - i % 3
+    s += d[k]
+
+len of it: ints texts lists
+    s += d.len() + len(d)
+
+first and last: ints
+    s += d.first() + d.last()
+
+contains: ints texts
+    if d.contains(d[i % 5]) {
+      s += 1
+    }
+
+slice: ints
+  before roll r = null
+  gives r
+    r = d.slice(1, 3)
+
+join: texts
+  before roll r = null
+  gives r
+    r = d.join(",")
+
+method sum: ints floats both
+    s = d.sum()
+
+filter: ints
+  before roll r = null
+  gives r
+    r = d.filter(pack(x) => x > 2)
+
+reduce: ints
+    s = d.reduce(pack(a, b) => a + b, 0)
+
+upper: words
+  before roll r = ""
+  gives r
+    r = d[i % 5].upper()
+
+split: words
+  before roll r = ""
+  gives r
+    r = d[i % 5].split(" ")
+
+text len: words
+    s += d[i % 5].len()
+
+text less: words
+    if d[i % 5] < "o" {
+      s += 1
+    }
+
+texts added: words
+  before roll r = ""
+  gives r
+    r = d[i % 5] + d[(i + 1) % 5]
+
+text built: words
+  before roll r = ""
+  gives r
+    r = r + d[i % 5]
+    if len(r) > 200 {
+      r = ""
+    }
+
+starts: words
+    if d[i % 5].starts_with("t") {
+      s += 1
+    }
+
+lists added: lists
+  before roll r = null
+  gives r
+    r = d[i % 5] + d[(i + 1) % 5]
+
+list of lists: lists
+  before roll r = null
+  gives r
+    r = [d[i % 5], i]
+
+dot product: lists
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    for k in 0..3 {
+      s += a[k] * b[k]
+    }
+
+small call: ints floats both
+    s = square(d[i % 5])
+
+small call twice: ints floats both
+    s = square(d[i % 5]) + square(i)
+
+recursion: ints
+    s = down(d[i % 5])
+
+closure made: ints floats both
+    stick f = pack(x) => x + i
+    s = f(d[i % 5])
+
+closure called: ints floats both
+  before stick f = pack(x) => x + 1
+    s = f(d[i % 5])
+
+while: ints bools
+    roll k = i % 4
+    while d[k] and k > 0 {
+      k -= 1
+    }
+    s += k
+
+found: ints
+    roll k = 0
+    for x in d {
+      if x == 4 {
+        k = x
+      }
+    }
+    s += k
+
+counted: texts
+  before roll m = {}
+  gives m
+    stick k = d[i % 5]
+    if m.has(k) {
+      m[k] = m[k] + 1
+    } else {
+      m[k] = 1
+    }
+
+float sum: ints floats both
+  before roll f = 0.0
+  gives f
+    f += d[i % 5]
+
+average: ints floats both
+  before roll f = 0
+  gives f
+    f = (f * i + d[i % 5]) / (i + 1)
+
+own list too: ints floats both
+  before stick xs = [1, 2, 3]
+    s += xs[i % 3] + d[i % 5]
+
+sorted by hand: ints floats both
+  before roll xs = []
+  gives xs
+    xs = [d[i % 5], d[(i + 1) % 5]]
+    if xs[1] < xs[0] {
+      xs = [xs[1], xs[0]]
+    }
+
+in a map: ints floats both
+  before stick m = {n: 0}
+    m.n = d[i % 5]
+    s += m.n
+
+in a list: ints floats both
+  before stick xs = [0, 0]
+    xs[1] = d[i % 5]
+    s += xs[1]
+
+gives null: ints floats both
+    stick a = maybe(d[i % 5])
+    if a != null {
+      s += a
+    }
+
+percent: ints floats
+    s += int(d[i % 5] * 100 / 7)
+
+divide and floor: ints
+    s += math.floor(d[i % 5] * i / 3)
+
+letter: texts words
+  before roll r = ""
+  gives r
+    r = d[i % 5][0]
+
+letter compared: words
+    if d[i % 5][0] == "t" {
+      s += 1
+    }
+
+letters in order: words
+    stick c = d[i % 5][0]
+    if c >= "a" and c <= "z" {
+      s += 1
+    }
+
+letter past the end: words
+    if i < 0 {
+      s = d[0][9]
+    }
+
+repeated: ints
+  before roll r = null
+  gives r
+    r = [null].repeat(d[i % 5])
+
+try: ints floats both
+    try {
+      s += d[i % 5]
+    } ashtray e {
+      s = 0
+    }
+
+try and finally: ints
+    try {
+      s += d[i % 5]
+    } finally {
+      s += 1
+    }
+
+try that catches: ints
+    try {
+      s += d[i % 7]
+    } ashtray e {
+      s += 1
+    }
+
+try that calls what only raises: ints
+    try {
+      refuse(d[i % 5])
+    } ashtray e {
+      s += 1
+    }
+
+try that calls what raises: ints
+    try {
+      s += over(d[i % 5], 0)
+    } ashtray e {
+      s += 1
+    }
+
+loop in a catch: ints
+    try {
+      cough "no"
+    } ashtray {
+      for x in d {
+        s += x
+      }
+    }
+
+try with what it caught: ints
+  before roll r = null
+  gives r
+    try {
+      s += d[i % 7]
+    } ashtray e {
+      r = e.kind
+    }
+
+list compared with a literal: lists
+    if d[i % 5] == [4, 5, 6] {
+      s += 1
+    }
+
+put in order: ints floats both words
+    stick a = d[i % 5]
+    stick b = d[(i + 1) % 5]
+    if a > b {
+      s += 1
+    }
+    if a >= b {
+      s += 1
+    }
+
+least of all: ints floats both words
+  before roll r = null
+  gives r
+    r = d[0]
+    for x in d {
+      if x < r {
+        r = x
+      }
+    }
+
+pushed to another: ints texts lists
+    stick out = []
+    for x in d {
+      out.push(x)
+    }
+    s += len(out)

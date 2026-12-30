@@ -14,6 +14,14 @@ impl Walk<'_> {
         b.ins().load(gives, ctx, CTX_LEFT)
     }
 
+    /// There is no body: a run that came here would go wrong. Where none does, that is no
+    /// reason ([`Picture::is_over`]).
+    fn refuses(&mut self, why: String) {
+        if !self.picture.is_over {
+            self.broken = Some(why);
+        }
+    }
+
     /// Everything the runtime may look at is as the bytecode would have it at
     /// `pc`: the registers that are read again, and the steps.
     pub(super) fn whole(&mut self, b: &mut Builder, pc: u32) {
@@ -28,7 +36,8 @@ impl Walk<'_> {
             .iter()
             .find(|r| self.picture.regs[**r as usize].what == What::Dead)
         {
-            self.broken = Some(format!("R{r} is read from {pc} on, and nowhere"));
+            let r = *r;
+            self.refuses(format!("R{r} is read from {pc} on, and nowhere"));
         }
         self.store_all(b, pc, read);
         let ctx = b.use_var(self.ctx);
@@ -51,9 +60,14 @@ impl Walk<'_> {
         }
     }
 
-    /// The body leaves here, and the bytecode goes on at `pc`.
+    /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
+    /// like any other: where it's caught, the runtime counts it.
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+            self.counts(b);
+        }
         self.stops(b, Stop::At, pc);
         self.filled = true;
     }
@@ -68,7 +82,7 @@ impl Walk<'_> {
         }
         let own = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(own).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     /// The context says which call in place the body is in at `pc`, if it is in
@@ -123,7 +137,7 @@ impl Walk<'_> {
             let has = &self.picture.regs[lent.to as usize];
             if has.what == What::Dead || !has.stored {
                 let r = lent.to;
-                self.broken = Some(format!("the runtime reads R{r} at {from}, which was lent"));
+                self.refuses(format!("the runtime reads R{r} at {from}, which was lent"));
             }
         }
     }
@@ -140,12 +154,14 @@ impl Walk<'_> {
                 what => what,
             };
             if what == What::Dead {
-                self.broken = Some(format!("what R{} lent is gone at {pc}", lent.from));
+                self.refuses(format!("what R{} lent is gone at {pc}", lent.from));
                 continue;
             }
-            self.picture.regs[lent.to as usize] = Reg {
+            let to = &mut self.picture.regs[lent.to as usize];
+            *to = Reg {
                 what,
                 stored: false,
+                owns: to.owns,
                 ..Reg::DEAD
             };
             self.store(b, pc, lent.to);
@@ -168,13 +184,13 @@ impl Walk<'_> {
             let from = b.ins().iconst(types::I32, i64::from(lent.from));
             self.helper(b, HLP_COPY, self.two_sig, &[to, from]);
         }
-        b.ins().return_(&[stop]);
+        called::comes_back(b, stop);
     }
 
-    /// Nobody reads them any more.
+    /// Nobody reads them any more, and what each was given lies in its place still.
     pub(super) fn took_back(&mut self, given: &[crate::splice::Lent]) {
         for lent in given {
-            self.picture.regs[lent.to as usize] = Reg::DEAD;
+            self.picture.regs[lent.to as usize] = Reg::LEFT;
         }
     }
 
@@ -224,28 +240,59 @@ impl Walk<'_> {
 
     /// The registers that the instructions at `ran` write are whatever their places
     /// have, where the bytecode goes on at `at`.
+    ///
+    /// Where a `finally` begins there, what one of those who come into it reads behind it is
+    /// alive too, and the others have nothing of the kind ([`crate::live`]). It's whatever
+    /// lies in its place: nobody in the `finally` looks.
     pub(super) fn was_run(&mut self, ran: &BTreeSet<u32>, at: u32) {
+        if self.g.flow.begins_a_finally(at) {
+            for r in 0..self.g.flow.reg_count {
+                if self.picture.regs[r as usize].what == What::Dead && self.is_live(at, r) {
+                    self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
+                }
+            }
+        }
         let own = ran.iter().filter_map(|pc| self.g.code.get(*pc as usize));
         let own: Vec<DecodedInstr> = own.flatten().copied().collect();
         for d in &own {
             let its = typed::writes(d);
             for (r, _) in its.regs {
                 self.has_another(r);
+                let is_new = r == d.a && makes_one(d);
                 self.picture.regs[r as usize] = match self.is_live(at, r) {
-                    true => Reg::found(self.starts_at(at, r, d)),
-                    false => Reg::DEAD,
+                    true => Reg {
+                        is_new,
+                        ..Reg::found(self.starts_at(at, r, d))
+                    },
+                    false => Reg {
+                        likely: written_by(self.g, d, r),
+                        is_new,
+                        ..Reg::LEFT
+                    },
                 };
             }
-            // Each function that ran left what it had in its registers. They lie above
-            // the calling one's own, where calls in place have theirs.
-            let own = self.g.one.and_then(|one| one.registers_at(d.pc));
-            let own = own.filter(|_| may_run_others(self.g.f, d));
-            let above = its.above.into_iter().chain(own).min();
-            for r in above.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
+            // Behind a call there is its result and nothing above that, whoever made it and
+            // whatever was called. But of the registers above the function's own, where calls
+            // in place have theirs, the runtime knows nothing, and of several instructions
+            // nobody knows whether the call was among those that ran.
+            let end = self.g.one.and_then(|one| one.registers_at(d.pc));
+            let is_sure = |r: u32| own.len() == 1 && end.is_none_or(|end| r < end);
+            for r in its.above.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
                 self.has_another(r);
                 self.picture.regs[r as usize] = match self.is_live(at, r) {
                     true => Reg::found(Kinds::ANY),
-                    false => Reg::DEAD,
+                    false if is_sure(r) => Reg::DEAD,
+                    false => self.picture.regs[r as usize].or_another(),
+                };
+            }
+            // A map's function that the runtime calls has them above the calling one's
+            // own. It is not said here whether one was called.
+            let own = end.filter(|_| its.above.is_none() && may_run_others(self.g.f, d));
+            for r in own.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
+                self.has_another(r);
+                self.picture.regs[r as usize] = match self.is_live(at, r) {
+                    true => Reg::found(Kinds::ANY),
+                    false => self.picture.regs[r as usize].or_another(),
                 };
             }
         }
@@ -347,22 +394,10 @@ impl Walk<'_> {
         self.whole(b, pc);
         let given = self.given_there(pc, next);
         self.give(b, pc, &given);
-        let which = match self.g.at(pc).within {
-            0 => HLP_QUICK,
-            _ => HLP_QUICK_IN,
-        };
-        self.has_what_they_read(pc, next);
-        let own = self.says_where(b, pc);
-        let own = b.ins().iconst(types::I32, i64::from(own));
-        let done = self.helper(b, which, self.one_sig, &[own]);
-        let (on, not) = (b.create_block(), b.create_block());
-        b.set_cold_block(not);
-        let ran = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
-        b.ins().brif(ran, on, not);
-        // What it does not run that way the interpreter does, or it has an error.
-        b.switch_to_block(not);
+        let on = self.runs_quickly(b, pc, next, &given);
+        // What it does not run that way the interpreter does.
         let stop = self.run(b, pc, next);
-        self.goes_on(b, stop, (pc, next), &given, on, |_, _| {});
+        self.goes_on(b, stop, (pc, next), &given, on, (|_, _| {}, |_, _| {}));
         self.took_back(&given);
         b.switch_to_block(on);
         self.is_outside(b, pc);
@@ -375,6 +410,42 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// The runtime runs the one instruction at `pc` where the frame stands, which is whole:
+    /// in the block that is given back it did. The one that is filled from here on is where
+    /// it runs none of the kind that way, and nothing was done.
+    pub(super) fn runs_quickly(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        next: u32,
+        given: &[crate::splice::Lent],
+    ) -> Block {
+        let which = match self.g.at(pc).within {
+            0 => HLP_QUICK,
+            _ => HLP_QUICK_IN,
+        };
+        self.has_what_they_read(pc, next);
+        let own = self.says_where(b, pc);
+        let at = b.ins().iconst(types::I32, i64::from(own));
+        let done = self.helper(b, which, self.one_sig, &[at]);
+        let (on, not) = (b.create_block(), b.create_block());
+        b.set_cold_block(not);
+        let ran = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
+        b.ins().brif(ran, on, not);
+        // It ran and has an error. Nobody runs it again: what it did, it did.
+        b.switch_to_block(not);
+        let (raised, run) = (b.create_block(), b.create_block());
+        b.set_cold_block(raised);
+        b.set_cold_block(run);
+        let two = b.ins().icmp_imm_s(IntCC::Equal, done, 2);
+        b.ins().brif(two, raised, run);
+        b.switch_to_block(raised);
+        let bits = b.ins().iconst(types::I64, Stop::Raised(own).bits() as i64);
+        self.stops_there(b, pc, given, bits);
+        b.switch_to_block(run);
+        on
+    }
+
     /// Something ran that may have taken steps. Those of what is still to come in the
     /// block were taken from what it left, and if there were not so many, the body
     /// leaves at `next`: the bytecode stops at the exact one.
@@ -382,13 +453,13 @@ impl Walk<'_> {
         if self.picture.ahead != 0 {
             let left = b.use_var(self.steps);
             let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
-            self.leave_if(b, short, next, false);
+            self.hand_over_if(b, short, next);
         }
     }
 
     /// Where `stop` says that the bytecode goes on at `next`, the frame is taken
-    /// again and it is on in `on`. Any other stop is the body's own. A call in place
-    /// was `given` its own of what it was lent.
+    /// again and it is on in `on`, once `then` is done. Any other stop is the body's own,
+    /// behind `no_way`. A call in place was `given` its own of what it was lent.
     pub(super) fn goes_on(
         &mut self,
         b: &mut Builder,
@@ -396,7 +467,10 @@ impl Walk<'_> {
         (pc, next): (u32, u32),
         given: &[crate::splice::Lent],
         on: Block,
-        then: impl FnOnce(&mut Builder, Value),
+        (no_way, then): (
+            impl FnOnce(&mut Self, &mut Builder),
+            impl FnOnce(&mut Self, &mut Builder),
+        ),
     ) {
         let (here, out) = (b.create_block(), b.create_block());
         b.set_cold_block(here);
@@ -408,18 +482,19 @@ impl Walk<'_> {
         );
         b.ins().brif(is, here, out);
         b.switch_to_block(out);
+        no_way(self, b);
         self.stops_there(b, pc, given, stop);
         b.switch_to_block(here);
         let ctx = b.use_var(self.ctx);
         let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
         b.def_var(self.frame, frame);
-        then(b, frame);
         let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         let left = match self.picture.ahead {
             0 => left,
             ahead => b.ins().iadd_imm_s(left, -ahead),
         };
         b.def_var(self.steps, left);
+        then(self, b);
         b.ins().jump(on, &[]);
     }
 }

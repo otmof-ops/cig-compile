@@ -1,0 +1,275 @@
+loop	cycles_plan	cycles_every	cycles_none	instructions_plan	instructions_every	instructions_none	same
+add, ints	10.0	9.4	70.0	71.0	69.0	447.0	yes
+add, floats	15.3	14.9	68.7	106.1	105.0	448.0	yes
+add, both	15.6	14.8	68.6	102.2	101.0	448.6	yes
+sub, ints	9.9	9.3	68.2	71.0	69.0	447.0	yes
+sub, floats	15.9	16.4	67.8	106.1	105.0	448.0	yes
+sub, both	15.9	15.0	68.2	102.2	101.0	449.0	yes
+mul, ints	10.5	9.9	69.3	71.0	69.0	447.0	yes
+mul, floats	17.5	15.9	68.7	106.0	105.0	448.0	yes
+mul, both	17.1	15.8	67.4	102.2	101.0	448.6	yes
+div, ints	18.6	17.8	72.3	93.2	92.8	467.2	yes
+div, floats	18.5	17.3	69.2	117.1	121.0	452.0	yes
+div, both	18.3	17.7	69.3	112.4	115.2	454.4	yes
+mod, ints	15.0	13.3	71.0	74.0	72.0	457.0	yes
+sum, ints	6.6	5.2	38.9	46.9	44.9	235.0	yes
+sum, floats	17.4	13.4	37.5	70.9	72.0	236.0	yes
+sum, both	16.2	16.1	37.8	71.5	72.6	235.4	yes
+sum of three, ints	6.1	5.5	49.8	47.0	45.0	339.0	yes
+sum of three, floats	18.4	18.0	50.4	113.0	113.0	342.0	yes
+sum of three, both	14.9	11.1	51.4	73.4	72.2	340.2	yes
+neg, ints	5.4	3.5	43.7	38.9	36.9	279.0	yes
+neg, floats	8.5	7.9	44.7	56.9	57.9	278.0	yes
+neg, both	6.1	6.8	45.9	46.1	45.3	278.6	yes
+less, ints	9.8	9.0	80.4	73.6	71.6	496.6	yes
+less, floats	28.3	28.6	80.0	105.8	105.0	507.2	yes
+less, both	16.3	15.7	79.7	102.4	101.2	508.2	yes
+less, texts	22.9	21.8	112.1	178.4	179.0	567.4	yes
+less, words	23.8	22.6	118.1	179.6	180.0	578.6	yes
+less or equal, ints	11.3	11.4	79.2	73.6	71.6	496.6	yes
+less or equal, floats	27.3	27.6	79.9	105.8	105.0	502.2	yes
+less or equal, both	16.2	15.4	78.5	102.4	101.2	504.2	yes
+less or equal, texts	22.5	22.0	111.1	174.4	175.0	566.8	yes
+less or equal, words	22.7	20.1	115.0	175.6	176.0	578.2	yes
+equal, ints	12.6	10.7	72.0	85.0	85.0	441.0	yes
+equal, floats	10.4	10.3	73.1	76.0	76.0	442.0	yes
+equal, both	15.6	15.7	75.9	89.8	89.8	487.8	yes
+equal, texts	12.1	10.4	105.1	88.2	88.2	559.4	yes
+equal, bools	11.9	11.6	78.7	83.6	83.6	508.0	yes
+equal, nulls	10.4	10.5	77.6	75.8	75.8	481.0	yes
+equal, lists	48.1	46.2	129.2	340.1	336.1	741.0	yes
+equal, maps	56.1	55.9	132.8	369.2	365.1	774.1	yes
+not equal, ints	13.4	11.4	74.9	91.0	91.0	501.0	yes
+not equal, floats	12.4	11.9	74.9	82.0	82.0	503.0	yes
+not equal, both	16.4	16.8	80.7	95.8	95.8	547.8	yes
+not equal, texts	12.0	11.4	116.5	94.3	94.2	619.4	yes
+not equal, bools	13.1	11.2	80.4	87.2	87.2	544.0	yes
+not equal, nulls	11.0	9.9	79.9	81.8	81.8	541.0	yes
+not equal, lists	48.2	46.6	135.8	346.1	342.1	801.1	yes
+not equal, maps	55.7	54.2	142.3	375.2	371.1	834.1	yes
+equal to a constant, ints	10.8	9.0	44.8	55.1	53.1	267.0	yes
+equal to a constant, texts	13.7	10.9	56.6	53.9	51.9	332.0	yes
+equal to a constant, bools	10.2	9.5	47.6	53.9	51.9	305.0	yes
+equal to a constant, nulls	11.2	9.1	47.4	55.1	53.1	286.2	yes
+is null, ints	5.6	4.6	48.2	39.9	37.9	309.0	yes
+is null, texts	4.6	4.2	53.7	39.9	37.9	332.0	yes
+is null, nulls	4.6	3.3	50.5	42.3	40.3	330.6	yes
+is true, ints	10.1	9.7	43.6	61.9	59.9	295.0	yes
+is true, bools	6.3	4.3	43.1	45.5	43.5	257.4	yes
+is true, nulls	12.0	9.4	43.2	59.5	57.5	269.8	yes
+is true, texts	7.3	7.4	56.8	54.9	52.9	323.0	yes
+is true, lists	7.2	6.4	55.0	56.9	54.9	326.0	yes
+not, ints	12.1	10.7	50.6	59.9	57.9	289.0	yes
+not, bools	7.7	7.2	50.5	48.3	46.3	299.6	yes
+not, nulls	15.3	12.8	51.3	62.3	60.3	311.4	yes
+and or, ints	22.4	21.0	87.2	119.1	117.1	546.1	yes
+and or, bools	13.0	10.7	79.7	92.5	90.5	499.1	yes
+and or, nulls	22.1	22.7	91.0	127.1	125.1	528.8	yes
+or gives, ints	12.0	10.3	57.2	57.9	55.9	330.0	yes
+or gives, bools	6.5	5.9	53.1	44.7	42.7	321.8	yes
+or gives, nulls	11.6	10.5	59.1	58.7	56.7	334.8	yes
+or gives, texts	7.6	7.9	82.1	50.9	48.9	412.0	yes
+field, maps	8.1	7.9	58.7	63.1	61.1	321.1	yes
+field twice, maps	10.3	10.1	83.4	66.2	64.2	444.1	yes
+field write, maps	8.0	7.1	71.0	59.2	57.2	405.2	yes
+field text, maps	10.8	8.2	96.8	65.3	63.3	433.3	yes
+field list, maps	12.7	12.6	90.2	72.1	70.2	421.1	yes
+field len, maps	8.2	8.4	110.0	57.1	55.1	544.1	yes
+field gets any, maps	12.4	13.0	93.9	92.2	90.3	553.2	yes
+new field, maps	65.1	62.6	153.3	404.0	406.1	822.9	yes
+safe field, maps	9.9	8.1	69.0	69.1	68.1	334.1	yes
+grid, lists	9.8	8.6	75.7	67.0	65.0	382.0	yes
+grid write, lists	8.7	8.7	70.8	55.9	55.0	354.0	yes
+list write, ints	7.9	7.7	63.8	59.9	57.9	367.0	yes
+list bump, ints	4.7	4.0	47.7	41.9	39.9	318.0	yes
+own list gets any, ints	7.2	7.3	56.4	53.9	53.0	327.0	yes
+items, ints	112.2	106.3	231.9	718.7	725.8	1147.0	yes
+items, floats	120.2	102.6	237.9	718.7	725.8	1147.0	yes
+items, texts	124.1	128.3	319.4	878.7	885.8	1537.0	yes
+sum of items, ints	117.4	109.3	243.9	773.9	779.9	1167.0	yes
+sum of items, floats	129.8	122.4	219.2	853.9	859.9	1172.1	yes
+sum of items, both	136.6	127.0	196.0	857.0	863.0	1169.1	yes
+sum of rows, lists	631.3	644.1	1003.8	4226.5	4219.5	5157.3	yes
+sum of fields, maps	148.6	142.4	313.0	993.5	1003.5	1722.5	yes
+push, ints	26.4	23.3	153.3	140.2	139.8	820.4	yes
+push, texts	26.2	25.7	160.4	147.7	147.3	852.4	yes
+push, lists	28.4	27.3	159.6	147.8	147.5	852.5	yes
+push and pop, ints	67.1	68.3	136.8	388.0	391.1	834.0	yes
+len, texts	6.6	5.7	84.4	48.9	47.9	457.0	yes
+len, lists	5.0	4.9	84.6	40.9	38.9	459.0	yes
+concat, texts	90.3	125.9	93.4	462.0	729.5	462.3	yes
+in a text, ints	121.2	129.9	119.6	733.6	766.0	733.9	yes
+in a text, texts	144.9	143.8	147.5	747.0	764.5	747.4	yes
+index by any, ints	6.0	5.7	50.4	49.0	47.0	306.0	yes
+key by any, texts	45.1	44.6	85.0	313.5	313.6	426.4	yes
+key write, texts	39.7	40.3	83.3	269.5	271.5	447.6	yes
+has key, texts	81.1	82.4	119.3	476.3	476.4	665.8	yes
+floor of a quotient, ints	27.3	26.4	135.4	109.2	108.8	699.4	yes
+floor of a quotient, floats	23.7	24.8	132.4	138.0	142.0	694.4	yes
+floor of a quotient, both	26.5	25.7	116.2	129.2	132.0	686.6	yes
+min, ints	8.4	6.6	159.0	68.0	66.0	953.3	yes
+min, floats	26.1	24.0	162.1	93.2	95.2	960.5	yes
+min, both	96.1	97.0	164.1	579.7	569.7	960.1	yes
+max, ints	9.0	8.2	167.7	68.0	66.0	968.9	yes
+max, floats	13.2	12.0	164.1	93.8	95.8	976.1	yes
+max, both	97.1	98.1	166.6	600.5	590.5	975.7	yes
+abs, ints	7.6	7.0	105.6	61.0	59.0	602.0	yes
+abs, floats	12.9	13.1	107.6	85.0	85.0	604.0	yes
+abs, both	11.6	9.8	120.3	70.6	69.4	602.8	yes
+int, ints	8.4	7.5	107.1	75.0	75.0	613.0	yes
+int, floats	11.7	10.8	120.3	67.0	65.0	666.0	yes
+int, both	11.3	9.4	130.2	71.8	71.0	634.2	yes
+float, ints	7.1	7.4	105.0	58.0	56.0	612.0	yes
+float, floats	11.5	11.2	107.6	77.0	77.0	612.0	yes
+float, both	9.7	8.9	126.4	65.6	64.4	612.1	yes
+sqrt, ints	11.5	9.1	108.9	63.0	61.0	612.0	yes
+sqrt, floats	11.8	12.0	108.5	80.0	80.0	609.0	yes
+sqrt, both	10.3	9.8	125.1	69.8	68.6	610.8	yes
+floor, ints	9.2	8.2	105.8	75.0	75.0	602.0	yes
+floor, floats	11.4	12.1	131.3	67.0	65.0	652.6	yes
+floor, both	11.0	9.7	124.8	71.8	71.0	622.0	yes
+round, ints	10.4	8.3	106.4	75.0	75.0	622.0	yes
+round, floats	11.9	10.1	132.2	67.0	65.0	664.8	yes
+round, both	9.8	10.4	124.6	71.8	71.0	639.6	yes
+clamp, ints	8.8	7.2	107.6	58.0	56.0	743.0	yes
+clamp, floats	76.9	74.4	109.0	462.1	455.1	751.1	yes
+clamp, both	34.1	31.1	118.8	219.6	215.6	746.2	yes
+call, ints	7.0	5.1	134.8	53.0	56.1	836.1	yes
+call, floats	9.5	9.3	137.9	53.1	56.1	836.1	yes
+call, both	7.2	6.2	135.8	53.1	56.1	836.1	yes
+call, texts	8.1	6.0	152.6	53.1	56.1	893.1	yes
+call adds, ints	12.1	8.6	141.9	69.1	69.1	894.1	yes
+call adds, floats	16.3	14.3	139.6	102.2	104.2	895.2	yes
+call adds, both	17.0	14.9	156.5	98.7	100.3	895.7	yes
+captured gets any, ints	41.4	43.7	235.7	251.2	252.2	1540.2	yes
+captured gets any, floats	40.3	44.0	237.3	251.2	252.2	1540.2	yes
+captured gets any, both	42.2	44.1	238.4	251.2	252.2	1540.2	yes
+captured sum, ints	139.4	293.7	221.3	884.1	1901.3	1327.3	yes
+captured sum, floats	142.0	299.9	222.7	918.1	1934.3	1328.3	yes
+captured sum, both	151.0	306.1	229.4	918.7	1934.9	1327.7	yes
+map of items, ints	1196.4	1539.1	1195.4	6011.9	8147.2	6012.2	yes
+sorted, ints	159.7	179.1	159.8	966.2	1019.9	966.5	yes
+while any, ints	17.7	22.6	200.5	141.1	139.0	1107.2	yes
+for to any, ints	9.2	8.7	124.4	91.8	94.0	814.1	yes
+running max, ints	6.4	5.3	43.7	48.9	46.9	256.0	yes
+running max, floats	10.0	10.4	44.9	81.9	83.0	261.0	yes
+running max, both	8.5	6.5	43.7	62.5	61.7	258.8	yes
+swap, ints	7.0	6.6	76.4	56.0	55.0	433.0	yes
+swap, floats	6.7	5.9	75.3	56.1	55.1	433.1	yes
+swap, both	7.3	5.9	75.2	56.0	55.0	433.1	yes
+list of any, ints	57.7	56.5	125.4	379.4	380.4	792.4	yes
+list of any, floats	55.7	56.5	123.4	379.4	380.4	792.4	yes
+list of any, both	55.1	55.7	123.0	379.4	380.4	792.4	yes
+map of any, ints	58.7	58.6	117.0	384.0	386.1	658.1	yes
+map of any, floats	57.0	58.3	115.1	384.0	386.1	658.1	yes
+map of any, both	59.1	57.2	121.8	384.0	386.1	658.1	yes
+mean, ints	22.3	21.2	47.9	95.8	94.6	295.0	yes
+mean, floats	18.3	16.8	45.6	123.0	122.0	280.0	yes
+mean, both	19.7	17.2	47.2	104.2	103.0	288.2	yes
+bits, ints	10.1	7.2	52.8	50.0	48.0	350.0	yes
+chars, texts	115.0	118.0	181.4	721.2	727.1	907.5	yes
+text item, texts	73.5	74.8	79.6	417.9	428.0	459.0	yes
+field floats, fmaps	16.2	15.1	57.7	91.1	90.1	322.1	yes
+sum of fields floats, fmaps	175.9	172.5	297.1	1068.4	1078.4	1727.4	yes
+field product, fmaps	20.7	18.7	80.3	121.1	120.1	447.1	yes
+field less, fmaps	14.8	12.7	74.1	91.5	91.0	358.7	yes
+key of text, maps	42.2	43.8	72.9	316.0	337.1	416.1	yes
+get, maps	85.1	85.9	110.2	495.0	498.1	643.1	yes
+safe missing, maps	133.1	135.4	107.7	868.0	871.1	659.1	yes
+keys, maps	116.8	120.7	246.1	802.6	808.5	1254.5	yes
+copy of a map, maps	77.3	79.7	194.5	461.3	464.4	997.2	yes
+from the end, ints	5.8	1.8	34.5	24.9	22.9	214.0	yes
+from the end, floats	5.6	3.5	34.5	24.9	22.9	214.0	yes
+from the end, both	5.1	3.8	34.6	24.9	22.9	214.0	yes
+from the end, texts	4.0	3.1	38.5	24.9	22.9	238.0	yes
+from the end by a name, ints	8.1	8.9	55.3	72.9	76.9	365.0	yes
+from the end by a name, floats	15.0	13.9	54.4	86.9	93.0	366.0	yes
+from the end by a name, both	16.0	14.2	55.2	87.6	93.6	365.3	yes
+len of it, ints	3.0	2.6	89.2	26.9	24.9	576.0	yes
+len of it, texts	3.2	4.7	89.9	26.9	24.9	576.0	yes
+len of it, lists	2.0	2.3	89.6	26.9	24.9	576.0	yes
+first and last, ints	107.0	118.6	107.6	678.5	693.9	678.8	yes
+contains, ints	51.8	53.6	88.0	381.9	381.9	568.0	yes
+contains, texts	72.7	70.6	120.1	489.3	489.3	690.4	yes
+slice, ints	144.8	150.9	140.4	812.2	818.3	826.4	yes
+join, texts	176.1	148.2	175.2	945.6	932.1	946.0	yes
+method sum, ints	71.3	74.2	73.0	361.4	366.8	361.8	yes
+method sum, floats	71.7	76.5	71.4	372.5	377.8	372.8	yes
+method sum, both	70.7	76.9	72.0	365.5	370.9	365.8	yes
+filter, ints	1186.6	1471.2	1185.0	6378.9	8343.9	6379.3	yes
+reduce, ints	1210.7	1477.3	1207.3	5856.3	7945.0	5856.6	yes
+upper, words	131.0	132.5	135.4	731.5	748.0	731.8	yes
+split, words	206.8	207.7	226.7	1136.1	1141.2	1219.2	yes
+text len, words	6.8	6.4	77.6	48.9	48.0	484.0	yes
+text less, words	16.1	15.0	67.1	126.1	127.1	338.8	yes
+texts added, words	120.2	121.0	110.4	679.5	689.5	646.5	yes
+text built, words	232.2	234.8	191.9	1074.0	1087.4	885.4	yes
+starts, words	61.2	59.8	105.5	371.3	371.3	532.0	yes
+lists added, lists	197.4	199.9	184.2	1111.6	1116.6	1044.7	yes
+list of lists, lists	58.0	59.7	117.6	360.4	361.4	663.5	yes
+dot product, lists	29.3	27.6	253.9	231.1	232.2	1621.7	yes
+small call, ints	4.8	4.1	105.5	41.0	41.0	734.1	yes
+small call, floats	9.6	11.4	105.8	63.0	63.1	735.1	yes
+small call, both	8.4	7.0	120.3	49.8	49.8	734.5	yes
+small call twice, ints	8.3	12.1	175.4	49.1	97.1	1275.1	yes
+small call twice, floats	15.9	23.9	174.7	101.1	152.2	1276.1	yes
+small call twice, both	10.4	16.0	193.3	69.9	119.1	1275.5	yes
+recursion, ints	42.3	41.7	413.2	252.8	256.7	2730.2	yes
+closure made, ints	106.4	123.6	236.3	592.2	712.3	1444.2	yes
+closure made, floats	109.0	126.9	235.5	612.2	732.4	1444.2	yes
+closure made, both	115.9	136.7	251.0	600.2	720.3	1444.2	yes
+closure called, ints	19.2	22.0	124.4	132.1	133.1	753.1	yes
+closure called, floats	20.2	21.9	123.5	152.1	153.1	753.1	yes
+closure called, both	21.8	22.5	142.5	140.1	141.1	753.1	yes
+while, ints	24.1	20.4	131.0	124.9	128.9	716.7	yes
+while, bools	13.7	6.8	95.4	67.3	70.0	511.4	yes
+found, ints	200.6	200.2	271.2	1299.4	1311.5	1277.1	yes
+counted, texts	163.8	161.7	228.3	1008.5	1013.6	1235.3	yes
+float sum, ints	7.3	5.7	38.9	43.9	41.9	235.0	yes
+float sum, floats	6.4	6.5	38.6	39.9	37.9	236.0	yes
+float sum, both	7.7	6.6	39.1	42.3	40.3	235.4	yes
+average, ints	49.2	48.0	55.3	116.1	122.1	355.0	yes
+average, floats	51.4	50.9	52.2	115.1	121.1	356.0	yes
+average, both	49.6	48.2	54.2	115.7	121.7	355.4	yes
+own list too, ints	8.9	9.3	62.8	65.0	63.1	393.0	yes
+own list too, floats	19.6	19.0	63.0	135.1	139.1	398.0	yes
+own list too, both	18.6	18.6	63.0	117.1	118.7	395.0	yes
+sorted by hand, ints	74.8	67.7	198.4	464.7	465.5	1121.4	yes
+sorted by hand, floats	88.1	87.8	195.6	497.3	499.5	1130.9	yes
+sorted by hand, both	71.2	74.1	197.9	491.9	493.5	1131.4	yes
+in a map, ints	8.6	7.1	65.6	66.0	61.0	376.0	yes
+in a map, floats	16.7	16.0	67.5	103.1	96.1	377.1	yes
+in a map, both	16.1	13.7	65.5	103.7	96.7	376.5	yes
+in a list, ints	9.2	8.3	70.6	73.0	71.1	413.0	yes
+in a list, floats	16.1	16.0	71.3	108.1	107.1	414.1	yes
+in a list, both	15.7	15.2	71.0	108.7	107.7	413.5	yes
+gives null, ints	8.7	7.4	160.5	62.7	63.6	934.7	yes
+gives null, floats	17.6	15.9	164.2	108.9	110.3	934.6	yes
+gives null, both	14.0	14.0	143.3	96.1	100.1	938.8	yes
+percent, ints	18.9	18.5	110.0	87.0	88.0	593.0	yes
+percent, floats	19.9	21.1	125.0	116.0	117.0	575.0	yes
+divide and floor, ints	18.0	19.7	109.5	78.1	79.2	549.7	yes
+letter, texts	74.5	76.0	78.8	417.9	428.0	459.0	yes
+letter, words	74.8	75.3	80.0	417.9	428.0	459.0	yes
+letter compared, words	77.1	81.0	108.9	446.2	456.2	584.2	yes
+letters in order, words	102.3	102.9	118.3	569.1	597.8	639.3	yes
+letter past the end, words	2.2	1.3	21.4	13.9	11.9	119.0	yes
+repeated, ints	121.4	120.4	229.5	688.8	686.9	1328.7	yes
+try, ints	106.3	177.9	106.7	707.5	1167.0	707.9	yes
+try, floats	108.1	183.2	108.2	708.6	1183.0	708.9	yes
+try, both	124.0	197.2	122.2	708.0	1183.6	708.3	yes
+try and finally, ints	239.3	413.2	237.6	1375.5	2448.0	1375.8	yes
+try that catches, ints	260.7	395.9	263.2	1404.8	2186.3	1405.2	yes
+try with what it caught, ints	272.5	404.5	271.1	1418.3	2212.4	1418.6	yes
+list compared with a literal, lists	118.4	115.5	195.4	673.3	679.2	1012.6	yes
+put in order, ints	10.0	10.0	84.5	76.5	74.5	525.1	yes
+put in order, floats	37.8	38.2	87.9	139.5	138.5	541.3	yes
+put in order, both	21.7	21.9	84.8	131.7	130.5	544.3	yes
+put in order, words	38.1	40.8	132.8	290.9	296.9	680.5	yes
+least of all, ints	195.4	187.5	274.8	1234.6	1242.6	1284.2	yes
+least of all, floats	212.2	207.0	285.8	1354.7	1362.7	1332.3	yes
+least of all, both	204.2	203.2	251.6	1284.6	1292.6	1304.3	yes
+least of all, words	276.6	270.7	384.9	1795.6	1803.6	1885.3	yes
+pushed to another, ints	460.4	455.0	687.5	2711.0	2711.0	3647.1	yes
+pushed to another, texts	472.9	471.2	874.3	2783.1	2783.1	4062.1	yes
+pushed to another, lists	467.4	474.9	831.7	2783.6	2783.6	4062.4	yes

@@ -105,17 +105,25 @@ const CORPUS: &[(&str, &str)] = corpus![
     "shapes/several"
     "shapes/in-functions"
     "constants/named"
+    "walk/a-builtin-is-a-value"
+    "walk/a-character-from-two-ways"
     "walk/a-closure-in-place"
     "walk/a-list-from-data-with-two-holders"
     "walk/a-list-or-a-map"
+    "walk/a-map-has-its-own-len"
+    "walk/a-map-has-its-own-len-in-a-try"
     "walk/a-new-key-and-the-old-places"
     "walk/a-key-for-whose-map"
     "walk/a-key-more-and-a-loop"
     "walk/a-key-that-is-not-there"
     "walk/a-large-map-is-true"
+    "walk/a-method-of-both"
     "walk/a-method-of-its-own"
     "walk/a-new-key-aside"
     "walk/a-place-that-moves"
+    "walk/a-rest-in-front-of-a-loop"
+    "walk/a-try-in-each-turn"
+    "walk/a-way-aside-gives-it-back"
     "walk/asked-on-one-way"
     "walk/asked-with-a-question-mark"
     "walk/captured-by-two"
@@ -126,8 +134,10 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/more-shapes-than-there-are"
     "walk/nothing-under-that-name"
     "walk/numbers-at-their-edges"
+    "walk/one-character-of-a-text"
     "walk/one-list-two-names"
     "walk/one-map-two-names"
+    "walk/one-thing-so-many-times"
     "walk/one-value-comes-apart-aside"
     "walk/one-variable-two-numbers"
     "walk/order-and-numbers"
@@ -135,13 +145,26 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/read-for-the-last-time"
     "walk/taken-from-the-front"
     "walk/two-that-were-one"
+    "walk/the-size-of-a-map"
+    "walk/ways-out-of-a-try"
+    "walk/what-a-call-is-given"
+    "walk/what-a-call-leaves"
+    "walk/what-a-call-that-raises-leaves"
+    "walk/what-a-called-function-raises"
+    "walk/what-a-catch-finds"
     "walk/what-a-literal-made"
     "walk/what-a-place-lets-go-of"
     "walk/what-a-small-function-is-given"
+    "walk/what-functions-share"
     "walk/what-goes-as-another-comes"
+    "walk/what-grows-in-its-place"
     "walk/what-is-expected-is-no-proof"
+    "walk/what-is-loaded-before-a-loop"
     "walk/what-is-made-in-place"
+    "walk/what-lies-above-a-call"
+    "walk/what-the-runtime-compares"
     "walk/what-waits-in-a-place"
+    "walk/where-the-fields-lie"
 ];
 
 /// Every script of the corpus as a case of the suite.
@@ -500,11 +523,16 @@ impl Gen {
                 1 + self.rng.below(4),
                 self.statement(depth - 1)
             ),
-            20 if depth > 0 => format!(
-                "roll w = 0\nwhile w < {} {{\nw += 1\n{}\n}}",
-                1 + self.rng.below(4),
-                self.statement(depth - 1)
-            ),
+            20 if depth > 0 => {
+                // There may be more than one in a block.
+                self.locals += 1;
+                let w = format!("w{}", self.locals);
+                format!(
+                    "roll {w} = 0\nwhile {w} < {} {{\n{w} += 1\n{}\n}}",
+                    1 + self.rng.below(4),
+                    self.statement(depth - 1)
+                )
+            }
             21 => {
                 let way = self.one_of(&["break", "continue"]);
                 format!("if {} {{\n{way}\n}}", self.truth(names, 1))

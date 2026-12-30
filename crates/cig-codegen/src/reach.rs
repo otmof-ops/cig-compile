@@ -121,7 +121,7 @@ impl Kinds {
     pub(crate) const ANY: Kinds = Kinds(u16::MAX);
     /// What [`Kinds::ANY`] alone may be.
     const ELSE: Kinds = Kinds(1 << 15);
-    const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
+    pub(crate) const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
     /// The ones that have a place of their own, for what is known to be one.
     const EACH: [Kinds; 9] = [
         Kinds::NULL,
@@ -189,6 +189,10 @@ pub(crate) struct Reach {
     /// The instructions that put a value into a map, by the function each is in and its
     /// pc.
     puts: BTreeMap<(u32, u32), Puts>,
+    /// The calls of a method by a name of the runtime's that may go to a function which a
+    /// map has under it, by the function each is in and its pc: the kinds of what it's
+    /// called on.
+    own: BTreeMap<(u32, u32), Kinds>,
 }
 
 /// An instruction that puts a value into a map, which may get a key by that.
@@ -286,6 +290,18 @@ impl Reach {
         self.calls.get(&(func, pc)).map_or(&[], Vec::as_slice)
     }
 
+    /// The calls by a name that the runtime has a method under, and that go to a function which
+    /// a map has under it, by the function each is in and its pc. The program puts one there,
+    /// and what the call is on is always a map: as far as the program says, or in each run of
+    /// which a record was `seen`.
+    pub(crate) fn own(&self, seen: impl Fn(u32, u32) -> Option<Kinds>) -> BTreeSet<(u32, u32)> {
+        let is_a_map = |kinds: Kinds| kinds.without(Kinds::NULL) == Kinds::MAP;
+        let is_own = |((func, pc), on): &(&(u32, u32), &Kinds)| {
+            is_a_map(**on) || seen(*func, *pc).is_some_and(is_a_map)
+        };
+        self.own.iter().filter(is_own).map(|(at, _)| *at).collect()
+    }
+
     /// The functions that the runtime calls in the call at `pc` of `func`.
     pub(crate) fn given(&self, func: u32, pc: u32) -> &[u32] {
         self.given.get(&(func, pc)).map_or(&[], Vec::as_slice)
@@ -303,6 +319,7 @@ impl Reach {
         for func in 0..parts.len() as u32 {
             roads.read(func);
         }
+        let own = roads.names_of_both();
         roads.go();
         let mut reach = Reach::default();
         for site in &roads.sites {
@@ -329,6 +346,13 @@ impl Reach {
             all.dedup();
         }
         let kinds = |place: Place| roads.held.get(place).map_or(Kinds::default(), |h| h.kinds);
+        let is_there = |at: &(u32, u32), callee: Place| {
+            let many = roads.held.get(callee).is_some_and(|held| held.many);
+            many || reach.calls.contains_key(at)
+        };
+        let own = own.into_iter().filter(|(at, _, to)| is_there(at, *to));
+        let own: BTreeMap<(u32, u32), Kinds> = own.map(|(at, on, _)| (at, kinds(on))).collect();
+        reach.own = own;
         let leaves = roads.leaves.iter().map(|(at, place)| (*at, kinds(*place)));
         reach.leaves = leaves.filter(|(_, kinds)| !kinds.is_none()).collect();
         let starts = roads.starts.iter().map(|(at, place)| (*at, kinds(*place)));
@@ -384,6 +408,7 @@ impl Reach {
         names: impl Iterator<Item = ((u32, u32), &'f str)>,
     ) {
         let leaves = self.leaves.values_mut().chain(self.starts.values_mut());
+        let leaves = leaves.chain(self.own.values_mut());
         let kept = self.names.values_mut().chain(&mut self.results);
         let given = self.parameters.iter_mut().flatten();
         let held = self.ups.values_mut().map(|(kinds, _)| kinds);
@@ -575,6 +600,17 @@ struct Site {
     by_the_runtime: bool,
 }
 
+/// A call of a method by a name that the runtime has one under.
+struct Method<'f> {
+    /// The function it is in, and its pc.
+    at: (u32, u32),
+    name: &'f str,
+    on: Place,
+    args: Vec<Place>,
+    /// Where the result of a function goes that a map has under the name.
+    result: Place,
+}
+
 struct Roads<'f> {
     parts: &'f [Part<'f>],
     /// The function around each.
@@ -638,6 +674,8 @@ struct Roads<'f> {
     lists: Vec<(Place, Place)>,
     /// What is done with the lists and maps in a place.
     looks: BTreeMap<Place, Vec<Look<'f>>>,
+    /// The calls of the runtime's methods.
+    methods: Vec<Method<'f>>,
 }
 
 impl<'f> Roads<'f> {
@@ -872,6 +910,7 @@ impl<'f> Roads<'f> {
             fields: BTreeMap::new(),
             lists: Vec::new(),
             looks: BTreeMap::new(),
+            methods: Vec::new(),
         };
         roads.road(items, out_of_one);
         roads.road(any_name, out_of_one);
@@ -1346,6 +1385,16 @@ impl<'f> Roads<'f> {
                     };
                     if is_method && !of.is_empty() {
                         of.remove(0);
+                        // Or a function's that a map has under the name.
+                        let result = self.from(&[]);
+                        gives = self.from(&[gives, result]);
+                        self.methods.push(Method {
+                            at: (func, d.pc),
+                            name,
+                            on,
+                            args: of.clone(),
+                            result,
+                        });
                         if ["remove", "clear", "set", "insert", "inc"].contains(&name) {
                             self.other_keys.push((on, None));
                         }
@@ -1455,8 +1504,10 @@ impl<'f> Roads<'f> {
             }
             for from in from {
                 let place = match from {
+                    // Whatever somebody has coughed, or a map of the interpreter's.
+                    From::Error(caught) if caught == r => self.of_kind(Kinds::ANY),
                     // An error may come from anywhere in what it handles.
-                    From::Anywhere => self.register(func, r),
+                    From::Error(_) => self.register(func, r),
                     From::Block(block) => {
                         let written = ways.ends.get(&block).and_then(|now| now.get(&r));
                         match written.copied() {
@@ -1548,6 +1599,33 @@ impl<'f> Roads<'f> {
         for (n, from) in args.iter().enumerate() {
             self.road(*from, self.parameter(func, n));
         }
+    }
+
+    /// Where the program puts something into a map under a name that the runtime has a method
+    /// of too, a call of that method may be one of what is there: a function's, as any call of
+    /// what is in a place. Each such call, with where that is that it's on, and where what it
+    /// calls is.
+    fn names_of_both(&mut self) -> Vec<((u32, u32), Place, Place)> {
+        let methods = std::mem::take(&mut self.methods);
+        let keys = self.literals.iter().flat_map(|(_, keys, _)| keys);
+        let put = self.puts.iter().filter_map(|(.., name)| *name);
+        let put: BTreeSet<String> = put.map(str::to_string).chain(keys.cloned()).collect();
+        let mut all = Vec::new();
+        for of in methods.into_iter().filter(|of| put.contains(of.name)) {
+            let callee = self.field_of(of.on, of.name);
+            self.objects.push((of.at, of.on, of.name));
+            let (func, pc) = of.at;
+            self.site(Site {
+                func,
+                pc,
+                callee,
+                args: of.args,
+                result: of.result,
+                by_the_runtime: false,
+            });
+            all.push((of.at, of.on, callee));
+        }
+        all
     }
 
     /// Let every function, and every kind, go where the roads lead.
@@ -1808,8 +1886,8 @@ fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
 enum From {
     /// The end of the block that begins at this pc.
     Block(u32),
-    /// Somewhere inside a `try`.
-    Anywhere,
+    /// Somewhere inside a `try`: an error, which the interpreter puts into this register.
+    Error(u32),
 }
 
 /// The ways through a function's code, and what the registers hold on them.
@@ -1841,9 +1919,9 @@ impl Ways {
             }
         }
         for h in &handlers {
-            let entries = [h.handler_pc, h.finally_pc];
-            for pc in entries.into_iter().filter(|pc| *pc != RESERVED_U32) {
-                come_from.entry(pc).or_default().push(From::Anywhere);
+            let entries = [(h.handler_pc, h.catch_reg), (h.finally_pc, RESERVED_U32)];
+            for (pc, caught) in entries.into_iter().filter(|(pc, _)| *pc != RESERVED_U32) {
+                come_from.entry(pc).or_default().push(From::Error(caught));
             }
         }
         let mut block = 0;
@@ -1984,6 +2062,91 @@ mod tests {
             of.map(|(_, keys)| keys.join(" ")).collect()
         };
         code.iter().flatten().filter(puts).map(grown).collect()
+    }
+
+    /// The calls of a method by a name of the runtime's in `src`, in the order of the code:
+    /// the name, and whom each goes to where that's a function of a map's. `seen` is what each
+    /// was called on in some runs.
+    fn own(src: &str, seen: Option<Kinds>) -> Vec<String> {
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let reach = Often::guessed(&functions).reach;
+        let own = reach.own(|_, _| seen);
+        let mut out = Vec::new();
+        for (func, f) in (0u32..).zip(&functions) {
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            for d in code.iter().flatten() {
+                if !matches!(d.op, Op::CALLM | Op::CALLM_L) || methods::call_of(f, d).is_some() {
+                    continue;
+                }
+                let to = reach.at(func, d.pc).iter();
+                let to: Vec<&str> = to.map(|to| functions[*to as usize].name.as_str()).collect();
+                let is_own = own.contains(&(func, d.pc));
+                let goes = if is_own {
+                    to.join(" ")
+                } else {
+                    "-".to_string()
+                };
+                out.push(format!("{}: {goes}", named(f, d)));
+            }
+        }
+        out
+    }
+
+    /// A map may have a function under the name of a method that texts, lists and maps have.
+    /// Where the program puts one there, and nothing but a map comes to a call of the name,
+    /// that is whom it goes to.
+    #[test]
+    fn a_method_that_a_map_has_a_function_for_is_that_ones() {
+        let made = "pull is(x) {\n  snuff x == 1\n}\nstick o = {contains: is, n: 1}\n";
+        let each = |f: &str, calls: &str, seen: Option<Kinds>, goes: &[&str]| {
+            let src = format!("{made}pull f(x) {{\n  {f}\n}}\n{calls}\n");
+            assert_eq!(own(&src, seen), goes, "{src}");
+        };
+        let asks = "snuff x.contains(1)";
+        each(asks, "f(o)", None, &["contains: is"]);
+        // Out of another map, and of one that was made from it.
+        each(
+            "snuff x.c.contains(1)",
+            "f({c: o})",
+            None,
+            &["contains: is"],
+        );
+        let merged = "f(o.merge({m: 1}))";
+        each(asks, merged, None, &["contains: is", "merge: -"]);
+        // A text comes too, or a list. Where it never did in a run, it's the map's.
+        for other in ["f(\"a\")", "f([1])", "f(json.parse(\"1\"))"] {
+            let calls = format!("f(o)\n{other}");
+            each(asks, &calls, None, &["contains: -"]);
+            each(asks, &calls, Some(Kinds::MAP), &["contains: is"]);
+            each(asks, &calls, Some(Kinds::LIST), &["contains: -"]);
+        }
+        // Nobody puts a function there: another name, or no map.
+        each("snuff x.has(\"n\")", "f(o)", Some(Kinds::MAP), &["has: -"]);
+        each(asks, "f([o])", None, &["contains: -"]);
+        // With two arguments it's no method of the runtime's, whatever comes.
+        each("snuff x.contains(1, 2)", "f(json.parse(\"1\"))", None, &[]);
+        // What comes back is the function's, or the method's where a text comes too.
+        let gives = |calls: &str| {
+            let two = "pull two(x) {\n  snuff 2\n}\nstick o = {contains: two}\n";
+            gives(&format!("{two}pull f(x) {{\n  {asks}\n}}\n{calls}\n"))
+        };
+        assert_eq!(gives("f(o)"), "bi");
+        assert_eq!(gives("f(\"a\")"), "b");
+    }
+
+    #[test]
+    fn what_is_caught_may_be_anything() {
+        let caught = |then: &str| {
+            format!("roll y = null\n  try {{ y = 1 / x }} ashtray e {{ y = {then} }}\n  snuff y")
+        };
+        for then in ["e", "e.message", "[e][0]"] {
+            each_gives(&[(&caught(then), "f(0)", "?")]);
+        }
+        // What the `try` wrote and the catch didn't is known still.
+        each_gives(&[(&caught("7"), "f(0)", "if")]);
     }
 
     #[test]

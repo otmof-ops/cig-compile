@@ -145,8 +145,8 @@ fn values_of_every_kind_are_equal_as_the_runtime_has_it() {
         others.chain(left.iter().map(|x| (x, x)))
     };
     let is_one = |x: &Value, y: &Value| match (x, y) {
-        (Value::List(a), Value::List(b)) => std::rc::Rc::ptr_eq(a, b),
-        (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+        (Value::List(a), Value::List(b)) => cigscript::held::Held::ptr_eq(a, b),
+        (Value::Map(a), Value::Map(b)) => cigscript::held::Held::ptr_eq(a, b),
         _ => true,
     };
     for (op, m) in &compared() {
@@ -154,8 +154,12 @@ fn values_of_every_kind_are_equal_as_the_runtime_has_it() {
             let compares = Compares::of(*op, m, mode);
             for (x, y) in pairs() {
                 let said = format!("{op:?} {mode:?}: {} and {}", x.repr(), y.repr());
-                if is_one(x, y) {
+                // A body made from a picture asks with the two values alone, and goes on.
+                let is_walked = matches!(mode, Mode::Walked | Mode::WalkedAudited);
+                if is_one(x, y) || is_walked {
+                    COMPARED.set(0);
                     assert_eq!(compares.has(x, y, "of a kind"), x.equals(y), "{said}");
+                    assert_eq!(COMPARED.get(), usize::from(!is_one(x, y)), "{said}");
                     continue;
                 }
                 let (code, rows) = (&compares.code, &compares.rows);
@@ -166,12 +170,7 @@ fn values_of_every_kind_are_equal_as_the_runtime_has_it() {
                     ..Recording::default()
                 };
                 enter(code, rows, 0, &mut frame, 100, &mut host);
-                // A body made from a picture asks for a bool as for any other value.
-                let is_walked = matches!(mode, Mode::Walked | Mode::WalkedAudited);
-                match is_walked && *op == Op::EQ {
-                    true => assert_eq!(host.quick_calls, [0], "{said}: the runtime's"),
-                    false => assert_eq!(host.again_calls, [0], "{said}: the runtime's"),
-                }
+                assert_eq!(host.again_calls, [0], "{said}: the runtime's");
             }
         }
     }

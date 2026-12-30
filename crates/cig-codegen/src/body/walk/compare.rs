@@ -4,6 +4,7 @@
 //! Comparisons, and what counts as true.
 
 use super::*;
+use cig_native::layout::{EQUAL, LESS, LESS_OR_EQUAL, NO_ORDER};
 
 impl Walk<'_> {
     /// Whether what `d` asks of `x` and `y` holds: that they are equal, or in order.
@@ -24,6 +25,21 @@ impl Walk<'_> {
             (Is::Number(p), Is::Number(q)) => {
                 let (x, y) = (self.get(b, pc, x, p)?, self.get(b, pc, y, q)?);
                 self.ordered(b, pc, x, y, or_equal).map(Some)
+            }
+            // Two texts, by all that is known.
+            (Is::Another(value::STR), Is::Another(value::STR) | Is::Nobody)
+            | (Is::Nobody, Is::Another(value::STR)) => {
+                let x = self.get(b, pc, x, value::STR)?;
+                let y = self.get(b, pc, y, value::STR)?;
+                let how = match or_equal {
+                    true => IntCC::UnsignedLessThanOrEqual,
+                    false => IntCC::UnsignedLessThan,
+                };
+                let (x, y) = (self.parts(b, x), self.parts(b, y));
+                let is = self.by_the_byte(b, how, (x.1, y.1), |w, b| {
+                    Ok(w.in_order(b, pc, x, y, or_equal))
+                })?;
+                Ok(Some(is))
             }
             (Is::Another(_), _) | (_, Is::Another(_)) => Ok(None),
             (p, q)
@@ -65,7 +81,7 @@ impl Walk<'_> {
                 // else is an error.
                 b.switch_to_block(others);
                 if matches!((p, q), (Is::Nobody, _) | (_, Is::Nobody)) {
-                    let v = self.says_aside(b, d)?;
+                    let v = self.in_order(b, pc, (tx, bx), (ty, by), or_equal);
                     b.def_var(holds, v);
                     b.ins().jump(on, &[]);
                 } else {
@@ -85,62 +101,38 @@ impl Walk<'_> {
         }
     }
 
-    /// The runtime compares what `d` does, in a block that seldom runs: whether it
-    /// holds. The picture is the one before it.
-    fn says_aside(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<Value> {
-        let Some(target) = flow::target_of(d) else {
-            let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
-            self.aside_gives(b, d, gives, Some(value::BOOL))?;
-            let bits = b.use_var(gives.1);
-            return Ok(b.ins().ireduce(types::I8, bits));
-        };
-        let was = self.picture.clone();
-        self.whole(b, d.pc);
-        let given = self.given_there(d.pc, d.pc + d.width);
-        self.give(b, d.pc, &given);
-        let which = match self.g.at(d.pc).within {
-            0 => HLP_AGAIN,
-            _ => HLP_AGAIN_IN,
-        };
-        self.has_what_they_read(d.pc, d.pc + d.width);
-        let own = self.says_where(b, d.pc);
-        let stop = self.seldom(b, which, own, types::I64);
-        self.took_back(&given);
-        let (yes, no) = (
-            self.stands_at(d.pc, target),
-            self.stands_at(d.pc, d.pc + d.width),
-        );
-        let at = |b: &mut Builder, pc: u32| {
-            let bits = Stop::At(pc).bits() as i64;
-            b.ins().icmp_imm_s(IntCC::Equal, stop, bits)
-        };
-        let (jumped, went_on) = (at(b, yes), at(b, no));
-        let either = b.ins().bor(jumped, went_on);
-        let (here, out) = (b.create_block(), b.create_block());
-        b.set_cold_block(here);
-        b.set_cold_block(out);
-        b.ins().brif(either, here, out);
-        b.switch_to_block(out);
-        self.stops_there(b, d.pc, &given, stop);
-        b.switch_to_block(here);
-        let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        b.def_var(self.frame, frame);
-        let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
-        let left = match self.picture.ahead {
-            0 => left,
-            ahead => b.ins().iadd_imm_s(left, -ahead),
-        };
-        b.def_var(self.steps, left);
-        self.is_outside(b, d.pc);
-        // It can be asked again: nothing has changed.
-        self.lend_again(b, d.pc, &was);
-        self.picture = was;
-        // A `nej` jumps where they are not equal.
-        Ok(match d.op {
-            Op::NEJ => went_on,
-            _ => jumped,
-        })
+    /// What the runtime says of two values, each a tag and a word: whether they are as `how`
+    /// has it, 1 or 0, or [`NO_ORDER`] where the bytecode has an error to raise. It looks at
+    /// nothing else and changes nothing, so the body goes on with all that it knows and holds
+    /// ([`cig_native::Helpers::compares`]).
+    fn said_of(
+        &mut self,
+        b: &mut Builder,
+        how: u32,
+        (tx, bx): (Value, Value),
+        (ty, by): (Value, Value),
+    ) -> Value {
+        let how = b.ins().iconst(types::I32, i64::from(how));
+        let [tx, ty] = [tx, ty].map(|tag| b.ins().uextend(types::I32, tag));
+        self.helper(b, HLP_COMPARES, self.compares_sig, &[how, tx, bx, ty, by])
+    }
+
+    /// Whether `x` is in order with `y`, which the runtime says. The body leaves at `pc` where
+    /// a script has an error there: that is no guess that failed.
+    fn in_order(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        x: (Value, Value),
+        y: (Value, Value),
+        or_equal: bool,
+    ) -> Value {
+        let how = if or_equal { LESS_OR_EQUAL } else { LESS };
+        let said = self.said_of(b, how, x, y);
+        let error = i64::from(NO_ORDER);
+        let error = b.ins().icmp_imm_s(IntCC::Equal, said, error);
+        self.leave_if(b, error, pc, false);
+        b.ins().icmp_imm_s(IntCC::Equal, said, 1)
     }
 
     /// Whether two numbers are in order. A NaN is in none, and an error.
@@ -190,11 +182,11 @@ impl Walk<'_> {
         let (one, other) = match (tag_of(kx), tag_of(ky)) {
             (Some(tag), _) if tag != value::NULL => ((x, tag), y),
             (_, Some(tag)) if tag != value::NULL => ((y, tag), x),
-            _ => return self.alike(b, d, x, y).map(Some),
+            _ => return self.alike(b, x, y).map(Some),
         };
         let (one, tag) = one;
         if matches!(tag, value::LIST | value::MAP) {
-            return self.alike(b, d, x, y).map(Some);
+            return self.alike(b, x, y).map(Some);
         }
         let others = tag_of(self.kinds_of(other)?).filter(|tag| *tag != value::NULL);
         let one = self.get(b, pc, one, tag)?;
@@ -205,9 +197,9 @@ impl Walk<'_> {
         Ok(Some(self.same(b, one, other)?))
     }
 
-    /// Whether two values of any kinds are equal. Two lists or two maps that are
-    /// not one are the runtime's to look through.
-    fn alike(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<Value> {
+    /// Whether two values of any kinds are equal. Two lists or two maps that are not one are
+    /// the runtime's to look through.
+    fn alike(&mut self, b: &mut Builder, x: Of, y: Of) -> Made<Value> {
         let likely = self.kinds_of(x)?.or(self.kinds_of(y)?);
         let (kx, ky) = (self.can_be(x)?, self.can_be(y)?);
         let number = |kinds: Kinds| kinds.may_be(Kinds::INT.or(Kinds::FLOAT));
@@ -310,9 +302,10 @@ impl Walk<'_> {
         b.switch_to_block(other);
         let no = b.ins().iconst(types::I8, 0);
         gives(b, no);
+        // What is in two lists or two maps is the runtime's to compare.
         b.switch_to_block(many);
-        let v = self.says_aside(b, d)?;
-        // What it says of a `nej` is that it jumped.
+        let said = self.said_of(b, EQUAL, (tx, bx), (ty, by));
+        let v = b.ins().icmp_imm_s(IntCC::Equal, said, 1);
         gives(b, v);
         b.switch_to_block(on);
         self.read_anew(b);
@@ -367,20 +360,86 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether [`Walk::byte_of`] knows the byte of the text at `text`, and if so whether
+    /// it's one for certain.
+    pub(super) fn knows_byte(&self, text: Value) -> Option<bool> {
+        if let Some((_, sure)) = self.letters.get(&text.index()) {
+            return Some(*sure);
+        }
+        let k = self.texts.get(&text.index()).copied();
+        let is_one = texts::known_text(self.g.f, k)?.len() == 1;
+        is_one.then_some(true)
+    }
+
+    /// The byte of a text that is one character, if the picture knows of one that `text` is
+    /// that ([`Walk::letters`]), and whether it's a byte for certain: one of the program's
+    /// texts is, and in the first version of a block so is one that was read out of another.
+    pub(super) fn byte_of(&mut self, b: &mut Builder, text: Value) -> Option<(Value, bool)> {
+        if let Some(byte) = self.letters.get(&text.index()) {
+            return Some(*byte);
+        }
+        let k = self.texts.get(&text.index()).copied();
+        match texts::known_text(self.g.f, k)?.as_bytes() {
+            [one] => Some((self.int(b, i64::from(*one)), true)),
+            _ => None,
+        }
+    }
+
+    /// Whether two texts are as `how` has it, which a character's byte says of two that are
+    /// one character each. One that is no byte alone comes behind all that are, and is equal
+    /// to none of them. So the texts are asked only where both are such, and where one of the
+    /// two may be longer.
+    fn by_the_byte(
+        &mut self,
+        b: &mut Builder,
+        how: IntCC,
+        (x, y): (Value, Value),
+        texts: impl FnOnce(&mut Self, &mut Builder) -> Made<Value>,
+    ) -> Made<Value> {
+        let (Some((p, is_one)), Some((q, is_other))) = (self.byte_of(b, x), self.byte_of(b, y))
+        else {
+            return texts(self, b);
+        };
+        let is = b.ins().icmp(how, p, q);
+        if is_one || is_other {
+            return Ok(is);
+        }
+        let holds = b.declare_var(types::I8);
+        b.def_var(holds, is);
+        let (longer, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(longer);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        let both = b.ins().band(p, q);
+        let bytes = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, both, NO_BYTE);
+        b.ins().brif(bytes, on, longer);
+        b.switch_to_block(longer);
+        let is = texts(self, b)?;
+        b.def_var(holds, is);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        Ok(b.use_var(holds))
+    }
+
     /// Whether `other` is the text at `x`.
     fn same_text(&mut self, b: &mut Builder, x: Value, other: What) -> Made<Value> {
+        match other {
+            What::Block(value::STR, y) => {
+                self.by_the_byte(b, IntCC::Equal, (x, y), |w, b| w.says_as(b, x, other))
+            }
+            _ => self.says_as(b, x, other),
+        }
+    }
+
+    /// The same by what the two say.
+    fn says_as(&mut self, b: &mut Builder, x: Value, other: What) -> Made<Value> {
         let y = match other {
             What::Block(value::STR, y) => y,
             What::Any(_, y) => y,
             _ => return Ok(b.ins().iconst(types::I8, 0)),
         };
-        let holds = b.declare_var(types::I8);
-        let [no, yes, on] = [(); 3].map(|()| b.create_block());
-        b.set_cold_block(no);
-        if let What::Any(tag, _) = other {
-            let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
-            only_if(b, is, no);
-        }
         // One that stands in the program is compared with its bytes in the code.
         let known = |v: Value| {
             let k = self.texts.get(&v.index()).copied();
@@ -392,6 +451,13 @@ impl Walk<'_> {
             (None, Some(text)) => (Some(text), x),
             (None, None) => (None, y),
         };
+        let holds = b.declare_var(types::I8);
+        let [no, yes, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(no);
+        if let What::Any(tag, _) = other {
+            let is = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+            only_if(b, is, no);
+        }
         match known {
             Some(text) => {
                 let same = texts::is_the_text(b, asked, &text, no);
@@ -533,14 +599,15 @@ impl Walk<'_> {
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             What::Block(value::LIST, at) => {
-                let len = b.ins().load(types::I64, at, LEN);
+                let len = b.ins().load(types::I64, at, LIST_LEN);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             What::Block(value::MAP, at) => {
                 // One that has no shape may keep its entries elsewhere, and then its
                 // block has no length ([`block::SHAPE`]).
-                let len = b.ins().load(types::I64, at, LEN);
-                let shape = b.ins().uload32(at, SHAPE);
+                let len = b.ins().uload32(at, MAP_LEN);
+                let word = self.word_of(b, at);
+                let shape = self.bare_shape(b, word);
                 let either = b.ins().bor(len, shape);
                 let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
                 self.leave_if(b, nobody_says, pc, true);
