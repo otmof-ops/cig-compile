@@ -87,6 +87,19 @@ impl Walk<'_> {
     pub(super) fn instruction(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        if let Some(one) = self.g.one {
+            // A way aside gives the call in place what it was lent, and comes back. What
+            // is known to lie there goes before that.
+            for lent in one.read(pc).iter().chain(one.framed(pc)) {
+                let reg = self.picture.regs[lent.to as usize];
+                let goes = reg.owns && !reg.is_left() && !b.is_cold();
+                if goes && !self.lends(&self.picture, pc, lent.to) {
+                    self.let_go_of(b, pc, lent.to);
+                }
+                let reg = &mut self.picture.regs[lent.to as usize];
+                *reg = reg.or_another();
+            }
+        }
         if self.g.flow.names.ended_at(pc).is_some() {
             return self.check_kind(b, d);
         }
@@ -103,6 +116,7 @@ impl Walk<'_> {
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
+            _ if self.g.flow.is_nothing(d) => {}
             Op::STEPS => {
                 // A function in place has no loop, and the context has the
                 // function's own.
@@ -310,6 +324,7 @@ impl Walk<'_> {
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             Op::CALLM | Op::CALLM_L if methods::call_of(self.g.f, d).is_some() => {
                 self.call_method(b, d)?;
             }
@@ -378,6 +393,9 @@ impl Walk<'_> {
             Some(Constant::Bool(is)) => Ok(What::Bool(self.bool(b, *is))),
             // The function's constants hold it for as long as the program runs.
             Some(Constant::Str(_)) => {
+                if let Some(text) = self.read.get(&k) {
+                    return Ok(What::Block(value::STR, *text));
+                }
                 let (func, own) = match self.g.one {
                     Some(one) => one.constant(k),
                     None => (self.g.func, k),
@@ -451,6 +469,10 @@ impl Walk<'_> {
     /// The runtime does `d` in a block that seldom runs, and what it left is the
     /// variables' of `gives`: a value of the tag `is`, or the body leaves behind `d`.
     /// The picture is the one before it.
+    ///
+    /// So `d` may run no function of the script's, which could change what the picture has: a
+    /// method comes here where its receiver is known to be a list, and `x.len()` for a text
+    /// alone ([`Walk::length`]).
     pub(super) fn aside_gives(
         &mut self,
         b: &mut Builder,
@@ -459,7 +481,17 @@ impl Walk<'_> {
         is: Option<u8>,
     ) -> Made<()> {
         let (r, next) = (d.a as usize, d.pc + d.width);
+        let of = self.picture.regs[r].what;
+        let is_a_list = d.op == Op::CALLM && matches!(of, What::Block(value::LIST, _));
+        if may_run_others(self.g.f, d) && !is_a_list && length_of(self.g.f, d).is_none() {
+            return Err(format!(
+                "{} runs a function aside, at {}",
+                d.op.mnemonic(),
+                d.pc
+            ));
+        }
         let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
         self.done_aside(b, d);
         let (tag, bits) = self.look(b, d.a)?;
         if let Some(is) = is {
@@ -530,7 +562,7 @@ impl Walk<'_> {
         let by_the_vm = b
             .ins()
             .icmp_imm_s(IntCC::NotEqual, self.at, i64::from(CALLED as i32));
-        self.leave_if(b, by_the_vm, pc, false);
+        self.hand_over_if(b, by_the_vm, pc);
         // The result is counted for the caller, or moves out of its place here.
         let moves = self.picture.regs[d.a as usize].stored && what.may_own();
         if !moves {
@@ -574,6 +606,10 @@ impl Walk<'_> {
         if what != What::Null {
             b.ins().store(bits, frame, to + PAYLOAD);
         }
+        if moves {
+            self.picture.regs[d.a as usize] = Reg::DEAD;
+        }
+        self.leaves_nothing(b);
         let ctx = b.use_var(self.ctx);
         let left = b.use_var(self.steps);
         b.ins().store(left, ctx, CTX_STEPS_LEFT);

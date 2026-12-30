@@ -150,12 +150,18 @@ fn calls_once(f: Function) -> Module {
     module(main)
 }
 
-/// The registers of a run: `own` first, and every other holds `old`, which
-/// whoever was called there before has left.
-pub(super) fn regs(own: Vec<Value>, old: &Value) -> Vec<Value> {
+/// The registers of a run: `own` first, and nobody has left anything in the others.
+pub(super) fn regs(own: Vec<Value>) -> Vec<Value> {
     let mut regs = own;
-    regs.resize(PLENTY.regs, old.clone());
+    regs.resize(PLENTY.regs, Value::Null);
     regs
+}
+
+/// None of these registers holds a list: what a call leaves above its result.
+fn have_nothing(regs: &[Value], said: &str) {
+    for (r, v) in regs.iter().enumerate() {
+        assert!(!matches!(v, Value::List(_)), "{said}: {r}: {}", v.repr());
+    }
 }
 
 /// Nobody has `v` but this test and the registers it can be seen in, and
@@ -195,9 +201,8 @@ fn bodies_enter_each_other_and_each_result_is_where_the_call_wants_it() {
     for mode in CALLING {
         let said = format!("{mode:?}");
         let bodies = Bodies::of(&m, mode, &[0, 2, 2]);
-        let (x, y, old) = (list_of(ints(&[1])), list_of(ints(&[2])), list_of(vec![]));
-        let own = vec![x.clone(), y.clone(), old.clone(), Value::Null, Value::Null];
-        let mut regs = regs(own, &old);
+        let (x, y) = (list_of(ints(&[1])), list_of(ints(&[2])));
+        let mut regs = regs(vec![x.clone(), y.clone()]);
         let mut host = Recording::default();
         let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
         let want = Came {
@@ -210,15 +215,12 @@ fn bodies_enter_each_other_and_each_result_is_where_the_call_wants_it() {
         assert_eq!(came, want, "{said}");
         assert_eq!(regs[2].repr(), "[1]", "{said}");
         was_left_alone(&host, &said);
-        for v in [&x, &y, &old] {
+        for v in [&x, &y] {
             is_accounted_for(v, &regs, 0, &said);
         }
-        // `f` has nine registers from R3 on, `g` six from R6 on: what they are
-        // no argument of holds nothing that was there before, and neither does
-        // the place of a result.
-        let kept = regs[..12].iter().filter(|r| r.repr() == "[]").count();
-        assert_eq!(kept, 0, "{said}");
-        assert_eq!(regs[12].repr(), "[]", "{said}: nobody's register");
+        // `f` has nine registers from R3 on, `g` six from R6 on, their arguments
+        // among them.
+        have_nothing(&regs[3..], &said);
     }
 }
 
@@ -350,14 +352,13 @@ fn a_function_value_is_entered_with_what_it_captured() {
         for mode in ONE_BY_ONE_CALLING {
             let said = format!("{ups} captured, {is_shared}, {mode:?}");
             let bodies = Bodies::of(&m, mode, &[0, 1]);
-            let (kept, old) = (list_of(ints(&[7])), list_of(vec![]));
+            let kept = list_of(ints(&[7]));
             let (block, there) = shared(&kept);
             let last = if is_shared { there } else { words(&kept) };
             let mut captures = vec![words(&Value::Int(1)); usize::from(ups) - 1];
             captures.push(last);
             let mut f = Closure::of(&bodies, 1, captures);
-            let own = vec![f.value(), Value::Int(3), Value::Null, Value::Null];
-            let mut regs = regs(own, &old);
+            let mut regs = regs(vec![f.value(), Value::Int(3)]);
             // The audited build asks the runtime where each variable is.
             let mut host = Recording {
                 captured_at: f.variables(),
@@ -380,7 +381,6 @@ fn a_function_value_is_entered_with_what_it_captured() {
                 assert!(host.captured_calls.is_empty(), "{said}");
             }
             is_accounted_for(&kept, &regs, 0, &said);
-            is_accounted_for(&old, &regs, 0, &said);
             // The call's register had the function, and the return let go of it.
             let seen = regs.iter().filter(|r| f.is_in(r)).count();
             assert_eq!((seen, f.holders()), (0, 0), "{said}");
@@ -416,8 +416,7 @@ fn a_value_nobody_can_enter_is_the_runtimes_to_call() {
             ("of no row", &bodies, of_no_row),
         ] {
             let said = format!("{why}, {mode:?}");
-            let own = vec![f.value(), Value::Int(3), Value::Null, Value::Null];
-            let mut regs = regs(own, &Value::Null);
+            let mut regs = regs(vec![f.value(), Value::Int(3)]);
             let mut host = Recording {
                 run_returns: vec![Stop::At(4)],
                 run_writes: vec![vec![(2, Value::Int(5))]],
@@ -431,7 +430,7 @@ fn a_value_nobody_can_enter_is_the_runtimes_to_call() {
             assert_eq!(f.holders(), 0, "{said}");
         }
         // What is no function at all.
-        let mut regs = regs(vec![Value::Int(1), Value::Null], &Value::Null);
+        let mut regs = regs(vec![Value::Int(1)]);
         let mut host = Recording {
             run_returns: vec![Stop::Raised(3)],
             ..Recording::default()
@@ -455,9 +454,7 @@ fn a_call_with_no_room_is_the_runtimes_to_make() {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         for (calls, regs_there, direct) in [(1, 10, 1), (0, 10, 0), (1, 9, 0), (5, 9, 0)] {
             let said = format!("{calls} calls, {regs_there} registers, {mode:?}");
-            let old = list_of(vec![]);
-            let own = vec![Value::Int(40), Value::Int(2), Value::Null];
-            let mut regs = regs(own, &old);
+            let mut regs = regs(vec![Value::Int(40), Value::Int(2)]);
             let mut host = Recording::default();
             if direct == 0 {
                 host.run_returns = vec![Stop::At(4)];
@@ -478,10 +475,9 @@ fn a_call_with_no_room_is_the_runtimes_to_make() {
             assert_eq!(host.run_calls.len() as u64, 1 - direct, "{said}");
             // Nothing was done where it did not begin.
             assert!(host.stood.is_empty(), "{said}");
-            let held = regs.iter().filter(|r| r.repr() == "[]").count();
-            let let_go = if direct == 0 { 2 } else { 7 };
-            assert_eq!(held, PLENTY.regs - 3 - let_go, "{said}");
-            is_accounted_for(&old, &regs, 0, &said);
+            // And nothing was written past the registers that there are.
+            let past = regs.iter().skip(regs_there);
+            assert!(past.clone().all(Value::is_null), "{said}");
         }
     }
 }
@@ -493,7 +489,6 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
         let said = format!("{mode:?}");
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let texts = || vec![Value::str("a"), Value::str("b"), Value::Null];
-        let nobody = Value::Null;
         // The budget ends before the function's first step: it stops there,
         // and the caller goes on when the runtime has run it to its return.
         let mut host = Recording {
@@ -502,7 +497,7 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
             ..Recording::default()
         };
         let one_step = Room { steps: 1, ..PLENTY };
-        let mut its = regs(texts(), &nobody);
+        let mut its = regs(texts());
         let came = bodies.enter(0, &mut its, one_step, &mut host);
         assert_eq!((came.stop, came.steps), (Stop::At(4), 0), "{said}");
         assert_eq!(host.carry_calls, [(Stop::At(0), 1)], "{said}");
@@ -527,7 +522,7 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
             },
         };
         host.called_at = 3;
-        let mut its = regs(texts(), &nobody);
+        let mut its = regs(texts());
         let came = bodies.enter(0, &mut its, PLENTY, &mut host);
         assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 1]), "{said}");
         let asked = match walked {
@@ -555,7 +550,7 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
                 carry_returns: vec![(says, None)],
                 ..Recording::default()
             };
-            let mut its = regs(texts(), &nobody);
+            let mut its = regs(texts());
             let came = bodies.enter(0, &mut its, PLENTY, &mut host);
             assert_eq!(came.stop, ends, "{said}");
             assert_eq!(host.carry_calls, [(Stop::Raised(1), 1)], "{said}");
@@ -582,7 +577,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
         let said = format!("{mode:?}");
         let bodies = Bodies::of(&m, mode, &[0, 2, 2]);
         assert_eq!(bodies.rows[0].calls.len(), 1, "{said}: `f` is in place");
-        let mut its = regs(at_the_call(0, 0), &Value::Null);
+        let mut its = regs(at_the_call(0, 0));
         let mut host = Recording::default();
         let came = bodies.enter(5, &mut its, PLENTY, &mut host);
         let want = Came {
@@ -599,7 +594,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
         // Where `g` asks for something the host finds both: the call of `f`,
         // which has no body, and the one in it. `f`'s registers start at R6, and
         // `g`'s at its fifth.
-        let mut its = regs(at_the_call(0, 9), &Value::Null);
+        let mut its = regs(at_the_call(0, 9));
         its[0] = Value::str("a");
         let mut host = Recording {
             called_at: 10,
@@ -613,7 +608,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
         assert_eq!(its[0].repr(), "\"a9\"", "{said}");
         // There is room for the one and not for the other: neither is there
         // when the runtime is asked to make the call, inside `f`.
-        let mut its = regs(at_the_call(1, 9), &Value::Null);
+        let mut its = regs(at_the_call(1, 9));
         let mut host = Recording {
             called_at: 6,
             run_returns: vec![Stop::At(4)],
@@ -633,7 +628,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
         );
         assert!(host.stood.is_empty(), "{said}: {:?}", host.stood);
         // And one that stops part way takes both away.
-        let mut its = regs(at_the_call(0, 9), &Value::Null);
+        let mut its = regs(at_the_call(0, 9));
         its[0] = Value::str("a");
         let mut host = Recording {
             called_at: 10,
@@ -656,7 +651,7 @@ fn a_call_in_a_loop_of_a_function_with_a_loop_keeps_both_depths() {
     let m = loop_that_calls(f);
     for mode in CALLING {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
-        let mut its = regs(at_the_call(0, 0), &Value::Null);
+        let mut its = regs(at_the_call(0, 0));
         let mut host = Recording::default();
         let came = bodies.enter(5, &mut its, PLENTY, &mut host);
         let want = Came {
@@ -703,7 +698,7 @@ fn a_list_is_looked_at_again_after_a_call() {
     let m = module(main);
     for mode in CALLING {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
-        let mut its = regs(vec![list_of(ints(&[1, 2]))], &Value::Null);
+        let mut its = regs(vec![list_of(ints(&[1, 2]))]);
         let mut host = Recording {
             called_at: 9,
             moves_list: Some(0),
@@ -746,7 +741,7 @@ fn a_caller_finds_its_registers_where_the_call_left_them() {
     for mode in CALLING {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let own = vec![Value::str("a"), Value::str("b"), Value::Int(21)];
-        let mut its = regs(own, &Value::Null);
+        let mut its = regs(own);
         // A body made from a picture has it do the sum in place, or stops there: the
         // runtime carries the call on.
         let mut host = Recording {
@@ -768,59 +763,51 @@ fn a_caller_finds_its_registers_where_the_call_left_them() {
     }
 }
 
-/// What the register of a call's result held is let go of by the return. Where
-/// nobody else has it the runtime frees it, in a register of the function that
-/// returns, with that one's record on top still.
+/// `main(x, y) { t = f(x, y); t = f(y, x); snuff t }`: the second return lets go of
+/// what the first one gave. Where nobody else has it the runtime frees it, by where it
+/// lies.
 #[test]
 fn a_return_lets_go_of_what_the_callers_register_held() {
-    let f = apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1));
-    let m = calls_once(f);
-    for mode in CALLING {
-        let said = format!("{mode:?}");
-        let bodies = Bodies::of(&m, mode, &[0, 2]);
-        let old = list_of(ints(&[5]));
-        let Value::List(list) = &old else {
-            unreachable!("a list");
-        };
-        let watched = Rc::downgrade(list);
-        for others in [1, 0] {
-            // The second time the register has the last of it.
-            let result = if others == 1 {
-                old.clone()
-            } else {
-                list_of(vec![])
-            };
-            let last = match &result {
-                Value::List(list) => Rc::downgrade(list),
-                _ => unreachable!("a list"),
-            };
-            let own = vec![Value::Int(1), Value::Int(2), result];
-            let mut its = regs(own, &Value::Null);
+    // `f(a, b) { snuff b }`, and `f(a, b) { snuff [b] }`.
+    let gives = apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1));
+    let mut makes = apart(2, vec![Instr::abc(Op::LISTOF, 2, 0, 0)], (3, 2));
+    makes.lists = vec![vec![Operand::Reg(1)]];
+    for (f, is_new) in [(gives, false), (makes, true)] {
+        let mut m = calls_once(f);
+        let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+        let call = Instr::abc(Op::CALLF, 2, 2, 0);
+        m.main.instrs = vec![steps(0, 1), copy(3, 0), copy(4, 1), call];
+        m.main.instrs.extend([copy(3, 1), copy(4, 0), call]);
+        m.main.instrs.push(Instr::abc(Op::RET, 2, 0, 0));
+        for mode in CALLING {
+            let said = format!("{mode:?}, {is_new}");
+            let bodies = Bodies::of(&m, mode, &[0, 2]);
+            let (x, y) = (list_of(ints(&[1])), list_of(ints(&[2])));
+            let mut its = regs(vec![x.clone(), y.clone()]);
+            // A body made from a picture fills the new list by itself.
+            let list = |v: &Value| (1, Some((2, list_of(vec![v.clone()]))));
             let mut host = Recording {
                 called_at: 3,
+                quick_returns: match is_new && !is_walked(mode) {
+                    true => vec![list(&y), list(&x)],
+                    false => Vec::new(),
+                },
                 ..Recording::default()
             };
             let came = bodies.enter(0, &mut its, PLENTY, &mut host);
-            assert_eq!((came.stop, came.calls), (Stop::At(4), vec![0, 1]));
-            assert_eq!(its[2].repr(), "2", "{said}");
-            if others == 1 {
-                was_left_alone(&host, &said);
-                assert_eq!(watched.strong_count(), 1, "{said}: the test's own");
-            } else {
-                assert_eq!(last.strong_count(), 0, "{said}: it is gone");
-                // A body made from a picture says where that lies, and the host
-                // hears nothing of the call.
-                if is_walked(mode) {
-                    was_left_alone(&host, &said);
-                    continue;
-                }
-                // The host is asked with nothing to clear first, while the
-                // register below still holds what was called: it looks there for
-                // the function. Then it frees that, where the result was.
-                assert_eq!(host.clear_calls, [1, 1], "{said}");
-                assert_eq!(host.below_at_clear, ["[]", "2"], "{said}");
-                assert_eq!(host.stood, [[NEW | 3]], "{said}");
-            }
+            assert_eq!((came.stop, came.calls), (Stop::At(7), vec![0, 2]));
+            assert!(host.quick_returns.is_empty(), "{said}");
+            assert!(
+                host.clear_calls.is_empty(),
+                "{said}: it is told no register"
+            );
+            let result = if is_new { "[[1]]" } else { "[1]" };
+            assert_eq!(its[2].repr(), result, "{said}");
+            // The test has both and so have their registers, and the result has `x`.
+            let of =
+                |v: &Value| holders(v) - its[..2].iter().filter(|r| r.repr() == v.repr()).count();
+            assert_eq!((of(&x), of(&y)), (2, 1), "{said}");
+            have_nothing(&its[3..], &said);
         }
     }
 }
