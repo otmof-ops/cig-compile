@@ -34,6 +34,7 @@
 use cig_native::block::{CAPTURED, ROW as BLOCK_ROW, SHARED, SHARED_VALUE};
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{CALLED, REFUSED, RETURNED};
+use std::ops::Range;
 
 use super::*;
 
@@ -345,17 +346,8 @@ impl Emit<'_> {
         b.ins().store(more, functions, calls);
         b.def_var(self.frame, r0);
         b.def_var(self.steps, steps);
-        // Whatever was called there last left values in the registers.
+        // Whoever was called there last has left nothing in the registers.
         for r in door.arity..door.regs {
-            let (ok, stuck) = (b.create_block(), b.create_block());
-            b.set_cold_block(stuck);
-            self.let_go(b, 0, r, ok, stuck);
-            // The runtime frees what a register holds that has no cell, and none
-            // of this function's ever has.
-            b.switch_to_block(stuck);
-            let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-            b.ins().return_(&[bits]);
-            b.switch_to_block(ok);
             self.store(b, r, Opd::Null);
         }
         self.finds_what_it_captured(b, door);
@@ -528,6 +520,7 @@ impl Emit<'_> {
         self.share(b, held);
         self.lies_ready(b, d.pc, above);
         self.takes(b, above, tag, held);
+        self.lie_empty(b, above + 1 + args.len() as u32..self.flow.reg_count);
         for (n, arg) in (1..).zip(&args) {
             let (tag, bits) = self.handed_over(b, d.pc, arg)?;
             self.lies_ready(b, d.pc, above + n);
@@ -570,25 +563,42 @@ impl Emit<'_> {
         Ok((tag, bits))
     }
 
-    /// Whoever ran the instruction at `pc` may have called functions, and each left
-    /// what it had in its registers. Those lie above the calling function's own,
-    /// where calls in place have theirs, and what writes to one of them may take it
-    /// for one that holds a number: no instruction puts anything else there. So they
-    /// are cleared. (What a `call` leaves, the types know of.)
-    pub(super) fn others_ran(&mut self, b: &mut Builder, pc: u32) -> Result<(), String> {
-        let d = self.instr(pc)?;
-        if self.one.is_none() || matches!(d.op, Op::CALL | Op::CALLF) || !may_run_others(self.f, &d)
-        {
-            return Ok(());
+    /// None of these registers owns anything after this, which nobody reads: one
+    /// question for all. So a function that is called there finds them, and so does
+    /// whoever called the one that returns.
+    fn lie_empty(&mut self, b: &mut Builder, regs: Range<u32>) {
+        let mut all: Option<Value> = None;
+        for r in regs.clone() {
+            let tag = self.tag(b, r);
+            all = Some(match all {
+                None => tag,
+                Some(so_far) => b.ins().bor(so_far, tag),
+            });
         }
-        for r in self.registers_at(pc)?..self.flow.reg_count {
-            self.lies_ready(b, pc, r);
-        }
-        Ok(())
+        let Some(all) = all else { return };
+        let owns = self.owns(b, all);
+        let (aside, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(aside);
+        b.ins().brif(owns, aside, on);
+        b.switch_to_block(aside);
+        let frame = b.use_var(self.frame);
+        let first = b.ins().iadd_imm_s(frame, i64::from(Self::slot(regs.start)));
+        self.lets_go_at(b, first, regs.len() as u32);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
     }
 
-    /// Register `r`, which is none of the function's own, holds nothing: what an
-    /// earlier call left there is let go of.
+    /// The runtime lets go of `n` values that lie one behind the other from `at` on. It
+    /// looks at no frame for that.
+    fn lets_go_at(&mut self, b: &mut Builder, at: Value, n: u32) {
+        let ctx = b.use_var(self.ctx);
+        b.ins().store(at, ctx, CTX_LEFT);
+        let what = keeper::what(b, HLP_LET_GO as usize, n);
+        b.ins().call(self.keeper, &[ctx, what]);
+    }
+
+    /// Register `r`, which is none of the function's own, holds nothing: what a call in
+    /// place left there is let go of.
     fn lies_ready(&mut self, b: &mut Builder, pc: u32, r: u32) {
         let (ok, stuck) = (b.create_block(), b.create_block());
         b.set_cold_block(stuck);
@@ -632,6 +642,9 @@ impl Emit<'_> {
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
         self.sync(b, pc);
+        if matches!(d.op, Op::CALL | Op::CALLF) {
+            self.lie_empty(b, d.a + 1 + d.b_u..self.flow.reg_count);
+        }
         self.flush_steps(b);
         Ok(Making {
             pc,
@@ -825,29 +838,21 @@ impl Emit<'_> {
         // holds nothing but itself finds it held (cig-script's decision 0027).
         let owns = self.owns(b, had);
         let (aside, last) = (b.create_block(), b.create_block());
-        let (gives, over) = (b.create_block(), b.create_block());
+        let gives = b.create_block();
         b.set_cold_block(last);
         b.ins().brif(owns, aside, gives);
         b.switch_to_block(aside);
         self.unshare(b, held, last);
         b.ins().jump(gives, &[]);
+        // Nobody else has it: the runtime frees it.
+        b.switch_to_block(last);
+        let below = b.ins().iadd_imm_s(frame, i64::from(to));
+        self.lets_go_at(b, below, 1);
+        b.ins().jump(gives, &[]);
         b.switch_to_block(gives);
         give(b);
-        b.ins().jump(over, &[]);
-        // Nobody else has it: the runtime frees it, where the result was. It
-        // looks for the function that was called in the register below ours, if
-        // it has not looked at this call before. So it is asked once while that
-        // still holds it, with nothing to free, and again when the two have
-        // changed places.
-        b.switch_to_block(last);
-        let reg = b.ins().iconst(types::I32, i64::from(d.a));
-        self.helper(b, HLP_CLEAR, self.reg_sig, &[reg]);
-        b.ins().store(had, frame, from + tag);
-        b.ins().store(held, frame, from + payload);
-        give(b);
-        self.helper(b, HLP_CLEAR, self.reg_sig, &[reg]);
-        b.ins().jump(over, &[]);
-        b.switch_to_block(over);
+        // And whatever the registers have goes now, for whoever is called there next.
+        self.lie_empty(b, 0..self.flow.reg_count);
         self.flush_steps(b);
         let ctx = b.use_var(self.ctx);
         let top = b.ins().load(ADDRESS, ctx, CTX_TOP);

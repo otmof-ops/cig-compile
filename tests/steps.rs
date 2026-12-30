@@ -18,6 +18,10 @@
 //! programs.
 //!
 //! `CIG_STEPS=write` writes the table anew, for a change that means to move a number.
+//!
+//! And there are loops that do one thing each (`tests/loops.txt`), some hundred things to
+//! every kind of value. They have no table: machine code counts at least one step a turn,
+//! and closes no way.
 
 #![cfg(all(
     target_os = "linux",
@@ -84,9 +88,107 @@ fn cigs(cig: &Path) -> Vec<Program> {
     ports.chain(compute).collect()
 }
 
+/// The list of the loops that do one thing.
+const LOOPS: &str = include_str!("loops.txt");
+
+/// How many turns each of them takes: a way in is closed after 64 guesses that failed.
+const TURNS: u64 = 2_000;
+
+/// Five values of each kind. They are read as JSON, so nobody knows them before the
+/// program runs.
+const KINDS: [(&str, &str); 10] = [
+    ("ints", "[1, 2, 3, 4, 5]"),
+    ("floats", "[1.5, 2.5, 3.5, 4.5, 5.5]"),
+    ("both", "[1, 2.5, 3, 4.5, 5]"),
+    ("texts", r#"["a", "bc", "a", "d", "bc"]"#),
+    (
+        "words",
+        r#"["one two", "three", "12", "four five six", "7"]"#,
+    ),
+    ("bools", "[true, false, true, true, false]"),
+    ("nulls", "[1, null, 3, null, 5]"),
+    (
+        "lists",
+        "[[1, 2, 3], [4, 5, 6], [7, 8, 9], [1, 1, 1], [2, 2, 2]]",
+    ),
+    (
+        "maps",
+        r#"[{"n": 1, "t": "a", "l": [1, 2]}, {"n": 2, "t": "b", "l": [3, 4]},
+            {"n": 3, "t": "c", "l": [5, 6]}, {"n": 4, "t": "d", "l": [7, 8]},
+            {"n": 5, "t": "e", "l": [9, 1]}]"#,
+    ),
+    (
+        "fmaps",
+        r#"[{"n": 1.5, "t": "a"}, {"n": 2.5, "t": "b"}, {"n": 3.5, "t": "c"},
+            {"n": 4.5, "t": "d"}, {"n": 5.5, "t": "e"}]"#,
+    ),
+];
+
+/// The functions that some of the loops call.
+const CALLED: &str = "pull two(a, b) { snuff a }
+pull plus(a, b) { snuff a + b }
+pull square(x) { snuff x * x }
+pull down(n) { if n < 1 { snuff 0 }; snuff n + down(n - 1) }
+pull maybe(x) { if x > 3 { snuff null }; snuff x }
+roll seen = null
+pull count(x) { seen = x }
+";
+
+/// The loops, written into `folder`: a program for each kind of value that one is for.
+fn loops(folder: &Path) -> Vec<Program> {
+    let mut programs = Vec::new();
+    let text: Vec<&str> = LOOPS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    for one in text
+        .split(|line| line.is_empty())
+        .filter(|one| !one.is_empty())
+    {
+        let (name, kinds) = one[0].split_once(": ").expect("a name and its kinds");
+        let (mut before, mut gives, mut turn) = (String::new(), "s", String::new());
+        for line in &one[1..] {
+            match (
+                line.strip_prefix("  before "),
+                line.strip_prefix("  gives "),
+            ) {
+                (Some(first), _) => before += &format!("  {first}\n"),
+                (_, Some(shown)) => gives = shown,
+                _ => turn += &format!("{line}\n"),
+            }
+        }
+        for kind in kinds.split(' ') {
+            let (_, values) = KINDS.iter().find(|(is, _)| *is == kind).expect("a kind");
+            let values = values.replace('"', "\\\"").replace('\n', " ");
+            let script = format!(
+                "{CALLED}pull work(d, n) {{\n  roll s = 0\n{before}  for i in 0..n {{\n{turn}  }}\n  \
+                 snuff [s, {gives}]\n}}\nexhale work(json.parse(\"{values}\"), {TURNS})\n"
+            );
+            let name = format!("{name}, {kind}");
+            let file = folder.join(format!("{}.cig", name.replace([' ', ','], "-")));
+            std::fs::write(&file, script).expect("the script is written");
+            programs.push(Program {
+                name,
+                file,
+                args: Vec::new(),
+            });
+        }
+    }
+    programs
+}
+
+/// Which functions of a program get machine code.
+#[derive(Clone, Copy, PartialEq)]
+enum Bodies {
+    /// Those that the plan chooses, as in anybody's build.
+    Planned,
+    /// Each of them.
+    Every,
+}
+
 /// The steps that the program's machine code counted in one run, and the ways into it
 /// that the run closed.
-fn counted(program: &Program) -> (u64, u64) {
+fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
     let dir = tempfile::tempdir().expect("a folder");
     let (made, stats) = (dir.path().join("program"), dir.path().join("stats"));
     let from = program.file.parent().expect("a folder");
@@ -103,6 +205,9 @@ fn counted(program: &Program) -> (u64, u64) {
             .env("CIG_MAX_STEPS", "0")
             .env("CIG_INTERNAL_NATIVE_STATS", &stats)
             .stdin(Stdio::null());
+        if bodies == Bodies::Every {
+            c.env("CIGCOMPILE_BODIES", "every");
+        }
         let out = c.output().expect("it runs");
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -134,14 +239,14 @@ fn counted(program: &Program) -> (u64, u64) {
 }
 
 /// Each of them, four at a time.
-fn all_counted(programs: &[Program]) -> Vec<(u64, u64)> {
+fn all_counted(programs: &[Program], bodies: Bodies) -> Vec<(u64, u64)> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let take = || {
         let mut some = Vec::new();
         loop {
             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match programs.get(n) {
-                Some(program) => some.push((n, counted(program))),
+                Some(program) => some.push((n, counted(program, bodies))),
                 None => return some,
             }
         }
@@ -170,7 +275,7 @@ fn machine_code_counts_the_steps_it_did() {
     programs.sort_by(|a, b| a.name.cmp(&b.name));
     let least = if cig.is_some() { 60 } else { 30 };
     assert!(programs.len() >= least, "{} programs", programs.len());
-    let now = all_counted(&programs);
+    let now = all_counted(&programs, Bodies::Planned);
 
     let mut table = String::from("program\tsteps\tclosed\n");
     for (program, (steps, closed)) in programs.iter().zip(&now) {
@@ -213,5 +318,64 @@ fn machine_code_counts_the_steps_it_did() {
         "fewer steps are work that went back to the bytecode. Is it meant, or are there more? \
          Then `CIG_STEPS=write` puts the new numbers in:\n{}",
         moved.join("\n")
+    );
+}
+
+/// Loops that the plan leaves to the bytecode: the runtime does nearly all that they do,
+/// or they open a `try` in each turn, and machine code would take as long.
+const LEFT: [&str; 19] = [
+    "concat, texts",
+    "filter, ints",
+    "first and last, ints",
+    "in a text, ints",
+    "in a text, texts",
+    "join, texts",
+    "map of items, ints",
+    "method sum, both",
+    "method sum, floats",
+    "method sum, ints",
+    "reduce, ints",
+    "sorted, ints",
+    "try and finally, ints",
+    "try that catches, ints",
+    "try with what it caught, ints",
+    "try, both",
+    "try, floats",
+    "try, ints",
+    "upper, words",
+];
+
+/// Whatever a loop does and whichever kind of value it does it to: it stays in machine
+/// code. A comparison of two lists closed the way in after 64 turns once, since it counted
+/// as a guess that failed, and so did one of two texts.
+#[test]
+fn a_loop_that_does_one_thing_stays_in_machine_code() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let programs = loops(folder.path());
+    assert!(programs.len() >= 270, "{} programs", programs.len());
+    let mut left = Vec::new();
+    for (program, (steps, closed)) in programs.iter().zip(all_counted(&programs, Bodies::Every)) {
+        if steps < TURNS || closed > 0 {
+            let name = &program.name;
+            left.push(format!(
+                "{name}: {steps} steps in machine code, {closed} ways closed"
+            ));
+        }
+    }
+    let all = programs.len();
+    let some = left.join("\n");
+    assert!(
+        left.is_empty(),
+        "{} of {all} loops go on as bytecode:\n{some}",
+        left.len()
+    );
+    // And in a build as anybody's, but for the ones it's as well to leave.
+    let planned = programs.iter().zip(all_counted(&programs, Bodies::Planned));
+    let planned = planned.filter(|(_, (steps, _))| *steps == 0);
+    let mut planned: Vec<&str> = planned.map(|(program, _)| program.name.as_str()).collect();
+    planned.sort_unstable();
+    assert_eq!(
+        planned, LEFT,
+        "what the plan makes no machine code for: is it as well?"
     );
 }
