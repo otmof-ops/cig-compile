@@ -7427,7 +7427,6 @@ fn quick_runs(op: Op) -> bool {
             | Op::STEPS
             | Op::FORPREP
             | Op::FORLOOP
-            | Op::ITERPREP
             | Op::ITERNEXT
             | Op::CALL
             | Op::CALLF
@@ -7470,6 +7469,7 @@ fn asks(f: &BcFunction, d: &DecodedInstr) -> bool {
         | Op::LISTOF
         | Op::MAPOF
         | Op::CLOSURE
+        | Op::ITERPREP
         | Op::CELLGET => true,
         _ => false,
     }
@@ -7942,6 +7942,10 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             (_, Ty::Any) => Class::Index(50),
             (_, _) => Class::Index(60),
         },
+        // The beginning of a loop: a `mov` of a list that nobody writes to in it, and else
+        // a list of what there is to visit.
+        Op::ITERPREP if flow.begins.contains(&d.pc) => Class::Guess(COPIED),
+        Op::ITERPREP => quick(false, false),
         // The next item of a `for` loop over a list, whatever it is.
         Op::ITERNEXT => Class::Index(COPIED),
         // A map's field, at a site that sees one shape, or a few.

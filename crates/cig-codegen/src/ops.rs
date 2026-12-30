@@ -97,6 +97,7 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::TESTSET
         | Op::FORPREP
         | Op::FORLOOP
+        | Op::ITERPREP
         | Op::ITERNEXT
         | Op::NEWLIST
         | Op::NEWMAP
@@ -124,7 +125,6 @@ pub(crate) fn answer(op: Op) -> Answer {
         Op::LOADG
         | Op::POW
         | Op::POWK
-        | Op::ITERPREP
         | Op::CELLNEW
         | Op::CELLSET
         | Op::TRY_ENTER

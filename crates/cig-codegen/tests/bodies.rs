@@ -2320,6 +2320,7 @@ mod runs {
     mod texts;
     mod tries;
     mod truth;
+    mod walked;
 
     /// A host that answers from a script and records how it was asked.
     #[derive(Default)]

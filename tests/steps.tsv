@@ -42,9 +42,10 @@ walk/a-closure-in-place	1412	0
 walk/a-key-for-whose-map	27018	0
 walk/a-key-more-and-a-loop	458165	0
 walk/a-key-that-is-not-there	1366	0
-walk/a-large-map-is-true	832	0
+walk/a-large-map-is-true	394	0
 walk/a-list-from-data-with-two-holders	28	0
 walk/a-list-or-a-map	155	0
+walk/a-list-that-is-walked	52684	5
 walk/a-map-has-its-own-len	33553	7
 walk/a-map-has-its-own-len-in-a-try	56713	9
 walk/a-method-of-its-own	27	0

@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop over a list begins with a `mov`** (otmof-ops/cig-script#388; decision 0040).
+  CigScript walks a list itself, and no copy of it, where nothing in the loop writes to
+  one (its decision 0039). Machine code still had a frame stood up for the interpreter
+  to begin each such loop: 580 instructions. Now it takes the list by itself. And what
+  the runtime has to begin, a loop over a text, a map or a list that is written to, it
+  begins without a frame. A loop over rows of three numbers takes 0.44 of the cycles it
+  took, `nbody`, which walks five bodies at a time, 0.85, and `csv` 0.96.
 - **The fields of an object lie in its block** (otmof-ops/cig-script#388; decision 0039).
   A list or a map of up to 32 values is one block in cig now, where it was two. The word
   that says a map's shape says by a bit whether its values lie there, and machine code

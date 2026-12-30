@@ -1246,6 +1246,71 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// `iterprep A` of a loop in which nothing writes to a list ([`crate::walked`]). The loop's
+    /// register has the list itself, lent as behind a `mov`, and the next one a zero.
+    ///
+    /// Where nobody knows what is walked it may be a text or a map, and of those the runtime
+    /// makes a list. So the loop has either in its place there, with a holder.
+    pub(super) fn begins_a_walk(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let (pc, next, of) = (d.pc, d.pc + d.width, Of::Reg(d.a));
+        let (list, index) = (d.a + 1, d.a + 2);
+        let kinds = self.kinds_of(of)?;
+        if !kinds.may_be(Kinds::LIST) {
+            return self.by_the_runtime(b, d);
+        }
+        let is_one = tag_but_null(kinds) == Some(value::LIST);
+        let none = self.int(b, 0);
+        if is_one && self.goes_on_with(b, pc, &[(of, value::LIST)])? {
+            let of = self.picture.regs[d.a as usize];
+            self.set(b, next, list, of.what, Kinds::LIST);
+            let by = match of.stored {
+                true => By::Place(d.a),
+                false => of.by,
+            };
+            self.is_lent(list, by, of.root());
+            self.set(b, next, index, What::Int(none), Kinds::INT);
+            return Ok(());
+        }
+        let (tag, bits) = self.look(b, d.a)?;
+        self.set(b, next, index, What::Int(none), Kinds::INT);
+        let gives = b.declare_var(types::I64);
+        let [own, other, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(other);
+        if b.is_cold() {
+            b.set_cold_block(own);
+            b.set_cold_block(on);
+        }
+        let is = b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, tag, i64::from(value::LIST));
+        b.ins().brif(is, own, other);
+        let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
+        let has = |what: What| Reg {
+            what,
+            ..Reg::found(Kinds::LIST)
+        };
+        b.switch_to_block(own);
+        self.set(b, next, list, What::Block(value::LIST, bits), Kinds::LIST);
+        self.store(b, next, list);
+        b.def_var(gives, bits);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(other);
+        self.picture = was.clone();
+        self.by_the_runtime(b, d)?;
+        b.set_cold_block(b.current_block().ok_or("no block is filled")?);
+        let made = self.as_one(b, next, list, value::LIST)?;
+        b.def_var(gives, made);
+        let mut before = was.clone();
+        before.regs[list as usize] = has(What::Block(value::LIST, made));
+        self.lend_again(b, next, &before);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture = was;
+        self.picture.regs[list as usize] = has(What::Block(value::LIST, b.use_var(gives)));
+        Ok(())
+    }
+
     /// `callm A, "push", 1`: one item more at the end of the list in `R(A)`, which
     /// is what the call gives. The runtime does it where there is no room.
     pub(super) fn push(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {

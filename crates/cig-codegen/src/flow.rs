@@ -131,6 +131,9 @@ pub struct Flow {
     pub cells: BTreeSet<u32>,
     /// A call of the function's ends one of those cells ([`ends_a_cell`]).
     pub(crate) ends_a_cell: bool,
+    /// The `iterprep`s that machine code runs: of the loops that walk a list itself
+    /// ([`crate::walked`]).
+    pub(crate) begins: BTreeSet<u32>,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
@@ -372,6 +375,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         loop_heads,
         cells,
         ends_a_cell: ends_a_cell(&code),
+        begins: crate::walked::by_themselves(&code, &handler_entries),
         handlers,
         handler_entries,
         quiet,

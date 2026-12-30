@@ -297,6 +297,7 @@ impl Walk<'_> {
             Op::SETINDEX => self.setindex(b, d)?,
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
+            Op::ITERPREP if self.g.flow.begins.contains(&pc) => self.begins_a_walk(b, d)?,
             Op::ITERNEXT => {
                 let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
                 let n = self.as_one(b, pc, d.a + 2, value::INT)?;

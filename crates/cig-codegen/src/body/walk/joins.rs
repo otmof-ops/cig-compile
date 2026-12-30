@@ -32,6 +32,11 @@ impl Walk<'_> {
                 if makes_one(d) {
                     anew.insert(d.a);
                 }
+                // Of a text or a map the runtime makes a list for the loop, and fills the one
+                // of the walk before this one again if that is there.
+                if d.op == Op::ITERPREP {
+                    anew.insert(d.a + 1);
+                }
                 for (r, _) in its.regs {
                     let all = writes.entry(r).or_default();
                     *all = all.or(written_by(self.g, d, r));
