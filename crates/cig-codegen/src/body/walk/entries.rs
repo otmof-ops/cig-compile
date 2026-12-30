@@ -92,12 +92,16 @@ impl Walk<'_> {
             b.def_var(self.closure, none);
             // The VM leaves what it had in registers that nobody reads again. Where the
             // function begins that is an argument alone, and those of calls in place
-            // have nothing.
+            // have nothing. The runtime clears them, with nobody asked before: this is run
+            // once where the VM comes in, and there are many such ways, each with nearly all
+            // of the function's registers. A question and an answer for each of them were a
+            // third of what is made of a long top level.
             let had = match *pc {
                 0 => u32::from(self.g.f.arity),
                 _ => own,
             };
-            self.clean(b, (0..had).filter(|r| !self.is_live(*pc, *r)).collect());
+            let left: Vec<u32> = (0..had).filter(|r| !self.is_live(*pc, *r)).collect();
+            self.give_up(b, &left);
             for r in 0..self.g.flow.reg_count {
                 self.picture.regs[r as usize] = match self.is_live(*pc, r) {
                     true => Reg::found(self.starts(*pc, r)),
