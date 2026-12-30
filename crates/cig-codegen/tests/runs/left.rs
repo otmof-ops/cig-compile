@@ -3,6 +3,7 @@
 
 //! What lies where nobody reads it when a loop begins, and what its turns leave there.
 
+use super::called::{regs, Bodies, PLENTY};
 use super::*;
 
 const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
@@ -98,6 +99,79 @@ fn a_value_of_its_own_is_there_until_a_turn_has_read_it() {
         assert!(host.run_calls.is_empty(), "{said}");
         drop(frame);
         assert_eq!(holders(&xs), 1, "{said}");
+    }
+}
+
+/// `f(s) { v = s[0]; w = v; for i in 0..3 { v = w }; return [w, v] }`, called in each of two turns.
+/// A character of one byte is a text that the runtime has for good, and the loop of `f` is made
+/// for that. Any other one the runtime makes: it lies in the place of `v`, which the loop writes
+/// over, and is lent to `w`. So it goes to the place of `w` in front of the loop, and stays there.
+#[test]
+fn what_a_loop_reads_stays_where_its_lender_goes() {
+    let mut f = turns(&[Instr::abc(Op::MOV, 1, 7, 0)]);
+    for (n, d) in [
+        Instr::abc(Op::GETINDEX, 1, 0, 8),
+        Instr::abc(Op::MOV, 7, 1, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.instrs.insert(1 + n, d);
+    }
+    let end = f.instrs.len() - 1;
+    f.instrs.insert(end, Instr::abc(Op::LISTOF, 2, 0, 0));
+    f.lists = vec![vec![Operand::Reg(7), Operand::Reg(1)]];
+    f.kind = FuncKind::Pull;
+    let mut main = function(
+        9,
+        0,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 2),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 6),
+            steps(1, 1), // pc 4, where the runtime comes in
+            Instr::abx(Op::LOADK, 7, 0),
+            Instr::asbx(Op::LOADINT, 8, 0),
+            Instr::abc(Op::CALLF, 6, 2, 0),
+            Instr::abc(Op::MOV, 5, 6, 0),
+            Instr::asbx(Op::FORLOOP, 1, -6),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    main.constants = vec![Constant::Str("\u{e9}a".into())];
+    main.children = vec![f];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in MODES {
+        let bodies = Bodies::as_it_ships(&m, mode, &[0, 2]);
+        let resumes: Vec<&[u32]> = bodies.rows.iter().map(|row| &row.resumes[..]).collect();
+        assert_eq!(resumes, [&[4][..], &[0]], "{mode:?}: nobody else comes in");
+        let count = |n| Value::Int(n);
+        let its = vec![Value::Null, count(0), count(2), count(1), count(0)];
+        let mut its = regs(its);
+        let made = |text| (1, Some((1, Value::str(text))));
+        let mut host = Recording {
+            called_at: 7,
+            quick_returns: vec![made("made just now"), made("made anew")],
+            ..Recording::default()
+        };
+        let came = bodies.enter(4, &mut its, PLENTY, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::At(10), vec![0, 2]),
+            "{mode:?}"
+        );
+        let Value::List(list) = &its[5] else {
+            panic!("{mode:?}: {}", its[5].repr());
+        };
+        // Its two items, and nobody else. A text that was let go of has any number there.
+        let held = holders(&list.borrow()[0]);
+        if held != 2 {
+            std::mem::forget(its);
+            panic!("{mode:?}: {held} hold it");
+        }
+        assert_eq!(its[5].repr(), "[\"made anew\", \"made anew\"]", "{mode:?}");
     }
 }
 

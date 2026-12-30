@@ -162,6 +162,20 @@ impl Reg {
         self.is_lent() && !matches!(self.by, By::Always | By::Place(_))
     }
 
+    /// Whether what register `r` is lent on a way to a head, as this says, has no holder there
+    /// that `head` knows of: the head may have been made of other ways, on which somebody else
+    /// lends it. What nobody is known to lend is held wherever anything goes, and so is what a
+    /// field or an item lends where something goes from any register's place.
+    pub(super) fn loses_its_holder(&self, r: u32, head: &Reg) -> bool {
+        let is_so = match head.by {
+            By::Nobody => true,
+            By::Always => [By::Always, By::Place(r)].contains(&self.by),
+            By::Field(_) | By::Item if matches!(self.by, By::Place(_)) => true,
+            by => [By::Always, by].contains(&self.by),
+        };
+        head.is_lent() && self.is_lent() && !is_so
+    }
+
     /// The list or the map that lies in its place, if anybody knows of one.
     pub(super) fn lies(&self) -> Option<Value> {
         match (self.stored, self.what) {

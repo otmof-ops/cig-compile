@@ -71,14 +71,15 @@ impl Walk<'_> {
         // turn may put that there; and whether it writes the register at all.
         let mut left: Vec<(u32, bool, bool)> = Vec::new();
         // Whether each way into a loop can empty the place of a register: what lies there isn't
-        // the value itself, if that owns memory and `is_read`, and nothing that is read was lent
-        // it. Then the head has it for empty, if no turn is known to leave anything there, and no
-        // turn has to ask.
+        // the value itself, if that owns memory and is `read` as this says, nor does the way have
+        // to put it there, and nothing that is read was lent it. Then the head has it for empty,
+        // if no turn is known to leave anything there, and no turn has to ask.
         let seen = self.g.left.filter(|_| turns);
-        let can_be_empty = |w: &Self, r: u32, is_read: bool| {
+        let can_be_empty = |w: &Self, r: u32, read: Option<Reg>| {
             let is_needed = |way: &Way| {
                 let reg = way.picture.regs[r as usize];
-                reg.owns && (reg.stored && is_read || w.lends(&way.picture, pc, r, &[]))
+                let is_there = |read: Reg| reg.owns && reg.stored || reg.loses_its_holder(r, &read);
+                read.is_some_and(is_there) || reg.owns && w.lends(&way.picture, pc, r, &[])
             };
             seen.is_some_and(|seen| !seen.contains(&(pc, r))) && !ways.iter().any(is_needed)
         };
@@ -197,15 +198,11 @@ impl Walk<'_> {
             // comes to a loop aside, or from further down in it, where an error is caught.
             let comes_home = turns || ways.iter().any(|way| way.unseen || way.short);
             let is_there = what.may_own() && comes_home;
-            let mut owns = match (stored, is_there) {
+            let owns = match (stored, is_there) {
                 (true, _) => what.may_own(),
                 (_, true) => true,
                 _ => owns,
             };
-            if owns && !stored && can_be_empty(self, r, what.may_own()) {
-                empty.insert(r);
-                owns = false;
-            }
             // What some were lent for good, others have in its own place, as those have.
             let own_place = |reg: Reg| reg.stored || [By::Always, By::Place(r)].contains(&reg.by);
             let by = match !is_written {
@@ -219,7 +216,7 @@ impl Walk<'_> {
             // A turn may leave there what it has put into the register, of whatever kind that
             // is if nobody knows.
             let put_there = is_written && (written == Kinds::default() || may_own(written));
-            let reg = Reg {
+            let mut reg = Reg {
                 what,
                 stored,
                 owns,
@@ -232,6 +229,15 @@ impl Walk<'_> {
                 counted: false,
                 is_new: all().all(|reg| reg.is_new),
             };
+            let read = Some(reg).filter(|reg| reg.what.may_own());
+            if owns && !stored && can_be_empty(self, r, read) {
+                empty.insert(r);
+                (reg.owns, reg.waits) = (false, false);
+                // Its own place lends it on none of the ways. So it's lent for good on all.
+                if by == By::Place(r) {
+                    reg.by = By::Always;
+                }
+            }
             regs.push((reg, kept));
         }
         // Each way lets go of what it has left there. But not where a register that is read
@@ -249,7 +255,7 @@ impl Walk<'_> {
             let lends = |way: &Way| self.lends(&way.picture, pc, r, &is_plain);
             let stays = lent || anew.contains(&r);
             if stays || own.iter().any(is_left) || ways.iter().any(lends) {
-                if can_be_empty(self, r, false) {
+                if can_be_empty(self, r, None) {
                     empty.insert(r);
                     continue;
                 }
@@ -582,31 +588,49 @@ impl Walk<'_> {
             })
     }
 
-    /// A turn of the loop at `pc` ends here. What it leaves in places that the loop's `head` took
-    /// for empty ones goes here, and the next walk knows of it. But that may be a value that the
-    /// next turn reads, or be lent to one: then there is no body before that walk, and this is
-    /// true.
+    /// A way to the loop at `pc` is all but made what `head` says, and `all` are the places that
+    /// have something and go now. What a turn leaves in those that the head took for empty ones
+    /// the next walk knows of. But it may be a value that the loop reads, or one that is lent to
+    /// a register: then there is no body before that walk, and this is true. So it is where a
+    /// register gets a holder by what goes, and the head took that one's place for empty.
     ///
-    /// Of a value that lies in its own place no program is known that needs this. On the way that
-    /// runs the next walk knows of the place anyway. So it takes a register that the turns are
-    /// lent and never hold, and a way back that seldom runs and brings a value of its own in the
-    /// register's place: that value would go while the next turn reads it.
-    pub(super) fn left_by_a_turn(&mut self, b: &Builder, pc: u32, head: &Head) -> bool {
-        let is_left = |r: &u32| self.picture.regs[*r as usize].owns;
-        let left: Vec<u32> = head.empty.iter().copied().filter(is_left).collect();
-        let is_needed = |r: &u32| {
-            let reg = &self.picture.regs[*r as usize];
-            let is_read = reg.stored && reg.what.may_own() && self.is_live(pc, *r);
-            is_read || self.lends(&self.picture, pc, *r, &[])
+    /// This is asked behind everything that puts a value into its place on the way. A way into the
+    /// loop (`turns` is false) empties places: that's what they are for.
+    fn leaves_behind(
+        &mut self,
+        b: &Builder,
+        pc: u32,
+        head: &Head,
+        all: &[u32],
+        turns: bool,
+    ) -> bool {
+        let picture = &self.picture;
+        let is_lent = |r: &u32| picture.regs[*r as usize].is_lent() && self.is_live(pc, *r);
+        let of = |r: u32| {
+            let all = 0..picture.regs.len() as u32;
+            all.filter(move |q| picture.may_go_from(r, *q))
         };
-        let lends = left.iter().any(is_needed);
-        if lends || !b.is_cold() {
+        let mut left: BTreeSet<u32> = BTreeSet::new();
+        let mut is_needed = false;
+        for r in all {
+            let reg = &picture.regs[*r as usize];
+            let mut lent = of(*r).filter(&is_lent).peekable();
+            if head.empty.contains(r) {
+                let is_there = reg.stored && reg.what.may_own() && self.is_live(pc, *r);
+                is_needed |= is_there || lent.peek().is_some();
+                left.insert(*r);
+            }
+            let lent: Vec<u32> = lent.filter(|q| head.empty.contains(q)).collect();
+            is_needed |= !lent.is_empty();
+            left.extend(lent);
+        }
+        if is_needed || turns && !b.is_cold() {
             self.left.extend(left.into_iter().map(|r| (pc, r)));
         }
-        if lends {
+        if is_needed {
             self.broken = Some(LEFT_BEHIND.to_string());
         }
-        lends
+        is_needed
     }
 
     /// Every register is of the kind that `head` has it as, which is asked for all of
@@ -642,8 +666,8 @@ impl Walk<'_> {
     }
 
     /// The end of a way to `head` at `pc`: the registers are made what its picture
-    /// says, and the block is left for it.
-    pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head) -> Made<()> {
+    /// says, and the block is left for it. If it `turns` the way comes back to a loop.
+    pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head, turns: bool) -> Made<()> {
         self.audit(b, pc);
         // Asking for the kind of one register says it of others with the same value.
         let brought: Vec<What> = self.picture.regs.iter().map(|reg| reg.what).collect();
@@ -697,11 +721,9 @@ impl Walk<'_> {
                     gives.extend([(*tag, t), (*bits, v)]);
                 }
             }
-            // What the head says is lent for good, or by its own place, has to be so on this way
-            // too: it may be one that the head wasn't made of.
-            let is_kept = |reg: &Reg| [By::Always, By::Place(r)].contains(&reg.by);
-            let now = &self.picture.regs[r as usize];
-            let is_lost = want.is_lent() && is_kept(want) && now.is_lent() && !is_kept(now);
+            // Whoever the head says lends it has to do so on this way too: it may be one that the
+            // head wasn't made of. If somebody else does, its own place has it from here on.
+            let is_lost = self.picture.regs[r as usize].loses_its_holder(r, want);
             if want.stored && want.what != What::Dead || is_lost {
                 self.store(b, pc, r);
             }
@@ -735,20 +757,29 @@ impl Walk<'_> {
             let (byte, _) = byte.ok_or("a character whose byte a way lost")?;
             gives.push((*var, byte));
         }
-        let owner = |w: &Self, r: u32| {
-            let wants = head.regs.get(r as usize).is_none_or(|(want, _)| want.owns);
-            !wants && w.picture.regs[r as usize].owns
+        // The places that have something, and mustn't for `head`.
+        let owners = |w: &Self| -> Vec<u32> {
+            let regs = (0u32..).zip(&head.regs).zip(&w.picture.regs);
+            let all = regs.filter(|((_, (want, _)), now)| !want.owns && now.owns);
+            all.map(|((r, _), _)| r).collect()
         };
-        let all: Vec<u32> = (0..head.regs.len() as u32)
-            .filter(|r| owner(self, *r))
-            .collect();
+        let all = owners(self);
+        if self.leaves_behind(b, pc, head, &all, turns) {
+            Self::ends(b, self.g.at(self.here).pc);
+            return Ok(());
+        }
         if b.is_cold() && all.len() > 1 && !self.picture.regs.iter().any(Reg::is_lent) {
             // One question for all.
             self.clean(b, all);
         } else {
             self.lie_empty(b, pc, all);
             // Whoever got a holder by that has one that `head` knows nothing of.
-            if let Some(r) = (0..head.regs.len() as u32).find(|r| owner(self, *r)) {
+            let more = owners(self);
+            if self.leaves_behind(b, pc, head, &more, turns) {
+                Self::ends(b, self.g.at(self.here).pc);
+                return Ok(());
+            }
+            if let Some(r) = more.first() {
                 return Err(format!("R{r} has a holder at {pc} that nobody knows of"));
             }
         }
@@ -945,6 +976,14 @@ impl Walk<'_> {
                 (Kept::Two(tag, bits), _) => What::Any(value(b, *tag), value(b, *bits)),
                 (_, what) => what,
             };
+            // Nobody is lent anything by a place that has nothing.
+            let has = |of: u32| head.regs.get(of as usize).is_some_and(|(reg, _)| reg.owns);
+            if let (true, By::Place(of)) = (reg.is_lent(), reg.by) {
+                if !has(of) {
+                    let why = format!("R{r} is lent what lies in R{of}'s place, and nothing does");
+                    self.broken = Some(why);
+                }
+            }
             if reg.is_lent() && reg.by == By::Place(r as u32) {
                 // Its place has it, or nothing.
                 reg.older = reg.what.at();

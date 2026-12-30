@@ -791,21 +791,52 @@ pull counted_wrong(all, o, n) {
 exhale counted_wrong([{swap: pack(a, b) => a + b}], {swap: 1}, 4)
 "#;
 
+/// A catch that keeps a part of the error. The error goes where the turn ends, and its part gets
+/// a holder in the variable's own place then, which had nothing when the loop began. That shows
+/// where only machine code calls the function: nobody else brings the loop a holder then.
+const KEPT_BY_A_CATCH: &str = r#"
+pull kept_by_a_catch(xs, n) {
+  roll said = null
+  roll sum = 0
+  for i in 0..n {
+    try {
+      if i % 2 == 0 { cough {message: [i, xs], line: 3} }
+      sum += 1
+    } ashtray e {
+      said = e.message
+      sum += len(said)
+    }
+  }
+  snuff [said, sum]
+}
+roll sum = 0
+for turn in 0..70 {
+  stick got = kept_by_a_catch([turn], turn)
+  sum += len(got) * 2 + turn % 3
+}
+exhale sum
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
 /// ends there. Made to its end, it brings what the next block has no room for, and has ways
 /// out that miss a register.
+///
+/// As a build ships it the plan says which functions have one, and nobody but the way from its
+/// beginning comes into the loops of one that machine code calls. So their heads know more.
 #[test]
 fn a_function_has_its_body_however_wrong_the_analysis_is() {
-    let made = |lowered: &cigscript::lower::Lowered| {
+    let made_by = |rule: cig_codegen::Rule, lowered: &cigscript::lower::Lowered| {
         let mode = cig_codegen::Mode::WalkedAudited;
-        cig_codegen::script_section(lowered, Arch::X86_64, cig_codegen::Rule::Every, mode)
+        cig_codegen::script_section(lowered, Arch::X86_64, rule, mode)
     };
+    let made = |lowered: &cigscript::lower::Lowered| made_by(cig_codegen::Rule::Every, lowered);
     for (name, src) in [
         ("asked_twice", ASKED_TWICE),
         ("lent_round", LENT_ROUND),
         ("counted_wrong", COUNTED_WRONG),
+        ("kept_by_a_catch", KEPT_BY_A_CATCH),
     ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
@@ -818,6 +849,10 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
             let (compiled, why) = body_of(&wrong, src, name);
             assert!(compiled, "`{name}` under lie {lie} has no body: {why}");
             others += usize::from(wrong.section.to_bytes().expect("bytes") != right);
+            let ships = || made_by(cig_codegen::Rule::Loops, &lowered);
+            if let Err(why) = cig_codegen::misled(lie, ships) {
+                panic!("`{name}` as it ships under lie {lie}: {why}");
+            }
         }
         assert!(
             others > 20,
