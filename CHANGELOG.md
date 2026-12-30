@@ -133,6 +133,11 @@ project follows semantic versioning.
   in one call of fifty. With one in every second call it takes 0.90, and with one in every
   call 1.05 to 1.15: then the function's machine code is given up, and the loop's asks the
   runtime for each call.
+- **A function puts texts and lists into the script's variables by itself**
+  (otmof-ops/cig-script#388; decision 0030, amended). `last = line`, where `last` is a
+  variable around the function, had the runtime write it each time, unless it was a number.
+  Now only a variable's first list, map or function is the runtime's to write. A loop that
+  calls a function which does this takes 12 cycles a turn, where it took 152.
 - **A `finally` is no reason to leave a function to the interpreter**
   (otmof-ops/cig-script#388; decisions 0008 and 0030, amended). CigScript writes the block
   out once for each way out of its `try`, so what comes next is known on each. A loop with a

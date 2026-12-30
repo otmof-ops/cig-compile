@@ -121,6 +121,26 @@ impl Walk<'_> {
         }
     }
 
+    /// [`Walk::done_aside`] of an instruction in a call in place that needs a frame of that
+    /// function: the interpreter runs it in one.
+    pub(super) fn run_aside(&mut self, b: &mut Builder, d: &DecodedInstr) {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        self.whole(b, pc);
+        let given = self.given_there(pc, next);
+        self.give(b, pc, &given);
+        let stop = self.run(b, pc, next);
+        let ran = b.create_block();
+        b.set_cold_block(ran);
+        self.goes_on(b, stop, (pc, next), &given, ran, (|_, _| {}, |_, _| {}));
+        self.took_back(&given);
+        b.switch_to_block(ran);
+        self.is_outside(b, pc);
+        for (r, _) in typed::writes(d).regs {
+            self.has_another(r);
+            self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
+        }
+    }
+
     /// In the block `miss` the runtime runs the field instruction `d`, whose site
     /// did not know the shape of `map`, with the frame as it is before it. The code
     /// goes on in `on`: every map is what it was taken for, `at` is where the field

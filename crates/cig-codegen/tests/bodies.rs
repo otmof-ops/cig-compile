@@ -8209,10 +8209,10 @@ mod runs {
     }
 
     #[test]
-    fn a_captured_value_that_owns_memory_is_shared_and_is_the_runtimes_to_write() {
-        // `s = text`, both captured: the register is shared the text, and the
-        // variable's write is run by the runtime, which has to know of one that
-        // gets something that can hold others.
+    fn a_captured_value_that_owns_memory_is_shared_and_written_from_a_picture() {
+        // `s = text`, both captured: the register is shared the text. The write is
+        // the runtime's, which has to know of a variable that gets something that
+        // can hold others. A body made from a picture knows that a text can't.
         let (m, end) = over_rows(
             vec![
                 Instr::abc(Op::GETUP, 7, 0, 0),
@@ -8220,8 +8220,7 @@ mod runs {
             ],
             vec![],
         );
-        // `text = i`: what the variable holds has to be freed. A body made from a
-        // picture writes the number and hands over the text.
+        // `text = i`: what the variable holds has to be freed.
         let (over, over_end) = over_rows(vec![Instr::abc(Op::SETUP, 0, 6, 0)], vec![]);
         for mode in EACH {
             let said = format!("{mode:?}");
@@ -8235,14 +8234,20 @@ mod runs {
             let mut frame = at_rows(&Value::Null, 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let text = Value::str("a").repr().to_string();
-            // A body made from a picture lets go of it when nobody reads it again.
+            // A body made from a picture doesn't write a register that nobody reads.
             let left = match is_walked(mode) {
-                true => "null",
+                true => "77",
                 false => &text,
             };
             assert_eq!((stop, &*frame[7].repr()), (Stop::At(end), left), "{said}");
             assert_eq!(host.captures[0].repr(), text, "{said}");
-            assert_eq!(host.quick_calls, [7; 4], "{said}");
+            if is_walked(mode) {
+                assert!(host.quick_calls.is_empty(), "{said}");
+                assert_eq!(host.captures[1].repr(), text, "{said}");
+                assert_eq!(holders(&host.captures[1]), 2, "{said}: the two variables'");
+            } else {
+                assert_eq!(host.quick_calls, [7; 4], "{said}");
+            }
             assert!(host.again_calls.is_empty() && host.copy_calls.is_empty());
 
             let (code, bodies) = load(&over, Rule::Every, mode);
