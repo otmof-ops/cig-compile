@@ -1,0 +1,114 @@
+# Loops for the prices of making (the plan's `made` and `repeated`): a bare loop, and the same with a list or a map of
+# so many values made in each turn. `gone` is made and gone in the same turn, `kept` stays until the next turn has its
+# own. choices.py runs them; tests/loops.txt says how such a file is read.
+
+bare: ints
+    s += i
+
+gone list 0: ints
+    stick r = []
+    s += i
+
+gone map 0: ints
+    stick r = {}
+    s += i
+
+gone list 1: ints
+    stick r = [i]
+    s += i
+
+gone map 1: ints
+    stick r = {k0: i}
+    s += i
+
+gone list 2: ints
+    stick r = [i, i]
+    s += i
+
+gone map 2: ints
+    stick r = {k0: i, k1: i}
+    s += i
+
+gone list 4: ints
+    stick r = [i, i, i, i]
+    s += i
+
+gone map 4: ints
+    stick r = {k0: i, k1: i, k2: i, k3: i}
+    s += i
+
+gone list 8: ints
+    stick r = [i, i, i, i, i, i, i, i]
+    s += i
+
+gone map 8: ints
+    stick r = {k0: i, k1: i, k2: i, k3: i, k4: i, k5: i, k6: i, k7: i}
+    s += i
+
+gone list 16: ints
+    stick r = [i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i]
+    s += i
+
+gone map 16: ints
+    stick r = {k0: i, k1: i, k2: i, k3: i, k4: i, k5: i, k6: i, k7: i, k8: i, k9: i, k10: i, k11: i, k12: i, k13: i, k14: i, k15: i}
+    s += i
+
+gone list 32: ints
+    stick r = [i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i]
+    s += i
+
+gone map 32: ints
+    stick r = {k0: i, k1: i, k2: i, k3: i, k4: i, k5: i, k6: i, k7: i, k8: i, k9: i, k10: i, k11: i, k12: i, k13: i, k14: i, k15: i, k16: i, k17: i, k18: i, k19: i, k20: i, k21: i, k22: i, k23: i, k24: i, k25: i, k26: i, k27: i, k28: i, k29: i, k30: i, k31: i}
+    s += i
+
+gone repeat 8: ints
+    stick r = [null].repeat(8)
+    s += i
+
+kept list 0: ints
+  before roll r = null
+  gives r
+    r = []
+    s += i
+
+kept map 0: ints
+  before roll r = null
+  gives r
+    r = {}
+    s += i
+
+kept list 1: ints
+  before roll r = null
+  gives r
+    r = [i]
+    s += i
+
+kept map 1: ints
+  before roll r = null
+  gives r
+    r = {k0: i}
+    s += i
+
+kept list 8: ints
+  before roll r = null
+  gives r
+    r = [i, i, i, i, i, i, i, i]
+    s += i
+
+kept map 8: ints
+  before roll r = null
+  gives r
+    r = {k0: i, k1: i, k2: i, k3: i, k4: i, k5: i, k6: i, k7: i}
+    s += i
+
+kept list 32: ints
+  before roll r = null
+  gives r
+    r = [i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i]
+    s += i
+
+kept map 32: ints
+  before roll r = null
+  gives r
+    r = {k0: i, k1: i, k2: i, k3: i, k4: i, k5: i, k6: i, k7: i, k8: i, k9: i, k10: i, k11: i, k12: i, k13: i, k14: i, k15: i, k16: i, k17: i, k18: i, k19: i, k20: i, k21: i, k22: i, k23: i, k24: i, k25: i, k26: i, k27: i, k28: i, k29: i, k30: i, k31: i}
+    s += i

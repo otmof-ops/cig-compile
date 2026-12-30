@@ -903,7 +903,7 @@ fn a_small_loop_of_inline_forms_keeps_its_body() {
 ///  3 forprep R2 -> 11
 ///  4 steps 1, 1        <- the loop
 ///  5 steps 1, 1
-///  6 newlist R6
+///  6 interp R6, R3, 1
 ///  7 sub R7, R0, R1
 ///  8 sub R8, R0, R1
 ///  9 sub R9, R0, R1
@@ -921,7 +921,7 @@ fn three_differences() -> Module {
             Instr::asbx(Op::FORPREP, 2, 7),
             steps(1, 1),
             steps(1, 1),
-            Instr::abc(Op::NEWLIST, 6, 0, 0),
+            Instr::abc(Op::INTERP, 6, 3, 1),
             Instr::abc(Op::SUB, 7, 0, 1),
             Instr::abc(Op::SUB, 8, 0, 1),
             Instr::abc(Op::SUB, 9, 0, 1),
@@ -1017,7 +1017,7 @@ fn the_plan_weighs_a_register_held_on_a_guess_as_the_proven_form_it_runs() {
 /// 16 forprep R12 -> 24
 /// 17 steps 2, 1          <- the loop of differences
 /// 18 steps 2, 1
-/// 19 newlist R16
+/// 19 interp R16, R13, 1
 /// 20 sub R17, R0, R1
 /// 21 sub R18, R0, R1
 /// 22 sub R19, R0, R1
@@ -1049,7 +1049,7 @@ fn calls_beside_differences() -> Module {
             Instr::asbx(Op::FORPREP, 12, 7),
             steps(2, 1),
             steps(2, 1),
-            Instr::abc(Op::NEWLIST, 16, 0, 0),
+            Instr::abc(Op::INTERP, 16, 13, 1),
             Instr::abc(Op::SUB, 17, 0, 1),
             Instr::abc(Op::SUB, 18, 0, 1),
             Instr::abc(Op::SUB, 19, 0, 1),
@@ -1112,7 +1112,7 @@ fn a_loop_a_profile_makes_worth_machine_code_is_so_beside_one_the_interpreter_ke
 ///  4 forprep R2 -> ..
 ///  5 steps 1, 1        <- the loop
 ///  6 steps 1, 1
-///  7 newlist R6
+///  7 interp R6, R3, 1
 ///  8 mov R7, R0
 ///  9.. sub R8.., R7, R1
 ///  .. forloop R2 -> 5
@@ -1128,7 +1128,7 @@ fn moved_differences(differences: u32) -> Module {
         Instr::asbx(Op::FORPREP, 2, turn),
         steps(1, 1),
         steps(1, 1),
-        Instr::abc(Op::NEWLIST, 6, 0, 0),
+        Instr::abc(Op::INTERP, 6, 3, 1),
         Instr::abc(Op::MOV, 7, 0, 0),
     ];
     for n in 0..differences as u8 {
@@ -2239,7 +2239,7 @@ fn with_no_profile_a_body_is_the_bytes_it_was_before_there_were_profiles() {
 /// move together. A change to what a guess compiles to changes the
 /// fingerprints below, and is made with a new version here and in the
 /// crate's manifest.
-const GENERATOR: &str = "0.10.0";
+const GENERATOR: &str = "0.11.0";
 
 /// `fn(a, b) { return a + b }` from a profile that saw two ints, with a
 /// body for every function: the length and fingerprint, as each of
@@ -2285,10 +2285,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1478, 17_365_099_162_792_018_146),
-    (1312, 15_380_430_216_862_563_483),
-    (1248, 3_691_876_086_993_580_769),
-    (1444, 7_764_137_661_296_473_712),
+    (1435, 12_846_564_860_314_459_397),
+    (1320, 14_694_093_992_844_208_896),
+    (1248, 8_456_223_327_182_517_569),
+    (1448, 8_661_936_764_004_968_486),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2301,7 +2301,7 @@ mod runs {
     use super::*;
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
-    use cig_native::{Context, Host, Item, Mapped, Section, Stop, Tables};
+    use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -2311,9 +2311,14 @@ mod runs {
     mod called;
     mod entry_calls;
     mod lengths;
+    mod letters;
     mod methods;
     mod numbers;
+    mod orders;
+    mod quiet;
+    mod repeats;
     mod texts;
+    mod tries;
     mod truth;
 
     /// A host that answers from a script and records how it was asked.
@@ -2352,6 +2357,9 @@ mod runs {
         /// writes there, one list a call, in order; none when none is
         /// left.
         run_writes: Vec<Vec<(u32, Value)>>,
+        /// `run` runs a function of the script's that gives the map in this register these
+        /// fields: it may have them already, and be longer behind it.
+        run_fills: Option<(u32, Vec<(String, Value)>)>,
         /// What `again` returns, one a call, in order.
         again_returns: Vec<Stop>,
         again_calls: Vec<u32>,
@@ -2408,6 +2416,8 @@ mod runs {
         /// The table of what site cells held before, as the runtime keeps it:
         /// two numbers a row.
         ways: Vec<u64>,
+        /// The runtime's texts of one character, where it has any.
+        letters: Vec<cig_native::text::Text>,
         /// What the function captured, one a variable, and which of them
         /// `captured` was asked for, in order.
         captures: Vec<Value>,
@@ -2677,6 +2687,11 @@ mod runs {
                 !self.carry_returns.is_empty(),
                 "no call was expected to stop: {stop:?}"
             );
+            // Nothing is left of the function that was called.
+            let its = self.called_at;
+            if its != 0 {
+                self.regs()[its..].fill_with(|| Value::Null);
+            }
             let (stop, writes) = self.carry_returns.remove(0);
             if let Some((reg, value)) = writes {
                 self.regs()[reg as usize] = value;
@@ -2703,6 +2718,15 @@ mod runs {
             if !self.run_captures.is_empty() {
                 let (up, value) = self.run_captures.remove(0);
                 self.captures[up] = value;
+            }
+            if let Some((reg, fields)) = self.run_fills.take() {
+                let Value::Map(map) = self.regs()[reg as usize].clone() else {
+                    panic!("no map in R{reg}");
+                };
+                let mut map = map.borrow_mut();
+                for (name, value) in fields {
+                    map.insert(name.as_str().into(), value);
+                }
             }
             self.run_returns.remove(0)
         }
@@ -2915,10 +2939,45 @@ mod runs {
         }
         fn new_list(room: u32) -> u64 {
             wreck_registers();
+            ROOMS.with_borrow_mut(|all| all.push(room));
             let items = Vec::with_capacity(room as usize).into();
             let list: cigscript::value::List = Rc::new(RefCell::new(items));
             cig_native::block::given_up(list)
         }
+        /// Another list each time, and the one before is gone.
+        fn repeated(value: &mut Value, times: i64) -> bool {
+            wreck_registers();
+            let Value::List(list) = &*value else {
+                panic!("{} is no list", value.repr());
+            };
+            if times < 1 || Rc::strong_count(list) > 1 {
+                return false;
+            }
+            let items = list.borrow().to_vec();
+            let all = items.len() * times as usize;
+            *value = Value::list(items.into_iter().cycle().take(all).collect());
+            true
+        }
+        fn compares(how: Compare, x: &Value, y: &Value) -> Option<bool> {
+            wreck_registers();
+            COMPARED.set(COMPARED.get() + 1);
+            let order = || match (x, y) {
+                (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            };
+            match how {
+                Compare::Equal => Some(x.equals(y)),
+                Compare::Less => order().map(std::cmp::Ordering::is_lt),
+                Compare::LessOrEqual => order().map(std::cmp::Ordering::is_le),
+            }
+        }
+    }
+
+    thread_local! {
+        /// How much room each list was to have that a body asked for, in order.
+        static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often a body asked what the runtime says of two values.
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// `m`'s bodies under `rule` and `mode`, mapped and armed, with
@@ -2936,6 +2995,7 @@ mod runs {
     ) -> (cig_native::Code, Vec<cig_native::Body>) {
         let arch = Arch::host().expect("a machine with a loader");
         let out = bodies_from(m, rule, arch, mode, profile).expect("bodies");
+        assert!(!out.code.is_empty(), "nothing is made: {:?}", out.report);
         let rows = out.bodies.clone();
         let section = Section {
             arch,
@@ -3053,6 +3113,11 @@ mod runs {
         }
         host.ways.resize(2 * WAYS, 0);
         ctx.ways = host.ways.as_ptr();
+        if !host.letters.is_empty() {
+            // A text is the address of its block.
+            const { assert!(size_of::<cig_native::text::Text>() == 8) }
+            ctx.letters = host.letters.as_ptr().cast();
+        }
         let func = rows[0].func as usize;
         let functions = Functions::of([0; 64]);
         let constants = |func: usize| constants_at(rows, func).cast();
@@ -5781,7 +5846,8 @@ mod runs {
                 if is_walked(mode) && said == Op::LISTOF {
                     assert!(host.quick_calls.is_empty(), "{mode:?}");
                     assert_eq!(frame[0].repr(), "6", "{mode:?}");
-                    assert_eq!(frame[5].repr(), "[\"k\", 3, \"w\", 6]", "{mode:?}");
+                    // Nobody reads the last one again.
+                    assert_eq!(frame[5].repr(), "null", "{mode:?}");
                     continue;
                 }
                 assert_eq!(host.quick_calls, [7, 7, 7, 7], "{said:?} {mode:?}");
@@ -5792,7 +5858,13 @@ mod runs {
                     assert_eq!(found[0], total.to_string(), "{said:?} {mode:?}: total");
                 }
                 assert_eq!(frame[0].repr(), "6", "{said:?} {mode:?}");
-                assert_eq!(frame[5].repr(), made(3).repr(), "{said:?} {mode:?}");
+                // Nobody reads the last one again. Of a map a body made from a picture
+                // knows it, and lets go of it.
+                let left = match is_walked(mode) && said == Op::MAPOF {
+                    true => Value::Null,
+                    false => made(3),
+                };
+                assert_eq!(frame[5].repr(), left.repr(), "{said:?} {mode:?}");
             }
         }
     }
@@ -6764,12 +6836,14 @@ mod runs {
         }
     }
 
-    /// What only the register of a new list held goes when the list comes there, and no
+    /// What only the register of an argument held goes where nobody reads it, and no
     /// frame is asked for: nobody has to know which register that was.
     #[test]
     fn the_last_holder_goes_with_no_word_of_a_register() {
+        let mut m = makes();
+        m.main.arity = 3;
         for mode in [Mode::Walked, Mode::WalkedAudited] {
-            let (code, rows) = load(&makes(), Rule::Every, mode);
+            let (code, rows) = load(&m, Rule::Every, mode);
             let shape = shape_of(&record(&["x", "y", "z"].map(|k| (k, Value::Null))));
             let inner = list_of(ints(&[7]));
             let old = list_of(vec![inner.clone(), inner.clone()]);
@@ -6864,11 +6938,15 @@ mod runs {
                 Instr::abc(Op::ADD, 2, 2, 7),
                 Instr::abc(Op::SETFIELD, 1, 1, 6),
                 Instr::asbx(Op::FORLOOP, 3, -5),
+                Instr::abc(Op::LISTOF, 2, 1, 0),
                 Instr::abc(Op::RET, 2, 0, 0),
             ],
         );
         f.constants = vec![Constant::Str("x".into()), Constant::Str("y".into())];
-        f.lists = vec![vec![Operand::Const(0), Operand::Reg(0)]];
+        f.lists = vec![
+            vec![Operand::Const(0), Operand::Reg(0)],
+            vec![Operand::Reg(2), Operand::Reg(1)],
+        ];
         let one = shape_of(&record(&[("x", Value::Null)]));
         let two = shape_of(&record(&[("x", Value::Null), ("y", Value::Null)]));
         let mut sites = vec![0; 12];
@@ -6887,8 +6965,8 @@ mod runs {
             let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
             assert_eq!(host.quick_calls, [7, 9], "{mode:?}");
             assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
-            assert_eq!((stop, &*frame[2].repr()), (Stop::At(11), "20"), "{mode:?}");
-            assert_eq!(frame[1].repr(), "{x: 5, y: 3}", "{mode:?}");
+            assert_eq!(stop, Stop::At(12), "{mode:?}");
+            assert_eq!(frame[2].repr(), "[20, {x: 5, y: 3}]", "{mode:?}");
         }
     }
 
@@ -6913,11 +6991,15 @@ mod runs {
                 Instr::abc(Op::GETFIELD, 7, 1, 0),
                 Instr::abc(Op::ADD, 2, 2, 7),
                 Instr::asbx(Op::FORLOOP, 3, -4),
+                Instr::abc(Op::LISTOF, 2, 1, 0),
                 Instr::abc(Op::RET, 2, 0, 0),
             ],
         );
         f.constants = vec![Constant::Str("x".into()), Constant::Str("y".into())];
-        f.lists = vec![vec![Operand::Const(0), Operand::Reg(0)]];
+        f.lists = vec![
+            vec![Operand::Const(0), Operand::Reg(0)],
+            vec![Operand::Reg(2), Operand::Reg(1)],
+        ];
         let one = shape_of(&record(&[("x", Value::Null)]));
         let two = shape_of(&record(&[("x", Value::Null), ("y", Value::Null)]));
         let mut sites = vec![0; 12];
@@ -6934,10 +7016,10 @@ mod runs {
             };
             let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
             assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
-            assert_eq!((stop, &*frame[2].repr()), (Stop::At(11), "20"), "{mode:?}");
+            assert_eq!(stop, Stop::At(12), "{mode:?}");
             assert_eq!(host.quick_calls, [1], "{mode:?}: the key, and no field");
             // This host gives a new key 0, whatever is written.
-            assert_eq!(frame[1].repr(), "{x: 5, y: 0}", "{mode:?}");
+            assert_eq!(frame[2].repr(), "[20, {x: 5, y: 0}]", "{mode:?}");
         }
     }
 
@@ -7810,7 +7892,13 @@ mod runs {
             let mut frame = at_rows(&Value::Null, 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let text = Value::str("a").repr().to_string();
-            assert_eq!((stop, &frame[7].repr()), (Stop::At(end), &text), "{said}");
+            // A body made from a picture lets go of it when nobody reads it again.
+            let left = match is_walked(mode) {
+                true => "null",
+                false => &text,
+            };
+            assert_eq!((stop, &*frame[7].repr()), (Stop::At(end), left), "{said}");
+            assert_eq!(host.captures[0].repr(), text, "{said}");
             assert_eq!(host.quick_calls, [7; 4], "{said}");
             assert!(host.again_calls.is_empty() && host.copy_calls.is_empty());
 
@@ -8615,7 +8703,9 @@ mod runs {
                 assert_eq!(host.quick_calls, vec![10; asked], "{mode:?}");
                 if let Some(first) = first {
                     assert_eq!(holders(&first), 1, "{mode:?}: this test alone");
-                    assert_eq!(holders(&other), 3, "{mode:?}: a register and the map");
+                    // A body made from a picture lets go of the register.
+                    let held = if is_walked(mode) { 2 } else { 3 };
+                    assert_eq!(holders(&other), held, "{mode:?}: a register and the map");
                 }
             }
         }
@@ -8642,7 +8732,8 @@ mod runs {
                     true => vec![row.clone()],
                     false => old.clone(),
                 };
-                let mut frame = at_rows(&list_of(rows), 0, 0);
+                let rows = list_of(rows);
+                let mut frame = at_rows(&rows, 0, 0);
                 frame[7] = v.clone();
                 let mut host = Recording {
                     sites: knowing(&row, &[(8, 0)]),
@@ -8651,11 +8742,13 @@ mod runs {
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!(stop, Stop::At(end), "{said}");
                 assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
-                // This test and the register have it, and each place it was put.
+                // This test and the register have it, and each place it was put. A body
+                // made from a picture lets go of the register.
                 let puts = if row_too { 1 } else { 4 };
-                assert_eq!(holders(&v), 2 + puts, "{said}");
+                let held = if is_walked(mode) { 1 } else { 2 };
+                assert_eq!(holders(&v), held + puts, "{said}");
                 if !row_too {
-                    assert_eq!(elements(&frame[0]), ["[77]"; 4], "{said}");
+                    assert_eq!(elements(&rows), ["[77]"; 4], "{said}");
                     drop(row);
                 }
                 for (n, old) in old.iter().enumerate() {
@@ -8684,7 +8777,8 @@ mod runs {
             for mode in EACH {
                 let said = format!("{mode:?}, {}", v.repr());
                 let (code, bodies) = load(&m, Rule::Every, mode);
-                let mut frame = at_rows(&list_of(vec![row.clone()]), 0, 3);
+                let rows = list_of(vec![row.clone()]);
+                let mut frame = at_rows(&rows, 0, 3);
                 frame[9] = v.clone();
                 let mut host = Recording {
                     sites: knowing(&row, &[(8, 0), (13, 1)]),
@@ -8693,10 +8787,15 @@ mod runs {
                 let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
                 assert_eq!((stop, &*frame[2].repr()), (Stop::At(end), "7"), "{said}");
                 assert!(host.quick_calls.is_empty() && host.again_calls.is_empty());
-                assert_eq!(frame[7].repr(), row.repr(), "{said}");
-                assert_eq!(elements(&frame[0]), [v.repr()], "{said}");
-                // This test has it and the register, and the list no more.
-                assert_eq!(holders(&row), 2, "{said}");
+                assert_eq!(elements(&rows), [v.repr()], "{said}");
+                // This test has it and the register, and the list no more. A body made
+                // from a picture lets go of it when nobody reads it again.
+                let (left, held) = match is_walked(mode) {
+                    true => ("null".to_string(), 1),
+                    false => (row.repr(), 2),
+                };
+                assert_eq!(frame[7].repr(), left, "{said}");
+                assert_eq!(holders(&row), held, "{said}");
             }
         }
     }
@@ -8838,8 +8937,7 @@ mod runs {
             // Each register that owned memory was freed by the runtime,
             // once, where the outer loop was entered: three turns of
             // it and six of the inner one asked for nothing more.
-            // A body made from a picture has nobody read them, and leaves what
-            // lies there to whoever uses the place next.
+            // A body made from a picture lets go of them by where they lie.
             let walked = is_walked(mode);
             let freed: &[u32] = if walked { &[] } else { &[5, 6, 10] };
             assert_eq!(host.clear_calls, freed, "{mode:?}");
@@ -8854,7 +8952,7 @@ mod runs {
             let left = [frame[5].repr(), frame[10].repr()];
             match mode {
                 Mode::Promoted => assert_eq!(left, ["null", "null"]),
-                _ if walked => assert_eq!(left, ["\"five\"", "\"ten\""], "{mode:?}"),
+                _ if walked => assert_eq!(left, ["null", "null"], "{mode:?}"),
                 _ => assert_eq!(left, ["1", "-1"], "{mode:?}"),
             }
         }
@@ -8929,12 +9027,12 @@ mod runs {
             // again there, was freed where the body was entered. The
             // outer loop's holds this turn's number and is read after
             // the inner loop: it was left alone.
-            // A body made from a picture leaves both.
+            // A body made from a picture lets go of it there too, by where it lies.
             let walked = is_walked(mode);
             let freed: &[u32] = if walked { &[] } else { &[10] };
             assert_eq!(host.clear_calls, freed, "{mode:?}");
             if walked {
-                assert_eq!(frame[10].repr(), "\"ten\"", "{mode:?}");
+                assert_eq!(frame[10].repr(), "null", "{mode:?}");
             }
         }
     }
@@ -11363,12 +11461,6 @@ fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
     let strings = || operands(TagSet::STR, TagSet::STR);
     vec![
         (
-            "< on two strings",
-            vec![Instr::abc(Op::LTJ, 0, 1, 1)],
-            6,
-            strings(),
-        ),
-        (
             "+ on two strings",
             vec![Instr::abc(Op::ADD, 7, 0, 1)],
             6,
@@ -11391,11 +11483,12 @@ fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
 
 /// With no profile the plan takes a loop's inline forms on an estimate
 /// of how often they cover their operands. A profile that says a site's
-/// operands are ones its form never covers (two strings that are ordered or
-/// joined, two lists that are, a map by a string) gives the site its own
-/// figures, and a loop that would run
-/// slower than its bytecode is left: cig-compile #139's loops
-/// get no body in the first build made with their profile.
+/// operands are ones its form never covers (two strings that are joined, two
+/// lists that are, a map by a string) gives the site its own figures, and a
+/// loop that would run slower than its bytecode is left: cig-compile #139's
+/// loops get no body in the first build made with their profile. A loop that
+/// puts two strings in order isn't one of them any more: the runtime is asked
+/// with the two values alone.
 #[test]
 fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
     for (name, site, at, seen) in told_forms() {
@@ -11456,6 +11549,22 @@ fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
             );
         }
     }
+    let ordered = told_loop(vec![Instr::abc(Op::LTJ, 0, 1, 1)]);
+    let told = profile_of(0, vec![(6, operands(TagSet::STR, TagSet::STR))]);
+    let out = bodies_from(
+        &ordered,
+        Rule::Loops,
+        Arch::X86_64,
+        Mode::Promoted,
+        Some(&told),
+    );
+    let out = out.expect("bodies");
+    assert_eq!(out.bodies.len(), 1, "{}", out.report[0].why);
+    assert!(
+        out.report[0].native.contains(&6),
+        "{:?}",
+        out.report[0].native
+    );
 }
 
 /// A told site among enough proven work does not take the loop's
