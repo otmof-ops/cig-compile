@@ -70,8 +70,8 @@ use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
-    Of, Older, Picture, Reg, Up, Way, What,
+    tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Known, List,
+    Map, Nest, Of, Older, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -399,6 +399,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, left: &mut 
             regs: vec![Reg::DEAD; count],
             maps: Vec::new(),
             lists: Vec::new(),
+            items: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),

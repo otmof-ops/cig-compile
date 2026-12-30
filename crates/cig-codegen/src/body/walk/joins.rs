@@ -287,11 +287,13 @@ impl Walk<'_> {
             regs,
             maps: Vec::new(),
             lists: Vec::new(),
+            items: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            ahead: Vec::new(),
             letters: Vec::new(),
             anew,
             empty,
@@ -320,6 +322,7 @@ impl Walk<'_> {
         let first = &own[0].picture;
         head.maps = first.maps.clone();
         head.lists = first.lists.clone();
+        head.items = first.items.clone();
         head.fields = first.fields.clone();
         head.ups = first.ups.clone();
         head.numbers = first.numbers.clone();
@@ -346,6 +349,14 @@ impl Walk<'_> {
                 true
             });
             head.lists.retain(|list| other.lists.contains(list));
+            head.items.retain_mut(|item| {
+                let is = |x: &&Item| (x.block, x.index, x.at) == (item.block, item.index, item.at);
+                let Some(same) = other.items.iter().find(is) else {
+                    return false;
+                };
+                item.holds = self.by_both(item.holds, same.holds);
+                true
+            });
             head.fields.retain_mut(|field| {
                 let is =
                     |x: &&Field| (x.block, x.name, x.at) == (field.block, field.name, field.at);
@@ -574,6 +585,52 @@ impl Walk<'_> {
                     value,
                 });
             }
+        }
+        self.read_ahead(b, pc, writes, head);
+    }
+
+    /// The items that every turn of the loop at `pc` reads, of lists that the head knows and by
+    /// indexes that the loop leaves alone, where nothing in it writes to a list.
+    fn read_ahead(&self, b: &mut Builder, pc: u32, writes: &BTreeMap<u32, Kinds>, head: &mut Head) {
+        if self.turn(pc).any(|d| d.op == Op::SETINDEX) {
+            return;
+        }
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            let is_list = |asked: &Asked| asked.r == d.b_u && asked.is == value::LIST;
+            let is_int = |r: u32| {
+                let it = head.regs.get(r as usize);
+                it.is_some_and(|(reg, _)| reg.what.tag() == Some(value::INT))
+            };
+            let again = |ahead: &Ahead| (ahead.list, ahead.index) == (d.b_u, d.c);
+            if d.op == Op::GETINDEX
+                && head.asked.iter().any(is_list)
+                && !writes.contains_key(&d.c)
+                && is_int(d.c)
+                && !head.ahead.iter().any(again)
+            {
+                let likely = self.g.leaves(d.pc);
+                let tag = tag_of(likely).filter(|tag| *tag != value::NULL);
+                let mut var = |of: Type| b.declare_var(of);
+                let kept = match tag {
+                    Some(tag) => Kept::One(var(type_of(tag))),
+                    None => Kept::Two(var(types::I8), var(types::I64)),
+                };
+                let into = (tag == Some(value::LIST)).then(|| (var(ADDRESS), var(types::I64)));
+                head.ahead.push(Ahead {
+                    list: d.b_u,
+                    index: d.c,
+                    likely,
+                    at: var(ADDRESS),
+                    kept,
+                    into,
+                });
+            }
+            let goes = self.g.flow.succs.get(&d.pc);
+            if goes.is_none_or(|to| to[..] != [d.pc + d.width]) {
+                return;
+            }
+            at = d.pc + d.width;
         }
     }
 
@@ -804,6 +861,35 @@ impl Walk<'_> {
             };
             gives.extend([(asked.first, first), (asked.other, other)]);
         }
+        for ahead in &head.ahead {
+            let item = self.item_or_leave(b, pc, ahead.list, ahead.index)?;
+            let what = match item.holds {
+                Holds::This(what) => what,
+                holds => self.read(b, pc, item.at, ahead.likely, holds),
+            };
+            self.item_holds(&item, what, false);
+            gives.push((ahead.at, item.at));
+            let (tag, bits) = self.parts(b, what);
+            match ahead.kept {
+                Kept::Two(t, v) => gives.extend([(t, tag), (v, bits)]),
+                Kept::One(var) => {
+                    let want = tag_of(ahead.likely).ok_or("an item of no kind")?;
+                    let v = match what.tag() {
+                        Some(tag) if tag == want => payload(what),
+                        _ => {
+                            self.has_to_be(b, pc, tag, want);
+                            Some(narrowed(b, want, bits))
+                        }
+                    };
+                    gives.push((var, v.ok_or("an item of nothing")?));
+                    if let Some((items, len)) = ahead.into {
+                        let list = self.ask_list(b, v.ok_or("an item of nothing")?);
+                        gives.extend([(items, list.items), (len, list.len)]);
+                    }
+                }
+                _ => {}
+            }
+        }
         for known in &head.known {
             let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
                 return Err("a map that a loop lost".to_string());
@@ -915,6 +1001,20 @@ impl Walk<'_> {
         for asked in &head.asked {
             all.extend([(asked.first, ADDRESS), (asked.other, types::I64)]);
         }
+        for ahead in &head.ahead {
+            all.push((ahead.at, ADDRESS));
+            match (ahead.kept, tag_of(ahead.likely)) {
+                (Kept::Two(tag, bits), _) => all.extend([(tag, types::I8), (bits, types::I64)]),
+                (Kept::One(var), Some(tag)) => all.push((var, type_of(tag))),
+                _ => {}
+            }
+            all.extend(
+                ahead
+                    .into
+                    .iter()
+                    .flat_map(|(at, n)| [(*at, ADDRESS), (*n, types::I64)]),
+            );
+        }
         all.extend(head.letters.iter().map(|(_, var, _)| (*var, types::I64)));
         for known in &head.known {
             all.push((known.at, ADDRESS));
@@ -1000,6 +1100,7 @@ impl Walk<'_> {
         self.picture.called = head.called;
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
+        self.picture.items = head.items.clone();
         self.picture.fields = head.fields.clone();
         self.picture.ups = head.ups.clone();
         self.picture.numbers = head.numbers.clone();
@@ -1020,6 +1121,35 @@ impl Walk<'_> {
                     len: value(b, asked.other),
                 }),
             }
+        }
+        for ahead in &head.ahead {
+            let (What::Block(_, block), What::Int(index)) = (
+                self.picture.regs[ahead.list as usize].what,
+                self.picture.regs[ahead.index as usize].what,
+            ) else {
+                continue;
+            };
+            let what = match ahead.kept {
+                Kept::Two(tag, bits) => What::Any(value(b, tag), value(b, bits)),
+                Kept::One(var) => {
+                    let v = value(b, var);
+                    tag_of(ahead.likely).map_or(What::Null, |tag| What::of(tag, v))
+                }
+                _ => continue,
+            };
+            if let (What::Block(_, block), Some((items, len))) = (what, ahead.into) {
+                self.picture.lists.push(List {
+                    block,
+                    items: value(b, items),
+                    len: value(b, len),
+                });
+            }
+            self.picture.items.push(Item {
+                block,
+                index,
+                at: value(b, ahead.at),
+                holds: Holds::This(what),
+            });
         }
         for known in &head.known {
             let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
@@ -1092,6 +1222,11 @@ impl Walk<'_> {
                 all(b, what);
             }
         }
+        for item in &mut self.picture.items {
+            if let Holds::This(what) = &mut item.holds {
+                all(b, what);
+            }
+        }
         for reg in &mut self.picture.regs {
             for v in [&mut reg.from, &mut reg.older].into_iter().flatten() {
                 anew(b, v);
@@ -1109,6 +1244,11 @@ impl Walk<'_> {
         }
         for field in &mut self.picture.fields {
             for v in [&mut field.block, &mut field.at] {
+                anew(b, v);
+            }
+        }
+        for item in &mut self.picture.items {
+            for v in [&mut item.block, &mut item.index, &mut item.at] {
                 anew(b, v);
             }
         }

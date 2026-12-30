@@ -148,6 +148,42 @@ fn compiled(builtin_at: u8, args: &[Value], which: fn(usize) -> bool) -> Vec<Com
     each.collect()
 }
 
+/// `q = x / y; f = math.floor(q); return [q, f]`: somebody else reads the quotient too, so it's
+/// made as it is.
+#[test]
+fn a_quotient_that_somebody_else_reads_is_not_rounded() {
+    let mut f = function(
+        5,
+        2,
+        vec![
+            Instr::abc(Op::DIV, 2, 0, 1),
+            Instr::abc(Op::CALLB_L, 3, builtin("math.floor"), 0),
+            Instr::abc(Op::LISTOF, 4, 1, 0),
+            Instr::abc(Op::RET, 4, 0, 0),
+        ],
+    );
+    f.lists = vec![
+        vec![Operand::Reg(2)],
+        vec![Operand::Reg(2), Operand::Reg(3)],
+    ];
+    let m = module(f);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        for (x, y, both) in [(7, 2, "[3.5, 3]"), (8, 2, "[4, 4]"), (-7, 2, "[-3.5, -4]")] {
+            let mut frame = vec![Value::Null; 5];
+            (frame[0], frame[1]) = (Value::Int(x), Value::Int(y));
+            let mut host = Recording::default();
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 9, &mut host);
+            let said = format!("{mode:?} {x} / {y}");
+            assert_eq!(
+                (stop, frame[4].repr()),
+                (Stop::At(3), both.into()),
+                "{said}"
+            );
+        }
+    }
+}
+
 /// `x / y` goes to the function behind it and to nobody else: a quotient of two ints is rounded
 /// where it is made, and is what the function makes of the float that the program says it is.
 #[test]

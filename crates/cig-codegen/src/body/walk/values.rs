@@ -29,6 +29,11 @@ impl Walk<'_> {
                     field.holds = Holds::This(what);
                 }
             }
+            for item in &mut self.picture.items {
+                if item.holds == Holds::This(was) {
+                    item.holds = Holds::This(what);
+                }
+            }
         }
         for (n, reg) in self.picture.regs.iter_mut().enumerate() {
             let same = n == r as usize || reg.what == was && was != What::Unseen;

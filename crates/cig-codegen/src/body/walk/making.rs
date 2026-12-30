@@ -316,6 +316,7 @@ impl Walk<'_> {
         b.switch_to_block(on);
         // The list it was is gone, or somebody has it who asks anew.
         self.picture.lists.retain(|list| list.block != before);
+        self.picture.items.retain(|item| item.block != before);
         let block = b.use_var(gives.1);
         self.has_another(r);
         self.picture.regs[r as usize] = Reg {

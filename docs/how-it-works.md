@@ -360,6 +360,11 @@ Functions take a value out of a field while a variable has it still, errors are 
 between, and a loop leaves some of the variables as they were in front of it. Only `len`
 and `==` look at a value before the end, since machine code does these by itself.
 
+A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
+of numbers. Lists of lists have several names, two indexes are one now and then, and rows
+change places, get longer, or are put for others in the loop that reads them. The numbers
+are of both kinds, as their quotients are, and some of those are rounded.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from

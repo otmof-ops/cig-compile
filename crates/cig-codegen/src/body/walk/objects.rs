@@ -947,13 +947,116 @@ impl Walk<'_> {
 
     /// Where the item lies that `d` names by the list in `list` and the index in
     /// `index`: the body leaves at its pc where there is none.
-    fn item(&mut self, b: &mut Builder, pc: u32, list: u32, index: u32) -> Made<Value> {
+    ///
+    /// One that was looked at before, and nobody may have changed the list since, is there.
+    fn item(&mut self, b: &mut Builder, pc: u32, list: u32, index: u32) -> Made<Item> {
         let block = self.as_one(b, pc, list, value::LIST)?;
         let index = self.as_one(b, pc, index, value::INT)?;
+        let known = self
+            .picture
+            .items
+            .iter()
+            .find(|item| item.block == block && self.is_same(item.index, index));
+        if let Some(known) = known.copied() {
+            self.audit_item(b, &known);
+            return Ok(known);
+        }
         let list = self.ask_list(b, block);
-        let index = self.index_in(b, pc, index, list.len);
+        let within = self.index_in(b, pc, index, list.len);
+        let far = b.ins().imul_imm_s(within, value::SIZE as i64);
+        let item = Item {
+            block,
+            index,
+            at: b.ins().iadd(list.items, far),
+            holds: Holds::Nobody,
+        };
+        if self.picture.items.len() >= REMEMBERED {
+            self.picture.items.remove(0);
+        }
+        self.picture.items.push(item);
+        Ok(item)
+    }
+
+    /// [`Walk::item`] in front of a loop: with an index that isn't within the list the body
+    /// leaves at `pc`, and the bytecode finds out whether anybody wants the item.
+    pub(super) fn item_or_leave(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        list: u32,
+        index: u32,
+    ) -> Made<Item> {
+        let (What::Block(value::LIST, block), What::Int(index)) = (
+            self.picture.regs[list as usize].what,
+            self.picture.regs[index as usize].what,
+        ) else {
+            return Err("a list or an index that a loop lost".to_string());
+        };
+        let is = |item: &&Item| item.block == block && self.is_same(item.index, index);
+        if let Some(known) = self.picture.items.iter().find(is).copied() {
+            return Ok(known);
+        }
+        let list = self.ask_list(b, block);
+        let outside = b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, index, list.len);
+        self.leave_if(b, outside, pc, true);
         let far = b.ins().imul_imm_s(index, value::SIZE as i64);
-        Ok(b.ins().iadd(list.items, far))
+        let item = Item {
+            block,
+            index,
+            at: b.ins().iadd(list.items, far),
+            holds: Holds::Nobody,
+        };
+        self.picture.items.push(item);
+        Ok(item)
+    }
+
+    /// Whether two ints are the same one: one value, or one constant.
+    fn is_same(&self, x: Value, y: Value) -> bool {
+        let known = |v: Value| self.constants.get(&v.index());
+        x == y || known(x).is_some() && known(x) == known(y)
+    }
+
+    /// In a build that audits: the item lies there, within its list, and holds that.
+    fn audit_item(&mut self, b: &mut Builder, item: &Item) {
+        if !self.g.audits {
+            return;
+        }
+        let list = self.ask_list(b, item.block);
+        let far = b.ins().isub(item.at, list.items);
+        let all = b.ins().imul_imm_s(list.len, value::SIZE as i64);
+        let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, far, all);
+        self.is_so(b, outside);
+        self.audit_holds(b, item.at, item.holds);
+    }
+
+    /// The item was read, or `is_written`, and holds `what`. Any other one that is known may be
+    /// that one too, by another index or under another name of the list: what is known of it
+    /// then is its kind, if that is the same.
+    pub(super) fn item_holds(&mut self, of: &Item, what: What, is_written: bool) {
+        let same: Vec<bool> = (self.picture.items.iter())
+            .map(|item| item.block == of.block && self.is_same(item.index, of.index))
+            .collect();
+        let known = |v: Value| self.constants.get(&v.index());
+        let others: Vec<bool> = (self.picture.items.iter())
+            .map(|item| {
+                item.block == of.block
+                    && known(item.index).is_some()
+                    && known(of.index).is_some()
+                    && known(item.index) != known(of.index)
+                    && known(item.index).is_some_and(|n| *n >= 0)
+                    && known(of.index).is_some_and(|n| *n >= 0)
+            })
+            .collect();
+        for ((item, same), is_another) in self.picture.items.iter_mut().zip(same).zip(others) {
+            if same {
+                item.holds = Holds::This(what);
+            } else if is_written && !is_another {
+                let tag = item.holds.tag().filter(|tag| what.tag() == Some(*tag));
+                item.holds = tag.map_or(Holds::Nobody, Holds::One);
+            }
+        }
     }
 
     /// Which of `len` items an index names: one below zero counts from the end, which
@@ -1141,8 +1244,13 @@ impl Walk<'_> {
         let likely = self.g.leaves(d.pc);
         let of = [(Of::Reg(d.b_u), value::LIST), (Of::Reg(d.c), value::INT)];
         if self.is_item(d.b_u, d.c)? || self.goes_on_with(b, d.pc, &of)? {
-            let at = self.item(b, d.pc, d.b_u, d.c)?;
-            let what = self.read(b, d.pc, at, likely, Holds::Nobody);
+            let item = self.item(b, d.pc, d.b_u, d.c)?;
+            let is_asked = tag_of(likely).is_none_or(|tag| tag == value::NULL);
+            let what = match item.holds {
+                Holds::This(what) if is_asked || what.tag().is_some() => what,
+                holds => self.read(b, d.pc, item.at, likely, holds),
+            };
+            self.item_holds(&item, what, false);
             let (from, of) = (
                 self.picture.regs[d.b_u as usize].root(),
                 self.block_in(d.b_u),
@@ -1214,10 +1322,13 @@ impl Walk<'_> {
         self.look_if_unseen(b, d.c)?;
         let what = self.what(d.c)?;
         if is_one {
-            let at = self.item(b, d.pc, d.a, d.b_u)?;
-            let of = self.block_in(d.a);
-            self.hold_what_is_lent(b, (d.pc, d.pc + d.width), By::Item, of);
-            self.replaces(b, d, (at, Older::Unknown), what, (Some(d.c), None));
+            let item = self.item(b, d.pc, d.a, d.b_u)?;
+            let (of, had) = (self.block_in(d.a), self.older(item.holds));
+            if had.may_own() {
+                self.hold_what_is_lent(b, (d.pc, d.pc + d.width), By::Item, of);
+            }
+            self.replaces(b, d, (item.at, had), what, (Some(d.c), None));
+            self.item_holds(&item, what, true);
             return Ok(());
         }
         let of = self.block_in(d.a);
@@ -1366,7 +1477,7 @@ impl Walk<'_> {
         // It has one item more, and they may lie elsewhere. Any other list that
         // somebody asked may be this one, under another name.
         self.picture = was;
-        self.picture.lists.clear();
+        self.picture.forget_lists();
         b.switch_to_block(on);
         Ok(())
     }
@@ -1414,7 +1525,7 @@ impl Walk<'_> {
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
         // It has one item less, and any other list that somebody asked may be this one.
-        self.picture.lists.clear();
+        self.picture.forget_lists();
         let what = What::Any(b.use_var(tag), b.use_var(bits));
         self.gets(b, next, d.a, what, self.g.leaves(pc));
         Ok(())
