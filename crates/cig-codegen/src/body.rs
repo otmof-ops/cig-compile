@@ -2334,11 +2334,10 @@ fn compile_one(
     };
     // One instruction at a time there is no form for a variable that is shared: the `mov`s
     // that read and write one are the interpreter's. And there is none for an order beside a
-    // text of the program.
-    let ordered = code
-        .iter()
-        .flatten()
-        .filter(|d| matches!(d.op, Op::LTK | Op::LEK) && texts::known_text(f, Some(d.c)).is_some());
+    // text of the program, nor for a sum.
+    let ordered = code.iter().flatten().filter(|d| {
+        matches!(d.op, Op::LTK | Op::LEK | Op::ADDK) && texts::known_text(f, Some(d.c)).is_some()
+    });
     let formless: BTreeSet<u32> = ordered.map(|d| d.pc).chain(flow.shares.clone()).collect();
     let shares_none = (!formless.is_empty()).then(|| {
         let without = Flow {
@@ -7780,6 +7779,23 @@ fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
     flow.functions != 0 && flow.method(f, d).is_some()
 }
 
+/// The register with the list whose last item `d` takes out (`xs.pop()`), in each way the
+/// lowering writes that, as [`length_of`] has it. A map may have a function of that name.
+fn popped_from(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
+    let is_pop = || match f.constants.get(d.b_u as usize) {
+        Some(Constant::Str(name)) => name == "pop",
+        _ => false,
+    };
+    match d.op {
+        Op::CALLM if d.c == 0 && is_pop() => Some(d.a),
+        Op::CALLM_L if is_pop() => match typed::operands(d, f) {
+            [Operand::Reg(r)] => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `d` is a method call machine code has a form for: a `push`
 /// of one value (`xs.push(v)`), which a list answers.
 fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
@@ -7922,7 +7938,13 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
                 Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => ty(d.c),
                 _ => match konst(d.c) {
                     Some(t) => t,
-                    None => return Class::Interp,
+                    None => {
+                        // Beside a text only another has a sum.
+                        let is_sum = x == Ty::Any && d.op == Op::ADDK;
+                        let text = texts::known_text(f, Some(d.c)).filter(|_| is_sum);
+                        let told = text.map(|text| plan::Told::sum(d, text));
+                        return told.map_or(Class::Interp, Class::Told);
+                    }
                 },
             };
             let rem = matches!(d.op, Op::MOD | Op::MODK);

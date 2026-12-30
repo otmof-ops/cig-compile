@@ -1371,6 +1371,55 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// `xs.pop()`: the last item goes from the list into the register, with the holder that it
+    /// had there. A list of nothing gives null.
+    pub(super) fn pop(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let of = popped_from(self.g.f, d).ok_or("an item of nothing")?;
+        if !self.kinds_of(Of::Reg(of))?.may_be(Kinds::LIST) {
+            return self.by_the_runtime(b, d);
+        }
+        // Nothing else has a `pop` but a map with a function under that name.
+        let block = self.as_one(b, pc, of, value::LIST)?;
+        // Whoever was lent the item holds it from here on, for the register's place may let
+        // go of it first.
+        self.hold_what_is_lent(b, (pc, next), By::Item, Some(block));
+        let list = self.ask_list(b, block);
+        let (tag, bits) = (b.declare_var(types::I8), b.declare_var(types::I64));
+        let [none, has, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(none);
+        if b.is_cold() {
+            b.set_cold_block(has);
+            b.set_cold_block(on);
+        }
+        let is_empty = b.ins().icmp_imm_s(IntCC::Equal, list.len, 0);
+        b.ins().brif(is_empty, none, has);
+        b.switch_to_block(none);
+        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
+        let zero = b.ins().iconst(types::I64, 0);
+        b.def_var(tag, null);
+        b.def_var(bits, zero);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(has);
+        let last = b.ins().iadd_imm_s(list.len, -1);
+        let far = b.ins().imul_imm_s(last, value::SIZE as i64);
+        let at = b.ins().iadd(list.items, far);
+        let (its, v) = (
+            b.ins().load(types::I8, at, TAG),
+            b.ins().load(types::I64, at, PAYLOAD),
+        );
+        b.ins().store(last, block, LIST_LEN);
+        b.def_var(tag, its);
+        b.def_var(bits, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        // It has one item less, and any other list that somebody asked may be this one.
+        self.picture.lists.clear();
+        let what = What::Any(b.use_var(tag), b.use_var(bits));
+        self.gets(b, next, d.a, what, self.g.leaves(pc));
+        Ok(())
+    }
+
     /// `len(x)` and `x.len()` of a list or a text, and `len(x)` of a map.
     ///
     /// `x.len()` of a map may be a function of its own, which can change whatever this body

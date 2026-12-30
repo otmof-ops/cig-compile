@@ -25,7 +25,17 @@ impl Walk<'_> {
         x: Of,
         y: Of,
     ) -> Made<()> {
+        let text = Is::Another(value::STR);
         match (self.is_of(x)?, self.is_of(y)?) {
+            // Beside a text only another has a sum.
+            (p, q)
+                if [p, q].contains(&text)
+                    && [p, q].iter().all(|is| [text, Is::Nobody].contains(is))
+                    && x == Of::Reg(d.a)
+                    && matches!(d.op, Op::ADD | Op::ADDK) =>
+            {
+                self.grows(b, d, y)
+            }
             (Is::Another(_), _) | (_, Is::Another(_)) => self.by_the_runtime(b, d),
             (Is::Number(p), Is::Number(q)) => {
                 if (p, q) != (value::INT, value::INT) && matches!(d.op, Op::MOD | Op::MODK) {

@@ -285,6 +285,8 @@ struct Walk<'a> {
     /// For each register that carries a cell and is read or written here: where the cell's
     /// value lies, or 0 as long as nobody has asked ([`Walk::ask_cell`]).
     own_cells: BTreeMap<u32, Variable>,
+    /// The registers with a text that a loop makes longer (`s = s + x`), each with the loop.
+    growing: Vec<(u32, (u32, u32))>,
     /// The function has loops.
     nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
@@ -357,6 +359,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         }
     }
     let at = called::entered_as(b, params[1]);
+    let loops = plan::loop_spans(g.code);
     let mut w = Walk {
         g,
         ctx,
@@ -416,13 +419,14 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         unasked: BTreeMap::new(),
         out_of: BTreeMap::new(),
         made: BTreeSet::new(),
-        loops: plan::loop_spans(g.code),
         ever,
         written: BTreeSet::new(),
         shapes: BTreeMap::new(),
         due: due(g),
         broken: None,
         own_cells: BTreeMap::new(),
+        growing: growing(g, &loops),
+        loops,
         nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
     };
@@ -472,6 +476,23 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
                 its.regs.iter().any(|(w, _)| *w == r) || its.above.is_some_and(|above| r >= above);
             if !is_written && !g.live.before(*before, r) && all.insert((*before, r)) {
                 open.push((*before, r));
+            }
+        }
+    }
+    all
+}
+
+/// The registers that something is added to in a loop, by an instruction that a text would be
+/// made longer by, each with every loop that has one.
+fn growing(g: &Given<'_>, loops: &[(u32, u32)]) -> Vec<(u32, (u32, u32))> {
+    let is = |d: &&DecodedInstr| matches!(d.op, Op::ADD | Op::ADDK) && d.a == d.b_u;
+    let sums = || g.code.iter().flatten().filter(is);
+    let mut all = Vec::new();
+    for (start, end) in loops {
+        for sum in sums().filter(|d| (*start..*end).contains(&d.pc)) {
+            let one = (sum.a, (*start, *end));
+            if !all.contains(&one) {
+                all.push(one);
             }
         }
     }
