@@ -46,7 +46,56 @@ impl Walk<'_> {
                 self.rest(b, pc, to)?;
             }
             self.is_aside = false;
+            // The loops that end here and have a second version are walked through again.
+            let next = to.unwrap_or(u32::MAX);
+            for pc in std::mem::take(&mut self.again) {
+                match self.loop_end(pc) <= next {
+                    true => self.turns_again(b, pc, &leaders)?,
+                    false => self.again.push(pc),
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// The second version of the loop at `pc`, block by block. Whoever goes aside in the first one
+    /// comes here at the end of that turn and stays until the loop ends. It takes whatever
+    /// comes, like all code aside, but it's no code that seldom runs: once somebody is here, he may
+    /// be for long. So it lies behind the code that runs, and is made like it.
+    fn turns_again(&mut self, b: &mut Builder, pc: u32, leaders: &[u32]) -> Made<()> {
+        let end = self.loop_end(pc);
+        let head = self
+            .again_heads
+            .remove(&pc)
+            .ok_or("a loop with no second head")?;
+        b.lays_apart(true);
+        (self.is_aside, self.turning) = (true, Some((pc, end)));
+        b.switch_to_block(head.block);
+        self.stand_at(b, &head);
+        self.read_anew(b);
+        self.again_heads.insert(pc, head);
+        let own = leaders
+            .iter()
+            .enumerate()
+            .filter(|(_, from)| (pc..end).contains(from));
+        for (i, from) in own {
+            let to = leaders.get(i + 1).copied();
+            self.from = *from;
+            if *from != pc {
+                let Some(ways) = self.again_ways.remove(from) else {
+                    continue;
+                };
+                self.come_together(b, *from, ways)?;
+            }
+            self.filled = false;
+            self.block(b, *from, to)?;
+            while let Some(at) = self.asides.keys().next().copied() {
+                self.filled = true;
+                self.rest(b, at, to)?;
+            }
+        }
+        (self.is_aside, self.turning) = (false, None);
+        b.lays_apart(false);
         Ok(())
     }
 
@@ -304,11 +353,33 @@ impl Walk<'_> {
             return Ok(());
         }
         let was = self.picture.clone();
+        let is_within = |(from, end): (u32, u32)| (from..end).contains(&to);
+        let stays = self.turning.is_none_or(is_within);
+        let block = match stays {
+            true => block,
+            // Behind a loop's second version nobody is in a loop any more that may take long.
+            false => {
+                let out = b.create_block();
+                b.set_cold_block(out);
+                b.switch_to_block(block);
+                b.ins().jump(out, &[]);
+                out
+            }
+        };
         let block = self.brings_steps(b, to, block);
-        if let Some(head) = self.heads.remove(&to) {
+        // Whoever has gone aside in a loop with a second version goes on in that one.
+        let again = match self.is_aside {
+            true => self.again_heads.remove(&to),
+            false => None,
+        };
+        let is_again = again.is_some();
+        if let Some(head) = again.or_else(|| self.heads.remove(&to)) {
             b.switch_to_block(block);
             self.fit(b, to, &head, true)?;
-            self.heads.insert(to, head);
+            match is_again {
+                true => self.again_heads.insert(to, head),
+                false => self.heads.insert(to, head),
+            };
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
         } else {
@@ -316,6 +387,7 @@ impl Walk<'_> {
             // knowing what it knows. A loop has one version.
             let way = self.way(block);
             let ways = match self.is_aside && !self.g.flow.loop_heads.contains(&to) {
+                true if stays && self.turning.is_some() => &mut self.again_ways,
                 true => &mut self.seconds,
                 false => &mut self.ways,
             };
@@ -354,6 +426,17 @@ impl Walk<'_> {
         self.stand_at(b, &head);
         self.read_anew(b);
         self.heads.insert(pc, head);
+        if self.g.seen.is_some_and(|seen| seen.bets.contains(&pc)) {
+            // Its second version's head is made of what is known here. So what no turn changes is
+            // in the same variables for both, and nobody has to bring it there.
+            let way = self.way(b.current_block().ok_or("no block is filled")?);
+            self.is_general = true;
+            let head = self.meet(b, pc, &[way], true);
+            self.is_general = false;
+            b.set_block_apart(head.block);
+            self.again_heads.insert(pc, head);
+            self.again.push(pc);
+        }
         Ok(true)
     }
 

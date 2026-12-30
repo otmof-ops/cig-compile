@@ -47,7 +47,7 @@ Where a value isn't what was expected, leaving the body is right, and slow if it
 
 **A map may give a value and no place for it.** One of more than 32 keys keeps them in a table that machine code doesn't look into, and one without the key has nothing to show. The runtime gives what a read finds there, and the code goes on where it was: the picture knows what the field holds, and that it may lie nowhere. Leaving instead took 2.4 times as long in a loop that reads such a map. A write needs the place. So a function that writes a field of that name leaves where the runtime can't tell it.
 
-The two versions don't meet until a loop begins. A loop's first block has one version, and a way that comes back to it from aside shows there what it brings. So the first version never forgets what it knows because of a value that seldom comes.
+The two versions don't meet until a loop begins. A loop's first block has one version, and a way that comes back to it from aside shows there what it brings. So the first version never forgets what it knows because of a value that seldom comes. A loop that takes numbers for floats is the exception: it has a general version of its own, and whoever went aside stays there ([0042](0042-a-number-is-taken-for-a-float.md)).
 
 ### 6. What a value may be is read from the program
 

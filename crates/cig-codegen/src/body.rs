@@ -2807,7 +2807,7 @@ fn compile_one(
     // refuses.
     let walk = |audits: bool| {
         let made = walked(&walk::Given {
-            left: None,
+            seen: None,
             f,
             flow,
             code: &code,
@@ -2921,16 +2921,17 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 ///
 /// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
 /// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
-/// places that have no value of their own. If one does, another walk knows where.
+/// places that have no value of their own. If one does, another walk knows where. So does it
+/// of the loops in which a number was taken for a float, which have two versions then.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
     let arguments = usize::from(given.f.arity);
-    let through = |known: Option<&walk::Left>, seen: &mut walk::Left| {
+    let through = |known: Option<&walk::Seen>, seen: &mut walk::Seen| {
         let mut b = Builder::new(called::body_signature(arguments));
         let entry = b.create_block();
         let params = b.take_params(entry);
         b.switch_to_block(entry);
         let given = walk::Given {
-            left: known,
+            seen: known,
             ..*given
         };
         walk::body(&mut b, &params, &given, seen)?;
@@ -2939,12 +2940,19 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
         Ok::<_, String>(f)
     };
     let is_too_long = |made: &Result<_, String>| matches!(made, Err(why) if why == walk::TOO_LONG);
-    let mut seen = walk::Left::new();
-    let mut made = through(Some(&walk::Left::new()), &mut seen);
-    if !seen.is_empty() && !is_too_long(&made) {
-        let known = seen.clone();
-        made = through(Some(&known), &mut seen);
-        if made.is_err() && seen != known && !is_too_long(&made) {
+    let mut seen = walk::Seen::default();
+    let mut made = through(Some(&walk::Seen::default()), &mut seen);
+    if !seen.is_nothing() && !is_too_long(&made) {
+        // A loop that has two versions is walked otherwise than it was seen. So there's another
+        // walk, if that sees more. The last one believes nothing of all this.
+        for _ in 0..2 {
+            let known = seen.clone();
+            made = through(Some(&known), &mut seen);
+            if made.is_ok() || seen == known || is_too_long(&made) {
+                break;
+            }
+        }
+        if made.is_err() && !is_too_long(&made) {
             made = through(None, &mut seen);
         }
     }

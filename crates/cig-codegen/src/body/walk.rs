@@ -103,16 +103,30 @@ const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
 
 type Made<T> = Result<T, String>;
 
-/// The places in the frame in which a turn of a loop leaves something: by the loop's first pc
-/// and the register. A walk sees that where a turn ends ([`Walk::leaves_behind`]).
-pub(super) type Left = BTreeSet<(u32, u32)>;
+/// What a walk has seen of a function's loops, for the next one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Seen {
+    /// The places in the frame in which a turn of a loop leaves something: by the loop's first pc
+    /// and the register. A walk sees that where a turn ends ([`Walk::leaves_behind`]).
+    left: BTreeSet<(u32, u32)>,
+    /// The loops in which a number is taken for a float that may be an int, by their first pcs
+    /// ([`Walk::takes_floats`]). Each has a second version ([`Walk::turns_again`]).
+    bets: BTreeSet<u32>,
+}
+
+impl Seen {
+    pub(super) fn is_nothing(&self) -> bool {
+        self.left.is_empty() && self.bets.is_empty()
+    }
+}
 
 /// What a body is made of.
 pub(super) struct Given<'a> {
-    /// What the walk before this one has seen turns leave behind. Each other place that has no
-    /// value of its own a loop's head takes for an empty one ([`Walk::meet`]). With `None` a
-    /// head takes none for empty that a turn may leave something in.
-    pub(super) left: Option<&'a Left>,
+    /// What the walk before this one has seen: what turns leave behind, say. Each other place
+    /// that has no value of its own a loop's head takes for an empty one ([`Walk::meet`]). With
+    /// `None` a head takes none for empty that a turn may leave something in, and no number is
+    /// taken for a float.
+    pub(super) seen: Option<&'a Seen>,
     pub(super) f: &'a BcFunction,
     pub(super) flow: &'a Flow,
     pub(super) code: &'a [Option<DecodedInstr>],
@@ -295,8 +309,19 @@ struct Walk<'a> {
     own_cells: BTreeMap<u32, Variable>,
     /// The registers with a text that a loop makes longer (`s = s + x`), each with the loop.
     growing: Vec<(u32, (u32, u32))>,
-    /// What a turn leaves in places that its loop's head took for empty ones.
-    left: Left,
+    /// What a turn leaves in places that its loop's head took for empty ones, and where numbers
+    /// were taken for floats.
+    seen: Seen,
+    /// The heads of the second versions that loops have, by the loops' first pcs, and which of
+    /// them are still to be walked through.
+    again_heads: BTreeMap<u32, Head>,
+    again: Vec<u32>,
+    /// The head that is being made is one of those.
+    is_general: bool,
+    /// The second version that is being walked through, from its loop's first pc to its end, and
+    /// the ways to its blocks.
+    turning: Option<(u32, u32)>,
+    again_ways: BTreeMap<u32, Vec<Way>>,
     /// The function has loops.
     nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
@@ -320,9 +345,9 @@ pub(super) const TOO_LONG: &str = "it takes too many steps";
 /// of it, in a place that was taken for an empty one. The next walk knows that.
 const LEFT_BEHIND: &str = "a turn left what the next one reads";
 
-/// The body of a function in `b`, whose entry block takes `params`. What the walk saw that
-/// turns `left` behind goes there, whether it made a body or not.
-pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, left: &mut Left) -> Made<()> {
+/// The body of a function in `b`, whose entry block takes `params`. What the walk has `seen` for
+/// another one goes there, whether it made a body or not.
+pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut Seen) -> Made<()> {
     let keeper = keeper::import(b);
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
@@ -445,7 +470,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, left: &mut 
         own_cells: BTreeMap::new(),
         growing: growing(g, &loops),
         loops,
-        left: Left::new(),
+        seen: Seen::default(),
+        again_heads: BTreeMap::new(),
+        again: Vec::new(),
+        is_general: false,
+        turning: None,
+        again_ways: BTreeMap::new(),
         nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
         seldom: Vec::new(),
@@ -454,7 +484,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, left: &mut 
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();
     w.written = written;
     let made = w.whole_body(b, params, rows);
-    left.append(&mut w.left);
+    seen.left.append(&mut w.seen.left);
+    seen.bets.append(&mut w.seen.bets);
     made
 }
 

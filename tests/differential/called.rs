@@ -106,6 +106,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "shapes/several"
     "shapes/in-functions"
     "constants/named"
+    "walk/a-bet-on-floats"
     "walk/a-builtin-is-a-value"
     "walk/a-called-function-with-a-try"
     "walk/a-character-from-two-ways"

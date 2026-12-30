@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A number that may be an int or a float is taken for a float**
+  (otmof-ops/cig-script#388; decision 0042). A table of quotients has both, so each sum and
+  each product asked both of its numbers, and had two ways to go on. Now one question does,
+  and two ints go on in a general version of the loop, once, until that ends. Two tables
+  multiplied take 0.62 of the cycles they took, and a loop over ints what it took.
 - **What was asked of a list's item is known until somebody may have changed it**
   (otmof-ops/cig-script#388; decision 0041). A swap of two items asked each index twice for
   its bounds, and `a[i][k]` in a loop over `k` read the row `a[i]` in every turn. Now a

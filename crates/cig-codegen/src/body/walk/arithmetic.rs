@@ -56,6 +56,19 @@ impl Walk<'_> {
                 let (x, y) = (self.as_a_float(b, d.pc, x)?, self.as_a_float(b, d.pc, y)?);
                 self.reckon(b, d, What::Float(x), What::Float(y))
             }
+            // Numbers of which nobody knows whether they are ints are floats.
+            (p, q)
+                if !self.is_aside
+                    && self.g.seen.is_some()
+                    && [p, q].contains(&Is::Either)
+                    && [p, q]
+                        .iter()
+                        .all(|is| matches!(is, Is::Either | Is::Number(_)))
+                    && !matches!(d.op, Op::MOD | Op::MODK) =>
+            {
+                let (x, y) = self.takes_floats(b, d.pc, x, y)?;
+                self.reckon(b, d, What::Float(x), What::Float(y))
+            }
             // Where the program is seen to have both, both are done here.
             (p, q)
                 if ![p, q].contains(&Is::Either)
@@ -153,6 +166,49 @@ impl Walk<'_> {
         Ok(true)
     }
 
+    /// Two numbers that may be ints or floats are taken for floats, where one of them is a float:
+    /// what comes of them is one then, and nobody has to ask it. Two ints go on aside, with the
+    /// instruction at `pc`, and stay aside until the loop ends that this is in.
+    fn takes_floats(&mut self, b: &mut Builder, pc: u32, x: Of, y: Of) -> Made<(Value, Value)> {
+        let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(&pc));
+        if let Some((first, end)) = around.min_by_key(|(a, z)| z - a) {
+            // One with loops inside turns seldom beside those.
+            let is_inside = |(a, z): &(u32, u32)| first < a && z <= end;
+            if !self.loops.iter().any(is_inside) {
+                self.seen.bets.insert(*first);
+            }
+        }
+        let (one, other) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let ((tx, bx), (ty, _)) = (self.parts(b, one), self.parts(b, other));
+        let gives = b.declare_var(types::F64);
+        let [float, another, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(another);
+        if b.is_cold() {
+            b.set_cold_block(float);
+            b.set_cold_block(on);
+        }
+        let is = |b: &mut Builder, tag: Value, of: u8| {
+            b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(of))
+        };
+        let is_float = is(b, tx, value::FLOAT);
+        b.ins().brif(is_float, float, another);
+        b.switch_to_block(float);
+        let v = b.ins().bitcast(types::F64, bx);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(another);
+        let (int, beside) = (is(b, tx, value::INT), is(b, ty, value::FLOAT));
+        let fine = b.ins().band(int, beside);
+        self.or_aside(b, fine, pc);
+        let v = b.ins().fcvt_from_sint(bx);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture.is_number(tx);
+        let p = b.use_var(gives);
+        Ok((p, self.as_a_float(b, pc, y)?))
+    }
+
     /// The operand as a float, which another number becomes beside one: the body
     /// leaves at `pc` where it is no number.
     fn as_a_float(&mut self, b: &mut Builder, pc: u32, of: Of) -> Made<Value> {
@@ -187,6 +243,9 @@ impl Walk<'_> {
     /// as ints, other numbers as floats, and anything else is the runtime's.
     fn mixed(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<()> {
         let pc = d.pc;
+        let is_number = |is: Is| matches!(is, Is::Either | Is::Number(_));
+        let are_numbers = is_number(self.is_of(x)?) && is_number(self.is_of(y)?);
+        let only_numbers = self.is_aside && are_numbers && !matches!(d.op, Op::MOD | Op::MODK);
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
         let is_one = [x, y].iter().any(|what| {
             let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
@@ -281,7 +340,11 @@ impl Walk<'_> {
 
         b.switch_to_block(miss);
         let next = self.g.code.get((pc + d.width) as usize).copied().flatten();
-        if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
+        if only_numbers {
+            // Everybody says that these are numbers. So whatever comes of them is one, and nobody
+            // has to ask whether it owns memory.
+            self.guessed_wrong(b, pc);
+        } else if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
             // A long text that grows where it goes is the interpreter's, who sees that place.
             // That's no failed guess. Behind it the second version takes whatever comes.
             let was = self.picture.clone();
@@ -299,8 +362,8 @@ impl Walk<'_> {
         // them.
         let of_numbers = match d.op {
             Op::SUB | Op::SUBK | Op::DIV | Op::DIVK | Op::MOD | Op::MODK => true,
-            Op::ADD | Op::ADDK => is_one,
-            _ => false,
+            Op::ADD | Op::ADDK => is_one || only_numbers,
+            _ => only_numbers,
         };
         if of_numbers {
             let (gives, _) = self.parts(b, what);
