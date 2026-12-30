@@ -1631,6 +1631,9 @@ impl<'m> Callees<'m> {
         callees.typed = typed.clone();
         let seen = |func, pc| records.sites(func).receiver(pc).map(walk::kinds_in);
         callees.own = reach.map_or(BTreeSet::new(), |reach| reach.own(seen));
+        for (func, _) in &callees.own {
+            callees.bares.is_known_to_call(*func);
+        }
         let entered = (0u32..).zip(functions);
         let entered = entered.filter_map(|(func, f)| Some((func, Entered::of(func, f)?)));
         callees.entered = entered.collect();
@@ -1784,10 +1787,23 @@ impl Laid {
     /// the calls in it that the plan has as machine code written in place.
     /// `None` where it has none.
     fn in_place(&self, callees: &Callees, flow: &Flow, func: u32) -> Option<Spliced> {
-        if flow.bare.is_empty() && flow.through.is_empty() {
+        let itself = match callees.bares.has_a_short_way(func) {
+            true => self.calls_of_itself(callees, func),
+            false => BTreeSet::new(),
+        };
+        if flow.bare.is_empty() && flow.through.is_empty() && itself.is_empty() {
             return None;
         }
-        splice::splice(&callees.bares, func, &self.placed)
+        splice::splice(&callees.bares, func, &self.placed, &itself)
+    }
+
+    /// The calls of the function, which is function `func`, by itself that the plan has as
+    /// machine code, by their pcs.
+    fn calls_of_itself(&self, callees: &Callees, func: u32) -> BTreeSet<u32> {
+        let calls = self.code.iter().flatten();
+        let calls = calls.filter(|d| d.op == Op::CALLF && callees.bares.is_of_itself(func, d));
+        let calls = calls.filter(|d| self.plan.how(d.pc) == How::Native);
+        calls.map(|d| d.pc).collect()
     }
 }
 
@@ -1949,6 +1965,9 @@ fn lay_out(
 /// The ones of the calls are machine code, whatever each is weighed at by
 /// itself: a call in the middle of one would leave the body in it. What has no
 /// form there is the interpreter's, one stretch each.
+///
+/// A call from inside of one through a value only the walk makes (`walks`): the other
+/// way nobody sees to it that the runtime finds the function of that one's frame.
 #[allow(clippy::too_many_arguments)]
 fn lay_out_in_place(
     one: &Spliced,
@@ -1957,7 +1976,7 @@ fn lay_out_in_place(
     func: u32,
     callees: &Callees,
     records: &Records,
-    mode: Mode,
+    (mode, walks): (Mode, bool),
 ) -> Result<Laid, String> {
     let f = &one.f;
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
@@ -1976,7 +1995,8 @@ fn lay_out_in_place(
         let is_made_there = || {
             let reads = matches!(class, Class::Called(By::Method)) || one.read(*pc).is_empty();
             let is_whole = !one.at(*pc).added && reads;
-            is_whole && one.framed(*pc).is_empty() && one.around(*pc).is_some()
+            let by_whom = walks || !one.is_in_one_of_a_value(*pc);
+            is_whole && one.framed(*pc).is_empty() && by_whom
         };
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
@@ -2255,10 +2275,13 @@ fn compile_one(
     // is compiled with others.
     let own_types = one.is_some().then(|| own.types.clone());
     let is_quiet = flow.quiet.is_some();
+    let its = (f, flow);
+    let mut own = Some(own);
     let (f, flow, laid) = match &one {
-        None => (f, flow, own),
+        None => (f, flow, own.take().ok_or("it is laid out")?),
         Some(one) => {
-            let calls = one.calls.iter().filter(|call| call.placed.within == 0);
+            let is_whole = |call: &&splice::Call| call.placed.within == 0 && !call.is_short;
+            let calls = one.calls.iter().filter(is_whole);
             in_place.extend(calls.map(|call| call.placed.pc));
             in_place.sort_unstable();
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
@@ -2276,7 +2299,8 @@ fn compile_one(
             // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
             flow.quiet = flow.quiet.filter(|_| is_quiet);
             flow_of_one = flow;
-            let laid = lay_out_in_place(one, &flow_of_one, &own, func, callees, records, mode)?;
+            let (own, how) = (own.as_ref().ok_or("it is laid out")?, (mode, walks));
+            let laid = lay_out_in_place(one, &flow_of_one, own, func, callees, records, how)?;
             (&one.f, &flow_of_one, laid)
         }
     };
@@ -2786,6 +2810,14 @@ fn compile_one(
         // and still by its picture.
         if made.is_none() && audits {
             made = walk(false)?;
+        }
+        // The other way some of its calls are the runtime's, and that is another plan.
+        let is_another = one
+            .as_ref()
+            .is_some_and(|one| one.has_calls_in_one_of_a_value(flow));
+        if let (None, Some(own), true) = (&made, own, is_another) {
+            let (f, flow) = its;
+            return compile_one(f, func, flow, callees, records, target, mode, own, worth);
         }
     }
     let (made, refused) = match made {

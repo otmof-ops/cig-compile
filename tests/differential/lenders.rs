@@ -23,9 +23,10 @@ use super::Case;
 
 /// Who takes a value away from where it is, raises, or makes something. The last three have no
 /// loop, so that a caller has them in place.
-const FUNCTIONS: [&str; 9] = [
+const FUNCTIONS: [&str; 10] = [
     "pull clears(o, k) {\no.x = \"x\"\nif k % 2 == 0 { o.y = [k] }\nroll all = []\nfor i in 0..3 { all.push([k, i]) }\nsnuff all.len()\n}",
     "pull takes(o, l, k) {\nl[0] = \"l\"\no.x = [k]\nroll text = \"n${k}\"\nfor i in 0..2 { text = text + \"mm\" }\nsnuff len(text)\n}",
+    "pull drops(o, k) {\no.x = \"x\"\no.y = \"y${k}\"\nroll sum = k\nfor i in 0..3 { sum += i }\nsnuff sum\n}",
     "pull reads(v, o, l, k) {\no.x = \"x\"\nl[1] = [k, k]\nroll text = \"r${k}\"\nfor i in 0..2 { text = text + \"s\" }\nsnuff len(v) * 10 + len(text)\n}",
     "pull raises(o, l, k) {\no.y = \"y\"\nl[0] = [k]\nroll sum = 0\nfor i in 0..3 { sum += i }\nif k % 3 == 1 { cough \"no ${k}\" }\nsnuff sum\n}",
     "pull makes(k) {\nroll all = [k]\nfor i in 0..k % 3 { all.push(i) }\nsnuff all\n}",
@@ -155,13 +156,13 @@ impl Gen {
             42..=49 => self.write(at, v),
             50..=55 => format!("{} = {v}", self.one(&["o.x", "o.y", "l[0]", "l[1]"])),
             56..=65 => format!("said += len({v})"),
-            66..=76 => format!("said += {}", self.call(i, false)),
-            77..=79 => {
+            66..=73 => format!("said += {}", self.call(i, false)),
+            74..=76 => {
                 let other = self.any();
                 let to = self.one(&["\"é\"", "\"a\"", &other]).to_string();
                 format!("if {v} == {to} {{ said += 1 }}")
             }
-            80..=84 => {
+            77..=81 => {
                 let more = match self.rng.chance(40) {
                     true => self.step(At { deep: 9, ..at }),
                     false => String::new(),
@@ -172,7 +173,17 @@ impl Gen {
                 };
                 format!("try {{\nsaid += {raises}\n{more}\n}} ashtray {{\nsaid += len({v})\n}}")
             }
-            85..=92 if at.deep < 2 => {
+            82..=88 if at.deep < 2 => {
+                let of = match self.rng.chance(60) {
+                    true => v,
+                    false => self.one(&["o.x", "l[0]", "s"]).to_string(),
+                };
+                let steps: Vec<String> = (0..1 + self.rng.below(4))
+                    .map(|_| self.at_an_item(at, &of))
+                    .collect();
+                format!("for x in {of} {{\n{}\n}}", steps.join("\n"))
+            }
+            89..=94 if at.deep < 2 => {
                 let test = self.one(&["% 2 == 0", "% 2 == 1", "% 3 == 0"]);
                 let inner = At {
                     deep: at.deep + 1,
@@ -198,6 +209,20 @@ impl Gen {
                 format!("for {counter} in 0..{turns} {{\n{steps}\n}}")
             }
             _ => format!("said += len({v})"),
+        }
+    }
+
+    /// One statement of a loop over the items of a list or the characters of a text, `of`.
+    /// None of them writes to a list, so that machine code walks that one and no copy.
+    fn at_an_item(&mut self, at: At, of: &str) -> String {
+        let (i, w) = (at.counter, self.any());
+        match self.rng.below(7) {
+            0 | 1 => format!("o.x = {w}\nsaid += drops(o, {i})"),
+            2 => format!("said += drops(o, {i})\nif x == {w} {{ said += 1 }}"),
+            3 => format!("o.y = x\nsaid += len({w})"),
+            4 => format!("if x == {w} {{ said += len({of}) }}"),
+            5 => self.write(at, "s[0]".to_string()),
+            _ => self.write(at, w),
         }
     }
 

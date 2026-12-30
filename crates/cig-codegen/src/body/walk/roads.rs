@@ -127,6 +127,7 @@ impl Walk<'_> {
             picture: self.picture.clone(),
             unseen: self.unseen,
             aside: self.is_aside,
+            short: (self.g.one).is_some_and(|one| one.is_back_from_a_short_way(self.here)),
         }
     }
 
