@@ -1,0 +1,103 @@
+# Machine code looks for one character in a text by itself, and says how a text begins or ends. It reads eight bytes at a
+# time, the last ones from the end, so every length and every place counts. A `replace` that finds nothing gives the very
+# text it was given: whoever had it has it still, and whatever becomes of one of the two is nothing to the other.
+
+pull escape(text) { snuff text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+pull has(text) { snuff [text.contains(","), text.contains("\n"), text.contains("~"), text.contains("a")] }
+pull where(text) { snuff [text.find(","), text.find("\n"), text.find("~"), text.find("a")] }
+pull pick(is, one, other) { if is { snuff one } ; snuff other }
+
+# Every length up to four words, with the character nowhere, at each place, and once more behind it.
+roll sum = 0
+for len in 0..34 {
+  for at in 0..len + 1 {
+    stick front = "b".repeat(at)
+    roll text = front
+    if at < len { text = front + "," + "b".repeat(len - at - 1) }
+    stick more = text + ",b"
+    stick all = [has(text)[0], where(text)[0], has(more)[0], where(more)[0], text.replace(",", ";"), text.replace(",", "")]
+    if all[0] != (at < len) or all[1] != pick(at < len, at, -1) or not all[2] { exhale "wrong at ${len}, ${at}" }
+    if all[3] != at { exhale "wrong behind ${len}, ${at}" }
+    if all[4] != text.split(",").join(";") or all[5].len() != text.len() - text.count(",") { exhale "wrong text at ${len}, ${at}" }
+    sum += all[1] + all[4].len() * 3 + all[5].len()
+  }
+}
+exhale sum
+
+# What stands beside a character, takes more than a byte, or is no character that the code looks for by itself.
+stick TEXTS = [
+  "", ",", "\n", "~", "a", "+", "-", "}", "\u{7f}", "\u{0}", "\u{1}", "\u{2}", "é", "é,", ",é", "日本語,a", "\u{ac},", "\u{2c2c}", "&<>\"", "a&b",
+  "<b>old</b>", "fish & chips", "no such thing", "\u{1F6AC}\u{1F6AC}~", "x".repeat(300) + ",", "é".repeat(100) + "a", "&".repeat(20)
+]
+for text in TEXTS { exhale repr(text), has(text), where(text), repr(escape(text)) }
+for text in TEXTS {
+  exhale [text.contains("\u{0}"), text.contains("\u{1}"), text.contains("\u{2}"), text.contains("\u{7f}"), text.contains(""), text.contains("é")],
+    [text.find("\u{0}"), text.find("\u{1}"), text.find("\u{2}"), text.find(""), text.find("語")], text.replace("\u{0}", "0").replace("\u{1}", "1").len()
+}
+
+# How a text begins and ends, by short ones and longer ones, with one that is as long, and one that is shorter.
+pull edges(t) {
+  snuff [
+    t.starts_with("a"), t.starts_with("ab"), t.starts_with("abc"), t.starts_with("abcde"), t.starts_with("abcdefgh"), t.starts_with("abcdefghi"),
+    t.starts_with("abcdefghijklmnopqrstuvwxyz012345"), t.starts_with("abcdefghijklmnopqrstuvwxyz0123456"), t.starts_with("é"), t.starts_with(""),
+    t.ends_with("a"), t.ends_with("6"), t.ends_with("56"), t.ends_with("456"), t.ends_with("3456"), t.ends_with("23456"), t.ends_with("123456"),
+    t.ends_with("0123456"), t.ends_with("z0123456"), t.ends_with("yz0123456"), t.ends_with("é"), t.ends_with("\u{0}"), t.ends_with("\u{1}"), t.ends_with("")
+  ].map(pack(is) => pick(is, "1", "0")).join("")
+}
+stick WHOLE = "abcdefghijklmnopqrstuvwxyz0123456"
+for n in 0..WHOLE.len() + 1 { exhale edges(WHOLE.slice(0, n)), edges(WHOLE.slice(n)), edges(WHOLE.slice(0, n) + "é"), edges("é" + WHOLE.slice(n)) }
+
+# The text that comes back is the one that was given, and each of the two goes its own way.
+pull apart(n) {
+  roll had = []
+  roll t = "<"
+  roll last = ""
+  for i in 0..n {
+    stick same = t.replace("%", "percent")
+    t += "${i}"
+    roll other = same.replace("7", "seven")
+    other += "!"
+    if same + "${i}" != t { exhale "wrong in ${i}" }
+    if i % 9 == 0 { had.push([same, other, last]) }
+    last = same
+    if i % 25 == 24 { t = t.slice(0, 3).replace("2", "%") }
+  }
+  snuff had
+}
+exhale apart(70)
+
+# In a variable, a field, an item and the variable of a loop: each has what comes back, and the old one goes if it's another.
+roll page = "start"
+pull shared(w) { page = page.replace("s", "S") ; page += w.replace("e", "3") ; snuff page.contains("3") }
+roll seen = 0
+stick row = {name: "one, two", tags: ["red", "blue, green", "e"]}
+for i in 0..60 {
+  if shared(row.tags[i % 3]) { seen += 1 }
+  row.name = row.name.replace(",", ";").replace(";", pick(i % 2 == 0, ",", ";"))
+  row.tags[i % 3] = row.tags[i % 3].replace("e", "e")
+  for w in row.tags { w = w.replace("r", "R") ; if w.starts_with("R") { seen += 1 } }
+  if page.len() > 60 { page = page.slice(0, 9) }
+}
+exhale page, seen, row
+
+# Of what is given only what it calls on has to be a text, and the errors are the ones of the bytecode.
+pull tried(of, a, b) {
+  try { snuff of(a, b) } ashtray e { snuff "${e.kind} ${e.message}" }
+}
+stick HOW = [
+  pack(t, w) => t.replace(",", w), pack(t, w) => t.replace("no", w), pack(t, w) => t.contains(","), pack(t, w) => t.find(","), pack(t, w) => t.starts_with("a"), pack(t, w) => t.ends_with("b"),
+  pack(t, w) => t.replace(",", w).contains("2")
+]
+stick MINE = {replace: pack(a, b) => "mine ${a} ${b}", contains: pack(x) => "my ${x}", find: pack(x) => x, starts_with: pack(x) => [x], ends_with: null}
+for round in 0..3 {
+  for of in HOW { exhale ["a,b", "ab", 5, null, [","], ["a", ",", "b"], {a: 1}, MINE].map(pack(t) => [tried(of, t, "2"), tried(of, t, 2)]) }
+}
+
+# Lists have a `contains` and a `find` too, and the same call may see both.
+roll n = 0
+for i in 0..90 {
+  stick x = [["a", ","], "a,b", ["b"], "é,", "ab"][i % 5]
+  if x.contains(",") { n += i }
+  if i % 5 != 0 and i % 5 != 2 { n += x.find(",") }
+}
+exhale n
