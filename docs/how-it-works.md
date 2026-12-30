@@ -399,7 +399,7 @@ machine code asks once or not at all
 other names, are walked, or are no lists; and `tests/corpus/shapes/` reads and
 writes fields of maps that differ in their keys, or change them on the way.
 
-**Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
+**Bodies everywhere** (`DIFF_BODIES=every-checked,every,loops`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the
 compiler makes two other builds of each script's stage `c` program
@@ -410,6 +410,9 @@ instruction that relies on it. Each is one more program held to the
 same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
+A third build, `loops`, has what the program that ships has, and is
+audited as the others are: where the runtime may come into any loop, a
+loop's head never knows enough to be wrong about it.
 
 **From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or
