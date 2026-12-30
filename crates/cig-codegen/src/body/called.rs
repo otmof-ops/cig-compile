@@ -619,7 +619,10 @@ impl Emit<'_> {
         b: &mut Builder,
         d: &DecodedInstr,
     ) -> Result<(), String> {
-        let (map, args) = methods::call_of(self.f, d).ok_or("no method of a script's")?;
+        let (map, args) = self
+            .flow
+            .method(self.f, d)
+            .ok_or("no method of a script's")?;
         let call = self.making(b, d)?;
         let above = self.registers_at(d.pc)?;
         let (first, shape) = self.map_view(b, d.pc, map, call.runtimes)?;

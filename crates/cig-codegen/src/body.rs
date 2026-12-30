@@ -216,7 +216,6 @@ use crate::keeper::{self, Keeper};
 use crate::live::{self, Live};
 use crate::many;
 use crate::marks::{self, Marks};
-use crate::methods;
 use crate::names::{self, Named};
 use crate::numbers;
 use crate::often::{Called, Often};
@@ -742,7 +741,6 @@ fn bodies_knowing(
     let records = Records::of(profile);
 
     let fns = enumerate_functions(module);
-    let mut callees = Callees::of(&fns, &records, mode, frames.typed);
     let captured_twice = captured_twice(module);
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
@@ -762,8 +760,7 @@ fn bodies_knowing(
         captured_twice: &captured_twice,
         worth: &worth_it,
     };
-    let each = of.laid_out(&mut callees);
-    let callees = callees;
+    let (callees, each) = of.laid_out(frames.typed);
     let mut calls = pays::ByBodies::default();
     if let Some(together) = &callees.together {
         calls.enter = together.enters.clone();
@@ -916,36 +913,41 @@ struct Settling<'a> {
     worth: &'a dyn Fn(u32, &[plan::Ring]) -> bool,
 }
 
-impl Settling<'_> {
+impl<'a> Settling<'a> {
     /// Each function with its flow, laid out by the plan it has among the
     /// others ([`plan_together`]), or why it gets no body whatever is planned.
-    /// `callees` is told which of them begin in machine code.
-    fn laid_out(&self, callees: &mut Callees) -> Vec<Result<(Flow, Laid), String>> {
+    /// And what each is where another calls it, with the ones that begin in machine code.
+    #[allow(clippy::type_complexity)]
+    fn laid_out(&self, typed: &Entries) -> (Callees<'a>, Vec<Result<(Flow, Laid), String>>) {
         let often = self.often();
+        let guessed = often.is_none().then(|| Often::guessed(self.fns));
+        let reach = often
+            .as_ref()
+            .or(guessed.as_ref())
+            .map(|often| &often.reach);
+        let mut callees = Callees::of(self.fns, self.records, self.mode, typed, reach);
         let is_unused = |func: u32| match &often {
             Some(often) => func != 0 && !self.seen() && often.called(func) == Called::Never,
             None => false,
         };
         let may = |(func, f): (u32, &&BcFunction)| match is_unused(func) {
             true => Err("nothing in the program calls it".to_string()),
-            false => self.may_have_a_body(f, func, callees),
+            false => self.may_have_a_body(f, func, &callees),
         };
         let each: Vec<Result<May, String>> = (0u32..).zip(self.fns).map(may).collect();
         let (mut plans, together) = match &often {
-            Some(often) => self.plan_together(&each, callees, often),
+            Some(often) => self.plan_together(&each, &callees, often),
             None => (each_alone(self.rule, &each), None),
         };
         callees.together = together;
-        callees.reach = Some(match often {
-            Some(often) => often.reach,
-            None => Often::guessed(self.fns).reach,
-        });
+        callees.reach = often.or(guessed).map(|often| often.reach);
         let laid = |(func, may): (u32, Result<May, String>)| {
             let May { flow, looked } = may?;
             let planned = plans.remove(&func).ok_or("nothing was planned for it")?;
             Ok((flow, looked.laid(planned)))
         };
-        (0u32..).zip(each).map(laid).collect()
+        let each = (0u32..).zip(each).map(laid).collect();
+        (callees, each)
     }
 
     /// A profile of runs says where they came, whatever the program's shape
@@ -1280,7 +1282,6 @@ pub fn built_from(
     let captured_twice = captured_twice(module);
     let mut out = Vec::new();
     let fns = enumerate_functions(module);
-    let mut callees = Callees::of(&fns, &records, mode, &Entries::NONE);
     let of = Settling {
         fns: &fns,
         rule,
@@ -1292,7 +1293,7 @@ pub fn built_from(
         captured_twice: &captured_twice,
         worth: &|_, _| true,
     };
-    let each = of.laid_out(&mut callees);
+    let (callees, each) = of.laid_out(&Entries::NONE);
     for ((func, f), laid) in (0u32..).zip(&fns).zip(each) {
         let mut built = Built {
             func,
@@ -1579,6 +1580,9 @@ struct Callees<'m> {
     together: Option<Together>,
     /// The kinds of value that are expected ([`crate::reach`]).
     reach: Option<crate::reach::Reach>,
+    /// The calls that go to a function which a map has under a name of the runtime's, by
+    /// the function each is in and its pc ([`Flow::own`]).
+    own: BTreeSet<(u32, u32)>,
     /// How many variables each function captures.
     captures: Vec<u32>,
     /// Which functions only raise ([`only_raises`]).
@@ -1599,6 +1603,7 @@ impl<'m> Callees<'m> {
         records: &Records,
         mode: Mode,
         typed: &Entries,
+        reach: Option<&crate::reach::Reach>,
     ) -> Callees<'m> {
         let mut callees = Callees {
             // The walk makes as good code of a small function that is spliced in as
@@ -1614,6 +1619,7 @@ impl<'m> Callees<'m> {
             typed: Entries::NONE,
             together: None,
             reach: None,
+            own: BTreeSet::new(),
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
             raise: functions.iter().map(|f| only_raises(f)).collect(),
         };
@@ -1623,6 +1629,8 @@ impl<'m> Callees<'m> {
             return callees;
         }
         callees.typed = typed.clone();
+        let seen = |func, pc| records.sites(func).receiver(pc).map(walk::kinds_in);
+        callees.own = reach.map_or(BTreeSet::new(), |reach| reach.own(seen));
         let entered = (0u32..).zip(functions);
         let entered = entered.filter_map(|(func, f)| Some((func, Entered::of(func, f)?)));
         callees.entered = entered.collect();
@@ -1675,6 +1683,10 @@ impl<'m> Callees<'m> {
             .filter_map(|(k, func)| raises(func).then_some(k))
             .collect();
         self.enters(f, &mut flow);
+        if flow.functions != 0 {
+            let own = self.own.range((func, 0)..=(func, u32::MAX));
+            flow.own = own.map(|(_, pc)| *pc).collect();
+        }
         if !self.weights.is_empty() && splice::takes_calls(f, code) {
             let callees = (0u32..).zip(&f.callees);
             let bare = callees.filter_map(|(k, func)| Some((k, *self.weights.get(func)?)));
@@ -2251,6 +2263,14 @@ fn compile_one(
             in_place.sort_unstable();
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
             callees.enters(&one.f, &mut flow);
+            if flow.functions != 0 {
+                let is_own = |(pc, at): &(u32, splice::At)| {
+                    let own = (one.function_at(*pc, func), at.pc);
+                    callees.own.contains(&own)
+                };
+                let own = one.instructions().filter(is_own);
+                flow.own = own.map(|(pc, _)| pc).collect();
+            }
             flow.captured = one.captured().to_vec();
             // The VM asks it of the function alone, and by that the plan has said already who
             // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
@@ -6335,8 +6355,8 @@ impl Emit<'_> {
                 }
                 Ok(())
             }
-            Op::CALLM if is_push(self.f, d) => self.push(b, d),
             Op::CALLM | Op::CALLM_L if self.calls_a_method(d) => self.method_by_itself(b, d),
+            Op::CALLM if is_push(self.f, d) => self.push(b, d),
             _ if length_of(self.f, d).is_some() => self.length(b, d),
             _ if asks(self.f, d) => self.quick_form(b, d),
             Op::LOADK if texts::known_text(self.f, Some(d.b_u)).is_some() => self.load_text(b, d),
@@ -7691,11 +7711,11 @@ pub(crate) fn length_of(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
     }
 }
 
-/// Whether `d` calls a function of a map's under a name ([`methods`]) that machine
+/// Whether `d` calls a function of a map's under a name ([`Flow::method`]) that machine
 /// code can enter by itself: there are bodies to enter, and no register of `f`
 /// carries a cell.
 fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
-    flow.functions != 0 && methods::call_of(f, d).is_some()
+    flow.functions != 0 && flow.method(f, d).is_some()
 }
 
 /// Whether `d` is a method call machine code has a form for: a `push`
@@ -7954,6 +7974,9 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             Ty::Any => Class::Field(COPIED),
             _ => Class::Field(95),
         },
+        // A function of a map's: a call, whoever makes it.
+        Op::CALLM | Op::CALLM_L if calls_a_method(f, flow, d) => Class::Called(By::Method),
+        Op::CALLM | Op::CALLM_L if flow.method(f, d).is_some() => Class::Call,
         // `xs.push(v)`: the runtime's own function for it.
         Op::CALLM if is_push(f, d) => Class::Push,
         _ if length_of(f, d).is_some() => Class::Answer,
@@ -7989,9 +8012,6 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             Some(builtin) if !builtin.calls_back => quick(true, false),
             _ => Class::Interp,
         },
-        // A function of a map's: a call, whoever makes it.
-        Op::CALLM | Op::CALLM_L if calls_a_method(f, flow, d) => Class::Called(By::Method),
-        Op::CALLM | Op::CALLM_L if methods::call_of(f, d).is_some() => Class::Call,
         Op::CALLM | Op::CALLM_L => match f.constants.get(d.b_u as usize) {
             Some(Constant::Str(name)) if !CALLS_BACK.contains(&name.as_str()) => quick(true, false),
             _ => Class::Interp,

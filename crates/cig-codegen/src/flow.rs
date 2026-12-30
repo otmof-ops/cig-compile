@@ -178,6 +178,10 @@ pub struct Flow {
     /// How many functions the module has, where this one's body can make calls
     /// by itself; 0 where it can not.
     pub(crate) functions: u32,
+    /// The calls of a method by a name that the runtime has one of too, and that go to a
+    /// function of the script's in a map as far as anybody knows: by their pcs
+    /// ([`Flow::method`]). Empty as `small` is.
+    pub(crate) own: BTreeSet<u32>,
     /// The captured variables the function names, by their numbers, where it
     /// is one with others in it: empty where they are its own upvalues.
     pub(crate) captured: Vec<Captured>,
@@ -388,6 +392,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         through: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
+        own: BTreeSet::new(),
         captured: Vec::new(),
         names: Names::default(),
     };

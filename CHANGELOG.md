@@ -19,6 +19,13 @@ project follows semantic versioning.
   more, and a loop that goes from one object to the next waits for one load at each where it
   waited for two. Seven of the ports of Are We Fast Yet take 0.85 of the cycles they took,
   Storage 0.78, Json 0.82 and List 0.84.
+- **A map's function may be called `contains`** (otmof-ops/cig-script#388; decision 0028,
+  amended). Machine code calls a function that lies in a map by itself, but didn't under a
+  name that texts or lists have a method of: `o.cls.contains(o, x)` was left to the
+  interpreter, with a frame stood up in vain before. The number of arguments says that this
+  is no list's method. Where it doesn't, as for `o.get(k)`, the program says whether a map
+  with such a function comes there. Havlak of Are We Fast Yet makes 665,170 such calls, and
+  takes 0.81 of the cycles it took.
 - **A straight way asks for its steps once** (otmof-ops/cig-script#388; decision 0030,
   amended). Machine code takes the steps of a block where the block begins, and a
   block ended at every read of an item and at every call in place. Now it goes on until

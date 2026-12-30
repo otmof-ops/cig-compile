@@ -49,6 +49,7 @@ mod making;
 pub(super) use making::made_here;
 mod objects;
 mod picture;
+pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
 mod values;
@@ -59,7 +60,6 @@ use super::called::Door;
 use super::texts;
 use super::*;
 use crate::loaded::{self, Loaded};
-use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
 use called::Tag;
@@ -68,9 +68,9 @@ use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
-    tag_of, tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map,
-    Nest, Of, Picture, Reg, Up, Way, What,
+    kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
+    tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
+    Of, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -325,7 +325,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         .code
         .iter()
         .flatten()
-        .filter_map(|d| methods::call_of(g.f, d));
+        .filter_map(|d| g.flow.method(g.f, d));
     let above = methods.map(|(_, args)| args.len() + 1).max().unwrap_or(0);
     let count = g.flow.reg_count as usize + above;
     let mut ever = vec![Kinds::default(); count];

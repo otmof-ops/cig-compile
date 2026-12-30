@@ -533,7 +533,7 @@ pub(super) fn tag_of_type(ty: Ty) -> Option<u8> {
 }
 
 /// The kinds of the values in a record.
-pub(super) fn kinds_in(seen: TagSet) -> Kinds {
+pub(in crate::body) fn kinds_in(seen: TagSet) -> Kinds {
     let each = (0..value::TAG_COUNT).filter(|tag| seen.bits() >> tag & 1 != 0);
     each.fold(Kinds::default(), |all, tag| all.or(kinds_with(tag)))
 }

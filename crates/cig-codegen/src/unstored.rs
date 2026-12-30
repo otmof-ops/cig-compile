@@ -220,6 +220,7 @@ mod tests {
             through: BTreeMap::new(),
             entered: BTreeMap::new(),
             functions: 0,
+            own: BTreeSet::new(),
             names: crate::names::Names::default(),
             captured: Vec::new(),
         }

@@ -593,7 +593,6 @@ impl Walk<'_> {
         // where that call has it.
         let lent = self.given_there(pc, next);
         self.give(b, pc, &lent);
-        let stop = self.run(b, pc, next);
         // The runtime put the result in its register, and all others have what they had.
         let gives = |w: &mut Self, b: &mut Builder| {
             w.picture = w.whole_behind(d, &was);
@@ -601,6 +600,10 @@ impl Walk<'_> {
             w.no_more_above(d, call);
             w.takes_the_result(b, d, (kept, expected), loops, &done);
         };
+        // Of a map that has no function under the name it's mostly the runtime's own method.
+        let is_shared = self.g.flow.own.contains(&pc);
+        let ran = is_shared.then(|| self.runs_quickly(b, pc, next, &lent));
+        let stop = self.run(b, pc, next);
         self.goes_on(
             b,
             stop,
@@ -609,6 +612,13 @@ impl Walk<'_> {
             on,
             (|_: &mut Self, _: &mut Builder| {}, gives),
         );
+        if let Some(ran) = ran {
+            b.set_cold_block(ran);
+            b.switch_to_block(ran);
+            self.is_outside(b, pc);
+            gives(self, b);
+            b.ins().jump(on, &[]);
+        }
         b.switch_to_block(on);
         self.picture = done;
         let reg = &mut self.picture.regs[d.a as usize];
@@ -880,7 +890,8 @@ impl Walk<'_> {
     /// runtime's has a method of: a map's function under that name. It lies above
     /// every register of the function that calls it, with what it is given.
     pub(super) fn call_method(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let (map, args) = methods::call_of(self.g.f, d).ok_or("no method of a script's")?;
+        let method = self.g.flow.method(self.g.f, d);
+        let (map, args) = method.ok_or("no method of a script's")?;
         let pc = d.pc;
         let above = match self.g.one {
             Some(one) => one.registers_at(pc).ok_or("a pc of no function")?,
@@ -891,6 +902,12 @@ impl Walk<'_> {
         let Some(around) = self.around(d).filter(|_| by_itself) else {
             return self.by_the_runtime(b, d);
         };
+        // The runtime has a method of the name too, and a text or a list that comes here is no
+        // guess that failed: that method is called, on a way aside.
+        let is_shared = self.g.flow.own.contains(&pc) && self.what(map)?.tag().is_none();
+        if is_shared && !self.goes_on_with(b, pc, &[(Of::Reg(map), value::MAP)])? {
+            return self.by_the_runtime(b, d);
+        }
         let block = self.as_one(b, pc, map, value::MAP)?;
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);

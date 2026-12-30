@@ -394,6 +394,32 @@ impl Walk<'_> {
         self.whole(b, pc);
         let given = self.given_there(pc, next);
         self.give(b, pc, &given);
+        let on = self.runs_quickly(b, pc, next, &given);
+        // What it does not run that way the interpreter does.
+        let stop = self.run(b, pc, next);
+        self.goes_on(b, stop, (pc, next), &given, on, (|_, _| {}, |_, _| {}));
+        self.took_back(&given);
+        b.switch_to_block(on);
+        self.is_outside(b, pc);
+        self.was_run(&BTreeSet::from([pc]), next);
+        // A map may have a function of its own under the name of a method, and then
+        // the interpreter called that.
+        if may_run_others(self.g.f, d) {
+            self.still_has_steps(b, next);
+        }
+        Ok(())
+    }
+
+    /// The runtime runs the one instruction at `pc` where the frame stands, which is whole:
+    /// in the block that is given back it did. The one that is filled from here on is where
+    /// it runs none of the kind that way, and nothing was done.
+    pub(super) fn runs_quickly(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        next: u32,
+        given: &[crate::splice::Lent],
+    ) -> Block {
         let which = match self.g.at(pc).within {
             0 => HLP_QUICK,
             _ => HLP_QUICK_IN,
@@ -415,21 +441,9 @@ impl Walk<'_> {
         b.ins().brif(two, raised, run);
         b.switch_to_block(raised);
         let bits = b.ins().iconst(types::I64, Stop::Raised(own).bits() as i64);
-        self.stops_there(b, pc, &given, bits);
-        // What it does not run that way the interpreter does.
+        self.stops_there(b, pc, given, bits);
         b.switch_to_block(run);
-        let stop = self.run(b, pc, next);
-        self.goes_on(b, stop, (pc, next), &given, on, (|_, _| {}, |_, _| {}));
-        self.took_back(&given);
-        b.switch_to_block(on);
-        self.is_outside(b, pc);
-        self.was_run(&BTreeSet::from([pc]), next);
-        // A map may have a function of its own under the name of a method, and then
-        // the interpreter called that.
-        if may_run_others(self.g.f, d) {
-            self.still_has_steps(b, next);
-        }
-        Ok(())
+        on
     }
 
     /// Something ran that may have taken steps. Those of what is still to come in the

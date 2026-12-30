@@ -324,11 +324,11 @@ impl Walk<'_> {
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
-            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
-            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
-            Op::CALLM | Op::CALLM_L if methods::call_of(self.g.f, d).is_some() => {
+            Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
                 self.call_method(b, d)?;
             }
+            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,

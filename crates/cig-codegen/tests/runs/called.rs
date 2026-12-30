@@ -46,7 +46,17 @@ pub(super) const PLENTY: Room = Room {
 impl Bodies {
     /// Those of `m`, whose functions take so many arguments each.
     pub(super) fn of(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
-        let (code, rows) = load(m, Rule::Every, mode);
+        Bodies::from_a_record(m, mode, arities, None)
+    }
+
+    /// The same of a program of whose runs there is a record, if there is.
+    pub(super) fn from_a_record(
+        m: &Module,
+        mode: Mode,
+        arities: &[u32],
+        record: Option<&Profile>,
+    ) -> Bodies {
+        let (code, rows) = load_from(m, Rule::Every, mode, record);
         let functions = Functions::of(arities.iter().copied());
         for (body, row) in rows.iter().enumerate() {
             let at = code.address(body).expect("a body");

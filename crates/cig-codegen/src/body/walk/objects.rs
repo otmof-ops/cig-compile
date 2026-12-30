@@ -201,7 +201,8 @@ impl Walk<'_> {
     /// and finds the shape when it is entered again.
     pub(super) fn read_shapes(&mut self, b: &mut Builder) -> Made<()> {
         let looks = |d: &&DecodedInstr| {
-            matches!(d.op, Op::GETFIELD | Op::SETFIELD | Op::CALLM | Op::CALLM_L)
+            let is_a_field = matches!(d.op, Op::GETFIELD | Op::SETFIELD);
+            is_a_field || self.g.flow.method(self.g.f, d).is_some()
         };
         let fields = self.g.code.iter().flatten().filter(looks);
         let of = |d: &DecodedInstr| {

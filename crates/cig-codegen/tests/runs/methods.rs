@@ -13,20 +13,48 @@ use super::*;
 /// How many registers `main` has: the call lies from the one after them on.
 const OWN: usize = 6;
 
-/// `main(o, x) { snuff o.go(..) }` in each way the lowering writes it: the pc of
-/// the call, and what `R2` gets of a function that gives back its first argument.
-fn ways(f: &Function) -> Vec<(&'static str, Module, u32, &'static str)> {
-    let of = |code: Vec<Instr>, list: Vec<Operand>| {
+/// A name that no value of the runtime's has a method of, one that texts and lists have, and
+/// one that a body has a way of its own for where a list comes.
+const NAMES: [&str; 3] = ["go", "contains", "push"];
+
+/// `main(o, x) { snuff o.go(..) }` in each way the lowering writes it, and under each name:
+/// the pc of the call, and what `R2` gets of a function that gives back its first argument.
+fn ways(f: &Function) -> Vec<(String, Module, u32, &'static str)> {
+    NAMES.iter().flat_map(|name| ways_under(f, name)).collect()
+}
+
+/// Whether that name is one of the runtime's too.
+fn is_shared(way: &str) -> bool {
+    !way.ends_with("`go`")
+}
+
+/// Under a name of the runtime's nobody can tell whose method that is but by what comes
+/// there, and by whether any map has a function under it. So `main` begins with `o = {}` and
+/// `o.contains = f`, say, which it jumps over, and [`bodies_of`] has a record of runs in which
+/// nothing but maps came.
+fn ways_under(f: &Function, name: &str) -> Vec<(String, Module, u32, &'static str)> {
+    let is_shared = name != NAMES[0];
+    let of = |mut code: Vec<Instr>, list: Vec<Operand>| {
+        if is_shared {
+            let before = [
+                Instr::asbx(Op::JMP, 0, 3),
+                Instr::abc(Op::CLOSURE, 2, 0, 0),
+                Instr::abx(Op::MAPOF, 0, 1),
+                Instr::abc(Op::SETFIELD, 0, 0, 2),
+            ];
+            code.splice(..0, before);
+        }
         let mut main = function(OWN as u32, 2, code);
         main.constants = vec![
-            Constant::Str("go".into()),
+            Constant::Str(name.into()),
             Constant::Int(7),
             Constant::Str("a text".into()),
         ];
-        main.lists = vec![list];
+        main.lists = vec![list, vec![]];
         main.children = vec![f.clone()];
         module(main)
     };
+    let shift = if is_shared { 4 } else { 0 };
     let (copy, ret) = (
         |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0),
         || Instr::abc(Op::RET, 2, 0, 0),
@@ -40,17 +68,19 @@ fn ways(f: &Function) -> Vec<(&'static str, Module, u32, &'static str)> {
     ];
     let listed = || vec![steps(0, 1), Instr::abc(Op::CALLM_L, 2, 0, 0), ret()];
     let with = |arg: Operand| vec![Operand::Reg(0), arg];
-    vec![
-        ("a window", of(window, Vec::new()), 3, "[8]"),
-        ("a list", of(listed(), with(Operand::Reg(1))), 1, "[8]"),
-        ("a number", of(listed(), with(Operand::Const(1))), 1, "7"),
-        (
-            "a text",
-            of(listed(), with(Operand::Const(2))),
-            1,
-            "\"a text\"",
-        ),
-    ]
+    let window = ("a window", of(window, Vec::new()), 3, "[8]");
+    let one = |way, arg, gives| (way, of(listed(), with(arg)), 1, gives);
+    let mut all = vec![
+        window,
+        one("a list", Operand::Reg(1), "[8]"),
+        one("a number", Operand::Const(1), "7"),
+        one("a text", Operand::Const(2), "\"a text\""),
+    ];
+    all.iter_mut().for_each(|(_, _, pc, _)| *pc += shift);
+    let said = |way| format!("{way}, `{name}`");
+    let all = all.into_iter();
+    all.map(|(way, m, pc, gives)| (said(way), m, pc, gives))
+        .collect()
 }
 
 /// The map `o`, with something in front of its function.
@@ -69,6 +99,15 @@ fn knows(pc: u32, o: &Value) -> Recording {
     host
 }
 
+/// The bodies of a module of [`ways`], whose call is at `pc`.
+fn bodies_of((way, m, pc): (&str, &Module, u32), mode: Mode, arities: &[u32]) -> Bodies {
+    let maps = Seen::Method {
+        receiver: TagSet::MAP,
+    };
+    let record = is_shared(way).then(|| profile_of(0, vec![(pc, maps)]));
+    Bodies::from_a_record(m, mode, arities, record.as_ref())
+}
+
 #[test]
 fn a_maps_function_is_called_above_every_register_of_its_caller() {
     // It gives back what it was called with.
@@ -76,7 +115,7 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
     for (way, m, pc, gives) in ways(&f) {
         for mode in ONE_BY_ONE_CALLING {
             let said = format!("{way}, {mode:?}");
-            let bodies = Bodies::of(&m, mode, &[0, 1]);
+            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
             let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
             let o = object(go.value());
             let x = list_of(ints(&[8]));
@@ -94,7 +133,7 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             // The caller's registers above the result are what they were, but for
             // the window's own argument. A body made from a picture lets go of that.
             for (r, v) in regs.iter().enumerate().take(OWN).skip(3) {
-                let want = match r == 3 && way == "a window" && !is_walked(mode) {
+                let want = match r == 3 && way.starts_with("a window") && !is_walked(mode) {
                     true => "[8]",
                     false => "null",
                 };
@@ -112,10 +151,11 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
 
 #[test]
 fn a_maps_closure_has_what_it_captured() {
-    for (way, m, pc, _) in ways(&gives_what_it_captured(1)) {
+    // (Where `main` made the closure itself, a body would know what it can have captured.)
+    for (way, m, pc, _) in ways_under(&gives_what_it_captured(1), NAMES[0]) {
         for mode in CALLING {
             let said = format!("{way}, {mode:?}");
-            let bodies = Bodies::of(&m, mode, &[0, 1]);
+            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
             let kept = list_of(ints(&[9]));
             let mut go = Closure::of(&bodies, 1, vec![words(&kept)]);
             let o = object(go.value());
@@ -143,10 +183,10 @@ fn what_is_no_such_call_is_the_runtimes() {
     let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
     for (way, m, pc, _) in ways(&f) {
         for mode in ONE_BY_ONE_CALLING {
-            let bodies = Bodies::of(&m, mode, &[0, 1]);
-            let of_two = Bodies::of(&m, mode, &[0, 2]);
-            let elsewhere = Bodies::of(&m, mode, &[0, 1]);
-            let shut = Bodies::of(&m, mode, &[0, 1]);
+            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            let of_two = bodies_of((&way, &m, pc), mode, &[0, 2]);
+            let elsewhere = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            let shut = bodies_of((&way, &m, pc), mode, &[0, 1]);
             shut.functions.shut(1);
             let nothing = || vec![words(&Value::Null)];
             let mut go = Closure::of(&bodies, 1, nothing());
@@ -219,12 +259,95 @@ fn what_is_no_such_call_is_the_runtimes() {
                     "{said}"
                 );
                 assert_eq!(host.run_calls, [(pc, pc + 1)], "{said}: the call");
+                // Under a name that the runtime has a method of too, that is asked first.
+                let asked: &[u32] = match is_shared(&way) && is_walked(mode) {
+                    true => &[pc],
+                    false => &[],
+                };
+                assert_eq!(host.quick_calls, asked, "{said}");
                 assert_eq!(regs[2].repr(), "5", "{said}");
                 assert_eq!(came.steps, 999, "{said}: the caller's own step");
                 // What lies past the machine's registers is not written.
                 for (r, v) in regs.iter().enumerate().skip(room.regs) {
                     assert_eq!(v.repr(), "null", "{said}: R{r}");
                 }
+            }
+        }
+    }
+}
+
+/// The walk calls a map's function by itself under each of the names, and asks nobody. Not
+/// under `push` either, where it has a way of its own for lists.
+#[test]
+fn a_maps_function_is_called_under_a_name_of_the_runtimes_too() {
+    let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    for (way, m, pc, gives) in ways(&f) {
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let said = format!("{way}, {mode:?}");
+            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
+            let o = object(go.value());
+            let x = list_of(ints(&[8]));
+            let mut its = regs(vec![o.clone(), x.clone()]);
+            let mut host = knows(pc, &o);
+            let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+            let ends = (Stop::At(pc + 1), vec![0, 1]);
+            assert_eq!((came.stop, came.calls), ends, "{said}");
+            assert_eq!(its[2].repr(), gives, "{said}");
+            was_left_alone(&host, &said);
+            assert_eq!(go.holders(), 1, "{said}");
+            is_accounted_for(&x, &its, 0, &said);
+        }
+    }
+}
+
+/// A map that has no function under the name, a list, a text: there the runtime has a method
+/// of its own under it, and runs that where the frame stands. The body goes on with what it
+/// gives, and with what it had: whoever comes is no guess that failed. Null and a number have
+/// no methods, and no block that anybody could look into: the error is the interpreter's.
+#[test]
+fn a_method_of_the_runtimes_own_is_called_where_no_map_has_a_function_for_it() {
+    let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    let shared = ways(&f).into_iter().filter(|(way, ..)| is_shared(way));
+    for (way, m, pc, _) in shared {
+        for mode in [Mode::Walked, Mode::WalkedAudited] {
+            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            let none = record(&[("first", Value::Int(1))]);
+            let all = [
+                (none, Some(Value::Null)),
+                (list_of(ints(&[1, 2])), Some(Value::bool(true))),
+                (Value::str("a text"), Some(Value::str("t"))),
+                (Value::Null, None),
+                (Value::Int(3), None),
+                (Value::float(0.5), None),
+                (Value::bool(true), None),
+            ];
+            for (receiver, gives) in all {
+                let said = format!("{way}, {mode:?}: {}", receiver.repr());
+                let x = list_of(ints(&[8]));
+                let mut its = regs(vec![receiver, x.clone()]);
+                let answer = match &gives {
+                    Some(gives) => (1, Some((2, gives.clone()))),
+                    None => (0, None),
+                };
+                let mut host = Recording {
+                    quick_returns: vec![answer],
+                    run_returns: vec![Stop::Raised(pc)],
+                    ..knows(pc, &object(Value::Null))
+                };
+                let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+                let (stop, ran) = match gives {
+                    Some(_) => (Stop::At(pc + 1), vec![]),
+                    None => (Stop::Raised(pc), vec![(pc, pc + 1)]),
+                };
+                assert_eq!((came.stop, came.calls), (stop, vec![0, 0]), "{said}");
+                assert_eq!(came.steps, 999, "{said}");
+                assert_eq!(host.quick_calls, [pc], "{said}");
+                assert_eq!(host.run_calls, ran, "{said}");
+                if let Some(gives) = gives {
+                    assert_eq!(its[2].repr(), gives.repr(), "{said}");
+                }
+                is_accounted_for(&x, &its, 0, &said);
             }
         }
     }
