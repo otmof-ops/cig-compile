@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`math.floor(a / b)` of two ints is one division** (otmof-ops/cig-script#388; decision
+  0028, amended). It was a division to see whether there's a rest, another one of two
+  floats, and the rounding of that, and `(i - 1) / 2` too, by which every heap finds its way
+  up. Now the quotient is rounded where it's made, by a shift if the divisor is a power of
+  two. So is `int(a / b)`. `math.floor(i / 2)` takes 0.8 cycles where it took 3.8, and a
+  script that finds its ways through a graph with a heap 0.95 of its cycles.
 - **What lies where nobody reads it is gone before a loop begins**
   (otmof-ops/cig-script#388; decision 0030, amended). A variable's place in the frame may
   have something from before the loop, and each turn asked again whether that owns memory,

@@ -25,6 +25,11 @@ impl Walk<'_> {
         x: Of,
         y: Of,
     ) -> Made<()> {
+        if let Some(does) = self.rounds(d) {
+            if self.divides_and_rounds(b, d, (x, y), does)? {
+                return Ok(());
+            }
+        }
         let text = Is::Another(value::STR);
         match (self.is_of(x)?, self.is_of(y)?) {
             // Beside a text only another has a sum.
@@ -62,6 +67,90 @@ impl Walk<'_> {
             }
             _ => self.mixed(b, d, x, y),
         }
+    }
+
+    /// The function that rounds the quotient `d` makes, right behind it, if nobody else reads
+    /// that.
+    fn rounds(&self, d: &DecodedInstr) -> Option<Number> {
+        let next = d.pc + d.width;
+        let is_one = matches!(d.op, Op::DIV | Op::DIVK) && !self.is_aside;
+        if !is_one || self.g.plan.leaders.binary_search(&next).is_ok() {
+            return None;
+        }
+        let next = self.g.code.get(next as usize).copied().flatten()?;
+        let (does, args) = crate::numbers::call_of(self.g.f, &next)?;
+        let its = args.iter().all(|arg| *arg == Operand::Reg(d.a as u16));
+        let is_last = next.a == d.a || !self.is_live(next.pc + next.width, d.a);
+        let goes = matches!(does, Number::Floor | Number::Int) && its && is_last;
+        goes.then_some(does)
+    }
+
+    /// `x / y` of two ints, rounded as the function behind it does: that finds an int, and so has
+    /// nothing to do. False where they are none, as far as anybody knows.
+    ///
+    /// The program's quotient is a float where `y` leaves a rest. Of an `x` of up to 52 bits it
+    /// lies between the same two ints as the exact one, which is at least `1 / y` away from
+    /// either. With any other `x`, and with a `y` that isn't above zero, the code goes on aside
+    /// and makes the quotient itself.
+    fn divides_and_rounds(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (x, y): (Of, Of),
+        does: Number,
+    ) -> Made<bool> {
+        const MOST: i64 = 1 << 52;
+        let either = [self.is_of(x)?, self.is_of(y)?].contains(&Is::Either);
+        if either || !self.goes_on_with(b, d.pc, &[(x, value::INT), (y, value::INT)])? {
+            return Ok(false);
+        }
+        let (What::Int(x), What::Int(y)) = (
+            self.get(b, d.pc, x, value::INT)?,
+            self.get(b, d.pc, y, value::INT)?,
+        ) else {
+            return Err("two ints that are none".to_string());
+        };
+        let known = self.constants.get(&y.index()).copied();
+        if known.is_some_and(|y| y <= 0) {
+            return Ok(false);
+        }
+        // From zero on, where a shift to the right is a division.
+        let up = b.ins().iadd_imm_s(x, MOST);
+        let high = b.ins().ushr_imm_u(up, 53);
+        let mut fine = b.ins().icmp_imm_s(IntCC::Equal, high, 0);
+        if known.is_none() {
+            let above = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
+            fine = b.ins().band(fine, above);
+        }
+        self.or_aside(b, fine, d.pc);
+        let shift = known.filter(|y| y.count_ones() == 1 && *y < MOST);
+        let v = if let Some(y) = shift {
+            let up = match does {
+                // To zero is up, for what lies below it.
+                Number::Int => {
+                    let below = b.ins().ushr_imm_u(x, 63);
+                    let more = b.ins().imul_imm_s(below, y - 1);
+                    b.ins().iadd(up, more)
+                }
+                _ => up,
+            };
+            let down = b.ins().ushr_imm_u(up, i64::from(y.trailing_zeros()));
+            b.ins().iadd_imm_s(down, -(MOST / y))
+        } else {
+            let v = b.ins().sdiv(x, y);
+            match does {
+                Number::Int => v,
+                _ => {
+                    // It's no more than `x`.
+                    let (whole, _) = b.ins().smul_overflow(v, y);
+                    let left = b.ins().isub(x, whole);
+                    let below = b.ins().ushr_imm_u(left, 63);
+                    b.ins().isub(v, below)
+                }
+            }
+        };
+        self.set(b, d.pc + d.width, d.a, What::Int(v), Kinds::INT);
+        Ok(true)
     }
 
     /// The operand as a float, which another number becomes beside one: the body
