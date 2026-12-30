@@ -363,6 +363,13 @@ something that raises now and then, in one of eleven ways, and the catch shows v
 it finds them. And variables are shared: functions that read and write them stand behind
 their declarations, are called here and there, and some of them are kept until the program
 is nearly over. No other mode writes either, and everyday scripts have both all the time.
+
+A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
+the programs of the other modes, but for their functions and what those name. A program that
+runs once hardly comes back to where its machine code began. In a loop every way in and out
+meets what the turn before has left. With `--features fence-heap` the suite's runtime ends a
+program at the first touch of anything that was freed, so a turn that reads what another one
+let go of differs, and not only where the memory holds something else by then.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

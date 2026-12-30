@@ -66,6 +66,10 @@ alloc-count = []
 # the process ends (`CIG_INTERNAL_LIVE`), for the suite: native code that loses
 # a value prints what it should, and only this says so. Never in a release.
 count-values = ["cigscript/bench-stats"]
+# The same runtime, and each small block of it lies in pages of its own, which go when it's
+# freed: whoever reads a value that has no holder any more ends there. For the suite's `fenced`
+# leg, and for finding out who it was (`gdb` stops at the instruction).
+fence-heap = ["count-values"]
 
 [dependencies]
 cigscript = { workspace = true }

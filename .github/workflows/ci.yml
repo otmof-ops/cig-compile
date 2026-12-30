@@ -78,9 +78,9 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), one
-          # (`counted`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a run
-          # starts five macOS jobs and no more.
+          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), two
+          # (`counted`, `fenced`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a
+          # run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -89,7 +89,7 @@ jobs:
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
                    ({os: ., part: ("scripts", "generated", "typed", "calls", "placed", "objects", "cigar")}),
-                   (select(. == "ubuntu-latest") | {os: ., part: "counted"})
+                   (select(. == "ubuntu-latest") | {os: ., part: ("counted", "fenced")})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
                    ({os: ., part: ("generated", "typed", "calls", "warmed", "warmed-random")})
@@ -134,6 +134,11 @@ jobs:
   #              leaves behind (`--features count-values`): every script and some programs of each
   #              kind, with native code that comes while they run. A value that machine code
   #              forgets to free changes nothing a script prints: only the count says so;
+  #   fenced     on ubuntu-latest, with a runtime whose freed blocks nobody can touch
+  #              (`--features fence-heap`): the corpora, and generated programs in a loop
+  #              (`DIFF_LOOPED_RANDOM`). Machine code that reads a list which is gone mostly finds
+  #              it still, and one that takes a hold of it and lets go again changes nothing that
+  #              `counted` could see. Here the program ends;
   #   cigar      on both Linux systems, every program of the CigarScript this pins, under `cigar run`
   #              and compiled by both back ends (tests/cigar_corpus.rs), in place of the suite;
   #   warmed     on Windows, every script the warmed way and no program run (`DIFF_WARMED=only`):
@@ -305,7 +310,7 @@ jobs:
         if: matrix.part == 'scripts' && runner.os == 'Linux'
         run: CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test steps -- --nocapture
       - name: the differential suite (#7)
-        if: matrix.part != 'checks' && matrix.part != 'cigar'
+        if: matrix.part != 'checks' && matrix.part != 'cigar' && matrix.part != 'fenced'
         shell: bash
         env:
           PART: ${{ matrix.part }}
@@ -425,6 +430,33 @@ jobs:
             placed) for kind in placed through shared mixed; do compared $kind-random 20; done ;;
             objects) for kind in objects fields held; do compared $kind-random 25; done ;;
           esac
+      # Who reads or writes what was freed ends there (decision 0030, "A heap with a fence"), and
+      # its program differs. Each program is built as the plan builds it, with a body for every
+      # function, and from the profile its runs recorded and one that lies: those are the ways to
+      # a value's last read. The generated ones run in a loop, where each way in and out meets
+      # what the turn before left. Budgets, the warmed way and the second back end ask nothing
+      # more of who holds what. The suite says how many blocks had a fence, and holds that to a
+      # floor.
+      - name: the suite on a heap with a fence
+        if: matrix.part == 'fenced'
+        shell: bash
+        run: |
+          export DIFF_BODIES=every DIFF_PROFILE=seen,lies DIFF_BACKENDS=flint DIFF_WARMED=0 DIFF_BUDGETS=0
+          export CIGSCRIPT_SRC="$PWD/cigscript-src"
+          cargo test --release --features fence-heap --test differential --no-run
+          if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
+          DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
+          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 \
+            cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
+          # A filter that matched nothing would pass: count the programs that were compared.
+          compared() { # LOG LEAST
+            local n
+            n=$(awk '($1 == "same" || $1 == "DIFFERS") && !seen[$2]++ { n++ } END { print n + 0 }' "$1")
+            echo "$n programs were compared ($1)"
+            [ "$n" -ge "$2" ] || { echo "::error::$n programs were compared, and at least $2 should be ($1)"; exit 1; }
+          }
+          compared fenced-corpus.log 180
+          compared fenced-random.log 120
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.

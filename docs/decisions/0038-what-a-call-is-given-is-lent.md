@@ -117,6 +117,7 @@ In the mean of these nine that is 0.925 of the cycles. Havlak takes 0.99 of the 
 ## How it's held
 
 - **An audited build** asks of everything that a register is lent whether it still has a holder, wherever it looks at the frame.
+- **A heap with a fence** ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md)). The freed list above was in nobody's test. The corpus had such a call, under the name `len`, which the runtime makes. Under another name a program crashed as it ships, and printed what it should with an audited build, on the heap that spoils what it frees, and in most folders: where the heap lies depends on the length of the folder's name. With the fence it ends in every run.
 - `tests/corpus/walk/what-a-call-is-given.cig`: arguments that go from where the caller had them while the function still reads them; read again behind the call; kept, given back and dropped; more than four; written over in the function; of kinds that no call shows; with an error on the way; called back by a builtin.
 - `tests/corpus/walk/what-a-called-function-raises.cig`: calls that fail, with a catch around them that reads numbers which lie nowhere but in the machine's registers, and values that the function called has written over meanwhile. In place, through a value, as an object's function, one in another, and with a `finally` on every way out.
 - `tests/corpus/walk/what-the-last-turn-gave.cig`: a call's result that takes the place of the last one, where somebody still has that, where the call reads it or a part of it, and where the call goes wrong.
