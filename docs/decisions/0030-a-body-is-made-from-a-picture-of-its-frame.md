@@ -55,6 +55,8 @@ Expectations are of registers, and two registers can hold one value. A value is 
 
 **A value that surely is something else ends its way.** Two expectations can contradict each other: one was asked, and it's a list, and the next instruction expects an int. The body leaves there, whatever comes. So nothing is made of what would follow, and where ways come together that one isn't among them. Going on as if it were the int leaves a picture that says both, and the block behind it finds a list that a loop lost, or a count that nobody knows of.
 
+**What was reckoned with is a number** (amended 2026-12-30). Where a field had an int in one place of the program and a float in another, nobody knows which it has now. But once something is taken from it, or added to it that is a number, it was one of both: anything else is an error there, and the body has left. So the picture knows its tag for a number's (`Picture::numbers`). Whoever writes the result over it doesn't ask whether the old value owns memory, and only writes the tag. Ways that come together keep what all of them know. An audited build looks at each such tag. `i_body.vx -= dx * j_body.mass * mag` is three instructions of twelve less, six times in NBody takes 0.93 of the instructions it took and 0.94 of the cycles.
+
 ### 7. Steps are counted a block at a time
 
 At its start a block takes all its steps, if there are so many. If not, the body leaves there, and the bytecode stops at the exact step. A way aside gives back what was taken for the instructions it didn't come to.

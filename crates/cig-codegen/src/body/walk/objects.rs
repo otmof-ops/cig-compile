@@ -728,8 +728,8 @@ impl Walk<'_> {
             if !self.has_the_sum(d) {
                 self.audit_field(b, field);
             }
-            let had = field.holds.tag();
-            if had.is_none_or(|had| had >= value::OWNS) && may_own {
+            let had = self.older(field.holds);
+            if had.may_own() && may_own {
                 self.hold_what_is_lent(b, (pc, next), by, Some(block));
             }
             self.replaces(b, d, (field.at, had), what, (Some(d.c), None));
@@ -741,7 +741,7 @@ impl Walk<'_> {
             if may_own {
                 self.hold_what_is_lent(b, (pc, next), by, Some(block));
             }
-            self.replaces(b, d, (at, None), what, (Some(d.c), None));
+            self.replaces(b, d, (at, Older::Unknown), what, (Some(d.c), None));
             let field = Field {
                 block,
                 name,
@@ -762,13 +762,13 @@ impl Walk<'_> {
         let runtimes = b.create_block();
         b.set_cold_block(runtimes);
         let before = self.picture.clone();
-        self.replaces(b, d, (there, None), what, (None, Some(runtimes)));
+        self.replaces(b, d, (there, Older::Unknown), what, (None, Some(runtimes)));
         let (at, on) = (b.declare_var(ADDRESS), b.create_block());
         b.def_var(at, there);
         b.ins().jump(on, &[]);
         let after = std::mem::replace(&mut self.picture, before);
         let miss = self.met_before(b, pc, miss, map, |w, b, place| {
-            w.replaces(b, d, (place, None), what, (None, Some(runtimes)));
+            w.replaces(b, d, (place, Older::Unknown), what, (None, Some(runtimes)));
             b.def_var(at, place);
             b.ins().jump(on, &[]);
             Ok(())
@@ -833,8 +833,16 @@ impl Walk<'_> {
         }
     }
 
-    /// The value `what` is stored at `at` by the instruction `d`, where a value of the tag
-    /// `had` lies, if anybody knows. That one is let go of. Where nobody else holds it the
+    /// What is known of the value that lies where this one does.
+    pub(super) fn older(&self, holds: Holds) -> Older {
+        match holds {
+            Holds::This(what) if self.picture.is_a_number(what) => Older::Number,
+            holds => holds.tag().map_or(Older::Unknown, Older::Is),
+        }
+    }
+
+    /// The value `what` is stored at `at` by the instruction `d`, where another lies: `had`
+    /// says what is known of it. That one is let go of. Where nobody else holds it the
     /// runtime does the instruction, in `runtimes` if there is such a block already.
     ///
     /// If there is none, `what` gets its holder first: from register `of`, if it is that
@@ -843,7 +851,7 @@ impl Walk<'_> {
         &mut self,
         b: &mut Builder,
         d: &DecodedInstr,
-        (at, had): (Value, Option<u8>),
+        (at, had): (Value, Older),
         what: What,
         (of, runtimes): (Option<u32>, Option<Block>),
     ) {
@@ -855,13 +863,13 @@ impl Walk<'_> {
         if cold {
             b.set_cold_block(done);
         }
-        if had.is_none_or(|had| had >= value::OWNS) {
+        if had.may_own() {
             let tag = b.ins().load(types::I8, at, TAG);
             let owns = Self::owns(b, tag);
             let [aside, others, last, on] = [(); 4].map(|()| b.create_block());
             // Where the old value owns memory in most cases, mostly somebody else has it too,
             // and one holder less is all there is to it: straight on. Elsewhere it's aside.
-            let is_usual = had.is_some() || self.mostly_owns(d);
+            let is_usual = had != Older::Unknown || self.mostly_owns(d);
             b.set_cold_block(last);
             if cold || !is_usual {
                 b.set_cold_block(aside);
@@ -922,10 +930,9 @@ impl Walk<'_> {
         kinds != Kinds::default() && !plain.iter().any(|kind| kinds.may_be(*kind))
     }
 
-    /// [`Walk::put`], where a value of the tag `had` lies, if anybody knows: one of the same
-    /// kind has its tag there.
-    fn put_over(&mut self, b: &mut Builder, what: What, at: Value, had: Option<u8>) {
-        if had.is_none() || had != what.tag() {
+    /// [`Walk::put`], where another value lies: one of the same kind has its tag there.
+    fn put_over(&mut self, b: &mut Builder, what: What, at: Value, had: Older) {
+        if what.tag().map(Older::Is) != Some(had) {
             return self.put(b, what, at, 0);
         }
         match what {
@@ -1210,7 +1217,7 @@ impl Walk<'_> {
             let at = self.item(b, d.pc, d.a, d.b_u)?;
             let of = self.block_in(d.a);
             self.hold_what_is_lent(b, (d.pc, d.pc + d.width), By::Item, of);
-            self.replaces(b, d, (at, None), what, (Some(d.c), None));
+            self.replaces(b, d, (at, Older::Unknown), what, (Some(d.c), None));
             return Ok(());
         }
         let of = self.block_in(d.a);
@@ -1233,7 +1240,7 @@ impl Walk<'_> {
         let index = self.index_in(b, d.pc, index, list.len);
         let far = b.ins().imul_imm_s(index, value::SIZE as i64);
         let at = b.ins().iadd(list.items, far);
-        self.replaces(b, d, (at, None), what, (None, None));
+        self.replaces(b, d, (at, Older::Unknown), what, (None, None));
         b.ins().jump(on, &[]);
         // A map under a key, or an error: a map may be another one behind it.
         b.switch_to_block(miss);

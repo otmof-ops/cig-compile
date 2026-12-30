@@ -71,7 +71,7 @@ use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
     tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
-    Of, Picture, Reg, Up, Way, What,
+    Of, Older, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -381,6 +381,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             lists: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
+            numbers: Vec::new(),
             ahead: 0,
             nest: Nest {
                 is: None,

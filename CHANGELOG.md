@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What is known to be a number isn't asked again when it's written over**
+  (otmof-ops/cig-script#388; decision 0030, amended). `body.vx -= dx * mass` asked whether
+  the old value is a float or an int, and then asked the same tag whether it owns memory.
+  Nothing but a number has a difference, so it owns none. NBody takes 0.94 of the cycles it
+  took.
 - **One question about steps pays for whatever is sure to run behind it**
   (otmof-ops/cig-script#388; decision 0030, amended). A block took its own steps, and one
   begins wherever two ways come together. So the inner loop of Bounce asked seven times a

@@ -259,6 +259,7 @@ impl Walk<'_> {
             lists: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
+            numbers: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
             letters: Vec::new(),
@@ -290,8 +291,10 @@ impl Walk<'_> {
         head.lists = first.lists.clone();
         head.fields = first.fields.clone();
         head.ups = first.ups.clone();
+        head.numbers = first.numbers.clone();
         for way in &own[1..] {
             let other = &way.picture;
+            head.numbers.retain(|tag| other.numbers.contains(tag));
             head.ups.retain_mut(|up| {
                 let is = |x: &&Up| (x.up, x.at) == (up.up, up.at);
                 let Some(same) = other.ups.iter().find(is) else {
@@ -897,6 +900,7 @@ impl Walk<'_> {
         self.picture.lists = head.lists.clone();
         self.picture.fields = head.fields.clone();
         self.picture.ups = head.ups.clone();
+        self.picture.numbers = head.numbers.clone();
         for asked in &head.asked {
             let What::Block(_, block) = self.picture.regs[asked.r as usize].what else {
                 continue;
@@ -1016,5 +1020,14 @@ impl Walk<'_> {
                 self.letters.insert(text.index(), (byte, sure));
             }
         }
+        // So is a tag. One that nobody has any more is nobody's number.
+        self.picture.numbers.retain_mut(|tag| {
+            let Some(var) = vars.get(&tag.index()) else {
+                return true;
+            };
+            let now = read.get(&var.index()).copied();
+            *tag = now.unwrap_or(*tag);
+            now.is_some()
+        });
     }
 }

@@ -367,6 +367,9 @@ pub(super) struct Picture {
     pub(super) lists: Vec<List>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
+    /// The tags of values that are ints or floats, whichever: something was reckoned with
+    /// them that nothing else can do, and the way goes on. They own no memory.
+    pub(super) numbers: Vec<Value>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     pub(super) nest: Nest,
@@ -400,6 +403,18 @@ impl Picture {
         }
     }
 
+    /// The value whose tag this is, is an int or a float.
+    pub(super) fn is_number(&mut self, tag: Value) {
+        if !self.numbers.contains(&tag) {
+            self.numbers.push(tag);
+        }
+    }
+
+    /// Whether a value is an int or a float for certain, though nobody knows which.
+    pub(super) fn is_a_number(&self, what: What) -> bool {
+        matches!(what, What::Any(tag, _) if self.numbers.contains(&tag))
+    }
+
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
@@ -412,6 +427,7 @@ impl Picture {
             lists: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
+            numbers: self.numbers.clone(),
             ahead: self.ahead,
             nest: self.nest,
             is_over: self.is_over,
@@ -429,6 +445,27 @@ impl Picture {
             if is_shared(up.up) {
                 up.holds = Holds::Nobody;
             }
+        }
+    }
+}
+
+/// What is known of a value that another is written over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Older {
+    Unknown,
+    /// It has this tag.
+    Is(u8),
+    /// An int or a float.
+    Number,
+}
+
+impl Older {
+    /// Whether it may own memory.
+    pub(super) fn may_own(self) -> bool {
+        match self {
+            Older::Unknown => true,
+            Older::Is(tag) => tag >= value::OWNS,
+            Older::Number => false,
         }
     }
 }
@@ -489,6 +526,8 @@ pub(super) struct Head {
     pub(super) lists: Vec<List>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
+    /// As [`Picture::numbers`].
+    pub(super) numbers: Vec<Value>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
     /// The registers in which every way has a character whose byte it knows, with a variable
