@@ -46,6 +46,7 @@ mod holders;
 mod instructions;
 mod joins;
 mod making;
+pub(super) use making::made_here;
 mod objects;
 mod picture;
 mod roads;
@@ -57,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::loaded::{self, Loaded};
 use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
@@ -65,9 +67,9 @@ use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_in, kinds_of_type, kinds_with, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
-    Of, Picture, Reg, Up, Way, What,
+    kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
+    tag_of, tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map,
+    Nest, Of, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -176,6 +178,10 @@ impl Given<'_> {
     }
 }
 
+/// In the place of its byte, what a character has that takes more than one: more than any
+/// byte, as in UTF-8 such a text comes behind each that is a byte.
+const NO_BYTE: i64 = 256;
+
 struct Walk<'a> {
     g: &'a Given<'a>,
     /// The ways from the block being made into its second version, by the pc of the
@@ -205,6 +211,8 @@ struct Walk<'a> {
     carry_sig: Sig,
     /// Of who makes a block: how much room it is to have, and its address.
     made_sig: Sig,
+    repeated_sig: Sig,
+    compares_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     body_sig: Sig,
@@ -229,6 +237,15 @@ struct Walk<'a> {
     others: BTreeMap<usize, u64>,
     /// The constant that each text is which is one.
     texts: BTreeMap<usize, u32>,
+    /// The texts of the program that are read where the function begins, by their numbers
+    /// among its constants ([`Walk::read_texts`]).
+    read: BTreeMap<u32, Value>,
+    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]).
+    loaded: Option<BTreeMap<u32, loaded::Known>>,
+    /// The byte that a text of one character is, by the number of the text's value: of each
+    /// that was read out of another by its place, and whether it's a byte for certain.
+    /// [`NO_BYTE`] of one that takes more.
+    letters: BTreeMap<usize, (Value, bool)>,
     /// The variable that each value was read from. It has the value for as long as
     /// anybody can name that: a variable is written at the ends of the ways to the
     /// block that begins by reading it.
@@ -269,10 +286,10 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
-/// Whether the function is one that the walk makes: it handles no errors, and shares no
-/// variable with a function inside it.
+/// Whether the function is one that the walk makes: it shares no variable with a function
+/// inside it.
 pub(super) fn has_a_form(g: &Given<'_>) -> bool {
-    !g.flow.handlers && g.flow.cells.is_empty()
+    g.flow.cells.is_empty()
 }
 
 /// The body of a function in `b`, whose entry block takes `params`.
@@ -298,6 +315,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let two_sig = sig(&[ADDRESS, types::I32, types::I32], types::I32);
     let carry_sig = sig(&[ADDRESS, types::I64], types::I64);
     let made_sig = sig(&[ADDRESS, types::I32], types::I64);
+    let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
+    let (tag, bits) = (types::I32, types::I64);
+    let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
     let body_sig = b.import_signature(called::body_signature());
@@ -321,6 +341,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             }
         }
     }
+    // What is caught is put into its register by nobody's instruction.
+    for h in &g.flow.handler_entries {
+        if let Some(all) = ever.get_mut(h.catch_reg as usize) {
+            *all = Kinds::ANY;
+        }
+    }
     let mut w = Walk {
         g,
         ctx,
@@ -336,6 +362,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         two_sig,
         carry_sig,
         made_sig,
+        repeated_sig,
+        compares_sig,
         goes_sig,
         body_sig,
         picture: Picture {
@@ -367,6 +395,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         constants: BTreeMap::new(),
         others: BTreeMap::new(),
         texts: BTreeMap::new(),
+        read: BTreeMap::new(),
+        loaded: None,
+        letters: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
         out_of: BTreeMap::new(),
@@ -384,6 +415,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     w.written = written;
     w.make_constants(b);
     w.read_shapes(b)?;
+    w.read_texts(b)?;
     w.enter(b, params, rows)?;
     w.blocks(b)?;
     w.leave_at_last(b);
