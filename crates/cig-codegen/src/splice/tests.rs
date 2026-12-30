@@ -167,7 +167,10 @@ fn catches_what_it_does_alone(module: &Module, func: u32, one: &Spliced) {
     let (Some(alone), Some(together)) = (alone, together) else {
         return;
     };
-    let takes = |quiet: &Quiet, pc: u32| quiet.at(pc as usize).map(|takes| takes.handler);
+    let takes = |quiet: &Quiet, pc: u32| {
+        let error = [quiet.at(pc as usize), quiet.after_exit(pc as usize)];
+        error.map(|takes| takes.map(|takes| (takes.handler, takes.waits, takes.others)))
+    };
     for pc in crate::flow::flow(&one.f).expect("it flows").pcs {
         let at = one.at(pc);
         let (mut within, mut own) = (at.within, at.pc);
@@ -289,7 +292,8 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
         // What the catch finds of its variables, in front of the first call that raises
         // and behind it.
         "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\nroll t = 0\nfor i in 0..5 {\n  try {\n    t = t + at([1, 2, 3], i)\n    t = t + at([t], i)\n  } ashtray e {\n    exhale i, t, e.message\n  }\n}\nexhale t\n",
-        // One in another, with a `finally`, and calls in each part of them.
+        // One in another, with a `finally`, and calls in each part of them. The one in the
+        // `finally` is there twice.
         "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\npull said(x) {\n  snuff \"said ${x}\"\n}\nfor i in 0..6 {\n  try {\n    try {\n      exhale half(i)\n    } finally {\n      exhale said(i)\n    }\n    exhale half(half(i))\n  } ashtray e {\n    exhale said(e.message), half(4)\n  }\n}\n",
         // Ways out of one that raise nothing, and an error that nobody catches.
         "pull known(m, k) {\n  stick v = m[k]\n  if v == null {\n    cough k\n  }\n  snuff v\n}\npull first(m, ks) {\n  for k in ks {\n    try {\n      snuff known(m, k)\n    } ashtray e {\n      if k == \"last\" {\n        break\n      }\n      continue\n    }\n  }\n  snuff known(m, \"none\")\n}\nexhale first({b: 2}, [\"a\", \"b\"])\nexhale first({b: 2}, [\"a\", \"last\", \"b\"])\n",
@@ -298,7 +302,7 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [2, 6, 2]);
+    assert_eq!(in_place, [2, 7, 2]);
 }
 
 /// A function that makes functions is written in place where each of them takes

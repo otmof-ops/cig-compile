@@ -65,7 +65,7 @@ impl Walk<'_> {
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
         let d = self.g.code.get(pc as usize).copied().flatten();
-        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+        if d.is_some_and(|d| self.g.flow.only_raises(&d)) && self.g.flow.catches(pc) {
             self.counts(b);
         }
         self.stops(b, Stop::At, pc);

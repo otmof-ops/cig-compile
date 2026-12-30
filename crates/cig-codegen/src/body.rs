@@ -7756,6 +7756,9 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
     if flow.is_nothing(d) {
         return Class::Nothing;
     }
+    if flow.only_raises(d) {
+        return Class::Exit;
+    }
     // The generator's one list of opcodes first. A `callf` makes a
     // frame as a `call` does, and is left or carried as one: which
     // function it enters is the VM's to read from the instruction.

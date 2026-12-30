@@ -110,6 +110,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-called-function-with-a-try"
     "walk/a-character-from-two-ways"
     "walk/a-closure-in-place"
+    "walk/a-finally-on-every-way-out"
     "walk/a-list-from-data-with-two-holders"
     "walk/a-list-or-a-map"
     "walk/a-list-that-begins-further-on"

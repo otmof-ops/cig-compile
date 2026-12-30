@@ -51,14 +51,23 @@ project follows semantic versioning.
   it took, and one that checks records 0.58. A loop in a catch has machine code as any other
   does. An error that's caught ends the machine code it's raised in, which is entered again
   at the catch. So a loop that raises in each turn is the bytecode's after 64 errors, and
-  takes 1.05 to 1.06 of the cycles it took. A `try` with a `finally` or with a burn inside is
-  opened by the interpreter as before.
+  takes 1.05 to 1.06 of the cycles it took. A `try` with a burn inside is opened by the
+  interpreter as before.
 - **Machine code calls a function that has a `try`** (otmof-ops/cig-script#388; decision
   0038, amended). The interpreter made such calls, so a loop that calls one hardly ever got
   machine code. Such a loop takes 0.09 to 0.22 of the cycles it took, and 0.11 with an error
   in one call of fifty. With one in every second call it takes 0.90, and with one in every
   call 1.05 to 1.15: then the function's machine code is given up, and the loop's asks the
-  runtime for each call. A function with a `finally` is called as before.
+  runtime for each call.
+- **A `finally` is no reason to leave a function to the interpreter**
+  (otmof-ops/cig-script#388; decisions 0008 and 0030, amended). CigScript writes the block
+  out once for each way out of its `try`, so what comes next is known on each. A loop with a
+  `finally` in each turn takes 0.022 of the cycles it took, and exactly the instructions of
+  the loop without one. A call of a function that counts a variable up, and down again in a
+  `finally`, takes 0.054: 24 cycles for 441. With an error in one turn of fifty it's 0.095,
+  and with one in every turn 1.09, since the loop is the bytecode's again then. An everyday
+  script that reads records with errors in them takes 0.62.
+  One that is long, or that has a function in it, is the interpreter's as before.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called
