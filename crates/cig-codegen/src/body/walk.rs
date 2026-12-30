@@ -506,6 +506,17 @@ impl Walk<'_> {
     }
 }
 
+/// The register with the function that is about to run in the place of its call, where `d` only
+/// makes a register null for it. A way out from there leads back to the call, and the bytecode
+/// finds the function in that register. Nobody in place needs it any more: the question in front
+/// was the last to read it.
+fn about_to_be_called(g: &Given<'_>, one: &Spliced, d: &DecodedInstr) -> Option<u32> {
+    let makes_null = |d: &&DecodedInstr| d.op == Op::LOADNULL && one.at(d.pc).added;
+    let before = g.code.get(..d.pc as usize).filter(|_| makes_null(&d))?;
+    let asks = before.iter().rev().flatten().find(|d| !makes_null(d))?;
+    one.asks_for(asks.pc).map(|_| asks.a)
+}
+
 /// The registers that a frame of a call in place wants something of, though no
 /// instruction reads it, each with the pcs where that is: what the call was lent, and
 /// the function itself that is called, in the register below its first.
@@ -518,6 +529,7 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
         // Whoever runs the instruction instead reads them.
         all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
         let functions = one.functions_around(d.pc);
+        let functions = functions.chain(about_to_be_called(g, one, d));
         let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
         all.extend(there.map(|r| (d.pc, r)));
     }
