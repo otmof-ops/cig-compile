@@ -89,7 +89,8 @@ fn a_catch_finds_what_was_written_before_the_error_and_nothing_else() {
 }
 
 /// What the `try` made is held by its register's place when the error comes, once, and what
-/// that register had is gone.
+/// that register had is gone. The runtime has made the error, and nobody runs the division
+/// again.
 #[test]
 fn a_catch_finds_a_list_that_was_made_before_the_error() {
     let m = divides(Instr::abc(Op::LISTOF, 2, 2, 0));
@@ -100,11 +101,12 @@ fn a_catch_finds_a_list_that_was_made_before_the_error() {
         let mut host = Recording {
             // No list is divided, and whoever is asked says so.
             quick_returns: vec![(2, None)],
-            run_returns: vec![Stop::At(3), Stop::Raised(4)],
+            run_returns: vec![Stop::At(3)],
             ..Recording::default()
         };
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::Raised(4), "{mode:?}");
+        assert_eq!(host.run_calls, [(2, 3)], "{mode:?}");
         let found = [2, 3].map(|r: usize| frame[r].repr());
         assert_eq!(found, ["[[3]]", "2"], "{mode:?}");
         assert_eq!(holders(&frame[2]), 1, "{mode:?}");

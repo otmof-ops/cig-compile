@@ -1591,6 +1591,68 @@ fn a_loop_of_arithmetic_gets_a_body_and_the_program_runs_the_same() {
     assert_eq!(differing(&checked), ["section native"]);
 }
 
+/// `stdin()` has read all there is when it finds that it's no text. Machine code has the
+/// runtime run such an instruction. Where that raised, it had it run once more, and then there
+/// was nothing left to read: an empty text, and no error.
+#[test]
+fn an_instruction_that_raises_runs_once() {
+    let s = Sandbox::new();
+    fs::write(s.path().join("no-text"), b"a line\nthen \xff\xfe\n").unwrap();
+    // The error ends the function, and the script.
+    let ends = "pull sums(n) {
+  roll t = 0
+  for i in 0..n {
+    t += i * 3 + i % 7
+    t += i * i + i % 5
+    stick text = stdin()
+    t += i * 5 + len(text)
+  }
+  snuff t
+}
+exhale sums(3)
+";
+    // The loop catches it. In the next turn there is nothing to read.
+    let caught = "roll t = 0
+for i in 0..2 {
+  try {
+    t += i * 3 + i % 7
+    t += i * i + i % 5
+    stick text = stdin()
+    t += i * 5 + i % 3
+    exhale i, \"read\", len(text), t
+  } ashtray e {
+    exhale i, e.message
+  }
+}
+";
+    let error = "stdin: stream did not contain valid UTF-8";
+    let shown = format!("0 {error}\n1 read 0 12\n");
+    for (name, script, code, shown) in [("ends", ends, 1, ""), ("caught", caught, 0, &shown)] {
+        s.write(&format!("{name}.cig"), script);
+        ok(&s.cc(&["build", &format!("{name}.cig")]));
+        if NATIVE {
+            let native = section_of(&s, name, "native");
+            let t = cig_native::Tables::parse(&native).expect("its tables");
+            assert_eq!(t.bodies.len(), 1, "{name}: the loop has machine code");
+        }
+        for native in ["1", "0"] {
+            let mut c = Command::new(s.exe(name));
+            s.env(&mut c);
+            let input = fs::File::open(s.path().join("no-text")).unwrap();
+            let c = c.env("CIG_NATIVE", native).stdin(input);
+            let out = c.output().unwrap();
+            let said = text(&out.stderr);
+            let what = format!("{name}, CIG_NATIVE={native}: {said}");
+            assert_eq!(
+                (out.status.code(), text(&out.stdout).as_str()),
+                (Some(code), shown),
+                "{what}"
+            );
+            assert!(code == 0 || said.contains(error), "{what}");
+        }
+    }
+}
+
 /// A loop that reads and writes a list of numbers by an int gets a body
 /// too: the list's elements are read where they lie. The program runs
 /// the same with its native code and without, at every budget tried,

@@ -370,14 +370,24 @@ impl Walk<'_> {
         };
         self.has_what_they_read(pc, next);
         let own = self.says_where(b, pc);
-        let own = b.ins().iconst(types::I32, i64::from(own));
-        let done = self.helper(b, which, self.one_sig, &[own]);
+        let at = b.ins().iconst(types::I32, i64::from(own));
+        let done = self.helper(b, which, self.one_sig, &[at]);
         let (on, not) = (b.create_block(), b.create_block());
         b.set_cold_block(not);
         let ran = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
         b.ins().brif(ran, on, not);
-        // What it does not run that way the interpreter does, or it has an error.
+        // It ran and has an error. Nobody runs it again: what it did, it did.
         b.switch_to_block(not);
+        let (raised, run) = (b.create_block(), b.create_block());
+        b.set_cold_block(raised);
+        b.set_cold_block(run);
+        let two = b.ins().icmp_imm_s(IntCC::Equal, done, 2);
+        b.ins().brif(two, raised, run);
+        b.switch_to_block(raised);
+        let bits = b.ins().iconst(types::I64, Stop::Raised(own).bits() as i64);
+        self.stops_there(b, pc, &given, bits);
+        // What it does not run that way the interpreter does.
+        b.switch_to_block(run);
         let stop = self.run(b, pc, next);
         self.goes_on(b, stop, (pc, next), &given, on, |_, _| {});
         self.took_back(&given);

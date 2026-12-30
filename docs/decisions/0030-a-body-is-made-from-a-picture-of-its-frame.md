@@ -67,6 +67,7 @@ At its start a block takes all its steps, if there are so many. If not, the body
 - **A catch begins with nothing known.** It's a way in from the VM, as the head of a loop is. Its registers may be of any kind, since the error may have come from anywhere (`types.rs`), and so may what is caught (`reach.rs`). In the rest of the function a type is known as it is in one without a `try`.
 - **A `finally` goes on behind whoever came into it** (`finally.rs`), and an error goes into it from the `try` and from the catch. So what is read behind any of these ways is in the frame when it ends. The kinds of the registers aren't proven in a function that has one, since the interpreter goes on from its end.
 - **The two instructions that open and close a `try`** are the interpreter's.
+- **What the runtime raised is raised.** Where the runtime runs an instruction for machine code and that raises, the body leaves with the error. For two days it left the instruction to the interpreter then, which ran it a second time. Most only make the same error twice. But `stdin()` has read all there is when it finds that it's no text: the second time it read nothing, and the script went on with an empty text and no error.
 
 Before that such a function was made one instruction at a time (below), and one `try` anywhere at the top of a script was enough for its main loop. Put in front of 25 programs of CigScript's `bench/compute`, an empty one cost 1.16 times the cycles, and in `mandel` 4.5 times. It costs nothing that can be measured now.
 
