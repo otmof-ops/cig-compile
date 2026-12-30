@@ -1423,7 +1423,7 @@ pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32
 /// The pcs from which every way through the function ends in a `throw`, or in a call of a
 /// function that only raises.
 fn ends_in_a_throw(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    let throws = |d: &&DecodedInstr| d.op == Op::THROW || flow.never_returns(d);
+    let throws = |d: &&DecodedInstr| flow.only_raises(d) || flow.never_returns(d);
     let throws = code.iter().flatten().filter(throws);
     let mut found: BTreeSet<u32> = throws.map(|d| d.pc).collect();
     if found.is_empty() {

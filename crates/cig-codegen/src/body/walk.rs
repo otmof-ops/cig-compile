@@ -397,7 +397,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         asides: BTreeMap::new(),
         seconds: BTreeMap::new(),
         is_aside: false,
-        lost: flow::lost(g.code, &g.plan.leaders, &g.flow.succs),
+        lost: flow::lost(g.code, &g.plan.leaders, g.flow),
         everywhere: BTreeMap::new(),
         constants: BTreeMap::new(),
         others: BTreeMap::new(),
