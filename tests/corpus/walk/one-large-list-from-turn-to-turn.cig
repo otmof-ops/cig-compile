@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# As bytecode this never has more than one list of 300 rows, which only a runtime that counts its values can say
+# (`tests/differential/alive.rs`). Each turn leaves the variable a list, and the next one gives it another value in
+# front of the call that makes as many rows. In front of the loop it had none, so its first block has to know of the
+# turns.
+
+pull rows(n) {
+  roll all = []
+  for i in 0..n { all.push([i]) }
+  snuff all
+}
+pull turns(few, n) {
+  roll sum = 0
+  roll some = few
+  roll now = few
+  for i in 0..n {
+    sum += some.len()
+    some = few
+    now = rows(300)
+    sum += now.len()
+    some = now
+    now = few
+  }
+  snuff sum + some.len() + now.len()
+}
+exhale turns([1, 2, 3], 5)

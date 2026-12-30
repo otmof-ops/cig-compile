@@ -10,7 +10,8 @@
 //! --alloc` reads them. A release build has none of this.
 //!
 //! Built with `--features count-values`, for the suite, it says what the
-//! script left behind, and what it frees is spoiled ([`spoiled`]).
+//! script left behind, and what it frees is spoiled ([`spoiled`]). With
+//! `--features fence-heap` nobody can touch that any more ([`fenced`]).
 
 #[cfg(feature = "alloc-count")]
 mod counting {
@@ -72,12 +73,22 @@ mod counting {
     }
 }
 
+/// The suite's heap says this, and the process ends.
+#[cfg(all(feature = "count-values", not(feature = "alloc-count")))]
+fn ends(why: &[u8]) -> ! {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), why);
+    std::process::abort();
+}
+
 /// The heap of the suite's runtime: what is freed is overwritten, and not handed
 /// out again for a while. Machine code reads values that others hold. When it reads
 /// one whose last holder is gone, what was there is mostly there still, and the
 /// program prints what it should. Here it finds a tag that no value has, a count
 /// that nobody made and an address of nothing. And a block that somebody wrote to
 /// after it was freed ends the process when its turn comes to be handed out.
+///
+/// Who takes a hold of a value that's gone and lets go of it again leaves no trace in
+/// that: one up and one down. [`fenced`] sees that.
 #[cfg(all(feature = "count-values", not(feature = "alloc-count")))]
 mod spoiled {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -104,10 +115,18 @@ mod spoiled {
     // it was asked for with. Between the two calls of `dealloc` nobody has it.
     unsafe impl GlobalAlloc for Spoiled {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            #[cfg(all(unix, feature = "fence-heap"))]
+            if let Some(ptr) = super::fenced::alloc(layout) {
+                return ptr;
+            }
             System.alloc(layout)
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            #[cfg(all(unix, feature = "fence-heap"))]
+            if super::fenced::dealloc(ptr, layout) {
+                return;
+            }
             // Not a plain write: nobody reads it, as far as the compiler can see.
             for at in 0..layout.size() {
                 ptr.add(at).write_volatile(GONE);
@@ -125,15 +144,159 @@ mod spoiled {
             if before.0 != 0 {
                 let ptr = before.0 as *mut u8;
                 if (0..before.1).any(|at| ptr.add(at).read_volatile() != GONE) {
-                    let _ = std::io::Write::write_all(
-                        &mut std::io::stderr(),
-                        b"cig-runtime: memory was written to after it was freed\n",
-                    );
-                    std::process::abort();
+                    super::ends(b"cig-runtime: memory was written to after it was freed\n");
                 }
                 System.dealloc(ptr, Layout::from_size_align_unchecked(before.1, before.2));
             }
         }
+    }
+}
+
+/// Blocks in pages of their own. Freed, they are given back to the system, and their
+/// addresses stay taken for as long as the process runs: a read or a write there is a
+/// fault, at the instruction that makes it.
+///
+/// Each block that is there costs the system up to two mappings, its own and what was
+/// freed beside it. Linux gives a process 65,530 of them if nobody says otherwise. So no
+/// more than [`ALIVE`] blocks lie here at a time, and the others where [`super::spoiled`]
+/// has them, as do large ones.
+#[cfg(all(unix, feature = "fence-heap", not(feature = "alloc-count")))]
+mod fenced {
+    use std::alloc::Layout;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+    /// Each page of a block is one that the system has to find and to clear. Of larger ones a
+    /// program has few, and they have a heap like any other.
+    const LARGEST: usize = 1 << 20;
+    /// So many addresses are taken from the system, and no memory. It's two hundred million
+    /// small blocks.
+    const SPACE: usize = 1 << 40;
+    const ALIVE: usize = 24_000;
+
+    /// Where the addresses begin. 0: nobody has asked for any yet.
+    static FROM: AtomicUsize = AtomicUsize::new(0);
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+
+    /// How many blocks came from here, and how many from the other heap.
+    type Counts = [AtomicU64; 2];
+
+    /// Those of every process that is given the same file (`CIG_INTERNAL_FENCED`), which has
+    /// room for both and is there already. They are in it at once, so it doesn't matter how a
+    /// process ends. With no such file this process counts for itself, and nobody asks.
+    fn counts() -> &'static Counts {
+        static OWN: Counts = [const { AtomicU64::new(0) }; 2];
+        static AT: AtomicPtr<Counts> = AtomicPtr::new(null_mut());
+        let at = AT.load(Relaxed);
+        let at = match at.is_null() {
+            false => at,
+            true => {
+                let at = shared().unwrap_or((&raw const OWN).cast_mut());
+                AT.store(at, Relaxed);
+                at
+            }
+        };
+        // SAFETY: it's `OWN`, or a mapping that nobody takes away.
+        unsafe { &*at }
+    }
+
+    fn shared() -> Option<*mut Counts> {
+        // SAFETY: nobody has changed the environment yet when the first block is asked for,
+        // and the file is as large as the mapping, or a write to it is a fault.
+        unsafe {
+            let path = libc::getenv(c"CIG_INTERNAL_FENCED".as_ptr());
+            if path.is_null() {
+                return None;
+            }
+            let file = libc::open(path, libc::O_RDWR | libc::O_CLOEXEC);
+            if file < 0 {
+                // In a box that doesn't show it, say.
+                return None;
+            }
+            let (len, may) = (size_of::<Counts>(), libc::PROT_READ | libc::PROT_WRITE);
+            let at = libc::mmap(null_mut(), len, may, libc::MAP_SHARED, file, 0);
+            libc::close(file);
+            (at != libc::MAP_FAILED).then_some(at.cast())
+        }
+    }
+
+    fn page() -> usize {
+        static PAGE: AtomicUsize = AtomicUsize::new(0);
+        match PAGE.load(Relaxed) {
+            0 => {
+                // SAFETY: it only reads.
+                let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+                let page = usize::try_from(page).unwrap_or(4096).max(4096);
+                PAGE.store(page, Relaxed);
+                page
+            }
+            page => page,
+        }
+    }
+
+    const NOBODYS: libc::c_int = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+
+    /// Two threads that ask at once take a space each, and the second one's stays unused.
+    /// A process that gets none ends: whoever runs this one believes that it's fenced.
+    fn from() -> usize {
+        let from = FROM.load(Relaxed);
+        if from != 0 {
+            return from;
+        }
+        // SAFETY: new addresses, with nothing behind them.
+        let at = unsafe { libc::mmap(null_mut(), SPACE, libc::PROT_NONE, NOBODYS, -1, 0) };
+        if at == libc::MAP_FAILED {
+            super::ends(b"cig-runtime: there are no addresses for a fenced heap\n");
+        }
+        match FROM.compare_exchange(0, at as usize, Relaxed, Relaxed) {
+            Ok(_) => at as usize,
+            Err(theirs) => theirs,
+        }
+    }
+
+    fn pages_of(layout: Layout) -> usize {
+        layout.size().max(1).next_multiple_of(page())
+    }
+
+    pub fn alloc(layout: Layout) -> Option<*mut u8> {
+        let block = take(layout);
+        counts()[usize::from(block.is_none())].fetch_add(1, Relaxed);
+        block
+    }
+
+    fn take(layout: Layout) -> Option<*mut u8> {
+        if layout.size() > LARGEST || layout.align() > page() || NOW.load(Relaxed) >= ALIVE {
+            return None;
+        }
+        let (from, len) = (from(), pages_of(layout));
+        let at = TAKEN.fetch_add(len, Relaxed);
+        if at + len > SPACE {
+            return None;
+        }
+        let ptr = (from + at) as *mut u8;
+        // SAFETY: these addresses are this block's from now on, and nobody else's ever.
+        let is_there =
+            unsafe { libc::mprotect(ptr.cast(), len, libc::PROT_READ | libc::PROT_WRITE) == 0 };
+        is_there.then(|| {
+            NOW.fetch_add(1, Relaxed);
+            ptr
+        })
+    }
+
+    /// Whether `ptr` is a block from here. Then it's gone.
+    pub fn dealloc(ptr: *mut u8, layout: Layout) -> bool {
+        let from = FROM.load(Relaxed);
+        if from == 0 || !(from..from + SPACE).contains(&(ptr as usize)) {
+            return false;
+        }
+        NOW.fetch_sub(1, Relaxed);
+        // SAFETY: the block's own pages: whoever frees it has no use for them any more.
+        unsafe {
+            let (len, how) = (pages_of(layout), NOBODYS | libc::MAP_FIXED);
+            libc::mmap(ptr.cast(), len, libc::PROT_NONE, how, -1, 0);
+        }
+        true
     }
 }
 

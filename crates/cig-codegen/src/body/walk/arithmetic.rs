@@ -176,8 +176,19 @@ impl Walk<'_> {
         }
 
         b.switch_to_block(miss);
-        self.aside_gives(b, d, gives, None)?;
-        b.ins().jump(on, &[]);
+        let next = self.g.code.get((pc + d.width) as usize).copied().flatten();
+        if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
+            // A long text that grows where it goes is the interpreter's, who sees that place.
+            // That's no failed guess. Behind it the second version takes whatever comes.
+            let was = self.picture.clone();
+            self.by_the_runtime(b, d)?;
+            b.set_cold_block(b.current_block().ok_or("no block is filled")?);
+            self.goes_aside(b, pc + d.width);
+            self.picture = was;
+        } else {
+            self.aside_gives(b, d, gives, None)?;
+            b.ins().jump(on, &[]);
+        }
         b.switch_to_block(on);
         let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
         self.gives(b, d, what);
