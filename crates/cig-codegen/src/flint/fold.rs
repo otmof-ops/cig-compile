@@ -31,6 +31,7 @@
 use super::blank::Blank;
 use super::late::late;
 use super::parts::parted;
+use super::places::by_index;
 use super::ways::Ways;
 use crate::ir::check::bytes;
 use crate::ir::interpret::{of_two_ints, whether, with_a_constant};
@@ -86,8 +87,9 @@ struct Seen {
     slots: Vec<(Slot, i32, Value)>,
 }
 
-struct Folding<'a> {
-    f: &'a Function,
+struct Folding {
+    /// Its steps up to the one in hand are as they will be.
+    f: Function,
     zero: Option<Value>,
     /// Which words of the slots are zero, and which ones at the step in hand.
     slots: Blank,
@@ -103,6 +105,8 @@ struct Folding<'a> {
     constants: Vec<Option<Constant>>,
     /// The steps that change nothing.
     idle: Vec<bool>,
+    /// Whether a block goes on elsewhere than it did.
+    turned: bool,
     /// For each value the one it is: itself, or an older one.
     is: Vec<Value>,
 }
@@ -119,33 +123,46 @@ fn narrow(ty: Type, n: i64) -> i64 {
 /// `f` with what is known of it said in its place, its questions asked part by
 /// part, and each value made where it is needed.
 pub(super) fn folded(f: &Function) -> Folded {
+    made(f, false)
+}
+
+/// The same for a machine that takes an index in an address ([`super::places`]).
+pub(super) fn folded_by_index(f: &Function) -> Folded {
+    made(f, true)
+}
+
+fn made(f: &Function, by_places: bool) -> Folded {
     let mut f = parted(f.clone());
     let zero = match f.slots() {
         [] => None,
         _ => Some(f.begin_with(Op::Int(Type::I64, 0), Type::I64)),
     };
-    let (folded, idle) = known(&f, zero);
+    let (mut folded, mut idle, turned) = known(f, zero);
+    if by_places {
+        by_index(&mut folded, &mut idle);
+    }
+    if turned {
+        folded.ways = Ways::of(&folded.f);
+    }
     late(folded, &idle)
 }
 
-/// The function with what is known said in it, and the steps of it that put
-/// somewhere what lies there. `zero` is a zero that is made before all else,
-/// where there are slots.
-fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
-    let mut out = f.clone();
+/// The function with what is known said in it, the steps of it that put
+/// somewhere what lies there, and whether a block goes on elsewhere than it
+/// did. `zero` is a zero that is made before all else, where there are slots.
+fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
     let mut from = vec![0; f.values()];
     for (at, (_, makes)) in f.steps().enumerate() {
         makes.for_each(|v| from[v as usize] = at as u32);
     }
-    let ways = Ways::of(f);
+    let ways = Ways::of(&f);
     let is_zero = |v: Value| {
         let op = f.step(from[v.index()] as usize);
         matches!(op, (Step::Op(Op::Int(_, 0)), _))
     };
     let mut this = Folding {
-        f,
         zero,
-        slots: Blank::of(f, &ways, is_zero),
+        slots: Blank::of(&f, &ways, is_zero),
         blank: Vec::new(),
         seen: Seen::default(),
         ends: vec![Seen::default(); f.blocks()],
@@ -155,6 +172,8 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
         constants: vec![None; f.values()],
         idle: vec![false; f.len()],
         is: (0..f.values() as u32).map(crate::ir::value).collect(),
+        turned: false,
+        f,
     };
     for ways in &this.ways.into {
         if let [from] = ways[..] {
@@ -162,24 +181,24 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
         }
     }
     for n in 0..this.ways.order.len() {
-        this.block(this.ways.order[n], &mut out);
+        this.block(this.ways.order[n]);
     }
     for block in &this.ways.order[1..] {
         if let [from] = this.ways.into[block.index()][..] {
-            out.take_nothing(*block, from);
+            this.f.take_nothing(*block, from);
         }
     }
     let folded = Folded {
         constants: this.constants,
-        f: out,
+        f: this.f,
         ways: this.ways,
         early: 0,
         taken: 0,
     };
-    (folded, this.idle)
+    (folded, this.idle, this.turned)
 }
 
-impl Folding<'_> {
+impl Folding {
     fn int(&self, v: Value) -> Option<i64> {
         match self.constants[v.index()] {
             Some(Constant::Int(n)) => Some(n),
@@ -191,7 +210,7 @@ impl Folding<'_> {
     }
 
     /// What is known at a block's start.
-    fn enter(&mut self, block: Block, out: &Function) {
+    fn enter(&mut self, block: Block) {
         self.blank = self.slots.at(block);
         self.seen = Seen::default();
         let [from] = self.ways.into[block.index()][..] else {
@@ -202,10 +221,11 @@ impl Folding<'_> {
             0 => std::mem::take(&mut self.ends[from.index()]),
             _ => self.ends[from.index()].clone(),
         };
-        let end = out.steps_of(from).next_back().map(|at| out.step(at).0);
+        let f = &self.f;
+        let end = f.steps_of(from).next_back().map(|at| f.step(at).0);
         // What the one way brings is what the block takes.
         if let Some(Step::End(End::Jump(_, with))) = end {
-            for (param, v) in self.f.takes(block).iter().zip(with) {
+            for (param, v) in f.takes(block).iter().zip(with) {
                 self.is[param.index()] = *v;
                 self.constants[param.index()] = self.constants[v.index()];
             }
@@ -224,7 +244,7 @@ impl Folding<'_> {
         if !yes {
             answers.push((*c, 0));
         }
-        let Step::Op(op) = self.f.step(self.from[c.index()] as usize).0 else {
+        let Step::Op(op) = f.step(self.from[c.index()] as usize).0 else {
             return;
         };
         match op {
@@ -235,8 +255,7 @@ impl Folding<'_> {
                 }
                 // What is the same as a number is that number.
                 if matches!((how, yes), (IntCC::Equal, true) | (IntCC::NotEqual, false)) {
-                    let x = self.is[x.index()];
-                    answers.push((x, narrow(self.f.type_of(x), *n)));
+                    answers.push((*x, narrow(f.type_of(*x), *n)));
                 }
             }
             _ => {}
@@ -244,16 +263,16 @@ impl Folding<'_> {
     }
 
     /// `op` reads or writes a place whose address is a sum with a constant: then it says how
-    /// far that lies from what the sum began with, in `f`, which has all before it as it will
-    /// be. Mostly nobody else needs the sum, and it is left out.
-    fn by_its_base(&self, op: &mut Op, f: &Function) {
+    /// far that lies from what the sum began with. Mostly nobody else needs the sum, and it is
+    /// left out.
+    fn by_its_base(&self, op: &mut Op) {
         let (Op::Load(_, at, on) | Op::Load16(at, on) | Op::Load32(at, on) | Op::Store(_, at, on)) =
             op
         else {
             return;
         };
         loop {
-            let (step, makes) = f.step(self.from[at.index()] as usize);
+            let (step, makes) = self.f.step(self.from[at.index()] as usize);
             // What a block takes is made by no step.
             if !makes.contains(&(at.index() as u32)) {
                 return;
@@ -376,15 +395,15 @@ impl Folding<'_> {
         }
     }
 
-    fn block(&mut self, block: Block, out: &mut Function) {
-        self.enter(block, out);
+    fn block(&mut self, block: Block) {
+        self.enter(block);
         for at in self.f.steps_of(block) {
-            let (step, makes) = self.f.step(at);
+            let makes = self.f.step(at).1;
+            let mut step = self.f.take_step(at);
             // The older value where one is known to be the same.
-            let mut step = step.clone();
             step.each_use_mut(|v| *v = self.is[v.index()]);
             if let Step::Op(op) = &mut step {
-                self.by_its_base(op, out);
+                self.by_its_base(op);
             }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
@@ -416,14 +435,17 @@ impl Folding<'_> {
                     if let Some(n) = self.int(*c) {
                         let to = if n != 0 { *then } else { *other };
                         step = Step::End(End::Jump(to, Vec::new()));
+                        self.turned = true;
                     } else if then == other {
                         step = Step::End(End::Jump(*then, Vec::new()));
+                        self.turned = true;
                     }
                 }
                 Step::End(End::Table(n, default, to)) => {
                     if let Some(n) = self.int(*n) {
                         let to = to.get(n as u32 as usize).unwrap_or(default);
                         step = Step::End(End::Jump(*to, Vec::new()));
+                        self.turned = true;
                     }
                 }
                 _ => {}
@@ -432,7 +454,7 @@ impl Folding<'_> {
                 true => self.idle[at] = true,
                 false => self.writes(&step),
             }
-            out.put_step(at, step);
+            self.f.put_step(at, step);
         }
         if self.heirs[block.index()] > 0 {
             self.ends[block.index()] = std::mem::take(&mut self.seen);

@@ -252,6 +252,10 @@ impl<'a> Check<'a> {
                 self.int(*c)?;
                 self.is(*y, self.f.type_of(*x))
             }
+            Op::LoadBy(_, at, index, _) => {
+                self.is(*at, ADDRESS)?;
+                self.is(*index, I64)
+            }
             Op::AddTo(at, ..) => self.is(*at, ADDRESS),
             Op::AddToCmp(how, at, ..) => {
                 if !matches!(how, IntCC::Equal | IntCC::NotEqual) {

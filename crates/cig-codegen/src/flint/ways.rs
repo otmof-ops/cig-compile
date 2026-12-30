@@ -155,11 +155,16 @@ impl Ways {
     }
 
     /// The innermost loop a block is in.
-    fn inside(&self, block: Block) -> Option<Block> {
+    pub fn inside(&self, block: Block) -> Option<Block> {
         match self.turns[block.index()] {
             true => Some(block),
             false => self.around[block.index()],
         }
+    }
+
+    /// The loop around the one that begins with the block.
+    pub fn around(&self, first: Block) -> Option<Block> {
+        self.around[first.index()]
     }
 
     /// The last block on the way to `to` that is in no loop `from` is not in:

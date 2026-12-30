@@ -252,6 +252,11 @@ impl State<'_> {
                     _ => return Ok(Vec::new()),
                 }
             }
+            Op::LoadBy(ty, at, index, offset) => {
+                let at = self.of(*at).wrapping_add(self.of(*index).wrapping_mul(8));
+                let (at, n) = (at.wrapping_add(*offset as i64 as u64), bytes(*ty));
+                world.load(aligned(at, n)?, n).map_err(unsaid)?
+            }
             Op::Load16(at, offset) => {
                 let at = aligned(place(*at, *offset), 2)?;
                 world.load(at, 2).map_err(unsaid)?

@@ -18,8 +18,8 @@
 //!
 //! And each machine's own:
 //!
-//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, `counts` adds to a word in
-//!   memory there, `reads` puts what one
+//! - [`x64`] is x86-64's instructions as bytes, `emit` its pass, `places` has an item's
+//!   address said by whoever reads it, `counts` adds to a word in memory there, `reads` puts what one
 //!   operation reads right in front of it, `later` says what is asked for when, and `tight`
 //!   lays its code down;
 //! - [`a64`] is aarch64's instructions as words, with its pass and what lays
@@ -41,6 +41,7 @@ mod later;
 mod live;
 mod loops;
 mod parts;
+mod places;
 mod reads;
 mod taken;
 mod tight;
@@ -131,7 +132,7 @@ pub(crate) fn with_variables_together<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(all(test, target_os = "linux"))]
 fn begun(f: &Function, arch: Arch) -> fold::Folded {
     match arch {
-        Arch::X86_64 => reads::beside(counts::in_memory(fold::folded(f))),
+        Arch::X86_64 => reads::beside(counts::in_memory(fold::folded_by_index(f))),
         Arch::Aarch64 => fold::folded(f),
     }
 }

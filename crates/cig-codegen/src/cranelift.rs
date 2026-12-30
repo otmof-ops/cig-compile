@@ -328,6 +328,11 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                 Op::Load(t, at, offset) => b.ins().load(ty(*t), there, v(at), *offset),
                 Op::Load16(at, offset) => b.ins().uload16(types::I64, there, v(at), *offset),
                 Op::Load32(at, offset) => b.ins().uload32(there, v(at), *offset),
+                Op::LoadBy(t, at, index, offset) => {
+                    let on = b.ins().imul_imm_s(v(index), 8);
+                    let at = b.ins().iadd(v(at), on);
+                    b.ins().load(ty(*t), there, at, *offset)
+                }
                 Op::AddTo(at, offset, more) | Op::AddToCmp(_, at, offset, more) => {
                     let was = b.ins().load(types::I64, there, v(at), *offset);
                     let is = b.ins().iadd_imm_s(was, *more);

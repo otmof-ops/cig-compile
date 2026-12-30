@@ -511,6 +511,15 @@ impl Making<'_> {
                 }
                 (at, on)
             }
+            // An item's, by its index.
+            false if self.random.percent(40) => {
+                let n = self.value(I64);
+                let mask = self.ins().iconst(I64, i64::from(long / 16 - 1));
+                let index = self.ins().band(n, mask);
+                let away = self.ins().imul_imm_s(index, 16);
+                let on = self.random.below((16 / bytes) as usize) as i32 * bytes;
+                (self.ins().iadd(at, away), part.start + on)
+            }
             false => {
                 let n = self.value(I64);
                 let mask = self.ins().iconst(I64, i64::from(long - bytes));

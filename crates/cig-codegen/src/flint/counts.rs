@@ -58,7 +58,7 @@ impl Counts<'_> {
     /// Whether the steps between do nothing but make values, and read nothing if `silent`.
     fn only_makes(&self, mut steps: std::ops::Range<usize>, silent: bool) -> bool {
         steps.all(|at| match self.f.step(at).0 {
-            Step::Op(Op::Load(..) | Op::Load16(..) | Op::Load32(..)) => !silent,
+            Step::Op(Op::Load(..) | Op::LoadBy(..) | Op::Load16(..) | Op::Load32(..)) => !silent,
             step => step.only_makes(),
         })
     }
@@ -180,25 +180,16 @@ fn carry_out(folded: &mut Folded, changes: Changes) {
     for (at, op) in instead {
         f.put_step(at, Step::Op(op));
     }
-    let mut goes = vec![false; f.len()];
-    gone.into_iter().for_each(|at| goes[at] = true);
-    let mut steps: Vec<Vec<Said>> = vec![Vec::new(); f.blocks()];
+    let mut more: Vec<(usize, Said)> = Vec::new();
     for (block, word, last) in back {
         let number = f.add_value(Type::I64).index() as u32;
         folded.constants.push(Some(Constant::Int(last)));
-        steps[block.index()].extend([
-            (Step::Op(Op::Int(Type::I64, last)), number..number + 1),
-            (Step::Op(Op::Store(value(number), word.at, word.on)), 0..0),
-        ]);
+        let begins = f.steps_of(block).start;
+        let one = Step::Op(Op::Int(Type::I64, last));
+        let put = Step::Op(Op::Store(value(number), word.at, word.on));
+        more.extend([(begins, (one, number..number + 1)), (begins, (put, 0..0))]);
     }
-    let mut filled = Vec::new();
-    for block in f.filled().collect::<Vec<_>>() {
-        let mut own = std::mem::take(&mut steps[block.index()]);
-        let left = f.steps_of(block).filter(|at| !goes[*at]);
-        own.extend(left.map(|at| f.said(at)));
-        filled.push((block, own));
-    }
-    f.fill_anew(filled);
+    f.edit(gone, more);
 }
 
 #[cfg(all(test, target_os = "linux"))]

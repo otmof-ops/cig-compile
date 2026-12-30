@@ -1993,7 +1993,7 @@ impl Making<'_> {
                 self.used(*x);
             }
             Op::Select(c, x, y) => self.select(v, *c, *x, *y)?,
-            Op::AddTo(..) | Op::AddToCmp(..) => {
+            Op::LoadBy(..) | Op::AddTo(..) | Op::AddToCmp(..) => {
                 return Err("what only x86-64 says".to_string());
             }
             Op::Load(ty, at, on) => {

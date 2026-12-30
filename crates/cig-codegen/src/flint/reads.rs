@@ -31,7 +31,10 @@ const NONE: u32 = u32::MAX;
 
 /// Whether the operation reads from memory what may be read elsewhere as well.
 fn reads(op: &Op) -> bool {
-    matches!(op, Op::Load(..) | Op::Load16(..) | Op::Load32(..))
+    matches!(
+        op,
+        Op::Load(..) | Op::LoadBy(..) | Op::Load16(..) | Op::Load32(..)
+    )
 }
 
 /// Whether the step may change what a read reads.
@@ -44,7 +47,7 @@ fn writes(step: &Step) -> bool {
 
 /// Whether `step` can take from memory what `read` reads as `v`.
 pub(super) fn is_read_by(read: &Op, v: Value, step: &Step) -> bool {
-    let (Op::Load(ty, ..), Step::Op(op)) = (read, step) else {
+    let (Op::Load(ty, ..) | Op::LoadBy(ty, ..), Step::Op(op)) = (read, step) else {
         return false;
     };
     let is_one = |x: &Value, y: &Value| (*x == v) != (*y == v);
@@ -67,16 +70,28 @@ pub(super) fn is_read_by(read: &Op, v: Value, step: &Step) -> bool {
 struct Read {
     v: Value,
     at: (Block, usize),
-    /// The steps that use it, each as often as it does.
-    warm: Vec<(Block, usize)>,
-    cold: Vec<(Block, usize)>,
+    /// The step that uses it on a way that runs, if there is one, and how many there are.
+    warm: Option<(Block, usize)>,
+    warms: u32,
+    /// The first one in [`Reads::cold`] that uses it in a cold block, and the last one.
+    cold: (u32, u32),
+}
+
+/// A step in a cold block uses what is read, once.
+struct Cold {
+    block: Block,
+    at: usize,
+    /// The next one that uses it, by its place.
+    next: u32,
 }
 
 struct Reads<'a> {
     f: &'a Function,
     ways: &'a Ways,
     /// Whether anything in the block writes.
-    writes: Vec<bool>,
+    writes: &'a [bool],
+    all: Vec<Read>,
+    cold: Vec<Cold>,
 }
 
 /// What is done about the reads.
@@ -86,20 +101,27 @@ struct Moves {
     to: Vec<(usize, usize)>,
     /// The steps that read as a float what they took the bits of, and what they read.
     floats: Vec<(usize, Op)>,
-    /// The values that are read again, each at the beginning of a block.
+    /// What is read again, each at the beginning of a block, and the step that reads it.
     again: Vec<(Value, usize, Block)>,
+    /// The steps that use what is read there, and which of those that is.
+    instead: Vec<(usize, usize)>,
 }
 
 /// `folded` with its reads where they are wanted.
 pub(super) fn beside(mut folded: Folded) -> Folded {
+    let Folded { f, ways, .. } = &mut folded;
+    let mut own = vec![false; f.blocks()];
+    for block in &ways.order {
+        own[block.index()] = f.steps_of(*block).any(|at| writes(f.step(at).0));
+    }
     // A float that is read as one may be read by who reckons with it.
     for floats in [true, false] {
-        let moves = Reads::of(&folded.f, &folded.ways).moves(floats);
+        let moves = Reads::of(f, ways, &own).moves(floats);
         if !moves.is_none() {
-            carry_out(&mut folded.f, &folded.ways, moves);
-            folded.constants.resize(folded.f.values(), None);
+            carry_out(f, moves);
         }
     }
+    folded.constants.resize(folded.f.values(), None);
     folded
 }
 
@@ -110,61 +132,80 @@ impl Moves {
 }
 
 impl Reads<'_> {
-    fn of<'a>(f: &'a Function, ways: &'a Ways) -> Reads<'a> {
-        let mut own = vec![false; f.blocks()];
-        for block in &ways.order {
-            own[block.index()] = f.steps_of(*block).any(|at| writes(f.step(at).0));
-        }
-        Reads {
+    fn of<'a>(f: &'a Function, ways: &'a Ways, writes: &'a [bool]) -> Reads<'a> {
+        let mut this = Reads {
             f,
             ways,
-            writes: own,
-        }
-    }
-
-    fn all(&self) -> Vec<Read> {
-        let mut all: Vec<Read> = Vec::new();
-        let mut number = vec![NONE; self.f.values()];
-        for block in &self.ways.order {
-            for at in self.f.steps_of(*block) {
-                let (step, makes) = self.f.step(at);
+            writes,
+            all: Vec::new(),
+            cold: Vec::new(),
+        };
+        let mut number = vec![NONE; f.values()];
+        for block in &ways.order {
+            let is_cold = f.is_cold(*block);
+            for at in f.steps_of(*block) {
+                let (step, makes) = f.step(at);
                 step.each_use(|v| {
-                    if let Some(read) = all.get_mut(number[v.index()] as usize) {
-                        match self.f.is_cold(*block) {
-                            true => read.cold.push((*block, at)),
-                            false => read.warm.push((*block, at)),
+                    let Some(read) = this.all.get_mut(number[v.index()] as usize) else {
+                        return;
+                    };
+                    if is_cold {
+                        let own = this.cold.len() as u32;
+                        match this.cold.get_mut(read.cold.1 as usize) {
+                            Some(last) => last.next = own,
+                            None => read.cold.0 = own,
                         }
+                        read.cold.1 = own;
+                        this.cold.push(Cold {
+                            block: *block,
+                            at,
+                            next: NONE,
+                        });
+                    } else {
+                        read.warm = Some((*block, at));
+                        read.warms += 1;
                     }
                 });
-                if matches!(step, Step::Op(op) if reads(op)) && !self.f.is_cold(*block) {
-                    number[makes.start as usize] = all.len() as u32;
-                    all.push(Read {
+                if !is_cold && matches!(step, Step::Op(op) if reads(op)) {
+                    number[makes.start as usize] = this.all.len() as u32;
+                    this.all.push(Read {
                         v: value(makes.start),
                         at: (*block, at),
-                        warm: Vec::new(),
-                        cold: Vec::new(),
+                        warm: None,
+                        warms: 0,
+                        cold: (NONE, NONE),
                     });
                 }
             }
         }
-        all
+        this
+    }
+
+    /// The steps in cold blocks that use what is read.
+    fn colds(&self, read: &Read) -> impl Iterator<Item = &Cold> {
+        let at = |place: u32| self.cold.get(place as usize);
+        std::iter::successors(at(read.cold.0), move |cold| at(cold.next))
     }
 
     fn moves(&self, floats: bool) -> Moves {
         let (mut moves, mut has_one) = (Moves::default(), vec![false; self.f.len()]);
-        for read in self.all() {
-            let (from, at) = read.at;
+        for read in &self.all {
+            let at = read.at.1;
             let op = self.f.step(at).0;
             let Step::Op(op) = op else { continue };
-            let user = match read.warm[..] {
-                [] if !read.cold.is_empty() => None,
-                [user] => Some(user),
+            let user = match (read.warms, read.warm) {
+                (0, _) if read.cold.0 != NONE => None,
+                (1, user) => user,
                 _ => continue,
             };
             if let Some((block, by)) = user {
                 let step = self.f.step(by).0;
                 let is_wanted = match (floats, op, step) {
-                    (true, Op::Load(Type::I64, ..), Step::Op(Op::Bits(Type::F64, _))) => true,
+                    (
+                        true,
+                        Op::Load(Type::I64, ..) | Op::LoadBy(Type::I64, ..),
+                        Step::Op(Op::Bits(Type::F64, _)),
+                    ) => true,
                     (true, ..) => false,
                     // An operation has one word from memory.
                     (false, op, step) => is_read_by(op, read.v, step) && !has_one[by],
@@ -175,15 +216,16 @@ impl Reads<'_> {
             } else if floats {
                 continue;
             }
-            let Some(again) = self.again((from, at), &read.cold) else {
+            if !self.again(read, &mut moves) {
                 continue;
-            };
-            moves
-                .again
-                .extend(again.into_iter().map(|to| (read.v, at, to)));
+            }
             match (user, op) {
                 (Some((_, by)), Op::Load(_, place, on)) if floats => {
                     moves.floats.push((by, Op::Load(Type::F64, *place, *on)));
+                }
+                (Some((_, by)), Op::LoadBy(_, place, index, on)) if floats => {
+                    let op = Op::LoadBy(Type::F64, *place, *index, *on);
+                    moves.floats.push((by, op));
                 }
                 (Some((_, by)), _) => {
                     has_one[by] = true;
@@ -192,8 +234,6 @@ impl Reads<'_> {
                 (None, _) => {}
             }
         }
-        moves.to.sort_unstable();
-        moves.again.sort_by_key(|(v, ..)| v.index());
         moves
     }
 
@@ -238,73 +278,65 @@ impl Reads<'_> {
         false
     }
 
-    /// The cold blocks that read again what these cold steps use: the first ones on the ways
-    /// there. None, if one of them can't.
-    fn again(&self, read: (Block, usize), cold: &[(Block, usize)]) -> Option<Vec<Block>> {
-        let mut again: Vec<Block> = Vec::new();
-        for (block, _) in cold {
-            if again.iter().any(|first| self.ways.passes(*first, *block)) {
-                continue;
-            }
-            let mut first = *block;
-            while self.f.is_cold(self.ways.above(first)) {
-                first = self.ways.above(first);
-            }
-            if !self.is_so_there(read, first) {
-                return None;
-            }
-            again.push(first);
+    /// The cold blocks that use what is read read it again: the first ones on the ways there.
+    /// It is not so, and nothing is changed, if one of them can't.
+    fn again(&self, read: &Read, moves: &mut Moves) -> bool {
+        let (had, uses) = (moves.again.len(), moves.instead.len());
+        for cold in self.colds(read) {
+            let own = |again: &(Value, usize, Block)| self.ways.passes(again.2, cold.block);
+            let which = match moves.again[had..].iter().position(own) {
+                Some(n) => had + n,
+                None => {
+                    let mut first = cold.block;
+                    while self.f.is_cold(self.ways.above(first)) {
+                        first = self.ways.above(first);
+                    }
+                    if !self.is_so_there(read.at, first) {
+                        moves.again.truncate(had);
+                        moves.instead.truncate(uses);
+                        return false;
+                    }
+                    moves.again.push((read.v, read.at.1, first));
+                    moves.again.len() - 1
+                }
+            };
+            moves.instead.push((cold.at, which));
         }
-        Some(again)
+        true
     }
 }
 
-fn carry_out(f: &mut Function, ways: &Ways, moves: Moves) {
-    let Moves { to, floats, again } = moves;
+fn carry_out(f: &mut Function, moves: Moves) {
+    let Moves {
+        to,
+        floats,
+        again,
+        instead,
+    } = moves;
     for (at, op) in floats {
         f.put_step(at, Step::Op(op));
     }
-    let mut steps: Vec<Vec<Said>> = vec![Vec::new(); f.blocks()];
     // What is read again has a number of its own there, and in all that comes behind it alone.
-    let mut numbers: Vec<(Value, Block, Value)> = Vec::new();
-    for (v, at, block) in again {
-        let number = f.add_value(f.type_of(v));
-        let own = number.index() as u32;
-        steps[block.index()].push((f.said(at).0, own..own + 1));
-        numbers.push((v, block, number));
+    let mut order: Vec<usize> = (0..again.len()).collect();
+    order.sort_by_key(|n| again[*n].0.index());
+    let mut more: Vec<(usize, Said)> = Vec::with_capacity(again.len() + to.len());
+    let mut numbers = vec![value(NONE); again.len()];
+    for n in order {
+        let (v, at, block) = again[n];
+        numbers[n] = f.add_value(f.type_of(v));
+        let own = numbers[n].index() as u32;
+        more.push((f.steps_of(block).start, (f.said(at).0, own..own + 1)));
     }
-    let mut goes = vec![false; f.len()];
-    to.iter().for_each(|(_, at)| goes[*at] = true);
-    for block in f.filled().collect::<Vec<_>>() {
-        let is_cold = f.is_cold(block);
-        for at in f.steps_of(block) {
-            if goes[at] {
-                continue;
+    for (at, which) in instead {
+        let (was, is) = (again[which].0, numbers[which]);
+        f.step_mut(at).each_use_mut(|v| {
+            if *v == was {
+                *v = is;
             }
-            if let Ok(n) = to.binary_search_by_key(&at, |(by, _)| *by) {
-                steps[block.index()].push(f.said(to[n].1));
-            }
-            let (mut step, makes) = f.said(at);
-            if is_cold {
-                step.each_use_mut(|v| {
-                    let from = numbers.partition_point(|(x, ..)| x.index() < v.index());
-                    let own = numbers[from..].iter().take_while(|(x, ..)| x == v);
-                    let own = own
-                        .copied()
-                        .find(|(_, first, _)| ways.passes(*first, block));
-                    if let Some((.., number)) = own {
-                        *v = number;
-                    }
-                });
-            }
-            steps[block.index()].push((step, makes));
-        }
+        });
     }
-    let filled: Vec<Block> = f.filled().collect();
-    let blocks = filled
-        .into_iter()
-        .map(|block| (block, std::mem::take(&mut steps[block.index()])));
-    f.fill_anew(blocks.collect());
+    more.extend(to.iter().map(|(by, at)| (*by, f.said(*at))));
+    f.edit(to.into_iter().map(|(_, at)| at).collect(), more);
 }
 
 #[cfg(all(test, target_os = "linux"))]

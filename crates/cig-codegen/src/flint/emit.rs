@@ -65,7 +65,7 @@ use std::ops::Range;
 
 use super::at_once::in_order;
 use super::counts::in_memory;
-use super::fold::folded;
+use super::fold::folded_by_index;
 use super::known::{Known, Same};
 use super::later::{Later, NEVER};
 use super::loops::{together, Any, Machine, Region, Regions};
@@ -295,7 +295,7 @@ type Defect = String;
 /// The code of `f`. With `shared`, variables whose lives never meet have one
 /// register in a loop; without, each has its own.
 pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
-    let folded = beside(in_memory(folded(f)));
+    let folded = beside(in_memory(folded_by_index(f)));
     let f = &folded.f;
     let mut known = Known::of(f, &folded.constants)?;
     let regions = match shared {
@@ -2913,9 +2913,16 @@ impl Making<'_> {
                 self.used(*x);
             }
             Op::Select(c, x, y) => self.select(v, *c, *x, *y)?,
-            Op::Load(ty, at, on) => {
-                let from = Mem::at(self.reg(*at)?, *on);
-                self.used(*at);
+            Op::Load(ty, ..) | Op::LoadBy(ty, ..) => {
+                let from = match op {
+                    Op::LoadBy(_, at, index, on) => self.by_index(*at, *index, *on)?,
+                    Op::Load(_, at, on) => {
+                        let from = Mem::at(self.reg(*at)?, *on);
+                        self.used(*at);
+                        from
+                    }
+                    _ => return Err("a read of another kind".to_string()),
+                };
                 if self.is_left(op, v, after) {
                     self.unread = Some(Unread { v, at: from });
                     self.wanted = None;
@@ -2982,6 +2989,20 @@ impl Making<'_> {
         Ok(())
     }
 
+    /// The word that lies `on` bytes and eight times `index` behind `at`. Both are used by it,
+    /// and their registers are held for the instruction in hand.
+    fn by_index(&mut self, at: Value, index: Value, on: i32) -> Result<Mem, Defect> {
+        let base = self.reg(at)?;
+        let by = self.reg(index)?;
+        self.used(at);
+        self.used(index);
+        Ok(Mem {
+            base,
+            index: Some((by, 3)),
+            disp: on,
+        })
+    }
+
     /// Where a value is that is written to memory: a register or a constant.
     fn in_hand(&mut self, v: Value) -> Result<Place, Defect> {
         match self.place(v)? {
@@ -3021,6 +3042,21 @@ impl Making<'_> {
                 }
             }
             IntImmOp::Mul => {
+                if let (2, Place::Reg(base), false) = (n, self.place(x)?, self.is_last(x)) {
+                    self.hold(base.0);
+                    self.used(x);
+                    let to = self.target()?;
+                    let index = Some((base, 0));
+                    self.asm.lea(
+                        to,
+                        Mem {
+                            base,
+                            index,
+                            disp: 0,
+                        },
+                    );
+                    return Ok(to);
+                }
                 if n > 0 && n.count_ones() == 1 {
                     let to = self.take(x)?;
                     if n > 1 {
