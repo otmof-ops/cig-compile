@@ -24,9 +24,14 @@ impl Walk<'_> {
         }
         let mut writes: BTreeMap<u32, Kinds> = BTreeMap::new();
         let mut reads: BTreeSet<u32> = BTreeSet::new();
+        // The registers that a turn makes something for.
+        let mut anew: BTreeSet<u32> = BTreeSet::new();
         if turns {
             for d in self.turn(pc) {
                 let its = typed::writes(d);
+                if makes_one(d) {
+                    anew.insert(d.a);
+                }
                 for (r, _) in its.regs {
                     let all = writes.entry(r).or_default();
                     *all = all.or(written_by(self.g, d, r));
@@ -37,11 +42,24 @@ impl Walk<'_> {
                 reads.extend(typed::reads(d, self.g.f));
             }
         }
+        // What nobody has looked at yet lies in the frame, and some of it is a constant that
+        // the bytecode loaded in front of the loop.
+        let unseen = |way: &&Way| way.picture.regs.iter().any(|reg| reg.what == What::Unseen);
+        let loaded = match turns && own.iter().any(unseen) {
+            true => self.loaded_before(pc),
+            false => loaded::Known::new(),
+        };
         // Registers that hold the same value have one variable. It is of one kind, the
         // first one's, whatever the guesses say of the others.
         let mut same: Vec<(What, What, Kept)> = Vec::new();
         let mut regs = Vec::with_capacity(self.picture.regs.len());
+        // The registers that nobody reads, and whose places may own something.
+        let mut left: Vec<(u32, bool)> = Vec::new();
         for r in 0..self.picture.regs.len() as u32 {
+            if self.is_shared(r) {
+                regs.push((Reg::found(Kinds::ANY), Kept::Frame));
+                continue;
+            }
             let all = || own.iter().map(|way| way.picture.regs[r as usize]);
             let first = own[0].picture.regs[r as usize];
             let is_written = writes.contains_key(&r);
@@ -51,9 +69,17 @@ impl Walk<'_> {
             // others don't have.
             let owns = own.iter().any(|way| way.picture.regs[r as usize].owns);
             if !self.is_live(pc, r) {
+                // What all of them know to lie there stays, and lies there still.
+                let same = |reg: Reg| (reg.what, reg.stored) == (first.what, first.stored);
+                if !apart && first.owns && !first.is_left() && all().all(same) {
+                    regs.push((first, Kept::Same));
+                    continue;
+                }
                 let later = is_written && (written == Kinds::default() || may_own(written));
-                let owns = owns || later;
-                regs.push((Reg { owns, ..Reg::DEAD }, Kept::Frame));
+                if owns || later {
+                    left.push((r, later));
+                }
+                regs.push((Reg::DEAD, Kept::Frame));
                 continue;
             }
             let one = all().all(|reg| reg.what == first.what);
@@ -61,11 +87,18 @@ impl Walk<'_> {
             let constant = match first.what {
                 What::Null => true,
                 What::Int(v) | What::Bool(v) | What::Float(v) => self.is_everywhere(v),
+                What::Block(value::STR, v) => self.is_everywhere(v),
                 _ => false,
             };
             let zero = crate::ir::value(0);
             let looked_at = !turns || reads.contains(&r) || is_written;
-            let (what, kept) = if steady && (constant || !apart && first.what != What::Unseen) {
+            let loaded = match steady && first.what == What::Unseen && looked_at {
+                true => loaded.get(&r).and_then(|what| self.made_before(*what)),
+                false => None,
+            };
+            let (what, kept) = if let Some(what) = loaded {
+                (what, Kept::Same)
+            } else if steady && (constant || !apart && first.what != What::Unseen) {
                 (first.what, Kept::Same)
             } else if steady
                 && first.what == What::Unseen
@@ -132,6 +165,34 @@ impl Walk<'_> {
             };
             regs.push((reg, kept));
         }
+        // Each way lets go of what it has left there. But not where a register that is read
+        // may have been lent it, or something from inside of it: that would need a holder
+        // of its own then. What a loop's turns lend nobody knows yet. And where a way that
+        // is often taken doesn't know what it has there, it would have to look each time.
+        //
+        // What a loop makes anew in each turn waits for the next one to come to its place.
+        // The runtime has room for that one at hand then. If all that a turn made went at
+        // its end, it would come and go in heaps, which costs a heap more.
+        let lent = turns && regs.iter().any(|(reg, _): &(Reg, Kept)| reg.is_lent());
+        for (r, later) in left {
+            let is_left = |way: &&Way| way.picture.regs[r as usize].is_left();
+            let lends = |way: &Way| self.lends(&way.picture, pc, r);
+            let stays = lent || anew.contains(&r);
+            if stays || own.iter().any(is_left) || ways.iter().any(lends) {
+                let mostly = |way: &&Way| {
+                    let reg = way.picture.regs[r as usize];
+                    reg.owns && !reg.is_seldom_left() && !b.is_cold_block(way.block)
+                };
+                let likely = match later || own.iter().any(mostly) {
+                    true => Kinds::ANY,
+                    false => Kinds::NULL,
+                };
+                regs[r as usize].0 = Reg {
+                    likely,
+                    ..Reg::LEFT
+                };
+            }
+        }
         let nest = own[0].picture.nest;
         let same = own.iter().all(|way| way.picture.nest.is == nest.is);
         let same = same && !(turns && nest.is.is_some_and(|n| self.is_deeper_later(pc, n)));
@@ -145,6 +206,8 @@ impl Walk<'_> {
             ups: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            letters: Vec::new(),
+            anew,
             nest: match nest.is.filter(|_| same) {
                 Some(n) => Nest {
                     is: Some(n),
@@ -158,6 +221,8 @@ impl Walk<'_> {
         };
         if turns {
             self.keep_known(b, pc, &own, &writes, &mut head);
+        } else {
+            head.letters = self.known_letters(b, ways, &head.regs);
         }
         if apart {
             return head;
@@ -206,6 +271,36 @@ impl Walk<'_> {
         head
     }
 
+    /// Whether a register that is read from `pc` on may be lent what lies in the place of
+    /// `r`, or something from inside of it.
+    pub(super) fn lends(&self, picture: &Picture, pc: u32, r: u32) -> bool {
+        let mut read = (0u32..).zip(&picture.regs);
+        read.any(|(q, reg)| reg.is_lent() && self.is_live(pc, q) && picture.may_go_from(r, q))
+    }
+
+    /// The registers whose variable gets a character from every way, each with its byte known
+    /// ([`Head::letters`]).
+    fn known_letters(
+        &self,
+        b: &mut Builder,
+        ways: &[Way],
+        regs: &[(Reg, Kept)],
+    ) -> Vec<(u32, Variable, bool)> {
+        let mut all = Vec::new();
+        for (r, (_, kept)) in regs.iter().enumerate() {
+            let byte = |way: &Way| match way.picture.regs[r].what {
+                What::Block(value::STR, text) => self.knows_byte(text),
+                _ => None,
+            };
+            let known: Option<Vec<bool>> = ways.iter().map(byte).collect();
+            if let (Kept::One(_), Some(sure)) = (kept, known) {
+                let byte = b.declare_var(types::I64);
+                all.push((r as u32, byte, sure.iter().all(|is| *is)));
+            }
+        }
+        all
+    }
+
     /// What a field holds behind two ways, on which it is `one` and `other`. If that is the
     /// same value, and only one way asked for its kind, it is the value as it was before
     /// anybody asked: without it the next one to read the field would need the place where
@@ -250,8 +345,18 @@ impl Walk<'_> {
         writes: &BTreeMap<u32, Kinds>,
         head: &mut Head,
     ) {
-        // Whoever runs in between may change what is known.
-        if self.turn(pc).any(|d| may_run_others(self.g.f, d)) {
+        // Whoever runs in between may change what is known. This is about the price alone: a
+        // way back into the loop reads anew what it has forgotten. `x.len()` runs somebody
+        // where `x` is known to be a map, and seldom is it one.
+        let of_a_map = |r: u32, pc: u32| {
+            let is = self.starts(pc, r);
+            is != Kinds::ANY && is.may_be(Kinds::MAP)
+        };
+        let runs = |d: &DecodedInstr| {
+            let of = length_of(self.g.f, d);
+            may_run_others(self.g.f, d) && of.is_none_or(|r| of_a_map(r, d.pc))
+        };
+        if self.turn(pc).any(runs) {
             return;
         }
         // The fields that the loop has something to do with, and the ones it
@@ -440,9 +545,18 @@ impl Walk<'_> {
                         ),
                         _ => (v, None),
                     };
-                    if want.what != What::Null {
-                        let known = known.ok_or("ways that bring different values")?;
-                        let other = b.ins().icmp_imm_s(IntCC::NotEqual, is, known);
+                    let other = match want.what {
+                        What::Null => None,
+                        // One of the program's texts is always the same block.
+                        What::Block(value::STR, text) => {
+                            Some(b.ins().icmp(IntCC::NotEqual, v, text))
+                        }
+                        _ => {
+                            let known = known.ok_or("ways that bring different values")?;
+                            Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
+                        }
+                    };
+                    if let Some(other) = other {
                         self.leave_if(b, other, pc, true);
                     }
                 }
@@ -462,6 +576,29 @@ impl Walk<'_> {
                 return Self::brings_nothing(b, head);
             }
         }
+        if !b.is_cold() {
+            // What this way knows to lie where nobody reads it goes here, also where another
+            // way may have left something: whoever asks that place then seldom finds any.
+            // But what a loop makes anew waits.
+            let regs = (0u32..).zip(&head.regs).zip(&self.picture.regs);
+            let known = regs.filter(|((r, (want, _)), now)| {
+                want.what == What::Dead
+                    && now.owns
+                    && !now.is_left()
+                    && !head.anew.contains(r)
+                    && !self.lends(&self.picture, pc, *r)
+            });
+            let known = known.map(|((r, _), _)| r).collect();
+            self.lie_empty(b, pc, known);
+        }
+        for (r, var, _) in &head.letters {
+            let byte = match self.picture.regs[*r as usize].what {
+                What::Block(value::STR, text) => self.byte_of(b, text),
+                _ => None,
+            };
+            let (byte, _) = byte.ok_or("a character whose byte a way lost")?;
+            gives.push((*var, byte));
+        }
         let owner = |w: &Self, r: u32| {
             let wants = head.regs.get(r as usize).is_none_or(|(want, _)| want.owns);
             !wants && w.picture.regs[r as usize].owns
@@ -473,11 +610,7 @@ impl Walk<'_> {
             // One question for all.
             self.clean(b, all);
         } else {
-            for r in all {
-                if owner(self, r) {
-                    self.let_go_of(b, pc, r);
-                }
-            }
+            self.lie_empty(b, pc, all);
             // Whoever got a holder by that has one that `head` knows nothing of.
             if let Some(r) = (0..head.regs.len() as u32).find(|r| owner(self, *r)) {
                 return Err(format!("R{r} has a holder at {pc} that nobody knows of"));
@@ -613,6 +746,7 @@ impl Walk<'_> {
         for asked in &head.asked {
             all.extend([(asked.first, ADDRESS), (asked.other, types::I64)]);
         }
+        all.extend(head.letters.iter().map(|(_, var, _)| (*var, types::I64)));
         for known in &head.known {
             all.push((known.at, ADDRESS));
             let tag = known.holds.tag().unwrap_or(value::INT);
@@ -675,6 +809,12 @@ impl Walk<'_> {
             };
             self.picture.regs[r] = reg;
         }
+        for (r, var, sure) in &head.letters {
+            if let What::Block(value::STR, text) = self.picture.regs[*r as usize].what {
+                let byte = value(b, *var);
+                self.letters.insert(text.index(), (byte, *sure));
+            }
+        }
         (self.picture.ahead, self.picture.nest) = (0, head.nest);
         self.picture.is_over = false;
         self.picture.maps = head.maps.clone();
@@ -736,6 +876,8 @@ impl Walk<'_> {
     /// several ways have come together: the back end keeps no other value in a
     /// register over that.
     pub(super) fn read_anew(&mut self, b: &mut Builder) {
+        let byte = |reg: &Reg| self.letters.get(&payload(reg.what)?.index()).copied();
+        let bytes: Vec<Option<(Value, bool)>> = self.picture.regs.iter().map(byte).collect();
         let mut read: BTreeMap<usize, Value> = BTreeMap::new();
         let vars = &mut self.vars;
         let mut anew = |b: &mut Builder, v: &mut Value| {
@@ -791,6 +933,13 @@ impl Walk<'_> {
         }
         for up in &mut self.picture.ups {
             anew(b, &mut up.at);
+        }
+        // A character's byte is known by the number of its value, which is another one now.
+        for (reg, known) in self.picture.regs.iter().zip(bytes) {
+            if let (Some(text), Some((mut byte, sure))) = (payload(reg.what), known) {
+                anew(b, &mut byte);
+                self.letters.insert(text.index(), (byte, sure));
+            }
         }
     }
 }

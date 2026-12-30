@@ -38,6 +38,10 @@ impl Walk<'_> {
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
         b.ins().return_(&[bits]);
         let all = 0..self.g.flow.reg_count;
+        let own = match self.g.one {
+            Some(one) => one.own_registers(),
+            None => self.g.flow.reg_count,
+        };
         self.unseen = true;
         for (pc, landing) in self.g.plan.resumes.iter().zip(&landings) {
             if door.is_some() {
@@ -50,6 +54,14 @@ impl Walk<'_> {
             b.def_var(self.steps, steps);
             let none = b.ins().iconst(ADDRESS, 0);
             b.def_var(self.closure, none);
+            // The VM leaves what it had in registers that nobody reads again. Where the
+            // function begins that is an argument alone, and those of calls in place
+            // have nothing.
+            let had = match *pc {
+                0 => u32::from(self.g.f.arity),
+                _ => own,
+            };
+            self.clean(b, (0..had).filter(|r| !self.is_live(*pc, *r)).collect());
             for r in all.clone() {
                 self.picture.regs[r as usize] = match self.is_live(*pc, r) {
                     true => Reg::found(self.starts(*pc, r)),
@@ -87,8 +99,8 @@ impl Walk<'_> {
         }
         let none = b.ins().iconst(types::I32, 0);
         b.ins().store(none, params[0], CTX_NEST);
+        // Whoever was called there before has left nothing.
         let arity = u32::from(self.g.f.arity);
-        self.clean(b, (arity..door.own_registers()).collect());
         for r in all {
             self.picture.regs[r as usize] = match r {
                 _ if r < arity => Reg::found(self.g.reach.parameter(self.g.func, r)),
@@ -110,9 +122,29 @@ impl Walk<'_> {
     /// Nothing that owns memory lies in the places of these registers after this,
     /// which nobody reads: one question for all.
     pub(super) fn clean(&mut self, b: &mut Builder, regs: Vec<u32>) {
+        let cold = b.is_cold();
+        self.where_any_owns(b, &regs, |w, b| {
+            if cold {
+                w.give_up(b, &regs);
+            } else {
+                for r in &regs {
+                    w.let_lie_go(b, *r);
+                }
+            }
+        });
+    }
+
+    /// Where something that owns memory lies in the place of any of these registers,
+    /// `then` runs, in a block that seldom does. One question for all of them.
+    pub(super) fn where_any_owns(
+        &mut self,
+        b: &mut Builder,
+        regs: &[u32],
+        then: impl FnOnce(&mut Self, &mut Builder),
+    ) {
         let frame = b.use_var(self.frame);
         let mut all: Option<Value> = None;
-        for r in &regs {
+        for r in regs {
             let tag = b.ins().load(types::I8, frame, Self::slot(*r) + TAG);
             all = Some(match all {
                 None => tag,
@@ -132,19 +164,7 @@ impl Walk<'_> {
         }
         b.ins().brif(owns, aside, on);
         b.switch_to_block(aside);
-        if cold {
-            // One call for each run of them: that's the least code.
-            let mut left = &regs[..];
-            while let Some(first) = left.first().copied() {
-                let n = (first..).zip(left).take_while(|(r, x)| r == *x).count();
-                self.gives_up(b, (first, n as u32), false);
-                left = left.get(n..).unwrap_or_default();
-            }
-        } else {
-            for r in regs {
-                self.let_lie_go(b, r);
-            }
-        }
+        then(self, b);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
     }
@@ -250,8 +270,18 @@ impl Walk<'_> {
         Kinds::default()
     }
 
-    /// Whether anybody reads register `r` from `pc` on, before it is written.
+    /// Whether anybody reads register `r` from `pc` on, before it is written. One that may
+    /// carry a cell is always read ([`Walk::is_shared`]).
     pub(super) fn is_live(&self, pc: u32, r: u32) -> bool {
-        r < self.g.flow.reg_count && (self.g.live.before(pc, r) || self.due.contains(&(pc, r)))
+        let is_read = self.g.live.before(pc, r) || self.due.contains(&(pc, r));
+        r < self.g.flow.reg_count && (is_read || self.is_shared(r))
+    }
+
+    /// Whether register `r` may carry a cell: a variable that the function shares with one
+    /// inside it. The interpreter runs whatever names such a register, and knows whether the
+    /// value lies in its place or in the cell. So for machine code there is something in the
+    /// place all through the function that it never looks at, writes or lets go of.
+    pub(super) fn is_shared(&self, r: u32) -> bool {
+        self.g.flow.cells.contains(&r)
     }
 }

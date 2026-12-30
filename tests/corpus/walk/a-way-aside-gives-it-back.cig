@@ -1,0 +1,43 @@
+# A small function that is written where it is called is lent its arguments: they stay where its caller has them. The
+# runtime looks for them in the function's own registers. So where it has to compare what are no numbers, a way aside puts
+# them there first, and comes back. From there on those registers have something that the hot way never put there, and
+# whoever comes to them next has to let go of it. Here the arguments are maps that were just made, and the calls end in an
+# error now and then. What is lost, the runtime of the tests counts.
+
+pull under(x, m) {
+  if x < x { snuff 0.5 }
+}
+pull adds(v, m) {
+  m.b = v
+  m.b += m.a
+}
+pull work(l, m, n) {
+  roll t = 0
+  roll v = null
+  for i in 0..n {
+    v = [under(t - 2.0, {a: l[0], b: t, l: [0]}), i]
+    t = under(3, m)
+    v = adds(0, m)
+  }
+}
+for k in 0..20 {
+  try { work([7], {a: 0, b: 3}, 3) } ashtray e { exhale e.message }
+  try { work([3], {a: 0.5, b: "b"}, 28) } ashtray e { exhale e.message }
+}
+
+# The same with a text that is compared with another, and with nothing that goes wrong.
+pull first(a, b) {
+  if a < b { snuff a }
+  snuff b
+}
+pull sorted(n) {
+  roll least = "zz"
+  roll all = []
+  for i in 0..n {
+    least = first("${n - i}", least)
+    if i % 7 == 0 { all.push(first([i][0], len(all))) }
+    if i % 50 == 0 { least = "zz" }
+  }
+  snuff [least, all]
+}
+exhale sorted(120)

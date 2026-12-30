@@ -143,9 +143,11 @@ impl Walk<'_> {
                 self.broken = Some(format!("what R{} lent is gone at {pc}", lent.from));
                 continue;
             }
-            self.picture.regs[lent.to as usize] = Reg {
+            let to = &mut self.picture.regs[lent.to as usize];
+            *to = Reg {
                 what,
                 stored: false,
+                owns: to.owns,
                 ..Reg::DEAD
             };
             self.store(b, pc, lent.to);
@@ -171,10 +173,10 @@ impl Walk<'_> {
         b.ins().return_(&[stop]);
     }
 
-    /// Nobody reads them any more.
+    /// Nobody reads them any more, and what each was given lies in its place still.
     pub(super) fn took_back(&mut self, given: &[crate::splice::Lent]) {
         for lent in given {
-            self.picture.regs[lent.to as usize] = Reg::DEAD;
+            self.picture.regs[lent.to as usize] = Reg::LEFT;
         }
     }
 
@@ -233,19 +235,34 @@ impl Walk<'_> {
                 self.has_another(r);
                 self.picture.regs[r as usize] = match self.is_live(at, r) {
                     true => Reg::found(self.starts_at(at, r, d)),
-                    false => Reg::DEAD,
+                    false => Reg {
+                        likely: written_by(self.g, d, r),
+                        ..Reg::LEFT
+                    },
                 };
             }
-            // Each function that ran left what it had in its registers. They lie above
-            // the calling one's own, where calls in place have theirs.
-            let own = self.g.one.and_then(|one| one.registers_at(d.pc));
-            let own = own.filter(|_| may_run_others(self.g.f, d));
-            let above = its.above.into_iter().chain(own).min();
-            for r in above.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
+            // A function that was called has its registers above the call, and leaves
+            // nothing in those of the one that called it, whoever ran it. Of the ones
+            // above them, where calls in place have theirs, nobody knows that, and of
+            // several instructions not whether the call was among those that ran.
+            let end = self.g.one.and_then(|one| one.registers_at(d.pc));
+            let is_sure = |r: u32| own.len() == 1 && end.is_none_or(|end| r < end);
+            for r in its.above.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
                 self.has_another(r);
                 self.picture.regs[r as usize] = match self.is_live(at, r) {
                     true => Reg::found(Kinds::ANY),
-                    false => Reg::DEAD,
+                    false if is_sure(r) => Reg::DEAD,
+                    false => self.picture.regs[r as usize].or_another(),
+                };
+            }
+            // A map's function that the runtime calls has them above the calling one's
+            // own. It is not said here whether one was called.
+            let own = end.filter(|_| its.above.is_none() && may_run_others(self.g.f, d));
+            for r in own.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
+                self.has_another(r);
+                self.picture.regs[r as usize] = match self.is_live(at, r) {
+                    true => Reg::found(Kinds::ANY),
+                    false => self.picture.regs[r as usize].or_another(),
                 };
             }
         }
@@ -353,14 +370,24 @@ impl Walk<'_> {
         };
         self.has_what_they_read(pc, next);
         let own = self.says_where(b, pc);
-        let own = b.ins().iconst(types::I32, i64::from(own));
-        let done = self.helper(b, which, self.one_sig, &[own]);
+        let at = b.ins().iconst(types::I32, i64::from(own));
+        let done = self.helper(b, which, self.one_sig, &[at]);
         let (on, not) = (b.create_block(), b.create_block());
         b.set_cold_block(not);
         let ran = b.ins().icmp_imm_s(IntCC::Equal, done, 1);
         b.ins().brif(ran, on, not);
-        // What it does not run that way the interpreter does, or it has an error.
+        // It ran and has an error. Nobody runs it again: what it did, it did.
         b.switch_to_block(not);
+        let (raised, run) = (b.create_block(), b.create_block());
+        b.set_cold_block(raised);
+        b.set_cold_block(run);
+        let two = b.ins().icmp_imm_s(IntCC::Equal, done, 2);
+        b.ins().brif(two, raised, run);
+        b.switch_to_block(raised);
+        let bits = b.ins().iconst(types::I64, Stop::Raised(own).bits() as i64);
+        self.stops_there(b, pc, &given, bits);
+        // What it does not run that way the interpreter does.
+        b.switch_to_block(run);
         let stop = self.run(b, pc, next);
         self.goes_on(b, stop, (pc, next), &given, on, |_, _| {});
         self.took_back(&given);

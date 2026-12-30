@@ -1,0 +1,25 @@
+loop	cycles_plan	cycles_every	cycles_none	instructions_plan	instructions_every	instructions_none	same
+bare, ints	2.4	1.8	16.4	18.0	14.0	115.0	yes
+gone list 0, ints	54.5	34.9	54.7	367.0	237.1	367.1	yes
+gone map 0, ints	59.8	37.8	60.5	395.5	260.7	395.6	yes
+gone list 1, ints	85.7	51.3	84.5	542.4	315.5	542.4	yes
+gone map 1, ints	92.1	54.9	92.2	560.9	346.0	560.9	yes
+gone list 2, ints	96.1	51.6	96.5	579.9	334.0	579.9	yes
+gone map 2, ints	96.1	56.4	96.0	605.4	364.6	605.5	yes
+gone list 4, ints	110.3	59.7	110.7	654.6	370.8	654.7	yes
+gone map 4, ints	112.1	64.2	110.1	694.3	401.6	694.4	yes
+gone list 8, ints	143.4	79.1	143.0	804.4	444.5	804.4	yes
+gone map 8, ints	145.6	81.5	142.0	872.1	475.3	872.2	yes
+gone list 16, ints	238.3	135.4	237.8	1104.0	591.6	1104.0	yes
+gone map 16, ints	257.5	146.1	259.3	1228.1	622.7	1228.2	yes
+gone list 32, ints	317.0	175.9	315.9	1701.9	886.0	1702.0	yes
+gone map 32, ints	359.7	183.1	354.8	1939.8	918.9	1939.8	yes
+gone repeat 8, ints	299.8	99.1	300.7	1594.7	648.5	1594.8	yes
+kept list 0, ints	54.2	35.4	54.3	367.0	237.1	367.1	yes
+kept map 0, ints	60.5	37.5	59.5	395.5	260.7	395.6	yes
+kept list 1, ints	83.7	49.3	83.9	542.4	315.5	542.4	yes
+kept map 1, ints	90.7	54.5	91.5	560.9	349.0	561.0	yes
+kept list 8, ints	143.2	77.6	144.3	804.4	444.5	804.4	yes
+kept map 8, ints	147.6	81.4	142.3	872.1	478.3	872.2	yes
+kept list 32, ints	315.9	175.2	316.3	1702.0	886.1	1702.0	yes
+kept map 32, ints	360.2	181.5	360.6	1939.8	922.0	1939.9	yes

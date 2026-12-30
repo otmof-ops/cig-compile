@@ -1,0 +1,115 @@
+# A map may have a function of its own under the name of any method, `len` too, and that function
+# may change whatever the one that calls it has read already: the map itself, another map, a list,
+# a shared variable. Whoever goes on with what it knew before reads what isn't there any more.
+stick held = []
+
+pull puts_another() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 5]
+  snuff 7
+}
+
+pull makes_it_longer() {
+  stick o = held[0]
+  o.n = [o.n[0] + 2]
+  o["k${len(o)}"] = 1
+  snuff 8
+}
+
+# The map is known to be one: its fields were read.
+pull known(o) {
+  roll a = len(o.n)
+  a += o.len()
+  snuff a * 100 + len(o.n) * 10 + o.n[0]
+}
+
+# Nobody knows what it is.
+pull whatever(o) { snuff o.len() }
+
+pull unknown(o, x) {
+  roll a = len(o.n)
+  a += whatever(x)
+  snuff a * 100 + len(o.n) * 10 + o.n[0]
+}
+
+# In a loop that keeps what it read in front of it.
+pull in_a_loop(o, turns) {
+  roll s = 0
+  for i in 0..turns {
+    s += len(o.n) + o.n[0]
+    if i % 3 == 0 { s += o.len() }
+    o.n = [i]
+  }
+  snuff s
+}
+
+# It writes behind the call what the call has put elsewhere.
+pull writes_behind(o) {
+  roll a = len(o.n)
+  a += o.len()
+  o.n = [3]
+  snuff a + len(o.n)
+}
+
+# Lists and texts beside it, whose length is a load.
+pull mixed(all) {
+  roll s = 0
+  for x in all { s += x.len() }
+  snuff s
+}
+
+# The function changes the variable of the one that calls it, through what they share.
+pull shares(turns) {
+  roll xs = [1, 2, 3]
+  stick o = {len: pack() { xs = [xs.len()]; snuff 10 }, n: 1}
+  roll s = 0
+  for i in 0..turns {
+    s += xs.len() * 100 + o.len() + xs.len()
+    xs = [i, i, i, i]
+  }
+  snuff s
+}
+
+# And one that has none of its own: the map's size.
+pull own_size(turns) {
+  stick o = {a: 1, b: 2}
+  roll s = 0
+  for i in 0..turns { s += o.len() }
+  snuff s
+}
+
+for own in [puts_another, makes_it_longer] {
+  roll s = 0
+  for i in 0..300 {
+    stick o = {n: [i], len: own}
+    while held.len() > 0 { held.pop() }
+    held.push(o)
+    s += known(o) + unknown(o, o) + unknown(o, [1, 2]) + unknown(o, "three") + in_a_loop(o, 7) + writes_behind(o)
+    if i % 100 == 99 { exhale s, o.n, len(o) }
+  }
+}
+stick own = {len: pack() => 4}
+exhale mixed([[1, 2], "abc", own, [], "", own, {a: 1}].repeat(40)), shares(50), own_size(200)
+for x in [5, null, 1.5, true] {
+  try { exhale whatever(x) } ashtray e { exhale "raised", e.message }
+}
+
+# What it gives is whatever the function gives.
+pull ask(o) {
+  stick n = o.len()
+  snuff n
+}
+pull twice(o, turns) {
+  roll s = 0
+  for i in 0..turns {
+    stick n = o.len()
+    if n == "seven" { s += 7 } else if n == null { s += 1 } else { s += n }
+  }
+  snuff s
+}
+stick word = {len: pack() => "seven"}
+stick none = {len: pack() => null}
+stick half = {len: pack() => 2.5}
+exhale ask(word), ask(none), ask(half), ask({len: pack() => [1, 2]}), ask([1, 2]), ask("abc"), ask({})
+exhale twice(word, 300), twice(none, 300), twice(half, 300), twice([1, 2], 300), twice("four", 300)
+exhale word.len() + "!", half.len() * 2
