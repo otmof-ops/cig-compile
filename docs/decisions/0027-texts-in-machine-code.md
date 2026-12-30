@@ -59,7 +59,7 @@ The row is made when a program first takes a text apart. A program that never do
 
 (Since 30 December 2026.) `"${name}: ${n}"` had the runtime run the one instruction, and for that the frame had to stand, with each part in it. Now the parts that lie in registers go along in registers of the machine's, up to three, lent, and with them the number of the function and of its list of operands (cig-script's decision 0048, interface 18). That list says what stands between them. In a function that is written where it's called the lists have other numbers, and the runtime is told the function's own.
 
-What comes back is a text for certain, which nobody asks again. A text of more parts goes the way it went, and so does `t = "${t}..."`: the runtime makes `t` longer where it lies, and has to have the register for that. @TEXTS@
+What comes back is a text for certain, which nobody asks again. A text of more parts goes the way it went, and so does `t = "${t}..."`: the runtime makes `t` longer where it lies, and has to have the register for that. A loop that does nothing but make a text with one to five parts takes 0.77 to 0.97 of the cycles it took, and 0.88 to 0.97 of the instructions.
 
 **The plan makes nothing for a text's sake.** Most of the time goes into putting the text together, which is the same function either way. A text with one or two parts takes 80 to 94 cycles in machine code and 75 to 94 on the bytecode, and some 50 instructions more. For half a day the plan took it for as good a bargain as `t.contains("x")`. So loops that do little but write a line became machine code, 8% more of it in everyday programs, and nothing ran faster. A loop that throws a text in each turn even took 1.3 times as long: its body was left and entered again each time.
 

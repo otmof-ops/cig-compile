@@ -60,6 +60,7 @@ It has to be the same number. The float of a quotient lies between the same two 
 - **A method is found by what it's called on,** which the runtime looks at. A map may have a function of its own under the name, and a number has no methods. Then nothing is done, and the body returns at the call: the bytecode does it. Where the program puts a function under that name in some map, the call goes the way it went.
 - **An error waits with the runtime.** The body returns with the pc of the call, and the VM finds the place by that.
 - **So a call has one way out.** At first it had three: for an error, for what is done another way, and for a result of a kind that nobody expected. The last two went on in the second version of the block, which had to be made for that. cig-orchestrator's script had 12.5 MB of machine code with it for 7.8, and a start reads all of it: 34.0 million cycles for 24.6. The kind of the result is asked for by whoever reads it.
+- **What it gives.** cig-script's decision 0048 has what one call costs. Of ten everyday scripts, one that counts words takes 0.72 of the cycles, one that reads records with errors in them 0.73, one that fills a page 0.87 and one that reads and writes a table 0.91. One that sums up groups takes 0.93, and the others 0.97 to 1.01. Machine code of the ten is 4.0% larger and cig-orchestrator's 3.5%, since a function that calls builtins may go in place now where it's short ([0031](0031-larger-functions-are-written-in-place.md)). That script starts in 1.02 times the cycles.
 
 ### 6. What a map has under a text is looked for once
 
@@ -72,7 +73,19 @@ It has to be the same number. The float of a quotient lies between the same two 
 - **A map may have a function of its own** under `has`, `get` or `inc`. The runtime looks for it, and the body leaves there. Where the program puts a function under such a name in some map, the call goes the way it went.
 - **No such key is an error,** and the bytecode's to raise.
 
-@KEYS@
+| a loop over the keys of a map, compiled | instructions | cycles |
+|---|---:|---:|
+| `m[k] += i`, a map of 3 keys | 0.40 | 0.34 |
+| the same, 8, 100 and 10,000 keys | 0.40 to 0.41 | 0.27 to 0.44 |
+| `if m.has(k) { m[k] += 1 } else { m[k] = 1 }`, 100 keys | 0.28 | 0.28 |
+| `t += m[k]`, 3 to 10,000 keys | 0.68 to 0.72 | 0.50 to 0.76 |
+| the same with a key that is put together in each turn | 0.91 | 0.90 |
+| `m[k] = i` under a key that is there, 3 to 10,000 keys | 0.80 to 0.86 | 0.55 to 0.81 |
+| an everyday script that reads records with errors in them | 0.77 | 0.75 |
+| one that reads tokens | 0.87 | 0.88 |
+| one that sums up groups | 0.89 | 0.94 |
+
+Machine instructions and cycles in builds as they ship, against the build that has all of this decision but this section. The machine code of these loops is 1.06 to 1.14 as large, that of ten everyday scripts 1.01.
 
 ## What it gives
 

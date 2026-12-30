@@ -70,14 +70,20 @@ project follows semantic versioning.
 - **What a map has under a text is looked for once** (otmof-ops/cig-script#388; decision
   0028, amended). `if m.has(k) { m[k] += 1 }` looked for the key three times, and had a
   frame stand for each. Now the runtime says where the value lies, and machine code reads
-  and writes it there, `m.get(k)` and `m.inc(k)` as well. @KEYS@
+  and writes it there, `m.get(k)` and `m.inc(k)` as well. A loop that does this for 100 keys
+  takes 0.28 of the cycles it took, one with `m[k] += 1` 0.27 to 0.44, and one that only
+  reads 0.50 to 0.76. An everyday script that reads records with errors in them takes 0.75,
+  one that reads tokens 0.88.
 - **A builtin that looks at nothing but its arguments needs no frame**
   (otmof-ops/cig-script#388; decision 0028, amended). `t.slice(0, 3)`, `m.has(k)`,
   `counts.inc(w)`, `str(x)`: machine code had the interpreter run each such call, and
   stood a frame up for it. Now it calls the builtin with the values as it has them. A text
   in quotes with up to three parts that aren't constants, `"${name}: ${n}"`, is put together
   the same way (decision 0027, amended).
-  @ALONE@
+  `t.contains("x")` takes 35 cycles where it took 64, and 37 where it took 136, in a function
+  that machine code calls. Everyday scripts that count words and that read records with
+  errors in them take 0.74 and 0.73 of the cycles, one that fills a page 0.82. The machine
+  code of ten such scripts is 7% larger.
 - **What a text comes before is machine code's to say beside one of the program's**
   (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was
   the interpreter's, 170 instructions for each half, where `if c >= "0"` was not. And
