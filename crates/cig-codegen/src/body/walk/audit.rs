@@ -51,7 +51,8 @@ impl Walk<'_> {
         if self.g.audits {
             let word = self.word_of(b, block);
             let shape = self.bare_shape(b, word);
-            let plain = b.ins().icmp(IntCC::Equal, word, shape);
+            let bare = b.ins().ireduce(types::I32, shape);
+            let plain = b.ins().icmp(IntCC::Equal, word, bare);
             let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
             let behind = b.ins().iadd_imm_s(block, i64::from(VALUES));
             let elsewhere = b.ins().icmp(IntCC::NotEqual, first, behind);
@@ -75,6 +76,17 @@ impl Walk<'_> {
             let at = b.ins().iadd(row, far);
             let kept = b.ins().load(types::I64, at, 0);
             let other = b.ins().icmp(IntCC::NotEqual, kept, text);
+            self.is_so(b, other);
+        }
+    }
+
+    /// A register's cell is asked for once, and the register keeps it until an instruction
+    /// gives it another. In a build that audits, `at` is held to be where the value of the
+    /// cell `up` lies.
+    pub(super) fn is_its_cell(&mut self, b: &mut Builder, up: u32, at: Value) {
+        if self.g.audits {
+            let now = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
+            let other = b.ins().icmp(IntCC::NotEqual, now, at);
             self.is_so(b, other);
         }
     }
@@ -154,6 +166,16 @@ impl Walk<'_> {
                 let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
                 says(b, none);
             }
+        }
+        for tag in self.picture.numbers.clone() {
+            let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+            let none = b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, from, 2);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
         }
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
