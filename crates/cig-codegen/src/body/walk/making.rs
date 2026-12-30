@@ -14,6 +14,9 @@
 //! somebody may have changed it.
 
 use super::*;
+use crate::alone;
+use cig_native::layout::BUILTIN_TAKES;
+use cigscript::stdlib::Alone;
 
 /// A literal with more values than this is the runtime's to make: a map with a shape has
 /// no more keys.
@@ -45,7 +48,181 @@ const _: () = assert!(MOST <= cigscript::shape::RECORD && MOST <= block::OWN);
 /// many items.
 const AT_ONCE: usize = 1024;
 
+/// The blocks of texts are so many bytes long, or a multiple of that
+/// ([`cig_native::text`]).
+const APART: i64 = 16;
+
 impl Walk<'_> {
+    /// `s = s + more` of two texts, where the register's place is all that holds `s`: nobody
+    /// can tell then that the longer one isn't a new text, and it's made longer where it lies.
+    /// Its block goes on to the next multiple of [`APART`] at the least. So a text that ends
+    /// within that is put behind it.
+    ///
+    /// Where somebody else holds `s` too, and where there's no room, it's the runtime's, which
+    /// knows better how long a block is ([`Walk::longer`]).
+    pub(super) fn grows(&mut self, b: &mut Builder, d: &DecodedInstr, more: Of) -> Made<()> {
+        let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
+        let text = self.a_text_or_an_error(b, pc, Of::Reg(r))?;
+        let more = self.a_text_or_an_error(b, pc, more)?;
+        let (What::Block(_, text), What::Block(_, more)) = (text, more) else {
+            return Err("a text that is none".to_string());
+        };
+        let reg = self.picture.regs[r as usize];
+        let is_at_home = reg.stored && reg.owns;
+        if !is_at_home || b.is_cold() || !self.is_live(next, r) {
+            return self.by_the_runtime(b, d);
+        }
+        // Whoever was lent this one keeps what it was.
+        self.hold_what_is_lent(b, (pc, next), By::Place(r), None);
+        let gives = b.declare_var(types::I64);
+        let [alone, fits, miss, on] = [(); 4].map(|()| b.create_block());
+        let holders = b.ins().load(types::I64, text, COUNT);
+        let is_alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+        b.ins().brif(is_alone, alone, miss);
+        b.switch_to_block(alone);
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let had = b.ins().ushr_imm_u(said, 1);
+        // (The bytes of a text begin at a multiple of [`APART`].)
+        let less = b.ins().ineg(had);
+        let within = b.ins().iconst(types::I64, APART - 1);
+        let room = b.ins().band(less, within);
+        let one = self.byte_of(b, more).filter(|(_, is_one)| *is_one);
+        let k = self.texts.get(&more.index()).copied();
+        let known = texts::known_text(self.g.f, k).filter(|text| text.is_ascii());
+        let known = known.filter(|text| (1..APART).contains(&(text.len() as i64)));
+        let longer = match (one, known) {
+            (Some((byte, _)), _) => {
+                let is = b.ins().icmp_imm_s(IntCC::NotEqual, room, 0);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                let byte = b.ins().ireduce(types::I8, byte);
+                b.ins().store(byte, at, texts::BYTES);
+                b.ins().iadd_imm_s(said, 1 << 1)
+            }
+            (_, Some(known)) => {
+                let len = known.len() as i64;
+                let is = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, len);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::puts(b, at, known.as_bytes());
+                b.ins().iadd_imm_s(said, len << 1)
+            }
+            _ => {
+                let theirs = b.ins().load(types::I64, more, texts::SAID);
+                let len = b.ins().ushr_imm_u(theirs, 1);
+                // One of nothing is the runtime's too.
+                let before = b.ins().iadd_imm_s(len, -1);
+                let is = b.ins().icmp(IntCC::UnsignedLessThan, before, room);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::copies(b, more, at, len);
+                // Of one byte a character where both are.
+                let both = b.ins().band(said, theirs);
+                let bit = b.ins().iconst(types::I64, texts::ONE_BYTE);
+                let both = b.ins().band(both, bit);
+                let all = b.ins().iadd(had, len);
+                let all = b.ins().iadd(all, all);
+                b.ins().bor(all, both)
+            }
+        };
+        b.ins().store(longer, text, texts::SAID);
+        b.def_var(gives, text);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(miss);
+        let by = Alone::TEXT_OF_ALL.behind_another().ok_or("no text")?;
+        let made = self.longer(
+            b,
+            pc,
+            r,
+            by.number(),
+            &[text, more].map(|of| What::Block(value::STR, of)),
+        );
+        b.def_var(gives, made);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.read_anew(b);
+        self.has_a_text(b.use_var(gives), r);
+        Ok(())
+    }
+
+    /// `s += "${a}: ${b}"`: the text that `d` puts together goes behind `s` at once, and no text
+    /// is made of it between. That's two instructions of the bytecode, and the second one has
+    /// nothing left to do ([`Walk::passed`]). False with nothing made where that isn't so: where
+    /// somebody reads that text again, `s` is none for certain or doesn't lie in its place, or
+    /// there are more parts than fit into the machine's registers beside it.
+    pub(super) fn goes_behind(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<bool> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let sum = self.g.code.get(next as usize).and_then(Option::as_ref);
+        let Some(sum) = sum.filter(|sum| {
+            let is_one = (sum.op, sum.b_u, sum.c) == (Op::ADD, sum.a, d.a);
+            is_one && sum.a != d.a && self.is_right_behind(pc, next)
+        }) else {
+            return Ok(false);
+        };
+        let (r, behind) = (sum.a, sum.pc + sum.width);
+        let reg = self.picture.regs[r as usize];
+        let What::Block(value::STR, text) = reg.what else {
+            return Ok(false);
+        };
+        let is_at_home = reg.stored && reg.owns && self.is_live(behind, r);
+        let is_kept = self.is_live(behind, d.a) || self.is_shared(r) || self.is_shared(d.a);
+        let asks = alone::call_of(self.g.f, d);
+        let asks = asks.filter(|asks| asks.args.len() < BUILTIN_TAKES);
+        let Some(asks) = asks.filter(|_| is_at_home && !is_kept && !b.is_cold()) else {
+            return Ok(false);
+        };
+        let Some(number) = asks.number_behind(|list| self.list_of(pc, list)) else {
+            return Ok(false);
+        };
+        self.audit(b, pc);
+        // Whoever was lent this one keeps what it was.
+        self.hold_what_is_lent(b, (pc, behind), By::Place(r), None);
+        let mut given = vec![What::Block(value::STR, text)];
+        for arg in &asks.args {
+            given.push(match arg {
+                Operand::Reg(r) => self.whole_of(b, Of::Reg(u32::from(*r)))?,
+                Operand::Const(k) => self.konst(b, u32::from(*k))?,
+            });
+        }
+        let made = self.longer(b, pc, r, number, &given);
+        self.has_a_text(made, r);
+        self.passed = Some(next);
+        Ok(true)
+    }
+
+    /// Whether every way to the instruction at `next` comes from the one at `pc`, and nothing of
+    /// a call in place begins, ends or is given back between them.
+    fn is_right_behind(&self, pc: u32, next: u32) -> bool {
+        let in_one = self.g.one.is_none_or(|one| {
+            let is_same = self.g.at(pc).within == self.g.at(next).within;
+            is_same && one.read(next).is_empty() && one.framed(next).is_empty()
+        });
+        in_one && !self.g.plan.leaders.contains(&next)
+    }
+
+    /// The runtime makes the first of these values longer by what `number` says of the others.
+    /// That one is a text, and the place of register `r` is what holds it: it's handed over,
+    /// and what comes back takes its place there.
+    fn longer(&mut self, b: &mut Builder, pc: u32, r: u32, number: u32, given: &[What]) -> Value {
+        let (_, made) = self.called_alone(b, pc, number, given);
+        let frame = b.use_var(self.frame);
+        b.ins().store(made, frame, Self::slot(r) + PAYLOAD);
+        made
+    }
+
+    /// The place of register `r` has the text at `at`.
+    fn has_a_text(&mut self, at: Value, r: u32) {
+        self.picture.regs[r as usize] = Reg {
+            what: What::Block(value::STR, at),
+            ..Reg::found(Kinds::TEXT)
+        };
+    }
+
     /// `mapof A, L`: a map of a literal's keys. Its place in the code keeps the shape that
     /// its maps have, from the first one on. That one is the runtime's to make, and so
     /// is each one where there are too many shapes for this to have any.
@@ -97,6 +274,11 @@ impl Walk<'_> {
         let bare = self.bare_shape(b, word);
         let other = b.ins().icmp(IntCC::NotEqual, word, bare);
         self.leave_if(b, other, next, true);
+        // What the fields go by was read where the body began, and there was none then.
+        let own = (self.g.function_at(pc), self.g.at(pc).pc);
+        if let Some(shape) = self.shapes.get(&self.g.reach.stands_for(own)) {
+            b.def_var(*shape, word);
+        }
         b.def_var(made, block);
         self.lend_again(b, next, &after);
         b.ins().jump(on, &[]);
@@ -125,7 +307,11 @@ impl Walk<'_> {
             block,
             first,
             word: self.word_of(b, block),
-            like: Some((self.g.function_at(pc), self.g.at(pc).pc)),
+            like: Some(
+                self.g
+                    .reach
+                    .stands_for((self.g.function_at(pc), self.g.at(pc).pc)),
+            ),
         };
         self.picture.maps.push(map);
         self.made.insert(block);
@@ -184,10 +370,10 @@ impl Walk<'_> {
         let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
         let was = self.picture.regs[r as usize];
         let (true, What::Block(value::LIST, before)) = (was.stored, was.what) else {
-            return self.by_the_runtime(b, d);
+            return self.asks(b, d);
         };
         if !self.kinds_of(Of::Reg(r + 1))?.may_be(Kinds::INT) {
-            return self.by_the_runtime(b, d);
+            return self.asks(b, d);
         }
         let times = self.as_one(b, pc, r + 1, value::INT)?;
         // Who is lent the list, or an item of it, has that for itself from here on.
@@ -210,6 +396,7 @@ impl Walk<'_> {
         b.switch_to_block(on);
         // The list it was is gone, or somebody has it who asks anew.
         self.picture.lists.retain(|list| list.block != before);
+        self.picture.items.retain(|item| item.block != before);
         let block = b.use_var(gives.1);
         self.has_another(r);
         self.picture.regs[r as usize] = Reg {
