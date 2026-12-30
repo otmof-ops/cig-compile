@@ -5,6 +5,7 @@
 //! byte, machine code takes it from the runtime's row of texts of one character, and asks
 //! for nothing. Everything else is the runtime's.
 
+use super::called::{apart, Bodies, PLENTY};
 use super::*;
 use cig_native::text::Text;
 
@@ -185,6 +186,82 @@ fn a_new_text_goes_with_its_place() {
         assert_eq!(holders(&given[1]), 2, "{mode:?}");
         drop(frame);
         assert_eq!(given.each_ref().map(holders), [1, 1], "{mode:?}");
+    }
+}
+
+/// A character of two bytes is a new text, which its register's place alone has, and the code
+/// goes on aside with it. A copy of it comes to a loop whose head is made of the usual way: there
+/// the runtime has the text for good. So the way aside gives the copy a holder. What the first
+/// register had goes in front of the call, and the called function takes the text out of the
+/// list that has it too.
+#[test]
+fn a_copy_of_a_new_text_has_a_holder_in_a_loop() {
+    // `r = [0]; r[0]; r = "é"[0]; t = r; while i < 1 { xs[0] = t; g(xs, s); i += 1 }; snuff t`,
+    // and `g(xs, s) { xs[0] = null; snuff s + s }`, whose sum the runtime makes.
+    let g = apart(
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 0),
+            Instr::abc(Op::LOADNULL, 3, 0, 0),
+            Instr::abc(Op::SETINDEX, 0, 2, 3),
+            Instr::abc(Op::ADD, 4, 1, 1),
+        ],
+        (5, 4),
+    );
+    let mut main = function(
+        12,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abx(Op::LOADK, 2, 1),
+            Instr::asbx(Op::LOADINT, 4, 0),
+            Instr::asbx(Op::LOADINT, 5, 1),
+            Instr::asbx(Op::LOADINT, 11, 0),
+            Instr::abc(Op::LISTOF, 3, 0, 0),
+            Instr::abc(Op::GETINDEX, 6, 3, 4),
+            Instr::abc(Op::GETINDEX, 3, 2, 4),
+            Instr::abc(Op::MOV, 7, 3, 0),
+            Instr::abc(Op::LTJ, 4, 5, 1),
+            Instr::asbx(Op::JMP, 0, 7),
+            steps(1, 1),
+            Instr::abc(Op::SETINDEX, 0, 11, 7),
+            Instr::abc(Op::MOV, 9, 0, 0),
+            Instr::abc(Op::MOV, 10, 1, 0),
+            Instr::abc(Op::CALLF, 8, 2, 0),
+            Instr::abc(Op::ADDK, 4, 4, 0),
+            Instr::asbx(Op::LOOP, 0, -9),
+            steps(0, 1),
+            ret(7),
+        ],
+    );
+    main.constants = vec![Constant::Int(1), Constant::Str("é".into())];
+    main.lists = vec![vec![Operand::Reg(4)]];
+    main.children = vec![g];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in MODES {
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let given = Value::str("é");
+        let mut regs = vec![Value::Null; PLENTY.regs];
+        (regs[0], regs[1]) = (list_of(ints(&[1])), Value::str("a"));
+        let mut host = Recording {
+            called_at: 9,
+            quick_returns: vec![
+                (1, Some((3, given.clone()))),
+                (1, Some((4, Value::str("aa")))),
+            ],
+            watched: Some(given.clone()),
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let calls = vec![0, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(19), calls), "{mode:?}");
+        assert_eq!(regs[7].repr(), given.repr(), "{mode:?}");
+        // This test has it twice, and whoever holds it for the call.
+        assert_eq!(host.held_at_quick.last(), Some(&3), "{mode:?}");
+        host.watched = None;
+        drop(regs);
+        assert_eq!(holders(&given), 1, "{mode:?}");
     }
 }
 
