@@ -122,3 +122,20 @@ pull fails(l) {
   snuff at
 }
 try { exhale fails([1, 2, null]) } ashtray e { exhale e.message, e.line }
+
+# One of two such variables gets what the other one has, and what it had is still in use.
+pull round_about(n) {
+  roll a = 1
+  roll b = 2
+  stick see = pack() => [a, b]
+  roll all = 0
+  for i in 0..n {
+    stick was = a
+    a = b
+    b = was + i
+    all += a * 3 + b - was
+    if see()[0] != a { all += 1000000 }
+  }
+  snuff [all, a, b]
+}
+exhale round_about(60)
