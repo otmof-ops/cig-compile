@@ -73,7 +73,7 @@ fn two_texts_are_in_the_order_that_the_runtime_has_them_in() {
 /// `fn(a, b) { return a op b }`, where the program has `text` for one of the two: as the
 /// instruction's constant, or loaded in front of it, as `b` or as `a`.
 fn beside(op: Op, text: &str, is_first: bool) -> Module {
-    let by_name = matches!(op, Op::LTK | Op::LEK);
+    let by_name = matches!(op, Op::LTK | Op::LEK | Op::ADDK);
     let jumps = matches!(op, Op::LTJ | Op::LEJ);
     let (x, y) = if is_first { (3, 1) } else { (0, 3) };
     let code = match (by_name, jumps) {
@@ -138,6 +138,34 @@ fn beside_a_text_of_a_single_byte_nobody_is_asked() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// One instruction at a time there is no form for an order beside a text of the program, nor for
+/// a sum. The interpreter runs either, and that is no guess that failed.
+#[test]
+fn one_by_one_the_interpreter_runs_what_stands_beside_a_text() {
+    for op in [Op::LTK, Op::LEK, Op::ADDK] {
+        let m = beside(op, "b", false);
+        let gives = match op {
+            Op::ADDK => Value::str("ab"),
+            _ => Value::bool(true),
+        };
+        for mode in ONE_BY_ONE {
+            let (code, rows) = load(&m, Rule::Every, mode);
+            let mut frame = vec![Value::Null; 4];
+            frame[0] = Value::str("a");
+            let mut host = Recording {
+                run_returns: vec![Stop::At(1)],
+                run_writes: vec![vec![(2, gives.clone())]],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            let made = (stop, frame[2].repr());
+            assert_eq!(made, (Stop::At(1), gives.repr()), "{op:?} {mode:?}");
+            assert_eq!(host.run_calls, [(0, 1)], "{op:?} {mode:?}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{op:?} {mode:?}");
         }
     }
 }

@@ -175,8 +175,11 @@ impl Walk<'_> {
             if steady && !matches!(kept, Kept::Same | Kept::Frame) {
                 same.push((first.what, what, kept));
             }
-            let stored =
-                what == What::Unseen || all().all(|reg| reg.stored) && !(turns && is_written);
+            // A text that a loop makes longer has to be at home for that, and is there behind it
+            // ([`Walk::grows`]). Whoever brings another one puts it there.
+            let stored = what.tag() == Some(value::STR) && self.is_growing(pc, r)
+                || what == What::Unseen
+                || all().all(|reg| reg.stored) && !(turns && is_written);
             // The VM's way has the value itself there, and that is read again. So may any that
             // comes to a loop aside, or from further down in it, where an error is caught.
             let comes_home = turns || ways.iter().any(|way| way.unseen || way.short);
@@ -339,6 +342,13 @@ impl Walk<'_> {
             let is_plain = is_plain.get(q as usize).is_some_and(|is| *is);
             reg.is_lent() && !is_plain && self.is_live(pc, q) && picture.may_go_from(r, q)
         })
+    }
+
+    /// Whether a loop that `pc` is in puts something behind the text in register `r`.
+    fn is_growing(&self, pc: u32, r: u32) -> bool {
+        let is =
+            |(grows, (start, end)): &(u32, (u32, u32))| *grows == r && (*start..*end).contains(&pc);
+        self.growing.iter().any(is)
     }
 
     /// The registers whose variable gets a character from every way, each with its byte known

@@ -101,10 +101,10 @@ impl Walk<'_> {
         }
     }
 
-    /// The text that `of` is, which is held against another. Nothing else has an order with
-    /// one. So where it's something else the script has an error, for which the body leaves:
-    /// that is no guess that failed.
-    fn a_text_or_an_error(&mut self, b: &mut Builder, pc: u32, of: Of) -> Made<What> {
+    /// The text that `of` is, which is held against another or put behind one. Nothing else has
+    /// an order or a sum with a text. So where it's something else the script has an error, for
+    /// which the body leaves: that is no guess that failed.
+    pub(super) fn a_text_or_an_error(&mut self, b: &mut Builder, pc: u32, of: Of) -> Made<What> {
         if let Of::Reg(r) = of {
             if self.what(r)?.tag().is_none() {
                 let (is, text) = self.look(b, r)?;

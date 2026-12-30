@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A text that grows is made longer by machine code** (otmof-ops/cig-script#388;
+  decision 0036, amended). `field += c` was one request of the runtime for each character.
+  Where only the variable holds the text, up to fifteen bytes go behind it where it lies,
+  as long as they go into the last part of its block. A script that reads a table character
+  by character takes 0.7 of the cycles it took.
 - **What is known to be a number isn't asked again when it's written over**
   (otmof-ops/cig-script#388; decision 0030, amended). `body.vx -= dx * mass` asked whether
   the old value is a float or an int, and then asked the same tag whether it owns memory.

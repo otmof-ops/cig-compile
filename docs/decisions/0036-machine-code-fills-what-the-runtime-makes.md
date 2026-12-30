@@ -65,6 +65,17 @@ Where the program says `n` right behind the literal, the list gets the room at o
 
 Storage of Are We Fast Yet makes 5,461 such lists in a turn, and takes 0.64 of the cycles it took. Sieve makes one of 5,000 and takes 0.73.
 
+### 7. A text is made longer where it lies
+
+(Since 2026-12-30.) `s += c` makes a text longer that only `s` holds, as the runtime has it (cig-script's decision 0033, point 8): nobody can tell then that it isn't a new one. Machine code does that where the bytes go into what is left of the block.
+
+- **How long a block is hangs on its text's length.** All blocks are a multiple of sixteen bytes long, and a text's bytes begin at such a place. So up to the next multiple of sixteen there's room, whatever the size. That's one question: how many bytes the block has behind the text, against how many come. Where there are more, or the text ends on such a place, it's the runtime's, which knows the larger steps of larger blocks.
+- **What is written is what is there,** and no byte more: a character by its byte, a text of the program as numbers in the code, and any other in two parts that may go over the middle twice.
+- **One holder is asked for each time.** Whoever was lent the text from the variable gets a holder of its own in front of that, and then the runtime makes a new text, as it has to.
+- **In a loop that puts something behind a text the text is always at home,** at its head and wherever ways come together in it: the register's place has to hold it for this. (Nothing else that a turn writes is, since each turn would have to store it. With the head alone, a turn that had gone two ways stored the text at its end, with a holder more and one less, and first gave a holder to whatever might have hung on the old one.)
+
+A character whose byte is known takes 13 instructions, and a text that nobody knows some 40. A request took 90 for making the frame whole alone. A script that reads a table takes 0.67 of its instructions and 0.7 of the cycles, and a loop of `s += "x"` 0.54 and 0.9.
+
 ## What it gives
 
 In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:

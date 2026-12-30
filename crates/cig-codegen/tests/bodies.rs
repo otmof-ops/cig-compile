@@ -2311,6 +2311,7 @@ mod runs {
     mod budgets;
     mod called;
     mod entry_calls;
+    mod growing;
     mod lengths;
     mod letters;
     mod methods;

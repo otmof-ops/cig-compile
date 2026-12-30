@@ -45,7 +45,113 @@ const _: () = assert!(MOST <= cigscript::shape::RECORD && MOST <= block::OWN);
 /// many items.
 const AT_ONCE: usize = 1024;
 
+/// The blocks of texts are so many bytes long, or a multiple of that
+/// ([`cig_native::text`]).
+const APART: i64 = 16;
+
 impl Walk<'_> {
+    /// `s = s + more` of two texts, where the register's place is all that holds `s`: nobody
+    /// can tell then that the longer one isn't a new text, and it's made longer where it lies.
+    /// Its block goes on to the next multiple of [`APART`] at the least. So a text that ends
+    /// within that is put behind it.
+    ///
+    /// Where somebody else holds `s` too, and where there's no room, it's the runtime's, which
+    /// knows better how long a block is.
+    pub(super) fn grows(&mut self, b: &mut Builder, d: &DecodedInstr, more: Of) -> Made<()> {
+        let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
+        let text = self.a_text_or_an_error(b, pc, Of::Reg(r))?;
+        let more = self.a_text_or_an_error(b, pc, more)?;
+        let (What::Block(_, text), What::Block(_, more)) = (text, more) else {
+            return Err("a text that is none".to_string());
+        };
+        let reg = self.picture.regs[r as usize];
+        let is_at_home = reg.stored && reg.owns;
+        if !is_at_home || b.is_cold() || !self.is_live(next, r) {
+            return self.by_the_runtime(b, d);
+        }
+        // Whoever was lent this one keeps what it was.
+        self.hold_what_is_lent(b, (pc, next), By::Place(r), None);
+        let gives = b.declare_var(types::I64);
+        let [alone, fits, miss, on] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(miss);
+        let holders = b.ins().load(types::I64, text, COUNT);
+        let is_alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+        b.ins().brif(is_alone, alone, miss);
+        b.switch_to_block(alone);
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let had = b.ins().ushr_imm_u(said, 1);
+        // (The bytes of a text begin at a multiple of [`APART`].)
+        let less = b.ins().ineg(had);
+        let within = b.ins().iconst(types::I64, APART - 1);
+        let room = b.ins().band(less, within);
+        let one = self.byte_of(b, more).filter(|(_, is_one)| *is_one);
+        let k = self.texts.get(&more.index()).copied();
+        let known = texts::known_text(self.g.f, k).filter(|text| text.is_ascii());
+        let known = known.filter(|text| (1..APART).contains(&(text.len() as i64)));
+        let longer = match (one, known) {
+            (Some((byte, _)), _) => {
+                let is = b.ins().icmp_imm_s(IntCC::NotEqual, room, 0);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                let byte = b.ins().ireduce(types::I8, byte);
+                b.ins().store(byte, at, texts::BYTES);
+                b.ins().iadd_imm_s(said, 1 << 1)
+            }
+            (_, Some(known)) => {
+                let len = known.len() as i64;
+                let is = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, len);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::puts(b, at, known.as_bytes());
+                b.ins().iadd_imm_s(said, len << 1)
+            }
+            _ => {
+                let theirs = b.ins().load(types::I64, more, texts::SAID);
+                let len = b.ins().ushr_imm_u(theirs, 1);
+                // One of nothing is the runtime's too.
+                let before = b.ins().iadd_imm_s(len, -1);
+                let is = b.ins().icmp(IntCC::UnsignedLessThan, before, room);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::copies(b, more, at, len);
+                // Of one byte a character where both are.
+                let both = b.ins().band(said, theirs);
+                let bit = b.ins().iconst(types::I64, texts::ONE_BYTE);
+                let both = b.ins().band(both, bit);
+                let all = b.ins().iadd(had, len);
+                let all = b.ins().iadd(all, all);
+                b.ins().bor(all, both)
+            }
+        };
+        b.ins().store(longer, text, texts::SAID);
+        b.def_var(gives, text);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(miss);
+        let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
+        let has = |what: What| Reg {
+            what,
+            ..Reg::found(Kinds::TEXT)
+        };
+        self.by_the_runtime(b, d)?;
+        b.set_cold_block(b.current_block().ok_or("no block is filled")?);
+        let made = self.as_one(b, next, r, value::STR)?;
+        b.def_var(gives, made);
+        let mut before = was.clone();
+        before.regs[r as usize] = has(What::Block(value::STR, made));
+        self.lend_again(b, next, &before);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture = was;
+        self.picture.regs[r as usize] = has(What::Block(value::STR, b.use_var(gives)));
+        Ok(())
+    }
+
     /// `mapof A, L`: a map of a literal's keys. Its place in the code keeps the shape that
     /// its maps have, from the first one on. That one is the runtime's to make, and so
     /// is each one where there are too many shapes for this to have any.

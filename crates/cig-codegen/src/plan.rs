@@ -420,6 +420,10 @@ pub(crate) enum Told {
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
     StrAdd,
+    /// `s = s + "text"`, a short one of the program's: a string is made longer where it
+    /// lies, but for the few times that its block has no room. Of any other sum nobody
+    /// knows how long it gets.
+    StrGrow,
     /// `+` on two lists: `quick` declines it, then `again`.
     ListAdd,
     /// A map read by a string, `m[k]`: the index form meets no list,
@@ -434,16 +438,25 @@ pub(crate) enum Told {
 impl Told {
     /// Every form, in the order of [`Costs::told`].
     #[cfg(test)]
-    pub(crate) const ALL: [Told; 8] = [
+    pub(crate) const ALL: [Told; 9] = [
         Told::StrEq,
         Told::StrOrd,
         Told::StrByte,
         Told::StrAdd,
+        Told::StrGrow,
         Told::ListAdd,
         Told::KeyGet,
         Told::KeySet,
         Told::MapMethod,
     ];
+
+    /// What the sum `d` of a string and `text` is, which stands in the program.
+    pub(crate) fn sum(d: &DecodedInstr, text: &str) -> Told {
+        match d.a == d.b_u && text.len() < 16 {
+            true => Told::StrGrow,
+            false => Told::StrAdd,
+        }
+    }
 
     /// What `<` and `<=` are beside `text`, which stands in the program.
     pub(crate) fn order(text: &str) -> Told {
@@ -609,7 +622,7 @@ pub(crate) struct Costs {
     /// What a site costs where a profile says its operands are ones no
     /// inline form covers, by [`Told`]'s order: left to the VM, and as
     /// machine code that asks the runtime at every turn.
-    pub told: [Site; 8],
+    pub told: [Site; 9],
     /// A call from the VM's loop into a typed entry, beyond what the
     /// call costs interpreted: the VM finds the entry's row, reads the
     /// arguments and writes the result ([`entry_pays`]).
@@ -715,7 +728,7 @@ pub(crate) const COSTS: Costs = Costs {
     leave: 330,
     held: 9_860,
     told: [
-        // StrEq, StrOrd, StrByte, StrAdd, ListAdd, KeyGet, KeySet, MapMethod.
+        // StrEq, StrOrd, StrByte, StrAdd, StrGrow, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
             left: 25,
             native: 11,
@@ -731,6 +744,10 @@ pub(crate) const COSTS: Costs = Costs {
         Site {
             left: 86,
             native: 143,
+        },
+        Site {
+            left: 86,
+            native: 20,
         },
         Site {
             left: 258,
@@ -2459,14 +2476,14 @@ mod tests {
             assert_eq!(cost, left.min(native), "{told:?}");
         }
         // Two texts are compared in machine code, and so is the order of one and a
-        // single byte. The runtime does the rest, for more than it costs on the
-        // bytecode.
+        // single byte. A few bytes are put behind one there. The runtime does the rest,
+        // for more than it costs on the bytecode.
         let costs = |told: Told| (COSTS.site(told).native, COSTS.site(told).left);
         let by_itself = Told::ALL
             .iter()
             .filter(|told| costs(**told).0 < costs(**told).1);
         let by_itself: Vec<Told> = by_itself.copied().collect();
-        assert_eq!(by_itself, [Told::StrEq, Told::StrByte]);
+        assert_eq!(by_itself, [Told::StrEq, Told::StrByte, Told::StrGrow]);
         // Among enough proven work the loop is machine code around the
         // site, and the runtime is asked from it.
         let among = |told: Told| {
