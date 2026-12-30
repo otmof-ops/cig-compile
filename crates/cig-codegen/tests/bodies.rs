@@ -2388,6 +2388,10 @@ mod runs {
         /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
         quick_frames: Vec<Vec<String>>,
+        /// The sixteen bytes that this register of the body's own had each time, where a
+        /// test names one.
+        looks_in: Option<usize>,
+        was_there: Vec<[u64; 2]>,
         /// What `quick` answers, one a call, in order, and the register
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
@@ -2854,6 +2858,13 @@ mod runs {
             wreck_registers();
             self.quick_calls.push(pc);
             self.held_at_quick.extend(self.watched.iter().map(holders));
+            if let Some(r) = self.looks_in {
+                let (_, frame) = self.own.expect("a body's own record");
+                // SAFETY: the body's own registers lie in front of those of the function
+                // that was called.
+                let there = unsafe { &*frame.cast::<Value>().add(r) };
+                self.was_there.push(called::words(there));
+            }
             if !self.reads_nothing {
                 let found = self.regs().iter().map(Value::repr).collect();
                 self.quick_frames.push(found);

@@ -440,21 +440,9 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
         all.extend(lent().map(|lent| (d.pc, lent.from)));
         // Whoever runs the instruction instead reads them.
         all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
-        let mut within = one.at(d.pc).within;
-        while let Some(call) = within
-            .checked_sub(1)
-            .and_then(|n| one.calls.get(n as usize))
-        {
-            let below = one
-                .first(within as usize - 1)
-                .and_then(|first| first.checked_sub(1));
-            if let Some(r) = below.filter(|_| (g.captures)(call.placed.func) != 0) {
-                if lent().all(|lent| lent.to != r) {
-                    all.insert((d.pc, r));
-                }
-            }
-            within = call.placed.within;
-        }
+        let functions = one.functions_around(d.pc);
+        let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
+        all.extend(there.map(|r| (d.pc, r)));
     }
     // Each has to be there from where it is written on.
     let mut from: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

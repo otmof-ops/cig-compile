@@ -104,6 +104,8 @@ pub(crate) struct Bare {
     lendable: Vec<bool>,
     /// It reads variables it captured: a frame of it holds its closure.
     captures: bool,
+    /// It may call a function of the script's.
+    calls: bool,
     arity: u32,
 }
 
@@ -221,6 +223,13 @@ impl<'m> Bares<'m> {
         }
     }
 
+    /// Function `func` calls one that a map has, under a name of the runtime's.
+    pub(crate) fn is_known_to_call(&mut self, func: u32) {
+        if let Some(Some(bare)) = self.bare.get_mut(func as usize) {
+            bare.calls = true;
+        }
+    }
+
     /// Function `func`, where it can be written in place.
     pub(crate) fn at(&self, func: u32) -> Option<&Bare> {
         self.bare.get(func as usize)?.as_ref()
@@ -265,10 +274,16 @@ impl Bare {
             shares: plan::shares(&flow, &code),
             lendable: lendable.collect(),
             captures: !f.upvalues.is_empty(),
+            calls: code.iter().flatten().any(|d| calls_another(f, &flow, d)),
             arity: u32::from(f.arity),
             code,
         })
     }
+}
+
+/// Whether `d` calls a function that it names, one in a register, or one that a map has.
+fn calls_another(f: &BcFunction, flow: &flow::Flow, d: &DecodedInstr) -> bool {
+    matches!(d.op, Op::CALLF | Op::CALL) || flow.method(f, d).is_some()
 }
 
 /// Whether a closure of `child` takes what it captures from the registers of
@@ -350,6 +365,9 @@ pub(crate) struct Call {
     regs: u32,
     /// It is a `callf`, which names its function.
     by_index: bool,
+    /// The runtime reads the function of a frame of it from the register below its first:
+    /// it's called through a value, and captured something or calls others.
+    is_read: bool,
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -491,22 +509,43 @@ impl Spliced {
         at.within == 0 && !at.added
     }
 
+    /// The calls the instruction at `pc` is inside of, the innermost first.
+    fn inside_of(&self, pc: u32) -> impl Iterator<Item = &Call> + '_ {
+        let call = |within: u32| self.calls.get(within.checked_sub(1)? as usize);
+        let first = call(self.at(pc).within);
+        std::iter::successors(first, move |of| call(of.placed.within))
+    }
+
     /// The calls the instruction at `pc` is inside of, the outermost first: the
-    /// pc of each, in the function it is made in. `None` where one of them is of
-    /// a value: a frame of that holds the closure, which may be lent.
-    pub(crate) fn around(&self, pc: u32) -> Option<Vec<u32>> {
-        let mut around = Vec::new();
-        let mut within = self.at(pc).within;
-        while let Some(call) = within.checked_sub(1) {
-            let call = self.calls.get(call as usize)?;
-            if !call.by_index {
-                return None;
-            }
-            around.push(call.placed.pc);
-            within = call.placed.within;
-        }
+    /// pc of each, in the function it is made in.
+    pub(crate) fn around(&self, pc: u32) -> Vec<u32> {
+        let mut around: Vec<u32> = self.inside_of(pc).map(|call| call.placed.pc).collect();
         around.reverse();
-        Some(around)
+        around
+    }
+
+    /// Whether one of them is of a value. The runtime makes a frame of that with the
+    /// function that the call's register has ([`Self::functions_around`]).
+    pub(crate) fn is_in_one_of_a_value(&self, pc: u32) -> bool {
+        self.inside_of(pc).any(|call| !call.by_index)
+    }
+
+    /// The registers with the functions of the calls that the instruction at `pc` is inside
+    /// of, where the runtime reads them for a frame.
+    pub(crate) fn functions_around(&self, pc: u32) -> impl Iterator<Item = u32> + '_ {
+        let read = self.inside_of(pc).filter(|call| call.is_read);
+        read.filter_map(|call| call.first.checked_sub(1))
+    }
+
+    /// Whether a function that is called through a value has a call of its own in there.
+    /// `flow` is the one function's.
+    pub(crate) fn has_calls_in_one_of_a_value(&self, flow: &flow::Flow) -> bool {
+        let is_a_call = |pc: u32| {
+            let d = cigscript::cig_bytecode::instr::decode(&self.f.instrs, pc);
+            d.is_ok_and(|d| calls_another(&self.f, flow, &d))
+        };
+        let mut all = self.instructions().map(|(pc, _)| pc);
+        all.any(|pc| is_a_call(pc) && self.is_in_one_of_a_value(pc))
     }
 
     /// Where the runtime stands, in the function the instruction at `from` is
@@ -887,13 +926,13 @@ impl Splicer<'_, '_> {
             return Some(false);
         }
         // An argument is lent where each of them only reads it; and so is the
-        // function, which nobody but the questions and the call reads.
-        let reads = |p: u32| {
-            let mut each = funcs.iter().filter_map(|func| bares.at(*func));
-            each.all(|bare| bare.lendable.get(p as usize) == Some(&true))
-        };
+        // function, which nobody but the questions and the call reads. But where one of
+        // them calls others, a frame of it has the function in the call's own register.
+        let each = || funcs.iter().filter_map(|func| bares.at(*func));
+        let reads = |p: u32| each().all(|bare| bare.lendable.get(p as usize) == Some(&true));
         let lendable = (0..d.b_u).filter(|p| reads(*p)).map(Some);
-        let lendable: Vec<Option<u32>> = std::iter::once(None).chain(lendable).collect();
+        let function = (!each().any(|bare| bare.calls)).then_some(None);
+        let lendable: Vec<Option<u32>> = function.into_iter().chain(lendable).collect();
         let each = match targets.contains(&d.pc) {
             true => Vec::new(),
             false => self.lend(&lendable, first, targets, within),
@@ -1025,6 +1064,7 @@ impl Splicer<'_, '_> {
             first,
             regs: f.reg_count,
             by_index,
+            is_read: !by_index && (bare.captures || bare.calls),
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;
