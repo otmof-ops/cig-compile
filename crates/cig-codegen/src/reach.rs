@@ -290,6 +290,11 @@ impl Reach {
         self.calls.get(&(func, pc)).map_or(&[], Vec::as_slice)
     }
 
+    /// All that [`Reach::at`] says.
+    pub(crate) fn callees(&self) -> impl Iterator<Item = ((u32, u32), &[u32])> + '_ {
+        self.calls.iter().map(|(place, to)| (*place, to.as_slice()))
+    }
+
     /// The calls by a name that the runtime has a method under, and that go to a function which
     /// a map has under it, by the function each is in and its pc. The program puts one there,
     /// and what the call is on is always a map: as far as the program says, or in each run of

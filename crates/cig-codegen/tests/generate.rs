@@ -764,6 +764,23 @@ fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, S
     (of.compiled, of.why.clone())
 }
 
+/// A function that writes a variable of the script's has captured it, so it's called through a
+/// value. The program says which function comes there, where no profile does, and the loop at
+/// the top has it in place. Where two may come it says nothing, and the call is made.
+#[test]
+fn a_function_that_writes_a_variable_of_the_scripts_is_in_place_without_a_profile() {
+    let source = |more: &str| {
+        let functions = "pull f(x) {\n  n += x\n}\npull g(x) {\n  n -= x\n}\n";
+        format!("roll n = 0\n{functions}roll h = f\n{more}for i in 0..99 {{\n  h(i)\n}}\nexhale n, g(1)\n")
+    };
+    let (one, two) = (source(""), source("if n == 1 { h = g }\n"));
+    for (source, are) in [(&one, 1), (&two, 0)] {
+        let made = section(source, cig_codegen::Rule::Loops);
+        let top = made.section.bodies.iter().find(|body| body.func == 0);
+        assert_eq!(top.expect("a body").calls.len(), are, "{source}");
+    }
+}
+
 /// A loop that looks into a list which the loop before it asked about, and that one may
 /// have been told that it is something else.
 const ASKED_TWICE: &str = r#"

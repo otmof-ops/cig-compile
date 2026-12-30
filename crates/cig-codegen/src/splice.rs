@@ -63,6 +63,12 @@
 //! together add [`SUM`] instructions to a function; and one that calls itself
 //! goes in once.
 //!
+//! **With no profile** the program says whom a call through a value reaches, and it knows that
+//! of most of them, but nobody has counted how often one comes. So the function has [`TOLD`]
+//! instructions at most ([`Bares::uncounted`]). What one in place calls goes in as well where
+//! every run of it comes to that call, and not where some do, and together these add
+//! [`NESTED`] instructions at most.
+//!
 //! **A call of itself that stays a call has the short way of its function in front of it**
 //! ([`Short`]), if that has one: `if disks == 1 { .. }`. A question asks of the arguments what
 //! the function's own test asks. Where they take the short way its instructions are there, and
@@ -91,6 +97,16 @@ pub(crate) const MOST: u32 = 80;
 
 /// The instructions all of them add to one function at most.
 pub(crate) const SUM: u32 = 600;
+
+/// The instructions that a function has at most to go in place of a call through a value that
+/// nobody has counted. The largest script there is had 8% more machine code with [`MOST`], and
+/// no program of 22 ran faster.
+const TOLD: u32 = 40;
+
+/// The instructions that such calls add behind the first one, where a function in place makes
+/// them ([`Splicer::call_through`]). With no bound Havlak of Are We Fast Yet had 1.2 times the
+/// machine code, and ran as fast.
+const NESTED: u32 = 100;
 
 /// The instructions that the short ways of its calls of itself ([`Short`]) add, with what they
 /// call: a sum of their own, so that whatever is in place without them is there with them.
@@ -167,6 +183,9 @@ pub(crate) struct Bares<'m> {
     /// The functions a profile saw called through a value, by the function the
     /// call is in and its pc there: the ones that can be written there.
     targets: BTreeMap<Place, Vec<u32>>,
+    /// It is a profile of runs that says it, so each of these calls came. Else the program
+    /// says whom a call would reach, and nobody how often it comes.
+    is_counted: bool,
     /// Whose variable each captured one of each function is: the function that
     /// has it, and its register there.
     variables: Vec<Vec<(u32, u32)>>,
@@ -242,7 +261,20 @@ impl<'m> Bares<'m> {
             variables: functions.first().map_or(Vec::new(), |main| variables(main)),
             functions: functions.to_vec(),
             targets,
+            is_counted: true,
         }
+    }
+
+    /// The same where no run was counted: it's the program that says whom a call reaches.
+    pub(crate) fn uncounted(mut self) -> Bares<'m> {
+        self.is_counted = false;
+        let mut targets = std::mem::take(&mut self.targets);
+        for to in targets.values_mut() {
+            to.retain(|func| self.at(*func).is_some_and(|bare| bare.size <= TOLD));
+        }
+        targets.retain(|_, to| !to.is_empty());
+        self.targets = targets;
+        self
     }
 
     /// The functions the call through a value at `pc` of function `func` is
@@ -1000,6 +1032,11 @@ struct Splicer<'a, 'm> {
     /// The function keeps records of its tries, so a `try` of a function in place would be
     /// one the interpreter has to run.
     keeps_records: bool,
+    /// How often one run of a call that is chosen comes to what is being written, of
+    /// [`plan::WHOLE`].
+    comes: u32,
+    /// The instructions that calls behind the first one have added ([`NESTED`]).
+    nested: u32,
     /// The handlers of the functions in place, by their numbers in `f`: the call each is
     /// of, and the item behind that function's last.
     caught: BTreeMap<usize, (u32, usize)>,
@@ -1049,6 +1086,8 @@ pub(crate) fn splice(
         shorts: 0,
         left_out: BTreeSet::new(),
         keeps_records: !f.handlers.is_empty() && Quiet::of(f, &code).is_none(),
+        comes: plan::WHOLE,
+        nested: 0,
         caught: BTreeMap::new(),
     };
     let targets = targets(f, &code);
@@ -1118,6 +1157,17 @@ impl Splicer<'_, '_> {
             });
         }
         Some(())
+    }
+
+    /// How often one run of the chosen call that `within` is, or is in, comes to the
+    /// instruction at `pc` of its function, of [`plan::WHOLE`].
+    fn comes_to(&self, within: u32, pc: u32) -> u32 {
+        let Some(call) = within.checked_sub(1) else {
+            return plan::WHOLE;
+        };
+        let call = self.calls.get(call as usize);
+        let own = call.and_then(|call| self.bares.at(call.placed.func)?.shares.get(&pc));
+        self.comes * own.copied().unwrap_or(plan::WHOLE) / plan::WHOLE
     }
 
     /// Whether a call of function `func`, with that one's `R(0)` at `first`, can
@@ -1303,6 +1353,10 @@ impl Splicer<'_, '_> {
     /// The `call` `d` of the function that call `within` is of, written in place
     /// for each function a profile saw it call, a question in front of each and
     /// the call itself behind them: `false` where none can be.
+    ///
+    /// With no profile a call of the function's own goes in place where the plan has chosen it,
+    /// and one that a function in place makes only where that one makes it in every run
+    /// ([`NESTED`]).
     fn call_through(
         &mut self,
         d: &DecodedInstr,
@@ -1315,18 +1369,29 @@ impl Splicer<'_, '_> {
             None => self.func,
             Some(call) => self.calls.get(call as usize)?.placed.func,
         };
-        let wanted = within != 0 || self.chosen.contains(&d.pc);
-        let first = shift.registers + d.a + 1;
         let bares = self.bares;
+        let is_nested = within != 0 && !bares.is_counted;
+        let wanted = match within {
+            0 => self.chosen.contains(&d.pc),
+            _ => !is_nested || self.comes_to(within, d.pc) == plan::WHOLE,
+        };
+        let first = shift.registers + d.a + 1;
         let (mut funcs, mut size) = (Vec::new(), 0);
         for func in bares.targets(caller, d.pc) {
-            if wanted && self.fits(*func, first, around, size) {
-                size += bares.at(*func)?.size;
+            if !wanted || !self.fits(*func, first, around, size) {
+                continue;
+            }
+            let more = size + bares.at(*func)?.size;
+            if !is_nested || self.nested + more <= NESTED {
+                size = more;
                 funcs.push(*func);
             }
         }
         if funcs.is_empty() {
             return Some(false);
+        }
+        if is_nested {
+            self.nested += size;
         }
         // An argument is lent where each of them only reads it; and so is the
         // function, which nobody but the questions and the call reads. But where one of
@@ -1515,7 +1580,10 @@ impl Splicer<'_, '_> {
                 },
                 ..*h
             }));
+        let comes = self.comes_to(placed.within, d.pc);
+        let around_it = std::mem::replace(&mut self.comes, comes);
         self.function(&bare.code, &bare.targets, &inner, call, around, falls)?;
+        self.comes = around_it;
         let behind = self.items.len();
         let its = handlers..handlers + f.handlers.len();
         self.caught.extend(its.map(|h| (h, (call, behind))));

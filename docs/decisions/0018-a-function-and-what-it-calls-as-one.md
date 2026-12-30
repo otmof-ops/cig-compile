@@ -117,6 +117,36 @@ List takes 0.82 of the instructions, Sieve 0.96. Permute takes 0.71: it has a lo
 - **Nobody gets into such a loop from outside.** The VM enters a body at an instruction of its own function. When machine code is left in the middle of the loop, since a guess failed or since the run looks at what is due, the runtime makes the frame, and the function's own body goes on at the loop's next turn. So the function has a body where its loop pays, whoever has it in place.
 - **What waits goes before it begins.** Something older in a register's place goes when another value takes the place, and in front of a call at once: what is called may make something as large ([0038](0038-what-a-call-is-given-is-lent.md)). A function with a loop may do that in place as well (`Walk::makes_way_in_place`). One without makes a few small things at the most, so nobody asks there.
 
+### 10. A function that writes its caller's variables (2026-12-30)
+
+Most scripts are written so: a few variables at the top, functions that write them, and a loop at the top that calls those. The caller shares these variables, and has its calls in place where none of them ends a cell of its own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9). But a function that has captured something is called through a value, and only a profile said which one that is. Where there's none the program says it now, if one function alone can come to that call (`reach.rs`). In front of the function stands the question whether it is that one, so the program needn't be right.
+
+The function in place may write a variable while its caller still has what that held, or while it reads an argument that came from there. The variable itself lends nothing (section 3). What was read out of it is lent like what comes out of a map: whoever still reads that gets a holder before the variable has another value.
+
+**Nobody has counted these calls, so less goes in place of them.** A function that calls others has captured them, and with no profile it was a call itself until now. The program knows of nearly all of these calls whom they reach. With all that fits in place, three deep, Havlak of Are We Fast Yet took three times the work to compile and ran no faster, `json` ran 2% slower, and the machine code of cig-orchestrator's script grew by a quarter. So with no profile:
+
+- the function has 40 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)). With 32 an everyday script that reads records ran 10% slower;
+- what it calls in its turn goes in only where every run of it comes to that call;
+- those together add 100 instructions to a function at most, and not 600. With none of them `cd` and a loop that makes functions ran 4 to 5% slower, and with 200 nothing ran faster.
+
+With these rules Havlak takes 2.3 times the work, `cd` 1.4, `json` 1.1, an everyday script 1.0 to 1.4 and cig-orchestrator's 1.2, whose machine code is 12% longer. Nothing that we measured runs slower but NBody, by 1.4% (it calls its step from a function in place, which writes what it hands over into the frame first).
+
+A profile has counted the calls that it speaks of, so none of this holds with one. And where a profile of runs has no record of a call it never came, and nothing goes in place, whatever the program says.
+
+| what the function does that a loop at the top calls in each turn | instructions | cycles |
+|---|---:|---:|
+| `last = t; snuff len(t)`, with texts | 0.09 | 0.08 |
+| `stick was = top; top = x; snuff was`, with lists | 0.10 | 0.08 |
+| `if x > most { most = x }` | 0.43 | 0.42 |
+| `open += 1; try { snuff a } finally { open -= 1 }` | 0.44 | 0.37 |
+| `count += i`, and the loop reads `count` and sets it back | 0.47 | 0.38 |
+| `if x % 3 == 0 { hits += 1; snuff true }; misses += 1; snuff false` | 0.51 | 0.45 |
+| `total += x; seen[x % 8] = total; snuff total` | 0.53 | 0.50 |
+| CD of Are We Fast Yet | 0.91 | 0.88 |
+| an everyday script that reads records with errors in them | 0.76 | 0.92 |
+
+Machine instructions and cycles in builds as they ship, against the build in which each of these is a call. The first two have the writes of texts and lists from [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9, in them: with the function in place and the write still the runtime's, they took 1.46 and 1.44 of the instructions.
+
 ## What it gives
 
 User cycles against the build before, one performance core of an Intel Core Ultra 7 255H, medians of three. The first six are small programs written to measure this, each a loop that calls functions of a line or a few:

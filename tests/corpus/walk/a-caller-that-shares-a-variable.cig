@@ -1,0 +1,148 @@
+# Functions in place, called by one that shares variables with them and with others. What such a
+# variable has lies in a cell: whoever writes it last is right, the caller or the function in place.
+
+# The script's own variables: `open` goes up and down again, whatever happens in between.
+roll open = 0
+roll most = 0
+pull held(x) {
+  open += 1
+  if open > most {
+    most = open
+  }
+  try {
+    snuff x % 5
+  } finally {
+    open -= 1
+  }
+}
+roll t = 0
+for i in 0..40 {
+  t += held(i)
+  if i % 13 == 0 {
+    open += 1
+  }
+}
+exhale t, open, most
+
+# What the function has seen of the variable is old when the caller has written it.
+roll n = 1
+pull next() {
+  n = n * 3 + 1
+  snuff n
+}
+pull now(x) {
+  snuff n + x
+}
+for i in 0..12 {
+  roll before = now(0)
+  n = i
+  roll between = now(i)
+  roll after = next()
+  exhale before, between, after, n, now(100)
+}
+
+# An argument that is the variable: the function has what it was, and writes the variable.
+pull first(x) {
+  n = n + 10
+  snuff x
+}
+pull last(x) {
+  n = x * 2
+  snuff x + n
+}
+for i in 0..6 {
+  n = i
+  exhale first(n), n, last(n), n
+}
+
+# Its value comes back into the variable that it was called with.
+pull twice(x) {
+  snuff x + x
+}
+n = 1
+for i in 0..9 {
+  n = twice(n)
+}
+exhale n
+
+# Lists and texts in the variable, let go of while the caller has one from before.
+roll some = [0]
+roll word = "a"
+pull gives(i) {
+  some = [i, i + 1]
+  word = "${word}${i}"
+  snuff some
+}
+pull has() {
+  snuff some
+}
+for i in 0..7 {
+  roll old = has()
+  roll new = gives(i)
+  some.push(i * 10)
+  if i % 3 == 2 {
+    some = old
+    word = "b"
+  }
+  exhale old, new, has(), word, some.len()
+}
+
+# A parameter that is shared, and a variable of a loop: each turn has one of its own.
+pull counts(k, turns) {
+  stick up = pack(by) {
+    k += by
+    snuff k
+  }
+  roll all = []
+  for i in 0..turns {
+    roll own = i
+    stick see = pack(by) {
+      own += by
+      snuff own
+    }
+    see(twice(i))
+    own += 1
+    all.push([see(k), up(own), k])
+  }
+  snuff all
+}
+exhale counts(2, 5), counts(100, 3)
+
+# The function is the variable, and another one from the next turn on.
+roll f = twice
+pull with(x) {
+  snuff f(x)
+}
+for i in 0..6 {
+  exhale f(i), with(i)
+  f = twice
+  if i % 2 == 0 {
+    f = pack(x) => x - n
+  }
+}
+
+# Something is raised in there, and is caught here, there or in both.
+pull may(x) {
+  open += 1
+  if x % 4 == 3 {
+    cough "at ${x}, open ${open}"
+  }
+  snuff open
+}
+pull tries(x) {
+  try {
+    snuff may(x)
+  } ashtray e {
+    open -= 100
+    snuff e.message
+  }
+}
+for i in 0..12 {
+  try {
+    exhale may(i), open
+  } ashtray e {
+    exhale e.message, open
+    open = i
+  }
+  exhale tries(i), open
+}

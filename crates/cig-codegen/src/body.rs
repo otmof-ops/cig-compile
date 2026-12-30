@@ -929,7 +929,8 @@ impl<'a> Settling<'a> {
             .as_ref()
             .or(guessed.as_ref())
             .map(|often| &often.reach);
-        let mut callees = Callees::of(self.fns, self.records, self.mode, typed, reach);
+        let told = (reach, self.seen());
+        let mut callees = Callees::of(self.fns, self.records, self.mode, typed, told);
         let is_unused = |func: u32| match &often {
             Some(often) => func != 0 && !self.seen() && often.called(func) == Called::Never,
             None => false,
@@ -1606,13 +1607,31 @@ fn only_raises(f: &BcFunction) -> bool {
     !f.instrs.iter().any(|i| comes_back(i.op()))
 }
 
+/// The functions that each call through a value goes to and that can be written there, by the
+/// function it is in and its pc there. A profile of runs (`is_seen`) has them in its records,
+/// and a call with none never came. With no such profile it's the one that the program says.
+/// In front of a function in place stands a question, so neither has to be right.
+pub(crate) fn bares<'m>(
+    functions: &[&'m BcFunction],
+    records: &Records,
+    reach: Option<&crate::reach::Reach>,
+    is_seen: bool,
+) -> Bares<'m> {
+    if is_seen {
+        return Bares::of(functions, records.callees());
+    }
+    let told = reach.into_iter().flat_map(crate::reach::Reach::callees);
+    let told = told.filter(|(_, to)| to.len() == 1);
+    Bares::of(functions, told.map(|(place, to)| (place, to.to_vec()))).uncounted()
+}
+
 impl<'m> Callees<'m> {
     fn of(
         functions: &[&'m BcFunction],
         records: &Records,
         mode: Mode,
         typed: &Entries,
-        reach: Option<&crate::reach::Reach>,
+        (reach, is_seen): (Option<&crate::reach::Reach>, bool),
     ) -> Callees<'m> {
         let mut callees = Callees {
             // The walk makes as good code of a small function that is spliced in as
@@ -1621,7 +1640,7 @@ impl<'m> Callees<'m> {
                 true => Smalls::none(functions.len()),
                 false => Smalls::of(functions, records),
             },
-            bares: Bares::of(functions, records.callees()),
+            bares: bares(functions, records, reach, is_seen),
             weights: BTreeMap::new(),
             entered: BTreeMap::new(),
             functions: functions.len() as u32,

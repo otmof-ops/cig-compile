@@ -595,6 +595,123 @@ fn the_functions_of_a_place_add_up() {
     assert_eq!(one.calls.len(), fit, "of eight");
 }
 
+/// With no profile, what a function in place calls through a value goes in as well where every
+/// run comes to that call, up to [`NESTED`] instructions. A function has [`TOLD`] at most. A
+/// profile counted the calls that it says, so none of this holds with one.
+#[test]
+fn what_a_function_in_place_calls_goes_in_where_every_run_makes_the_call() {
+    let sums = |n: usize| "  t = t + x\n".repeat(n);
+    let (long, too_long) = (sums(16), sums(19));
+    let source = format!(
+        "pull work(x) {{\n  snuff x + 1\n}}\npull long(x) {{\n  roll t = x\n{long}  snuff t\n}}\n\
+         pull too_long(x) {{\n  roll t = x\n{too_long}  snuff t\n}}\n\
+         pull twice(f, x) {{\n  stick a = f(x)\n  if x > 5 {{\n    snuff f(a)\n  }}\n  snuff a\n}}\n\
+         pull half(f, x) {{\n  if x > 3 {{\n    snuff twice(f, x)\n  }}\n  snuff 0\n}}\n\
+         pull after(f, x) {{\n  roll y = x\n  if x > 3 {{\n    y = twice(f, x)\n  }}\n  snuff f(y)\n}}\n\
+         pull three(f, x) {{\n  snuff f(f(f(x)))\n}}\n\
+         pull with(g, f, x) {{\n  snuff g(f, x)\n}}\n\
+         exhale with(twice, work, 9), with(half, work, 9), with(after, work, 9), with(three, long, 1)\n"
+    );
+    let module = module(&source);
+    let all = functions(&module);
+    let number = |name: &str| {
+        let at = all.iter().position(|f| f.name == name);
+        at.expect("it is there") as u32
+    };
+    let through = |func: u32| -> BTreeSet<u32> {
+        let (_, code) = decode_table(&all[func as usize].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        calls.map(|d| d.pc).collect()
+    };
+    let caller = number("with");
+    // `with` calls `outer`, and that one and whatever else is in there call `inner`.
+    let placed = |outer: &str, inner: &str, is_counted: bool| -> Vec<&str> {
+        let callers = [
+            (caller, outer),
+            (number("twice"), inner),
+            (number("after"), inner),
+            (number("three"), inner),
+        ];
+        let seen = callers.into_iter().flat_map(|(func, callee)| {
+            let calls = through(func).into_iter();
+            calls.map(move |pc| ((func, pc), vec![number(callee)]))
+        });
+        let bares = Bares::of(&all, seen);
+        let bares = if is_counted { bares } else { bares.uncounted() };
+        let one = splice(&bares, caller, &through(caller), &NONE).expect("calls in place");
+        let calls = one.calls.iter();
+        calls
+            .map(|call| all[call.placed.func as usize].name.as_str())
+            .collect()
+    };
+    assert_eq!(placed("twice", "work", true), ["twice", "work", "work"]);
+    assert_eq!(placed("twice", "work", false), ["twice", "work"]);
+    // Every run of `twice` calls `work`, and half of those of `half` call `twice`.
+    let seen = ["half", "twice", "work", "work"];
+    assert_eq!(placed("half", "work", true), seen);
+    assert_eq!(placed("half", "work", false), seen[..2]);
+    // What comes behind that is every run's again.
+    let after = placed("after", "work", false);
+    assert_eq!(after, ["after", "twice", "work"]);
+    let known = ["long", "too_long"].map(|name| ((caller, 0), vec![number(name)]));
+    let bares = known.map(|seen| Bares::of(&all, [seen].into_iter()));
+    let size = |n: usize, name: &str| bares[n].at(number(name)).expect("one in place").size;
+    let (long, too_long) = (size(0, "long"), size(1, "too_long"));
+    assert!(long <= TOLD && TOLD < too_long, "{long} and {too_long}");
+    assert_eq!(NESTED / long, 2, "{long} instructions");
+    assert_eq!(placed("three", "long", true).len(), 1 + 3);
+    assert_eq!(placed("three", "long", false).len(), 1 + 2);
+    assert_eq!(placed("three", "too_long", true).len(), 1 + 3);
+    assert_eq!(placed("three", "too_long", false), ["three"]);
+}
+
+/// The program says whom a call through a value reaches where no run was recorded, if the
+/// function has [`TOLD`] instructions at most. Where one was, a call that has no record never
+/// came, and nothing goes in place there. One that has a record was counted, and a function of
+/// any length goes in that fits.
+#[test]
+fn the_program_speaks_for_a_call_only_where_no_profile_does() {
+    use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
+    for (lines, is_small) in [(1, true), (12, false)] {
+        let work = "  n += x\n".repeat(lines);
+        let source =
+            format!("roll n = 0\npull f(x) {{\n{work}}}\nfor i in 0..9 {{\n  f(i)\n}}\nexhale n\n");
+        let module = module(&source);
+        let all = functions(&module);
+        let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        assert_eq!(calls.len(), 1);
+        let came = Site {
+            pc: calls[0],
+            seen: Seen::Call {
+                callees: vec![1],
+                more: false,
+            },
+        };
+        let of = |sites: Vec<Site>| Profile {
+            functions: vec![Function {
+                sites,
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([0; 32], 0, 0, 0)
+        };
+        let reach = crate::often::Often::reach_of(&all);
+        let own = [
+            (None, is_small),
+            (Some(vec![]), false),
+            (Some(vec![came]), true),
+        ];
+        for (sites, goes_in) in own {
+            let said = format!("{lines} lines, a profile: {sites:?}");
+            let (profile, is_seen) = (sites.clone().map(of), sites.is_some());
+            let records = crate::guess::Records::of(profile.as_ref());
+            let bares = crate::body::bares(&all, &records, Some(&reach), is_seen);
+            assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{said}");
+        }
+    }
+}
+
 /// Which variable each captured one is, by the function whose register it is:
 /// through a function in between, too.
 #[test]
