@@ -63,8 +63,7 @@ impl Walk<'_> {
                 self.body_of(b, held, d.b_u, runtimes)
             }
         };
-        let of = of.map_or((false, true), |of| (of.starts(), of.loops()));
-        self.goes_in(b, d, (body, runtimes), of, &around, &call)
+        self.goes_in(b, d, (body, runtimes), &around, &call)
     }
 
     /// Whether whoever lends this register's value lets go of nothing while a function
@@ -94,27 +93,6 @@ impl Walk<'_> {
         false
     }
 
-    /// The registers with the functions of the calls in place that the instruction at `pc`
-    /// is in, which have captured something: the runtime looks for them there when it makes
-    /// frames of those calls.
-    fn functions_around(&self, pc: u32) -> Vec<u32> {
-        let Some(one) = self.g.one else {
-            return Vec::new();
-        };
-        let (mut all, mut within) = (Vec::new(), one.at(pc).within);
-        while let Some(call) = within
-            .checked_sub(1)
-            .and_then(|n| one.calls.get(n as usize))
-        {
-            let below = one
-                .first(within as usize - 1)
-                .and_then(|first| first.checked_sub(1));
-            all.extend(below.filter(|_| (self.g.captures)(call.placed.func) != 0));
-            within = call.placed.within;
-        }
-        all
-    }
-
     /// The call `d` is about to be made, of a function whose registers begin behind
     /// `below`, with these arguments. Nobody looks at this one's frame while that one runs
     /// well, so there only goes to its place what the called one could take from somebody:
@@ -139,8 +117,10 @@ impl Walk<'_> {
                 self.look_if_unseen(b, *r)?;
             }
         }
-        // The function that is called through a value lies in the register below its own.
-        let mut there = self.functions_around(pc);
+        // The function that is called through a value lies in the register below its own, and
+        // so do those of the calls in place around this one.
+        let around = self.g.one.into_iter();
+        let mut there: Vec<u32> = around.flat_map(|one| one.functions_around(pc)).collect();
         there.extend((d.op == Op::CALL).then_some(d.a));
         let is_lost = |r: &&u32| self.picture.regs[**r as usize].what == What::Dead;
         if let Some(r) = there.iter().find(is_lost) {
@@ -403,7 +383,7 @@ impl Walk<'_> {
                 if reads || !one.framed(d.pc).is_empty() {
                     return None;
                 }
-                one.around(d.pc)?
+                one.around(d.pc)
             }
         };
         let own = self.g.at(d.pc).pc;
@@ -432,16 +412,14 @@ impl Walk<'_> {
         body
     }
 
-    /// Into the body at `body`, whose function `starts` with a `steps` and has `loops`, as
-    /// far as anybody knows, with the `call` that is prepared. The code goes on behind it
-    /// where the function has returned, or the runtime has made the call in its place,
+    /// Into the body at `body`, with the `call` that is prepared. The code goes on behind
+    /// it where the function has returned, or the runtime has made the call in its place,
     /// from `runtimes`.
     fn goes_in(
         &mut self,
         b: &mut Builder,
         d: &DecodedInstr,
         (body, runtimes): (Value, Block),
-        (starts, loops): (bool, bool),
         around: &[u32],
         call: &Calling,
     ) -> Made<()> {
@@ -469,25 +447,7 @@ impl Walk<'_> {
                 b.ins().store(marks, top, at + FRAME_MARKS);
                 b.ins().store(left, top, at + FRAME_ENTERED);
             }
-        }
-        let nest = self.picture.nest.is;
-        if self.nests {
-            let n = match nest {
-                Some(n) => b.ins().iconst(types::I32, i64::from(n)),
-                None => b.ins().load(types::I32, ctx, CTX_NEST),
-            };
-            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-            b.ins().store(n, top, FRAME_NEST);
-        }
-        if deep != 0 {
-            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-            let last = b.ins().iadd_imm_s(top, deep * FRAME);
             b.ins().store(last, ctx, called::CTX_TOP);
-        }
-        let says_none = nest == Some(0) && self.picture.nest.said;
-        if !says_none && !starts {
-            let none = b.ins().iconst(types::I32, 0);
-            b.ins().store(none, ctx, CTX_NEST);
         }
         let frame = b.use_var(self.frame);
         let first = i64::from(Self::slot(call.below + 1));
@@ -564,7 +524,7 @@ impl Walk<'_> {
             let what = What::Any(called::tag_of_result(b, given), word);
             self.has_returned(b, d, (first, deep), call);
             self.gives_what_it_has(b, d, what, Kinds::ANY);
-            self.is_back(b, d, loops);
+            self.is_back(b, d);
             self.guessed_wrong(b, next);
         } else {
             b.ins().jump(begun, &[]);
@@ -588,22 +548,13 @@ impl Walk<'_> {
         };
         let gives = |w: &mut Self, b: &mut Builder| {
             w.no_more_above(d, call);
-            w.takes_the_result(b, d, (kept, expected), loops, &done);
+            w.takes_the_result(b, d, (kept, expected), &done);
         };
         self.goes_on(b, stop, (pc, next), &[], on, (out, gives));
 
         // Nothing was done, and the runtime makes the call. What it reads lies in its
         // register.
         b.switch_to_block(refused);
-        if nest.is_none() {
-            // How many loops this one is in its record knows.
-            let ctx = b.use_var(self.ctx);
-            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-            let n = b
-                .ins()
-                .load(types::I32, top, FRAME_NEST - deep as i32 * FRAME as i32);
-            b.ins().store(n, ctx, CTX_NEST);
-        }
         self.leaves_records(b, deep);
         b.ins().jump(runtimes, &[]);
         b.switch_to_block(runtimes);
@@ -618,7 +569,7 @@ impl Walk<'_> {
             w.picture = w.whole_behind(d, &was);
             w.took_back(&lent);
             w.no_more_above(d, call);
-            w.takes_the_result(b, d, (kept, expected), loops, &done);
+            w.takes_the_result(b, d, (kept, expected), &done);
         };
         // Of a map that has no function under the name it's mostly the runtime's own method.
         let is_shared = self.g.flow.own.contains(&pc);
@@ -647,7 +598,7 @@ impl Walk<'_> {
             (Kept::Two(tag, bits), _) => What::Any(b.use_var(tag), b.use_var(bits)),
             _ => What::Null,
         };
-        self.is_back(b, d, loops);
+        self.is_back(b, d);
         Ok(())
     }
 
@@ -724,7 +675,6 @@ impl Walk<'_> {
         b: &mut Builder,
         d: &DecodedInstr,
         (kept, expected): (Kept, Option<u8>),
-        loops: bool,
         done: &Picture,
     ) {
         let next = d.pc + d.width;
@@ -741,7 +691,7 @@ impl Walk<'_> {
             b.ins().brif(is, fine, other);
             b.switch_to_block(other);
             let was = self.picture.clone();
-            self.is_back(b, d, loops);
+            self.is_back(b, d);
             self.guessed_wrong(b, next);
             self.picture = was;
             b.switch_to_block(fine);
@@ -872,9 +822,6 @@ impl Walk<'_> {
         if !call.is_own {
             self.picture.regs[call.below as usize] = Reg::LEFT;
         }
-        if self.picture.nest.is != Some(0) {
-            self.picture.nest.said = false;
-        }
         self.whole(b, d.pc);
         if !call.is_own {
             self.lets_go_of(b, &call.args);
@@ -891,20 +838,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Behind a call: the context says how many loops the function that was called
-    /// left it in, and the steps of what is still to come were taken.
-    fn is_back(&mut self, b: &mut Builder, d: &DecodedInstr, loops: bool) {
+    /// Behind a call: the steps of what is still to come were taken.
+    fn is_back(&mut self, b: &mut Builder, d: &DecodedInstr) {
         self.is_outside(b, d.pc);
-        match self.picture.nest.is {
-            Some(0) if !loops => self.picture.nest.said = true,
-            Some(_) => self.picture.nest.said = false,
-            None => {
-                let ctx = b.use_var(self.ctx);
-                let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
-                let n = b.ins().load(types::I32, top, FRAME_NEST);
-                b.ins().store(n, ctx, CTX_NEST);
-            }
-        }
         self.still_has_steps(b, d.pc + d.width);
     }
 
@@ -989,7 +925,7 @@ impl Walk<'_> {
             };
             self.store(b, pc, above + n);
         }
-        self.goes_in(b, d, (body, runtimes), (false, true), &around, &call)
+        self.goes_in(b, d, (body, runtimes), &around, &call)
     }
 
     pub(super) fn look_if_unseen(&mut self, b: &mut Builder, r: u32) -> Made<()> {

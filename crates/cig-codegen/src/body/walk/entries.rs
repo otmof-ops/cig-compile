@@ -92,22 +92,22 @@ impl Walk<'_> {
             b.def_var(self.closure, none);
             // The VM leaves what it had in registers that nobody reads again. Where the
             // function begins that is an argument alone, and those of calls in place
-            // have nothing.
+            // have nothing. The runtime clears them, with nobody asked before: this is run
+            // once where the VM comes in, and there are many such ways, each with nearly all
+            // of the function's registers. A question and an answer for each of them were a
+            // third of what is made of a long top level.
             let had = match *pc {
                 0 => u32::from(self.g.f.arity),
                 _ => own,
             };
-            self.clean(b, (0..had).filter(|r| !self.is_live(*pc, *r)).collect());
+            let left: Vec<u32> = (0..had).filter(|r| !self.is_live(*pc, *r)).collect();
+            self.give_up(b, &left);
             for r in 0..self.g.flow.reg_count {
                 self.picture.regs[r as usize] = match self.is_live(*pc, r) {
                     true => Reg::found(self.starts(*pc, r)),
                     false => Reg::DEAD,
                 };
             }
-            self.picture.nest = Nest {
-                is: None,
-                said: true,
-            };
             // Where bodies call it, the runtime calls it as they do, and comes in here with
             // what the body refused: arguments that nobody expected.
             if *pc == 0 && door.is_some() {
@@ -159,8 +159,6 @@ impl Walk<'_> {
             let closure = Door::closure(b, params[0], r0, how);
             b.def_var(self.closure, closure);
         }
-        let none = b.ins().iconst(types::I32, 0);
-        b.ins().store(none, params[0], CTX_NEST);
         let arity = u32::from(self.g.f.arity);
         for r in 0..self.g.flow.reg_count {
             let kinds = || self.g.reach.parameter(self.g.func, r);
@@ -187,10 +185,6 @@ impl Walk<'_> {
                 None => Reg::DEAD,
             };
         }
-        self.picture.nest = Nest {
-            is: Some(0),
-            said: true,
-        };
         self.picture.called = true;
         self.go(b, 0)
     }
@@ -355,9 +349,9 @@ impl Walk<'_> {
     }
 
     /// Whether register `r` may carry a cell: a variable that the function shares with one
-    /// inside it. The interpreter runs whatever names such a register, and knows whether the
-    /// value lies in its place or in the cell. So for machine code there is something in the
-    /// place all through the function that it never looks at, writes or lets go of.
+    /// inside it. The value lies in the cell, and is read and written there
+    /// ([`Walk::ask_cell`]). Whatever lies in the register's place is older, and for machine
+    /// code it's there all through the function: never looked at, written or let go of.
     pub(super) fn is_shared(&self, r: u32) -> bool {
         self.g.flow.cells.contains(&r)
     }
