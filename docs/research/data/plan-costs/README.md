@@ -50,6 +50,7 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/compute-2026-12-27-before.tsv`, `compute-2026-12-27-after.tsv`, `awfy-2026-12-27.tsv`, `systems-2026-12-27.tsv` | the 25 compute programs, twelve of Are We Fast Yet in CigScript (cig-script's `bench/field`) and the seventeen of cigar-script's `bench/systems`, before and after, in millions of instructions and cycles |
 | `choices.py` | does the plan choose right? Each loop of a file such as `tests/loops.txt` with the machine code the plan gives it, with all of it and with none, in cycles and instructions a turn |
 | `making.txt`, `results/making-2026-12-29.tsv` | loops that make a list or a map of so many values in each turn, and their rows |
+| `raising.txt`, `results/raising-2026-12-30.tsv` | loops that raise in each turn, in one of ten or in none, and their rows |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
 
 ## Run it
@@ -792,6 +793,32 @@ Of 274 programs, each with 100,000 turns, on one fast core (`results/choices-202
 So asking from machine code costs what the bytecode pays, and is no reason to leave a loop there. In the plan's unit that's 35 for `StrOrd`, where it was 184. (Nearly all of the 417 is the C library's `memcmp`, a byte at a time in the build that ships.)
 
 **What only an error leads to is weighed by itself.** A handler was a part of the loop around it, as if each turn ran it. Once a list was cheap to make, a loop that raises in every turn and makes a list in its handler got machine code for the handler alone, and took 1.32 of the instructions: the VM unwinds to a handler, so machine code there begins with a way into the body, and it ended with one out of it. Now a handler that leads back to the interpreter's code pays for both ways. One that leads into machine code pays for neither, since the body is entered behind it in any case. And one that lies between the two halves of a stretch belongs to the stretch: cut out, it cost each turn one more run of the interpreter, and `checked-records` took 1.09 of the instructions.
+
+## Measured on 2026-12-30: turns that raise
+
+A `try` weighs nothing since cig-script's decision 0038, so a loop with one in it is planned as the loop without. What is raised in it is no part of the plan: an error ends the machine code that it's raised in, and the VM enters the body again at the catch. `raising.txt` has loops that raise in each turn, in one of ten or in none, and `choices.py` runs them. Machine instructions a turn (`results/raising-2026-12-30.tsv`):
+
+| the loop | as planned | all machine code | bytecode | cycles, planned to bytecode |
+|---|---:|---:|---:|---:|
+| nothing raised | 44 | 52 | 216 | 0.39 |
+| raised in the loop | 1,362 | 1,758 | 1,111 | 1.21 |
+| raised in one turn of ten | 223 | 230 | 354 | 0.74 |
+| coughed in the loop | 1,234 | 1,827 | 1,234 | 1.03 |
+| coughed behind a test | 1,550 | 1,864 | 1,287 | 1.22 |
+| raised by the runtime | 2,017 | 2,014 | 1,800 | 1.12 |
+| raised by who is called | 2,032 | 2,390 | 1,612 | 1.28 |
+| raised by who is called, in one turn of ten | 282 | 297 | 850 | 0.41 |
+| coughed by who is called | 1,681 | 2,406 | 1,681 | 1.01 |
+| caught by who is called | 2,284 | 3,029 | 1,728 | 1.36 |
+| a loop in a catch | 2,747 | 2,162 | 3,756 | 0.69 |
+
+**What an error costs a body that it leaves.** The error itself, made, caught and let go of, takes some 900 instructions either way. With a body for every function, which is never given up, one that's raised in the loop takes some 650 more than on bytecode: the way out, and the way in again at the catch. One that comes out of a function that the loop calls takes some 780 more.
+
+**What the plan can know of it.** A `cough` ends the way that it stands on and weighs nothing. So does a call of a function that only coughs, which has no `ret`. Where each turn of a loop ends so, only an error leads round it, and the loop is left to the interpreter. As long as the plan didn't look for that, the benchmark `raised-thrown`, whose function coughs in every turn, took 1.19 of the instructions of the build before. With it, it took 0.88.
+
+**What only a run can know.** An index past the end, a division by zero or a `cough` behind a test looks like any other. The runtime counts an error that ended a body, and that the same function catches, as a guess that failed. It closes the way into the body after 64 of them in under 1,024 steps (cig-script's decision 0008). From there the loop runs as bytecode in a VM that has bodies, which takes 1.12 to 1.32 of the instructions it takes in one without: each error leaves the VM's loops for the driver that looks for a body, and comes back. An error that came out of a function that the body had called wasn't counted at first, and such a loop stayed at 1.65 of its bytecode. Nor was one of the body's own for the hours in which the walk made functions with a `try` and took an error for something that happens once.
+
+**A loop in a catch has a ring as any other does.** For a day it had none: what only an error leads to was dropped from every ring, and in a catch that's all there is. Such a loop took 164 instructions a turn where its machine code takes 66.
 
 ## Measured on 2026-12-23: how far a prediction is over the count
 

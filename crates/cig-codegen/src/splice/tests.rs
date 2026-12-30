@@ -10,7 +10,7 @@ use super::*;
 use cigscript::burn::{Kernel, Mode};
 use cigscript::cig_bytecode::instr::decode;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, Module};
-use cigscript::cig_bytecode::{parse_module, verify_module};
+use cigscript::cig_bytecode::{parse_module, verify_module, Quiet};
 use cigscript::interp::Interp;
 use std::cell::RefCell;
 use std::io::Write;
@@ -142,6 +142,7 @@ fn same_in_place(source: &str) -> usize {
         };
         count += one.calls.len();
         says_where_it_is_from(&module, func, &one);
+        catches_what_it_does_alone(&module, func, &one);
         let (mut changed, mut numbers) = (module.clone(), first.clone());
         put(&mut changed, &mut numbers, func, &one);
         assert_eq!(run(&changed), want, "fn{func} of {source}");
@@ -149,6 +150,40 @@ fn same_in_place(source: &str) -> usize {
     }
     assert_eq!(run(&all), want, "{source}");
     count
+}
+
+/// The VM asks the function alone whether it has to keep a record of its tries, and which
+/// one takes an error. Machine code is made of the function with its calls in place and asks
+/// that one, so both have to say the same: for what is raised in a call in place, what the
+/// function says of the call.
+fn catches_what_it_does_alone(module: &Module, func: u32, one: &Spliced) {
+    let quiet = |f: &BcFunction| {
+        let (_, code) = decode_table(&f.instrs).expect("it decodes");
+        Quiet::of(f, &code)
+    };
+    let alone = quiet(functions(module)[func as usize]);
+    let together = quiet(&one.f);
+    assert_eq!(together.is_some(), alone.is_some(), "fn{func}");
+    let (Some(alone), Some(together)) = (alone, together) else {
+        return;
+    };
+    let takes = |quiet: &Quiet, pc: u32| {
+        let error = [quiet.at(pc as usize), quiet.after_exit(pc as usize)];
+        error.map(|takes| takes.map(|takes| (takes.handler, takes.waits, takes.others)))
+    };
+    for pc in crate::flow::flow(&one.f).expect("it flows").pcs {
+        let at = one.at(pc);
+        let (mut within, mut own) = (at.within, at.pc);
+        while within != 0 {
+            let call = &one.calls[within as usize - 1].placed;
+            (within, own) = (call.within, call.pc);
+        }
+        assert_eq!(
+            takes(&together, pc),
+            takes(&alone, own),
+            "fn{func}, pc {pc}"
+        );
+    }
 }
 
 /// Each instruction of the one function that is not added is the one its place
@@ -257,7 +292,8 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
         // What the catch finds of its variables, in front of the first call that raises
         // and behind it.
         "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\nroll t = 0\nfor i in 0..5 {\n  try {\n    t = t + at([1, 2, 3], i)\n    t = t + at([t], i)\n  } ashtray e {\n    exhale i, t, e.message\n  }\n}\nexhale t\n",
-        // One in another, with a `finally`, and calls in each part of them.
+        // One in another, with a `finally`, and calls in each part of them. The one in the
+        // `finally` is there twice.
         "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\npull said(x) {\n  snuff \"said ${x}\"\n}\nfor i in 0..6 {\n  try {\n    try {\n      exhale half(i)\n    } finally {\n      exhale said(i)\n    }\n    exhale half(half(i))\n  } ashtray e {\n    exhale said(e.message), half(4)\n  }\n}\n",
         // Ways out of one that raise nothing, and an error that nobody catches.
         "pull known(m, k) {\n  stick v = m[k]\n  if v == null {\n    cough k\n  }\n  snuff v\n}\npull first(m, ks) {\n  for k in ks {\n    try {\n      snuff known(m, k)\n    } ashtray e {\n      if k == \"last\" {\n        break\n      }\n      continue\n    }\n  }\n  snuff known(m, \"none\")\n}\nexhale first({b: 2}, [\"a\", \"b\"])\nexhale first({b: 2}, [\"a\", \"last\", \"b\"])\n",
@@ -266,7 +302,7 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [2, 6, 2]);
+    assert_eq!(in_place, [2, 7, 2]);
 }
 
 /// A function that makes functions is written in place where each of them takes
