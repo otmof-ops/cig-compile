@@ -78,7 +78,7 @@ A catch reads the frame. What it reads is alive at every instruction that its `t
 
 One register is not among them: the one that gets the call's result, for a catch that reads what it had before. The lowering writes no such call. If there is one, the runtime makes it, with the frame whole.
 
-A `finally` goes on to whoever came into it, so what any of them reads counts as read at each instruction of the `try`. Such a register may lie in the window of a call in there. The window is the called function's, and nobody reads it behind the call.
+A `finally` that isn't written out goes on to whoever came into it, so what any of them reads counts as read at each instruction of the `try`. Such a register may lie in the window of a call in there. The window is the called function's, and nobody reads it behind the call.
 
 **A function that has a `try` itself is called like any other** (amended on 30 December 2026), if the VM keeps no record of its tries (cig-script's decision 0038, section 5). It was the runtime's to call before, and a loop that calls one mostly got no machine code at all. Its arguments are lent to it like anybody's. What its catch reads goes to its frame on the way out, lent or not. It comes back with the stop of the error, and the caller has the runtime carry the call on. That finds the catch by where the error was raised, and the bytecode runs the function from there to its return.
 

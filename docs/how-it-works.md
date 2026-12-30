@@ -332,6 +332,13 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **keyed random mode** (`DIFF_KEYED_RANDOM=<seed>:<count>`) makes programs that look
+into maps by texts. Machine code asks once where the value under a key lies, and reads and
+writes it there until some map may have got a key or lost one. So the loops here ask, read
+and write the same few maps by keys and by the fields' names. Two variables may have one
+map, and two texts the same letters. In between keys come and go, in functions that the
+loop calls too, and some maps grow into tables.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's
@@ -360,6 +367,21 @@ Functions take a value out of a field while a variable has it still, errors are 
 between, and a loop leaves some of the variables as they were in front of it. Only `len`
 and `==` look at a value before the end, since machine code does these by itself.
 
+A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
+of numbers. Lists of lists have several names, two indexes are one now and then, and rows
+change places, get longer, or are put for others in the loop that reads them. The numbers
+are of both kinds, as their quotients are, and some of those are rounded.
+
+A **trees random mode** (`DIFF_TREES_RANDOM=<seed>:<count>`) makes programs of functions
+that call themselves twice or more and soon end for some arguments. Such a function has
+its short way in front of each call of itself (decision 0018), and whatever it does before
+its first question it has to do once, on either way.
+
+A **turning random mode** (`DIFF_TURNING_RANDOM=<seed>:<count>`) makes programs of
+functions with a loop that call nobody, which go in place of their calls (decision 0018).
+A turn writes to what the function was given, goes on early, returns or raises, and the
+call is in a loop itself, in a `try` or in neither.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from
@@ -372,7 +394,9 @@ and move values about.
 A **wrapped random mode** (`DIFF_WRAPPED_RANDOM=<seed>:<count>`) takes the programs of
 the other modes and changes them. Runs of statements go into a `try`, most of them with
 something that raises now and then, in one of eleven ways, and the catch shows variables as
-it finds them. And variables are shared: functions that read and write them stand behind
+it finds them. Some have a `finally`, with a catch or without. It writes a variable now and
+then, raises, leaves by a `break`, a `continue` or a `snuff` of its own, or has a `try` or a
+loop in it. And variables are shared: functions that read and write them stand behind
 their declarations, are called here and there, and some of them are kept until the program
 is nearly over. No other mode writes either, and everyday scripts have both all the time.
 
@@ -392,7 +416,7 @@ machine code asks once or not at all
 other names, are walked, or are no lists; and `tests/corpus/shapes/` reads and
 writes fields of maps that differ in their keys, or change them on the way.
 
-**Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
+**Bodies everywhere** (`DIFF_BODIES=every-checked,every,loops`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the
 compiler makes two other builds of each script's stage `c` program
@@ -403,6 +427,9 @@ instruction that relies on it. Each is one more program held to the
 same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
+A third build, `loops`, has what the program that ships has, and is
+audited as the others are: where the runtime may come into any loop, a
+loop's head never knows enough to be wrong about it.
 
 **From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or

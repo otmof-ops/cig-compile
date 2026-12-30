@@ -79,6 +79,17 @@ impl Walk<'_> {
         }
     }
 
+    /// A register's cell is asked for once, and the register keeps it until an instruction
+    /// gives it another. In a build that audits, `at` is held to be where the value of the
+    /// cell `up` lies.
+    pub(super) fn is_its_cell(&mut self, b: &mut Builder, up: u32, at: Value) {
+        if self.g.audits {
+            let now = self.seldom(b, HLP_CAPTURED, up, ADDRESS);
+            let other = b.ins().icmp(IntCC::NotEqual, now, at);
+            self.is_so(b, other);
+        }
+    }
+
     /// Whether another value than `what` lies at `at`. Of a null and of a bool the
     /// other bytes say nothing.
     fn is_another(&mut self, b: &mut Builder, at: Value, offset: i32, what: What) -> Value {
@@ -154,6 +165,16 @@ impl Walk<'_> {
                 let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
                 says(b, none);
             }
+        }
+        for tag in self.picture.numbers.clone() {
+            let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
+            let none = b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, from, 2);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
         }
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
