@@ -355,7 +355,9 @@ fn characters_are_held_against_each_other_by_their_bytes() {
                         };
                         let said = format!("{mode:?} {op:?}: {x:?} {y:?}");
                         assert_eq!(is, is_so(op, x, y), "{said}");
-                        let by_the_runtime = op != Op::EQ && other.len() != 1;
+                        // One of the two is a single byte for certain, or both are longer.
+                        let long = !c.is_ascii() && other.len() != 1;
+                        let by_the_runtime = op != Op::EQ && long;
                         assert_eq!(asked, usize::from(by_the_runtime), "{said}");
                     }
                 }
@@ -462,8 +464,8 @@ fn counts_below(front: &[Instr], end: &[Instr]) -> (Module, u32) {
 
 /// Where only a loop is machine code, the bytecode runs what stands in front of it, and the
 /// body finds that in the frame. It knows the text there for the program's own if every way to
-/// the loop loads that one, and no turn writes another. Then no character is held against it
-/// but by its byte. The runtime is asked of any other.
+/// the loop loads that one, and no turn writes another. Then it goes on with that one alone:
+/// whoever comes in with another block there leaves, though it says the same.
 #[test]
 fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
     let row = row();
@@ -476,15 +478,18 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
     ];
     for mode in MODES {
         // In front of the loop, at a turn's end, which constant the frame has, how many of
-        // the characters are below, and how often the runtime says so.
-        for (front, end, k, below, asked) in [
-            (&[text(0)][..], &[][..], 0, 3, 0),
-            (&two_roads, &[], 0, 3, 4),
-            (&two_roads, &[], 2, 1, 4),
-            (&[text(0)], &[text(2)], 0, 2, 4),
-        ] {
+        // the characters are below, and whether the loop knows the text.
+        for ((front, end, k, below, knows), is_own) in [
+            (&[text(0)][..], &[][..], 0, 3, true),
+            (&two_roads, &[], 0, 3, false),
+            (&two_roads, &[], 2, 1, false),
+            (&[text(0)], &[text(2)], 0, 2, false),
+        ]
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)])
+        {
             let (m, head) = counts_below(front, end);
-            let said = format!("{mode:?} {front:?} {end:?} {k}");
+            let said = format!("{mode:?} {front:?} {end:?} {k} {is_own}");
             let (code, rows) = load(&m, Rule::Loops, mode);
             assert_eq!(rows[0].resumes, [head], "{said}: the loop alone");
             // SAFETY: the constants of what `load` gave last are there for as long as the test
@@ -493,7 +498,12 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
             let bats = constant(3);
             assert!(matches!(&bats, Value::Str(text) if Text::is_one_byte(text)));
             let mut frame = vec![Value::Null; 9];
-            (frame[0], frame[1], frame[2]) = (bats, Value::Int(0), constant(k));
+            let own = constant(k);
+            let text = match (&own, is_own) {
+                (Value::Str(text), false) => Value::str(text),
+                _ => own,
+            };
+            (frame[0], frame[1], frame[2]) = (bats, Value::Int(0), text);
             (frame[3], frame[4], frame[5]) = (Value::Int(0), Value::Int(4), Value::Int(1));
             frame[6] = Value::Int(0);
             let mut host = Recording {
@@ -502,11 +512,17 @@ fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
             };
             COMPARED.set(0);
             let (stop, ctx) = enter(&code, &rows, head, &mut frame, 100, &mut host);
-            let last = m.main.instrs.len() as u32 - 1;
-            assert_eq!(stop, Stop::At(last), "{said}");
-            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+            let leaves = knows && !is_own;
+            let (at, n) = match leaves {
+                true => (head, 0),
+                false => (m.main.instrs.len() as u32 - 1, below),
+            };
+            assert_eq!(stop, Stop::At(at), "{said}");
+            let guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            assert_eq!(guess, leaves, "{said}");
+            // No character is held against it but by its byte.
             let found = (frame[1].repr(), COMPARED.get());
-            assert_eq!(found, (below.to_string(), asked), "{said}");
+            assert_eq!(found, (n.to_string(), 0), "{said}");
         }
     }
 }

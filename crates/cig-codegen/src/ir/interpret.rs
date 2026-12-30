@@ -239,6 +239,19 @@ impl State<'_> {
                 let (at, n) = (place(*at, *offset), bytes(*ty));
                 world.load(aligned(at, n)?, n).map_err(unsaid)?
             }
+            Op::AddTo(at, offset, more) | Op::AddToCmp(_, at, offset, more) => {
+                let at = aligned(place(*at, *offset), 8)?;
+                let is = world
+                    .load(at, 8)
+                    .map_err(unsaid)?
+                    .wrapping_add(*more as u64);
+                world.store(at, 8, is).map_err(unsaid)?;
+                match op {
+                    Op::AddToCmp(IntCC::Equal, ..) => u64::from(is == 0),
+                    Op::AddToCmp(..) => u64::from(is != 0),
+                    _ => return Ok(Vec::new()),
+                }
+            }
             Op::Load16(at, offset) => {
                 let at = aligned(place(*at, *offset), 2)?;
                 world.load(at, 2).map_err(unsaid)?

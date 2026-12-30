@@ -19,8 +19,8 @@
 //! and whether a divisor is zero. [`super::interpret`] does.
 
 use super::{
-    Block, CheckedOp, End, Function, IntImmOp, IntOp, Op, Signature, Slot, Step, Type, Value,
-    Variable, ADDRESS,
+    Block, CheckedOp, End, Function, IntCC, IntImmOp, IntOp, Op, Signature, Slot, Step, Type,
+    Value, Variable, ADDRESS,
 };
 use Type::{F64, I32, I64, I8};
 
@@ -251,6 +251,13 @@ impl<'a> Check<'a> {
             Op::Select(c, x, y) => {
                 self.int(*c)?;
                 self.is(*y, self.f.type_of(*x))
+            }
+            Op::AddTo(at, ..) => self.is(*at, ADDRESS),
+            Op::AddToCmp(how, at, ..) => {
+                if !matches!(how, IntCC::Equal | IntCC::NotEqual) {
+                    return Err(format!("a word in memory is asked {how:?} zero"));
+                }
+                self.is(*at, ADDRESS)
             }
             Op::Load(_, at, _) | Op::Load16(at, _) | Op::Load32(at, _) | Op::Store(_, at, _) => {
                 self.is(*at, ADDRESS)

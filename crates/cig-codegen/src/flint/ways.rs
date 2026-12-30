@@ -132,6 +132,11 @@ impl Ways {
         }
     }
 
+    /// The last block that every way to this one passes before it. The first one's is itself.
+    pub fn above(&self, block: Block) -> Block {
+        self.above[block.index()]
+    }
+
     /// Whether every way to `to` passes `block`, or it is that one.
     pub fn passes(&self, block: Block, to: Block) -> bool {
         let ((from, below), (at, _)) = (self.number[block.index()], self.number[to.index()]);

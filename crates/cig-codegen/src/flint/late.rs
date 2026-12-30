@@ -141,6 +141,7 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
     Folded {
         f,
         constants,
+        ways,
         early,
         taken,
     }
