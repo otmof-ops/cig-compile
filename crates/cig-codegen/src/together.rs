@@ -66,6 +66,9 @@ pub(crate) struct Together {
     /// Of the calls of each function, how many the VM makes, in [`WHOLE`]ths.
     /// Not there: all of them.
     by_vm: BTreeMap<u32, u32>,
+    /// And how many of those come from no place that is known to call it: a builtin
+    /// calls what it was given, on a frame. Not there: none.
+    framed: BTreeMap<u32, u32>,
     /// Once it is settled: the functions each one's machine code enters by
     /// itself ([`enters`]).
     pub(crate) enters: BTreeMap<u32, BTreeSet<u32>>,
@@ -80,6 +83,17 @@ impl Together {
     /// How many of [`WHOLE`] calls of function `func` the VM makes.
     pub(crate) fn by_vm(&self, func: u32) -> u32 {
         self.by_vm.get(&func).copied().unwrap_or(WHOLE)
+    }
+
+    /// How many of [`WHOLE`] calls of function `func` a builtin makes.
+    pub(crate) fn framed(&self, func: u32) -> u32 {
+        self.framed.get(&func).copied().unwrap_or(0)
+    }
+
+    /// Note who calls `func`. Whether that is anything new.
+    fn says(&mut self, func: u32, (by_vm, framed): (u32, u32)) -> bool {
+        let framed = self.framed.insert(func, framed) != Some(framed);
+        self.by_vm.insert(func, by_vm) != Some(by_vm) || framed
     }
 }
 
@@ -113,6 +127,7 @@ pub(crate) fn settle(
     }
     let mut now = Together {
         by_vm: BTreeMap::new(),
+        framed: BTreeMap::new(),
         opened: can,
         enters: BTreeMap::new(),
     };
@@ -120,8 +135,7 @@ pub(crate) fn settle(
     let mut again: BTreeSet<u32> = now.opened.clone();
     again.extend(calls.sites.keys());
     for func in &again {
-        let share = share_of_the_vm(*func, calls, &callers, &made);
-        now.by_vm.insert(*func, share);
+        now.says(*func, share_of_the_vm(*func, calls, &callers, &made));
     }
     while let Some(func) = again.pop_first() {
         let came = plan(func, &now);
@@ -147,7 +161,7 @@ pub(crate) fn settle(
         }
         for callee in fewer {
             let share = share_of_the_vm(callee, calls, &callers, &made);
-            if now.by_vm.insert(callee, share) != Some(share) && now.is_opened(callee) {
+            if now.says(callee, share) && now.is_opened(callee) {
                 again.insert(callee);
             }
         }
@@ -192,14 +206,14 @@ struct Runs {
 }
 
 /// How many of [`WHOLE`] calls of `func` the VM makes, with machine code making
-/// the ones at the pcs `made` has for each caller. All of them where nobody knows
-/// of any.
+/// the ones at the pcs `made` has for each caller, and how many of those a builtin.
+/// All of them, and none, where nobody knows of any.
 fn share_of_the_vm(
     func: u32,
     calls: &Calls,
     callers: &BTreeMap<u32, BTreeSet<u32>>,
     made: &BTreeMap<u32, BTreeSet<u32>>,
-) -> u32 {
+) -> (u32, u32) {
     // The sites that call a function, each with its caller and whether machine
     // code comes to it there.
     let sites_of = |callee: u32| {
@@ -251,9 +265,12 @@ fn share_of_the_vm(
         }
     }
     match all {
-        0 => WHOLE,
+        0 => (WHOLE, 0),
         // Any at all is not none.
-        _ => (theirs * u128::from(WHOLE)).div_ceil(all) as u32,
+        _ => (
+            (theirs * u128::from(WHOLE)).div_ceil(all) as u32,
+            (others(func) * u128::from(WHOLE) / all) as u32,
+        ),
     }
 }
 
@@ -365,6 +382,16 @@ mod tests {
             },
         });
         assert_eq!(settled.by_vm(1), (6 * WHOLE).div_ceil(10));
+        assert_eq!(settled.framed(1), 6 * WHOLE / 10);
+        // With the four on the bytecode the VM makes all of them, still six on a frame.
+        let settled = settle(BTreeSet::from([1]), &some, |func, _| Planned {
+            begins: func == 1,
+            calls: BTreeSet::new(),
+        });
+        assert_eq!(
+            (settled.by_vm(1), settled.framed(1)),
+            (WHOLE, 6 * WHOLE / 10)
+        );
     }
 
     #[test]
