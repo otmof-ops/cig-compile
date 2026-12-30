@@ -291,6 +291,8 @@ struct Walk<'a> {
     nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
     paid: BTreeMap<u32, (i64, i64)>,
+    /// The blocks that hardly any run comes to, from where to where.
+    seldom: Vec<(u32, u32)>,
 }
 
 /// A body of more steps than this is made the other way. Every way out writes what is
@@ -429,6 +431,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         loops,
         nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
+        seldom: Vec::new(),
     };
     let writes = g.code.iter().flatten().filter(|d| d.op == Op::SETFIELD);
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();

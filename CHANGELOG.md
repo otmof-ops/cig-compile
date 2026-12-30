@@ -5,6 +5,9 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop over a list looks once for where its items lie** (otmof-ops/cig-script#388;
+  decision 0040, amended), where nothing in it runs anybody else. It asked in each turn.
+  Bounce takes 0.97 of the instructions it took.
 - **`xs.pop()` is machine code's** (otmof-ops/cig-script#388; decision 0036, amended). It
   was a request of the runtime, with a frame made for it where the list was somebody's
   argument. Now the item goes from the list into the variable with the holder that it had

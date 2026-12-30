@@ -419,8 +419,9 @@ impl Walk<'_> {
         head: &mut Head,
     ) {
         // Whoever runs in between may change what is known. This is about the price alone: a
-        // way back into the loop reads anew what it has forgotten. `x.len()` runs somebody
-        // where `x` is known to be a map, and seldom is it one.
+        // way back into the loop reads anew what it has forgotten. So whoever runs where
+        // hardly any run comes is nobody. `x.len()` runs somebody where `x` is known to be a
+        // map, and seldom is it one.
         let of_a_map = |r: u32, pc: u32| {
             let is = self.starts(pc, r);
             is != Kinds::ANY && is.may_be(Kinds::MAP)
@@ -428,6 +429,7 @@ impl Walk<'_> {
         let runs = |d: &DecodedInstr| {
             let of = length_of(self.g.f, d);
             let is_somebody = !self.g.flow.is_nothing(d) && may_run_others(self.g.f, d);
+            let is_somebody = is_somebody && !self.is_seldom(d.pc);
             is_somebody && of.is_none_or(|r| of_a_map(r, d.pc))
         };
         if self.turn(pc).any(runs) {
@@ -451,6 +453,9 @@ impl Walk<'_> {
                 }
                 Op::GETINDEX => {
                     into.insert(d.b_u);
+                }
+                Op::ITERNEXT => {
+                    into.insert(d.a + 1);
                 }
                 Op::SETINDEX => {
                     into.insert(d.a);

@@ -2906,6 +2906,8 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
         Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::TEST | Op::TESTN | Op::TESTSET => false,
         Op::JMP | Op::LOOP | Op::FORPREP | Op::FORLOOP | Op::STEPS => false,
         Op::GETFIELD | Op::SETFIELD | Op::GETINDEX | Op::SETINDEX | Op::GETUP => false,
+        // It takes the next item of a list, and changes none.
+        Op::ITERNEXT => false,
         Op::LISTOF | Op::MAPOF | Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::INTERP_L => false,
         Op::CALLM | Op::CALLM_L => true,
         _ => numbers::call_of(f, d).is_none() && length_of(f, d).is_none(),
