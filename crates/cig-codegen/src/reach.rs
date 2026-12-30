@@ -121,7 +121,7 @@ impl Kinds {
     pub(crate) const ANY: Kinds = Kinds(u16::MAX);
     /// What [`Kinds::ANY`] alone may be.
     const ELSE: Kinds = Kinds(1 << 15);
-    const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
+    pub(crate) const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
     /// The ones that have a place of their own, for what is known to be one.
     const EACH: [Kinds; 9] = [
         Kinds::NULL,

@@ -599,14 +599,15 @@ impl Walk<'_> {
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             What::Block(value::LIST, at) => {
-                let len = b.ins().load(types::I64, at, LEN);
+                let len = b.ins().load(types::I64, at, LIST_LEN);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             What::Block(value::MAP, at) => {
                 // One that has no shape may keep its entries elsewhere, and then its
                 // block has no length ([`block::SHAPE`]).
-                let len = b.ins().load(types::I64, at, LEN);
-                let shape = b.ins().uload32(at, SHAPE);
+                let len = b.ins().uload32(at, MAP_LEN);
+                let word = self.word_of(b, at);
+                let shape = self.bare_shape(b, word);
                 let either = b.ins().bor(len, shape);
                 let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
                 self.leave_if(b, nobody_says, pc, true);

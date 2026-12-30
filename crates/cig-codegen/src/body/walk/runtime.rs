@@ -60,9 +60,14 @@ impl Walk<'_> {
         }
     }
 
-    /// The body leaves here, and the bytecode goes on at `pc`.
+    /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
+    /// like any other: where it's caught, the runtime counts it.
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+            self.counts(b);
+        }
         self.stops(b, Stop::At, pc);
         self.filled = true;
     }
@@ -77,7 +82,7 @@ impl Walk<'_> {
         }
         let own = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(own).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     /// The context says which call in place the body is in at `pc`, if it is in
@@ -179,7 +184,7 @@ impl Walk<'_> {
             let from = b.ins().iconst(types::I32, i64::from(lent.from));
             self.helper(b, HLP_COPY, self.two_sig, &[to, from]);
         }
-        b.ins().return_(&[stop]);
+        called::comes_back(b, stop);
     }
 
     /// Nobody reads them any more, and what each was given lies in its place still.
@@ -253,18 +258,23 @@ impl Walk<'_> {
             let its = typed::writes(d);
             for (r, _) in its.regs {
                 self.has_another(r);
+                let is_new = r == d.a && makes_one(d);
                 self.picture.regs[r as usize] = match self.is_live(at, r) {
-                    true => Reg::found(self.starts_at(at, r, d)),
+                    true => Reg {
+                        is_new,
+                        ..Reg::found(self.starts_at(at, r, d))
+                    },
                     false => Reg {
                         likely: written_by(self.g, d, r),
+                        is_new,
                         ..Reg::LEFT
                     },
                 };
             }
-            // A function that was called has its registers above the call, and leaves
-            // nothing in those of the one that called it, whoever ran it. Of the ones
-            // above them, where calls in place have theirs, nobody knows that, and of
-            // several instructions not whether the call was among those that ran.
+            // Behind a call there is its result and nothing above that, whoever made it and
+            // whatever was called. But of the registers above the function's own, where calls
+            // in place have theirs, the runtime knows nothing, and of several instructions
+            // nobody knows whether the call was among those that ran.
             let end = self.g.one.and_then(|one| one.registers_at(d.pc));
             let is_sure = |r: u32| own.len() == 1 && end.is_none_or(|end| r < end);
             for r in its.above.unwrap_or(u32::MAX)..self.picture.regs.len() as u32 {
@@ -409,7 +419,7 @@ impl Walk<'_> {
         // What it does not run that way the interpreter does.
         b.switch_to_block(run);
         let stop = self.run(b, pc, next);
-        self.goes_on(b, stop, (pc, next), &given, on, |_, _| {});
+        self.goes_on(b, stop, (pc, next), &given, on, (|_, _| {}, |_, _| {}));
         self.took_back(&given);
         b.switch_to_block(on);
         self.is_outside(b, pc);
@@ -429,13 +439,13 @@ impl Walk<'_> {
         if self.picture.ahead != 0 {
             let left = b.use_var(self.steps);
             let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
-            self.leave_if(b, short, next, false);
+            self.hand_over_if(b, short, next);
         }
     }
 
     /// Where `stop` says that the bytecode goes on at `next`, the frame is taken
-    /// again and it is on in `on`. Any other stop is the body's own. A call in place
-    /// was `given` its own of what it was lent.
+    /// again and it is on in `on`, once `then` is done. Any other stop is the body's own,
+    /// behind `no_way`. A call in place was `given` its own of what it was lent.
     pub(super) fn goes_on(
         &mut self,
         b: &mut Builder,
@@ -443,7 +453,10 @@ impl Walk<'_> {
         (pc, next): (u32, u32),
         given: &[crate::splice::Lent],
         on: Block,
-        then: impl FnOnce(&mut Builder, Value),
+        (no_way, then): (
+            impl FnOnce(&mut Self, &mut Builder),
+            impl FnOnce(&mut Self, &mut Builder),
+        ),
     ) {
         let (here, out) = (b.create_block(), b.create_block());
         b.set_cold_block(here);
@@ -455,18 +468,19 @@ impl Walk<'_> {
         );
         b.ins().brif(is, here, out);
         b.switch_to_block(out);
+        no_way(self, b);
         self.stops_there(b, pc, given, stop);
         b.switch_to_block(here);
         let ctx = b.use_var(self.ctx);
         let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
         b.def_var(self.frame, frame);
-        then(b, frame);
         let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         let left = match self.picture.ahead {
             0 => left,
             ahead => b.ins().iadd_imm_s(left, -ahead),
         };
         b.def_var(self.steps, left);
+        then(self, b);
         b.ins().jump(on, &[]);
     }
 }

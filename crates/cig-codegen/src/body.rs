@@ -251,7 +251,7 @@ const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
 const HLP_LIST: i32 = cig_native::layout::HELPERS_LIST as i32;
 const HLP_PUSH: i32 = cig_native::layout::HELPERS_PUSH as i32;
-use cig_native::layout::{CALLED, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
+use cig_native::layout::{PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, REFUSED};
 use cig_native::layout::{WAY_BITS, WAY_SIZE, WAY_SPREAD};
 const HLP_COPY: i32 = cig_native::layout::HELPERS_COPY as i32;
 const HLP_CLEAR: i32 = cig_native::layout::HELPERS_CLEAR as i32;
@@ -1581,6 +1581,16 @@ struct Callees<'m> {
     reach: Option<crate::reach::Reach>,
     /// How many variables each function captures.
     captures: Vec<u32>,
+    /// Which functions only raise ([`only_raises`]).
+    raise: Vec<bool>,
+}
+
+/// Whether nothing comes back from a call of `f`: no `ret` is in it, nor a tail call. (A
+/// word that is no instruction may look like one. Then the function is taken to come
+/// back, which costs nothing but what knowing better would save.)
+fn only_raises(f: &BcFunction) -> bool {
+    let comes_back = |op| matches!(op, Some(Op::RET | Op::TAILCALL));
+    !f.instrs.iter().any(|i| comes_back(i.op()))
 }
 
 impl<'m> Callees<'m> {
@@ -1605,6 +1615,7 @@ impl<'m> Callees<'m> {
             together: None,
             reach: None,
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
+            raise: functions.iter().map(|f| only_raises(f)).collect(),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -1658,6 +1669,11 @@ impl<'m> Callees<'m> {
         flow: Flow,
     ) -> Flow {
         let mut flow = self.smalls.known_to(f, flow);
+        let raises = |func: &u32| self.raise.get(*func as usize) == Some(&true);
+        let callees = (0u32..).zip(&f.callees);
+        flow.raises = callees
+            .filter_map(|(k, func)| raises(func).then_some(k))
+            .collect();
         self.enters(f, &mut flow);
         if !self.weights.is_empty() && splice::takes_calls(f, code) {
             let callees = (0u32..).zip(&f.callees);
@@ -2226,6 +2242,7 @@ fn compile_one(
     // What the function's own instructions prove of its registers, where it
     // is compiled with others.
     let own_types = one.is_some().then(|| own.types.clone());
+    let is_quiet = flow.quiet.is_some();
     let (f, flow, laid) = match &one {
         None => (f, flow, own),
         Some(one) => {
@@ -2235,6 +2252,9 @@ fn compile_one(
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
             callees.enters(&one.f, &mut flow);
             flow.captured = one.captured().to_vec();
+            // The VM asks it of the function alone, and by that the plan has said already who
+            // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
+            flow.quiet = flow.quiet.filter(|_| is_quiet);
             flow_of_one = flow;
             let laid = lay_out_in_place(one, &flow_of_one, &own, func, callees, records, mode)?;
             (&one.f, &flow_of_one, laid)
@@ -2322,8 +2342,7 @@ fn compile_one(
         let stores = |pc| stores(pc) || is_called(pc);
         let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
 
-        let mut b = Builder::new(called::body_signature());
-        let body_sig = b.import_signature(called::body_signature());
+        let mut b = Builder::new(called::body_signature(f.arity as usize));
         // `carry(ctx, stop) -> u64`.
         let carry_sig = b.import_signature(Signature::new(&[ADDRESS, types::I64], &[types::I64]));
 
@@ -2544,9 +2563,8 @@ fn compile_one(
             written: guess::written(f, flow, &code),
             table,
             nests: flow::has_loops(&code),
-            at: params[1],
+            at: called::entered_as(&mut b, params[1]),
             entered: door.is_some(),
-            body_sig,
             carry_sig,
             f,
             one: one.as_ref(),
@@ -2607,12 +2625,10 @@ fn compile_one(
             landings.push(b.create_block());
         }
         let (by_a_body, by_the_vm) = (b.create_block(), b.create_block());
-        let is_called = b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, params[1], i64::from(CALLED as i32));
+        let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, e.at, 0);
         b.ins().brif(is_called, by_a_body, by_the_vm);
         b.switch_to_block(by_the_vm);
-        b.ins().br_table(params[1], defect, &landings);
+        b.ins().br_table(e.at, defect, &landings);
         // Where the function goes on that a body calls: at its first instruction, as
         // when the VM enters it there.
         b.switch_to_block(by_a_body);
@@ -2620,12 +2636,12 @@ fn compile_one(
             None => {
                 b.set_cold_block(by_a_body);
                 let bits = b.ins().iconst(types::I64, REFUSED as i64);
-                b.ins().return_(&[bits]);
+                called::comes_back(&mut b, bits);
                 None
             }
             Some(door) => {
                 let begins = b.create_block();
-                e.is_entered(&mut b, door, (params[2], params[3]), begins)?;
+                e.is_entered(&mut b, door, &params, begins)?;
                 Some(begins)
             }
         };
@@ -2633,7 +2649,7 @@ fn compile_one(
         b.switch_to_block(defect);
         b.set_cold_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(&mut b, bits);
 
         // A landing reads what a body finds when it is entered: the frame,
         // the steps left, and the registers held at that pc.
@@ -2820,7 +2836,8 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
 /// why there is none for a function that should have one.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
-    let mut b = Builder::new(called::body_signature());
+    let arguments = usize::from(given.f.arity);
+    let mut b = Builder::new(called::body_signature(arguments));
     let entry = b.create_block();
     let params = b.take_params(entry);
     b.switch_to_block(entry);
@@ -3219,11 +3236,11 @@ struct Emit<'a> {
     table: called::Table,
     /// The function has a loop that counts its nesting.
     nests: bool,
-    /// What the body was entered with: a resume index, or [`CALLED`].
+    /// What the body was entered with: a resume index, or less than zero where another
+    /// body called its function ([`called::entered_as`]).
     at: Value,
     /// Another body can enter this one, and gets its result.
     entered: bool,
-    body_sig: Sig,
     carry_sig: Sig,
     f: &'a BcFunction,
     /// Where each instruction is from, in a function that is made of several
@@ -3540,7 +3557,7 @@ impl Emit<'_> {
         }
         let pc = self.says_where(b, pc);
         let bits = b.ins().iconst(types::I64, stop(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn block(&self, pc: u32) -> Result<Block, String> {
@@ -5449,7 +5466,7 @@ impl Emit<'_> {
         let due: Vec<LentArgument> = due.filter(|lent| !given.contains(lent)).collect();
         self.give(b, &due);
         self.load_due(b, from);
-        b.ins().return_(&[stop]);
+        called::comes_back(b, stop);
         Ok(())
     }
 
@@ -5971,7 +5988,7 @@ impl Emit<'_> {
         self.flush_steps(b);
         // Which call in place this is in was said before the runtime ran it.
         let bits = b.ins().iconst(types::I64, Stop::Raised(at).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
         b.switch_to_block(ran);
         self.is_back(b, pc);
         self.hide(b, &read);
@@ -6288,6 +6305,7 @@ impl Emit<'_> {
         }
         match d.op {
             Op::NOP => Ok(()),
+            _ if self.flow.is_nothing(d) => Ok(()),
             Op::JMP | Op::LOOP => {
                 let t = flow::target_of(d).ok_or("a jump before the function")?;
                 self.go(b, pc, t)
@@ -7595,8 +7613,14 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// with places that nothing lies at any more. From interface 14 on it gives new blocks
 /// that a body fills, and takes the last holder of one back. From interface 15 on a
 /// function that returns leaves nothing in its registers, and a body looks at none of
-/// its own when it is entered.
-const _: () = assert!(cig_native::INTERFACE == 15);
+/// its own when it is entered. From interface 16 on a call hands over its first
+/// arguments and its result in registers of the machine's. And the runtime finds the
+/// `try` that takes an error by where that was raised, so a body opens and closes none
+/// for it ([`Flow::is_nothing`]).
+/// Since then, too, a list or a map is one block, and what it is made with lies behind its
+/// head. A map without a shape says so in the word that would have it, and so does one whose
+/// values lie elsewhere.
+const _: () = assert!(cig_native::INTERFACE == 16);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -7709,6 +7733,9 @@ fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
 /// gives up a body whose guesses keep failing, so a wrong estimate
 /// costs microseconds, where a guess not taken costs the loop.
 fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
+    if flow.is_nothing(d) {
+        return Class::Nothing;
+    }
     // The generator's one list of opcodes first. A `callf` makes a
     // frame as a `call` does, and is left or carried as one: which
     // function it enters is the VM's to read from the instruction.

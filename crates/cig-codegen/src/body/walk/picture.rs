@@ -137,15 +137,28 @@ pub(super) struct Reg {
     /// The list or the map that lies in its place where the value isn't stored, if anybody
     /// knows.
     pub(super) older: Option<Value>,
+    /// What lies in its place where the value isn't stored is something that the register
+    /// had, and owns memory as far as anybody can say. If not, the place may own something
+    /// all the same: a run may have come in from the bytecode, which left it there.
+    pub(super) waits: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
+    /// The runtime made it just now, and nobody has looked at it: its place alone holds
+    /// it, as often as not. A loop makes one in each turn, and lets go of it there.
+    pub(super) is_new: bool,
 }
 
 impl Reg {
     /// It has a value that owns memory, or may, and somebody else holds it.
     pub(super) fn is_lent(&self) -> bool {
         !self.stored && self.what.may_own()
+    }
+
+    /// It is lent what a field, an item or nobody knows what has, which may go with
+    /// something else.
+    pub(super) fn may_lose_it(&self) -> bool {
+        self.is_lent() && !matches!(self.by, By::Always | By::Place(_))
     }
 
     /// The list or the map that lies in its place, if anybody knows of one.
@@ -158,8 +171,11 @@ impl Reg {
     }
 
     /// The one that goes if what lies inside of this register's value goes with anything.
+    /// Of a value that is lent for good, or by its own place, that is itself.
     pub(super) fn root(&self) -> Option<Value> {
+        let its = self.what.at();
         match self.is_lent() {
+            true if self.by == By::Always || its.is_some() && self.older == its => its,
             true => self.from,
             false => self.lies(),
         }
@@ -169,6 +185,16 @@ impl Reg {
     pub(super) fn is_left(&self) -> bool {
         let is_known = matches!(self.what, What::Block(..) | What::Any(..));
         self.owns && !(self.stored && is_known)
+    }
+
+    /// Something that owns memory lies in its place, as far as anybody can say.
+    pub(super) fn has_something(&self) -> bool {
+        self.owns
+            && match self.what {
+                What::Dead => !self.is_seldom_left(),
+                what if self.stored => what.may_own() && may_own(self.likely),
+                _ => self.waits,
+            }
     }
 
     /// So it is with a register that nobody reads, and mostly nothing lies there.
@@ -218,7 +244,9 @@ impl Reg {
             by: By::Nobody,
             from: None,
             older: None,
+            waits: false,
             counted: false,
+            is_new: false,
         }
     }
 
@@ -230,7 +258,9 @@ impl Reg {
         by: By::Nobody,
         from: None,
         older: None,
+        waits: false,
         counted: false,
+        is_new: false,
     };
 
     /// Nobody reads it before it is written, and its place owns nothing. So it is with
@@ -243,7 +273,9 @@ impl Reg {
         by: By::Nobody,
         from: None,
         older: None,
+        waits: false,
         counted: false,
+        is_new: false,
     };
 }
 
@@ -251,9 +283,12 @@ impl Reg {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Map {
     pub(super) block: Value,
-    /// Where its first value lies.
+    /// Where its first value lies if its word is a shape and nothing else.
     pub(super) first: Value,
-    pub(super) shape: Value,
+    /// The word that says its shape ([`block::SHAPE`]). One that is the same as a shape is
+    /// that shape's, and `first` is true. Else the shape has to be taken out of it, and the
+    /// values are found by their address.
+    pub(super) word: Value,
     /// The literal that it has the shape of, by its function and pc, where somebody
     /// asked: its fields lie where that one's keys say.
     pub(super) like: Option<(u32, u32)>,
@@ -332,6 +367,9 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
+    /// Another body called the function, on every way here. So nobody has to ask who
+    /// entered it where it returns.
+    pub(super) called: bool,
 }
 
 impl Picture {
@@ -363,6 +401,7 @@ impl Picture {
             ahead: self.ahead,
             nest: self.nest,
             is_over: self.is_over,
+            called: self.called,
         }
     }
 
@@ -443,6 +482,8 @@ pub(super) struct Head {
     /// its place for the next one.
     pub(super) anew: BTreeSet<u32>,
     pub(super) nest: Nest,
+    /// As [`Picture::called`].
+    pub(super) called: bool,
 }
 
 /// A place where the body leaves.
@@ -450,8 +491,8 @@ pub(super) struct Exit {
     pub(super) block: Block,
     pub(super) pc: u32,
     pub(super) picture: Picture,
-    /// Because something was not as expected.
-    pub(super) guessed: bool,
+    /// The runtime counts it ([`super::LEFT_ON_A_GUESS`]).
+    pub(super) counts: bool,
 }
 
 /// An operand: a register, or one of the function's constants.

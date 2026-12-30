@@ -62,9 +62,10 @@ use crate::loaded::{self, Loaded};
 use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
+use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
@@ -75,10 +76,15 @@ use values::{as_float, narrowed, one_more, only_if};
 
 const COUNT: i32 = block::COUNT as i32;
 const BUSY: i32 = block::BUSY as i32;
-const ITEMS: i32 = block::ITEMS as i32;
-const LEN: i32 = block::LEN as i32;
+const LIST_ITEMS: i32 = block::LIST_ITEMS as i32;
+const LIST_LEN: i32 = block::LIST_LEN as i32;
+const LIST_ROOM: i32 = block::LIST_ROOM as i32;
 const SHAPE: i32 = block::SHAPE as i32;
-const ROOM: i32 = block::ROOM as i32;
+const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
+const ELSEWHERE: i64 = block::ELSEWHERE as i64;
+const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
+const MAP_LEN: i32 = block::MAP_LEN as i32;
+const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
@@ -194,7 +200,7 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered.
+    /// How the body was entered ([`called::entered_as`]).
     at: Value,
     frame: Variable,
     steps: Variable,
@@ -215,7 +221,6 @@ struct Walk<'a> {
     compares_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
-    body_sig: Sig,
     picture: Picture,
     /// The first pc of the block that is filled, and the one that is made.
     from: u32,
@@ -314,7 +319,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
-    let body_sig = b.import_signature(called::body_signature());
     let closure = b.declare_var(ADDRESS);
     // A method lies above the function's own registers, with what it is given.
     let methods = g
@@ -341,10 +345,11 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             *all = Kinds::ANY;
         }
     }
+    let at = called::entered_as(b, params[1]);
     let mut w = Walk {
         g,
         ctx,
-        at: params[1],
+        at,
         frame,
         steps,
         cells,
@@ -359,7 +364,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         repeated_sig,
         compares_sig,
         goes_sig,
-        body_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
             maps: Vec::new(),
@@ -372,6 +376,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
                 said: true,
             },
             is_over: false,
+            called: false,
         },
         from: 0,
         here: 0,

@@ -319,6 +319,51 @@ fn a_method_that_stops_finds_the_arguments_of_the_call_in_place_around_it() {
     }
 }
 
+/// The map goes to the register that gets the result, and what the last call gave lies
+/// there. That goes before the function is called.
+#[test]
+fn what_the_last_call_gave_goes_before_a_maps_function_is_called() {
+    // `r = same(x); r = o.go(x); snuff r`, and `go(x) { snuff x + x }`.
+    let go = apart(1, vec![Instr::abc(Op::ADD, 1, 0, 0)], (2, 1));
+    let same = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+    let code = vec![
+        steps(0, 1),
+        copy(3, 1),
+        Instr::abc(Op::CALLF, 2, 1, 0),
+        copy(2, 0),
+        copy(3, 1),
+        Instr::abc(Op::CALLM, 2, 0, 1),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ];
+    let mut main = function(OWN as u32, 2, code);
+    main.constants = vec![Constant::Str("go".into())];
+    main.children = vec![go, same];
+    main.callees = vec![2];
+    let m = module(main);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 1, 1]);
+        let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
+        let o = object(go.value());
+        let x = Value::str("a longer text than fits");
+        let mut regs = regs(vec![o.clone(), x.clone()]);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((1, Value::str("both"))))],
+            watched: Some(x.clone()),
+            ..knows(5, &o)
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let calls = vec![0, 1, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(6), calls), "{said}");
+        // This test has it twice. The caller has it for the call, and the function where
+        // the runtime reads it.
+        assert_eq!(host.held_at_quick, [4], "{said}");
+        assert_eq!(regs[2].repr(), "\"both\"", "{said}");
+        assert_eq!(go.holders(), 1, "{said}");
+    }
+}
+
 /// One that stops part of the way is the runtime's to go on with: its record says
 /// where it was called, and the caller goes on behind the call.
 #[test]

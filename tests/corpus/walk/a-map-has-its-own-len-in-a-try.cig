@@ -1,0 +1,156 @@
+# As in a-map-has-its-own-len, a map's own function changes what the one that calls it has read.
+# Here the callers have a `try`, and one of the functions raises behind what it changed: the catch
+# reads what is there then.
+stick held = []
+
+pull puts_another() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 5]
+  snuff 7
+}
+
+pull makes_it_longer() {
+  stick o = held[0]
+  o.n = [o.n[0] + 2]
+  o["k${len(o)}"] = 1
+  snuff 8
+}
+
+pull changes_and_raises() {
+  stick o = held[0]
+  o.n = [o.n[0] + 3, 6, 6]
+  cough "changed ${o.n[0] % 10}"
+}
+
+pull known(o) {
+  roll a = len(o.n)
+  try {
+    a += o.len()
+  } ashtray e {
+    a += len(e.message) + len(o.n)
+  }
+  snuff a * 100 + len(o.n) * 10 + o.n[0]
+}
+
+pull whatever(o) {
+  try {
+    snuff o.len()
+  } ashtray e {
+    snuff len(e.message)
+  }
+}
+
+pull unknown(o, x) {
+  roll a = len(o.n)
+  try {
+    a += whatever(x)
+    a += x.len()
+  } ashtray {
+    a += len(o.n) * 1000
+  }
+  snuff a * 100 + len(o.n) * 10 + o.n[0]
+}
+
+# In a loop that keeps what it read in front of it.
+pull in_a_loop(o, turns) {
+  roll s = 0
+  for i in 0..turns {
+    try {
+      s += len(o.n) + o.n[0]
+      if i % 3 == 0 {
+        s += o.len()
+      }
+      o.n = [i]
+    } ashtray {
+      s += len(o.n) * 100 + o.n[0]
+    }
+  }
+  snuff s
+}
+
+# It writes behind the call what the call has put elsewhere, or in the catch.
+pull writes_behind(o) {
+  roll a = len(o.n)
+  try {
+    a += o.len()
+    o.n = [3]
+  } ashtray {
+    a += len(o.n)
+    o.n = [4, 4]
+  }
+  snuff a + len(o.n)
+}
+
+# This one has no `try`. Who calls it has.
+pull without(o) {
+  roll a = len(o.n)
+  a += o.len()
+  snuff a * 100 + len(o.n) * 10 + o.n[0]
+}
+
+pull around(o) {
+  roll a = len(o.n)
+  try {
+    a += without(o)
+  } ashtray {
+    a += len(o.n) * 10 + o.n[0]
+  }
+  snuff a + o.n[0]
+}
+
+pull mixed(all) {
+  roll s = 0
+  for x in all {
+    try {
+      s += x.len()
+    } ashtray e {
+      s += 1000 + len(e.kind)
+    }
+  }
+  snuff s
+}
+
+# The function changes the variable of the one that calls it, through what they share, and
+# raises then in some turns.
+pull shares(turns) {
+  roll xs = [1, 2, 3]
+  roll calls = 0
+  stick own = pack() {
+    xs = [xs.len()]
+    calls += 1
+    if calls % 5 == 0 {
+      cough "five"
+    }
+    snuff 10
+  }
+  stick o = {len: own, n: 1}
+  roll s = 0
+  for i in 0..turns {
+    try {
+      s += xs.len() * 100 + o.len() + xs.len()
+      xs = [i, i, i, i]
+    } ashtray {
+      s += xs.len()
+    }
+  }
+  snuff s
+}
+
+for own in [puts_another, makes_it_longer, changes_and_raises] {
+  roll s = 0
+  for i in 0..300 {
+    stick o = {n: [i], len: own}
+    while held.len() > 0 {
+      held.pop()
+    }
+    held.push(o)
+    s += known(o) + unknown(o, o) + unknown(o, [1, 2]) + unknown(o, null) + in_a_loop(o, 7)
+    s += writes_behind(o) + around(o)
+    if i % 100 == 99 {
+      exhale s, o.n, len(o)
+    }
+  }
+}
+stick own = {len: pack() => 4}
+stick bad = {len: pack() => 4 / 0}
+exhale mixed([[1, 2], "abc", own, [], bad, "", own, 5, {a: 1}].repeat(40)), shares(60)
