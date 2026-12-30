@@ -70,7 +70,9 @@ project follows semantic versioning.
 - **A builtin that looks at nothing but its arguments needs no frame**
   (otmof-ops/cig-script#388; decision 0028, amended). `t.slice(0, 3)`, `m.has(k)`,
   `counts.inc(w)`, `str(x)`: machine code had the interpreter run each such call, and
-  stood a frame up for it. Now it calls the builtin with the values as it has them.
+  stood a frame up for it. Now it calls the builtin with the values as it has them. A text
+  in quotes with up to three parts that aren't constants, `"${name}: ${n}"`, is put together
+  the same way (decision 0027, amended).
   @ALONE@
 - **What a text comes before is machine code's to say beside one of the program's**
   (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was

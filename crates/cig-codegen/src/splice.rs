@@ -639,6 +639,8 @@ pub(crate) struct Call {
     pub(crate) is_short: bool,
     /// Its function has a loop.
     turns: bool,
+    /// Where the lists of its function begin among those of the whole.
+    lists: u32,
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -870,6 +872,14 @@ impl Spliced {
             Some(call) => (self.calls.get(call as usize)).map_or(own, |call| call.placed.func),
             None => own,
         }
+    }
+
+    /// The number that the list `list`, which the instruction at `pc` names, has in the
+    /// function that is of.
+    pub(crate) fn own_list(&self, pc: u32, list: u32) -> u32 {
+        let call = self.at(pc).within.checked_sub(1);
+        let call = call.and_then(|call| self.calls.get(call as usize));
+        list - call.map_or(0, |call| call.lists)
     }
 
     /// Whether what is at `pc` is in another function than what is before it,
@@ -1552,6 +1562,7 @@ impl Splicer<'_, '_> {
             is_read: !by_index && (bare.captures || bare.calls),
             is_short,
             turns: bare.turns,
+            lists: inner.lists,
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;

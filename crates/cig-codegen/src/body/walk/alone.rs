@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! Builtins and methods that are given their arguments and nothing else, called with no frame
-//! ([`cig_native::Helpers::builtin`]).
+//! Builtins and methods that are given their arguments and nothing else, called with no frame,
+//! and texts put together from parts ([`cig_native::Helpers::builtin`]).
 
 use super::*;
 use crate::alone;
@@ -45,6 +45,13 @@ impl Walk<'_> {
             return Ok(false);
         };
         let (pc, next) = (d.pc, d.pc + d.width);
+        let of = |list: u32| {
+            let own = self.g.one.map_or(list, |one| one.own_list(pc, list));
+            (self.g.function_at(pc), own)
+        };
+        let Some(number) = asks.number(of) else {
+            return Ok(false);
+        };
         let of = |arg: &Operand| match arg {
             Operand::Reg(r) => Of::Reg(u32::from(*r)),
             Operand::Const(k) => Of::Const(u32::from(*k)),
@@ -100,7 +107,7 @@ impl Walk<'_> {
             Some(asked) => b.ins().bor(known, asked),
         };
         let tags = b.ins().ireduce(types::I32, tags);
-        let which = b.ins().iconst(types::I32, i64::from(asks.number() as i32));
+        let which = b.ins().iconst(types::I32, i64::from(number as i32));
         let [x, y, z] = words;
         let args = [which, tags, x, y, z];
         let (gave, word) = self.helper_of_two(b, HLP_BUILTIN, self.builtin_sig, &args);
@@ -133,7 +140,10 @@ impl Walk<'_> {
             self.picture.forget(|_| false);
         }
         let likely = self.g.leaves(pc);
-        let what = What::Any(b.ins().ireduce(types::I8, gave), word);
+        let what = match asks.is_a_text() {
+            true => What::Block(value::STR, word),
+            false => What::Any(b.ins().ireduce(types::I8, gave), word),
+        };
         self.gets(b, next, d.a, what, likely);
         // What it gives is mostly new, and goes in the loop's next turn.
         if let Some(at) = what.at() {

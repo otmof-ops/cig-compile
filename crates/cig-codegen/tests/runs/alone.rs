@@ -449,3 +449,100 @@ fn a_window_in_a_call_in_place_has_its_arguments_where_the_function_has_them() {
         assert_eq!(its[0].repr(), "\"nine\"", "{mode:?}");
     }
 }
+
+/// `"a ${x}${7}${y}"`, as a list of operands and as a window: what lies in registers is handed
+/// over, lent, with the number of the function and of the list, and nobody stands in a frame.
+#[test]
+fn a_text_in_quotes_is_put_together_with_no_frame() {
+    let of = |form: Instr, list: Vec<Operand>| {
+        let mut main = function(8, 3, vec![steps(0, 1), form, Instr::abc(Op::RET, 3, 0, 0)]);
+        main.constants = vec![Constant::Str("a ".into()), Constant::Int(7)];
+        main.lists = vec![vec![Operand::Reg(0)], list];
+        module(main)
+    };
+    let (reg, constant) = (Operand::Reg, Operand::Const);
+    let listed = |parts: &[Operand]| of(Instr::abc(Op::INTERP_L, 3, 1, 0), parts.to_vec());
+    let window = |n: u8| of(Instr::abc(Op::INTERP, 3, 0, n - 1), Vec::new());
+    let by_list = Alone::text(0, 1).expect("a number").number();
+    let all = Alone::TEXT_OF_ALL.number();
+    let args = [ints_of(&[1, 2]), Value::str("a text"), Value::float(-0.5)];
+    let cases = [
+        (
+            listed(&[constant(0), reg(0), constant(1), reg(1)]),
+            by_list,
+            &[0, 1][..],
+        ),
+        (listed(&[reg(2), reg(0), reg(2)]), by_list, &[2, 0, 2]),
+        (listed(&[constant(0), constant(1)]), by_list, &[]),
+        (window(1), all, &[0]),
+        (window(3), all, &[0, 1, 2]),
+    ];
+    for (m, which, given) in &cases {
+        for mode in MODES {
+            let made = Value::str("made");
+            let host = Recording {
+                builtin_returns: vec![Came::Back(made.clone())],
+                ..Recording::default()
+            };
+            let (stop, got, host, _) = ran(m, mode, &args, host);
+            assert_eq!((stop, got.repr()), (Stop::At(2), made.repr()), "{mode:?}");
+            let given = given.iter().map(|r| args[*r as usize].repr()).collect();
+            assert_eq!(host.builtin_calls, [(*which, given)], "{mode:?}");
+            assert!(
+                host.quick_calls.is_empty() && host.stood.is_empty(),
+                "{mode:?}"
+            );
+            drop(host);
+            assert_eq!([holders(&made), holders(&args[0])], [2, 1], "{mode:?}");
+        }
+    }
+    // A text that grows is the runtime's, which makes it longer in its register. And so is one
+    // with more parts than go into the machine's.
+    let grows = of(Instr::abc(Op::INTERP_L, 0, 1, 0), vec![reg(0), constant(0)]);
+    let many = listed(&[reg(0), reg(1), reg(2), reg(0)]);
+    for m in [grows, many] {
+        for mode in MODES {
+            let host = Recording {
+                quick_returns: vec![(1, None)],
+                ..Recording::default()
+            };
+            let (stop, _, host, _) = ran(&m, mode, &args, host);
+            assert_eq!(stop, Stop::At(2), "{mode:?}");
+            assert_eq!(
+                (host.quick_calls.len(), host.builtin_calls.len()),
+                (1, 0),
+                "{mode:?}"
+            );
+        }
+    }
+}
+
+/// In a function that is written where it's called the lists have other numbers. The runtime is
+/// told the function's own, and what the caller lends it.
+#[test]
+fn a_text_of_a_function_in_place_is_that_functions_own() {
+    let mut callee = small(
+        vec![Instr::abc(Op::INTERP_L, 2, 1, 0)],
+        vec![Constant::Int(1)],
+    );
+    let (reg, constant) = (Operand::Reg, Operand::Const);
+    callee.lists = vec![Vec::new(), vec![reg(1), constant(0), reg(0)]];
+    let mut m = loop_that_calls(callee);
+    m.main.lists = vec![Vec::new(), Vec::new(), vec![reg(0)]];
+    let which = Alone::text(1, 1).expect("a number").number();
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Loops, mode);
+        assert_eq!(rows[0].calls.len(), 1, "{mode:?}: in place");
+        let mut frame = at_the_call(0, 0);
+        let mut host = Recording {
+            builtin_returns: vec![Came::Back(Value::str("s")); 10],
+            ..Recording::default()
+        };
+        enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!(host.builtin_calls.len(), 10, "{mode:?}");
+        assert!(host
+            .builtin_calls
+            .iter()
+            .all(|(n, args)| (*n, args.len()) == (which, 2)));
+    }
+}

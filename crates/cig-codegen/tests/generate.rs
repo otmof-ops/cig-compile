@@ -930,6 +930,30 @@ exhale work([1, 2, 3], 3)
     assert!(compiled, "{why}");
 }
 
+/// A text in quotes takes as long in machine code as on the bytecode, so for a text's sake alone
+/// nothing is made. A loop that throws one in each turn would have its body left and entered
+/// again each time, and took 1.3 times as long.
+#[test]
+fn a_loop_that_throws_a_text_in_each_turn_stays_the_interpreters() {
+    let src = r#"
+pull refuse(i) { cough "no ${i}" }
+pull work(n) {
+  roll t = 0
+  for i in 0..n {
+    try { refuse(i) } ashtray e { t += 1 }
+  }
+  snuff t
+}
+exhale work(9)
+"#;
+    let made = section(src, cig_codegen::Rule::Loops);
+    for name in ["refuse", "work"] {
+        let (compiled, why) = body_of(&made, src, name);
+        assert!(!compiled, "`{name}` has a body");
+        assert!(!why.is_empty(), "`{name}` has none, and nobody says why");
+    }
+}
+
 /// A `finally` with a function in it is one block for all ways, and the VM keeps records of
 /// the tries. One beside it is written out all the same: only errors come to the end of its
 /// own block, which raises them again. A way from there to the next `try` brought nothing of

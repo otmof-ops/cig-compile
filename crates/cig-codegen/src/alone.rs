@@ -7,6 +7,9 @@
 //! They can't know who calls them. So machine code does, with the values as it has them
 //! (`body/walk/alone.rs`), and the runtime stands no frame up for that. Which ones they are the
 //! runtime says by their type.
+//!
+//! **A text in quotes** goes the same way: `"${name}: ${n}"`. Machine code hands over what lies
+//! in registers, and which list of which function says what goes where.
 
 use cig_native::layout::BUILTIN_TAKES;
 use cig_native::value;
@@ -14,12 +17,22 @@ use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Operand};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::stdlib::Alone;
+use cigscript::value::Builtin;
 
 use crate::types as typed;
 
+/// What the runtime is asked for.
+#[derive(Clone, Copy)]
+enum What {
+    /// A builtin, or a method.
+    Named(Alone),
+    /// The text that the operands of this list make, one after another.
+    Text(u32),
+}
+
 /// A call of such a one.
 pub(crate) struct Asks {
-    what: Alone,
+    what: What,
     /// It is a method: what it's called on says which.
     pub(crate) is_method: bool,
     /// What it's called with. A method's first is what it is called on.
@@ -37,6 +50,7 @@ pub(crate) fn call_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
         Op::CALLB => window(d.a + 1, d.c)?,
         Op::CALLM => window(d.a, d.c + 1)?,
         Op::CALLB_L | Op::CALLM_L => typed::operands(d, f).to_vec(),
+        Op::INTERP | Op::INTERP_L => return text_of(f, d),
         _ => return None,
     };
     let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
@@ -49,27 +63,75 @@ pub(crate) fn call_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
     };
     let what = what.filter(|_| args.len() <= BUILTIN_TAKES)?;
     Some(Asks {
-        what,
+        what: What::Named(what),
         is_method,
         args,
     })
 }
 
+/// The text that `d` puts together, if what it takes out of registers fits into the machine's.
+///
+/// `t = "${t}..."` is none of these: the runtime makes `t` longer where it lies, and for that it
+/// has to have the register.
+fn text_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
+    let is_reg = |part: &&Operand| matches!(part, Operand::Reg(_));
+    let (what, args) = match d.op {
+        Op::INTERP => {
+            let regs = (d.b_u..=d.b_u + d.c).map(|r| u16::try_from(r).ok().map(Operand::Reg));
+            (
+                What::Named(Alone::TEXT_OF_ALL),
+                regs.collect::<Option<_>>()?,
+            )
+        }
+        _ => {
+            let parts = typed::operands(d, f);
+            let grows = parts.first()?.reg() == Some(d.a);
+            let args: Vec<Operand> = parts.iter().filter(is_reg).copied().collect();
+            (What::Text(d.list().filter(|_| !grows)?), args)
+        }
+    };
+    (args.len() <= BUILTIN_TAKES).then_some(Asks {
+        what,
+        is_method: false,
+        args,
+    })
+}
+
 impl Asks {
-    /// What the runtime knows it by.
-    pub(crate) fn number(&self) -> u32 {
-        self.what.number()
+    /// What the runtime knows it by. A list has its number in the function that it's of, which
+    /// `of` says. `None` where these are too large.
+    pub(crate) fn number(&self, of: impl Fn(u32) -> (u32, u32)) -> Option<u32> {
+        let what = match self.what {
+            What::Named(what) => what,
+            What::Text(list) => {
+                let (func, list) = of(list);
+                Alone::text(func, list)?
+            }
+        };
+        Some(what.number())
+    }
+
+    /// Whether it puts a text together, and so gives one whatever it's given.
+    pub(crate) fn is_a_text(&self) -> bool {
+        matches!(self.what, What::Text(_) | What::Named(Alone::TEXT_OF_ALL))
     }
 
     /// Whether there is one for a first argument with this tag.
     pub(crate) fn is_there(&self, tag: u8) -> bool {
-        self.what.on(tag).is_some()
+        self.on(tag).is_some()
+    }
+
+    fn on(&self, tag: u8) -> Option<&'static Builtin> {
+        match self.what {
+            What::Named(what) => what.on(tag),
+            What::Text(_) => None,
+        }
     }
 
     /// Whether it may change a list or a map that it is given, whose tag is this, if anybody
     /// knows.
     pub(crate) fn changes(&self, tag: Option<u8>) -> bool {
-        let changes = |tag| self.what.on(tag).is_some_and(|b| b.changes);
+        let changes = |tag| self.on(tag).is_some_and(|b| b.changes);
         match tag {
             Some(tag) => changes(tag),
             None => [value::STR, value::LIST, value::MAP]

@@ -535,7 +535,7 @@ fn a_loop_over_a_list(tries: bool) -> Module {
             of_the_try(Op::TRY_ENTER),
             Instr::abc(Op::GETINDEX, 6, 0, 4),
             Instr::abc(Op::ADD, 5, 5, 6),
-            Instr::abc(Op::INTERP, 7, 4, 0),
+            Instr::abc(Op::INTERP, 7, 4, 3),
             of_the_try(Op::TRY_LEAVE),
             Instr::asbx(Op::JMP, 0, 1),
             of_the_try(Op::TRY_LEAVE), // pc 13, the catch

@@ -1620,12 +1620,17 @@ pub(crate) fn bares<'m>(
     reach: Option<&crate::reach::Reach>,
     is_seen: bool,
 ) -> Bares<'m> {
-    if is_seen {
-        return Bares::of(functions, records.callees());
-    }
-    let told = reach.into_iter().flat_map(crate::reach::Reach::callees);
+    let told = reach.filter(|_| !is_seen).into_iter();
+    let told = told.flat_map(crate::reach::Reach::callees);
     let told = told.filter(|(_, to)| to.len() == 1);
-    Bares::of(functions, told.map(|(place, to)| (place, to.to_vec()))).uncounted()
+    let mut all: BTreeMap<splice::Place, Vec<u32>> =
+        told.map(|(place, to)| (place, to.to_vec())).collect();
+    all.extend(records.callees());
+    let bares = Bares::of(functions, all.into_iter());
+    match is_seen {
+        true => bares,
+        false => bares.uncounted(),
+    }
 }
 
 impl<'m> Callees<'m> {
@@ -8144,6 +8149,8 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             Class::Made(walk::made_here(f, d).unwrap_or(0))
         }
         Op::CALLM if is_repeat(f, d) => Class::Repeated,
+        // A text in quotes, put together with no frame: that takes as long as on the bytecode.
+        Op::INTERP | Op::INTERP_L if alone::is_quiet(f, d) => quick(false, true),
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),

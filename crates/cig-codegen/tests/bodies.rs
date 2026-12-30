@@ -773,7 +773,7 @@ fn built_string_loop(last: Vec<Instr>) -> Module {
         steps(1, 1),
         Instr::abx(Op::LOADK, 7, 0),
         Instr::abc(Op::MOV, 8, 4, 0),
-        Instr::abc(Op::INTERP, 6, 7, 1),
+        Instr::abc(Op::INTERP, 6, 7, 3),
     ];
     instrs.extend(last);
     instrs.push(Instr::asbx(Op::FORLOOP, 1, -turn));
@@ -796,7 +796,8 @@ fn weighed(m: &Module) -> (bool, String) {
 #[test]
 fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
     let no = "none of its loops would run faster as machine code";
-    // `m["k${i}"] = i`: the write by a string meets no list, and its
+    // `m["k${i}${a}${b}"] = i`, with more parts than a body hands over with no
+    // frame: the write by a string meets no list, and its
     // two `nop`s are nobody's work. What is left for machine code is
     // the two marks, a move and the loop's own instruction
     // (cig-compile#117: the first loop of `maps`).
@@ -806,7 +807,7 @@ fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
         Instr::abc(Op::NOP, 0, 0, 0),
     ];
     assert_eq!(weighed(&built_string_loop(write)), (false, no.to_string()));
-    // `xs.push("k${i}")`: the push is the runtime's own function, at
+    // `xs.push("k${i}${a}${b}")`: the push is the runtime's own function, at
     // half the interpreter's method call, and the loop keeps its body
     // (`strings`).
     let push = vec![Instr::abc(Op::MOV, 5, 0, 0), Instr::abc(Op::CALLM, 5, 1, 1)];
@@ -921,7 +922,7 @@ fn three_differences() -> Module {
             Instr::asbx(Op::FORPREP, 2, 7),
             steps(1, 1),
             steps(1, 1),
-            Instr::abc(Op::INTERP, 6, 3, 1),
+            Instr::abc(Op::INTERP, 6, 3, 3),
             Instr::abc(Op::SUB, 7, 0, 1),
             Instr::abc(Op::SUB, 8, 0, 1),
             Instr::abc(Op::SUB, 9, 0, 1),
@@ -1049,7 +1050,7 @@ fn calls_beside_differences() -> Module {
             Instr::asbx(Op::FORPREP, 12, 7),
             steps(2, 1),
             steps(2, 1),
-            Instr::abc(Op::INTERP, 16, 13, 1),
+            Instr::abc(Op::INTERP, 16, 13, 3),
             Instr::abc(Op::SUB, 17, 0, 1),
             Instr::abc(Op::SUB, 18, 0, 1),
             Instr::abc(Op::SUB, 19, 0, 1),
@@ -1128,7 +1129,7 @@ fn moved_differences(differences: u32) -> Module {
         Instr::asbx(Op::FORPREP, 2, turn),
         steps(1, 1),
         steps(1, 1),
-        Instr::abc(Op::INTERP, 6, 3, 1),
+        Instr::abc(Op::INTERP, 6, 3, 3),
         Instr::abc(Op::MOV, 7, 0, 0),
     ];
     for n in 0..differences as u8 {
@@ -5916,6 +5917,10 @@ mod runs {
                 Mode::Walked,
                 Mode::WalkedAudited,
             ] {
+                // A text with so few registers in it is made with no frame (`runs/alone.rs`).
+                if is_walked(mode) && said == Op::INTERP_L {
+                    continue;
+                }
                 let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
                 let mut frame = vec![Value::Null; 6];
                 // A map is what the literal makes, and the runtime makes it with room for
