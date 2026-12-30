@@ -205,6 +205,7 @@ mod tests {
             succs: ways.iter().map(|(pc, to)| (*pc, to.to_vec())).collect(),
             loop_heads: BTreeSet::new(),
             cells: BTreeSet::new(),
+            ends_a_cell: false,
             handlers: false,
             handler_entries: Vec::new(),
             resumes: vec![0],

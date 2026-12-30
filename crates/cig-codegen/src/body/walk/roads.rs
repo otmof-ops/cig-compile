@@ -99,7 +99,7 @@ impl Walk<'_> {
     fn ends(&mut self, b: &mut Builder) {
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -280,10 +280,13 @@ impl Walk<'_> {
             ups: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            letters: Vec::new(),
+            anew: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,
             },
+            called: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -291,7 +294,7 @@ impl Walk<'_> {
     }
 
     /// The end of the loop whose first block is at `pc`.
-    fn loop_end(&self, pc: u32) -> u32 {
+    pub(super) fn loop_end(&self, pc: u32) -> u32 {
         let own = self.loops.iter().filter(|(start, _)| *start == pc);
         own.map(|(_, end)| *end).max().unwrap_or(pc)
     }

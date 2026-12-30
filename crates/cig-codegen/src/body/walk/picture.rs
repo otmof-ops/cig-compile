@@ -37,6 +37,14 @@ impl What {
         matches!(self, What::Block(..) | What::Any(..) | What::Unseen)
     }
 
+    /// Where its block is, if it has one.
+    pub(super) fn at(self) -> Option<Value> {
+        match self {
+            What::Block(_, at) | What::Any(_, at) => Some(at),
+            _ => None,
+        }
+    }
+
     /// The tag it is known to have.
     pub(super) fn tag(self) -> Option<u8> {
         match self {
@@ -132,12 +140,21 @@ pub(super) struct Reg {
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
+    /// The runtime made it just now, and nobody has looked at it: its place alone holds
+    /// it, as often as not. A loop makes one in each turn, and lets go of it there.
+    pub(super) is_new: bool,
 }
 
 impl Reg {
     /// It has a value that owns memory, or may, and somebody else holds it.
     pub(super) fn is_lent(&self) -> bool {
         !self.stored && self.what.may_own()
+    }
+
+    /// It is lent what a field, an item or nobody knows what has, which may go with
+    /// something else.
+    pub(super) fn may_lose_it(&self) -> bool {
+        self.is_lent() && !matches!(self.by, By::Always | By::Place(_))
     }
 
     /// The list or the map that lies in its place, if anybody knows of one.
@@ -150,10 +167,42 @@ impl Reg {
     }
 
     /// The one that goes if what lies inside of this register's value goes with anything.
+    /// Of a value that is lent for good, or by its own place, that is itself.
     pub(super) fn root(&self) -> Option<Value> {
+        let its = self.what.at();
         match self.is_lent() {
+            true if self.by == By::Always || its.is_some() && self.older == its => its,
             true => self.from,
             false => self.lies(),
+        }
+    }
+
+    /// Something that owns memory may lie in its place, and nobody but the place says what.
+    pub(super) fn is_left(&self) -> bool {
+        let is_known = matches!(self.what, What::Block(..) | What::Any(..));
+        self.owns && !(self.stored && is_known)
+    }
+
+    /// So it is with a register that nobody reads, and mostly nothing lies there.
+    pub(super) fn is_seldom_left(&self) -> bool {
+        self.is_left() && self.what == What::Dead && !may_own(self.likely)
+    }
+
+    /// This register, which nobody reads, where something else may have come to its place
+    /// than what the picture knows: who lets go of that asks the place. What hung on it is
+    /// still told.
+    pub(super) fn or_another(self) -> Reg {
+        match self.owns {
+            true => Reg {
+                stored: false,
+                older: self.lies(),
+                likely: match self.is_seldom_left() {
+                    true => self.likely,
+                    false => Kinds::ANY,
+                },
+                ..Reg::LEFT
+            },
+            false => Reg::DEAD,
         }
     }
 
@@ -163,6 +212,13 @@ impl Reg {
         let says = |reg: &Reg| (reg.what, reg.stored, reg.owns, reg.counted);
         says(self) == says(other)
     }
+
+    /// The same, but that something may have been left in its place, which seldom is so.
+    pub(super) const LEFT: Reg = Reg {
+        owns: true,
+        likely: Kinds::NULL,
+        ..Reg::DEAD
+    };
 
     /// Whoever entered the body left it there.
     pub(super) const fn found(likely: Kinds) -> Reg {
@@ -175,6 +231,7 @@ impl Reg {
             from: None,
             older: None,
             counted: false,
+            is_new: false,
         }
     }
 
@@ -187,18 +244,21 @@ impl Reg {
         from: None,
         older: None,
         counted: false,
+        is_new: false,
     };
 
-    /// Nobody reads it before it is written, and something older may lie there.
+    /// Nobody reads it before it is written, and its place owns nothing. So it is with
+    /// each such register where a block begins, and with all above a call that is made.
     pub(super) const DEAD: Reg = Reg {
         what: What::Dead,
         stored: true,
-        owns: true,
+        owns: false,
         likely: Kinds::ANY,
         by: By::Nobody,
         from: None,
         older: None,
         counted: false,
+        is_new: false,
     };
 }
 
@@ -287,9 +347,25 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
+    /// Another body called the function, on every way here. So nobody has to ask who
+    /// entered it where it returns.
+    pub(super) called: bool,
 }
 
 impl Picture {
+    /// Whether what register `r` is lent may go when something goes from the place of
+    /// register `place`: it was lent from there, or it hangs on what lies there, or nobody
+    /// knows.
+    pub(super) fn may_go_from(&self, place: u32, r: u32) -> bool {
+        let reg = &self.regs[r as usize];
+        match reg.by {
+            By::Field(_) | By::Item => {
+                reg.from.is_none() || reg.from == self.regs[place as usize].lies()
+            }
+            by => by == By::Place(place) || by == By::Nobody,
+        }
+    }
+
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
@@ -305,6 +381,7 @@ impl Picture {
             ahead: self.ahead,
             nest: self.nest,
             is_over: self.is_over,
+            called: self.called,
         }
     }
 
@@ -378,7 +455,15 @@ pub(super) struct Head {
     pub(super) ups: Vec<Up>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
+    /// The registers in which every way has a character whose byte it knows, with a variable
+    /// for that, and whether each of them is a byte for certain ([`Walk::letters`]).
+    pub(super) letters: Vec<(u32, Variable, bool)>,
+    /// The registers that nobody reads and that a turn makes something for. That waits in
+    /// its place for the next one.
+    pub(super) anew: BTreeSet<u32>,
     pub(super) nest: Nest,
+    /// As [`Picture::called`].
+    pub(super) called: bool,
 }
 
 /// A place where the body leaves.
@@ -464,6 +549,22 @@ pub(super) fn kinds_with(tag: u8) -> Kinds {
 pub(super) fn may_own(kinds: Kinds) -> bool {
     let all = [Kinds::TEXT, Kinds::LIST, Kinds::MAP, Kinds::FUNCTION];
     all.iter().any(|kind| kinds.may_be(*kind))
+}
+
+/// Whether an instruction makes something, which nobody else has yet, or has somebody make
+/// it: a list, a map, a function or a text, or whatever a call gives.
+pub(super) fn makes_one(d: &DecodedInstr) -> bool {
+    let is_literal = matches!(d.op, Op::LISTOF | Op::MAPOF | Op::NEWLIST | Op::NEWMAP);
+    let is_a_text = matches!(d.op, Op::INTERP | Op::INTERP_L);
+    let calls = [
+        Op::CALL,
+        Op::CALLF,
+        Op::CALLB,
+        Op::CALLB_L,
+        Op::CALLM,
+        Op::CALLM_L,
+    ];
+    is_literal || is_a_text || d.op == Op::CLOSURE || calls.contains(&d.op)
 }
 
 /// The payload that is known by its tag.

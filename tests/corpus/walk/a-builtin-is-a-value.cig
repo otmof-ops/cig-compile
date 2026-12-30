@@ -1,0 +1,89 @@
+# A builtin that is called through a value reads what it is given where that lies, and leaves it there. A function of the
+# script's takes it over. Machine code doesn't know which of the two it calls, and behind both it goes on with nothing in
+# the registers above the result: what was left there would lie under the next list that a turn makes, and be lost. So
+# each turn here makes lists for other variables behind the call. What is lost, the runtime of the tests counts.
+
+pull in_a_variable(n) {
+  stick size = len
+  stick show = str
+  roll t = 0
+  for i in 0..n {
+    t += size([i, i])
+    t += size(show([i, "x"]))
+    roll a = [i]
+    roll b = [a, i]
+    t += len(a) + len(b)
+  }
+  snuff t
+}
+
+# Given to a function that is written where it is called, and to one that is not: that one has a loop.
+pull by(f, x) { snuff f([x, x]) }
+pull by_turns(f, x) {
+  roll t = 0
+  for k in 0..2 {
+    t += f([x, k])
+    roll a = [k]
+    t += len(a)
+  }
+  snuff t
+}
+pull given(n) {
+  roll t = 0
+  for i in 0..n {
+    t += by(len, i) + by_turns(len, i)
+    roll a = [i]
+    roll b = [a, i]
+    t += len(a) + len(b)
+  }
+  snuff t
+}
+
+# Now the one and now the other at the same place, from a list, a map and a closure.
+pull own(x) { snuff len(x) }
+pull either(n) {
+  stick all = [len, own]
+  stick o = {size: len}
+  roll f = own
+  pull kept(x) { snuff f(x) }
+  roll t = 0
+  for i in 0..n {
+    t += by(all[i % 2], i) + o.size([i]) + kept([i, i, i])
+    f = all[(i + 1) % 2]
+    t += f([i, "y"]) + f("${i}")
+    roll a = [i]
+    t += len(a)
+    o.size = f
+  }
+  snuff t
+}
+
+# With more than one argument, and one inside of the other.
+pull more(n) {
+  stick least = math.min
+  stick size = len
+  roll t = 0
+  for i in 0..n {
+    t += least(i, 7) + size([size([i]), [i]])
+    roll a = [i, t]
+    t += a[0]
+  }
+  snuff t % 1000
+}
+
+# It fails, and what it was given goes all the same.
+pull fails(n) {
+  stick whole = int
+  roll t = 0
+  for i in 0..n {
+    roll given = "${i}"
+    if i % 3 == 0 { given = [i] }
+    try { t += whole(given) } ashtray e { t += 1000 }
+    roll a = [i]
+    t += len(a)
+  }
+  snuff t
+}
+
+exhale in_a_variable(300), given(300), either(300), more(300), fails(300)
+exhale [[1, 2], [3]].map(len), [[2, 1], [3]].sort_by(len), [[], [1]].filter(len)

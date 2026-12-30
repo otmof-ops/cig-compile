@@ -1,0 +1,202 @@
+# What a call is given is lent: whoever calls holds it until the call is over, and nobody counts it on the way. So each of
+# these takes the argument from where the caller had it, while the function that was given it still reads it. The functions
+# run some thousand times each: a guess that fails in every turn prints the same, and the steps in machine code are in
+# tests/steps.tsv.
+
+# Read from a field, an item, a variable that another function shares. The function lets go of that one first.
+pull field_goes(x, m) {
+  m.x = null
+  snuff x[0] + 1
+}
+pull item_goes(x, l) {
+  l[0] = 0
+  snuff x[1]
+}
+pull popped(x, l) {
+  l.pop()
+  snuff x[0] + len(l)
+}
+pull the_way_goes(x, m) {
+  m.a = {b: [0]}
+  snuff x[0]
+}
+pull from_places(n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = {x: [i], a: {b: [i, 1]}}
+    stick l = [[i, 2], [i, 3]]
+    t += field_goes(m.x, m) + item_goes(l[0], l) + popped(l[1], l) + the_way_goes(m.a.b, m)
+  }
+  snuff t
+}
+pull from_a_variable(n) {
+  roll shared = [0]
+  pull put(v) { shared = v }
+  pull of(x, f, i) {
+    f([i])
+    snuff x[0]
+  }
+  roll t = 0
+  for i in 0..n { t += of(shared, put, i) }
+  snuff t + shared[0]
+}
+
+# Read again behind the call, which wrote over the place it was read from.
+pull writes_over(m, i) {
+  m.x = [i]
+  snuff 0
+}
+pull read_behind(n) {
+  stick m = {x: [1], l: [[2]]}
+  roll t = 0
+  for i in 0..n {
+    stick v = m.x
+    stick w = m.l[0]
+    t += writes_over(m, i) + v[0]
+    m.l[0] = [i]
+    t += writes_over(m, i + 1) + w[0]
+  }
+  snuff t
+}
+
+# Made for the call, or given by one: kept by the function, given back by it, and neither.
+pull keeps(m, x) {
+  m.kept = x
+  snuff x
+}
+pull gives(x) { snuff x }
+pull drops(x) { snuff len(x) }
+pull made_for_it(n) {
+  stick m = {kept: null}
+  roll t = 0
+  for i in 0..n {
+    stick a = keeps(m, [i, 1])
+    stick b = gives(gives([i, 2, 3]))
+    t += a[1] + b[2] + drops([i]) + drops(gives([i, i])) + drops(m.kept)
+  }
+  snuff t + m.kept[0]
+}
+
+# The same one twice, beside others, and more than come in registers.
+pull twice(x, y) { snuff x[0] + y[0] }
+pull four(a, b, c, d) {
+  if a == 0 { snuff [b, c, d] }
+  snuff four(a - 1, c, d, b)
+}
+pull six(a, b, c, d, e, f) {
+  if a == 0 { snuff [b, c, d, e, f] }
+  snuff six(a - 1, c, d, e, f, b)
+}
+pull many(n) {
+  roll t = 0
+  for i in 0..n {
+    stick x = [i]
+    t += twice(x, x) + twice(x, [1])
+    t += len(four(i % 5, "a", [i], {k: i})) + len(six(i % 7, 1, "b", 2.5, [i], null))
+  }
+  snuff t
+}
+
+# The function writes over its argument, copies it, walks along it.
+pull over(x) {
+  roll y = x
+  x = [7]
+  snuff y[0] + x[0]
+}
+pull along(x) {
+  roll n = 0
+  while x != null {
+    n += x.v
+    x = x.next
+  }
+  snuff n
+}
+pull written_over(n) {
+  stick l = {v: 1, next: {v: 2, next: {v: 3, next: null}}}
+  roll t = 0
+  for i in 0..n { t += over([i]) + along(l) + along(l.next) }
+  snuff t + l.next.next.v
+}
+
+# Other kinds than before, given and given back.
+pull kind(x) {
+  if x == null { snuff "nothing" }
+  snuff x
+}
+pull kinds(n) {
+  stick all = [1, 2.5, "text", null, [1], {a: 1}, true]
+  roll out = []
+  for i in 0..n {
+    stick v = kind(i)
+    if v != i { out.push(v) }
+  }
+  for x in all { out.push(kind(x)) }
+  for i in 0..n {
+    stick v = kind(all[i % 7])
+    if i > n - 9 { out.push(v) }
+  }
+  snuff out
+}
+
+# An error on the way, with everything still to come lent.
+pull fails(x, m, i) {
+  m.x = null
+  if i % 3 == 0 { m.none.none = x }
+  snuff x[0]
+}
+pull through(x, m, i) {
+  stick y = fails(x, m, i)
+  snuff y + x[0]
+}
+pull errors(n) {
+  roll t = 0
+  for i in 0..n {
+    stick m = {x: [i], y: [1]}
+    try { t += through(m.x, m, i) + m.y[0] } ashtray e { t += 1000 + m.y[0] }
+  }
+  snuff t
+}
+
+# Functions as values, and in maps, that go while they run.
+pull once(o, x) {
+  o.f = null
+  snuff x[0] + 1
+}
+pull values(n) {
+  roll t = 0
+  for i in 0..n {
+    stick o = {f: null, k: i}
+    o.f = pack(x) => once(o, x) + o.k
+    t += o.f([i])
+    roll g = pack(x) => len(x) + i
+    t += g([1, 2])
+    g = null
+  }
+  snuff t
+}
+# By the runtime, which finds the function where nobody's registers are.
+pull called_back(n) {
+  roll t = 0
+  for i in 0..n {
+    stick least = i % 3
+    roll seen = 0
+    pull counts(x) {
+      seen += least
+      snuff gives(x)
+    }
+    stick some = [[3], [1], [2]].map(counts).filter(pack(x) => gives(x)[0] > least)
+    t += len(some) * 100 + seen + some[0][0]
+  }
+  snuff t
+}
+# By the runtime, with other kinds than all calls have that anybody can see.
+pull one_kind(x, y) { snuff x * 2 + y }
+pull other_kinds(n) {
+  roll t = 0
+  for i in 0..n { t += one_kind(i, 1) }
+  stick data = json.parse("[3, 2.5, 4]")
+  for x in data { t += one_kind(x, 1) }
+  snuff [t, data.map(pack(x) => one_kind(x, x))]
+}
+exhale from_places(3000), from_a_variable(3000), read_behind(3000), made_for_it(3000), many(2000)
+exhale written_over(3000), kinds(3000), errors(3000), values(2000), called_back(500), other_kinds(500)
