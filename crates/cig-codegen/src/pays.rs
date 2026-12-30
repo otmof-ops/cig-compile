@@ -62,6 +62,7 @@ use cigscript::cig_bytecode::opcode::Op;
 
 use crate::often::{Often, Runs};
 use crate::plan::{self, Ring, COSTS};
+use crate::splice;
 use crate::tries::{Model, Try};
 
 /// What the rule of volume reckons with, beside [`plan::COSTS`]. Each
@@ -259,6 +260,9 @@ struct Volume {
     /// (the turns of the loop it is in, or the function's own calls);
     /// `None` where that has no sample.
     sites: Vec<(u32, u32, Option<u64>)>,
+    /// Its calls through a value and of functions that a map has, by pc, each with
+    /// how often a run makes it.
+    through: Vec<(u32, Option<u64>)>,
     /// It has a `steps` that counts a step: a sample can fall in it.
     counts: bool,
 }
@@ -299,7 +303,58 @@ impl Volumes {
                 volume(&code, &f.callees, record, quantum, func == 0)
             })
             .collect();
-        Volumes { by_function }
+        let mut volumes = Volumes { by_function };
+        volumes.count_by_the_callers(functions);
+        volumes
+    }
+
+    /// A function of one expression counts no step: `pack(self) => self.name`. No
+    /// sample falls in it however often it is called, so it is called as often as a run
+    /// comes to the calls of it. Where one of these may reach several functions, as far
+    /// as the program says ([`crate::reach`]), each has its part.
+    fn count_by_the_callers(&mut self, functions: &[&BcFunction]) {
+        let numbered = (0u32..).zip(&self.by_function);
+        let bare = numbered.filter(|(func, v)| *func != 0 && !v.counts && v.instrs > 0);
+        let bare: BTreeSet<u32> = bare.map(|(func, _)| func).collect();
+        if bare.is_empty() {
+            return;
+        }
+        let reach = Often::reach_of(functions);
+        // One may call another: each round goes a call deeper.
+        for _ in 0..splice::DEEP {
+            let mut calls: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut goes = |callee: u32, times: u64| {
+                if times > 0 && bare.contains(&callee) {
+                    let all = calls.entry(callee).or_insert(0);
+                    *all = all.saturating_add(times);
+                }
+            };
+            for (caller, volume) in (0u32..).zip(&self.by_function) {
+                for (_, callee, times) in &volume.sites {
+                    goes(*callee, times.unwrap_or(0));
+                }
+                for (pc, times) in &volume.through {
+                    let to = reach.at(caller, *pc);
+                    let part = times.unwrap_or(0) / to.len().max(1) as u64;
+                    to.iter().for_each(|callee| goes(*callee, part));
+                }
+            }
+            let mut is_settled = true;
+            for (func, volume) in (0u32..).zip(&mut self.by_function) {
+                let calls = calls.get(&func).copied();
+                if !bare.contains(&func) || volume.calls == calls {
+                    continue;
+                }
+                is_settled = false;
+                volume.calls = calls;
+                volume.run = calls.unwrap_or(0).saturating_mul(volume.instrs);
+                volume.sites.iter_mut().for_each(|site| site.2 = calls);
+                volume.through.iter_mut().for_each(|site| site.1 = calls);
+            }
+            if is_settled {
+                break;
+            }
+        }
     }
 
     /// How often a run comes to each place, for whoever settles which
@@ -504,7 +559,7 @@ fn volume(
     }
     let carried = plan::carried_nops(code);
     let (mut run, mut instrs) = (0u64, 0u64);
-    let mut sites = Vec::new();
+    let (mut sites, mut through) = (Vec::new(), Vec::new());
     for d in code.iter().flatten() {
         if carried.contains(&d.pc) {
             continue;
@@ -519,6 +574,8 @@ fn volume(
             if let Some(callee) = callees.get(d.c as usize) {
                 sites.push((d.pc, *callee, ran));
             }
+        } else if matches!(d.op, Op::CALL | Op::CALLM | Op::CALLM_L) {
+            through.push((d.pc, ran));
         }
     }
     let counts = spans
@@ -535,6 +592,7 @@ fn volume(
         every,
         greatest,
         sites,
+        through,
         counts,
     }
 }
@@ -1092,6 +1150,38 @@ mod tests {
         assert_eq!(v.turns(HOT, start, end), None);
         assert_eq!(v.calls(BOTH), None);
         assert_eq!(v.calls(0), Some(1), "the top level runs once");
+    }
+
+    /// No sample can fall in a function of one expression. A run calls it as often as it
+    /// comes to the calls that reach it, whoever makes them, and one of these may be such
+    /// a function too. Where a call may reach two of them each has half.
+    #[test]
+    fn a_function_that_counts_no_step_is_called_as_often_as_its_calls_are_made() {
+        let script = "stick NAMED = {name: pack(self) => self.n}\n\
+            stick KIND = {twice: pack(self) => NAMED.name(self)}\n\
+            stick PAIR = [{size: pack(self) => 1}, {size: pack(self) => 2}]\n\
+            pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t += KIND.twice({n: i})\n    \
+            t += PAIR[i % 2].size(i)\n  }\n  snuff t\n}\n\
+            stick never = pack(x) => x\nexhale work(3000000)\n";
+        let lowered = lowered_of(script);
+        let module = module(&lowered);
+        let functions = crate::body::functions(&module);
+        let work = functions.iter().position(|f| f.name == "work");
+        let work = work.expect("the function with the loop") as u32;
+        let ((start, end), pc) = head(&module, work, 0);
+        let p = profile(&lowered, QUANTUM, &[(work, pc, 7)]);
+        let v = Volumes::of(&functions, &p);
+        let turns = v.turns(work, start, end).expect("the loop turns");
+        assert!(turns > 0);
+        let bare: Vec<u32> = (1..functions.len() as u32)
+            .filter(|func| !v.counts(*func))
+            .collect();
+        let calls: Vec<Option<u64>> = bare.iter().map(|func| v.calls(*func)).collect();
+        let (whole, half) = (Some(turns), Some(turns / 2));
+        assert_eq!(calls, [whole, whole, half, half, None], "{bare:?}");
+        // Without a sample in the loop nobody knows of a call.
+        let v = Volumes::of(&functions, &profile(&lowered, QUANTUM, &[]));
+        assert!(bare.iter().all(|func| v.calls(*func).is_none()));
     }
 
     /// The samples of a bucket are its lower edge, and a `steps` that

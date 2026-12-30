@@ -60,7 +60,10 @@
 # What is left of `cig run`'s gaps is its start, which programs of one
 # millisecond show: it is 0.12 to 0.15 ms longer than a compiled program's.
 # `loop` and `fib` are at 1.04 to 1.10 for it, and no run called that
-# significant.
+# significant. On 2026-12-30 one did: on the newest of GitHub's x86-64
+# runners (AMD EPYC 9V45) both programs take 1.5 ms, and the start is
+# 0.2 ms longer there. A pair of the compiler and of cig from before that
+# change differs by as much.
 #
 # WHAT WENT. `richards`' build on aarch64: the runtime's share and free of
 # each record was its cause. `orchestrate`'s run on aarch64: cig hashed the
@@ -78,6 +81,22 @@ program = "deltablue"
 cig = "main"
 most = 1.6  # measured 1.26
 cause = "no function of it takes four samples in a run (58,591 steps, 3.6 samples), so its runs keep no profile and no compiler is asked, where a stage c program runs native code: 1.0 ms and 0.8. Asking at fewer samples would cost every script that short 1 to 2% of each run (cig-script's decision 0009, what the floor leaves out). The start is 0.08 ms of it"
+
+[[gap]]
+side = "run"
+program = "loop"
+arch = "x86_64"
+cig = "main"
+most = 1.5  # measured 1.14, on GitHub's x86-64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.5, both on native code. `warmed` is where `run` is (1.7 ms)"
+
+[[gap]]
+side = "run"
+program = "fib"
+arch = "x86_64"
+cig = "main"
+most = 1.4  # measured 1.10, on GitHub's x86-64 runner in one run
+cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.6, both on native code. `warmed` is where `run` is (1.7 ms)"
 
 [[gap]]
 side = "run"

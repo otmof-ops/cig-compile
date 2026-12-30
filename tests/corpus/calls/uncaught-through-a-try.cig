@@ -1,0 +1,31 @@
+# A function whose catch raises again is called in a loop, and nobody takes the last error: its trace has
+# every function that it came through.
+pull half(x) {
+  if x % 2 == 1 {
+    cough "odd ${x}"
+  }
+  snuff x / 2
+}
+
+pull raises_again(x) {
+  try {
+    snuff half(x)
+  } ashtray e {
+    cough "again: ${e.message}"
+  }
+}
+
+pull last(x) {
+  try {
+    snuff x
+  } ashtray {
+    snuff 0
+  }
+}
+pull and_then(x) {
+  last(x)
+  snuff raises_again(x)
+}
+for i in 0..10 {
+  and_then(i * 2 + i / 9)
+}
