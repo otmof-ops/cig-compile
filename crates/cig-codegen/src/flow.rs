@@ -19,9 +19,12 @@
 //! - `jmp`, `loop`: the jump target only.
 //! - `test`, `testn`, `testset`, `eqj`, `nej`, `ltj`, `lej`, `forprep`,
 //!   `forloop`, `iternext`: fall-through and the jump target.
-//! - `try.leave A`: fall-through, and the `finally_pc` of every open handler
+//! - `try.leave 0`: fall-through, and the `finally_pc` of every open handler
 //!   whose body range contains the instruction, over-approximating a
-//!   pending finally's resumption (see "Handlers" below).
+//!   pending finally's resumption (see "Handlers" below). In a function that
+//!   is quiet: fall-through alone, or nothing at the end of a `finally`, which
+//!   raises its error again ([`Flow::only_raises`]).
+//! - `try.leave` with any other `A`: fall-through. It closes its `try`.
 //! - Every other instruction: fall-through only.
 //!
 //! ## Handlers
@@ -37,7 +40,10 @@
 //! resumes to (`Pending::Next` holds a dynamic pc). Those are not in the map.
 //! [`crate::finally`] has them for whoever asks what is read behind one, and the
 //! passes that ask what a register holds take it for anything, all through a
-//! function with a `finally` ([`Flow::has_a_finally`]).
+//! function with such a `finally` ([`Flow::goes_on_unseen`]).
+//!
+//! In a function that is quiet ([`Quiet`]) only an error comes into a `finally`, as into
+//! a catch. The lowering has written a copy of it for every other way.
 //!
 //! ## Loop heads
 //!
@@ -75,6 +81,7 @@ use std::sync::Arc;
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function, HandlerEntry, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::Quiet;
 
 use crate::body::Entered;
 use crate::calls::Small;
@@ -130,11 +137,23 @@ pub struct Flow {
     pub cells: BTreeSet<u32>,
     /// A call of the function's ends one of those cells ([`ends_a_cell`]).
     pub(crate) ends_a_cell: bool,
+    /// The `iterprep`s that machine code runs: of the loops that walk a list itself
+    /// ([`crate::walked`]).
+    pub(crate) begins: BTreeSet<u32>,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
     /// Empty when `handlers` is false.
     pub handler_entries: Vec<HandlerFlow>,
+    /// Of a function that is quiet, which handler takes an error, by the pc it was
+    /// raised at: the VM looks in the same table, and keeps no record of the tries it
+    /// is in. So it waits for no `try.enter` and no `try.leave`
+    /// ([`Flow::is_nothing`]).
+    pub(crate) quiet: Option<Quiet>,
+    /// The functions it calls that only raise, by their numbers in its table of
+    /// callees: nothing comes back from such a call ([`Flow::never_returns`]). None
+    /// until somebody who knows the module says so.
+    pub(crate) raises: BTreeSet<u32>,
     /// Where the function's native code can be entered, ascending: pc 0,
     /// the pc after every `call` and `callf`, every loop head, every
     /// handler's `handler_pc` and `finally_pc`. The first is 0.
@@ -165,6 +184,10 @@ pub struct Flow {
     /// How many functions the module has, where this one's body can make calls
     /// by itself; 0 where it can not.
     pub(crate) functions: u32,
+    /// The calls of a method by a name that the runtime has one of too, and that go to a
+    /// function of the script's in a map as far as anybody knows: by their pcs
+    /// ([`Flow::method`]). Empty as `small` is.
+    pub(crate) own: BTreeSet<u32>,
     /// The captured variables the function names, by their numbers, where it
     /// is one with others in it: empty where they are its own upvalues.
     pub(crate) captured: Vec<Captured>,
@@ -179,11 +202,56 @@ impl Flow {
         self.handler_entries.iter().any(|h| h.finally_pc == pc)
     }
 
-    /// Whether the function has a `finally`. Where one goes on to when it is through is none
-    /// of [`Flow::succs`] ([`crate::finally`]).
+    /// Whether the function has a `finally`.
     pub(crate) fn has_a_finally(&self) -> bool {
         let mut all = self.handler_entries.iter();
         all.any(|h| h.finally_pc != RESERVED_U32)
+    }
+
+    /// Whether it has one that a way out of its `try` leads into. Where that goes on to when
+    /// it is through is none of [`Flow::succs`] ([`crate::finally`]).
+    pub(crate) fn goes_on_unseen(&self) -> bool {
+        self.quiet.is_none() && self.has_a_finally()
+    }
+
+    /// Whether the VM keeps a record of its tries.
+    pub(crate) fn keeps_records(&self) -> bool {
+        self.handlers && self.quiet.is_none()
+    }
+
+    /// Whether `d` is nobody's to run: it opens or closes a `try` of a function that
+    /// is quiet. (At the end of a `finally` there an error waits, and somebody has it.)
+    pub(crate) fn is_nothing(&self, d: &DecodedInstr) -> bool {
+        self.quiet.as_ref().is_some_and(|quiet| match d.op {
+            Op::TRY_ENTER => true,
+            Op::TRY_LEAVE => !quiet.ends_a_finally(d.pc),
+            _ => false,
+        })
+    }
+
+    /// Whether `d` raises an error and does nothing else: a `throw`, or the end of a
+    /// `finally` that only errors come into.
+    pub(crate) fn only_raises(&self, d: &DecodedInstr) -> bool {
+        only_raises(self.quiet.as_ref(), d)
+    }
+
+    /// Whether a `try` of the function takes an error that is raised at `pc`, in the
+    /// function or in what it calls there. (Where the VM keeps a record of the tries, one
+    /// may be left already at a pc between the instructions that it guards.)
+    pub(crate) fn catches(&self, pc: u32) -> bool {
+        match &self.quiet {
+            Some(quiet) => quiet.at(pc as usize).is_some(),
+            None => {
+                let mut all = self.handler_entries.iter();
+                all.any(|h| (h.pc_start..h.pc_end).contains(&pc))
+            }
+        }
+    }
+
+    /// Whether nothing comes back from the call `d`: the function that it names only
+    /// raises.
+    pub(crate) fn never_returns(&self, d: &DecodedInstr) -> bool {
+        d.op == Op::CALLF && self.raises.contains(&d.c)
     }
 
     /// The captured variable the function names by the number `up`.
@@ -213,6 +281,9 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
 
     let handler_entries: Vec<HandlerFlow> = f.handlers.iter().map(HandlerFlow::of).collect();
     let handlers = !handler_entries.is_empty();
+    // The VM asks this of the function as the module has it. Whoever hands in one with
+    // calls in place sees to it that the two say the same (`body.rs`).
+    let quiet = Quiet::of(f, &code);
 
     // Successors.
     let mut succs: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -220,7 +291,12 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         let Some(Some(d)) = code.get(*pc as usize) else {
             continue;
         };
-        succs.insert(*pc, successors(d, &handler_entries));
+        let to = match d.op {
+            _ if only_raises(quiet.as_ref(), d) => Vec::new(),
+            Op::TRY_LEAVE if quiet.is_some() => vec![d.pc + d.width],
+            _ => successors(d, &handler_entries),
+        };
+        succs.insert(*pc, to);
     }
 
     // Cells: A of every cellnew.
@@ -283,6 +359,10 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
             op if is_call(op) => {
                 leader_set.insert(next);
             }
+            _ if only_raises(quiet.as_ref(), d) => {
+                leader_set.insert(next);
+            }
+            Op::TRY_LEAVE if quiet.is_some() => {}
             Op::TRY_LEAVE => {
                 leader_set.insert(next);
                 for h in &handler_entries {
@@ -333,8 +413,11 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         loop_heads,
         cells,
         ends_a_cell: ends_a_cell(&code),
+        begins: crate::walked::by_themselves(&code, &handler_entries),
         handlers,
         handler_entries,
+        quiet,
+        raises: BTreeSet::new(),
         pcs,
         reg_count: f.reg_count,
         small: BTreeMap::new(),
@@ -343,6 +426,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         through: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
+        own: BTreeSet::new(),
         captured: Vec::new(),
         names: Names::default(),
     };
@@ -350,6 +434,15 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
     // again in it.
     flow.names = names::names(f, &code, &flow);
     Ok(flow)
+}
+
+/// [`Flow::only_raises`], in a function that is as `quiet` says.
+fn only_raises(quiet: Option<&Quiet>, d: &DecodedInstr) -> bool {
+    match d.op {
+        Op::THROW => true,
+        Op::TRY_LEAVE if d.a == 0 => quiet.is_some_and(|quiet| quiet.ends_a_finally(d.pc)),
+        _ => false,
+    }
 }
 
 /// Whether `op` makes a frame the VM comes back from at the next pc: a
@@ -404,9 +497,10 @@ pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32>
             out.push(next);
             // Where a try.leave's pending finally resumes to is dynamic. A
             // sound over-approximation: every finally_pc of a handler whose
-            // body range contains this instruction.
+            // body range contains this instruction. With `A != 0` it goes into none.
             for h in handlers {
-                if (h.pc_start..h.pc_end).contains(&d.pc)
+                if d.a == 0
+                    && (h.pc_start..h.pc_end).contains(&d.pc)
                     && h.finally_pc != RESERVED_U32
                     && !out.contains(&h.finally_pc)
                 {
@@ -422,15 +516,11 @@ pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32>
 }
 
 /// The blocks that begin at one of `leaders` and from which every way ends in an error
-/// (a `throw`) or with the program (`exit`). One runs once at most, unless somebody
-/// catches the error.
-pub(crate) fn lost(
-    code: &[Option<DecodedInstr>],
-    leaders: &[u32],
-    succs: &BTreeMap<u32, Vec<u32>>,
-) -> BTreeSet<u32> {
+/// ([`Flow::only_raises`]) or with the program (`exit`). One runs once at most, unless
+/// somebody catches the error.
+pub(crate) fn lost(code: &[Option<DecodedInstr>], leaders: &[u32], flow: &Flow) -> BTreeSet<u32> {
     let ends = |d: &DecodedInstr| match d.op {
-        Op::THROW => true,
+        _ if flow.only_raises(d) => true,
         Op::CALLB | Op::CALLB_L => {
             let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize);
             builtin.is_some_and(|builtin| builtin.name == "exit")
@@ -442,7 +532,7 @@ pub(crate) fn lost(
         let to = leaders.get(n + 1).copied().unwrap_or(code.len() as u32);
         let own = code.get(*from as usize..to as usize).unwrap_or_default();
         let last = own.iter().flatten().last();
-        let on = last.and_then(|d| succs.get(&d.pc)).cloned();
+        let on = last.and_then(|d| flow.succs.get(&d.pc)).cloned();
         let is_end = own.iter().flatten().any(ends);
         (*from, (!is_end).then(|| on.unwrap_or_default()))
     });
@@ -531,10 +621,7 @@ mod tests {
         let f = &module.main.children[0];
         let (_, code) = decode_table(&f.instrs).expect("decodes");
         let flow = flow(f).expect("flows");
-        (
-            lost(&code, &flow.leaders, &flow.succs).len(),
-            flow.leaders.len(),
-        )
+        (lost(&code, &flow.leaders, &flow).len(), flow.leaders.len())
     }
 
     #[test]
@@ -748,6 +835,86 @@ mod tests {
         // The handler's handler_pc and finally_pc are leaders.
         assert!(fl.leaders.contains(&4));
         assert!(fl.leaders.contains(&6));
+    }
+
+    #[test]
+    fn a_try_of_a_quiet_function_is_nobodys_to_run_and_begins_no_block() {
+        let code = |finally_pc: u32| {
+            let instrs = vec![
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0), // pc 0
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0), // pc 2
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::RET, 0, 0, 0),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0), // pc 5: the catch
+                Instr::abc(Op::RET, 0, 0, 0),
+            ];
+            let handlers = vec![HandlerEntry {
+                pc_start: 1,
+                pc_end: 3,
+                handler_pc: 5,
+                catch_reg: RESERVED_U32,
+                finally_pc,
+            }];
+            mk(instrs, handlers)
+        };
+        for (finally_pc, quiet) in [(RESERVED_U32, true), (5, false)] {
+            let f = code(finally_pc);
+            let fl = flow(&f).unwrap();
+            assert_eq!((fl.handlers, fl.quiet.is_some()), (true, quiet));
+            assert_eq!(fl.leaders.contains(&3), !quiet);
+            assert_eq!(fl.goes_on_unseen(), !quiet);
+            let (_, table) = decode_table(&f.instrs).unwrap();
+            let nothing = table.iter().flatten().filter(|d| fl.is_nothing(d));
+            let nothing: Vec<u32> = nothing.map(|d| d.pc).collect();
+            assert_eq!(nothing, if quiet { vec![0, 2, 5] } else { vec![] });
+        }
+        // The way out of the body closes the `try`, and only an error comes into the
+        // `finally`: at its end that's raised again, and nothing goes on from there.
+        let mut f = code(5);
+        f.instrs[2] = Instr::abc(Op::TRY_LEAVE, 1, 0, 0);
+        let fl = flow(&f).unwrap();
+        assert!(fl.quiet.is_some() && fl.has_a_finally() && !fl.goes_on_unseen());
+        let (_, table) = decode_table(&f.instrs).unwrap();
+        let of = |is: &dyn Fn(&DecodedInstr) -> bool| -> Vec<u32> {
+            let all = table.iter().flatten().filter(|d| is(d));
+            all.map(|d| d.pc).collect()
+        };
+        assert_eq!(of(&|d| fl.is_nothing(d)), [0, 2]);
+        assert_eq!(of(&|d| fl.only_raises(d)), [5]);
+        assert_eq!([&fl.succs[&2][..], &fl.succs[&5]], [&[3][..], &[]]);
+        assert_eq!([3, 6].map(|pc| fl.leaders.contains(&pc)), [false, true]);
+    }
+
+    /// Machine code leaves out what the VM keeps no record of. If the VM waited for one of
+    /// them all the same, an error would go past its `try`: so the two are asked about the
+    /// same functions, and have to say the same.
+    #[test]
+    fn a_function_is_quiet_here_where_it_is_to_the_vm() {
+        let source = "\
+pull one(x) {\n  try {\n    snuff 1 / x\n  } ashtray e {\n    snuff e.message\n  }\n}\n\
+pull two(x) {\n  try {\n    snuff 1 / x\n  } ashtray e {\n    x = 1\n  } finally {\n    exhale x\n  }\n}\n\
+pull three(x) {\n  for i in 0..x {\n    try {\n      burn {\n        exhale i\n        break\n      }\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
+pull four(x) {\n  burn {\n    try {\n      exhale 1 / x\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
+pull five(x) {\n  stick f = pack(y) => 1 / y\n  while x > 0 {\n    x = x - 1\n    try {\n      try {\n        exhale f(x)\n      } ashtray e {\n        if x == 0 {\n          break\n        }\n      }\n    } ashtray e {\n      continue\n    }\n  }\n  snuff f\n}\n\
+pull six(x) {\n  try {\n    snuff x\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n}\n\
+exhale one(1), two(1), three(1), four(1), five(1), six(1)\n";
+        let program = cigscript::syntax::parse(source).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let vm = cigscript::vm::open(bytes).unwrap_or_else(|e| panic!("{}", e.message));
+        let (mut all, mut said) = (vec![&module.main], Vec::new());
+        while let Some(f) = all.pop() {
+            all.extend(f.children.iter().rev());
+            let own = flow(f).expect("flows").quiet.is_some();
+            assert_eq!(vm.is_quiet(said.len()), Some(own), "{}", f.name);
+            said.push(own);
+        }
+        // The top level has no `try` at all, nor have the functions in `five` and `six`. A
+        // `finally` with a function in it isn't written out.
+        let quiet = [false, true, true, false, true, true, false, false, false];
+        assert_eq!(said, quiet);
+        assert_eq!(vm.is_quiet(said.len()), None);
     }
 
     #[test]

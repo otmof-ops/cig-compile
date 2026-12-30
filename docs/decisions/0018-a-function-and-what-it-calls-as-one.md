@@ -38,7 +38,7 @@ What a call gives is handed over in the same spirit: the callee's register is mo
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a burn, has no calls in place. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7. So can one with a `try` since 2026-12-30: section 8.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a burn, has no calls in place. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
 
 ### 5. What the plan weighs
 
@@ -62,6 +62,20 @@ At first a function with another one declared in it stayed a call. Nothing in it
 One thing only a frame has: what the maker captured itself. A function that hands such a variable on to one it makes stays a call.
 
 `closures` makes a function in each of its 100,000 turns and calls it. Warmed, it takes 0.535 of the cycles and 0.510 of the instructions it took, since both calls are in the loop's machine code now. The seven other programs measured with it are where they were (0.99 to 1.01).
+
+### 8. A function with a `try` (2026-12-30)
+
+The VM keeps no record of a `try` in most functions (cig-script's decision 0038), so a frame of such a function is its registers and nothing beside them. It's written in place as any other.
+
+Its handlers come along. Each gets the pcs that its `try` has in the one function, the catch's too, and is one more in that function's table. The passes read this table as they read any function's. So what the catch reads is alive at each instruction in the `try`, an argument that was lent as well, and is in the frame wherever an error leaves the body.
+
+No machine code leads to the catch. An error leaves the body, the runtime makes the frames of the calls it's in and offers the error to them, the innermost first. Then the bytecode runs the catch and the rest of the function, and the caller up to the next place where it can enter its body. For the caller's body the error counts as a failed guess, like one that a `try` of its own takes: a loop in which a call raises in every turn is given up.
+
+A function that the VM keeps records for takes none with a `try` in place: the interpreter would run each `try.enter` of it.
+
+| a loop that calls it in each turn | instructions | cycles |
+|---|---:|---:|
+@INPLACETABLE@
 
 ## What it gives
 
