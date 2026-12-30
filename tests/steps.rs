@@ -423,8 +423,10 @@ fn readers_that_call_each_other_through_a_map_leave_no_call_to_the_vm() {
 fn a_loop_of_a_call_in_place_that_is_left_goes_on_as_machine_code() {
     let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
     let file = home.path().join("turns.cig");
-    let source = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 31 + i) % 1009\n  }\n  snuff t\n}\n\
-                  roll all = 0\nfor k in 0..60 {\n  all += work(5000)\n}\nexhale all\n";
+    // It reads a list, or it would have a typed entry. That one can't be left in the middle.
+    let source = "pull work(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 31 + xs[i % 4]) % 1009\n  }\n  \
+                  snuff t\n}\nstick xs = [3, 1, 4, 1]\nroll all = 0\nfor k in 0..60 {\n  \
+                  all += work(xs, 5000)\n}\nexhale all\n";
     std::fs::write(&file, source).expect("the script is written");
     let program = Program {
         name: "turns".to_string(),
