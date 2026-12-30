@@ -103,7 +103,10 @@ const RETURN: usize = 1;
 const WORD: usize = 2;
 
 /// As many bytes of code the machine reads at once: a loop that begins with
-/// them is read in fewer steps.
+/// them is read in fewer steps. With 64 Are We Fast Yet's Bounce takes 0.95 of
+/// its cycles where its loop lay in the second half of 64, and Permute, Sieve and
+/// List take 1.01 to 1.02: what fills the way up to a loop is run each time that
+/// somebody comes to it.
 pub(super) const ROUND: usize = 32;
 
 /// A piece of cold code.
