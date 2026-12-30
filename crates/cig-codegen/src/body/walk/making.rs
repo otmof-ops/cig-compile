@@ -37,14 +37,121 @@ pub(in crate::body) fn made_here(f: &BcFunction, d: &DecodedInstr) -> Option<u8>
 }
 
 /// A map that is made with room for more keys than that is a table, whose block has no
-/// items to be filled.
-const _: () = assert!(MOST <= cigscript::shape::RECORD);
+/// items to be filled. And what is made with room for as many as that has its items in
+/// its own block.
+const _: () = assert!(MOST <= cigscript::shape::RECORD && MOST <= block::OWN);
 
 /// A list that is repeated right behind its literal gets the room for that at once, up to so
 /// many items.
 const AT_ONCE: usize = 1024;
 
+/// The blocks of texts are so many bytes long, or a multiple of that
+/// ([`cig_native::text`]).
+const APART: i64 = 16;
+
 impl Walk<'_> {
+    /// `s = s + more` of two texts, where the register's place is all that holds `s`: nobody
+    /// can tell then that the longer one isn't a new text, and it's made longer where it lies.
+    /// Its block goes on to the next multiple of [`APART`] at the least. So a text that ends
+    /// within that is put behind it.
+    ///
+    /// Where somebody else holds `s` too, and where there's no room, it's the runtime's, which
+    /// knows better how long a block is.
+    pub(super) fn grows(&mut self, b: &mut Builder, d: &DecodedInstr, more: Of) -> Made<()> {
+        let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
+        let text = self.a_text_or_an_error(b, pc, Of::Reg(r))?;
+        let more = self.a_text_or_an_error(b, pc, more)?;
+        let (What::Block(_, text), What::Block(_, more)) = (text, more) else {
+            return Err("a text that is none".to_string());
+        };
+        let reg = self.picture.regs[r as usize];
+        let is_at_home = reg.stored && reg.owns;
+        if !is_at_home || b.is_cold() || !self.is_live(next, r) {
+            return self.by_the_runtime(b, d);
+        }
+        // Whoever was lent this one keeps what it was.
+        self.hold_what_is_lent(b, (pc, next), By::Place(r), None);
+        let gives = b.declare_var(types::I64);
+        let [alone, fits, miss, on] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(miss);
+        let holders = b.ins().load(types::I64, text, COUNT);
+        let is_alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+        b.ins().brif(is_alone, alone, miss);
+        b.switch_to_block(alone);
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let had = b.ins().ushr_imm_u(said, 1);
+        // (The bytes of a text begin at a multiple of [`APART`].)
+        let less = b.ins().ineg(had);
+        let within = b.ins().iconst(types::I64, APART - 1);
+        let room = b.ins().band(less, within);
+        let one = self.byte_of(b, more).filter(|(_, is_one)| *is_one);
+        let k = self.texts.get(&more.index()).copied();
+        let known = texts::known_text(self.g.f, k).filter(|text| text.is_ascii());
+        let known = known.filter(|text| (1..APART).contains(&(text.len() as i64)));
+        let longer = match (one, known) {
+            (Some((byte, _)), _) => {
+                let is = b.ins().icmp_imm_s(IntCC::NotEqual, room, 0);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                let byte = b.ins().ireduce(types::I8, byte);
+                b.ins().store(byte, at, texts::BYTES);
+                b.ins().iadd_imm_s(said, 1 << 1)
+            }
+            (_, Some(known)) => {
+                let len = known.len() as i64;
+                let is = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, room, len);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::puts(b, at, known.as_bytes());
+                b.ins().iadd_imm_s(said, len << 1)
+            }
+            _ => {
+                let theirs = b.ins().load(types::I64, more, texts::SAID);
+                let len = b.ins().ushr_imm_u(theirs, 1);
+                // One of nothing is the runtime's too.
+                let before = b.ins().iadd_imm_s(len, -1);
+                let is = b.ins().icmp(IntCC::UnsignedLessThan, before, room);
+                b.ins().brif(is, fits, miss);
+                b.switch_to_block(fits);
+                let at = b.ins().iadd(text, had);
+                texts::copies(b, more, at, len);
+                // Of one byte a character where both are.
+                let both = b.ins().band(said, theirs);
+                let bit = b.ins().iconst(types::I64, texts::ONE_BYTE);
+                let both = b.ins().band(both, bit);
+                let all = b.ins().iadd(had, len);
+                let all = b.ins().iadd(all, all);
+                b.ins().bor(all, both)
+            }
+        };
+        b.ins().store(longer, text, texts::SAID);
+        b.def_var(gives, text);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(miss);
+        let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
+        let has = |what: What| Reg {
+            what,
+            ..Reg::found(Kinds::TEXT)
+        };
+        self.by_the_runtime(b, d)?;
+        b.set_cold_block(b.current_block().ok_or("no block is filled")?);
+        let made = self.as_one(b, next, r, value::STR)?;
+        b.def_var(gives, made);
+        let mut before = was.clone();
+        before.regs[r as usize] = has(What::Block(value::STR, made));
+        self.lend_again(b, next, &before);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture = was;
+        self.picture.regs[r as usize] = has(What::Block(value::STR, b.use_var(gives)));
+        Ok(())
+    }
+
     /// `mapof A, L`: a map of a literal's keys. Its place in the code keeps the shape that
     /// its maps have, from the first one on. That one is the runtime's to make, and so
     /// is each one where there are too many shapes for this to have any.
@@ -75,9 +182,7 @@ impl Walk<'_> {
         let made = b.declare_var(ADDRESS);
 
         b.switch_to_block(makes);
-        let laid = (block::ENTRY_VALUE as i32, block::ENTRY as i32);
-        let new = (HLP_NEW_MAP, parts.len());
-        let block = self.filled(b, next, new, laid, (&of, &parts));
+        let block = self.filled(b, next, (value::MAP, parts.len()), (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
         b.ins().store(shape, block, SHAPE);
         b.def_var(made, block);
@@ -89,12 +194,15 @@ impl Walk<'_> {
         self.done_aside(b, d);
         let frame = b.use_var(self.frame);
         let block = b.ins().load(types::I64, frame, Self::slot(d.a) + PAYLOAD);
-        // Where there are too many shapes for this map to have any, nobody says where its
-        // values lie. It is so with each one that the literal makes, so the body is left
+        // The runtime made it with room for all, so its word is its shape and its values lie
+        // behind its head, as those of the maps that are made here. But where there are too
+        // many shapes for this map to have any, its word says so, and nobody knows where its
+        // fields are. It is so with each one that the literal makes, so the body is left
         // behind it, as where a guess failed.
-        let has = b.ins().uload32(block, SHAPE);
-        let none = b.ins().icmp_imm_s(IntCC::Equal, has, 0);
-        self.leave_if(b, none, next, true);
+        let word = self.word_of(b, block);
+        let bare = self.bare_shape(b, word);
+        let other = b.ins().icmp(IntCC::NotEqual, word, bare);
+        self.leave_if(b, other, next, true);
         b.def_var(made, block);
         self.lend_again(b, next, &after);
         b.ins().jump(on, &[]);
@@ -117,18 +225,17 @@ impl Walk<'_> {
         names: &[u32],
         parts: &[What],
     ) {
-        let items = b.ins().load(ADDRESS, block, ITEMS);
-        let first = b.ins().iadd_imm_s(items, block::ENTRY_VALUE as i64);
-        let shape = b.ins().uload32(block, SHAPE);
+        // Its values lie behind its head, so its word is its shape.
+        let first = b.ins().iadd_imm_s(block, i64::from(VALUES));
         let map = Map {
             block,
             first,
-            shape,
+            word: self.word_of(b, block),
             like: Some((self.g.function_at(pc), self.g.at(pc).pc)),
         };
         self.picture.maps.push(map);
         self.made.insert(block);
-        self.audit_filled(b, block, parts.len());
+        self.audit_filled(b, (value::MAP, block), parts.len(), first);
         self.has_a_shape(b, block);
         for (n, (name, what)) in (0..).zip(names.iter().zip(parts)) {
             let at = b.ins().iadd_imm_s(first, n * block::ENTRY as i64);
@@ -152,11 +259,10 @@ impl Walk<'_> {
             return self.by_the_runtime(b, d);
         }
         let parts = self.all_of(b, values)?;
-        let (next, laid) = (d.pc + d.width, (0, value::SIZE as i32));
-        let new = (HLP_NEW_LIST, self.room_for(d, parts.len()));
-        let block = self.filled(b, next, new, laid, (values, &parts));
+        let (next, room) = (d.pc + d.width, self.room_for(d, parts.len()));
+        let block = self.filled(b, next, (value::LIST, room), (values, &parts));
         self.gets(b, next, d.a, What::Block(value::LIST, block), Kinds::LIST);
-        self.knows_the_list(b, block, &parts);
+        self.knows_the_list(b, block, &parts, room);
         Ok(())
     }
 
@@ -223,13 +329,16 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The list at `block` was made a moment ago, and these are its items.
-    fn knows_the_list(&mut self, b: &mut Builder, block: Value, parts: &[What]) {
-        let items = b.ins().load(ADDRESS, block, ITEMS);
+    /// The list at `block` was made a moment ago with so much room, and these are its items.
+    fn knows_the_list(&mut self, b: &mut Builder, block: Value, parts: &[What], room: usize) {
+        let items = match room <= block::OWN {
+            true => b.ins().iadd_imm_s(block, i64::from(VALUES)),
+            false => b.ins().load(ADDRESS, block, LIST_ITEMS),
+        };
         let len = self.int(b, parts.len() as i64);
         self.picture.lists.push(List { block, items, len });
         self.made.insert(block);
-        self.audit_filled(b, block, parts.len());
+        self.audit_filled(b, (value::LIST, block), parts.len(), items);
         for (at, what) in (0..).step_by(value::SIZE).zip(parts) {
             let at = b.ins().iadd_imm_s(items, at);
             self.audit_holds(b, at, Holds::This(*what));
@@ -243,27 +352,29 @@ impl Walk<'_> {
         if d.b_u as usize > MOST {
             return self.by_the_runtime(b, d);
         }
-        let (by, tag, kind) = match d.op {
-            Op::NEWMAP => (HLP_NEW_MAP, value::MAP, Kinds::MAP),
-            _ => (HLP_NEW_LIST, value::LIST, Kinds::LIST),
+        // A map that is written with no field mostly gets some, and has room for a few of
+        // them, as the runtime's own has.
+        let (by, tag, kind, room) = match (d.op, d.b_u as usize) {
+            (Op::NEWMAP, 0) => (HLP_NEW_MAP, value::MAP, Kinds::MAP, cigscript::shape::FIRST),
+            (Op::NEWMAP, room) => (HLP_NEW_MAP, value::MAP, Kinds::MAP, room),
+            (_, room) => (HLP_NEW_LIST, value::LIST, Kinds::LIST, room),
         };
-        let room = b.ins().iconst(types::I32, i64::from(d.b_u));
-        let block = self.helper(b, by, self.made_sig, &[room]);
+        let given = b.ins().iconst(types::I32, room as i64);
+        let block = self.helper(b, by, self.made_sig, &[given]);
         self.gets(b, d.pc + d.width, d.a, What::Block(tag, block), kind);
         if tag == value::LIST {
-            self.knows_the_list(b, block, &[]);
+            self.knows_the_list(b, block, &[], room);
         } else {
-            let items = b.ins().load(ADDRESS, block, ITEMS);
-            let first = b.ins().iadd_imm_s(items, block::ENTRY_VALUE as i64);
-            let shape = b.ins().uload32(block, SHAPE);
+            let first = b.ins().iadd_imm_s(block, i64::from(VALUES));
+            let word = self.word_of(b, block);
             self.picture.maps.push(Map {
                 block,
                 first,
-                shape,
+                word,
                 like: None,
             });
             self.made.insert(block);
-            self.audit_filled(b, block, 0);
+            self.audit_filled(b, (tag, block), 0, first);
         }
         Ok(())
     }
@@ -277,18 +388,18 @@ impl Walk<'_> {
         of.map(|of| self.whole_of(b, of)).collect()
     }
 
-    /// The address of a new block, which the function of the runtime's at `by` makes with
-    /// room for so many, with what these operands are in it: the first so many bytes behind
-    /// where its items begin, and each so many behind the one before. It is held once, and
-    /// lies nowhere yet. The instruction goes on at `next`.
+    /// The address of a new block, a list's or a map's by `tag`, which the runtime makes with
+    /// room for so many, with what these operands are in it, one behind the other. It is held
+    /// once, and lies nowhere yet. The instruction goes on at `next`.
     fn filled(
         &mut self,
         b: &mut Builder,
         next: u32,
-        (by, room): (i32, usize),
-        (first, step): (i32, i32),
+        (tag, room): (u8, usize),
         (of, parts): (&[Operand], &[What]),
     ) -> Value {
+        // An entry of a map is a value, as an item of a list is.
+        const _: () = assert!(block::ENTRY == value::SIZE && block::ENTRY_VALUE == 0);
         for (of, what) in of.iter().zip(parts) {
             let r = match of {
                 Operand::Reg(r) => Some(u32::from(*r)),
@@ -296,33 +407,60 @@ impl Walk<'_> {
             };
             self.holds_too(b, next, r, *what);
         }
-        let room = b.ins().iconst(types::I32, room as i64);
-        let block = self.helper(b, by, self.made_sig, &[room]);
-        let items = b.ins().load(ADDRESS, block, ITEMS);
+        let given = b.ins().iconst(types::I32, room as i64);
+        let by = match tag {
+            value::MAP => HLP_NEW_MAP,
+            _ => HLP_NEW_LIST,
+        };
+        let block = self.helper(b, by, self.made_sig, &[given]);
+        let (items, first) = match room <= block::OWN {
+            true => (block, VALUES),
+            false => (b.ins().load(ADDRESS, block, LIST_ITEMS), 0),
+        };
         for (n, what) in (0..).zip(parts) {
-            self.put(b, *what, items, first + n * step);
+            self.put(b, *what, items, first + n * value::SIZE as i32);
         }
-        let len = self.int(b, parts.len() as i64);
-        b.ins().store(len, block, LEN);
+        // A map says it in four bytes, and what lies behind them is the runtime's.
+        if tag == value::MAP {
+            let len = b.ins().iconst(types::I32, parts.len() as i64);
+            b.ins().store(len, block, MAP_LEN);
+        } else {
+            let len = self.int(b, parts.len() as i64);
+            b.ins().store(len, block, LIST_LEN);
+        }
         block
     }
 
-    /// In a build that audits: the block that was made a moment ago has so many items and
-    /// room for them, one holder, and nobody reads or changes it.
-    fn audit_filled(&mut self, b: &mut Builder, block: Value, n: usize) {
+    /// In a build that audits: the block that was made a moment ago, a list's or a map's by
+    /// `tag`, has so many items, which lie at `first`, and room for them, one holder, and
+    /// nobody reads or changes it.
+    fn audit_filled(&mut self, b: &mut Builder, (tag, block): (u8, Value), n: usize, first: Value) {
         if !self.g.audits {
             return;
         }
         let word = |b: &mut Builder, at: i32| b.ins().load(types::I64, block, at);
-        let n = n as i64;
-        let (len, room) = (word(b, LEN), word(b, ROOM));
-        let (holders, busy) = (word(b, COUNT), word(b, BUSY));
-        let wrong = [
-            b.ins().icmp_imm_s(IntCC::NotEqual, len, n),
-            b.ins().icmp_imm_s(IntCC::UnsignedLessThan, room, n),
+        let is_map = tag == value::MAP;
+        let (len, items) = match is_map {
+            true => (b.ins().uload32(block, MAP_LEN), word(b, MAP_ITEMS)),
+            false => (word(b, LIST_LEN), word(b, LIST_ITEMS)),
+        };
+        let (holders, busy) = (word(b, COUNT), b.ins().load(types::I32, block, BUSY));
+        let mut wrong = vec![
+            b.ins().icmp_imm_s(IntCC::NotEqual, len, n as i64),
+            b.ins().icmp(IntCC::NotEqual, items, first),
             b.ins().icmp_imm_s(IntCC::NotEqual, holders, 1),
             b.ins().icmp_imm_s(IntCC::NotEqual, busy, 0),
         ];
+        // How much room a map has is the runtime's own. It has a shape and its values behind
+        // its head, and says so.
+        if is_map {
+            let said = self.word_of(b, block);
+            let shape = self.bare_shape(b, said);
+            wrong.push(b.ins().icmp(IntCC::NotEqual, said, shape));
+        } else {
+            let room = word(b, LIST_ROOM);
+            wrong.push(b.ins().icmp_imm_s(IntCC::UnsignedLessThan, room, n as i64));
+        }
         for wrong in wrong {
             self.is_so(b, wrong);
         }

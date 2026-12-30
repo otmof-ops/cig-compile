@@ -148,6 +148,81 @@ fn compiled(builtin_at: u8, args: &[Value], which: fn(usize) -> bool) -> Vec<Com
     each.collect()
 }
 
+/// `x / y` goes to the function behind it and to nobody else: a quotient of two ints is rounded
+/// where it is made, and is what the function makes of the float that the program says it is.
+#[test]
+fn a_quotient_that_is_rounded_is_what_the_runtime_makes_of_it() {
+    let edge = 1 << 53;
+    let mut xs = vec![0, 1, 2, 3, 6, 7, 8, 9, 10, 99, 100, 101, 1 << 31, edge / 3];
+    xs.extend([
+        edge / 2 - 1,
+        edge / 2,
+        edge / 2 + 1,
+        edge - 2,
+        edge - 1,
+        edge,
+        edge + 1,
+    ]);
+    xs.extend([i64::MAX - 1, i64::MAX]);
+    xs.extend(xs.clone().iter().map(|x| -x));
+    xs.push(i64::MIN);
+    let mut ys = vec![1, 2, 3, 7, 8, 10, 1 << 31, i64::MAX, -1, -2, -3];
+    ys.extend([
+        edge / 2 - 1,
+        edge / 2,
+        edge / 2 + 1,
+        edge - 1,
+        edge,
+        edge + 1,
+    ]);
+    for (name, down) in [("math.floor", true), ("int", false)] {
+        for by_constant in [false, true] {
+            for y in &ys {
+                let y = *y;
+                let divides = match by_constant {
+                    true => Instr::abc(Op::DIVK, 2, 0, 0),
+                    false => Instr::abc(Op::DIV, 2, 0, 1),
+                };
+                let mut f = function(
+                    4,
+                    2,
+                    vec![
+                        divides,
+                        Instr::abc(Op::CALLB_L, 3, builtin(name), 0),
+                        Instr::abc(Op::RET, 3, 0, 0),
+                    ],
+                );
+                f.constants = vec![Constant::Int(y)];
+                f.lists = vec![vec![Operand::Reg(2)]];
+                let m = module(f);
+                for mode in [Mode::Walked, Mode::WalkedAudited] {
+                    let (code, rows) = load(&m, Rule::Every, mode);
+                    for x in &xs {
+                        let said = format!("{name}({x} / {y}), {by_constant}, {mode:?}");
+                        let mut frame = vec![Value::Null; 4];
+                        (frame[0], frame[1]) = (Value::Int(*x), Value::Int(y));
+                        let mut host = Recording::default();
+                        let (stop, _) = enter(&code, &rows, 0, &mut frame, 9, &mut host);
+                        if (*x, y) == (i64::MIN, -1) {
+                            assert_eq!(stop, Stop::At(0), "{said}: an error");
+                            continue;
+                        }
+                        assert_eq!(stop, Stop::At(2), "{said}");
+                        let part = *x as f64 / y as f64;
+                        let part = if down { part.floor() } else { part.trunc() };
+                        let want = match x % y {
+                            0 => x / y,
+                            _ => part as i64,
+                        };
+                        assert_eq!(frame[3].repr(), want.to_string(), "{said}");
+                        assert!(host.quick_calls.is_empty(), "{said}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Machine code gives `args` to the builtin called `name`, and either has what the
 /// runtime's function gives or asks for it, which it may only where that raises,
 /// or the numbers are ones it leaves alone. How often it had the answer.
