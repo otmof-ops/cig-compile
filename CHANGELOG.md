@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What was asked of a list's item is known until somebody may have changed it**
+  (otmof-ops/cig-script#388; decision 0041). A swap of two items asked each index twice for
+  its bounds, and `a[i][k]` in a loop over `k` read the row `a[i]` in every turn. Now a
+  second look asks nothing, and what every turn reads is read in front of the loop. Two
+  tables multiplied take 0.86 of the cycles they took, Permute 0.95.
 - **`math.floor(a / b)` of two ints is one division** (otmof-ops/cig-script#388; decision
   0028, amended). It was a division to see whether there's a rest, another one of two
   floats, and the rounding of that, and `(i - 1) / 2` too, by which every heap finds its way

@@ -324,6 +324,15 @@ pub(super) struct List {
     pub(super) len: Value,
 }
 
+/// An item of a list that was looked at: the index is one of the list's, and it lies there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Item {
+    pub(super) block: Value,
+    pub(super) index: Value,
+    pub(super) at: Value,
+    pub(super) holds: Holds,
+}
+
 /// What is known of what a field holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Holds {
@@ -379,6 +388,7 @@ pub(super) struct Picture {
     pub(super) regs: Vec<Reg>,
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
+    pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
     /// The tags of values that are ints or floats, whichever: something was reckoned with
@@ -439,6 +449,7 @@ impl Picture {
             regs: self.regs.clone(),
             maps: Vec::new(),
             lists: Vec::new(),
+            items: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
             numbers: self.numbers.clone(),
@@ -449,11 +460,17 @@ impl Picture {
         }
     }
 
+    /// Some list has got longer or shorter, and any that is known may be that one.
+    pub(super) fn forget_lists(&mut self) {
+        self.lists.clear();
+        self.items.clear();
+    }
+
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
         self.maps.clear();
-        self.lists.clear();
+        self.forget_lists();
         self.fields.clear();
         for up in &mut self.ups {
             if is_shared(up.up) {
@@ -531,6 +548,18 @@ pub(super) struct Known {
     pub(super) value: Option<Variable>,
 }
 
+/// An item that every turn of a loop reads, of the list in one register and by the index in
+/// another, both of which the loop leaves alone. Each way in reads it.
+pub(super) struct Ahead {
+    pub(super) list: u32,
+    pub(super) index: u32,
+    pub(super) likely: Kinds,
+    pub(super) at: Variable,
+    pub(super) kept: Kept,
+    /// Of an item that is a list: where its items lie, and how many there are.
+    pub(super) into: Option<(Variable, Variable)>,
+}
+
 /// The start of a block that several ways lead to.
 pub(super) struct Head {
     pub(super) block: Block,
@@ -538,12 +567,14 @@ pub(super) struct Head {
     /// What all the ways know of the same values.
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
+    pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
+    pub(super) ahead: Vec<Ahead>,
     /// The registers in which every way has a character whose byte it knows, with a variable
     /// for that, and whether each of them is a byte for certain ([`Walk::letters`]).
     pub(super) letters: Vec<(u32, Variable, bool)>,
