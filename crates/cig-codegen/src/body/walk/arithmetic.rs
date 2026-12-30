@@ -25,7 +25,17 @@ impl Walk<'_> {
         x: Of,
         y: Of,
     ) -> Made<()> {
+        let text = Is::Another(value::STR);
         match (self.is_of(x)?, self.is_of(y)?) {
+            // Beside a text only another has a sum.
+            (p, q)
+                if [p, q].contains(&text)
+                    && [p, q].iter().all(|is| [text, Is::Nobody].contains(is))
+                    && x == Of::Reg(d.a)
+                    && matches!(d.op, Op::ADD | Op::ADDK) =>
+            {
+                self.grows(b, d, y)
+            }
             (Is::Another(_), _) | (_, Is::Another(_)) => self.by_the_runtime(b, d),
             (Is::Number(p), Is::Number(q)) => {
                 if (p, q) != (value::INT, value::INT) && matches!(d.op, Op::MOD | Op::MODK) {
@@ -80,6 +90,7 @@ impl Walk<'_> {
         b.def_var(gives, v);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+        self.picture.is_number(tag);
         Ok(b.use_var(gives))
     }
 
@@ -88,6 +99,10 @@ impl Walk<'_> {
     fn mixed(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<()> {
         let pc = d.pc;
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let is_one = [x, y].iter().any(|what| {
+            let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
+            is || self.picture.is_a_number(*what)
+        });
         let ((tx, bx), (ty, by)) = (self.parts(b, x), self.parts(b, y));
         let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
         // Ints are the likelier ones where nobody knows. With all other ways aside,
@@ -176,10 +191,34 @@ impl Walk<'_> {
         }
 
         b.switch_to_block(miss);
-        self.aside_gives(b, d, gives, None)?;
-        b.ins().jump(on, &[]);
+        let next = self.g.code.get((pc + d.width) as usize).copied().flatten();
+        if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
+            // A long text that grows where it goes is the interpreter's, who sees that place.
+            // That's no failed guess. Behind it the second version takes whatever comes.
+            let was = self.picture.clone();
+            self.by_the_runtime(b, d)?;
+            b.set_cold_block(b.current_block().ok_or("no block is filled")?);
+            self.goes_aside(b, pc + d.width);
+            self.picture = was;
+        } else {
+            self.aside_gives(b, d, gives, None)?;
+            b.ins().jump(on, &[]);
+        }
         b.switch_to_block(on);
         let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
+        // Only numbers have a difference, a quotient or a remainder, and a sum with one of
+        // them.
+        let of_numbers = match d.op {
+            Op::SUB | Op::SUBK | Op::DIV | Op::DIVK | Op::MOD | Op::MODK => true,
+            Op::ADD | Op::ADDK => is_one,
+            _ => false,
+        };
+        if of_numbers {
+            let (gives, _) = self.parts(b, what);
+            for tag in [tx, ty, gives] {
+                self.picture.is_number(tag);
+            }
+        }
         self.gives(b, d, what);
         Ok(())
     }
