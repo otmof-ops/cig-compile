@@ -59,6 +59,23 @@ less or equal: ints floats both texts words
       s += 1
     }
 
+less than a letter: texts words
+    if d[i % 5] < "t" {
+      s += 1
+    }
+
+a letter or less: texts words
+    stick a = "m" <= d[i % 5]
+    if a {
+      s += 1
+    }
+
+less than a word: texts words
+    stick a = d[i % 5] <= "the"
+    if a {
+      s += 1
+    }
+
 equal: ints floats both texts bools nulls lists maps
     stick a = d[i % 5]
     stick b = d[(i + 1) % 5]
@@ -630,6 +647,29 @@ try that catches: ints
       s += 1
     }
 
+try that calls what only raises: ints
+    try {
+      refuse(d[i % 5])
+    } ashtray e {
+      s += 1
+    }
+
+try that calls what raises: ints
+    try {
+      s += over(d[i % 5], 0)
+    } ashtray e {
+      s += 1
+    }
+
+loop in a catch: ints
+    try {
+      cough "no"
+    } ashtray {
+      for x in d {
+        s += x
+      }
+    }
+
 try with what it caught: ints
   before roll r = null
   gives r
@@ -670,3 +710,19 @@ pushed to another: ints texts lists
       out.push(x)
     }
     s += len(out)
+
+variable that a function reads too: ints floats both
+  before stick see = pack() => s
+    s += d[i % 5]
+
+variable that a function writes too: ints
+  before stick add = pack(x) { s += x }
+    add(d[i % 5])
+    s += 1
+
+shared list: ints
+  before roll l = [0]
+  before stick see = pack() { l = [1]; snuff l }
+  gives see()
+    l[0] = l[0] + d[i % 5]
+    s += l[0]

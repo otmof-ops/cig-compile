@@ -132,6 +132,9 @@ pull down(n) { if n < 1 { snuff 0 }; snuff n + down(n - 1) }
 pull maybe(x) { if x > 3 { snuff null }; snuff x }
 roll seen = null
 pull count(x) { seen = x }
+pull refuse(x) { cough x }
+pull over(a, b) { snuff a / b }
+pull tried(a, b) { try { snuff a / b } ashtray { snuff 1 } }
 ";
 
 /// The loops, written into `folder`: a program for each kind of value that one is for.
@@ -321,9 +324,10 @@ fn machine_code_counts_the_steps_it_did() {
     );
 }
 
-/// Loops that the plan leaves to the bytecode: the runtime does nearly all that they do,
-/// or they open a `try` in each turn, and machine code would take as long.
-const LEFT: [&str; 19] = [
+/// Loops that the plan leaves to the bytecode, and machine code would take as long: the
+/// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
+/// ends in an error.
+const LEFT: [&str; 14] = [
     "concat, texts",
     "filter, ints",
     "first and last, ints",
@@ -336,12 +340,7 @@ const LEFT: [&str; 19] = [
     "method sum, ints",
     "reduce, ints",
     "sorted, ints",
-    "try and finally, ints",
-    "try that catches, ints",
-    "try with what it caught, ints",
-    "try, both",
-    "try, floats",
-    "try, ints",
+    "try that calls what only raises, ints",
     "upper, words",
 ];
 
@@ -378,4 +377,68 @@ fn a_loop_that_does_one_thing_stays_in_machine_code() {
         planned, LEFT,
         "what the plan makes no machine code for: is it as well?"
     );
+}
+
+/// Each turn of this loop calls a function that divides by zero, and catches the error.
+/// Nothing in the code says so, and no guess of the loop's fails. The runtime counts such
+/// an error as one that did (cig-script's decision 0008), so the way in is closed after a
+/// while, and the rest of the turns is bytecode. The function goes on as machine code.
+#[test]
+fn a_loop_that_calls_what_raises_each_time_goes_on_as_bytecode() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let programs = loops(folder.path());
+    let mut programs = programs.iter();
+    let program = programs.find(|p| p.name == "try that calls what raises, ints");
+    let (steps, closed) = counted(program.expect("the loop"), Bodies::Planned);
+    assert!(steps > 0 && closed > 0, "{steps} steps, {closed} closed");
+    // The loop has four steps a turn, and the function one.
+    assert!(steps < 2 * TURNS, "{steps} steps in {TURNS} turns");
+}
+
+/// An error that a loop catches itself ends its machine code, which is entered again at the
+/// catch. That costs more than any form saves in such a turn. So it counts as a guess that
+/// failed, whether an instruction of the loop's raised it, the runtime or a `cough`, and the
+/// ways in are closed after 64 of them. A loop that raises once in a thousand turns keeps its machine
+/// code.
+#[test]
+fn a_loop_that_raises_in_each_turn_goes_on_as_bytecode() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let counted = |name: &str, tries: &str, turns: u64| {
+        let turn = format!("    try {{\n      {tries}\n    }} ashtray {{\n      s += 1\n    }}\n");
+        let script = format!(
+            "pull work(d, n) {{\n  roll s = 0\n  for i in 0..n {{\n{turn}  }}\n  snuff s\n}}\n\
+             exhale work(json.parse(\"[1, 2, 3]\"), {turns})\n"
+        );
+        let file = folder.path().join(format!("{name}.cig"));
+        std::fs::write(&file, script).expect("the script is written");
+        let program = Program {
+            name: name.to_string(),
+            file,
+            args: Vec::new(),
+        };
+        counted(&program, Bodies::Planned)
+    };
+    let raises = [
+        ("index", "s += d[i + 3]"),
+        ("division", "s += i / (i - i)"),
+        // With enough in front of it for the plan to want machine code.
+        ("runtime", "s += i * 3 + i % 7\n      s += int(\"no\")"),
+        (
+            "cough",
+            "if i >= 0 {\n        cough i\n      }\n      s += 1",
+        ),
+    ];
+    for (name, tries) in raises {
+        let (steps, closed) = counted(name, tries, TURNS);
+        assert!(
+            steps > 0 && closed > 0,
+            "{name}: {steps} steps, {closed} closed"
+        );
+        assert!(steps < TURNS, "{name}: {steps} steps in {TURNS} turns");
+    }
+    // Two hundred errors, and some four thousand steps between two of them.
+    let seldom = "if i % 1000 == 7 {\n        s += d[3]\n      }\n      s += d[i % 3]";
+    let (steps, closed) = counted("seldom", seldom, 200_000);
+    assert_eq!(closed, 0, "{steps} steps");
+    assert!(steps > 3 * 200_000, "{steps} steps");
 }
