@@ -237,6 +237,8 @@ mod mixed;
 mod nested;
 #[path = "differential/objects.rs"]
 mod objects;
+#[path = "differential/outlives.rs"]
+mod outlives;
 #[path = "differential/placed.rs"]
 mod placed;
 #[path = "differential/profiled.rs"]
@@ -1060,6 +1062,16 @@ fn suite() {
             jobs.push(Job::WrappedRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs where a value outlives the place it came from ([`outlives`]):
+    // DIFF_OUTLIVES_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_OUTLIVES_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::OutlivesRandom(seed.wrapping_add(k)));
+        }
+    }
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_LOOPED_RANDOM").ok().and_then(|v| {
         let (a, b) = v.split_once(':')?;
@@ -1675,6 +1687,8 @@ enum Job {
     MixedRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
     WrappedRandom(u64),
+    /// `DIFF_OUTLIVES_RANDOM`'s program of this seed.
+    OutlivesRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -1780,6 +1794,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::OutlivesRandom(seed) => {
+            let family = (
+                "program of values that stay",
+                outlives::random_case as MakeCase,
+            );
+            let stmts = outlives::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::WrappedRandom(seed) => {
@@ -4431,7 +4453,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
-/// `DIFF_GRIDS_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`,
+/// `DIFF_GRIDS_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4451,6 +4473,7 @@ fn generated(case: &Case) -> bool {
         "grids-random/",
         "mixed-random/",
         "wrapped-random/",
+        "outlives-random/",
         "looped-random/",
     ]
     .iter()

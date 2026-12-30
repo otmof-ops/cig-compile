@@ -115,6 +115,7 @@ walk/what-is-expected-is-no-proof	3647	0
 walk/what-is-loaded-before-a-loop	1995	0
 walk/what-is-made-in-place	2103	0
 walk/what-lies-above-a-call	11556	0
+walk/what-outlives-its-place	2823	0
 walk/what-the-last-turn-gave	1589	0
 walk/what-the-runtime-compares	173821	2
 walk/what-waits-in-a-place	72000	0
