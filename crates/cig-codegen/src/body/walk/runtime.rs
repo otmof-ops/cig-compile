@@ -214,6 +214,22 @@ impl Walk<'_> {
         b.ins().call_indirect(sig, f, &all)[0]
     }
 
+    /// The same of one that gives two words.
+    pub(super) fn helper_of_two(
+        &mut self,
+        b: &mut Builder,
+        at: i32,
+        sig: Sig,
+        args: &[Value],
+    ) -> (Value, Value) {
+        let ctx = b.use_var(self.ctx);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, at);
+        let all = [&[ctx], args].concat();
+        let gave = b.ins().call_indirect(sig, f, &all);
+        (gave[0], gave[1])
+    }
+
     /// The interpreter runs from `from` while it is in front of `to`: the stop it
     /// gives. The frame has to be whole.
     pub(super) fn run(&mut self, b: &mut Builder, from: u32, to: u32) -> Value {

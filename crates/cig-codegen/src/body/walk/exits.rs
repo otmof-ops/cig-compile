@@ -74,7 +74,7 @@ impl Walk<'_> {
     /// whatever may happen in every turn of a loop says it. An error does where a `try`
     /// of the function takes it, and the body is entered again at the catch. One that
     /// none takes ends the function.
-    fn says(&mut self, b: &mut Builder, flag: Value) {
+    pub(super) fn says(&mut self, b: &mut Builder, flag: Value) {
         let ctx = b.use_var(self.ctx);
         let flags = b.ins().load(types::I32, ctx, CTX_FLAGS);
         let flags = b.ins().bor(flags, flag);

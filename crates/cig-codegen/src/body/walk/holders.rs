@@ -123,6 +123,25 @@ impl Walk<'_> {
         }
     }
 
+    /// The runtime is about to change a list or a map, and may let go of whatever lies in one,
+    /// and of what hangs on that. Whoever is lent something from there holds it from here on, if
+    /// it's read from `next` on or is one of `given`, which the runtime has meanwhile. The
+    /// bytecode goes on at `at` if the body has to leave.
+    pub(super) fn hold_what_may_go(
+        &mut self,
+        b: &mut Builder,
+        (at, next): (u32, u32),
+        given: impl Iterator<Item = u32>,
+    ) {
+        let mut due = self.all_lent(next);
+        let is_lent = |r: &u32| !self.picture.regs[*r as usize].counted;
+        due.extend(given.filter(is_lent));
+        due.sort_unstable();
+        due.dedup();
+        due.retain(|r| self.picture.regs[*r as usize].may_lose_it());
+        self.hold(b, at, due);
+    }
+
     /// Whether what register `r` is lent may go with what lies in a place like `by`, of
     /// whatever list or map: the way to it leads through such a one, or nobody knows all of
     /// that way. What a register's place has, or what is lent for good, goes with nothing.

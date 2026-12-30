@@ -2302,12 +2302,13 @@ mod runs {
     use super::*;
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
-    use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
+    use cig_native::{Came, Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
+    mod alone;
     mod bets;
     mod budgets;
     mod called;
@@ -2408,6 +2409,13 @@ mod runs {
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
         quick_returns: Vec<(u32, Option<(u32, Value)>)>,
+        /// The builtins that a body called with no frame: the number of each, and what it was
+        /// given, as that prints.
+        builtin_calls: Vec<(u32, Vec<String>)>,
+        /// How many held each list among what the last one was given.
+        builtin_holders: Vec<usize>,
+        /// What each of them gives, in order. When none is left there is another way.
+        builtin_returns: Vec<Came<Value>>,
         /// `quick` gives the map in this register a key of this name where it is asked
         /// for the instruction at this pc.
         quick_adds: Option<(u32, u32, &'static str)>,
@@ -2769,6 +2777,21 @@ mod runs {
                 ctx.frame = frame.cast();
             }
             self.run_returns.remove(0)
+        }
+        fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
+            wreck_registers();
+            let given = args.iter().map(Value::repr).collect();
+            self.builtin_calls.push((which, given));
+            let lists = args.iter().filter_map(|arg| match arg {
+                Value::List(list) => Some(cigscript::value::List::strong_count(list)),
+                _ => None,
+            });
+            self.builtin_holders = lists.collect();
+            self.move_list();
+            match self.builtin_returns.is_empty() {
+                true => Came::AnotherWay,
+                false => self.builtin_returns.remove(0),
+            }
         }
         fn list(&mut self, ctx: &mut Context, reg: u32) -> bool {
             wreck_registers();

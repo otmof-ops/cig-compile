@@ -329,7 +329,7 @@ impl Walk<'_> {
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,
-                None => self.by_the_runtime(b, d)?,
+                None => self.asks(b, d)?,
             },
         }
         Ok(())

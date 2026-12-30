@@ -456,7 +456,8 @@ impl Walk<'_> {
         };
         let runs = |d: &DecodedInstr| {
             let of = length_of(self.g.f, d);
-            let is_somebody = !self.g.flow.is_nothing(d) && may_run_others(self.g.f, d);
+            let is_nobody = self.g.flow.is_nothing(d) || crate::alone::is_quiet(self.g.f, d);
+            let is_somebody = !is_nobody && may_run_others(self.g.f, d);
             let is_somebody = is_somebody && !self.is_seldom(d.pc);
             is_somebody && of.is_none_or(|r| of_a_map(r, d.pc))
         };

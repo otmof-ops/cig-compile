@@ -712,6 +712,31 @@ fn the_program_speaks_for_a_call_only_where_no_profile_does() {
     }
 }
 
+/// How long a function is goes by the machine code it makes, and a builtin's call makes as much
+/// as [`ASKED`] plain instructions. So a function with a few of them is a call where one with as
+/// many sums goes in place.
+#[test]
+fn a_builtin_counts_for_as_much_code_as_it_makes() {
+    for (line, goes_in) in [("  n += 1\n", true), ("  n = x.contains(\"a\")\n", false)] {
+        let work = line.repeat(5);
+        let source = format!(
+            "roll n = 0\npull f(x) {{\n{work}}}\nfor i in 0..9 {{\n  f(\"b\")\n}}\nexhale n\n"
+        );
+        let module = module(&source);
+        let all = functions(&module);
+        let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        assert_eq!(calls.len(), 1);
+        let reach = crate::often::Often::reach_of(&all);
+        let records = crate::guess::Records::of(None);
+        let bares = crate::body::bares(&all, &records, Some(&reach), false);
+        assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{line}");
+        let size = bares.at(1).expect("a bare one").size;
+        assert_eq!(size > 5 * ASKED, !goes_in, "{line}: {size}");
+    }
+}
+
 /// Which variable each captured one is, by the function whose register it is:
 /// through a function in between, too.
 #[test]

@@ -51,6 +51,16 @@ It has to be the same number. The float of a quotient lies between the same two 
 
 `f(x)` through a value has that value in the register below the function's own, and the result goes there. The value used to be left in the function's registers until a later call took them. If nobody else held it, the closure and what it captured lived on. It's let go of at the return now, as the VM does.
 
+### 5. A builtin that looks at nothing needs no frame
+
+(Since 30 December 2026.) `t.slice(0, 3)`, `m.has(k)`, `str(x)`: 109 of the runtime's 178 builtins and methods are given their arguments and nothing else, and the runtime says so by their type (cig-script's decision 0048, interface 18). For each of these calls the interpreter ran the one instruction. So a frame had to stand, with whatever the instruction reads written to it and counted. Now machine code calls the builtin, if it takes three values at the most. They go in registers of the machine's as the body has them, lent, and what it gives comes back in two.
+
+- **All that is known stays known** where the builtin changes nothing: which list lies where, what a field holds, that a register is lent an item.
+- **Eight change the list or the map that they're called on,** and may let go of something that lies in there: `m.set(k, v)` does, of what was under `k`. Whoever was lent anything from inside of a list or a map holds it first, the arguments of the call too. Behind it nobody knows anything of lists and maps.
+- **A method is found by what it's called on,** which the runtime looks at. A map may have a function of its own under the name, and a number has no methods. Then nothing is done, and the body returns at the call: the bytecode does it. Where the program puts a function under that name in some map, the call goes the way it went.
+- **An error waits with the runtime.** The body returns with the pc of the call, and the VM finds the place by that.
+- **So a call has one way out.** At first it had three: for an error, for what is done another way, and for a result of a kind that nobody expected. The last two went on in the second version of the block, which had to be made for that. cig-orchestrator's script had 12.5 MB of machine code with it for 7.8, and a start reads all of it: 34.0 million cycles for 24.6. The kind of the result is asked for by whoever reads it.
+
 ## What it gives
 
 User cycles of the twelve programs of [Are We Fast Yet](https://github.com/smarr/are-we-fast-yet), in CigScript, built by default, on one performance core of an Intel Core Ultra 7. The numbers have [0029](0029-the-plan-follows-functions.md) and cig-script's 0030 in them: a method's call pays where the plan knows whom it reaches.

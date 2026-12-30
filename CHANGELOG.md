@@ -67,6 +67,11 @@ project follows semantic versioning.
   turn. Now it asks once, and once more where a ball comes to a wall: 0.88 of the cycles.
   Ten ports of Are We Fast Yet take 0.967 of the instructions they took and 0.98 of the
   cycles, and machine code is 0.98 as large.
+- **A builtin that looks at nothing but its arguments needs no frame**
+  (otmof-ops/cig-script#388; decision 0028, amended). `t.slice(0, 3)`, `m.has(k)`,
+  `counts.inc(w)`, `str(x)`: machine code had the interpreter run each such call, and
+  stood a frame up for it. Now it calls the builtin with the values as it has them.
+  @ALONE@
 - **What a text comes before is machine code's to say beside one of the program's**
   (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was
   the interpreter's, 170 instructions for each half, where `if c >= "0"` was not. And

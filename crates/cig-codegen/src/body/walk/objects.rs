@@ -1616,7 +1616,7 @@ impl Walk<'_> {
                 let n = b.use_var(n);
                 self.gives(b, d, What::Int(n));
             }
-            _ => self.by_the_runtime(b, d)?,
+            _ => self.asks(b, d)?,
         }
         Ok(())
     }

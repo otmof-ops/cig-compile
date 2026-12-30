@@ -599,7 +599,7 @@ impl Walk<'_> {
         let all: Vec<(Of, u8)> = of.iter().map(|arg| (*arg, first[0])).collect();
         let is_known = tags.iter().all(Option::is_some);
         let what = match &of[..] {
-            _ if others => return self.by_the_runtime(b, d),
+            _ if others => return self.asks(b, d),
             _ if !is_known && self.goes_on_with(b, d.pc, &all)? => {
                 let mut values = Vec::new();
                 for (arg, tag) in all {
@@ -614,7 +614,7 @@ impl Walk<'_> {
             _ => {
                 let mixed = tags.iter().any(|tag| *tag != tags[0]);
                 if mixed && matches!(does, Number::Min | Number::Max) {
-                    return self.by_the_runtime(b, d);
+                    return self.asks(b, d);
                 }
                 let mut values = Vec::new();
                 for (arg, tag) in of.iter().zip(&tags) {

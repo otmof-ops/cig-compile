@@ -224,6 +224,10 @@ pub(crate) enum Class {
     /// ([`crate::numbers`]). It moves nothing. The runtime is asked where the
     /// value is another one, and that is no guess that failed.
     Answer,
+    /// A builtin or a method that is given its arguments and nothing else ([`crate::alone`]):
+    /// machine code calls it with no frame. `moves` where it may add to the list or the map that
+    /// it's called on, or take from it.
+    Alone { moves: bool },
     /// An inline read or write of a map's field. It tests what it finds
     /// as a guess does (the number is how often it is taken to find a
     /// number in a map of the shape the site last saw), and it needs
@@ -545,6 +549,10 @@ pub(crate) struct Costs {
     /// interpreter's call of it.
     pub answer_native: u32,
     pub answer_interp: u32,
+    /// A builtin called with no frame, beyond what it does itself, and by the interpreter
+    /// ([`Class::Alone`]).
+    pub alone: u32,
+    pub alone_interp: u32,
     /// A map's field read or written as machine code (the shape
     /// compared, the value copied), and by the interpreter.
     pub field_native: u32,
@@ -694,6 +702,8 @@ pub(crate) const COSTS: Costs = Costs {
     push_interp: 117,
     answer_native: 5,
     answer_interp: 81,
+    alone: 25,
+    alone_interp: 75,
     field_native: 7,
     field_interp: 18,
     quick: 12,
@@ -1074,6 +1084,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Index(_)
                 | Class::Push
                 | Class::Answer
+                | Class::Alone { .. }
                 | Class::Field(_)
                 | Class::Told(_)
                 | Class::Small(_)
@@ -1608,6 +1619,10 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Push), _) => c.push_interp,
         (Item::Own(_, Class::Answer), NATIVE | VIEWED) => c.answer_native,
         (Item::Own(_, Class::Answer), _) => c.answer_interp,
+        // What the builtin does is its own either way.
+        (Item::Own(_, Class::Alone { moves: true }), VIEWED) => NEVER,
+        (Item::Own(_, Class::Alone { .. }), NATIVE | VIEWED) => c.alone,
+        (Item::Own(_, Class::Alone { .. }), _) => c.alone_interp,
         (Item::Own(_, Class::Field(p)), VIEWED) => c.field_native + miss(*p),
         (Item::Own(_, Class::Field(_)), NATIVE) => NEVER,
         (Item::Own(_, Class::Field(_)), _) => c.field_interp,
@@ -2389,6 +2404,21 @@ mod tests {
             cost,
             3 * COSTS.native + COSTS.index_native + miss + (COSTS.enter + COSTS.out) / COSTS.turns
         );
+    }
+
+    /// A builtin that may change what it's called on ends what is in view. Any other leaves it.
+    #[test]
+    fn an_index_after_a_builtin_that_changes_its_list_pays_for_its_view_each_turn() {
+        let of = |moves: bool| {
+            let mut classes = vec![Class::Sure; 20];
+            classes.extend([Class::Index(100), Class::Alone { moves }, Class::Index(100)]);
+            cheapest(&own(&classes), &COSTS)
+        };
+        let (stays, less) = of(false);
+        assert_eq!(stays, vec![VIEWED; 23]);
+        let (moves, more) = of(true);
+        assert_eq!((moves[20], moves[21], moves[22]), (VIEWED, NATIVE, VIEWED));
+        assert!(more > less, "{more} and {less}");
     }
 
     #[test]

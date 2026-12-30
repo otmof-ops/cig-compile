@@ -124,6 +124,12 @@ const LOOPS: u32 = 150;
 /// How deep they nest.
 pub(crate) const DEEP: usize = 3;
 
+/// So many instructions a builtin's call is as long as ([`crate::alone`]). With its way out it's
+/// 210 to 380 bytes of machine code, where a plain instruction is 28. Counted as one, functions
+/// that call builtins went in place all over, and the largest script there is had 8% more
+/// machine code than with this.
+const ASKED: u32 = 10;
+
 /// The registers the one function has at most.
 const REGISTERS: u32 = 1000;
 
@@ -380,7 +386,11 @@ impl Bare {
         let known = |d: &DecodedInstr| {
             !matches!(ops::answer(d.op), Answer::Declined | Answer::Prefix) && d.op != Op::TAILCALL
         };
-        let size = code.iter().flatten().count() as u32;
+        let long = |d: &DecodedInstr| match crate::alone::changes(f, d) {
+            Some(_) => ASKED,
+            None => 1,
+        };
+        let size = code.iter().flatten().map(long).sum();
         let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);
         let fits = size <= MOST && flow.cells.is_empty();
         if !fits || !code.iter().flatten().all(known) {

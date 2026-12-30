@@ -203,6 +203,7 @@ use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module a
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{Operand, Verified};
 
+use crate::alone;
 use crate::backend::{Backend, Fault, For, Made};
 use crate::calls::Smalls;
 use crate::entries::Entries;
@@ -267,6 +268,7 @@ const HLP_NEW_LIST: i32 = cig_native::layout::HELPERS_NEW_LIST as i32;
 const HLP_LET_GO: i32 = cig_native::layout::HELPERS_LET_GO as i32;
 const HLP_REPEATED: i32 = cig_native::layout::HELPERS_REPEATED as i32;
 const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
+const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -308,6 +310,7 @@ const _: () = {
     assert!(HLP_LET_GO == 152);
     assert!(HLP_REPEATED == 160);
     assert!(HLP_COMPARES == 168);
+    assert!(HLP_BUILTIN == 176);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -2521,6 +2524,7 @@ fn compile_one(
             let runs_there = matches!(
                 class,
                 Class::Quick { .. }
+                    | Class::Alone { .. }
                     | Class::Made(_)
                     | Class::Repeated
                     | Class::Push
@@ -7753,7 +7757,8 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// values lie elsewhere. From interface 17 on the runtime says where the value of a cell lies
 /// that a register carries, and loads a body that has calls in place beside one. From
 /// interface 18 on a script's run leaves a body at any step, and counts on a way in at each
-/// loop that is machine code ([`Frames::is_left`]).
+/// loop that is machine code ([`Frames::is_left`]). And a builtin that looks at nothing but
+/// its arguments needs no frame ([`crate::alone`]).
 const _: () = assert!(cig_native::INTERFACE == 18);
 
 /// Whether an instruction the runtime runs may add to a list or a map
@@ -8155,6 +8160,9 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
                 false => Class::Answer,
             }
         }
+        _ if alone::changes(f, d).is_some() => Class::Alone {
+            moves: !alone::is_quiet(f, d),
+        },
         Op::CALLB | Op::CALLB_L => match cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)
         {
             Some(builtin) if !builtin.calls_back => quick(true, false),

@@ -36,6 +36,7 @@
 //! back where a loop begins, which has one version.
 
 mod ahead;
+mod alone;
 mod arithmetic;
 mod audit;
 mod calls;
@@ -241,6 +242,8 @@ struct Walk<'a> {
     made_sig: Sig,
     repeated_sig: Sig,
     compares_sig: Sig,
+    /// Of who calls a builtin: which one, the tags, and the words of up to three values.
+    builtin_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -369,6 +372,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
+    let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
+    let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
     let closure = b.declare_var(ADDRESS);
@@ -416,6 +421,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         made_sig,
         repeated_sig,
         compares_sig,
+        builtin_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],

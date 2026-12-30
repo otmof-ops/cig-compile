@@ -290,10 +290,10 @@ impl Walk<'_> {
         let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
         let was = self.picture.regs[r as usize];
         let (true, What::Block(value::LIST, before)) = (was.stored, was.what) else {
-            return self.by_the_runtime(b, d);
+            return self.asks(b, d);
         };
         if !self.kinds_of(Of::Reg(r + 1))?.may_be(Kinds::INT) {
-            return self.by_the_runtime(b, d);
+            return self.asks(b, d);
         }
         let times = self.as_one(b, pc, r + 1, value::INT)?;
         // Who is lent the list, or an item of it, has that for itself from here on.
