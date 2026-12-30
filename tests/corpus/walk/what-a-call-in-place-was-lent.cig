@@ -1,0 +1,41 @@
+# A small function is written where it's called, and what it's given stays in a register of its caller, which may have it
+# from a list that holds it. The small function calls one of the object's own. Where that one raises, the runtime makes a
+# frame of the call in place, and reads there what it was given: so somebody has to hold it until then, though nobody
+# reads it again where all goes well. No line of the script outside of a function has a `try`, so everybody knows what
+# the list has.
+pull size_of(o) { snuff o.size() }
+pull named(o, more) { snuff size_of(o) + more }
+pull in_a_loop(all) {
+  roll seen = []
+  for i in 0..len(all) {
+    stick p = all[i]
+    seen.push(size_of(p))
+  }
+  snuff seen
+}
+pull two_deep(all) {
+  roll sum = 0
+  for i in 0..len(all) { stick p = all[i].inner; sum += named(p, i) }
+  snuff sum
+}
+pull tried(does, all) {
+  try { exhale does(all) } ashtray e { exhale e.message, e.line, all.len() }
+}
+stick one = {size: pack() => 1, name: "one"}
+stick two = {size: pack() => 2, name: "two"}
+for turn in 0..70 { in_a_loop([one, two, {size: pack() => turn, name: "three"}]) }
+exhale in_a_loop([one, two, one])
+# The function takes its own object out of the list, puts something else there, and raises.
+pull goes(name) {
+  stick own = []
+  own.push({size: pack() => 1, name: name})
+  own.push({size: pack() { own[1] = {name: "another ${name}", kept: [name]}; cough "gone: ${name}" }, name: name})
+  snuff own
+}
+pull goes_inside(name) {
+  stick own = [{inner: {size: pack() => 5, name: name}}, {inner: null}]
+  own[1].inner = {size: pack() { own[1].inner = [name, name]; own.pop(); cough "gone inside: ${name}" }, name: name}
+  snuff own
+}
+for n in 0..5 { tried(in_a_loop, goes("a name that is long enough, ${n}")) }
+for n in 0..5 { tried(two_deep, goes_inside("another that is long enough, ${n}")) }

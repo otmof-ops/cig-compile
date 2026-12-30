@@ -75,6 +75,7 @@ use std::sync::Arc;
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Function, HandlerEntry, RESERVED_U32};
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::Quiet;
 
 use crate::body::Entered;
 use crate::calls::Small;
@@ -130,11 +131,23 @@ pub struct Flow {
     pub cells: BTreeSet<u32>,
     /// A call of the function's ends one of those cells ([`ends_a_cell`]).
     pub(crate) ends_a_cell: bool,
+    /// The `iterprep`s that machine code runs: of the loops that walk a list itself
+    /// ([`crate::walked`]).
+    pub(crate) begins: BTreeSet<u32>,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
     /// Empty when `handlers` is false.
     pub handler_entries: Vec<HandlerFlow>,
+    /// Of a function that is quiet, which handler takes an error, by the pc it was
+    /// raised at: the VM looks in the same table, and keeps no record of the tries it
+    /// is in. So it waits for no `try.enter` and no `try.leave`
+    /// ([`Flow::is_nothing`]).
+    pub(crate) quiet: Option<Quiet>,
+    /// The functions it calls that only raise, by their numbers in its table of
+    /// callees: nothing comes back from such a call ([`Flow::never_returns`]). None
+    /// until somebody who knows the module says so.
+    pub(crate) raises: BTreeSet<u32>,
     /// Where the function's native code can be entered, ascending: pc 0,
     /// the pc after every `call` and `callf`, every loop head, every
     /// handler's `handler_pc` and `finally_pc`. The first is 0.
@@ -165,6 +178,10 @@ pub struct Flow {
     /// How many functions the module has, where this one's body can make calls
     /// by itself; 0 where it can not.
     pub(crate) functions: u32,
+    /// The calls of a method by a name that the runtime has one of too, and that go to a
+    /// function of the script's in a map as far as anybody knows: by their pcs
+    /// ([`Flow::method`]). Empty as `small` is.
+    pub(crate) own: BTreeSet<u32>,
     /// The captured variables the function names, by their numbers, where it
     /// is one with others in it: empty where they are its own upvalues.
     pub(crate) captured: Vec<Captured>,
@@ -184,6 +201,31 @@ impl Flow {
     pub(crate) fn has_a_finally(&self) -> bool {
         let mut all = self.handler_entries.iter();
         all.any(|h| h.finally_pc != RESERVED_U32)
+    }
+
+    /// Whether `d` is nobody's to run: it opens or closes a `try` of a function that
+    /// is quiet.
+    pub(crate) fn is_nothing(&self, d: &DecodedInstr) -> bool {
+        self.quiet.is_some() && matches!(d.op, Op::TRY_ENTER | Op::TRY_LEAVE)
+    }
+
+    /// Whether a `try` of the function takes an error that is raised at `pc`, in the
+    /// function or in what it calls there. (Where the VM keeps a record of the tries, one
+    /// may be left already at a pc between the instructions that it guards.)
+    pub(crate) fn catches(&self, pc: u32) -> bool {
+        match &self.quiet {
+            Some(quiet) => quiet.at(pc as usize).is_some(),
+            None => {
+                let mut all = self.handler_entries.iter();
+                all.any(|h| (h.pc_start..h.pc_end).contains(&pc))
+            }
+        }
+    }
+
+    /// Whether nothing comes back from the call `d`: the function that it names only
+    /// raises.
+    pub(crate) fn never_returns(&self, d: &DecodedInstr) -> bool {
+        d.op == Op::CALLF && self.raises.contains(&d.c)
     }
 
     /// The captured variable the function names by the number `up`.
@@ -213,6 +255,9 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
 
     let handler_entries: Vec<HandlerFlow> = f.handlers.iter().map(HandlerFlow::of).collect();
     let handlers = !handler_entries.is_empty();
+    // The VM asks this of the function as the module has it. Whoever hands in one with
+    // calls in place sees to it that the two say the same (`body.rs`).
+    let quiet = Quiet::of(f, &code);
 
     // Successors.
     let mut succs: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -283,6 +328,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
             op if is_call(op) => {
                 leader_set.insert(next);
             }
+            Op::TRY_LEAVE if quiet.is_some() => {}
             Op::TRY_LEAVE => {
                 leader_set.insert(next);
                 for h in &handler_entries {
@@ -333,8 +379,11 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         loop_heads,
         cells,
         ends_a_cell: ends_a_cell(&code),
+        begins: crate::walked::by_themselves(&code, &handler_entries),
         handlers,
         handler_entries,
+        quiet,
+        raises: BTreeSet::new(),
         pcs,
         reg_count: f.reg_count,
         small: BTreeMap::new(),
@@ -343,6 +392,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         through: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
+        own: BTreeSet::new(),
         captured: Vec::new(),
         names: Names::default(),
     };
@@ -748,6 +798,68 @@ mod tests {
         // The handler's handler_pc and finally_pc are leaders.
         assert!(fl.leaders.contains(&4));
         assert!(fl.leaders.contains(&6));
+    }
+
+    #[test]
+    fn a_try_of_a_quiet_function_is_nobodys_to_run_and_begins_no_block() {
+        let code = |finally_pc: u32| {
+            let instrs = vec![
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0), // pc 0
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0), // pc 2
+                Instr::abc(Op::NOP, 0, 0, 0),
+                Instr::abc(Op::RET, 0, 0, 0),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0), // pc 5: the catch
+                Instr::abc(Op::RET, 0, 0, 0),
+            ];
+            let handlers = vec![HandlerEntry {
+                pc_start: 1,
+                pc_end: 3,
+                handler_pc: 5,
+                catch_reg: RESERVED_U32,
+                finally_pc,
+            }];
+            mk(instrs, handlers)
+        };
+        for (finally_pc, quiet) in [(RESERVED_U32, true), (5, false)] {
+            let f = code(finally_pc);
+            let fl = flow(&f).unwrap();
+            assert_eq!((fl.handlers, fl.quiet.is_some()), (true, quiet));
+            assert_eq!(fl.leaders.contains(&3), !quiet);
+            let (_, table) = decode_table(&f.instrs).unwrap();
+            let nothing = table.iter().flatten().filter(|d| fl.is_nothing(d));
+            let nothing: Vec<u32> = nothing.map(|d| d.pc).collect();
+            assert_eq!(nothing, if quiet { vec![0, 2, 5] } else { vec![] });
+        }
+    }
+
+    /// Machine code leaves out what the VM keeps no record of. If the VM waited for one of
+    /// them all the same, an error would go past its `try`: so the two are asked about the
+    /// same functions, and have to say the same.
+    #[test]
+    fn a_function_is_quiet_here_where_it_is_to_the_vm() {
+        let source = "\
+pull one(x) {\n  try {\n    snuff 1 / x\n  } ashtray e {\n    snuff e.message\n  }\n}\n\
+pull two(x) {\n  try {\n    snuff 1 / x\n  } ashtray e {\n    x = 1\n  } finally {\n    exhale x\n  }\n}\n\
+pull three(x) {\n  for i in 0..x {\n    try {\n      burn {\n        exhale i\n        break\n      }\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
+pull four(x) {\n  burn {\n    try {\n      exhale 1 / x\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
+pull five(x) {\n  stick f = pack(y) => 1 / y\n  while x > 0 {\n    x = x - 1\n    try {\n      try {\n        exhale f(x)\n      } ashtray e {\n        if x == 0 {\n          break\n        }\n      }\n    } ashtray e {\n      continue\n    }\n  }\n  snuff f\n}\n\
+exhale one(1), two(1), three(1), four(1), five(1)\n";
+        let program = cigscript::syntax::parse(source).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let vm = cigscript::vm::open(bytes).unwrap_or_else(|e| panic!("{}", e.message));
+        let (mut all, mut said) = (vec![&module.main], Vec::new());
+        while let Some(f) = all.pop() {
+            all.extend(f.children.iter().rev());
+            let own = flow(f).expect("flows").quiet.is_some();
+            assert_eq!(vm.is_quiet(said.len()), Some(own), "{}", f.name);
+            said.push(own);
+        }
+        // The top level has no `try` at all, nor has the function in `five`.
+        let quiet = [false, true, false, false, true, true, false];
+        assert_eq!(said, quiet);
+        assert_eq!(vm.is_quiet(said.len()), None);
     }
 
     #[test]
