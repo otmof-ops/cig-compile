@@ -614,8 +614,8 @@ fn seven_more() -> BcFunction {
 }
 
 /// An argument is read where the caller has it for as long as that holds what
-/// the call would have. The lowering writes no call of the last three kinds,
-/// and a module may.
+/// the call would have. The lowering writes no call of the last four kinds,
+/// and a module may: but for a function through a value, which the last is, too.
 #[test]
 fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     // `R1 = 5`, then `R3 = f(R4)`: its registers are `R4` to `R7`.
@@ -623,12 +623,14 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     let copied = Instr::abc(Op::MOV, 4, 1, 0);
     let written = Instr::asbx(Op::LOADINT, 1, 9);
     let read = Instr::abc(Op::MOV, 2, 4, 0);
+    let celled = Instr::abc(Op::CELLNEW, 1, 0, 0);
     let above = [Instr::asbx(Op::LOADINT, 7, 5), Instr::abc(Op::MOV, 4, 7, 0)];
     for (ahead, is_lent, says) in [
         (vec![is_five, copied], vec![(4, 1)], "12 5 null"),
         (vec![is_five, copied, written], vec![], "12 9 null"),
         (vec![is_five, copied, read], vec![], "12 5 5"),
         (above.to_vec(), vec![], "12 null null"),
+        (vec![is_five, celled, copied], vec![], "12 5 null"),
     ] {
         let mut instrs = ahead;
         instrs.extend([

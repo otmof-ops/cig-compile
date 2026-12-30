@@ -34,6 +34,8 @@ A call copies its arguments. For a list, a map or a text that is a count up and 
 
 The runtime knows nothing of it. For the one instruction it runs in its quick way, the argument's register shows the caller's value: the same bits, counted by the caller's register alone, there while the runtime reads them and gone right after. For whatever may end the frame (an instruction the interpreter runs, a stop in the middle) the register gets a real copy first.
 
+A register that carries a cell lends nothing: a variable that a function shares with one inside it, and so the name of a function that names itself. What is lent is read in its register's place, and there lies something older than what the cell has. The `mov` out of the cell stays, and is machine code.
+
 What a call gives is handed over in the same spirit: the callee's register is moved from, not copied and freed.
 
 ### 4. Which functions
