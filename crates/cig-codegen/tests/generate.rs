@@ -981,6 +981,49 @@ work(1, 2)
     assert!(compiled, "{why}");
 }
 
+/// A `finally` with a function in it goes on behind it where each of its ways came from. If all
+/// of them are a `snuff`, nobody goes on to the next instruction, but there's code for that way,
+/// and what a loop behind it reads wasn't there. If one of them is, only that one has what it
+/// gives back, and where the runtime came through the whole block by itself, the others had
+/// nothing in its place. Neither function had a body.
+#[test]
+fn a_finally_for_all_ways_has_what_each_of_them_reads_behind_it() {
+    let all_snuff = r#"
+stick z = {n: 0, one: 1}
+pull work(big, n) {
+  roll e = 0
+  try { snuff e } finally { z.one = [z.n].map(pack(v) => v)[0] }
+  try { for i in 0..4 { big.l[0] = big.n } } ashtray f { }
+}
+work({l: [1], n: 1}, 2)
+"#;
+    let one_does = r#"
+stick z = {n: 0, one: 1}
+pull other(n) { }
+pull work(big, n) {
+  roll c = 0
+  roll e = 0
+  try { if z.n % 3 == 0 { snuff e } } finally {
+    z.one = [z.n].map(pack(v) => v)[0]
+    other(z.n % 5)
+  }
+  try { for i in 0..4 { c = null } } ashtray f { }
+}
+work({l: [1], n: 1}, 2)
+"#;
+    for src in [all_snuff, one_does] {
+        let program = cigscript::syntax::parse(src).expect("parses");
+        let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+        for rule in [cig_codegen::Rule::Loops, cig_codegen::Rule::Every] {
+            let mode = cig_codegen::Mode::WalkedAudited;
+            let made = cig_codegen::script_section(&lowered, Arch::X86_64, rule, mode);
+            let made = made.unwrap_or_else(|why| panic!("{why}\n{src}"));
+            let (compiled, why) = body_of(&made, src, "work");
+            assert!(compiled, "{why}\n{src}");
+        }
+    }
+}
+
 /// A script whose top level calls `work`, a function of `statements`
 /// adds on its argument, in a loop.
 fn straight(statements: usize) -> String {

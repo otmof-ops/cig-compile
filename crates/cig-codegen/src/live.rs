@@ -249,7 +249,13 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             (Some((which, behind)), _) => {
                 vec![(Some(*which), finallys.all[*which]), (None, *behind)]
             }
-            (None, Some((_, behind))) => on(behind),
+            // The flow goes on to the next instruction from there, though it may be that
+            // nobody does: each way into it is a `snuff`, say. Code is made for that way
+            // too, and what it reads has to be there.
+            (None, Some((_, behind))) => {
+                let next = flow.succs.get(pc).map_or(&[][..], Vec::as_slice);
+                on(&[behind, next].concat())
+            }
             (None, None) => match table.get(*pc as usize) {
                 Some(Some(d)) if d.op == Op::TRY_LEAVE => on(&[pc + d.width]),
                 _ => on(flow.succs.get(pc).map_or(&[], Vec::as_slice)),

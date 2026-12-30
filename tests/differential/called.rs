@@ -114,6 +114,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-closure-in-place"
     "walk/a-finally-on-every-way-out"
     "walk/a-finally-for-errors-beside-one-for-all"
+    "walk/a-finally-that-a-snuff-comes-through"
     "walk/a-function-by-its-own-name"
     "walk/a-function-with-a-loop-in-place"
     "walk/a-list-from-data-with-two-holders"
