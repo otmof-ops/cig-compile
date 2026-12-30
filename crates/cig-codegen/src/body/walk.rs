@@ -286,10 +286,10 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
-/// Whether the function is one that the walk makes: it handles no errors, and shares no
-/// variable with a function inside it.
+/// Whether the function is one that the walk makes: it shares no variable with a function
+/// inside it.
 pub(super) fn has_a_form(g: &Given<'_>) -> bool {
-    !g.flow.handlers && g.flow.cells.is_empty()
+    g.flow.cells.is_empty()
 }
 
 /// The body of a function in `b`, whose entry block takes `params`.
@@ -339,6 +339,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             if let Some(all) = ever.get_mut(r as usize) {
                 *all = all.or(written_by(g, d, r));
             }
+        }
+    }
+    // What is caught is put into its register by nobody's instruction.
+    for h in &g.flow.handler_entries {
+        if let Some(all) = ever.get_mut(h.catch_reg as usize) {
+            *all = Kinds::ANY;
         }
     }
     let mut w = Walk {

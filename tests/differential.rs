@@ -233,6 +233,8 @@ mod shared;
 mod through;
 #[path = "differential/typed.rs"]
 mod typed;
+#[path = "differential/wrapped.rs"]
+mod wrapped;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -997,6 +999,16 @@ fn suite() {
             jobs.push(Job::MixedRandom(seed.wrapping_add(k)));
         }
     }
+    // The other modes' programs with parts of them in a `try`, and with variables
+    // that a function inside shares ([`wrapped`]): DIFF_WRAPPED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_WRAPPED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::WrappedRandom(seed.wrapping_add(k)));
+        }
+    }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
     // makes `count` typed programs from seed `seed` and compares each
     // like the hand-written corpus. A program that differs is shrunk
@@ -1564,6 +1576,8 @@ enum Job {
     HeldRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
     MixedRandom(u64),
+    /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
+    WrappedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1652,6 +1666,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::WrappedRandom(seed) => {
+            let family = ("wrapped program", wrapped::random_case as MakeCase);
+            let stmts = wrapped::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::TypedRandom(seed) => {
@@ -4285,7 +4304,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
-/// `DIFF_HELD_RANDOM`, `DIFF_MIXED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_HELD_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`) and not one of the
+/// suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4300,6 +4320,7 @@ fn generated(case: &Case) -> bool {
         "builtins-random/",
         "held-random/",
         "mixed-random/",
+        "wrapped-random/",
     ]
     .iter()
     .any(|kind| case.script.starts_with(kind))

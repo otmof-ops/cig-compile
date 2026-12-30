@@ -91,6 +91,7 @@ mod body;
 mod calls;
 pub mod cranelift;
 mod entries;
+mod finally;
 pub mod flint;
 pub mod flow;
 mod guess;

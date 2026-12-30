@@ -2317,6 +2317,7 @@ mod runs {
     mod orders;
     mod repeats;
     mod texts;
+    mod tries;
     mod truth;
 
     /// A host that answers from a script and records how it was asked.

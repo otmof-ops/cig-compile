@@ -34,8 +34,10 @@
 //! `try.leave` → `finally_pc` edge so the normal control-flow path (`A = 0`
 //! with a finally) is closed, as the VM's `leave` does. This is a sound
 //! over-approximation of the exact pcs a `try.leave` from a finally stage
-//! resumes to (`Pending::Next` holds a dynamic pc); the types pass treats
-//! every register as `Any` in a function with any handler anyway.
+//! resumes to (`Pending::Next` holds a dynamic pc). Those are not in the map.
+//! [`crate::finally`] has them for whoever asks what is read behind one, and the
+//! passes that ask what a register holds take it for anything, all through a
+//! function with a `finally` ([`Flow::has_a_finally`]).
 //!
 //! ## Loop heads
 //!
@@ -170,6 +172,13 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Whether the function has a `finally`. Where one goes on to when it is through is none
+    /// of [`Flow::succs`] ([`crate::finally`]).
+    pub(crate) fn has_a_finally(&self) -> bool {
+        let mut all = self.handler_entries.iter();
+        all.any(|h| h.finally_pc != RESERVED_U32)
+    }
+
     /// The captured variable the function names by the number `up`.
     pub(crate) fn captured(&self, up: u32) -> Captured {
         let own = Captured {

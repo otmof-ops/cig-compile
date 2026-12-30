@@ -356,6 +356,13 @@ version for whatever else comes, which hardly runs in programs that keep a
 variable to one kind. Some of the functions reckon with numbers of both kinds, at
 their edges too. The others compare, ask what counts as true, ask for the kind,
 and move values about.
+
+A **wrapped random mode** (`DIFF_WRAPPED_RANDOM=<seed>:<count>`) takes the programs of
+the other modes and changes them. Runs of statements go into a `try`, most of them with
+something that raises now and then, in one of eleven ways, and the catch shows variables as
+it finds them. And variables are shared: functions that read and write them stand behind
+their declarations, are called here and there, and some of them are kept until the program
+is nearly over. No other mode writes either, and everyday scripts have both all the time.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

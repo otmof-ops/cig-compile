@@ -142,7 +142,9 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/taken-from-the-front"
     "walk/two-that-were-one"
     "walk/the-size-of-a-map"
+    "walk/ways-out-of-a-try"
     "walk/what-a-call-leaves"
+    "walk/what-a-catch-finds"
     "walk/what-a-literal-made"
     "walk/what-a-place-lets-go-of"
     "walk/what-a-small-function-is-given"
@@ -511,11 +513,16 @@ impl Gen {
                 1 + self.rng.below(4),
                 self.statement(depth - 1)
             ),
-            20 if depth > 0 => format!(
-                "roll w = 0\nwhile w < {} {{\nw += 1\n{}\n}}",
-                1 + self.rng.below(4),
-                self.statement(depth - 1)
-            ),
+            20 if depth > 0 => {
+                // There may be more than one in a block.
+                self.locals += 1;
+                let w = format!("w{}", self.locals);
+                format!(
+                    "roll {w} = 0\nwhile {w} < {} {{\n{w} += 1\n{}\n}}",
+                    1 + self.rng.below(4),
+                    self.statement(depth - 1)
+                )
+            }
             21 => {
                 let way = self.one_of(&["break", "continue"]);
                 format!("if {} {{\n{way}\n}}", self.truth(names, 1))
