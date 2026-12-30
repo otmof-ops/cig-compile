@@ -607,6 +607,11 @@ impl Asm {
         self.op(0xf2, true, false, &[0x0f, 0x2a], to.0, Rm::Reg(from.0));
     }
 
+    /// The same of an int in memory.
+    pub fn float_of_m(&mut self, to: Xmm, from: Mem) {
+        self.op(0xf2, true, false, &[0x0f, 0x2a], to.0, Rm::Mem(from));
+    }
+
     /// `to` is the float without what is behind its point, where that is an int.
     pub fn int_of(&mut self, to: Reg, from: Xmm) {
         self.op(0xf2, true, false, &[0x0f, 0x2c], to.0, Rm::Reg(from.0));

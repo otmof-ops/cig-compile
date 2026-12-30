@@ -1,0 +1,65 @@
+# A call through a value has the functions that came there in its place, each behind a question. Some of them have
+# registers that are read before they are written, as those of a loop are, and machine code makes these null first. If a
+# run's steps are used up there, the bytecode goes on at the call: it finds the function where the call has it, and what
+# that is given. Beside each of these functions stands one that calls others, so the function is not lent.
+
+pull walks(x) {
+  roll n = 0
+  for k in 0..2 {
+    roll a = [k, x]
+    n += len(a)
+  }
+  snuff n
+}
+
+pull counts(x) {
+  roll n = 0
+  for y in x {
+    n += 1
+  }
+  while n > 3 {
+    n -= 3
+  }
+  snuff n
+}
+
+pull calls(x) {
+  stick f = len
+  stick a = [x, x]
+  snuff f(a) + 1
+}
+
+# So many turns of a loop come before each call, and with them so many steps.
+pull by_turns(n, a, first, then, before) {
+  roll s = ""
+  roll l = []
+  roll f = first
+  for i in 0..n {
+    for k in 0..before {
+      l = k
+    }
+    s = "${f([[i], a])}"
+    l = [f(a), i]
+    f = then
+  }
+  snuff [s, l]
+}
+
+# The function comes out of a list, and what it's given is made for it.
+pull from_a_list(n, all, before) {
+  roll out = []
+  for i in 0..n {
+    stick f = all[i % len(all)]
+    roll x = 0
+    while x < before {
+      x += 1
+    }
+    out.push(f([i, x]))
+  }
+  snuff out
+}
+
+for before in 0..6 {
+  exhale by_turns(3, [4], walks, calls, before), by_turns(3, [4], counts, calls, before)
+  exhale from_a_list(5, [walks, calls], before), from_a_list(5, [counts, walks, calls], before)
+}

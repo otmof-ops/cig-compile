@@ -31,7 +31,7 @@ use cranelift_codegen::ir::{self as clif, condcodes, InstructionData, Opcode};
 use super::check::bytes;
 use super::interpret::{run, Stopped, World};
 use super::random::{self, arena, called, Random};
-use super::types::{I32, I64};
+use super::types::{F64, I32, I64, I8};
 use super::{
     Builder, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
     Signature, Step, Type, Value, ADDRESS,
@@ -961,8 +961,11 @@ fn a_folded_function_does_what_it_did() {
     });
     for number in from..from + units {
         let unit = random::unit(number);
-        let folded: Vec<Function> = unit.iter().map(crate::flint::folded).collect();
-        for f in &folded {
+        let folded = [Arch::X86_64, Arch::Aarch64].map(|arch| {
+            let folded = unit.iter().map(|f| crate::flint::folded(f, arch));
+            folded.collect::<Vec<Function>>()
+        });
+        for f in folded.iter().flatten() {
             assert_eq!(f.check(), Ok(()), "unit {number}");
         }
         let mut random = Random::new(!number);
@@ -972,7 +975,9 @@ fn a_folded_function_does_what_it_did() {
             // fewer steps, and may have enough of them.
             let one = said(&unit, &memory);
             if one != Ok(None) {
-                assert_eq!(one, said(&folded, &memory), "unit {number}");
+                for folded in &folded {
+                    assert_eq!(one, said(folded, &memory), "unit {number}");
+                }
             }
         }
     }
@@ -1362,7 +1367,368 @@ fn by_hand() -> Vec<Vec<Function>> {
     }
     all.push(vec![caller.finish(), called.finish()]);
     all.extend(late_homes());
+    all.extend(read_before());
+    all.extend(counted());
+    all.extend(placed());
     all.extend(short_lives());
+    all
+}
+
+/// A word gets one less, or is found to be the last one: as cig counts a block's holders, and
+/// nearly so. Where it's just that, x86-64 counts in memory (`flint::counts`).
+fn counted() -> Vec<Vec<Function>> {
+    const AT: i32 = arena::INTS.start + 24;
+    let mut all = Vec::new();
+    for n in 0..10 {
+        let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let at = params[0];
+        let gives = b.declare_var(I64);
+        let [last, others, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(last);
+        // The word is the last one, or it isn't: nobody knows before it runs, and that it's what
+        // lies there isn't known either behind a store that may be to the same place.
+        let [one, more] = [1, 7].map(|n| b.ins().iconst(I64, n));
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[2], 0);
+        let begins = b.ins().select(c, one, more);
+        b.ins().store(begins, at, AT);
+        let far = b.ins().iconst(I64, 8);
+        let far = b.ins().band(params[1], far);
+        let other = b.ins().iadd(at, far);
+        b.ins().store(params[2], other, AT + 16);
+        b.def_var(gives, params[2]);
+        let was = b.ins().load(I64, at, AT);
+        if n == 8 {
+            // What was read may be another word by now.
+            b.ins().store(params[1], other, AT);
+        }
+        let c = b.ins().icmp_imm_s(IntCC::Equal, was, 1);
+        match n {
+            // Somebody else comes to where there's one less.
+            1 => {
+                let more = b.create_block();
+                b.ins().brif(c, last, more);
+                b.switch_to_block(more);
+                let odd = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[1], 0);
+                b.ins().brif(odd, on, others);
+            }
+            _ => b.ins().brif(c, last, others),
+        }
+        b.switch_to_block(others);
+        // Or what lies there, which is read in front of the store and asked for behind it.
+        let there = match n {
+            3 => Some(b.ins().uload32(at, AT)),
+            // By an index that nobody knows to be zero.
+            9 => {
+                let index = b.ins().ushr_imm_u(params[1], 63);
+                let far = b.ins().imul_imm_s(index, 16);
+                let item = b.ins().iadd(at, far);
+                Some(b.ins().load(I64, item, AT))
+            }
+            _ => None,
+        };
+        if n == 2 {
+            // What it was is wanted there.
+            b.def_var(gives, was);
+        }
+        // Two less, or one, and at the word beside it.
+        let less = b.ins().iadd_imm_s(was, if n == 4 { -2 } else { -1 });
+        b.ins().store(less, at, if n == 5 { AT + 8 } else { AT });
+        if let Some(there) = there {
+            b.ins().store(there, at, AT + 32);
+        }
+        if n == 6 {
+            b.def_var(gives, less);
+        }
+        b.ins().jump(on, &[]);
+        b.switch_to_block(last);
+        // Who lets go of it reads it again.
+        let there = b.ins().load(I64, at, AT);
+        let there = b.ins().imul_imm_s(there, 1_000_003);
+        b.def_var(gives, there);
+        if n == 7 {
+            b.ins().jump(others, &[]);
+        } else {
+            b.ins().jump(on, &[]);
+        }
+        b.switch_to_block(on);
+        // (In another way than before, so that nobody takes it for what was stored.)
+        let there = b.ins().uload32(at, AT);
+        let left = b.ins().uload32(at, AT + 32);
+        let there = b.ins().isub(there, left);
+        let gives = b.use_var(gives);
+        let both = b.ins().isub(there, gives);
+        b.ins().return_(&[both]);
+        all.push(vec![b.finish()]);
+    }
+    all
+}
+
+/// Items of sixteen bytes are read, a byte and a word of each, by what an index says. x86-64
+/// has the index in the address where the loop writes no item (`flint::places`).
+fn placed() -> Vec<Vec<Function>> {
+    const AT: i32 = arena::INTS.start;
+    let mut all = Vec::new();
+    for n in 0..12 {
+        let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let at = params[0];
+        let [i, sum, gone] = [(); 3].map(|()| b.declare_var(I64));
+        let [turn, cold, on, end] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(cold);
+        // From one of the first two items on, two or three of them.
+        let one = b.ins().iconst(I64, 1);
+        let begins = b.ins().band(params[1], one);
+        b.def_var(i, begins);
+        b.def_var(sum, params[2]);
+        let few = b.ins().band(params[2], one);
+        let few = b.ins().iadd_imm_s(few, 2);
+        b.def_var(gone, few);
+        b.ins().jump(turn, &[]);
+
+        b.switch_to_block(turn);
+        let index = b.use_var(i);
+        let far = b.ins().imul_imm_s(index, 16);
+        let item = match n {
+            1 => b.ins().iadd(far, at),
+            _ => b.ins().iadd(at, far),
+        };
+        let byte = b.ins().load(I8, item, AT);
+        let byte = b.ins().uextend(I64, byte);
+        match n {
+            // An item is written, this one or the next: in a loop that does so none is read by
+            // its index, and what is read has to be what was written either way.
+            2 => b.ins().store(params[1], item, AT + 8),
+            3 => b.ins().store(params[1], item, AT + 24),
+            // The index is another one by the time that the word is read.
+            4 => {
+                let more = b.ins().iadd_imm_s(index, 1);
+                b.def_var(i, more);
+            }
+            _ => {}
+        }
+        let word = b.ins().load(I64, item, AT + 8);
+        let mut made = b.ins().imul_imm_s(byte, 31);
+        made = match n {
+            // As a float.
+            5 => {
+                let x = b.ins().load(F64, item, AT + 8);
+                let none = b.ins().f64const(0.0);
+                let c = b.ins().fcmp(FloatCC::GreaterThan, x, none);
+                let c = b.ins().uextend(I64, c);
+                b.ins().iadd(made, c)
+            }
+            6 => {
+                let half = b.ins().load(I32, item, AT + 8);
+                let half = b.ins().uextend(I64, half);
+                b.ins().isub(made, half)
+            }
+            _ => b.ins().isub(made, word),
+        };
+        if n == 7 {
+            // Where the item lies is wanted by itself, too.
+            let far = b.ins().isub(item, at);
+            made = b.ins().iadd(made, far);
+        }
+        if n == 8 {
+            // An item of another list has the same index.
+            let other = b.ins().iadd_imm_s(at, 32);
+            let other = b.ins().iadd(other, far);
+            let word = b.ins().load(I64, other, AT + 8);
+            made = b.ins().iadd(made, word);
+        }
+        let c = b.ins().icmp_imm_s(IntCC::SignedLessThan, word, 0);
+        b.ins().brif(c, cold, on);
+
+        b.switch_to_block(cold);
+        // The way that seldom runs wants the word again, and the address if it writes one.
+        let there = b.ins().load(I64, item, AT + 8);
+        let there = b.ins().ushr_imm_u(there, 3);
+        if n == 9 {
+            b.ins().store(there, item, AT + 8);
+        }
+        let was = b.use_var(sum);
+        let more = b.ins().iadd(was, there);
+        b.def_var(sum, more);
+        b.ins().jump(on, &[]);
+
+        b.switch_to_block(on);
+        let was = b.use_var(sum);
+        let was = b.ins().imul_imm_s(was, 5);
+        let more = b.ins().iadd(was, made);
+        b.def_var(sum, more);
+        if n != 4 {
+            let more = b.ins().iadd_imm_s(index, 1);
+            b.def_var(i, more);
+        }
+        let left = b.use_var(gone);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(gone, left);
+        let c = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(c, turn, end);
+
+        b.switch_to_block(end);
+        let index = b.use_var(i);
+        let gives = b.use_var(sum);
+        let gives = match n {
+            // Behind the loop, where one is written and one isn't.
+            10 | 11 => {
+                let far = b.ins().imul_imm_s(index, 16);
+                let item = b.ins().iadd(at, far);
+                if n == 11 {
+                    b.ins().store(gives, item, AT + 8);
+                }
+                let word = b.ins().load(I64, item, AT + 8);
+                b.ins().isub(gives, word)
+            }
+            _ => gives,
+        };
+        b.ins().return_(&[gives]);
+        all.push(vec![b.finish()]);
+    }
+    all
+}
+
+/// A word is read, something may write another one there, and what was read is used. The one
+/// that uses it could read it by itself on x86-64, if nothing wrote (`flint::reads`).
+fn read_before() -> Vec<Vec<Function>> {
+    const AT: i32 = arena::INTS.start + 16;
+    type Between<'a> = &'a dyn Fn(&mut Builder, &[Value], Value) -> Value;
+    let of = |between: Between| {
+        let mut b = Builder::new(Signature::new(&[ADDRESS, I64, I64], &[I64]));
+        let first = b.create_block();
+        let params = b.take_params(first);
+        b.switch_to_block(first);
+        let was = b.ins().load(I64, params[0], AT);
+        let gives = between(&mut b, &params, was);
+        b.ins().return_(&[gives]);
+        b.finish()
+    };
+    let mut writer = Builder::new(Signature::new(&[ADDRESS, I64], &[I64]));
+    {
+        let first = writer.create_block();
+        let params = writer.take_params(first);
+        writer.switch_to_block(first);
+        writer.ins().store(params[1], params[0], AT);
+        writer.ins().return_(&[params[1]]);
+    }
+    let writer = writer.finish();
+    let calls = |b: &mut Builder, with: &[Value]| {
+        let sig = b.import_signature(Signature::new(&[ADDRESS, I64], &[I64]));
+        let func = b.import_function(Callee::Unit(1), sig);
+        b.ins().call(func, &with[..2])[0]
+    };
+    let mut all = vec![
+        // Nothing.
+        vec![of(&|b, params, was| b.ins().isub(params[1], was))],
+        // A store.
+        vec![of(&|b, params, was| {
+            b.ins().store(params[2], params[0], AT);
+            b.ins().isub(params[1], was)
+        })],
+        // A function that is called.
+        vec![
+            of(&|b, params, was| {
+                let made = calls(b, params);
+                b.ins().isub(made, was)
+            }),
+            writer.clone(),
+        ],
+    ];
+    // Two ways to the one that uses it, and one of them writes: each of the two is the cold
+    // one once.
+    for cold in 0..3 {
+        all.push(vec![of(&|b, params, was| {
+            let (writes, on) = (b.create_block(), b.create_block());
+            if cold == 1 {
+                b.set_cold_block(writes);
+            }
+            let c = b.ins().icmp(IntCC::SignedLessThan, params[1], params[2]);
+            if cold == 2 {
+                // By a block of its own.
+                let other = b.create_block();
+                b.set_cold_block(other);
+                b.ins().brif(c, writes, other);
+                b.switch_to_block(other);
+                b.ins().jump(on, &[]);
+            } else {
+                b.ins().brif(c, writes, on);
+            }
+            b.switch_to_block(writes);
+            b.ins().store(params[2], params[0], AT);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(on);
+            b.ins().isub(params[1], was)
+        })]);
+    }
+    // A cold block that wants what the way that runs has asked about: at once, behind a store
+    // of its own, behind one of the way that runs, and behind a call there.
+    for n in 0..4 {
+        let f = of(&|b, params, was| {
+            let (between, cold, on) = (b.create_block(), b.create_block(), b.create_block());
+            b.set_cold_block(cold);
+            let gives = b.declare_var(I64);
+            let c = b.ins().icmp(IntCC::SignedLessThan, was, params[1]);
+            b.def_var(gives, params[2]);
+            match n {
+                0 | 1 => b.ins().brif(c, cold, on),
+                _ => b.ins().brif(c, between, on),
+            }
+            b.switch_to_block(between);
+            match n {
+                0 | 1 => {}
+                2 => b.ins().store(params[2], params[0], AT),
+                _ => drop(calls(b, params)),
+            }
+            let odd = b.ins().icmp_imm_s(IntCC::SignedLessThan, params[2], 0);
+            b.ins().brif(odd, cold, on);
+            b.switch_to_block(cold);
+            if n == 1 {
+                b.ins().store(params[2], params[0], AT);
+            }
+            let less = b.ins().imul_imm_s(was, 3);
+            b.def_var(gives, less);
+            b.ins().jump(on, &[]);
+            b.switch_to_block(on);
+            b.use_var(gives)
+        });
+        all.push(if n == 3 {
+            vec![f, writer.clone()]
+        } else {
+            vec![f]
+        });
+    }
+    // Two that one operation wants, and one that is taken from the other.
+    all.push(vec![of(&|b, params, was| {
+        let other = b.ins().load(I64, params[0], AT + 8);
+        b.ins().isub(was, other)
+    })]);
+    all.push(vec![of(&|b, params, was| b.ins().isub(was, params[1]))]);
+    // In a loop, where each turn writes what the next one would read.
+    all.push(vec![of(&|b, params, was| {
+        let (turns, sum) = (b.declare_var(I64), b.declare_var(I64));
+        let (turn, end) = (b.create_block(), b.create_block());
+        let few = b.ins().iconst(I64, 5);
+        b.def_var(turns, few);
+        b.def_var(sum, params[1]);
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let so_far = b.use_var(sum);
+        let more = b.ins().isub(so_far, was);
+        b.def_var(sum, more);
+        b.ins().store(more, params[0], AT);
+        let left = b.use_var(turns);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(turns, left);
+        let c = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(c, turn, end);
+        b.switch_to_block(end);
+        b.use_var(sum)
+    })]);
     all
 }
 

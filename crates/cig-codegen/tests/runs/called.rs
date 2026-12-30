@@ -56,7 +56,16 @@ impl Bodies {
         arities: &[u32],
         record: Option<&Profile>,
     ) -> Bodies {
-        let (code, rows) = load_from(m, Rule::Every, mode, record);
+        Bodies::made(load_from(m, Rule::Every, mode, record), arities)
+    }
+
+    /// Those that a build ships. The runtime comes into a loop of the top level, and into a
+    /// function that machine code calls by way of its beginning alone.
+    pub(super) fn as_it_ships(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
+        Bodies::made(load(m, Rule::Loops, mode), arities)
+    }
+
+    fn made((code, rows): (cig_native::Code, Vec<cig_native::Body>), arities: &[u32]) -> Bodies {
         let functions = Functions::of(arities.iter().copied());
         for (body, row) in rows.iter().enumerate() {
             let at = code.address(body).expect("a body");
@@ -87,7 +96,6 @@ impl Bodies {
         Came {
             stop: stop.expect("a body and a resume point it has"),
             steps: ctx.steps_left,
-            nest: ctx.nest,
             calls: calls.map(|func| self.functions.take_calls(func)).collect(),
         }
     }
@@ -150,13 +158,20 @@ impl Bodies {
 pub(super) struct Came {
     pub(super) stop: Stop,
     pub(super) steps: i64,
-    pub(super) nest: u32,
     pub(super) calls: Vec<u64>,
 }
 
-/// A function that is never compiled into its caller, because it has a loop:
-/// a step, `work`, a loop of no turns with its window from `spare` on, and the
-/// return of `result`.
+/// `f`, never compiled into its caller because it is too long: behind its last return is
+/// what nobody gets to.
+pub(super) fn too_long(mut f: Function) -> Function {
+    let last = *f.instrs.last().expect("a return");
+    f.instrs.extend([Instr::abc(Op::NOP, 0, 0, 0); 80]);
+    f.instrs.push(last);
+    f
+}
+
+/// A function that is never compiled into its caller ([`too_long`]): a step, `work`, a loop of
+/// no turns with its window from `spare` on, and the return of `result`.
 pub(super) fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> Function {
     let mut instrs = vec![steps(0, 1)];
     instrs.extend(work);
@@ -172,7 +187,7 @@ pub(super) fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> 
     ]);
     let mut f = function(window + 4, arity, instrs);
     f.kind = FuncKind::Pull;
-    f
+    too_long(f)
 }
 
 /// `main(x, y) { snuff f(x, y) }`: the arguments go to `R3` and `R4`, the
@@ -253,7 +268,6 @@ fn bodies_enter_each_other_and_each_result_is_where_the_call_wants_it() {
             stop: Stop::At(4),
             // One of each function's.
             steps: 997,
-            nest: 0,
             calls: vec![0, 1, 1],
         };
         assert_eq!(came, want, "{said}");
@@ -289,7 +303,7 @@ const ELSEWHERE: u64 = 255;
 
 /// Such a variable, holding `v`: a block with the value in it, and the capture
 /// that says where the block is.
-fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
+pub(super) fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
     let [tag, payload] = words(v);
     let block = Box::new([COUNTS, COUNTS, 0, tag, payload]);
     let at = std::ptr::from_ref(&*block) as u64;
@@ -413,7 +427,6 @@ fn a_function_value_is_entered_with_what_it_captured() {
             let want = Came {
                 stop: Stop::At(4),
                 steps: 998,
-                nest: 0,
                 calls: vec![0, 1],
             };
             assert_eq!(came, want, "{said}");
@@ -864,8 +877,6 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
             stop: Stop::At(11),
             // A turn is a step, and so are `f` and `g`.
             steps: 970,
-            // The caller's loop.
-            nest: 1,
             calls: vec![0, 0, 10],
         };
         assert_eq!(came, want, "{said}");
@@ -883,7 +894,7 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
             ..Recording::default()
         };
         let came = bodies.enter(5, &mut its, PLENTY, &mut host);
-        assert_eq!((came.stop, came.nest), (Stop::At(11), 1), "{said}");
+        assert_eq!(came.stop, Stop::At(11), "{said}");
         assert_eq!(host.stood, [[NEW | IN_PLACE | 8, NEW | 3]], "{said}");
         assert_eq!(its[0].repr(), "\"a9\"", "{said}");
         // There is room for the one and not for the other: neither is there
@@ -922,6 +933,69 @@ fn a_call_inside_one_in_place_leaves_a_word_for_each() {
     }
 }
 
+/// The runtime makes a frame of the call in place where the function inside asks for
+/// something, and reads in the register below that one's which function it is of.
+#[test]
+fn a_call_inside_one_through_a_value_is_machine_codes_too() {
+    // `for i in 0..10 { total += f(x, i) }`, where `f(a, b) { snuff g(a, b) }` is a value
+    // that a run saw there: it's written in the loop, and `g` is entered.
+    let work = vec![
+        Instr::abc(Op::MOV, 4, 0, 0),
+        Instr::abc(Op::MOV, 5, 1, 0),
+        Instr::abc(Op::CALLF, 3, 2, 0),
+        Instr::abc(Op::MOV, 2, 3, 0),
+    ];
+    let mut f = small(work, Vec::new());
+    f.reg_count = 6;
+    f.children = vec![sum()];
+    f.callees = vec![2];
+    let m = loop_through_a_value(vec![f]);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let seen = seen_there(&[1], false);
+        let bodies = Bodies::from_a_record(&m, mode, &[0, 2, 2], Some(&seen));
+        let row = cig_native::Placed {
+            within: 0,
+            pc: 9,
+            func: 1,
+        };
+        assert_eq!(bodies.rows[0].calls, [row], "{said}");
+        let mut f = Closure::of(&bodies, 1, Vec::new());
+        let mut its = regs(about_to_call(f.value(), Value::Int(1)));
+        let mut host = Recording::default();
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        let want = Came {
+            stop: Stop::At(12),
+            // A turn is a step, and so are `f` and `g`.
+            steps: 970,
+            calls: vec![0, 0, 10],
+        };
+        assert_eq!(came, want, "{said}");
+        assert_eq!(its[0].repr(), "55", "{said}");
+        was_left_alone(&host, &said);
+        // The runtime makes the sum of a text and a number, which is an error here. The
+        // registers of `f` begin at R8, and those of `g` at its fifth.
+        let mut its = regs(about_to_call(f.value(), Value::str("a")));
+        let mut host = Recording {
+            called_at: 12,
+            quick_returns: vec![(2, None)],
+            carry_returns: vec![(Stop::Raised(3), None)],
+            looks_in: Some(7),
+            ..Recording::default()
+        };
+        let came = bodies.enter(5, &mut its, PLENTY, &mut host);
+        assert_eq!(came.stop, Stop::Raised(3), "{said}");
+        assert_eq!(host.stood, [[NEW | IN_PLACE | 9, NEW | 3]], "{said}");
+        assert_eq!(host.carry_calls, [(Stop::Raised(1), 2)], "{said}");
+        // A tag is one byte, and those beside it say nothing.
+        let its_own = |[tag, at]: [u64; 2]| (tag as u8, at);
+        let there: Vec<(u8, u64)> = host.was_there.iter().copied().map(its_own).collect();
+        assert_eq!(there, [its_own(words(&its[5]))], "{said}: the function");
+        its.clear();
+        assert_eq!(f.holders(), 0, "{said}");
+    }
+}
+
 #[test]
 fn a_call_in_a_loop_of_a_function_with_a_loop_keeps_both_depths() {
     // `for i in 0..10 { total = f(total, i) }` where `f` has a loop of one turn:
@@ -938,7 +1012,6 @@ fn a_call_in_a_loop_of_a_function_with_a_loop_keeps_both_depths() {
             stop: Stop::At(11),
             // A turn, the function, and its own turn.
             steps: 970,
-            nest: 1,
             calls: vec![0, 10],
         };
         assert_eq!(came, want, "{mode:?}");
