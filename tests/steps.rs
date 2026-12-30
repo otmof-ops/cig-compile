@@ -58,7 +58,9 @@ const CHERRY: &str = env!("CARGO_BIN_EXE_cig-cherry");
 const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/steps.tsv");
 
 /// The table's bytes are of machine code for x86-64.
-const ASKS_FOR_BYTES: bool = cfg!(target_arch = "x86_64");
+fn asks_for_bytes() -> bool {
+    cfg!(target_arch = "x86_64")
+}
 
 /// The first lines of the table: how it's written anew, and what its columns are.
 const HEAD: &str = "\
@@ -516,7 +518,7 @@ fn machine_code_counts_the_steps_it_did() {
     }
     if std::env::var_os("CIG_STEPS").is_some_and(|is| is == "write") {
         assert!(cig.is_some(), "the table has CigScript's programs too");
-        assert!(ASKS_FOR_BYTES, "the table has the bytes for x86-64");
+        assert!(asks_for_bytes(), "the table has the bytes for x86-64");
         std::fs::write(TABLE, table).expect("the table is written");
         return;
     }
@@ -544,7 +546,7 @@ fn machine_code_counts_the_steps_it_did() {
         }
         let grew = row.grew_most(made).filter(|_| made.bytes > row.bytes);
         // A small one has a kilobyte to move in.
-        if ASKS_FOR_BYTES && made.bytes.abs_diff(row.bytes) > (row.bytes / 10).max(1024) {
+        if asks_for_bytes() && made.bytes.abs_diff(row.bytes) > (row.bytes / 10).max(1024) {
             let is = format!("{} bytes of machine code, not {}", made.bytes, row.bytes);
             let who = grew.as_ref().map(|(_, said)| format!(" ({said})"));
             moved.push(format!("{name}: {is}{}", who.unwrap_or_default()));
@@ -553,7 +555,7 @@ fn machine_code_counts_the_steps_it_did() {
         grew_most = grew.max(grew_most);
         (all, all_before) = (all + made.bytes, all_before + row.bytes);
     }
-    if ASKS_FOR_BYTES && all.abs_diff(all_before) > all_before / 20 {
+    if asks_for_bytes() && all.abs_diff(all_before) > all_before / 20 {
         let who = grew_most.map_or(String::new(), |(_, said)| format!(", most of all {said}"));
         moved.push(format!(
             "all together: {all} bytes of machine code, not {all_before}{who}"
