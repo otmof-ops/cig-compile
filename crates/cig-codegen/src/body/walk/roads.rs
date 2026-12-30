@@ -84,7 +84,7 @@ impl Walk<'_> {
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
-                self.ends(b);
+                Self::ends(b, self.g.at(self.here).pc);
                 self.filled = true;
             }
             pc += d.width;
@@ -96,8 +96,7 @@ impl Walk<'_> {
     }
 
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
-    fn ends(&mut self, b: &mut Builder) {
-        let pc = self.g.at(self.here).pc;
+    pub(super) fn ends(b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
         b.ins().return_(&[bits]);
     }
@@ -116,7 +115,7 @@ impl Walk<'_> {
     /// bytecode's block, which takes whatever comes.
     pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
         if self.picture.is_over {
-            return self.ends(b);
+            return Self::ends(b, self.g.at(self.here).pc);
         }
         let block = b.create_block();
         b.set_cold_block(block);
@@ -204,7 +203,7 @@ impl Walk<'_> {
     pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
         if self.picture.is_over {
             b.switch_to_block(block);
-            self.ends(b);
+            Self::ends(b, self.g.at(self.here).pc);
             return Ok(());
         }
         let was = self.picture.clone();
@@ -280,6 +279,8 @@ impl Walk<'_> {
             ups: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            letters: Vec::new(),
+            anew: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,
@@ -291,7 +292,7 @@ impl Walk<'_> {
     }
 
     /// The end of the loop whose first block is at `pc`.
-    fn loop_end(&self, pc: u32) -> u32 {
+    pub(super) fn loop_end(&self, pc: u32) -> u32 {
         let own = self.loops.iter().filter(|(start, _)| *start == pc);
         own.map(|(_, end)| *end).max().unwrap_or(pc)
     }

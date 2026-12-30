@@ -688,13 +688,18 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for interface 14: the code is what it was, and the section's
+    // Updated for interface 15: the code is what it was, and the section's
     // footer says for which interface it was made.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 18_158_713_922_536_549_171),
-        (x86_64, BackEnd::Flint, 2928, 8_493_710_939_205_858_674),
-        (aarch64, BackEnd::Cranelift, 3216, 9_825_622_837_692_562_664),
-        (aarch64, BackEnd::Flint, 3296, 6_099_983_195_188_404_452),
+        (x86_64, BackEnd::Cranelift, 3384, 11_331_984_269_525_507_166),
+        (x86_64, BackEnd::Flint, 2928, 15_768_749_887_267_531_859),
+        (
+            aarch64,
+            BackEnd::Cranelift,
+            3216,
+            13_996_994_453_912_489_373,
+        ),
+        (aarch64, BackEnd::Flint, 3296, 290_613_011_593_953_497),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -771,17 +776,37 @@ pull lent_round(items, n) {
 exhale lent_round([4.0, 0.5], 31)
 "#;
 
+/// A loop whose counter was taken for something else on the way in. The loop's end can't
+/// count it then, and is made all the same, with its ways out.
+const COUNTED_WRONG: &str = r#"
+pull counted_wrong(all, o, n) {
+  roll seen = []
+  for i in 0..n {
+    stick p = all[i % len(all)]
+    try { seen.push(o.swap(i, i)) } ashtray e { seen.push(e.message) }
+    o = p
+  }
+  snuff seen
+}
+exhale counted_wrong([{swap: pack(a, b) => a + b}], {swap: 1}, 4)
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
-/// ends there. Made to its end, it brings what the next block has no room for.
+/// ends there. Made to its end, it brings what the next block has no room for, and has ways
+/// out that miss a register.
 #[test]
 fn a_function_has_its_body_however_wrong_the_analysis_is() {
     let made = |lowered: &cigscript::lower::Lowered| {
         let mode = cig_codegen::Mode::WalkedAudited;
         cig_codegen::script_section(lowered, Arch::X86_64, cig_codegen::Rule::Every, mode)
     };
-    for (name, src) in [("asked_twice", ASKED_TWICE), ("lent_round", LENT_ROUND)] {
+    for (name, src) in [
+        ("asked_twice", ASKED_TWICE),
+        ("lent_round", LENT_ROUND),
+        ("counted_wrong", COUNTED_WRONG),
+    ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
         let right = made(&lowered).expect("made").section.to_bytes();
@@ -799,6 +824,34 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
             "`{name}`: only {others} of 26 lies changed any code"
         );
     }
+}
+
+/// What a `snuff` leaves for behind a `finally` is nobody's in the loop in front, where a
+/// call lies over the register that it's put in. An error in the second `try` comes to its
+/// `finally` as well, and goes on behind nobody.
+#[test]
+fn what_is_returned_through_a_finally_is_not_alive_in_front_of_its_try() {
+    let src = r#"
+pull shown(v) {
+  stick s = str(v)
+  if len(s) > 60 { snuff [len(s), s.slice(0, 40)] }
+  snuff s
+}
+pull work(l, n) {
+  roll t = 0
+  for i in 0..n { try { t += l[i] } finally { exhale t, shown(i) } }
+  try { stick all = [t, l]; snuff all } finally { exhale "end" }
+}
+exhale work([1, 2, 3], 3)
+"#;
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let mode = cig_codegen::Mode::WalkedAudited;
+    let rule = cig_codegen::Rule::Every;
+    let made = cig_codegen::script_section(&lowered, Arch::X86_64, rule, mode);
+    let made = made.unwrap_or_else(|why| panic!("{why}"));
+    let (compiled, why) = body_of(&made, src, "work");
+    assert!(compiled, "{why}");
 }
 
 /// A script whose top level calls `work`, a function of `statements`

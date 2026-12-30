@@ -78,8 +78,8 @@ a function's native code from.
   float, or anything. Every rule is read from what the VM's instruction
   does when it goes on (an int plus an int is an int, or the
   instruction raises). An opcode the pass has no rule for makes every
-  register "anything"; so does a `try` anywhere in the function, for
-  every register, and a `cellnew`, for its register.
+  register "anything"; so does the start of a `catch` or a `finally`,
+  for every register there, and a `cellnew`, for its register.
 
 ## What is compiled
 
@@ -560,8 +560,12 @@ and hold its native code to the result, byte for byte.
 - `src/live.rs` (which registers are read again, and what an
   instruction can leave in one): a register's life from its write to
   its last read, across a loop, through a closure's captures and past
-  a call; every register alive in a function with a handler; each
+  a call; what a catch reads alive all through its `try`, and what is
+  read behind a `finally` in it (`src/finally.rs`); each
   operator's rule, with and without a proven operand.
+- `src/loaded.rs` (the constants a loop begins with): by one way and by
+  two, what a turn writes, what a catch, a call and an instruction that
+  writes on one of its ways leave.
 - `src/body.rs` (a loop's scratch registers): the one found, the one
   the loop reads first, the one a sum of two unknowns is written to,
   two loops one inside the other, a call in the loop, a handler.

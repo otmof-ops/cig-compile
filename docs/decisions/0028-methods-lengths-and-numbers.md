@@ -25,6 +25,14 @@ Which names those are is asked of the runtime itself. A call under one of its na
 
 `len(x)` and `x.len()` read how many items a list has. A text has its number of characters in its block once each of them is known to be one byte. For every other value the runtime is asked, and it has the error where there is one.
 
+**A map's too** (amended on 30 December 2026). `len(m)` of a map is a load where its keys have a shape: that's any map of up to 32 keys that was asked for one. A larger one keeps its entries in a table, and its block says nothing, so the runtime is asked. `m.len()` stays the runtime's, since a map may have a function of its own under that name. Each check of a record asks for the size, and CigarScript has such a check at the door of each typed function that is called through a value. With the frame that was stood up for each of these calls, CD of Are We Fast Yet had spent 54% of its cycles in the runtime there: it takes 0.61 of them now.
+
+**And a map's own `len` is a function like any other** (amended on 30 December 2026). A map can have a function under the name of any method, and `o.len()` calls that one. It may change the map, a list that somebody holds, a shared variable. A body made from a picture of its frame (0030) forgot what it knew behind every other method, and not behind this one, since for a list and a text it's a load. A program whose maps have such a function could read a list that was gone, and crash. So
+- every method may run a function of the script's (`may_run_others`), unless whoever asks knows that `x` is a list or a text;
+- of a value that's known to be a map the runtime does the call, and all that's known is forgotten;
+- where nobody knows what `x` is, a map leaves the body, and the bytecode calls whatever it has;
+- what the runtime does aside, so that the code goes on with what it knew, may run no function at all, and a body that has such a place isn't made.
+
 ### 3. Ten functions on numbers
 
 `float`, `int`, `math.floor`, `math.ceil`, `math.round`, `math.sqrt`, `math.abs`, `math.min`, `math.max` and `math.clamp` are a few instructions each. The types know what they give: an int, a float, or what they were given.

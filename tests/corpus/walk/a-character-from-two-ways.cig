@@ -1,0 +1,68 @@
+# Characters that come from two ways, kept while other characters are read into the same places.
+pull meets(s, t, n) {
+  roll all = []
+  roll last = "-"
+  for i in 0..n {
+    roll a = s[i % s.len()]
+    roll b = a
+    if i % 3 == 0 { a = t[i % t.len()] } else if i % 3 == 1 { a = "x" }
+    roll c = a
+    a = t[(i * 7) % t.len()]
+    if c == b { all.push(c) }
+    if c < b { all.push(b + "<") }
+    if last == c or last > a { all.push(last) }
+    last = b
+    b = s[(i * 5) % s.len()]
+    if b >= "a" and b <= "z" { all.push(b) }
+    if b == c { all.push([b, c]) }
+  }
+  snuff all
+}
+for s in ["añb日c", "abc, def", "é", "日本", "x", "ü,ü;é"] {
+  for t in ["é日", "xyz", "a, b", "ñ"] { exhale meets(s, t, 23) }
+}
+# One that is kept while its place gets another one, or a number: whoever has it still holds it then, and the loop stays machine code.
+pull another_there(s, t, n) {
+  roll k = 0
+  for i in 0..n {
+    roll a = s[i % s.len()]
+    roll b = a
+    a = t[i % t.len()]
+    if a == b { k += 1 } else if b < a { k += 10 }
+  }
+  snuff k
+}
+pull a_number_there(s, n) {
+  roll k = 0
+  for i in 0..n {
+    roll a = s[i % s.len()]
+    roll b = a
+    a = i % 5
+    if b > "m" { k += a }
+    if a == 3 { k += b.len() }
+  }
+  snuff k
+}
+for s in ["ñ", "añb日c", "abc"] {
+  exhale another_there(s, "éy", 200), another_there(s, "yz", 200), another_there("éy", s, 200), a_number_there(s, 200)
+}
+# What is read out of a map is kept while the runtime looks for a name that isn't there, in one that may be null besides. Nobody knows these maps:
+# they are data, or the program takes something else apart by its names too.
+pull not_there(r, s) {
+  roll z = r.l
+  roll k = ((r.o?.g ?? 2) + (s?.g ?? 3)) % 89
+  snuff [z, k]
+}
+stick data = json.parse("[{\"n\": 1, \"l\": [1, 2], \"o\": {\"n\": 2}}, {\"l\": [3], \"o\": null}, {\"l\": [4], \"n\": 5, \"o\": {\"g\": 7}}]")
+for i in 0..12 { exhale not_there(data[i % 3], data[(i + 1) % 3]) }
+stick four = [1, 2, 3]
+stick maps = [{n: 1, l: four, o: {n: 2, l: [4, 5]}}, {n: 5, l: [7, 8, 9], o: {n: 3, l: four}}, {o: {l: [6], n: 1}, l: four, n: 2.5}, {l: [0], o: null}]
+pull nor_there(r, s) {
+  roll z = r.l
+  roll k = ((r.o?.g ?? 2) + (s?.g ?? 3)) % 89
+  snuff [z, k]
+}
+for i in 0..12 {
+  try { exhale nor_there(maps[i % 4], maps[(i + 1) % 4]) } ashtray e { exhale e.kind, e.message, e.line }
+}
+exhale four, maps

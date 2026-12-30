@@ -36,6 +36,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::Function;
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::finally::{finallys, Finallys};
 use crate::flow::Flow;
 use crate::types::{reads, writes, written_on, Ty};
 
@@ -91,9 +92,22 @@ fn set(row: &mut [u64], r: u32) {
 /// instruction keeps alive what it reads; one that writes a register
 /// on every way out of it ends that register's life before it. A
 /// `closure` reads the registers its function captures. Where the flow
-/// or the code cannot be read, and in a function with a handler (an
-/// error can go to it from anywhere, and it may read anything), every
-/// register is live everywhere.
+/// or the code cannot be read every register is live everywhere.
+///
+/// An error leaves the frame as it was before the instruction that raised
+/// it, and goes on where it is caught. So what is alive there is alive
+/// before every instruction that its `try` guards, written by that one or
+/// not. Each counts as one that can raise: there is a `steps` before every
+/// statement, and that raises where the budget ends. The register that the
+/// error itself is put into is nobody's until then.
+///
+/// A `finally` goes on behind whoever came into it ([`crate::finally`]). What
+/// any of them reads there is alive all through it. But for each of them it is
+/// what the `finally` reads and what that one reads behind it: an error goes on
+/// behind nobody, and has no use for the value that a `snuff` left there. So a
+/// `finally` is looked at twice, once as a part of the function and once for
+/// who comes into it, for whom it ends at its end. Where the code doesn't say
+/// who comes into it, every register is live everywhere.
 pub fn live(f: &Function, flow: &Flow) -> Live {
     live_as(f, flow, false)
 }
@@ -112,6 +126,17 @@ pub fn live_by_way(f: &Function, flow: &Flow) -> Live {
     live_as(f, flow, true)
 }
 
+/// Where an error may go on.
+#[derive(Clone)]
+struct Caught {
+    /// The `finally` that begins there, if one does, by its place in [`Finallys::all`].
+    into: Option<usize>,
+    /// The instruction, by its place among all of them.
+    at: usize,
+    /// The registers that it finds as they are: all but the one that the error is put into.
+    found: Vec<u64>,
+}
+
 fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     let words = (f.reg_count as usize).div_ceil(64).max(1);
     let every = |n: usize| Live {
@@ -123,9 +148,13 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     let Ok((_, table)) = decode_table(&f.instrs) else {
         return every(n);
     };
-    if flow.handlers {
+    let finallys = match flow.has_a_finally() {
+        true => finallys(&table, flow),
+        false => Some(Finallys::default()),
+    };
+    let Some(finallys) = finallys else {
         return every(n);
-    }
+    };
     let index: BTreeMap<u32, usize> = flow
         .pcs
         .iter()
@@ -185,35 +214,94 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             }
         }
     }
-    let mut before = vec![vec![0u64; words]; n];
+    // Where an error at each instruction may be caught.
+    let mut caught: Vec<Vec<Caught>> = vec![Vec::new(); n];
+    for h in &flow.handler_entries {
+        let Some(at) = index.get(&h.handler_pc) else {
+            return every(n);
+        };
+        let into = finallys.all.iter().position(|first| *first == h.handler_pc);
+        let mut found = vec![0u64; words];
+        set(&mut found, h.catch_reg);
+        found.iter_mut().for_each(|word| *word = !*word);
+        for (_, i) in index.range(h.pc_start..h.pc_end) {
+            let (at, found) = (*at, found.clone());
+            caught[*i].push(Caught { into, at, found });
+        }
+    }
+    for (pc, to) in &finallys.by_error {
+        let ways = to.iter().filter_map(|which| {
+            Some(Caught {
+                into: Some(*which),
+                at: *index.get(&finallys.all[*which])?,
+                found: vec![u64::MAX; words],
+            })
+        });
+        if let Some(i) = index.get(pc) {
+            caught[*i].extend(ways);
+        }
+    }
+    // Where each instruction goes on, and into which `finally` where it does that. The flow
+    // has a way from a `try.leave` into every `finally` around it, whosever it is.
+    let ways = flow.pcs.iter().map(|pc| {
+        let on = |to: &[u32]| to.iter().map(|to| (None, *to)).collect();
+        match (finallys.into.get(pc), finallys.ends.get(pc)) {
+            (Some((which, behind)), _) => {
+                vec![(Some(*which), finallys.all[*which]), (None, *behind)]
+            }
+            (None, Some((_, behind))) => on(behind),
+            (None, None) => match table.get(*pc as usize) {
+                Some(Some(d)) if d.op == Op::TRY_LEAVE => on(&[pc + d.width]),
+                _ => on(flow.succs.get(pc).map_or(&[], Vec::as_slice)),
+            },
+        }
+    });
+    let ways: Vec<Vec<(Option<usize>, u32)>> = ways.collect();
+    // The whole function first, and behind it each `finally` for who comes into it.
+    let views = 1 + finallys.all.len();
+    let mut before = vec![vec![vec![0u64; words]; n]; views];
+    // A way that goes into no `finally` stays in the view it's in.
+    let there = |into: Option<usize>, view: usize| into.map_or(view, |which| 1 + which);
     loop {
         let mut changed = false;
-        for (i, pc) in flow.pcs.iter().enumerate().rev() {
-            let mut row = vec![0u64; words];
-            for s in flow.succs.get(pc).map(Vec::as_slice).unwrap_or(&[]) {
-                match index.get(s) {
-                    Some(j) => match on_way.get(&(i, *s)) {
-                        Some(written) => {
-                            for ((w, x), k) in row.iter_mut().zip(&before[*j]).zip(written) {
-                                *w |= x & !k;
+        for view in 0..views {
+            for (i, pc) in flow.pcs.iter().enumerate().rev() {
+                let mut row = vec![0u64; words];
+                let is_over = finallys.ends.get(pc).is_some_and(|(of, _)| 1 + of == view);
+                for (into, s) in ways[i].iter().filter(|_| !is_over) {
+                    match index.get(s) {
+                        Some(j) => {
+                            let there = &before[there(*into, view)][*j];
+                            match on_way.get(&(i, *s)) {
+                                Some(written) => {
+                                    for ((w, x), k) in row.iter_mut().zip(there).zip(written) {
+                                        *w |= x & !k;
+                                    }
+                                }
+                                None => {
+                                    for (w, x) in row.iter_mut().zip(there) {
+                                        *w |= x;
+                                    }
+                                }
                             }
                         }
-                        None => {
-                            for (w, x) in row.iter_mut().zip(&before[*j]) {
-                                *w |= x;
-                            }
-                        }
-                    },
-                    // Somewhere this pass cannot see: everything lives.
-                    None => row.fill(u64::MAX),
+                        // Somewhere this pass cannot see: everything lives.
+                        None => row.fill(u64::MAX),
+                    }
                 }
-            }
-            for ((w, k), u) in row.iter_mut().zip(&kills[i]).zip(&uses[i]) {
-                *w = (*w & !k) | u;
-            }
-            if row != before[i] {
-                before[i] = row;
-                changed = true;
+                for ((w, k), u) in row.iter_mut().zip(&kills[i]).zip(&uses[i]) {
+                    *w = (*w & !k) | u;
+                }
+                for by in &caught[i] {
+                    let there = &before[there(by.into, view)][by.at];
+                    for ((w, x), f) in row.iter_mut().zip(there).zip(&by.found) {
+                        *w |= x & f;
+                    }
+                }
+                if row != before[view][i] {
+                    before[view][i] = row;
+                    changed = true;
+                }
             }
         }
         if !changed {
@@ -223,7 +311,7 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     Live {
         pcs: flow.pcs.clone(),
         reg_count: f.reg_count,
-        before,
+        before: before.swap_remove(0),
     }
 }
 
@@ -283,8 +371,9 @@ mod tests {
     use cigscript::cig_bytecode::instr::Instr;
     use cigscript::cig_bytecode::module::{
         BurnRegion, Constant, FuncKind, Function, HandlerEntry, RegionLabel, SpanBase, UpvalDesc,
-        UpvalKind,
+        UpvalKind, RESERVED_U32,
     };
+    use cigscript::cig_bytecode::Operand;
 
     fn mk(instrs: Vec<Instr>, constants: Vec<Constant>, reg_count: u32) -> Function {
         Function {
@@ -500,24 +589,216 @@ mod tests {
         assert_eq!(alive(&f, 2), [1]);
     }
 
-    #[test]
-    fn a_handler_keeps_everything_alive() {
+    /// `try { R1 = R0; R2 = R1; R1 = R2 } ashtray R3 { return [R1, R3] }`, and behind it
+    /// `return R2`.
+    fn with_a_try(finally_pc: u32) -> Function {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
         let mut f = mk(
             vec![
-                Instr::abc(Op::LOADNULL, 0, 0, 0),
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+                copy(1, 0),
+                copy(2, 1),
+                copy(1, 2),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+                Instr::abc(Op::LISTOF, 3, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+            vec![],
+            4,
+        );
+        f.lists = vec![vec![Operand::Reg(1), Operand::Reg(3)]];
+        f.handlers = vec![HandlerEntry {
+            pc_start: 1,
+            pc_end: 5,
+            handler_pc: 6,
+            catch_reg: 3,
+            finally_pc,
+        }];
+        f
+    }
+
+    #[test]
+    fn what_a_catch_reads_is_alive_as_long_as_an_error_may_go_there() {
+        let f = with_a_try(RESERVED_U32);
+        // In front of the `try` too: the first instruction in it may raise before it writes.
+        assert_eq!(alive(&f, 0), [0, 1]);
+        assert_eq!(alive(&f, 1), [0, 1]);
+        assert_eq!(alive(&f, 2), [1]);
+        // Written by the instruction itself, which may raise first.
+        assert_eq!(alive(&f, 3), [1, 2]);
+        assert_eq!(alive(&f, 4), [1, 2]);
+        // Behind it nobody catches anything.
+        assert_eq!(alive(&f, 5), [2]);
+        // The error lies in the register it is put into, which nobody reads before.
+        assert_eq!(alive(&f, 6), [1, 3]);
+    }
+
+    /// `try { if R0 { return R3 = R0 } } finally { R2 = R1 }`, and behind it `return R4`: the
+    /// `finally` goes on to either, and for an error to none of them.
+    #[test]
+    fn what_is_read_behind_a_finally_is_alive_in_it() {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let leave = Instr::abc(Op::TRY_LEAVE, 0, 0, 0);
+        let mut f = mk(
+            vec![
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+                Instr::asbx(Op::TESTN, 0, 3),
+                copy(3, 0),
+                leave,
+                Instr::abc(Op::RET, 3, 0, 0),
+                leave,
+                Instr::asbx(Op::JMP, 0, 2),
+                copy(2, 1), // the `finally`
+                leave,
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+            vec![],
+            5,
+        );
+        f.handlers = vec![HandlerEntry {
+            pc_start: 1,
+            pc_end: 6,
+            handler_pc: 7,
+            catch_reg: RESERVED_U32,
+            finally_pc: 7,
+        }];
+        assert_eq!(alive(&f, 9), [4]);
+        // At its end; and `R1`, since the first `return` stands between the instructions that
+        // the `try` guards.
+        assert_eq!(alive(&f, 8), [1, 3, 4]);
+        assert_eq!(alive(&f, 7), [1, 3, 4]);
+        // Out of the `try`, each on a way of its own.
+        assert_eq!(alive(&f, 3), [1, 3]);
+        assert_eq!(alive(&f, 5), [1, 4]);
+        // An error leads there too, from in front of the write, and finds no use for `R3`.
+        assert_eq!(alive(&f, 2), [0, 1]);
+        assert_eq!(alive(&f, 0), [0, 1, 4]);
+    }
+
+    /// `try { try { R1 = R0 } finally { R2 = R0 }; return R1 } finally { R3 = R0 }`: the value
+    /// that is returned is alive from where it's written, in both `finally`s too, and an error
+    /// in front of that has no use for it. Nor has one in the inner `finally`.
+    #[test]
+    fn what_is_returned_through_two_finallys_is_no_errors() {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let enter = |h| Instr::abc(Op::TRY_ENTER, 0, h, 0);
+        let leave = Instr::abc(Op::TRY_LEAVE, 0, 0, 0);
+        let mut f = mk(
+            vec![
+                enter(0),
+                enter(1),
+                copy(1, 0),
+                leave,
+                Instr::asbx(Op::JMP, 0, 2),
+                copy(2, 0), // the inner `finally`
+                leave,
+                copy(1, 1),
+                leave,
+                Instr::abc(Op::RET, 1, 0, 0),
+                copy(3, 0), // the outer one
+                leave,
                 Instr::abc(Op::RET, 0, 0, 0),
             ],
             vec![],
-            3,
+            4,
+        );
+        let with = |pc_start, pc_end, finally_pc| HandlerEntry {
+            pc_start,
+            pc_end,
+            handler_pc: finally_pc,
+            catch_reg: RESERVED_U32,
+            finally_pc,
+        };
+        f.handlers = vec![with(1, 9, 10), with(2, 4, 5)];
+        assert_eq!([0, 1, 2].map(|pc| alive(&f, pc)), [[0], [0], [0]]);
+        for pc in [3, 4, 5, 6, 7, 8, 10] {
+            assert_eq!(alive(&f, pc), [0, 1], "{pc}");
+        }
+        assert_eq!([9, 11].map(|pc| alive(&f, pc)), [[1], [1]]);
+    }
+
+    /// `try { try { R1 = R0 } ashtray { }; return R2 = R1 } finally { R3 = R0 }`: the end of
+    /// the inner `try` leads into nobody's `finally`, and has no use for what is returned.
+    #[test]
+    fn a_try_without_a_finally_goes_on_behind_itself() {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let enter = |h| Instr::abc(Op::TRY_ENTER, 0, h, 0);
+        let leave = Instr::abc(Op::TRY_LEAVE, 0, 0, 0);
+        let mut f = mk(
+            vec![
+                enter(0),
+                enter(1),
+                copy(1, 0),
+                leave,
+                Instr::asbx(Op::JMP, 0, 1),
+                leave, // the inner one's catch
+                copy(2, 1),
+                leave,
+                Instr::abc(Op::RET, 2, 0, 0),
+                copy(3, 0), // the `finally`
+                leave,
+                Instr::abc(Op::RET, 0, 0, 0),
+            ],
+            vec![],
+            4,
+        );
+        let with = |pc_start, pc_end, handler_pc, finally_pc| HandlerEntry {
+            pc_start,
+            pc_end,
+            handler_pc,
+            catch_reg: RESERVED_U32,
+            finally_pc,
+        };
+        f.handlers = vec![with(1, 8, 9, 9), with(2, 4, 5, RESERVED_U32)];
+        for pc in [3, 4, 5, 6] {
+            assert_eq!(alive(&f, pc), [0, 1], "{pc}");
+        }
+        assert_eq!(alive(&f, 7), [0, 2]);
+        assert_eq!(alive(&f, 9), [0, 2]);
+    }
+
+    /// `try { R2 = R0 } ashtray R3 { R1 = R0; cough R3 } finally { R2 = R1 }; return R2`.
+    /// Nobody but the `finally` reads what the catch wrote, and an error leads there.
+    #[test]
+    fn what_a_finally_reads_is_alive_where_a_catch_raises() {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let leave = Instr::abc(Op::TRY_LEAVE, 0, 0, 0);
+        let mut f = mk(
+            vec![
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+                copy(2, 0),
+                leave,
+                Instr::asbx(Op::JMP, 0, 4),
+                copy(1, 0), // the catch
+                Instr::abc(Op::THROW, 3, 0, 0),
+                copy(2, 1), // the `finally`
+                leave,
+                Instr::abc(Op::RET, 2, 0, 0),
+            ],
+            vec![],
+            4,
         );
         f.handlers = vec![HandlerEntry {
-            pc_start: 0,
-            pc_end: 1,
-            handler_pc: 1,
-            catch_reg: cigscript::cig_bytecode::module::RESERVED_U32,
-            finally_pc: cigscript::cig_bytecode::module::RESERVED_U32,
+            pc_start: 1,
+            pc_end: 3,
+            handler_pc: 4,
+            catch_reg: 3,
+            finally_pc: 6,
         }];
-        assert_eq!(alive(&f, 0), [0, 1, 2]);
+        assert_eq!(alive(&f, 6), [1]);
+        assert_eq!(alive(&f, 5), [1, 3]);
+        // In front of the write: that may raise as well.
+        assert_eq!(alive(&f, 4), [0, 1, 3]);
+    }
+
+    #[test]
+    fn everything_is_alive_beside_a_finally_that_is_not_understood() {
+        // The catch runs into it with its `try` open.
+        let f = with_a_try(7);
+        for pc in 0..8 {
+            assert_eq!(alive(&f, pc), [0, 1, 2, 3], "{pc}");
+        }
     }
 
     #[test]
