@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# As bytecode this never has more than one list of 300 rows. What it prints says nothing of that: a runtime that counts
+# its values does (`tests/differential/alive.rs`). The last turn's list lies where the next one goes, and has to go before
+# the function is called that makes that.
+
+pull rows(n) {
+  roll all = []
+  for i in 0..n { all.push([i]) }
+  snuff all
+}
+pull made(self, n) {
+  self.times += 1
+  snuff rows(n)
+}
+pull turns(o, n) {
+  roll sum = 0
+  for i in 0..n {
+    stick now = o.made(o, 300)
+    sum += now.len()
+  }
+  snuff [sum, o.times]
+}
+exhale turns({times: 0, made: made}, 5)
