@@ -1,0 +1,210 @@
+# A function that returns has let go of what its registers held, and whoever is called there next takes them for empty.
+# So here functions hold lists, maps, texts and functions in registers that die before a call, at it and behind it, and
+# return early, late, out of a loop and by an error. Some run in machine code, and some, those that catch errors, do not:
+# the registers of both lie over each other. What is left behind for good, the runtime of the tests counts.
+
+# Not entered by machine code: it catches errors. It has more registers than whoever calls it, and leaves all full.
+pull catches(n, bad) {
+  roll a = [n, "a"]
+  roll b = {n: n, a: a}
+  roll c = "${n} of ${a}"
+  roll d = pack(x) => x + n
+  roll e = [a, b, c]
+  roll f = {e: e}
+  try {
+    if bad {
+      cough "no ${n}"
+    }
+    a = [d(1), b.n]
+  } ashtray err {
+    b = {m: err.message, e: e}
+    c = err.message
+  }
+  snuff [a, b?.n, c, len(e), f.e[2]]
+}
+
+# Few registers, and what it calls has many: they reach over the ones of whoever called this.
+pull between(n, bad) {
+  stick got = catches(n, bad)
+  snuff got[2]
+}
+
+# Many registers above the call. Behind it each gets something new, over whatever was left there.
+pull wide(n) {
+  stick first = between(n, n % 3 == 0)
+  roll a = [n]
+  roll b = [a, n]
+  roll c = {a: a, b: b}
+  roll d = "${n}"
+  roll e = [c, d]
+  roll f = {e: e, d: d}
+  roll g = [f, a]
+  roll h = [g, first]
+  stick second = between(n + 1, false)
+  a = [h, second]
+  b = {a: a}
+  snuff [len(h), len(a), b.a[1], c.b[1], f.d]
+}
+
+# What dies before the call, at it, and behind it.
+pull takes(list, map) {
+  stick inner = list[0]
+  stick text = "${map.k}!"
+  if map.k == 0 {
+    snuff inner
+  }
+  stick more = [inner, text]
+  snuff takes(more, {k: map.k - 1})
+}
+pull around_a_call(n) {
+  stick before = [n, [n]]
+  stick kept = {b: before, n: n}
+  stick size = len(before)
+  stick given = takes([before[1], size], {k: n % 4})
+  stick after = [given, kept.b]
+  snuff [size, after, kept.n]
+}
+
+# Returns out of the middle of a loop, and of two, with something new in every register.
+pull finds(all, what) {
+  roll seen = []
+  for x in all {
+    stick here = [x, len(seen)]
+    for y in x.all {
+      stick both = {x: x, y: y, here: here}
+      if y == what {
+        snuff [both.here, seen]
+      }
+      seen.push(both.y)
+    }
+  }
+  snuff seen
+}
+
+# Three that call each other, each with something of its own in hand.
+pull one(n, box) {
+  if n <= 0 {
+    snuff [box, "one"]
+  }
+  stick mine = [n, box]
+  stick got = two(n - 1, mine)
+  snuff [got[0], mine[0]]
+}
+pull two(n, box) {
+  if n <= 0 {
+    snuff [box, "two"]
+  }
+  stick mine = {n: n, box: box}
+  stick got = three(n - 1, mine)
+  stick last = [mine, got[1]]
+  snuff [got[0], last[1]]
+}
+pull three(n, box) {
+  if n <= 0 {
+    snuff [box, "three"]
+  }
+  stick mine = "${n}"
+  snuff one(n - 1, [box, mine])
+}
+
+# A function that lives as long as the call of it, and one that is called through a field and takes its own place away.
+pull made(n) {
+  stick base = [n, n + 1]
+  snuff pack(x) => [base[0] + x, base]
+}
+pull called_once(n) {
+  stick got = made(n)(1)
+  roll o = {f: made(n + 5), n: n}
+  stick again = o.f(2)
+  o.g = pack(self) => takes_itself(self)
+  stick gone = o.g(o)
+  snuff [got, again[0], again[1], gone]
+}
+pull takes_itself(self) {
+  stick n = self.n
+  self.g = null
+  self.f = [n]
+  snuff [self.f, n]
+}
+
+# An error leaves functions in the middle, some of them in machine code, and is caught by one that isn't.
+pull falls(n, held) {
+  stick mine = [held, "${n}"]
+  if n == 0 {
+    cough mine[1]
+  }
+  stick got = falls(n - 1, {m: mine})
+  snuff [got, mine]
+}
+pull caught(n) {
+  stick mine = [n, [n]]
+  roll said = null
+  try {
+    said = falls(n, mine)
+  } ashtray e {
+    said = [e.message, mine]
+  }
+  snuff [said, len(mine)]
+}
+
+# Builtins call back, with registers of their own, while the callers' are full.
+pull by_callbacks(n) {
+  stick base = [n]
+  stick all = [3, 1, 2].map(pack(x) => [x, base[0] + x, between(x, false)])
+  stick some = all.filter(pack(x) => takes([x], {k: 1})[1] != "" and x[0] > 1)
+  snuff [all, len(some), some.map(pack(x) => x[1])]
+}
+
+# To the bottom of what calls may nest, and one more, with a list in every frame.
+pull deep(n, held) {
+  if n == 0 {
+    snuff len(held)
+  }
+  stick mine = [held[0], n]
+  stick got = deep(n - 1, mine)
+  snuff got + len(mine) - 2
+}
+pull how_deep(n) {
+  try {
+    snuff deep(n, [0])
+  } ashtray e {
+    snuff e.kind
+  }
+}
+
+for i in 0..12 {
+  exhale wide(i), around_a_call(i)
+  exhale finds([{all: [i, "a"]}, {all: [[i], "b", i + 1]}, {all: ["c"]}], ["c", "b", "x"][i % 3])
+  exhale one(i, [i]), two(i, "t"), three(i, {})
+  exhale called_once(i), caught(i)
+}
+exhale by_callbacks(1), by_callbacks(2)
+for n in [10, 1000, 3000, 5000, 20] {
+  exhale how_deep(n)
+}
+exhale wide(1), caught(3), deep(200, [[1]])
+# A call in place has its registers above those of the function it is in, and leaves a list and a map in high ones. The
+# runtime makes the first call of a map's function at each place, and every call of a builtin that a register holds.
+pull high_up(n) {
+  roll a = n + 1
+  roll b = a + 1
+  roll c = b + 1
+  roll d = c + 1
+  roll e = d + 1
+  roll f = e + 1
+  roll g = [a, b, c, d, e, f, n]
+  roll h = {of: g, n: n}
+  snuff len(h.of) + g[0]
+}
+pull under_a_method(o, n) {
+  roll x = high_up(n)
+  roll y = o.go(x)
+  snuff y
+}
+pull under_a_value(f, n) {
+  roll x = high_up(n)
+  roll y = f(x)
+  snuff y
+}
+exhale under_a_method({go: pack(x) => x + 1}, 5), under_a_method({go: pack(x) => [x]}, 6), under_a_method({go: str}, 7)
+exhale under_a_value(pack(x) => x + 2, 5), under_a_value(str, 5), under_a_value(pack(x) => {x: x}, 5)
