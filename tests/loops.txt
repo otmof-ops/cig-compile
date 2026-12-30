@@ -630,6 +630,29 @@ try that catches: ints
       s += 1
     }
 
+try that calls what only raises: ints
+    try {
+      refuse(d[i % 5])
+    } ashtray e {
+      s += 1
+    }
+
+try that calls what raises: ints
+    try {
+      s += over(d[i % 5], 0)
+    } ashtray e {
+      s += 1
+    }
+
+loop in a catch: ints
+    try {
+      cough "no"
+    } ashtray {
+      for x in d {
+        s += x
+      }
+    }
+
 try with what it caught: ints
   before roll r = null
   gives r
