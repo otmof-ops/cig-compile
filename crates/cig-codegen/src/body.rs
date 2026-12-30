@@ -1787,10 +1787,23 @@ impl Laid {
     /// the calls in it that the plan has as machine code written in place.
     /// `None` where it has none.
     fn in_place(&self, callees: &Callees, flow: &Flow, func: u32) -> Option<Spliced> {
-        if flow.bare.is_empty() && flow.through.is_empty() {
+        let itself = match callees.bares.has_a_short_way(func) {
+            true => self.calls_of_itself(callees, func),
+            false => BTreeSet::new(),
+        };
+        if flow.bare.is_empty() && flow.through.is_empty() && itself.is_empty() {
             return None;
         }
-        splice::splice(&callees.bares, func, &self.placed)
+        splice::splice(&callees.bares, func, &self.placed, &itself)
+    }
+
+    /// The calls of the function, which is function `func`, by itself that the plan has as
+    /// machine code, by their pcs.
+    fn calls_of_itself(&self, callees: &Callees, func: u32) -> BTreeSet<u32> {
+        let calls = self.code.iter().flatten();
+        let calls = calls.filter(|d| d.op == Op::CALLF && callees.bares.is_of_itself(func, d));
+        let calls = calls.filter(|d| self.plan.how(d.pc) == How::Native);
+        calls.map(|d| d.pc).collect()
     }
 }
 
@@ -2267,7 +2280,8 @@ fn compile_one(
     let (f, flow, laid) = match &one {
         None => (f, flow, own.take().ok_or("it is laid out")?),
         Some(one) => {
-            let calls = one.calls.iter().filter(|call| call.placed.within == 0);
+            let is_whole = |call: &&splice::Call| call.placed.within == 0 && !call.is_short;
+            let calls = one.calls.iter().filter(is_whole);
             in_place.extend(calls.map(|call| call.placed.pc));
             in_place.sort_unstable();
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);

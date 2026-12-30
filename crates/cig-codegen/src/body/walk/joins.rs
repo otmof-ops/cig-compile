@@ -11,8 +11,10 @@ impl Walk<'_> {
     /// block it is also what every turn has to bring back.
     pub(super) fn meet(&mut self, b: &mut Builder, pc: u32, ways: &[Way], turns: bool) -> Head {
         // What the VM brings nobody looked at: it is made what the others are. So is
-        // what a second version brings to a loop.
-        let of_the_first = |way: &&Way| !way.unseen && !(turns && way.aside);
+        // what a second version brings to a loop, and what the short way of a call brings to
+        // whatever is behind that: what the call left in its registers' places is there then,
+        // and nobody has to ask.
+        let of_the_first = |way: &&Way| !way.unseen && !(turns && way.aside) && !way.short;
         let mut own: Vec<&Way> = ways.iter().filter(of_the_first).collect();
         // Another value may come to the same place, so it is a variable's.
         let apart = turns || own.len() < ways.len();
@@ -177,7 +179,7 @@ impl Walk<'_> {
                 what == What::Unseen || all().all(|reg| reg.stored) && !(turns && is_written);
             // The VM's way has the value itself there, and that is read again. So may any that
             // comes to a loop aside, or from further down in it, where an error is caught.
-            let comes_home = turns || ways.iter().any(|way| way.unseen);
+            let comes_home = turns || ways.iter().any(|way| way.unseen || way.short);
             let is_there = what.may_own() && comes_home;
             let owns = match (stored, is_there) {
                 (true, _) => what.may_own(),

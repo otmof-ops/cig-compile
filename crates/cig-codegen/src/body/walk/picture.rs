@@ -441,6 +441,8 @@ pub(super) struct Way {
     pub(super) unseen: bool,
     /// It comes from the second version of a block.
     pub(super) aside: bool,
+    /// It is the short way of a call, and goes on behind that ([`crate::splice`]).
+    pub(super) short: bool,
 }
 
 /// How a register's value is kept where ways come together.
