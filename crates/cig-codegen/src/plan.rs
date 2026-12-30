@@ -412,13 +412,18 @@ pub(crate) enum Told {
     /// the interpreter runs the instruction through `again`.
     StrEq,
     /// `<` or `<=` on two strings: one question to the runtime (`compares`),
-    /// which runs no instruction, so nothing is written home for it. A string
-    /// beside one of a single byte is a comparison of two numbers, and costs
-    /// next to nothing; the plan doesn't see that.
+    /// which runs no instruction, so nothing is written home for it.
     StrOrd,
+    /// The same beside a string of a single byte that stands in the program:
+    /// a comparison of two numbers, which nobody is asked.
+    StrByte,
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
     StrAdd,
+    /// `s = s + "text"`, a short one of the program's: a string is made longer where it
+    /// lies, but for the few times that its block has no room. Of any other sum nobody
+    /// knows how long it gets.
+    StrGrow,
     /// `+` on two lists: `quick` declines it, then `again`.
     ListAdd,
     /// A map read by a string, `m[k]`: the index form meets no list,
@@ -433,15 +438,33 @@ pub(crate) enum Told {
 impl Told {
     /// Every form, in the order of [`Costs::told`].
     #[cfg(test)]
-    pub(crate) const ALL: [Told; 7] = [
+    pub(crate) const ALL: [Told; 9] = [
         Told::StrEq,
         Told::StrOrd,
+        Told::StrByte,
         Told::StrAdd,
+        Told::StrGrow,
         Told::ListAdd,
         Told::KeyGet,
         Told::KeySet,
         Told::MapMethod,
     ];
+
+    /// What the sum `d` of a string and `text` is, which stands in the program.
+    pub(crate) fn sum(d: &DecodedInstr, text: &str) -> Told {
+        match d.a == d.b_u && text.len() < 16 {
+            true => Told::StrGrow,
+            false => Told::StrAdd,
+        }
+    }
+
+    /// What `<` and `<=` are beside `text`, which stands in the program.
+    pub(crate) fn order(text: &str) -> Told {
+        match text.len() {
+            1 => Told::StrByte,
+            _ => Told::StrOrd,
+        }
+    }
 
     /// The runtime may add to a list or a map or take from one when it
     /// runs the instruction, so nothing is in view after it.
@@ -599,7 +622,7 @@ pub(crate) struct Costs {
     /// What a site costs where a profile says its operands are ones no
     /// inline form covers, by [`Told`]'s order: left to the VM, and as
     /// machine code that asks the runtime at every turn.
-    pub told: [Site; 7],
+    pub told: [Site; 9],
     /// A call from the VM's loop into a typed entry, beyond what the
     /// call costs interpreted: the VM finds the entry's row, reads the
     /// arguments and writes the result ([`entry_pays`]).
@@ -705,7 +728,7 @@ pub(crate) const COSTS: Costs = Costs {
     leave: 330,
     held: 9_860,
     told: [
-        // StrEq, StrOrd, StrAdd, ListAdd, KeyGet, KeySet, MapMethod.
+        // StrEq, StrOrd, StrByte, StrAdd, StrGrow, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
             left: 25,
             native: 11,
@@ -715,8 +738,16 @@ pub(crate) const COSTS: Costs = Costs {
             native: 35,
         },
         Site {
+            left: 37,
+            native: 4,
+        },
+        Site {
             left: 86,
             native: 143,
+        },
+        Site {
+            left: 86,
+            native: 20,
         },
         Site {
             left: 258,
@@ -901,6 +932,25 @@ impl Plan {
             .find(|(_, how)| **how != How::Stretch)
             .map_or(self.end, |(at, _)| *at)
             .min(cut.copied().unwrap_or(self.end))
+    }
+
+    /// This plan with the instructions at `pcs` the interpreter's, one stretch or a part of
+    /// one each. The body is entered where it was.
+    pub(crate) fn less(
+        &self,
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        pcs: &BTreeSet<u32>,
+    ) -> Plan {
+        let mut how = self.how.clone();
+        let native = how.iter_mut().filter(|(_, how)| **how == How::Native);
+        for (_, how) in native.filter(|(pc, _)| pcs.contains(pc)) {
+            *how = How::Stretch;
+        }
+        let (resumes, cuts) = (self.resumes.clone(), self.cuts.clone());
+        let mut plan = Plan::of(flow, code, how, resumes, cuts, self.end);
+        plan.rings.clone_from(&self.rings);
+        plan
     }
 
     /// The plan of a function whose instructions are of `how`, which the
@@ -1423,7 +1473,7 @@ pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32
 /// The pcs from which every way through the function ends in a `throw`, or in a call of a
 /// function that only raises.
 fn ends_in_a_throw(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    let throws = |d: &&DecodedInstr| d.op == Op::THROW || flow.never_returns(d);
+    let throws = |d: &&DecodedInstr| flow.only_raises(d) || flow.never_returns(d);
     let throws = code.iter().flatten().filter(throws);
     let mut found: BTreeSet<u32> = throws.map(|d| d.pc).collect();
     if found.is_empty() {
@@ -2425,13 +2475,15 @@ mod tests {
             assert_eq!(states, vec![state; 4], "{told:?}");
             assert_eq!(cost, left.min(native), "{told:?}");
         }
-        // Two texts are compared in machine code. The runtime does the rest,
+        // Two texts are compared in machine code, and so is the order of one and a
+        // single byte. A few bytes are put behind one there. The runtime does the rest,
         // for more than it costs on the bytecode.
         let costs = |told: Told| (COSTS.site(told).native, COSTS.site(told).left);
         let by_itself = Told::ALL
             .iter()
             .filter(|told| costs(**told).0 < costs(**told).1);
-        assert_eq!(by_itself.copied().collect::<Vec<_>>(), [Told::StrEq]);
+        let by_itself: Vec<Told> = by_itself.copied().collect();
+        assert_eq!(by_itself, [Told::StrEq, Told::StrByte, Told::StrGrow]);
         // Among enough proven work the loop is machine code around the
         // site, and the runtime is asked from it.
         let among = |told: Told| {

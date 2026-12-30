@@ -94,27 +94,6 @@ impl Walk<'_> {
         false
     }
 
-    /// The registers with the functions of the calls in place that the instruction at `pc`
-    /// is in, which have captured something: the runtime looks for them there when it makes
-    /// frames of those calls.
-    fn functions_around(&self, pc: u32) -> Vec<u32> {
-        let Some(one) = self.g.one else {
-            return Vec::new();
-        };
-        let (mut all, mut within) = (Vec::new(), one.at(pc).within);
-        while let Some(call) = within
-            .checked_sub(1)
-            .and_then(|n| one.calls.get(n as usize))
-        {
-            let below = one
-                .first(within as usize - 1)
-                .and_then(|first| first.checked_sub(1));
-            all.extend(below.filter(|_| (self.g.captures)(call.placed.func) != 0));
-            within = call.placed.within;
-        }
-        all
-    }
-
     /// The call `d` is about to be made, of a function whose registers begin behind
     /// `below`, with these arguments. Nobody looks at this one's frame while that one runs
     /// well, so there only goes to its place what the called one could take from somebody:
@@ -139,8 +118,10 @@ impl Walk<'_> {
                 self.look_if_unseen(b, *r)?;
             }
         }
-        // The function that is called through a value lies in the register below its own.
-        let mut there = self.functions_around(pc);
+        // The function that is called through a value lies in the register below its own, and
+        // so do those of the calls in place around this one.
+        let around = self.g.one.into_iter();
+        let mut there: Vec<u32> = around.flat_map(|one| one.functions_around(pc)).collect();
         there.extend((d.op == Op::CALL).then_some(d.a));
         let is_lost = |r: &&u32| self.picture.regs[**r as usize].what == What::Dead;
         if let Some(r) = there.iter().find(is_lost) {
@@ -403,7 +384,7 @@ impl Walk<'_> {
                 if reads || !one.framed(d.pc).is_empty() {
                     return None;
                 }
-                one.around(d.pc)?
+                one.around(d.pc)
             }
         };
         let own = self.g.at(d.pc).pc;

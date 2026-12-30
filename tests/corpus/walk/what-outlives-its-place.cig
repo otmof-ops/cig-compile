@@ -1,0 +1,107 @@
+# `last = s` copies nothing and counts nobody: `last` is lent what lies in the place of `s`. Then `s` gets something new, on one way through the turn and not on the other, and `last` alone has the old one from there on.
+
+# The text is made longer where it lies. What `last` had goes to the list, so its own place has nothing when it gets the next one.
+pull grows(s, u, n) {
+  roll last = ""
+  roll l = []
+  for i in 0..n {
+    stick key = "${i}"
+    l.push([last])
+    l[i] = last
+    s += u
+    last = s
+    if key == "7" { }
+    if len(s) > 60 { s = s.slice(0, 7) }
+  }
+  snuff l
+}
+for round in 0..3 { exhale grows("", "one two three four ${round} ", 40) }
+
+# The new one comes from a function, from an item, from a field, or stands in the program.
+pull other(i, x) { if i % 4 == 1 { snuff "o${i}" } snuff x }
+pull from_elsewhere(s, u, l, m, n) {
+  roll last = ""
+  roll was = ""
+  roll kept = []
+  for i in 0..n {
+    kept.push(last)
+    s += u
+    last = s
+    if i % 5 == 1 { s = other(i, s) }
+    kept.push(was)
+    s += u
+    was = s
+    if i % 5 == 2 { s = l[i % 2] } else { if i % 5 == 3 { s = m.v } }
+    if i % 7 == 6 { s = "k" }
+    if len(kept) > 8 { kept = kept.slice(5) }
+  }
+  snuff [s, last, was, kept]
+}
+for round in 0..3 { exhale from_elsewhere("s", "-${round}-", ["first ${round}", "second"], {v: "a field"}, 9 + 8 * round) }
+
+# Lists and maps, which nobody makes longer by an assignment, and what lies inside of them.
+pull inside(a, m, n) {
+  roll had = []
+  roll of_it = ""
+  roll old = {v: "", l: []}
+  roll t = 0
+  roll kept = []
+  for i in 0..n {
+    kept.push([had, of_it, old.v])
+    a = [a[1], "a${i}"]
+    had = a
+    of_it = a[0]
+    if i % 3 == 1 { a = a.slice(0, 1) + ["new"] }
+    m = {v: "m${i}", l: had}
+    old = m
+    if i % 4 == 2 { m = pick(m, {v: "p", l: a}, i) }
+    t += had.len() + of_it.len() + old.l.len() + m.l.len()
+    if len(kept) > 5 { kept = kept.slice(3) }
+  }
+  snuff [a, had, of_it, old, m, t, kept]
+}
+pull pick(x, y, i) { if i % 3 == 0 { snuff x } snuff y }
+for round in 0..3 { exhale inside(["x", "y${round}"], {v: "v", l: ["w"]}, 7 + 9 * round) }
+
+# In front of a loop `s` lends `first` what it has. The loop writes `s`, and behind it `keep` takes the text from `first`, whose place the next loop takes for an empty one.
+pull behind(n, t) {
+  roll s = "start ${n}"
+  roll first = s
+  roll keep = "none"
+  roll i = 0
+  while i < n {
+    if i % 3 == 1 { s = "other ${i}" }
+    t += first.len() + s.len()
+    i += 1
+  }
+  keep = first
+  for k in 0..n {
+    t += keep.len()
+    if t % 700 == 0 { keep = "k" }
+  }
+  snuff [keep, t]
+}
+for round in 0..8 { exhale behind(3 + round, round) }
+
+# Into a `finally` come a way that has the new text only in a register, one that has it at home, and one that raised.
+pull lastly(l, u, n) {
+  roll s = ""
+  roll last = ""
+  for i in 0..n {
+    s += u
+    last = s
+    try {
+      if i % 3 == 1 { s = s.slice(0, 4) }
+      if i % 5 == 4 { s = s.upper() ; cough "no ${i}" }
+      l.push(s.len())
+    } ashtray e { s = "caught ${i}" } finally {
+      l.push(last.len())
+      l.push([last])
+    }
+    if len(s) > 60 { s = other(1, s) }
+  }
+  snuff [s, last]
+}
+stick all = []
+for round in 0..3 { exhale lastly(all, "abc${round}defghi", 20) }
+exhale all

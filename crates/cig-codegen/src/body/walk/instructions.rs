@@ -142,6 +142,8 @@ impl Walk<'_> {
                 self.gives(b, d, what);
                 self.is_lent(d.a, By::Always, None);
             }
+            Op::MOV if self.is_shared(d.b_u) => self.gets_shared(b, d),
+            Op::MOV if self.is_shared(d.a) => self.puts_shared(b, d)?,
             Op::MOV => {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
@@ -328,6 +330,7 @@ impl Walk<'_> {
                 self.call_method(b, d)?;
             }
             Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM | Op::CALLM_L if popped_from(self.g.f, d).is_some() => self.pop(b, d)?,
             Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {

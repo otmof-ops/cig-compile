@@ -43,6 +43,10 @@ Which names those are is asked of the runtime itself.
 
 A float becomes an int by cutting off what's behind the point, for which both machines have an instruction. It gives nonsense for a float that no int is near, so the range is looked at first. `floor`, `ceil` and `round` correct the cut number by one where it's needed. Where a function raises (a NaN made an int, `math.abs` of the least int, bounds in the wrong order) the runtime is called and has the error.
 
+**A quotient that only goes to `math.floor` or `int` is rounded where it's made** (amended 2026-12-30). The program's quotient of two ints is an int if there's no rest, and a float if there is one. So `math.floor(a / b)` divided twice, or made two floats and rounded their quotient. If nobody else reads that, the division gives what the function makes of it, and the function finds an int and has nothing to do. A positive divisor of the program's that is a power of two is a shift.
+
+It has to be the same number. The float of a quotient lies between the same two ints as the quotient itself, which is at least `1 / b` away from either, as long as that is more than half the distance from one float to the next. With an `a` of up to 52 bits it is. A larger one, and a divisor that isn't above zero, go on aside, where the two instructions do what they always did.
+
 ### 4. A return lets go of what it was called through
 
 `f(x)` through a value has that value in the register below the function's own, and the result goes there. The value used to be left in the function's registers until a later call took them. If nobody else held it, the closure and what it captured lived on. It's let go of at the return now, as the VM does.

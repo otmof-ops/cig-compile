@@ -758,8 +758,10 @@ impl Emit<'_> {
     fn making(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<Making, String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         // The calls in place around it, which have no frame.
-        let around = self.one.map_or(Some(Vec::new()), |one| one.around(pc));
-        let around = around.ok_or_else(|| format!("the call at pc {pc} is the runtime's"))?;
+        if self.one.is_some_and(|one| one.is_in_one_of_a_value(pc)) {
+            return Err(format!("the call at pc {pc} is the runtime's"));
+        }
+        let around = self.one.map_or(Vec::new(), |one| one.around(pc));
         let own = self.from(pc).pc;
         let too_far = around.iter().chain([&own]).any(|pc| *pc > MAX_CALL_PC);
         // A window holds what it is called with, and an operand of a list lies
