@@ -1,0 +1,186 @@
+# A function that is called puts something else into the place that a value came from, and raises.
+# Whoever called it had read that value before, and it's gone then: nobody may look at it behind the
+# error. Here the value is in the register that the call's result would go to, in another one that
+# is read again, or in one that a function in place was lent. (The suite's runtime ends a program
+# that touches what was freed.)
+stick held = []
+
+pull raises(v) {
+  stick o = held[0]
+  o.n = v
+  o.all[0] = v
+  cough "changed"
+}
+
+# The same from inside a map, where it's called as `o.size()`.
+pull raises_by_itself() {
+  stick o = held[0]
+  o.n = [o.n[0] + 1, 6]
+  o.all[0] = [o.n[0], 7]
+  cough "changed ${o.n[0]}"
+}
+
+pull gives_a_list() {
+  snuff [1, 2]
+}
+
+pull has(x) {
+  snuff len(x)
+}
+
+# The value is in the register that the result goes to.
+pull a_fields(o) {
+  roll a = len(o.n)
+  try {
+    a += raises([a, 5])
+  } ashtray {
+    a += len(o.n) * 10
+  }
+  snuff a + o.n[0]
+}
+
+pull an_items(o) {
+  stick all = o.all
+  roll a = len(all[0])
+  try {
+    a += raises([a, 5, 5])
+  } ashtray {
+    a += len(all[0]) * 10
+  }
+  snuff a + all[0][0]
+}
+
+pull a_maps(o) {
+  roll a = len(o.n)
+  try {
+    a += o.size()
+  } ashtray e {
+    a += len(o.n) * 10 + len(e.message)
+  }
+  snuff a + o.n[0]
+}
+
+pull a_values(o, f) {
+  roll a = len(o.n)
+  try {
+    a += f([a])
+  } ashtray {
+    a += len(o.n) * 10
+  }
+  snuff a + o.n[0]
+}
+
+# In a function that runs in place. The error is caught around the call of that one.
+pull inner(o) {
+  roll a = len(o.n)
+  a += o.size()
+  snuff a + o.n[0]
+}
+
+pull inner_with(o, l) {
+  roll a = l[0] + len(o.n)
+  a += raises([l[0], 8])
+  snuff a + l[0]
+}
+
+pull around(o) {
+  roll a = len(o.n)
+  try {
+    a += inner(o)
+  } ashtray {
+    a += len(o.n) * 10
+  }
+  try {
+    a += inner_with(o, o.n)
+  } ashtray {
+    a += len(o.n) * 100
+  }
+  snuff a + o.n[0]
+}
+
+# The value is read again, whether there was an error or not.
+pull read_again(o) {
+  stick n = o.n
+  roll a = len(n)
+  try {
+    a += raises([a, 9])
+  } ashtray {
+    a += len(n) * 10
+  }
+  try {
+    a += o.size()
+  } ashtray {
+    a += len(n) * 10 + len(o.n)
+  } finally {
+    a += n[0]
+  }
+  snuff a + len(n) + o.n[0]
+}
+
+# In a loop whose turns leave each other what they read.
+pull in_a_loop(o, turns) {
+  roll a = 0
+  roll last = null
+  for i in 0..turns {
+    try {
+      a += len(o.n)
+      last = o.n
+      a += len(last)
+      if i % 2 == 0 {
+        a += o.size()
+      } else {
+        a += raises([i, i])
+      }
+    } ashtray {
+      a += last[0] + len(o.n)
+    }
+  }
+  snuff a + len(last)
+}
+
+# Texts and maps go as well as lists.
+pull texts_and_maps(o) {
+  roll a = len(o.n)
+  o.n = "a text that is longer than a few letters, number ${a}"
+  try {
+    a += len(o.n)
+    a += raises("another text, which takes a place of its own: ${a}")
+  } ashtray {
+    a += len(o.n)
+  }
+  o.n = {a: a, b: [a]}
+  try {
+    a += len(o.n)
+    a += has(o.n) + raises([{c: a}])
+  } ashtray {
+    a += len(o.n)
+  }
+  snuff a
+}
+
+# What a call gave is in the register, and the next one raises.
+pull what_the_last_one_gave(o) {
+  roll a = 0
+  try {
+    a += len(gives_a_list())
+    a += raises(gives_a_list())
+  } ashtray {
+    a += len(o.n)
+  }
+  snuff a
+}
+
+roll s = 0
+for i in 0..200 {
+  stick o = {n: [i], all: [[i, i]], size: raises_by_itself}
+  while held.len() > 0 {
+    held.pop()
+  }
+  held.push(o)
+  s += a_fields(o) + an_items(o) + a_maps(o) + a_values(o, raises)
+  s += around(o) + read_again(o) + in_a_loop(o, 6)
+  s += what_the_last_one_gave(o) + texts_and_maps(o)
+  if i % 50 == 49 {
+    exhale i, s, o.n, o.all
+  }
+}
