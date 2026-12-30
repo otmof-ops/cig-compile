@@ -332,6 +332,12 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
+that call builtins as values: `len` in a variable, in a list or a map, given to a
+function, captured, and as what a list is mapped with. A function of the script's
+takes over what it is given. A builtin reads that where it lies and leaves it there.
+Machine code doesn't know which of the two it calls, and goes on behind both alike.
+
 A **held random mode** (`DIFF_HELD_RANDOM=<seed>:<count>`) makes programs in
 which the last holder of something goes. A register that got its value from a
 field, an item or another register is lent it, and machine code counts it only

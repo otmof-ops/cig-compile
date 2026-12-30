@@ -87,6 +87,19 @@ impl Walk<'_> {
     pub(super) fn instruction(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        if let Some(one) = self.g.one {
+            // A way aside gives the call in place what it was lent, and comes back. What
+            // is known to lie there goes before that.
+            for lent in one.read(pc).iter().chain(one.framed(pc)) {
+                let reg = self.picture.regs[lent.to as usize];
+                let goes = reg.owns && !reg.is_left() && !b.is_cold();
+                if goes && !self.lends(&self.picture, pc, lent.to) {
+                    self.let_go_of(b, pc, lent.to);
+                }
+                let reg = &mut self.picture.regs[lent.to as usize];
+                *reg = reg.or_another();
+            }
+        }
         if self.g.flow.names.ended_at(pc).is_some() {
             return self.check_kind(b, d);
         }
@@ -455,6 +468,10 @@ impl Walk<'_> {
     /// The runtime does `d` in a block that seldom runs, and what it left is the
     /// variables' of `gives`: a value of the tag `is`, or the body leaves behind `d`.
     /// The picture is the one before it.
+    ///
+    /// So `d` may run no function of the script's, which could change what the picture has: a
+    /// method comes here where its receiver is known to be a list, and `x.len()` for a text
+    /// alone ([`Walk::length`]).
     pub(super) fn aside_gives(
         &mut self,
         b: &mut Builder,
@@ -463,7 +480,17 @@ impl Walk<'_> {
         is: Option<u8>,
     ) -> Made<()> {
         let (r, next) = (d.a as usize, d.pc + d.width);
+        let of = self.picture.regs[r].what;
+        let is_a_list = d.op == Op::CALLM && matches!(of, What::Block(value::LIST, _));
+        if may_run_others(self.g.f, d) && !is_a_list && length_of(self.g.f, d).is_none() {
+            return Err(format!(
+                "{} runs a function aside, at {}",
+                d.op.mnemonic(),
+                d.pc
+            ));
+        }
         let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
         self.done_aside(b, d);
         let (tag, bits) = self.look(b, d.a)?;
         if let Some(is) = is {
@@ -578,6 +605,10 @@ impl Walk<'_> {
         if what != What::Null {
             b.ins().store(bits, frame, to + PAYLOAD);
         }
+        if moves {
+            self.picture.regs[d.a as usize] = Reg::DEAD;
+        }
+        self.leaves_nothing(b);
         let ctx = b.use_var(self.ctx);
         let left = b.use_var(self.steps);
         b.ins().store(left, ctx, CTX_STEPS_LEFT);

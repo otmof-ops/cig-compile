@@ -360,12 +360,23 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether [`Walk::byte_of`] knows the byte of the text at `text`, and if so whether
+    /// it's one for certain.
+    pub(super) fn knows_byte(&self, text: Value) -> Option<bool> {
+        if let Some((_, sure)) = self.letters.get(&text.index()) {
+            return Some(*sure);
+        }
+        let k = self.texts.get(&text.index()).copied();
+        let is_one = texts::known_text(self.g.f, k)?.len() == 1;
+        is_one.then_some(true)
+    }
+
     /// The byte of a text that is one character, if the picture knows of one that `text` is
     /// that ([`Walk::letters`]), and whether it's a byte for certain: one of the program's
-    /// texts is.
-    fn byte_of(&mut self, b: &mut Builder, text: Value) -> Option<(Value, bool)> {
+    /// texts is, and in the first version of a block so is one that was read out of another.
+    pub(super) fn byte_of(&mut self, b: &mut Builder, text: Value) -> Option<(Value, bool)> {
         if let Some(byte) = self.letters.get(&text.index()) {
-            return Some((*byte, false));
+            return Some(*byte);
         }
         let k = self.texts.get(&text.index()).copied();
         match texts::known_text(self.g.f, k)?.as_bytes() {

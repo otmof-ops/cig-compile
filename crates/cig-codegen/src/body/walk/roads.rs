@@ -280,6 +280,8 @@ impl Walk<'_> {
             ups: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            letters: Vec::new(),
+            anew: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,

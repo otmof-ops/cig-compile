@@ -46,6 +46,7 @@ mod holders;
 mod instructions;
 mod joins;
 mod making;
+pub(super) use making::made_here;
 mod objects;
 mod picture;
 mod roads;
@@ -57,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::loaded::{self, Loaded};
 use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
@@ -65,9 +67,9 @@ use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_in, kinds_of_type, kinds_with, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
-    Of, Picture, Reg, Up, Way, What,
+    kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
+    tag_of, tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map,
+    Nest, Of, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -238,9 +240,12 @@ struct Walk<'a> {
     /// The texts of the program that are read where the function begins, by their numbers
     /// among its constants ([`Walk::read_texts`]).
     read: BTreeMap<u32, Value>,
+    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]).
+    loaded: Option<BTreeMap<u32, loaded::Known>>,
     /// The byte that a text of one character is, by the number of the text's value: of each
-    /// that was read out of another by its place. [`NO_BYTE`] of one that takes more.
-    letters: BTreeMap<usize, Value>,
+    /// that was read out of another by its place, and whether it's a byte for certain.
+    /// [`NO_BYTE`] of one that takes more.
+    letters: BTreeMap<usize, (Value, bool)>,
     /// The variable that each value was read from. It has the value for as long as
     /// anybody can name that: a variable is written at the ends of the ways to the
     /// block that begins by reading it.
@@ -385,6 +390,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         others: BTreeMap::new(),
         texts: BTreeMap::new(),
         read: BTreeMap::new(),
+        loaded: None,
         letters: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),

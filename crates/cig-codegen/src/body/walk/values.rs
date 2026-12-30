@@ -157,6 +157,46 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
+    pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
+        let all = || loaded::loaded(self.g.code, self.g.flow);
+        let all = self.loaded.get_or_insert_with(all);
+        all.get(&head).cloned().unwrap_or_default()
+    }
+
+    /// The value of `loaded`, if it was made where the function begins: every number, and the
+    /// texts that a loop goes on with ([`Walk::read_texts`]).
+    pub(super) fn made_before(&mut self, loaded: Loaded) -> Option<What> {
+        let number = |w: &Self, tag: u8, bits: u64| w.everywhere.get(&(tag, bits)).copied();
+        let constant = match loaded {
+            Loaded::Null => return Some(What::Null),
+            Loaded::Bool(is) => Constant::Bool(is),
+            Loaded::Int(n) => Constant::Int(n),
+            Loaded::Constant(k) => match self.g.f.constants.get(k as usize)? {
+                Constant::Str(_) => return Some(What::Block(value::STR, *self.read.get(&k)?)),
+                number => number.clone(),
+            },
+        };
+        match constant {
+            Constant::Int(n) => {
+                let v = number(self, value::INT, n as u64)?;
+                self.constants.insert(v.index(), n);
+                Some(What::Int(v))
+            }
+            Constant::Bool(is) => {
+                let v = number(self, value::BOOL, u64::from(is))?;
+                self.others.insert(v.index(), u64::from(is));
+                Some(What::Bool(v))
+            }
+            Constant::Float(n) => {
+                let v = number(self, value::FLOAT, n.to_bits())?;
+                self.others.insert(v.index(), n.to_bits());
+                Some(What::Float(v))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `v` is a constant that is made where the function begins.
     pub(super) fn is_everywhere(&self, v: Value) -> bool {
         let mut all = self.everywhere.values().chain(self.read.values());

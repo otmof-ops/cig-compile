@@ -501,7 +501,12 @@ impl Walk<'_> {
             b.def_var(gives.1, bits);
             b.ins().jump(on, &[]);
             b.switch_to_block(on);
-            self.picture = was;
+            // A register that has got something for its own on the way through the field has
+            // it here too.
+            let after = std::mem::replace(&mut self.picture, was);
+            for (reg, after) in self.picture.regs.iter_mut().zip(&after.regs) {
+                reg.owns |= after.owns;
+            }
             self.read_anew(b);
             What::Any(b.use_var(gives.0), b.use_var(gives.1))
         } else {
@@ -564,7 +569,10 @@ impl Walk<'_> {
         }
         let map = self.ask_map(b, block);
         let (there, miss) = self.find(b, pc, map)?;
-        let before = self.picture.clone();
+        // Before the ways part: the one that knows the shape has to say it too.
+        let mut before = self.picture.clone();
+        self.keep_what_it_lent(&mut before, d);
+        self.picture = before.clone();
         let what = self.read(b, pc, there, likely, Holds::Nobody);
         // The two ways bring the same: where it lies, and the value.
         let (at, on) = (b.declare_var(ADDRESS), b.create_block());
@@ -972,23 +980,63 @@ impl Walk<'_> {
         b.def_var(gives.1, letter);
         b.ins().jump(on, &[]);
         b.switch_to_block(miss);
-        self.aside_gives(b, d, gives, Some(value::STR))?;
-        let text = b.use_var(gives.1);
-        let byte = Self::only_byte(b, text);
-        b.def_var(one, byte);
+        if self.is_aside {
+            self.aside_gives(b, d, gives, Some(value::STR))?;
+            let text = b.use_var(gives.1);
+            let byte = Self::only_byte(b, text);
+            b.def_var(one, byte);
+        } else {
+            self.kept_letter(b, d, gives.1, one)?;
+        }
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
         let (text, byte) = (b.use_var(gives.1), b.use_var(one));
-        self.letters.insert(text.index(), byte);
+        self.letters.insert(text.index(), (byte, !self.is_aside));
         let what = What::Block(value::STR, text);
-        // One that the runtime made may be a new text, which its register's place holds. It
-        // comes back here only where that place is taken for one that may own something.
-        let by = match self.picture.regs[d.a as usize].owns {
+        // In the second version it may be a new text, which its register's place holds.
+        let by = match self.is_aside {
             true => By::Place(d.a),
             false => By::Always,
         };
         self.set(b, next, d.a, what, Kinds::TEXT);
         self.is_lent(d.a, by, None);
+        Ok(())
+    }
+
+    /// The runtime does `s[i]` in a block that seldom runs. A character of one byte is the
+    /// text that it keeps for that one, as the one that machine code finds is: `gives` is lent
+    /// that, and `one` is its byte. Any other is a new text, which only its register's place
+    /// holds. The code goes on with that one aside.
+    fn kept_letter(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        gives: Variable,
+        one: Variable,
+    ) -> Made<()> {
+        let (r, next) = (d.a, d.pc + d.width);
+        let mut was = self.picture.clone();
+        self.keep_what_it_lent(&mut was, d);
+        self.done_aside(b, d);
+        let text = self.as_one(b, next, r, value::STR)?;
+        let byte = Self::only_byte(b, text);
+        self.letters.insert(text.index(), (byte, false));
+        let is_kept = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, byte, NO_BYTE);
+        self.or_aside(b, is_kept, next);
+        self.is_the_kept_one(b, text, byte);
+        // What its place holds of it is given back with whatever else was counted for this.
+        let mut before = was.clone();
+        before.regs[r as usize] = Reg {
+            what: What::Block(value::STR, text),
+            stored: false,
+            owns: false,
+            by: By::Always,
+            ..was.regs[r as usize]
+        };
+        self.lend_again(b, next, &before);
+        b.def_var(gives, text);
+        b.def_var(one, byte);
+        self.picture = was;
         Ok(())
     }
 
@@ -1171,11 +1219,28 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// `len(x)` and `x.len()` of a list or a text.
+    /// `len(x)` and `x.len()` of a list or a text, and `len(x)` of a map.
+    ///
+    /// `x.len()` of a map may be a function of its own, which can change whatever this body
+    /// knows. Of one that's known to be a map the runtime does it, and all that's known is
+    /// forgotten. Where nobody knows what `x` is, a map leaves the body.
     pub(super) fn length(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let of = length_of(self.g.f, d).ok_or("a length of nothing")?;
         let likely = tag_but_null(self.picture.regs[of as usize].likely);
+        let of_maps = matches!(d.op, Op::CALLB | Op::CALLB_L);
         match self.what(of)?.tag().or(likely) {
+            Some(value::MAP) if of_maps => {
+                let block = self.as_one(b, d.pc, of, value::MAP)?;
+                let [miss, on] = [(); 2].map(|()| b.create_block());
+                if b.is_cold() {
+                    b.set_cold_block(on);
+                }
+                let n = b.declare_var(types::I64);
+                self.keys(b, block, n, (miss, on));
+                self.counted_aside(b, d, n, (miss, on))?;
+                let n = b.use_var(n);
+                self.gives(b, d, What::Int(n));
+            }
             Some(value::LIST) => {
                 let block = self.as_one(b, d.pc, of, value::LIST)?;
                 let list = self.ask_list(b, block);
@@ -1194,7 +1259,7 @@ impl Walk<'_> {
                 self.gives(b, d, What::Int(n));
             }
             None => {
-                // A list, a text, or whatever else has a length: an int.
+                // A list, a text, a map, or whatever else has a length: an int.
                 let (tag, at) = self.look(b, of)?;
                 let n = b.declare_var(types::I64);
                 let [list, rest, text, miss, on] = [(); 5].map(|()| b.create_block());
@@ -1215,8 +1280,24 @@ impl Walk<'_> {
                 b.def_var(n, len);
                 b.ins().jump(on, &[]);
                 b.switch_to_block(rest);
-                let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
-                b.ins().brif(is_text, text, miss);
+                if of_maps {
+                    let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+                    let [other, map] = [(); 2].map(|()| b.create_block());
+                    b.set_cold_block(other);
+                    b.set_cold_block(map);
+                    b.ins().brif(is_text, text, other);
+                    b.switch_to_block(other);
+                    let is_map = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::MAP));
+                    b.ins().brif(is_map, map, miss);
+                    b.switch_to_block(map);
+                    self.keys(b, at, n, (miss, on));
+                } else {
+                    let none = b
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, tag, i64::from(value::STR));
+                    self.leave_if(b, none, d.pc, true);
+                    b.ins().jump(text, &[]);
+                }
                 b.switch_to_block(text);
                 self.letters(b, at, n, (miss, on));
                 self.counted_aside(b, d, n, (miss, on))?;
@@ -1241,6 +1322,25 @@ impl Walk<'_> {
         b.ins().brif(is_known, known, miss);
         b.switch_to_block(known);
         let len = b.ins().ushr_imm_u(said, 1);
+        b.def_var(n, len);
+        b.ins().jump(on, &[]);
+    }
+
+    /// How many keys the map at `map` has goes to `n`, and the code on to `on`: where its
+    /// block says so. One that has no shape may keep its entries elsewhere, and then its
+    /// block has no length ([`block::SHAPE`]). The code goes to `miss` for that, and for one
+    /// that is empty and has no shape either.
+    fn keys(&mut self, b: &mut Builder, map: Value, n: Variable, (miss, on): (Block, Block)) {
+        self.nobody_borrows(b, map);
+        let len = b.ins().load(types::I64, map, LEN);
+        let shape = b.ins().uload32(map, SHAPE);
+        let either = b.ins().bor(len, shape);
+        let known = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(known);
+        }
+        b.ins().brif(either, known, miss);
+        b.switch_to_block(known);
         b.def_var(n, len);
         b.ins().jump(on, &[]);
     }

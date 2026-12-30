@@ -19,6 +19,23 @@ use super::*;
 /// no more keys.
 const MOST: usize = 32;
 
+/// How many values lie in the list or the map that `d` makes, where a body makes it by
+/// itself: what the plan weighs it by.
+pub(in crate::body) fn made_here(f: &BcFunction, d: &DecodedInstr) -> Option<u8> {
+    let of = typed::operands(d, f);
+    let n = match d.op {
+        Op::NEWLIST | Op::NEWMAP if d.b_u as usize <= MOST => 0,
+        Op::LISTOF if !of.is_empty() => of.len(),
+        Op::MAPOF if !of.is_empty() => {
+            let (pairs, _) = of.as_chunks::<2>();
+            let named = |pair: &[Operand; 2]| matches!(pair[0], Operand::Const(_));
+            pairs.iter().all(named).then_some(pairs.len())?
+        }
+        _ => return None,
+    };
+    u8::try_from(n).ok().filter(|n| usize::from(*n) <= MOST)
+}
+
 /// A map that is made with room for more keys than that is a table, whose block has no
 /// items to be filled.
 const _: () = assert!(MOST <= cigscript::shape::RECORD);

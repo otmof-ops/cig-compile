@@ -21,6 +21,8 @@ There's no mask, and nothing behind a text is ever read. It holds for texts of u
 
 The bytecode loads a text of the program in front of a loop that uses it, so a loop goes on with it in a register. Such a text is read where the function begins, as the numbers of a function are made there. So the loop knows which one it is, and has its bytes in the code. The bytecode may come into the loop from outside, and is asked whether it brings the same block, which it always does.
 
+Often only the loop is machine code: a function that runs once, and every script's own code. The bytecode has loaded everything in front of the loop then, and the body finds it in the frame. Which registers have a constant there is read from the bytecode, going through it once: whatever every way to the loop loads last, less what a turn writes. So the loop knows its texts all the same, and its numbers too, such as the step of a loop that counts.
+
 ### 2. Any other two are compared where they lie
 
 One block is equal to itself. Otherwise the length, then the last eight bytes, then the words before them from the front. Texts of one length that differ mostly differ near the end or in their only word.
@@ -43,9 +45,11 @@ The function's row says where its constants are. The register gets one holder mo
 
 Everything else is the runtime's, in code that seldom runs and comes back: a text that nobody has looked at yet, one with other characters, a place that is counted from the end, and one that isn't there. The runtime reads a short text whole when it's asked for one of its characters. After that the text says what it is, and machine code asks no more.
 
+**A byte that the runtime gives is the row's text too.** So it's lent like the ones that machine code finds: the holder that the register's place had is given back, and the code goes on where it was, with the byte known. Any other character is a new text, which only that place holds, and the code goes on with it in the block's second version. There the byte is known as well: 256.
+
 The row is made when a program first takes a text apart. A program that never does so pays nothing for it, and until then the context has no row.
 
-**The byte stays known.** A text of one character is compared with one of the program's by its byte, and with another character too. One that takes more than a byte has 256 in that place. In UTF-8 it comes behind every text that is one byte, so `c >= "0" and c <= "9"` holds or not by the numbers alone. Only two characters that both take more are asked as texts.
+**The byte stays known.** A text of one character is compared with one of the program's by its byte, and with another character too. One that takes more than a byte has 256 in that place. In UTF-8 it comes behind every text that is one byte, so `c >= "0" and c <= "9"` holds or not by the numbers alone. Only two characters that both take more are asked as texts. Where ways come together and each brings a character, its byte comes along, so a blank from one way and `s[i]` from the other are still compared by their bytes.
 
 `s[i] += v` is an error, and the read says so. The bytecode has two instructions behind such a read that do nothing. That's how it's known here, and it goes to the runtime.
 
@@ -68,9 +72,9 @@ Section 5: `json` takes a text apart by its characters, and asked the runtime fo
 - `tests/corpus/walk/what-the-runtime-compares.cig`: lists and maps that are alike, that differ, and that hold themselves; texts of every length around eight and sixteen bytes, sorted; and what has no order, caught in a loop. `tests/steps.tsv` says how many steps of it machine code counts.
 - The holders of a constant and of what was in its register are counted after a load.
 - A constant of a function in place is that function's, not the caller's of the same number.
-- A loop goes on with a text of the program: entered with that block it runs to its end, and with another block of the same text it leaves.
+- A loop goes on with a text of the program: entered with that block it runs to its end, and with another block of the same text it leaves. Where the loop alone is machine code, it knows that text too, but not one of two that two ways load, nor one that a turn changes.
 - Characters of one byte and of more, against each other and against texts of none, one and more bytes, equal and in order, each way round: the answer is the runtime's, and it is asked only where both take more than a byte, or one may be longer.
-- A character: each place of texts of 1 to 300 bytes is the row's own text, with one holder more. Texts that nobody has looked at, others than ASCII, no row, a place from the end and past it, and what is added to go to the runtime. `tests/corpus/walk/one-character-of-a-text.cig` has the same for whole programs. A family of random programs (`letters`) takes texts apart that grow, get shorter and get other characters while it does.
+- A character: each place of texts of 1 to 300 bytes is the row's own text, with one holder more. Texts that nobody has looked at, others than ASCII, no row, a place from the end and past it, and what is added to go to the runtime. An audited build holds each byte that the runtime gives to the row. `tests/corpus/walk/one-character-of-a-text.cig` has the same for whole programs. A family of random programs (`letters`) takes texts apart that grow, get shorter and get other characters while it does.
 
 ## What would undo it
 

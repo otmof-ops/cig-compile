@@ -153,6 +153,41 @@ fn a_character_is_held_by_every_place_that_has_it() {
     }
 }
 
+/// The runtime gives a new text for a character of more than a byte, and its register's place
+/// is all that holds it: also where the one in front of it was such a one, and the code has
+/// gone on aside. So a register that gets a copy holds it once the place has another value.
+#[test]
+fn a_new_text_goes_with_its_place() {
+    let row = row();
+    for mode in MODES {
+        let behind = [
+            Instr::asbx(Op::LOADINT, 1, 1),
+            Instr::abc(Op::GETINDEX, 3, 0, 1),
+            Instr::abc(Op::MOV, 1, 3, 0),
+            Instr::asbx(Op::LOADINT, 3, 7),
+            ret(1),
+        ];
+        let m = one_of("éñ", 0, &behind);
+        let (code, rows) = load(&m, Rule::Every, mode);
+        let given = ["é", "ñ"].map(Value::str);
+        let give = |(r, text): (u32, &Value)| (1, Some((r, text.clone())));
+        let mut frame = vec![Value::Null; 4];
+        let mut host = Recording {
+            letters: row.clone(),
+            quick_returns: [2, 3].into_iter().zip(&given).map(give).collect(),
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert!(matches!(stop, Stop::At(_)), "{mode:?}: {stop:?}");
+        assert!(host.quick_returns.is_empty(), "{mode:?}");
+        assert_eq!(frame[1].repr(), given[1].repr(), "{mode:?}");
+        // This test's, and the one register's.
+        assert_eq!(holders(&given[1]), 2, "{mode:?}");
+        drop(frame);
+        assert_eq!(given.each_ref().map(holders), [1, 1], "{mode:?}");
+    }
+}
+
 /// `R2 = R0[i]`, `R3` a text of the program or `R0[j]`, and `R3 = R2 op R3`, or the other way
 /// round.
 fn held_against(text: &str, i: i16, other: Result<&str, i16>, op: Op, turned: bool) -> Module {
@@ -178,10 +213,15 @@ fn held_against(text: &str, i: i16, other: Result<&str, i16>, op: Op, turned: bo
 }
 
 /// What such a function says, and how often the runtime was asked of the two texts. The
-/// characters that aren't in the row are the runtime's to give.
+/// runtime gives both characters: it is the first to look at the text, or finds others than
+/// bytes in it. One that is a byte is its own text for that one.
 fn says(m: &Module, mode: Mode, row: &[Text], given: &[(u8, char)]) -> (bool, usize) {
     let (code, rows) = load(m, Rule::Every, mode);
-    let give = |(r, c): &(u8, char)| (1, Some((u32::from(*r), Value::str(c.to_string()))));
+    let text = |c: &char| match row.get(*c as usize) {
+        Some(own) => Value::Str(Text::clone(own)),
+        None => Value::str(c.to_string()),
+    };
+    let give = |(r, c): &(u8, char)| (1, Some((u32::from(*r), text(c))));
     let mut frame = vec![Value::Null; 4];
     let mut host = Recording {
         letters: row.to_vec(),
@@ -196,10 +236,18 @@ fn says(m: &Module, mode: Mode, row: &[Text], given: &[(u8, char)]) -> (bool, us
         host.quick_returns.is_empty(),
         "{mode:?}: each was asked for"
     );
-    match &frame[3] {
-        Value::Bool(is) => (is.get(), COMPARED.get()),
+    let is = match &frame[3] {
+        Value::Bool(is) => is.get(),
         other => panic!("{mode:?}: {}", other.repr()),
-    }
+    };
+    // Each register that has one of the row's texts holds it, and nobody else does by now.
+    let is_own = |text: &Text| row.iter().any(|own| Text::ptr_eq(own, text));
+    let has_one = |v: &&Value| matches!(v, Value::Str(text) if is_own(text));
+    let held = frame.iter().filter(has_one).count();
+    drop(host);
+    let count: usize = row.iter().map(|own| Text::count(own) - 1).sum();
+    assert_eq!(count, held, "{mode:?}: holders of the row's texts");
+    (is, COMPARED.get())
 }
 
 /// A character is held against one of the program's texts, or against another character, by
@@ -304,5 +352,84 @@ fn a_loop_knows_the_texts_of_the_program_that_it_goes_on_with() {
             }
         }
         assert_eq!(holders(&own), 1, "{mode:?}");
+    }
+}
+
+/// `s = "bats"; n = 0; t = "t"; for i in 0..4 { if s[i] < t { n += 1 } }`, with other
+/// instructions for `t = "t"` and what a turn ends with: the function, and the pc of its loop.
+/// The texts are the constants 3, 0 and 2.
+fn counts_below(front: &[Instr], end: &[Instr]) -> (Module, u32) {
+    let mut instrs = vec![Instr::abx(Op::LOADK, 0, 3), Instr::asbx(Op::LOADINT, 1, 0)];
+    instrs.extend(front);
+    instrs.extend([(3, 0), (4, 4), (5, 1)].map(|(r, n)| Instr::asbx(Op::LOADINT, r, n)));
+    let mut turn = vec![
+        steps(1, 1),
+        Instr::abc(Op::GETINDEX, 7, 0, 6),
+        Instr::abc(Op::LTJ, 7, 2, 1),
+        Instr::asbx(Op::JMP, 0, 1),
+        Instr::abc(Op::ADDK, 1, 1, 1),
+    ];
+    // Enough for the loop to be worth its machine code.
+    turn.extend([Instr::abc(Op::ADDK, 8, 6, 1); 6]);
+    turn.extend(end);
+    let turns = turn.len() as i16 + 1;
+    instrs.push(Instr::asbx(Op::FORPREP, 3, turns));
+    let head = instrs.len() as u32;
+    instrs.extend(turn);
+    instrs.extend([Instr::asbx(Op::FORLOOP, 3, -turns), ret(1)]);
+    let mut f = function(9, 0, instrs);
+    let [t, b, bats] = ["t", "b", "bats"].map(|text| Constant::Str(text.into()));
+    f.constants = vec![t, Constant::Int(1), b, bats];
+    (module(f), head)
+}
+
+/// Where only a loop is machine code, the bytecode runs what stands in front of it, and the
+/// body finds that in the frame. It knows the text there for the program's own if every way to
+/// the loop loads that one, and no turn writes another. Then no character is held against it
+/// but by its byte. The runtime is asked of any other.
+#[test]
+fn a_loop_that_the_vm_enters_knows_what_was_loaded_in_front_of_it() {
+    let row = row();
+    let text = |k| Instr::abx(Op::LOADK, 2, k);
+    let two_roads = [
+        Instr::asbx(Op::TEST, 0, 2),
+        text(0),
+        Instr::asbx(Op::JMP, 0, 1),
+        text(2),
+    ];
+    for mode in MODES {
+        // In front of the loop, at a turn's end, which constant the frame has, how many of
+        // the characters are below, and how often the runtime says so.
+        for (front, end, k, below, asked) in [
+            (&[text(0)][..], &[][..], 0, 3, 0),
+            (&two_roads, &[], 0, 3, 4),
+            (&two_roads, &[], 2, 1, 4),
+            (&[text(0)], &[text(2)], 0, 2, 4),
+        ] {
+            let (m, head) = counts_below(front, end);
+            let said = format!("{mode:?} {front:?} {end:?} {k}");
+            let (code, rows) = load(&m, Rule::Loops, mode);
+            assert_eq!(rows[0].resumes, [head], "{said}: the loop alone");
+            // SAFETY: the constants of what `load` gave last are there for as long as the test
+            // runs, and the function has four.
+            let constant = |k: usize| unsafe { (*constants_at(&rows, 0).add(k)).clone() };
+            let bats = constant(3);
+            assert!(matches!(&bats, Value::Str(text) if Text::is_one_byte(text)));
+            let mut frame = vec![Value::Null; 9];
+            (frame[0], frame[1], frame[2]) = (bats, Value::Int(0), constant(k));
+            (frame[3], frame[4], frame[5]) = (Value::Int(0), Value::Int(4), Value::Int(1));
+            frame[6] = Value::Int(0);
+            let mut host = Recording {
+                letters: row.clone(),
+                ..Recording::default()
+            };
+            COMPARED.set(0);
+            let (stop, ctx) = enter(&code, &rows, head, &mut frame, 100, &mut host);
+            let last = m.main.instrs.len() as u32 - 1;
+            assert_eq!(stop, Stop::At(last), "{said}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+            let found = (frame[1].repr(), COMPARED.get());
+            assert_eq!(found, (below.to_string(), asked), "{said}");
+        }
     }
 }
