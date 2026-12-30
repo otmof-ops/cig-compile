@@ -39,7 +39,8 @@ pub(crate) enum Answer {
     Inline,
     /// No form: the interpreter runs it, in a stretch or with the body
     /// left, on the registers [`crate::types::reads`] and
-    /// [`crate::types::writes`] give for it.
+    /// [`crate::types::writes`] give for it. (Nobody runs a `try.enter` or a
+    /// `try.leave` of a function that is quiet: [`crate::flow::Flow::is_nothing`].)
     Interp,
     /// It makes a frame the VM comes back from at the next pc: that pc
     /// starts a block and is a resume point, and the registers above
@@ -96,6 +97,7 @@ pub(crate) fn answer(op: Op) -> Answer {
         | Op::TESTSET
         | Op::FORPREP
         | Op::FORLOOP
+        | Op::ITERPREP
         | Op::ITERNEXT
         | Op::NEWLIST
         | Op::NEWMAP
@@ -123,7 +125,6 @@ pub(crate) fn answer(op: Op) -> Answer {
         Op::LOADG
         | Op::POW
         | Op::POWK
-        | Op::ITERPREP
         | Op::CELLNEW
         | Op::CELLSET
         | Op::TRY_ENTER

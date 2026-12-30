@@ -1186,8 +1186,10 @@ note: tool.cig is a stage b program: none of its loops would run faster as nativ
   no machine code for, cig's runtime most often runs one instruction
   at a time without its interpreter's loop (a string, a field that
   holds one, a list or a map made, a builtin that calls no function of
-  the script), and the interpreter runs the rest (a `try`, a `burn`, a
-  call).
+  the script), and the interpreter runs the rest (a `burn`, a call, a
+  `try` with a `finally` or with a burn inside). Any other `try` is
+  nothing to run: cig's runtime finds the one that takes an error by
+  where that was raised.
 - **A function's own code, loops or not**, when there is enough
   arithmetic in it to pay for entering it: a helper a hot loop calls.
   A call inside native code no longer ends it: the runtime makes the
