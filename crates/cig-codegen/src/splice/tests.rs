@@ -246,7 +246,27 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [7, 1, 4, 1, 2, 2, 1]);
+    assert_eq!(in_place, [7, 1, 4, 2, 2, 2, 1]);
+}
+
+/// An error in a call in place comes to the `try` around it, with the registers as
+/// they are then, and the table of the function's says where that is.
+#[test]
+fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
+    let calls = [
+        // What the catch finds of its variables, in front of the first call that raises
+        // and behind it.
+        "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\nroll t = 0\nfor i in 0..5 {\n  try {\n    t = t + at([1, 2, 3], i)\n    t = t + at([t], i)\n  } ashtray e {\n    exhale i, t, e.message\n  }\n}\nexhale t\n",
+        // One in another, with a `finally`, and calls in each part of them.
+        "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\npull said(x) {\n  snuff \"said ${x}\"\n}\nfor i in 0..6 {\n  try {\n    try {\n      exhale half(i)\n    } finally {\n      exhale said(i)\n    }\n    exhale half(half(i))\n  } ashtray e {\n    exhale said(e.message), half(4)\n  }\n}\n",
+        // Ways out of one that raise nothing, and an error that nobody catches.
+        "pull known(m, k) {\n  stick v = m[k]\n  if v == null {\n    cough k\n  }\n  snuff v\n}\npull first(m, ks) {\n  for k in ks {\n    try {\n      snuff known(m, k)\n    } ashtray e {\n      if k == \"last\" {\n        break\n      }\n      continue\n    }\n  }\n  snuff known(m, \"none\")\n}\nexhale first({b: 2}, [\"a\", \"b\"])\nexhale first({b: 2}, [\"a\", \"last\", \"b\"])\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(source));
+    }
+    assert_eq!(in_place, [2, 6, 2]);
 }
 
 /// A function that makes functions is written in place where each of them takes
@@ -271,7 +291,7 @@ fn a_function_that_makes_functions_runs_the_same_in_place() {
         in_place.push(same_in_place(source));
     }
     // Two in `uses`, and it with them in the top level; and so on.
-    assert_eq!(in_place, [5, 10, 2, 1]);
+    assert_eq!(in_place, [5, 10, 2, 3]);
     // What the maker itself captured is its own closure's, which a call in
     // place has not: it stays a call, where one that reads the same variable
     // and hands on a value of its own does not.
@@ -366,7 +386,8 @@ fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
     for taken in ["early", "none", "apart"] {
         let source = ways.replace("TAKEN", taken);
         let written = same_through(&source, &["early", "none", "apart"], taken);
-        assert_eq!(written, 2, "both calls of `with`, for {taken}");
+        // And with it in the top level's `try`.
+        assert_eq!(written, 4, "both calls of `with`, for {taken}");
     }
 }
 
@@ -769,7 +790,6 @@ fn what_holds_more_than_registers_is_a_call() {
     assert!(spliced(&module(&long), 0).is_none());
     // And a caller whose own frame does.
     for caller in [
-        "try {\n  exhale f(1)\n} ashtray e {\n  exhale 0\n}\n",
         "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
         "burn {\n  exhale f(1)\n}\n",
     ] {

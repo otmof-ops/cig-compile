@@ -1,0 +1,70 @@
+# `len(m)` of a map is in its block where its keys have a shape. A map of more than 32 keys keeps its
+# entries in a table, one made of data has no shape until somebody asks, and `m.len()` may be a
+# function of the map's own.
+pull made(n) {
+  roll m = {}
+  for i in 0..n { m["k${i}"] = i }
+  snuff m
+}
+
+pull size(x) { snuff len(x) }
+
+pull sum(all) {
+  roll n = 0
+  for x in all { n += len(x) }
+  snuff n
+}
+
+# As a check of a record asks: what kind, which name, how many fields.
+pull is_point(v) {
+  if type_of(v) != "map" { snuff false }
+  if v?.kind != "point" or len(v) != 3 { snuff false }
+  snuff type_of(v?.x) == "int"
+}
+
+pull points(all) {
+  roll n = 0
+  for v in all {
+    if is_point(v) { n += 1 }
+  }
+  snuff n
+}
+
+pull grows(turns) {
+  roll m = {}
+  roll seen = 0
+  for i in 0..turns {
+    m["k${i % 40}"] = i
+    seen += len(m)
+    if i % 50 == 49 {
+      for k in m.keys() { m.remove(k) }
+      seen += len(m) * 1000
+    }
+  }
+  snuff seen
+}
+
+pull own(all) {
+  roll n = 0
+  for m in all { n += m.len() }
+  snuff n
+}
+
+for n in [0, 1, 2, 31, 32, 33, 40, 100] {
+  stick m = made(n)
+  exhale n, size(m), sum([m, m, {}, m]), len(m) == n
+}
+stick point = {kind: "point", x: 1, y: 2}
+exhale points([point, {kind: "point", x: 1}, {kind: "line", x: 1, y: 2}, 3, null, "x", [1, 2, 3], point, {kind: "point", x: 1.5, y: 2}])
+exhale points([point].repeat(500)), grows(400)
+stick data = json.parse("[{}, {\"a\": 1}, {\"a\": 1, \"b\": {\"c\": 2}}, [1, 2], \"text\"]")
+exhale sum(data), size(data[2].b), sum(data.map(pack(x) => x)), sum([data[1], data[2]].repeat(200))
+exhale sum([{a: 1}, [1, 2, 3], "four", {}, "naïve", made(35)].repeat(50))
+exhale own([{len: pack() => 7}, [1, 2], "abc"].repeat(30))
+stick wide = made(33)
+exhale size(wide)
+wide.remove("k5")
+exhale size(wide), size(made(33)), len(wide) + len({kind: "point", x: 1, y: 2, z: 3})
+for x in [5, null, 1.5, true] {
+  try { exhale size(x) } ashtray e { exhale "raised", e.message }
+}

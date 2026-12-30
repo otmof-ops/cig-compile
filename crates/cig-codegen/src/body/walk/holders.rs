@@ -6,6 +6,10 @@
 
 use super::*;
 
+/// How far back the way to a value is followed. Two maps may hold each other, and nobody goes
+/// round for ever.
+const DEEP: usize = 8;
+
 impl Walk<'_> {
     /// Register `r` is about to have another value. If it had a function that runs in
     /// place, what is known of that one's variables goes with it.
@@ -21,8 +25,10 @@ impl Walk<'_> {
     /// that owns memory is lent.
     pub(super) fn set(&mut self, b: &mut Builder, next: u32, r: u32, what: What, likely: Kinds) {
         self.has_another(r);
+        let often = self.is_made(r);
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
+        let waits = reg.has_something();
         *reg = Reg {
             what,
             stored: false,
@@ -31,12 +37,14 @@ impl Walk<'_> {
             by: By::Nobody,
             from: None,
             older,
+            waits,
             counted: false,
+            is_new: false,
         };
         // A script that writes a number over a list has done with the list. What
         // is older than the register's own value waits for its place to be used.
         if owns && was.may_own() && what.is_plain() {
-            self.let_go_of(b, next, r);
+            self.goes_from(b, next, r, often);
         } else if owns {
             self.may_have_to_stay(older);
         }
@@ -77,8 +85,6 @@ impl Walk<'_> {
     /// Whether what register `r` has was reached by way of what lies in `link`, a field of a
     /// map or an item of a list, or lies there itself.
     fn was_reached_by(&self, r: u32, link: (Value, By)) -> bool {
-        // Two maps may hold each other: nobody goes round for ever.
-        const DEEP: usize = 8;
         let mut at = self.block_in(r);
         for _ in 0..DEEP {
             let Some(out) = at.and_then(|at| self.out_of.get(&at.index())) else {
@@ -110,18 +116,47 @@ impl Walk<'_> {
         let due = self.all_lent(next).into_iter();
         let due = due.filter(|r| self.may_go_with(*r, by, of)).collect();
         self.hold(b, at, due);
+        // Another map's field of the same name may be this very one, and then what a register
+        // is lent may have no holder behind this but itself: its place has it from there on.
+        for r in self.all_lent(next) {
+            self.picture.regs[r as usize].owns |= self.may_hang_on(r, by);
+        }
+    }
+
+    /// Whether what register `r` is lent may go with what lies in a place like `by`, of
+    /// whatever list or map: the way to it leads through such a one, or nobody knows all of
+    /// that way. What a register's place has, or what is lent for good, goes with nothing.
+    fn may_hang_on(&self, r: u32, by: By) -> bool {
+        let is_kept = |by: By| matches!(by, By::Always | By::Place(_));
+        if is_kept(by) || is_kept(self.picture.regs[r as usize].by) {
+            return false;
+        }
+        let mut at = self.block_in(r);
+        for _ in 0..DEEP {
+            let Some(block) = at else { return true };
+            let Some((of, through)) = self.out_of.get(&block.index()) else {
+                let mut regs = self.picture.regs.iter();
+                return !regs
+                    .any(|reg| reg.lies() == at || reg.by == By::Always && reg.what.at() == at);
+            };
+            if *through == by {
+                return true;
+            }
+            at = Some(*of);
+        }
+        true
     }
 
     /// Whether what register `r` is lent may go when something goes from a place like `by`,
     /// of the list or map `of` if it is in one: it was lent from there, or it hangs on what
     /// lies there, or nobody knows.
     fn may_go_with(&self, r: u32, by: By, of: Option<Value>) -> bool {
+        if let By::Place(place) = by {
+            return self.picture.may_go_from(place, r);
+        }
         let reg = &self.picture.regs[r as usize];
-        let hangs = match (reg.by, by) {
-            (By::Field(_) | By::Item, By::Place(of)) => {
-                reg.from.is_none() || reg.from == self.picture.regs[of as usize].lies()
-            }
-            (By::Field(_) | By::Item, _) => of.is_some_and(|of| self.was_reached_by(r, (of, by))),
+        let hangs = match reg.by {
+            By::Field(_) | By::Item => of.is_some_and(|of| self.was_reached_by(r, (of, by))),
             _ => false,
         };
         hangs || reg.by == by || reg.by == By::Nobody
@@ -237,7 +272,7 @@ impl Walk<'_> {
     /// Where a value's block is if it has one, and a word that nobody reads where
     /// the count would be if not: on a way aside there is no other way for that,
     /// which would meet the first one behind it.
-    fn owned_or_nothing(&mut self, b: &mut Builder, owns: Value, bits: Value) -> Value {
+    pub(super) fn owned_or_nothing(&mut self, b: &mut Builder, owns: Value, bits: Value) -> Value {
         let ctx = b.use_var(self.ctx);
         let two = b.ins().iconst(types::I64, 2);
         b.ins().store(two, ctx, CTX_LEFT);
@@ -312,7 +347,9 @@ impl Walk<'_> {
             by: By::Nobody,
             from: None,
             older: was.lies(),
+            waits: was.has_something(),
             counted: true,
+            is_new: false,
         };
         if was.owns {
             self.goes_from(b, next, r, true);
@@ -392,6 +429,22 @@ impl Walk<'_> {
         }
     }
 
+    /// The runtime runs `d` in a block that seldom runs, and writes a register's place. What
+    /// another register was lent from there has no holder behind that but the one that it got
+    /// for the time. So it isn't lent again: in `was`, the picture that the code goes on with,
+    /// that register's own place may own something.
+    pub(super) fn keep_what_it_lent(&self, was: &mut Picture, d: &DecodedInstr) {
+        let next = d.pc + d.width;
+        for (r, _) in typed::writes(d).regs {
+            for q in (0..self.g.flow.reg_count).filter(|q| *q != r) {
+                let is_lent = was.regs[q as usize].is_lent() && self.is_live(next, q);
+                if is_lent && was.may_go_from(r, q) {
+                    was.regs[q as usize].owns = true;
+                }
+            }
+        }
+    }
+
     /// The other way round: what [`Walk::settle`] wrote is lent again, as it was in
     /// `was`. A value whose last holder was its place in the frame can't be, and the
     /// body leaves at `pc` ([`Walk::one_less`]).
@@ -463,31 +516,188 @@ impl Walk<'_> {
             return;
         }
         self.hold_what_is_lent(b, (next, next), By::Place(r), None);
+        self.goes(b, r, |w, b| {
+            // It is the last holder of something, and that may hold what was lent.
+            w.meanwhile_held(b, next, &[], |w, b| w.gives_up(b, (r, 1), often));
+        });
+    }
+
+    /// What lies in the register's place goes, in a block that runs: one holder less, or
+    /// what `last` does where there is no other. Nobody asks what it is if the picture
+    /// says so.
+    pub(super) fn goes(
+        &mut self,
+        b: &mut Builder,
+        r: u32,
+        last: impl FnOnce(&mut Self, &mut Builder),
+    ) {
         let frame = b.use_var(self.frame);
-        let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
-        let owns = Self::owns(b, tag);
-        let (aside, last, on) = (b.create_block(), b.create_block(), b.create_block());
-        b.set_cold_block(aside);
-        b.set_cold_block(last);
-        b.ins().brif(owns, aside, on);
-        b.switch_to_block(aside);
-        let at = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
+        let [others, alone, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(alone);
+        let reg = self.picture.regs[r as usize];
+        // What is older than the register's value may be another thing behind a way aside.
+        let known = reg.stored.then_some(reg.what);
+        let at = match known {
+            Some(What::Block(_, at)) => at,
+            known => {
+                let has = b.create_block();
+                let tag = match known {
+                    Some(What::Any(tag, _)) => tag,
+                    _ => b.ins().load(types::I8, frame, Self::slot(r) + TAG),
+                };
+                let owns = Self::owns(b, tag);
+                b.set_cold_block(has);
+                b.set_cold_block(others);
+                b.ins().brif(owns, has, on);
+                b.switch_to_block(has);
+                match known {
+                    Some(What::Any(_, bits)) => bits,
+                    _ => b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD),
+                }
+            }
+        };
         let holders = b.ins().load(types::I64, at, COUNT);
-        let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
-        let others = b.create_block();
-        b.set_cold_block(others);
-        b.ins().brif(alone, last, others);
+        let is_last = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
+        b.ins().brif(is_last, alone, others);
         b.switch_to_block(others);
         let less = b.ins().iadd_imm_s(holders, -1);
         b.ins().store(less, at, COUNT);
         self.is_empty_now(b, r);
         b.ins().jump(on, &[]);
-        // It is the last holder of something, and that may hold what was lent.
-        b.switch_to_block(last);
+        b.switch_to_block(alone);
         self.picture.regs[r as usize].owns = false;
-        self.meanwhile_held(b, next, &[], |w, b| w.gives_up(b, (r, 1), often));
+        last(self, b);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+    }
+
+    /// The call `d` is about to be made, of a function whose registers begin behind `below`.
+    ///
+    /// What is older than a register's own value waits for its place to be used. It doesn't
+    /// for as long as a call takes: the function may make something as large, and there would
+    /// be two of them at a time. The bytecode let go of it where it wrote the register. What
+    /// the call's result takes the place of goes here as well, if the call doesn't read it.
+    ///
+    /// Only where the picture knows of something ([`Reg::has_something`]): a place that may
+    /// own what a run left there seldom does, and asking each at each call takes time.
+    pub(super) fn makes_way(&mut self, b: &mut Builder, d: &DecodedInstr, below: u32) {
+        let reads_it = typed::reads(d, self.g.f).contains(&d.a);
+        for r in 0..below.saturating_add(1).min(self.g.flow.reg_count) {
+            let reg = self.picture.regs[r as usize];
+            if reg.counted || !reg.has_something() {
+                continue;
+            }
+            // What nobody has written over yet a loop's turns leave to each other.
+            let is_older = !reg.stored && reg.what != What::Dead;
+            if r == d.a && !reads_it {
+                self.goes_from(b, d.pc, r, self.is_made(r));
+                self.picture.regs[r as usize] = Reg::DEAD;
+            } else if is_older && !self.picture.may_go_from(r, r) {
+                self.goes_from(b, d.pc, r, false);
+                self.picture.regs[r as usize].older = None;
+            } else if is_older && self.is_live(d.pc, r) {
+                // It may be all that holds the register's own value.
+                self.store(b, d.pc, r);
+            }
+        }
+    }
+
+    /// None of the registers from `from` on has anything in its place after this: a
+    /// function that is called there finds them so. Nobody reads them from `pc` on, but
+    /// they may count for read: a `finally` reads what any way out of its `try` left for
+    /// whoever it goes on to, and that is alive wherever an error leads there.
+    pub(super) fn makes_room(&mut self, b: &mut Builder, pc: u32, from: u32) {
+        let all = from..self.picture.regs.len() as u32;
+        self.lie_empty(b, pc, all.clone().collect());
+        for r in all {
+            self.picture.regs[r as usize] = match self.is_live(pc, r) {
+                true => Reg {
+                    owns: false,
+                    ..Reg::found(Kinds::NULL)
+                },
+                false => Reg::DEAD,
+            };
+        }
+    }
+
+    /// Nothing that owns memory lies in the places of these registers after this, which
+    /// nobody reads from `next` on. Where there is seldom anything one question does for
+    /// all of them.
+    pub(super) fn lie_empty(&mut self, b: &mut Builder, next: u32, regs: Vec<u32>) {
+        let (each, together) = self.asked_together(regs);
+        for r in each {
+            if self.picture.regs[r as usize].owns {
+                self.goes_from(b, next, r, self.is_made(r));
+            }
+        }
+        if together.is_empty() {
+            return;
+        }
+        for r in &together {
+            self.hold_what_is_lent(b, (next, next), By::Place(*r), None);
+        }
+        for r in &together {
+            self.picture.regs[*r as usize].owns = false;
+        }
+        self.where_any_owns(b, &together, |w, b| {
+            // It may be the last holder of something, and that may hold what was lent.
+            w.meanwhile_held(b, next, &[], |w, b| w.give_up(b, &together));
+        });
+    }
+
+    /// Whether what lies in the register's place was made in this function: nobody else has
+    /// it then, as often as not. A loop makes one in each turn, and lets go of it there.
+    pub(super) fn is_made(&self, r: u32) -> bool {
+        let reg = &self.picture.regs[r as usize];
+        let at = match reg.what {
+            What::Block(_, at) | What::Any(_, at) => self.made.contains(&at),
+            _ => reg.is_new,
+        };
+        reg.stored && at
+    }
+
+    /// Of these registers the ones that are asked by themselves what lies in their places,
+    /// and the ones for which one question does: from three on that is less.
+    fn asked_together(&self, regs: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+        let is_seldom = |r: &u32| self.picture.regs[*r as usize].is_seldom_left();
+        let (mut seldom, mut each): (Vec<u32>, Vec<u32>) = regs.into_iter().partition(is_seldom);
+        if seldom.len() < 3 {
+            each.append(&mut seldom);
+        }
+        (each, seldom)
+    }
+
+    /// The function returns, and what it gives has a holder. Nobody reads any of its
+    /// registers again, and none of their places owns anything after this.
+    pub(super) fn leaves_nothing(&mut self, b: &mut Builder) {
+        let regs = (0u32..).zip(&self.picture.regs);
+        let all: Vec<u32> = regs.filter(|(_, reg)| reg.owns).map(|(r, _)| r).collect();
+        if let (Some(first), Some(last), true) = (all.first(), all.last(), b.is_cold()) {
+            // One call for all is the least code. It asks each what it has.
+            self.gives_up(b, (*first, last - first + 1), false);
+        } else {
+            let (each, together) = self.asked_together(all.clone());
+            for r in each {
+                let often = self.is_made(r);
+                self.goes(b, r, |w, b| w.gives_up(b, (r, 1), often));
+            }
+            self.where_any_owns(b, &together, |w, b| w.give_up(b, &together));
+        }
+        for r in all {
+            self.picture.regs[r as usize] = Reg::DEAD;
+        }
+        self.audit_nothing_left(b);
+    }
+
+    /// The runtime lets go of what lies in the places of these registers, in ascending
+    /// order: one call for each run of them, which is the least code.
+    pub(super) fn give_up(&mut self, b: &mut Builder, regs: &[u32]) {
+        let mut left = regs;
+        while let Some(first) = left.first().copied() {
+            let n = (first..).zip(left).take_while(|(r, x)| r == *x).count();
+            self.gives_up(b, (first, n as u32), false);
+            left = left.get(n..).unwrap_or_default();
+        }
     }
 
     /// `goes` lets go of something without a look at the frame, in a block that seldom runs.

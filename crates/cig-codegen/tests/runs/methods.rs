@@ -79,10 +79,8 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             let bodies = Bodies::of(&m, mode, &[0, 1]);
             let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
             let o = object(go.value());
-            // Every other register has something an earlier call left there.
-            let (x, old) = (list_of(ints(&[8])), list_of(vec![]));
-            let own = vec![o.clone(), x.clone(), old.clone()];
-            let mut regs = regs(own, &old);
+            let x = list_of(ints(&[8]));
+            let mut regs = regs(vec![o.clone(), x.clone()]);
             let mut host = knows(pc, &o);
             let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
             assert_eq!(
@@ -94,12 +92,11 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             assert_eq!(regs[2].repr(), gives, "{said}");
             was_left_alone(&host, &said);
             // The caller's registers above the result are what they were, but for
-            // the window's own argument.
+            // the window's own argument. A body made from a picture lets go of that.
             for (r, v) in regs.iter().enumerate().take(OWN).skip(3) {
-                let want = if r == 3 && way == "a window" {
-                    "[8]"
-                } else {
-                    "[]"
+                let want = match r == 3 && way == "a window" && !is_walked(mode) {
+                    true => "[8]",
+                    false => "null",
                 };
                 assert_eq!(v.repr(), want, "{said}: R{r}");
             }
@@ -107,7 +104,6 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
             assert_eq!(regs[OWN].repr(), "null", "{said}");
             assert_eq!(go.holders(), 1, "{said}");
             is_accounted_for(&x, &regs, 0, &said);
-            is_accounted_for(&old, &regs, 0, &said);
             drop((regs, o));
             assert_eq!(go.holders(), 0, "{said}");
         }
@@ -123,7 +119,7 @@ fn a_maps_closure_has_what_it_captured() {
             let kept = list_of(ints(&[9]));
             let mut go = Closure::of(&bodies, 1, vec![words(&kept)]);
             let o = object(go.value());
-            let mut regs = regs(vec![o.clone(), Value::Int(1)], &Value::Null);
+            let mut regs = regs(vec![o.clone(), Value::Int(1)]);
             let mut host = Recording {
                 captured_at: go.variables(),
                 ..knows(pc, &o)
@@ -209,7 +205,7 @@ fn what_is_no_such_call_is_the_runtimes() {
             for (what, bodies, receiver, room, known) in cases {
                 let said = format!("{what}, {way}, {mode:?}");
                 let x = list_of(ints(&[8]));
-                let mut regs = regs(vec![receiver, x], &Value::Null);
+                let mut regs = regs(vec![receiver, x]);
                 let mut host = match known {
                     true => knows(pc, &o),
                     false => Recording::default(),
@@ -264,7 +260,7 @@ fn a_method_of_a_call_in_place_leaves_that_ones_registers_alone() {
         let o = object(go.value());
         let mut its = at_the_call(0, 9);
         its[0] = o.clone();
-        let mut its = regs(its, &Value::Null);
+        let mut its = regs(its);
         let mut host = Recording {
             called_at: 11,
             ..knows(1, &o)
@@ -300,7 +296,7 @@ fn a_method_that_stops_finds_the_arguments_of_the_call_in_place_around_it() {
         ] {
             let mut its = at_the_call(0, 9);
             its[0] = o.clone();
-            let mut its = regs(its, &Value::Null);
+            let mut its = regs(its);
             let mut host = Recording {
                 called_at: 11,
                 again_returns: vec![Stop::At(1)],
@@ -323,6 +319,51 @@ fn a_method_that_stops_finds_the_arguments_of_the_call_in_place_around_it() {
     }
 }
 
+/// The map goes to the register that gets the result, and what the last call gave lies
+/// there. That goes before the function is called.
+#[test]
+fn what_the_last_call_gave_goes_before_a_maps_function_is_called() {
+    // `r = same(x); r = o.go(x); snuff r`, and `go(x) { snuff x + x }`.
+    let go = apart(1, vec![Instr::abc(Op::ADD, 1, 0, 0)], (2, 1));
+    let same = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+    let code = vec![
+        steps(0, 1),
+        copy(3, 1),
+        Instr::abc(Op::CALLF, 2, 1, 0),
+        copy(2, 0),
+        copy(3, 1),
+        Instr::abc(Op::CALLM, 2, 0, 1),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ];
+    let mut main = function(OWN as u32, 2, code);
+    main.constants = vec![Constant::Str("go".into())];
+    main.children = vec![go, same];
+    main.callees = vec![2];
+    let m = module(main);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 1, 1]);
+        let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
+        let o = object(go.value());
+        let x = Value::str("a longer text than fits");
+        let mut regs = regs(vec![o.clone(), x.clone()]);
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((1, Value::str("both"))))],
+            watched: Some(x.clone()),
+            ..knows(5, &o)
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let calls = vec![0, 1, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(6), calls), "{said}");
+        // This test has it twice. The caller has it for the call, and the function where
+        // the runtime reads it.
+        assert_eq!(host.held_at_quick, [4], "{said}");
+        assert_eq!(regs[2].repr(), "\"both\"", "{said}");
+        assert_eq!(go.holders(), 1, "{said}");
+    }
+}
+
 /// One that stops part of the way is the runtime's to go on with: its record says
 /// where it was called, and the caller goes on behind the call.
 #[test]
@@ -337,7 +378,7 @@ fn a_method_that_stops_part_way_is_carried_on() {
         let mut go = Closure::of(&bodies, 1, vec![words(&Value::Null)]);
         let o = object(go.value());
         let x = list_of(ints(&[8]));
-        let mut regs = regs(vec![o.clone(), x.clone()], &Value::Null);
+        let mut regs = regs(vec![o.clone(), x.clone()]);
         let mut host = Recording {
             again_returns: vec![Stop::At(1)],
             carry_returns: vec![(Stop::At(pc + 1), Some((2, Value::Int(5))))],

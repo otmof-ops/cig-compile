@@ -1,0 +1,124 @@
+# Variables that a function shares with one inside it. The register of such a variable has a cell, and whatever names it is the runtime's. Everything around it is machine code that must neither
+# write that register's place nor let go of what lies there.
+roll total = 0
+roll seen = []
+pull add(x) { total += x; seen.push(x) }
+for i in 0..60 {
+  add(i)
+  if total % 7 == 3 { total -= 1 }
+  if i == 30 { seen = [total] }
+}
+exhale total, len(seen), seen[0], seen[29]
+
+# Written by a function between two reads, by its name and through a value, and by the loop itself.
+pull between(n) {
+  roll k = 1
+  stick more = pack(by) { k += by; snuff k }
+  stick see = pack() => k
+  roll all = 0
+  for i in 0..n {
+    stick was = k
+    stick now = more(i % 3)
+    if now != k { all += 1000 }
+    if k - was != i % 3 { all += 100000 }
+    k = k % 50
+    all += see()
+  }
+  snuff [all, k]
+}
+exhale between(80)
+
+# One kind after another in the same variable: numbers, texts, lists, maps and functions.
+pull kinds(n) {
+  roll v = null
+  stick put = pack(x) { v = x }
+  stick get = pack() => v
+  roll said = 0
+  for i in 0..n {
+    if i % 6 == 0 { put(i) } else if i % 6 == 1 { put([i, [i]]) } else if i % 6 == 2 { v = "text ${i}" } else if i % 6 == 3 { v = {a: i, b: v} } else if i % 6 == 4 { v = i / 2 } else { v = put }
+    stick now = get()
+    if type_of(now) != type_of(v) { said += 1000 }
+    if type_of(v) == "list" { said += len(v); v.push(i) } else if type_of(v) == "map" { said += v.a; v.a = 1 } else if type_of(v) == "string" { said += len(v) }
+  }
+  snuff [said, type_of(v)]
+}
+exhale kinds(60)
+
+# A variable that each turn makes anew, kept by a function that outlives the turn and the call.
+pull counters(n) {
+  roll all = []
+  for i in 0..n {
+    roll own = i * 10
+    all.push(pack() { own += 1; snuff own })
+    if i % 2 == 0 { own += 5 }
+  }
+  snuff all
+}
+stick fs = counters(9)
+roll sum = 0
+for turn in 0..5 { for f in fs { sum += f() } }
+exhale sum, fs[0](), fs[1](), fs[8]()
+
+# Two functions on one variable that nobody else has any more, and an object of such functions.
+pull stack() {
+  roll items = []
+  roll most = 0
+  snuff {
+    push: pack(x) { items.push(x); if len(items) > most { most = len(items) }; snuff len(items) },
+    pop: pack() { if len(items) == 0 { snuff null }; snuff items.pop() },
+    most: pack() => most,
+  }
+}
+stick s = stack()
+for i in 0..40 {
+  s.push([i])
+  if i % 3 == 2 { s.pop() }
+}
+exhale s.most(), s.pop(), s.pop()[0]
+
+# It goes into calls, comes back from them, and counts a loop that is left early.
+pull twice(x) { snuff x * 2 }
+pull given(n) {
+  roll k = 1
+  stick see = pack() => k
+  roll turns = 0
+  while k < n {
+    k = twice(k)
+    turns += 1
+    if see() > 500 { break }
+  }
+  stick l = [k, see(), {k: k}]
+  snuff [turns, l, "${k} and ${see()}", twice(k) - k]
+}
+exhale given(100), given(100000)
+
+# In a call that calls itself each has one of its own.
+pull down(n) {
+  roll own = n
+  stick see = pack() { own += 1; snuff own }
+  if n == 0 { snuff [see()] }
+  stick under = down(n - 1)
+  under.push(see() + own)
+  snuff under
+}
+exhale down(6)
+
+# An error while one is written, caught in the function and outside of it.
+pull risky(n) {
+  roll k = 0
+  stick up = pack(by) { k += 1; if by == 3 { cough "at ${k}" }; k += by; snuff k }
+  roll said = []
+  for i in 0..n {
+    try { k += up(i % 5) } ashtray e { said.push(e.message); k -= 1 }
+    if k > 2000 { k = 0 }
+  }
+  snuff [k, len(said), said[0], up(0)]
+}
+exhale risky(40)
+pull fails(l) {
+  roll at = 0
+  stick see = pack() => at
+  for i in 0..9 { at = i; if l[i] == null { exhale see() } }
+  snuff at
+}
+try { exhale fails([1, 2, null]) } ashtray e { exhale e.message, e.line }
