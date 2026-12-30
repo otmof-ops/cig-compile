@@ -355,9 +355,9 @@ impl Walk<'_> {
     }
 
     /// Whether register `r` may carry a cell: a variable that the function shares with one
-    /// inside it. The interpreter runs whatever names such a register, and knows whether the
-    /// value lies in its place or in the cell. So for machine code there is something in the
-    /// place all through the function that it never looks at, writes or lets go of.
+    /// inside it. The value lies in the cell, and is read and written there
+    /// ([`Walk::ask_cell`]). Whatever lies in the register's place is older, and for machine
+    /// code it's there all through the function: never looked at, written or let go of.
     pub(super) fn is_shared(&self, r: u32) -> bool {
         self.g.flow.cells.contains(&r)
     }

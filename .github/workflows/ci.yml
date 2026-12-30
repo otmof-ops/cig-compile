@@ -357,7 +357,7 @@ jobs:
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_MIXED_RANDOM=1:25 ;;
-            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 ;;
+            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -366,7 +366,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -401,8 +401,12 @@ jobs:
           # On macOS one more build of each stage c program and not two: the machine code is
           # byte for byte what Linux's is (cig-script's decision 0024), so what is asked there is
           # whether that system loads and runs it, and the Macs are the slowest of the machines.
+          # On Linux one build more, with the bodies and the ways in that a program gets as it
+          # ships: with a body for every function the runtime may come into any loop, and what it
+          # brings has holders of its own, so a loop's head never knows enough there to be wrong.
           bodies=every-checked,every
           if [ "$RUNNER_OS" = macOS ]; then bodies=every-checked; fi
+          if [ "$RUNNER_OS" = Linux ]; then bodies=every-checked,every,loops; fi
           # Which of the warmed way's rows this leg runs (the table above the job). Unset, the
           # suite runs all of them wherever native code loads, which is what the Linux legs do.
           # `warmed_floor` is how many scripts have to load native code in a warmed run here.
@@ -480,7 +484,7 @@ jobs:
           cargo test --release --features fence-heap --test differential --no-run
           if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
           DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
-          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 \
+          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 \
             cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
           # A filter that matched nothing would pass: count the programs that were compared.
           compared() { # LOG LEAST
@@ -490,7 +494,7 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n programs were compared, and at least $2 should be ($1)"; exit 1; }
           }
           compared fenced-corpus.log 180
-          compared fenced-random.log 120
+          compared fenced-random.log 320
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.
