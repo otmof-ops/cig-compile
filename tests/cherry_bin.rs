@@ -900,11 +900,11 @@ fn the_answer_is_the_same_with_any_number_of_threads() {
 }
 
 /// A script whose bodies, one for every function, are longer than a
-/// pipe holds: sixteen functions, each a loop of twenty-four statements.
+/// pipe holds: thirty-two functions, each a loop of twenty-four statements.
 #[cfg(unix)]
 fn long_script() -> String {
     let mut source = String::new();
-    for f in 0..16 {
+    for f in 0..32 {
         source.push_str(&format!(
             "pull sum{f}(n) {{\n  roll t = 0\n  for i in 0..n {{\n"
         ));
