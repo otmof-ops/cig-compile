@@ -1,0 +1,66 @@
+# A function that gives its own name as a value, or the name of one that is written further down, reads a variable of the
+# function around it. The caller's register for that variable has a cell, and what lies in the register's place is older.
+# A call in place finds its function in the cell. So does a frame of it when machine code is left in the middle.
+
+pull names(i, l) {
+  roll all = []
+  all.push({a: i, l: l})
+  all.push({a: i, l: l, f: names})
+  all.push([i, names, l])
+  if i % 3 == 2 { all.push(names(i - 1, [l])) }
+  snuff all
+}
+for i in 0..8 {
+  stick l = ["l", i]
+  stick all = names(i, l)
+  exhale len(all), all[1].f == names, all, l
+}
+
+# Two that name each other. The first one's variable for the second is there before that is.
+pull even(n, seen) {
+  seen.push([n, odd])
+  if n == 0 { snuff "even" }
+  snuff odd(n - 1, seen)
+}
+pull odd(n, seen) {
+  seen.push({n: n, f: even})
+  if n == 0 { snuff "odd" }
+  snuff even(n - 1, seen)
+}
+for n in 0..6 {
+  stick seen = []
+  stick is = even(n, seen)
+  exhale is, odd(n, seen), len(seen), seen[0][1] == odd
+}
+
+# In a function that is called again and again, and has them anew each time. One of them raises in the middle.
+pull made(n) {
+  pull step(k, kept) {
+    stick own = {k: k, kept: len(kept), next: step}
+    if k > n { cough "past ${n}: ${len(kept)}" }
+    kept.push(own.k)
+    snuff own.next
+  }
+  roll all = []
+  roll kept = []
+  for i in 0..n + 3 {
+    try { all.push(step(i, kept) == step) } ashtray e { all.push(e.message) }
+  }
+  snuff [all, kept]
+}
+for n in 0..5 { exhale made(n) }
+
+# Arguments out of such variables, and a function that writes them.
+roll top = 1
+roll text = "t"
+pull counts(l, x, y) {
+  top += 1
+  stick more = {l: l[0], x: x, f: counts}
+  text = "${y}-${more.x}"
+  snuff [more.l, x, y, top, more.f == counts]
+}
+for i in 0..7 {
+  stick was = counts([i], top, text)
+  exhale was, top, text
+  if i == 4 { top = 0.5; text = [text] }
+}

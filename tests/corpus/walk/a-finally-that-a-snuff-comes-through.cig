@@ -1,0 +1,58 @@
+# A `finally` with a function in it is one block for every way out, and each goes on behind it where it came from.
+# What a `snuff` gives back waits in the frame meanwhile, on that way alone.
+
+stick z = {n: 0, one: 1}
+
+pull mark(n) { z.n += n }
+
+# Every way out is a `snuff`, so nobody gets to the loop behind it. There's code for that loop all the same.
+pull all_give_back(big, n) {
+  roll e = [n]
+  try { snuff e } finally { z.one = [z.n].map(pack(v) => v + n)[0] }
+  try { for i in 0..n { big.l[0] = big.n } } ashtray f { exhale f.message }
+}
+
+# One of them is. The others go on, and what it would have given back isn't there for them.
+pull one_gives_back(big, n) {
+  roll c = "c${n}"
+  roll e = [n, c]
+  try {
+    if n % 3 == 0 { snuff e }
+    if n % 7 == 5 { cough "five ${n}" }
+    c = c + "."
+  } finally {
+    z.one = [z.n].map(pack(v) => v + n)[0]
+    mark(z.one % 5)
+  }
+  try {
+    for i in 0..4 {
+      big.l[i % 2] = c
+      c = big.l[(i + 1) % 2]
+    }
+  } ashtray f { exhale f.message }
+  snuff [c, big.l, z.one]
+}
+
+# In a loop, with a `continue` and a `break` through it as well, and a list of the turn's own to give back.
+pull in_a_loop(xs, n) {
+  roll said = []
+  for i in 0..n {
+    stick x = xs[i % len(xs)]
+    roll own = ["own", i]
+    try {
+      if x == 2 { continue }
+      if x == 5 { break }
+      if x == 9 { snuff own }
+      said.push(own)
+    } finally { said.push([i].map(pack(v) => v * 2)[0]) }
+  }
+  for i in 0..n { said.push(len(said)) }
+  snuff said
+}
+
+for i in 0..80 {
+  roll all = [all_give_back({l: [1, 2], n: 4}, i)]
+  try { all.push(one_gives_back({l: ["a", "b"], n: 4}, i)) } ashtray e { all.push(e.message) }
+  all.push(in_a_loop([1, 2, 3, i % 10], i % 9))
+  if i % 7 < 3 { exhale i, all, z }
+}

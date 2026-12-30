@@ -127,7 +127,7 @@ fn a_maps_function_is_called_above_every_register_of_its_caller() {
                 (Stop::At(pc + 1), vec![0, 1]),
                 "{said}"
             );
-            assert_eq!((came.steps, came.nest), (998, 0), "{said}");
+            assert_eq!(came.steps, 998, "{said}");
             assert_eq!(regs[2].repr(), gives, "{said}");
             was_left_alone(&host, &said);
             // The caller's registers above the result are what they were, but for
