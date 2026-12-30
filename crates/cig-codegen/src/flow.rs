@@ -174,6 +174,11 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Whether a `finally` begins at `pc`.
+    pub(crate) fn begins_a_finally(&self, pc: u32) -> bool {
+        self.handler_entries.iter().any(|h| h.finally_pc == pc)
+    }
+
     /// Whether the function has a `finally`. Where one goes on to when it is through is none
     /// of [`Flow::succs`] ([`crate::finally`]).
     pub(crate) fn has_a_finally(&self) -> bool {

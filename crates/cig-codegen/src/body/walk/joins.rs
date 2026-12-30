@@ -62,6 +62,14 @@ impl Walk<'_> {
             }
             let all = || own.iter().map(|way| way.picture.regs[r as usize]);
             let first = own[0].picture.regs[r as usize];
+            // What only lies in its place for one of those who come into a `finally` may be
+            // nothing that anybody reads there ([`Walk::was_run`]).
+            let is_unseen = |way: &Way| way.picture.regs[r as usize].what == What::Unseen;
+            let begins = self.g.flow.begins_a_finally(pc) && ways.iter().any(is_unseen);
+            if begins && self.is_live(pc, r) {
+                regs.push((Reg::found(self.starts(pc, r)), Kept::Frame));
+                continue;
+            }
             let is_written = writes.contains_key(&r);
             let written = writes.get(&r).copied().unwrap_or_default();
             let likely = self.meets(pc, r, &own, written);

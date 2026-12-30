@@ -806,6 +806,34 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
     }
 }
 
+/// What a `snuff` leaves for behind a `finally` is nobody's in the loop in front, where a
+/// call lies over the register that it's put in. An error in the second `try` comes to its
+/// `finally` as well, and goes on behind nobody.
+#[test]
+fn what_is_returned_through_a_finally_is_not_alive_in_front_of_its_try() {
+    let src = r#"
+pull shown(v) {
+  stick s = str(v)
+  if len(s) > 60 { snuff [len(s), s.slice(0, 40)] }
+  snuff s
+}
+pull work(l, n) {
+  roll t = 0
+  for i in 0..n { try { t += l[i] } finally { exhale t, shown(i) } }
+  try { stick all = [t, l]; snuff all } finally { exhale "end" }
+}
+exhale work([1, 2, 3], 3)
+"#;
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let mode = cig_codegen::Mode::WalkedAudited;
+    let rule = cig_codegen::Rule::Every;
+    let made = cig_codegen::script_section(&lowered, Arch::X86_64, rule, mode);
+    let made = made.unwrap_or_else(|why| panic!("{why}"));
+    let (compiled, why) = body_of(&made, src, "work");
+    assert!(compiled, "{why}");
+}
+
 /// A script whose top level calls `work`, a function of `statements`
 /// adds on its argument, in a loop.
 fn straight(statements: usize) -> String {

@@ -125,3 +125,29 @@ pull lost(n) {
   snuff k
 }
 for n in [1, 3] { try { exhale lost(n) } ashtray e { exhale e.message, e.line, e.kind } }
+
+# What a `snuff` leaves for behind a `finally` is nobody's in the loop in front, where a call lies over the register that it's put in.
+pull shown(v) {
+  stick s = str(v)
+  if len(s) > 60 { snuff [len(s), s.slice(0, 40)] }
+  snuff s
+}
+pull kept_for_the_end(l, n) {
+  roll t = 0
+  for i in 0..n { try { t += l[i] } finally { exhale t, shown(i) } }
+  try { stick all = [t, l]; snuff all } finally { exhale "end" }
+}
+exhale kept_for_the_end([1, 2, 3], 3)
+
+# What a catch wrote in front of an error of its own is there for the `finally`, and nobody else reads it.
+pull raised_twice(xs, n) {
+  roll got = 0
+  for i in 0..n {
+    try {
+      roll mine = 0
+      try { got += half(xs[i % xs.len()]) } ashtray e { mine = i * 3; cough "again" } finally { got += mine }
+    } ashtray e { got += 1 }
+  }
+  snuff got
+}
+exhale raised_twice([2, 3, 4, 5], 90)

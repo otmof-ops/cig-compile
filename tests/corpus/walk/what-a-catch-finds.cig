@@ -491,3 +491,14 @@ pull nothing_to_walk(xs, n) {
   snuff [x, r, got, said]
 }
 exhale nothing_to_walk([[1], 7, [2, 3]], 75)
+# The name that a type is held against is another one where an error was caught.
+pull named(xs, n) {
+  roll got = 0
+  for i in 0..n {
+    roll name = "int"
+    try { got += 7 - xs[i % 5] } ashtray e { name = "str" }
+    if type_of(xs[i % 5]) == name { got += 1000 }
+  }
+  snuff got
+}
+exhale named([1, "b", 3, 1.5, 5], 75)

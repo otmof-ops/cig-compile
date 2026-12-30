@@ -30,19 +30,32 @@ enum Part {
 /// The ways in and out of the `finally`s of a function.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub(crate) struct Finallys {
-    /// Where a `try.leave` goes on to that leads into a `finally` or stands at the end of
-    /// one. Any other goes on to the next instruction.
-    pub(crate) leaves: BTreeMap<u32, Vec<u32>>,
+    /// Where each of them begins. The others say by its place here which one they mean.
+    pub(crate) all: Vec<u32>,
+    /// A `try.leave` that leads into a `finally`: into which, and where that goes on for it.
+    /// Any other goes on to the next instruction, or stands at the end of one.
+    pub(crate) into: BTreeMap<u32, (usize, u32)>,
+    /// A `try.leave` at the end of a `finally`: of which, and where it goes on for all who
+    /// came into it by a `try.leave`.
+    pub(crate) ends: BTreeMap<u32, (usize, Vec<u32>)>,
     /// The `finally`s that an error at an instruction may come to. The script may be asked to
     /// end there (`exit`), which no catch takes, so those of a `try` with a catch are among
     /// them.
-    pub(crate) by_error: BTreeMap<u32, Vec<u32>>,
+    pub(crate) by_error: BTreeMap<u32, Vec<usize>>,
 }
 
 /// The ways of the `finally`s in `code`. `None` where a way comes to an instruction with other
 /// tries open than another way does, which the lowering doesn't write.
 pub(crate) fn finallys(code: &[Option<DecodedInstr>], flow: &Flow) -> Option<Finallys> {
     let mut all = Finallys::default();
+    // Which one each handler has.
+    let mut which: Vec<Option<usize>> = Vec::new();
+    for h in &flow.handler_entries {
+        let has = h.finally_pc != RESERVED_U32;
+        which.push(has.then_some(all.all.len()));
+        all.all.extend(has.then_some(h.finally_pc));
+    }
+    let which = |h: u32| which.get(h as usize).copied().flatten();
     // The tries that are open at each instruction, the innermost last, by their handlers.
     let mut open: BTreeMap<u32, Vec<(u32, Part)>> = BTreeMap::new();
     // Behind the leaves that lead into each `finally`, and the ones at its end.
@@ -81,15 +94,14 @@ pub(crate) fn finallys(code: &[Option<DecodedInstr>], flow: &Flow) -> Option<Fin
             Op::TRY_LEAVE => {
                 let mut now = now;
                 let (h, part) = now.pop()?;
-                let last = flow.handler_entries.get(h as usize)?.finally_pc;
                 match part {
                     // One that is left by a `break` of its own leads into nothing.
                     Part::Finally if d.a == 0 => ends.push((pc, h)),
                     Part::Finally => ways.push((next, now)),
                     _ => {
-                        if d.a == 0 && last != RESERVED_U32 {
+                        if let Some(which) = which(h).filter(|_| d.a == 0) {
                             behind.entry(h).or_default().insert(next);
-                            all.leaves.insert(pc, vec![last]);
+                            all.into.insert(pc, (which, next));
                         }
                         ways.push((next, now));
                     }
@@ -105,13 +117,11 @@ pub(crate) fn finallys(code: &[Option<DecodedInstr>], flow: &Flow) -> Option<Fin
     }
     for (pc, h) in ends {
         let to = behind.get(&h).into_iter().flatten().copied();
-        all.leaves.insert(pc, to.collect());
+        all.ends.insert(pc, (which(h)?, to.collect()));
     }
     for (pc, now) in open {
-        let of = |h: u32| flow.handler_entries.get(h as usize).map(|h| h.finally_pc);
         let around = now.iter().filter(|(_, part)| *part != Part::Finally);
-        let to = around.filter_map(|(h, _)| of(*h).filter(|pc| *pc != RESERVED_U32));
-        let to: Vec<u32> = to.collect();
+        let to: Vec<usize> = around.filter_map(|(h, _)| which(*h)).collect();
         if !to.is_empty() {
             all.by_error.insert(pc, to);
         }
@@ -149,9 +159,13 @@ mod tests {
             d => d.op.mnemonic().to_string(),
         };
         let leaves = code.iter().flatten().filter(|d| d.op == Op::TRY_LEAVE);
-        let to = leaves.map(|d| match all.leaves.get(&d.pc) {
-            None => "on".to_string(),
-            Some(to) => to.iter().map(name).collect::<Vec<_>>().join(", "),
+        let to = leaves.map(|d| match (all.into.get(&d.pc), all.ends.get(&d.pc)) {
+            (Some((which, behind)), _) => {
+                assert_eq!(*behind, d.pc + d.width);
+                name(&all.all[*which])
+            }
+            (None, Some((_, to))) => to.iter().map(name).collect::<Vec<_>>().join(", "),
+            (None, None) => "on".to_string(),
         });
         to.collect()
     }
@@ -193,12 +207,12 @@ mod tests {
         );
         let all = of(&f).expect("the lowering's tries");
         let (_, code) = decode_table(&f.instrs).expect("decodes");
-        let last = f.handlers[0].finally_pc;
+        assert_eq!(all.all, [f.handlers[0].finally_pc], "one has one");
         let said = code.iter().flatten().filter(|d| d.op == Op::EXHALE);
         let said: Vec<bool> = said.map(|d| all.by_error.contains_key(&d.pc)).collect();
         // From the inner `try` and from its catch, and not from the `finally` itself.
         assert_eq!(said, [true, true, false]);
-        assert!(all.by_error.values().all(|to| *to == [last]));
+        assert!(all.by_error.values().all(|to| *to == [0]));
         let within = "try { exhale 1 } ashtray e { exhale 2 } finally { exhale 3 }";
         let f = lowered(within);
         let to = of(&f).expect("the lowering's tries").by_error;

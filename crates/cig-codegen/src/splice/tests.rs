@@ -9,7 +9,7 @@
 use super::*;
 use cigscript::burn::{Kernel, Mode};
 use cigscript::cig_bytecode::instr::decode;
-use cigscript::cig_bytecode::module::{Constant, FuncKind, Module};
+use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, Module};
 use cigscript::cig_bytecode::{parse_module, verify_module};
 use cigscript::interp::Interp;
 use std::cell::RefCell;
@@ -550,13 +550,9 @@ fn lent(one: &Spliced) -> Vec<(u32, u32)> {
     lent.into_iter().collect()
 }
 
-/// An argument is read where the caller has it for as long as that holds what
-/// the call would have. The lowering writes no call of the last three kinds,
-/// and a module may.
-#[test]
-fn an_argument_is_lent_while_the_caller_keeps_its_value() {
-    // `f(x) { t = 7; snuff x + t }`, with `t` in its last register.
-    let f = BcFunction {
+/// `f(x) { t = 7; snuff x + t }`, with `t` in its last register.
+fn seven_more() -> BcFunction {
+    BcFunction {
         name: "f".into(),
         reg_count: 4,
         arity: 1,
@@ -566,7 +562,14 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
             Instr::abc(Op::RET, 1, 0, 0),
         ],
         ..empty()
-    };
+    }
+}
+
+/// An argument is read where the caller has it for as long as that holds what
+/// the call would have. The lowering writes no call of the last three kinds,
+/// and a module may.
+#[test]
+fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     // `R1 = 5`, then `R3 = f(R4)`: its registers are `R4` to `R7`.
     let is_five = Instr::asbx(Op::LOADINT, 1, 5);
     let copied = Instr::abc(Op::MOV, 4, 1, 0);
@@ -590,7 +593,7 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
             reg_count: 8,
             instrs,
             callees: vec![1],
-            children: vec![f.clone()],
+            children: vec![seven_more()],
             ..empty()
         };
         let module = Module {
@@ -611,6 +614,51 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
         };
         assert_eq!(run(&changed), want);
     }
+}
+
+/// An error comes in behind the copy of an argument, and there the register has something
+/// else. The lowering writes no such `try`, and a module may.
+#[test]
+fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
+    // `R3 = f(R4)`, where `R4` is 5 or, behind the error, still 8.
+    let main = BcFunction {
+        reg_count: 8,
+        instrs: vec![
+            Instr::asbx(Op::LOADINT, 1, 5),
+            Instr::asbx(Op::LOADINT, 4, 8),
+            Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+            Instr::abc(Op::SUB, 2, 1, 0), // `5 - null`
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::abc(Op::CALLF, 3, 1, 0), // the catch
+            Instr::abc(Op::EXHALE, 3, 1, 0),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ],
+        handlers: vec![HandlerEntry {
+            pc_start: 3,
+            pc_end: 5,
+            handler_pc: 6,
+            catch_reg: 2,
+            finally_pc: RESERVED_U32,
+        }],
+        callees: vec![1],
+        children: vec![seven_more()],
+        ..empty()
+    };
+    let module = Module {
+        source_name: String::new(),
+        main,
+    };
+    let want = run(&module);
+    assert_eq!(want.0.trim(), "15");
+    let one = spliced(&module, 0).expect("a call in place");
+    assert_eq!(lent(&one), []);
+    let mut changed = module.clone();
+    changed.main = BcFunction {
+        children: module.main.children.clone(),
+        ..one.f
+    };
+    assert_eq!(run(&changed), want);
 }
 
 /// A range names its registers by the first one: none of them can be read

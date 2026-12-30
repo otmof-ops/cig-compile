@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::flow;
     use cigscript::cig_bytecode::instr::{decode_table, Instr};
-    use cigscript::cig_bytecode::module::{FuncKind, Module, SpanBase};
+    use cigscript::cig_bytecode::module::{FuncKind, HandlerEntry, Module, SpanBase, RESERVED_U32};
     use cigscript::value::Value;
 
     fn module(text: &str) -> Module {
@@ -608,6 +608,37 @@ exhale f(1.5)
         // Two names, or a constant that is no text on one way: no check.
         assert_eq!(found(&two_ways(0, 1)), []);
         assert_eq!(found(&two_ways(0, 2)), []);
+    }
+
+    /// A `loadk` where an error is caught comes to whatever stands behind the `try`.
+    #[test]
+    fn a_register_holds_another_text_where_a_catch_loads_one() {
+        // 0 loadk R2, "int"; 1 add R1, R1, R0, which may raise; 2 jmp -> 4;
+        // 3 loadk R2, caught; 4 callb.l R3, type_of, [R0]; 5 eqj R3, R2 -> 7;
+        // 6 ret R1; 7 ret R0
+        let caught = |k: u16| {
+            let instrs = vec![
+                Instr::abx(Op::LOADK, 2, 0),
+                Instr::abc(Op::ADD, 1, 1, 0),
+                Instr::asbx(Op::JMP, 0, 1),
+                Instr::abx(Op::LOADK, 2, k),
+                Instr::abc(Op::CALLB_L, 3, type_of(), 0),
+                Instr::abc(Op::EQJ, 3, 2, 1),
+                Instr::abc(Op::RET, 1, 0, 0),
+                Instr::abc(Op::RET, 0, 0, 0),
+            ];
+            let mut f = function(instrs, Operand::Reg(0));
+            f.handlers = vec![HandlerEntry {
+                pc_start: 1,
+                pc_end: 2,
+                handler_pc: 3,
+                catch_reg: 4,
+                finally_pc: RESERVED_U32,
+            }];
+            f
+        };
+        assert_eq!(found(&caught(0)), [(5, TagSet::INT)]);
+        assert_eq!(found(&caught(1)), []);
     }
 
     /// The name is the check's alone: one that is read after the comparison
