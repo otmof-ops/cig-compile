@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// How many texts of the program are read where a function begins, at the most.
+const MOST_READ: usize = 32;
+
 impl Walk<'_> {
     /// What register `r` holds.
     pub(super) fn what(&self, r: u32) -> Made<What> {
@@ -113,9 +116,91 @@ impl Walk<'_> {
         }
     }
 
+    /// The texts of the program that a loop goes on with are read there too, so the loop
+    /// knows each for what it is, and a comparison with one has its bytes in the code. The
+    /// bytecode loads them in front of the loop. Of more than [`MOST_READ`] the others are
+    /// texts like any in the loops: whoever calls the function pays for each that is read.
+    pub(super) fn read_texts(&mut self, b: &mut Builder) -> Made<()> {
+        let loads = self.g.code.iter().flatten();
+        let loads = loads.filter(|d| d.op == Op::LOADK).filter(|d| {
+            let text = texts::known_text(self.g.f, Some(d.b_u));
+            text.is_some_and(texts::is_in_the_code)
+        });
+        let loads: Vec<(u32, u32, u32)> = loads.map(|d| (d.pc, d.a, d.b_u)).collect();
+        if loads.is_empty() {
+            return Ok(());
+        }
+        // Where each loop begins and ends, what it writes in a turn, and from which register
+        // on it writes them all.
+        let starts: BTreeSet<u32> = self.loops.iter().map(|(start, _)| *start).collect();
+        let turns = starts.into_iter().map(|start| {
+            let (mut own, mut above) = (BTreeSet::new(), u32::MAX);
+            for its in self.turn(start).map(typed::writes) {
+                own.extend(its.regs.iter().map(|(r, _)| *r));
+                above = above.min(its.above.unwrap_or(u32::MAX));
+            }
+            (start..self.loop_end(start), own, above)
+        });
+        let turns: Vec<(std::ops::Range<u32>, BTreeSet<u32>, u32)> = turns.collect();
+        let goes_on = |(pc, r, _): &&(u32, u32, u32)| {
+            turns.iter().any(|(own, writes, above)| {
+                let writes = r >= above || writes.contains(r);
+                !own.contains(pc) && self.is_live(own.start, *r) && !writes
+            })
+        };
+        let all: BTreeSet<u32> = loads.iter().filter(goes_on).map(|(.., k)| *k).collect();
+        for k in all.into_iter().take(MOST_READ) {
+            if let What::Block(_, text) = self.konst(b, k)? {
+                self.read.insert(k, text);
+            }
+        }
+        Ok(())
+    }
+
+    /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
+    pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
+        let all = || loaded::loaded(self.g.code, self.g.flow);
+        let all = self.loaded.get_or_insert_with(all);
+        all.get(&head).cloned().unwrap_or_default()
+    }
+
+    /// The value of `loaded`, if it was made where the function begins: every number, and the
+    /// texts that a loop goes on with ([`Walk::read_texts`]).
+    pub(super) fn made_before(&mut self, loaded: Loaded) -> Option<What> {
+        let number = |w: &Self, tag: u8, bits: u64| w.everywhere.get(&(tag, bits)).copied();
+        let constant = match loaded {
+            Loaded::Null => return Some(What::Null),
+            Loaded::Bool(is) => Constant::Bool(is),
+            Loaded::Int(n) => Constant::Int(n),
+            Loaded::Constant(k) => match self.g.f.constants.get(k as usize)? {
+                Constant::Str(_) => return Some(What::Block(value::STR, *self.read.get(&k)?)),
+                number => number.clone(),
+            },
+        };
+        match constant {
+            Constant::Int(n) => {
+                let v = number(self, value::INT, n as u64)?;
+                self.constants.insert(v.index(), n);
+                Some(What::Int(v))
+            }
+            Constant::Bool(is) => {
+                let v = number(self, value::BOOL, u64::from(is))?;
+                self.others.insert(v.index(), u64::from(is));
+                Some(What::Bool(v))
+            }
+            Constant::Float(n) => {
+                let v = number(self, value::FLOAT, n.to_bits())?;
+                self.others.insert(v.index(), n.to_bits());
+                Some(What::Float(v))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `v` is a constant that is made where the function begins.
     pub(super) fn is_everywhere(&self, v: Value) -> bool {
-        self.everywhere.values().any(|made| *made == v)
+        let mut all = self.everywhere.values().chain(self.read.values());
+        all.any(|made| *made == v)
     }
 
     /// The payload of register `r`, which is a value of `tag`: the body leaves at
@@ -222,8 +307,21 @@ impl Walk<'_> {
         self.leave_if(b, other, pc, true);
     }
 
-    /// The body leaves at `pc` where `no`.
+    /// The body leaves at `pc` where `no`: a guess failed there or, if it isn't `guessed`,
+    /// the bytecode has an error.
     pub(super) fn leave_if(&mut self, b: &mut Builder, no: Value, pc: u32, guessed: bool) {
+        let counts = guessed || self.g.flow.catches(pc);
+        self.leave_where(b, no, pc, counts);
+    }
+
+    /// The body leaves at `pc` where `no`, and nothing went wrong: the steps end there, or
+    /// it's the interpreter's turn.
+    pub(super) fn hand_over_if(&mut self, b: &mut Builder, no: Value, pc: u32) {
+        self.leave_where(b, no, pc, false);
+    }
+
+    /// The body leaves at `pc` where `no`, and the runtime counts that if it `counts`.
+    fn leave_where(&mut self, b: &mut Builder, no: Value, pc: u32, counts: bool) {
         let on = b.create_block();
         if b.is_cold() {
             b.set_cold_block(on);
@@ -241,7 +339,7 @@ impl Walk<'_> {
                 })
         };
         let same = |exit: &&Exit| {
-            (exit.pc, exit.guessed) == (pc, guessed)
+            (exit.pc, exit.counts) == (pc, counts)
                 && leaves_alike(exit)
                 && exit.picture.nest == self.picture.nest
                 && exit.picture.ahead == self.picture.ahead
@@ -258,7 +356,7 @@ impl Walk<'_> {
             block: out,
             pc,
             picture: self.picture.of_a_way_out(self.g.audits),
-            guessed,
+            counts,
         });
         b.ins().brif(no, out, on);
         b.switch_to_block(on);

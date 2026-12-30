@@ -60,7 +60,11 @@
 - **It is written back to the frame before anything else can read it:** before the interpreter runs a stretch, before the body leaves, and where two paths meet that do not agree on it. (Where somebody reads it again and the frame does not have it: "What is stored, and when", below.)
 - **Proven, never guessed.** #34 keeps speculation (types that a profile or the VM saw) apart from inference, and so does this: a body tests no guess. What is not proven is read with its tag (section 4).
 - **A proven type is still checked where it comes from the frame** (at a resume point, after a stretch the interpreter ran): one compare a register. A value of another type there is a defect in the type pass, and the run stops with an internal error naming the place: never a wrong answer ([0006](0006-native-code-in-a-program.md), section 5).
-- **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that.
+- **A function with a `try` keeps every register in the frame** for now. A `catch` or a `finally` can be entered from any instruction of its range, and the type pass does not yet follow that. (Since 2026-12-30 it does, and only what the catch reads has to be in the frame: [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 8.)
+
+  **Amended 2026-12-30: the `try` itself is no instruction** (cig-script's decision 0038, interface 17). The VM kept a record of each `try` a frame was in, so a body had the interpreter open and close them, and a loop with one in each turn wasn't worth machine code. Now the VM finds the handler by the pc an error was raised at. That holds for a function it calls quiet, which is nearly every one: no `try` of it has a `finally` or a burn inside. There a body leaves `try.enter` and `try.leave` out, and the plan weighs them as nothing. Whether a function is quiet isn't decided here. The compiler asks what the VM asks (`cig_bytecode::Quiet::of`), of the function as the module has it: if the two disagreed, an error would go past its handler.
+
+  **How the plan weighs a `cough`:** as the end of the way that it stands on, for nothing. So it does a call of a function that only coughs (it has no `ret`). Where each turn of a loop ends so, the loop stays the interpreter's: a body would be left and entered again in each turn.
 
 ### 6. What native code knows of a value
 

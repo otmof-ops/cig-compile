@@ -157,6 +157,19 @@
 //! instruction is slower than in the VM's own loop and a call much slower
 //! ([`held`]). It is most often left, and the body with it.
 //!
+//! **What only an error leads to** is in no ring. A handler runs in none of the
+//! turns that raise nothing, and in the others the interpreter unwinds to it: machine
+//! code there begins with a way in and ends with one out. So it is weighed by
+//! itself ([`settle_aside`]), and a handler that does little is the interpreter's. A
+//! loop inside a handler has a ring as any other does.
+//!
+//! **A loop that only an error leads round** is the interpreter's ([`settle`]). Each
+//! turn ends in a `throw`, or in a call of a function that only raises, and the next
+//! one begins behind a handler. As machine code it would be left and entered in each
+//! turn, which costs more than any form saves. (That a turn raises each time shows in
+//! the code only there. An index that is always past the end does so as well, and only
+//! a run can tell.)
+//!
 //! With [`Rule::Every`] nothing is weighed: every instruction that has
 //! an inline form is native, the rest are stretches, and every resume
 //! point the bytecode has is one. It is the rule the tests build with,
@@ -224,8 +237,17 @@ pub(crate) enum Class {
     /// `moves` when it may add to a list or a map or take from one, so
     /// nothing is in view after it.
     Quick { moves: bool, direct: bool },
+    /// A list or a map that machine code makes by itself out of so many values: the
+    /// runtime gives an empty block, and they are put where they lie. It moves nothing.
+    Made(u8),
+    /// `[x].repeat(n)`: the runtime makes the list of one longer where it lies, and the
+    /// interpreter makes a second one.
+    Repeated,
     /// No inline form: the interpreter's.
     Interp,
+    /// No instruction at all, whoever has the frame there: a `try` is opened or
+    /// closed that nobody keeps a record of ([`Flow::is_nothing`]).
+    Nothing,
     /// `call`: the VM's own instruction makes the frame, in the VM's
     /// loop with the body left, or under the body in a stretch.
     Call,
@@ -302,7 +324,7 @@ impl Class {
     /// The interpreter runs the instruction whatever its operands are, called
     /// from machine code or with the body left.
     pub(crate) fn is_left(&self) -> bool {
-        let told = matches!(self, Class::Told(Told::StrOrd | Told::ListAdd));
+        let told = matches!(self, Class::Told(Told::ListAdd));
         told || matches!(self, Class::Interp | Class::Call | Class::CallIndex)
     }
 }
@@ -389,7 +411,10 @@ pub(crate) enum Told {
     /// `==` or `!=` on two strings: the inline form's test fails and
     /// the interpreter runs the instruction through `again`.
     StrEq,
-    /// `<` or `<=` on two strings: through `again`, as an equality.
+    /// `<` or `<=` on two strings: one question to the runtime (`compares`),
+    /// which runs no instruction, so nothing is written home for it. A string
+    /// beside one of a single byte is a comparison of two numbers, and costs
+    /// next to nothing; the plan doesn't see that.
     StrOrd,
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
@@ -434,6 +459,27 @@ pub(crate) struct Site {
     /// the call of the runtime (`quick`, or `again` where `quick` has
     /// no answer), and the interpreter's work under it.
     pub native: u32,
+}
+
+/// What it costs to make a list or a map ([`Costs::made`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Making {
+    /// One with nothing in it.
+    pub empty: u32,
+    /// One with something in it, beside what is in it.
+    pub one: u32,
+    /// Each value in it.
+    pub value: u32,
+}
+
+impl Making {
+    /// One with `values` in it.
+    fn of(self, values: u8) -> u32 {
+        match values {
+            0 => self.empty,
+            n => self.one + self.value * u32::from(n),
+        }
+    }
 }
 
 /// Who runs an instruction.
@@ -487,6 +533,14 @@ pub(crate) struct Costs {
     /// that goes through its fast path's function.
     pub quick: u32,
     pub quick_call: u32,
+    /// A list or a map made by machine code, and by the interpreter ([`Class::Made`]):
+    /// what an empty one costs, what one with something in it costs beside its values,
+    /// and each value.
+    pub made: Making,
+    pub made_interp: Making,
+    /// `[x].repeat(n)` in machine code, and by the interpreter's call of the method.
+    pub repeated: u32,
+    pub repeated_interp: u32,
     /// The VM enters a body at its function's first instruction, on
     /// the frame a call has just made: nothing is held in a machine
     /// register there, so nothing is read back from the frame.
@@ -587,6 +641,10 @@ impl Costs {
 ///   call in it took 100 more.
 /// - **`quick_call` is 30.** It stands for a text built (43) and a method of a map
 ///   (18). **`quick` is 12:** nothing the plan meets often is one any more.
+/// - **`made` and `repeated`** are of lists and maps of 0 to 32 values in a loop, each
+///   gone at the end of its turn (the README, "Measured on 2026-12-29"). A map takes some
+///   10 more than a list as machine code and 8 more on the bytecode. `repeated` is of
+///   eight times.
 /// - **`guard` is 1, `leave` is 330 and `held` is 9,860 in 10,000:** a register
 ///   held on a guess from a profile (decision 0010). The compare and the load are
 ///   three machine instructions. A leave is the way out, the rest of the turn in
@@ -617,6 +675,18 @@ pub(crate) const COSTS: Costs = Costs {
     field_interp: 18,
     quick: 12,
     quick_call: 30,
+    made: Making {
+        empty: 90,
+        one: 115,
+        value: 7,
+    },
+    made_interp: Making {
+        empty: 102,
+        one: 152,
+        value: 16,
+    },
+    repeated: 128,
+    repeated_interp: 405,
     begin: 210,
     stays: 0,
     carry: 40,
@@ -642,7 +712,7 @@ pub(crate) const COSTS: Costs = Costs {
         },
         Site {
             left: 25,
-            native: 184,
+            native: 35,
         },
         Site {
             left: 86,
@@ -946,6 +1016,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
         .map(|pc| {
             let how = match class.get(pc).copied().unwrap_or(Class::Interp) {
                 Class::Sure
+                | Class::Nothing
                 | Class::Guess(_)
                 | Class::Index(_)
                 | Class::Push
@@ -957,6 +1028,8 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Called(_)
                 | Class::Tried
                 | Class::Entry
+                | Class::Made(_)
+                | Class::Repeated
                 | Class::Quick { .. } => How::Native,
                 Class::Interp => How::Stretch,
                 Class::Call | Class::CallIndex if carry => How::Stretch,
@@ -1097,6 +1170,9 @@ fn loops(
 ) -> (BTreeMap<u32, How>, Vec<Ring>) {
     let outer = loops_of(code);
     let carried = carried_nops(code);
+    let calls = code.iter().flatten().filter(|d| flow.never_returns(d));
+    let ends: BTreeSet<u32> = calls.map(|d| d.pc).collect();
+    let aside = by_an_error(flow, &ends, 0);
     let settled = |seconds: &BTreeSet<u32>| {
         let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
         let seen = Seen {
@@ -1105,6 +1181,8 @@ fn loops(
             guards,
             carried: &carried,
             seconds,
+            aside: &aside,
+            ends: &ends,
         };
         let mut rings = Vec::new();
         let nests = outer.iter();
@@ -1114,6 +1192,7 @@ fn loops(
             let line = (&shares(flow, code), (asked.by_vm, asked.bare));
             rings.push(settle_line(&outer, &kinds, &seen, line, &mut how));
         }
+        settle_aside(&seen, code, &mut how);
         (how, rings)
     };
     // First as the function with no body, whose bytecode the VM reads
@@ -1146,15 +1225,96 @@ struct Seen<'a> {
     /// ([`second_steps`]) while the function is weighed as one with no
     /// body; none while it is weighed as one that keeps a body.
     seconds: &'a BTreeSet<u32>,
+    /// What only an error leads to ([`by_an_error`]): in no ring and no line, and
+    /// weighed by itself ([`settle_aside`]).
+    aside: &'a BTreeSet<u32>,
+    /// The calls that nothing comes back from ([`Flow::never_returns`]).
+    ends: &'a BTreeSet<u32>,
+}
+
+/// The pcs that only an error leads to from `start` on: a `try`'s handler, and what
+/// follows it alone. The calls `ends` lead to nothing else either.
+fn by_an_error(flow: &Flow, ends: &BTreeSet<u32>, start: u32) -> BTreeSet<u32> {
+    let mut aside: BTreeSet<u32> = flow.pcs.iter().copied().collect();
+    let mut next = vec![start];
+    while let Some(pc) = next.pop() {
+        if aside.remove(&pc) && !ends.contains(&pc) {
+            next.extend(flow.succs.get(&pc).into_iter().flatten());
+        }
+    }
+    aside
+}
+
+/// Settle what only an error leads to. The interpreter unwinds to it whatever ran before,
+/// so machine code there begins with a way into the body. Where the interpreter goes on
+/// behind it, it also ends with one out of the body, and a handler that does little isn't
+/// worth both, however little machine code takes for it. Where machine code goes on
+/// behind it, the body is entered in any case: here or there.
+///
+/// Between the two halves of a stretch it belongs to that stretch. Whatever else it were
+/// would cut the stretch in two: one more run of the interpreter, in the turns that raise
+/// nothing.
+///
+/// Its loops are settled already, and stay as they are.
+fn settle_aside(seen: &Seen, code: &[Option<DecodedInstr>], how: &mut BTreeMap<u32, How>) {
+    let loops = loop_spans(code);
+    let in_a_loop_of_its_own = |pc: u32| {
+        let mut around = loops.iter().filter(|(from, to)| (*from..*to).contains(&pc));
+        around.any(|(from, _)| seen.aside.contains(from))
+    };
+    let own = |pc: &u32| !seen.carried.contains(pc) && !in_a_loop_of_its_own(*pc);
+    for part in seen.flow.pcs.split(|pc| !seen.aside.contains(pc)) {
+        let mut items = vec![Item::Own(ENDS, Class::Exit)];
+        items.extend(
+            part.iter()
+                .copied()
+                .filter(own)
+                .filter_map(|pc| seen.item(pc)),
+        );
+        if items.len() < 2 {
+            continue;
+        }
+        let is_in_one = |(pc, h): (&u32, &How)| {
+            let counts = !seen.carried.contains(pc);
+            counts.then_some(*h == How::Stretch)
+        };
+        let before = how.range(..part[0]).rev().find_map(is_in_one);
+        let after = how.range(part[part.len() - 1] + 1..).find_map(is_in_one);
+        let left = part.iter().all(|pc| how.get(pc) != Some(&How::Native));
+        if left && before == Some(true) && after == Some(true) {
+            for pc in part.iter().filter(|pc| seen.item(**pc).is_some()) {
+                how.insert(*pc, How::Stretch);
+            }
+            continue;
+        }
+        let behind = part.iter().filter_map(|pc| seen.flow.succs.get(pc));
+        let mut behind = behind.flatten().filter(|pc| !seen.aside.contains(pc));
+        let goes_on = behind.any(|pc| how.get(pc) == Some(&How::Native));
+        if goes_on {
+            items.push(Item::Loop(ENDS, ENDS, Inner::Native { whole: false }));
+        }
+        let costs = Costs {
+            turns: u32::MAX,
+            begin: COSTS.enter,
+            end: if goes_on { 0 } else { COSTS.out },
+            stays: 0,
+            beside: 0,
+            ..COSTS
+        };
+        let (states, _) = cheapest_guarded(&items, &costs, seen.guards, &[]);
+        answer(&items, &states, how);
+    }
 }
 
 impl Seen<'_> {
     /// The instruction at `pc` as an item, or `None` for a return: it
     /// ends the frame, weighs nothing and holds its neighbors to
-    /// nothing.
+    /// nothing. So does a call that nothing comes back from. The body is
+    /// left there, as it is at a `throw`.
     fn item(&self, pc: u32) -> Option<Item> {
         match self.class.get(&pc).copied().unwrap_or(Class::Interp) {
             Class::Exit => None,
+            _ if self.ends.contains(&pc) => None,
             _ if self.seconds.contains(&pc) => Some(Item::Second(pc)),
             c => Some(Item::Own(pc, c)),
         }
@@ -1260,9 +1420,11 @@ pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32
     out
 }
 
-/// The pcs from which every way through the function ends in a `throw`.
+/// The pcs from which every way through the function ends in a `throw`, or in a call of a
+/// function that only raises.
 fn ends_in_a_throw(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    let throws = code.iter().flatten().filter(|d| d.op == Op::THROW);
+    let throws = |d: &&DecodedInstr| d.op == Op::THROW || flow.never_returns(d);
+    let throws = code.iter().flatten().filter(throws);
     let mut found: BTreeSet<u32> = throws.map(|d| d.pc).collect();
     if found.is_empty() {
         return found;
@@ -1402,8 +1564,14 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Quick { direct: true, .. }), NATIVE | VIEWED) => c.quick,
         (Item::Own(_, Class::Quick { direct: false, .. }), NATIVE | VIEWED) => c.quick_call,
         (Item::Own(_, Class::Quick { .. }), _) => 0,
+        (Item::Own(_, Class::Made(n)), NATIVE | VIEWED) => c.made.of(*n),
+        (Item::Own(_, Class::Made(n)), _) => c.made_interp.of(*n),
+        (Item::Own(_, Class::Repeated), NATIVE) => c.repeated,
+        (Item::Own(_, Class::Repeated), VIEWED) => NEVER,
+        (Item::Own(_, Class::Repeated), _) => c.repeated_interp,
         (Item::Own(_, Class::Interp), NATIVE | VIEWED) => NEVER,
         (Item::Own(_, Class::Interp), _) => 0,
+        (Item::Own(_, Class::Nothing), _) => 0,
         // What the profile says the site is: the runtime is asked at
         // every turn, and what it may move is in view no longer.
         (Item::Own(_, Class::Told(t)), VIEWED) if t.moves() => NEVER,
@@ -1734,6 +1902,9 @@ struct Settled {
 /// and its own ring's totals ([`Weighed`]). Each ring of the nest is added to
 /// `rings`, a loop inside before the loop around it; `outer` says no loop is
 /// around this one.
+///
+/// Where only an error leads back to its start, what the loop does itself is the
+/// interpreter's.
 fn settle(
     l: &Loop,
     seen: &Seen,
@@ -1741,6 +1912,10 @@ fn settle(
     rings: &mut Vec<Ring>,
     outer: bool,
 ) -> Settled {
+    // In a loop in a handler that is what an error leads to from the loop's start on.
+    let is_in_a_handler = seen.aside.contains(&l.start);
+    let own = is_in_a_handler.then(|| by_an_error(seen.flow, seen.ends, l.start));
+    let aside = own.as_ref().unwrap_or(seen.aside);
     let mut items = Vec::new();
     let mut inner = l.inside.iter().peekable();
     let mut skip_to = l.start;
@@ -1754,14 +1929,24 @@ fn settle(
         if pc < skip_to || seen.carried.contains(&pc) {
             continue;
         }
+        let is_aside = aside.contains(&pc);
         if let Some(i) = inner.peek().filter(|i| i.start == pc) {
             let inside = settle(i, seen, how, rings, false);
-            items.push(Item::Loop(i.start, i.end, inside.kind));
+            if !is_aside {
+                items.push(Item::Loop(i.start, i.end, inside.kind));
+            }
             skip_to = i.end;
             inner.next();
             continue;
         }
-        items.extend(seen.item(pc));
+        if !is_aside {
+            items.extend(seen.item(pc));
+        }
+    }
+    let within = seen.flow.succs.range(l.start..l.end);
+    let mut back = within.filter(|(_, to)| to.contains(&l.start));
+    if !back.any(|(pc, _)| !aside.contains(pc) && !seen.ends.contains(pc)) {
+        items.retain(|item| matches!(item, Item::Loop(..)));
     }
     let (states, compared) = cheapest_guarded(&items, &COSTS, seen.guards, &[]);
     let weighed = weighed(&items, &states, compared, &COSTS, &[]);
@@ -1859,13 +2044,18 @@ fn settle_line(
         if pc < skip_to || seen.carried.contains(&pc) {
             continue;
         }
+        let is_aside = seen.aside.contains(&pc);
         if let Some((l, kind)) = loops.peek().filter(|(l, _)| l.start == pc) {
-            items.push(Item::Loop(l.start, l.end, **kind));
+            if !is_aside {
+                items.push(Item::Loop(l.start, l.end, **kind));
+            }
             skip_to = l.end;
             loops.next();
             continue;
         }
-        items.extend(seen.item(pc));
+        if !is_aside {
+            items.extend(seen.item(pc));
+        }
     }
     let often: Vec<u32> = items
         .iter()
@@ -2243,9 +2433,7 @@ mod tests {
             .filter(|told| costs(**told).0 < costs(**told).1);
         assert_eq!(by_itself.copied().collect::<Vec<_>>(), [Told::StrEq]);
         // Among enough proven work the loop is machine code around the
-        // site. One the runtime runs where the frame stands is asked
-        // from the machine code; one that goes through `again` costs
-        // more than a stretch, and is one.
+        // site, and the runtime is asked from it.
         let among = |told: Told| {
             let mut classes = vec![Class::Sure; 30];
             classes.push(Class::Told(told));
@@ -2254,11 +2442,7 @@ mod tests {
             states[30]
         };
         for told in Told::ALL {
-            let state = match told {
-                Told::StrOrd => STRETCH,
-                _ => NATIVE,
-            };
-            assert_eq!(among(told), state, "{told:?}");
+            assert_eq!(among(told), NATIVE, "{told:?}");
         }
     }
 
@@ -2436,6 +2620,8 @@ mod tests {
             guards: &NO_GUARDS,
             carried: &carried_nops(&code),
             seconds: &seconds,
+            aside: &BTreeSet::new(),
+            ends: &BTreeSet::new(),
         };
         let loops = loops_of(&code);
         assert_eq!(loops.len(), 1);
@@ -2556,6 +2742,303 @@ mod tests {
             bare,
         };
         plan(Rule::Loops, &flow, &code, &classes, &NO_GUARDS, end, asked)
+    }
+
+    /// A list or a map of whatever size costs less as machine code than the interpreter
+    /// takes to make it, so a loop gets machine code for making one and nothing else.
+    #[test]
+    fn a_loop_that_makes_a_list_is_worth_machine_code() {
+        for n in 0..=32 {
+            assert!(COSTS.made.of(n) < COSTS.made_interp.of(n), "{n} values");
+        }
+        // `loop: steps; add; make; jump back`, and with the runtime's call it was before.
+        let how = |class: Class| {
+            let made = Instr::abc(Op::ADD, 2, 2, 2);
+            let instrs = vec![steps_at(1), made, made, Instr::asbx(Op::LOOP, 0, -4)];
+            planned(instrs, &[Class::Sure, Class::Sure, class, Class::Sure]).how(2)
+        };
+        assert_eq!(how(Class::Made(2)), How::Native);
+        assert_eq!(how(Class::Repeated), How::Native);
+        let asked = Class::Quick {
+            moves: false,
+            direct: false,
+        };
+        assert_ne!(
+            how(asked),
+            How::Native,
+            "nothing to gain but the call to pay"
+        );
+    }
+
+    /// A small handler between the interpreter's code is the interpreter's too, whatever
+    /// machine code would take for it: a way in and a way out are dearer. One that does much
+    /// is worth both. One that leads back into machine code is worth what it saves, since the
+    /// body is entered behind it in any case. One in the middle of a stretch is part of it.
+    /// What stands around a handler is weighed as if it weren't there.
+    #[test]
+    fn a_handler_pays_for_its_own_way_in_and_out() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        // A loop with a `try` of 40 additions, so many of a class in its handler, and
+        // maybe 40 behind it.
+        const TRIED: u32 = 40;
+        const HANDLER: u32 = 4 + TRIED;
+        let how = |class: Class, times: u32, around: Class, behind: u32| {
+            let mut instrs = vec![steps_at(1), Instr::abx(Op::TRY_ENTER, 0, 0)];
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); TRIED as usize]);
+            instrs.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+            instrs.push(Instr::asbx(Op::JMP, 0, times as i16));
+            instrs.extend(vec![Instr::abc(Op::ADD, 3, 3, 3); times as usize]);
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); behind as usize]);
+            let back = HANDLER + times + behind + 1;
+            instrs.push(Instr::asbx(Op::LOOP, 0, -(back as i16)));
+            let mut f = top_level(instrs);
+            f.handlers = vec![HandlerEntry {
+                pc_start: 2,
+                pc_end: 2 + TRIED,
+                handler_pc: HANDLER,
+                catch_reg: RESERVED_U32,
+                finally_pc: RESERVED_U32,
+            }];
+            let flow = flow::flow(&f).expect("flows");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Interp,
+                _ if (HANDLER..HANDLER + times).contains(&d.pc) => class,
+                _ => around,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            (plan.how(HANDLER), plan.rings[0].weighed)
+        };
+        let says = "the loop weighs the same without what it doesn't run";
+        let (little, around) = how(Class::Made(4), 1, Class::Interp, 0);
+        assert_eq!(little, How::Leave);
+        let (much, still) = how(Class::Made(32), 8, Class::Interp, 0);
+        assert_eq!(much, How::Native);
+        assert_eq!(around, still, "{says}");
+        let (little, around) = how(Class::Made(4), 1, Class::Sure, 40);
+        assert_eq!(little, How::Native);
+        let (none, still) = how(Class::Interp, 1, Class::Sure, 40);
+        assert_eq!(none, How::Leave);
+        assert_eq!(around, still, "{says}");
+        let (little, _) = how(Class::Made(4), 1, Class::Sure, 0);
+        assert_eq!(little, How::Stretch);
+    }
+
+    /// What a loop is planned as whose turn is a `try` of 40 additions and an instruction
+    /// `last`, with an addition in its handler, and what a turn weighs left to the
+    /// interpreter. `raises`: a call there is of a function that only raises.
+    fn of_a_loop_of_tries(last: Instr, class: Class, raises: bool) -> (Vec<How>, u32) {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let mut instrs = vec![steps_at(1), Instr::abx(Op::TRY_ENTER, 0, 0)];
+        instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 40]);
+        instrs.extend([last, Instr::abx(Op::TRY_LEAVE, 0, 0)]); // pc 42
+        instrs.push(Instr::asbx(Op::JMP, 0, 2));
+        instrs.push(Instr::abc(Op::ADD, 3, 3, 3)); // pc 45: the handler
+        instrs.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+        instrs.push(Instr::asbx(Op::LOOP, 0, -48));
+        let mut f = top_level(instrs);
+        f.handlers = vec![HandlerEntry {
+            pc_start: 2,
+            pc_end: 44,
+            handler_pc: 45,
+            catch_reg: RESERVED_U32,
+            finally_pc: RESERVED_U32,
+        }];
+        let mut flow = flow::flow(&f).expect("flows");
+        flow.raises = raises.then_some(0).into_iter().collect();
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let is = |d: &DecodedInstr| match d.op {
+            Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+            _ if d.pc == 42 => class,
+            _ => Class::Sure,
+        };
+        let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+        let asked = Asked {
+            straight: false,
+            carry: true,
+            by_vm: WHOLE,
+            bare: false,
+        };
+        let end = f.instrs.len() as u32;
+        let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+        let mut how: Vec<How> = code.iter().flatten().map(|d| plan.how(d.pc)).collect();
+        how.dedup();
+        (how, plan.rings[0].weighed.left)
+    }
+
+    /// Machine code would be left and entered in each turn of a loop that only an error
+    /// leads round, so such a loop is the interpreter's, however much its turn does.
+    #[test]
+    fn a_loop_that_only_an_error_leads_round_is_the_interpreters() {
+        let is_left = vec![How::Leave];
+        let call = Instr::abc(Op::CALLF, 4, 0, 0);
+        let called = Class::Called(By::Index);
+        let (how, left) = of_a_loop_of_tries(call, called, true);
+        assert_eq!((how, left), (is_left.clone(), 0));
+        let throw = Instr::abc(Op::THROW, 4, 0, 0);
+        assert_eq!(of_a_loop_of_tries(throw, Class::Exit, false).0, is_left);
+        // The same call, of a function that may come back.
+        let (how, left) = of_a_loop_of_tries(call, called, false);
+        assert!(how.contains(&How::Native) && left > 0);
+    }
+
+    /// A branch that ends in a call of a function that only raises is weighed as one that
+    /// ends in a `throw`: for nothing, and the body is left there.
+    #[test]
+    fn a_call_of_what_only_raises_is_weighed_as_a_throw() {
+        // `loop: steps; test, over the next; last; 8 x add; jump back`
+        let of = |last: Instr, class: Class, raises: bool| {
+            let mut instrs = vec![steps_at(1), Instr::asbx(Op::TEST, 2, 1), last];
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 8]);
+            instrs.push(Instr::asbx(Op::LOOP, 0, -12));
+            let f = top_level(instrs);
+            let mut flow = flow::flow(&f).expect("flows");
+            flow.raises = raises.then_some(0).into_iter().collect();
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |pc: u32| if pc == 2 { class } else { Class::Sure };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d.pc))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let how: Vec<How> = code.iter().flatten().map(|d| plan.how(d.pc)).collect();
+            (how, plan.rings[0].weighed)
+        };
+        let thrown = of(Instr::abc(Op::THROW, 3, 0, 0), Class::Exit, false);
+        assert_eq!(
+            thrown.0[..4],
+            [How::Native, How::Native, How::Leave, How::Native]
+        );
+        let call = Instr::abc(Op::CALLF, 3, 0, 0);
+        assert_eq!(of(call, Class::Called(By::Index), true), thrown);
+        assert_ne!(of(call, Class::Called(By::Index), false), thrown);
+    }
+
+    /// Only an error leads to a loop in a handler. Once there it turns as any other does,
+    /// and is weighed so.
+    #[test]
+    fn a_loop_in_a_handler_is_weighed_as_any_other_loop() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let turn = || {
+            let mut turn = vec![steps_at(1)];
+            turn.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 8]);
+            turn.push(Instr::asbx(Op::TEST, 2, -10));
+            turn
+        };
+        let planned = |instrs: Vec<Instr>, handlers| {
+            let mut f = top_level(instrs);
+            f.handlers = handlers;
+            let flow = flow::flow(&f).expect("flows");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+                Op::THROW | Op::RET => Class::Exit,
+                _ => Class::Sure,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let turns = code.iter().flatten().filter(|d| d.op == Op::ADD);
+            let mut how: Vec<How> = turns.map(|d| plan.how(d.pc)).collect();
+            how.dedup();
+            (how, plan.rings[0].weighed)
+        };
+        let mut alone = turn();
+        alone.push(Instr::abc(Op::RET, 2, 0, 0));
+        let mut in_a_handler = vec![
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::THROW, 2, 0, 0),
+        ];
+        in_a_handler.extend(turn());
+        in_a_handler.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+        in_a_handler.push(Instr::abc(Op::RET, 2, 0, 0));
+        let handler = HandlerEntry {
+            pc_start: 1,
+            pc_end: 2,
+            handler_pc: 2,
+            catch_reg: RESERVED_U32,
+            finally_pc: RESERVED_U32,
+        };
+        let (how, weighed) = planned(alone, Vec::new());
+        assert_eq!(how, [How::Native]);
+        assert_eq!(planned(in_a_handler, vec![handler]), (how, weighed));
+    }
+
+    /// A `try` that the VM keeps no record of weighs nothing, whoever has the frame there:
+    /// a loop with one in it is planned as the same loop without.
+    #[test]
+    fn a_try_that_needs_no_record_weighs_nothing() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let how = |with_a_try: bool, work: Class| {
+            let mut instrs = vec![steps_at(1)];
+            let the_try = |op: Op| with_a_try.then(|| Instr::abx(op, 0, 0));
+            instrs.extend(the_try(Op::TRY_ENTER));
+            instrs.push(Instr::abc(Op::ADD, 2, 2, 2));
+            instrs.extend(the_try(Op::TRY_LEAVE));
+            instrs.push(Instr::asbx(Op::JMP, 0, 1 + i16::from(with_a_try)));
+            instrs.push(Instr::abc(Op::MOV, 3, 2, 0));
+            instrs.extend(the_try(Op::TRY_LEAVE));
+            instrs.push(Instr::asbx(Op::LOOP, 0, -(instrs.len() as i16) - 1));
+            instrs.push(Instr::abc(Op::RET, 2, 0, 0));
+            let mut f = top_level(instrs);
+            if with_a_try {
+                f.handlers = vec![HandlerEntry {
+                    pc_start: 2,
+                    pc_end: 4,
+                    handler_pc: 5,
+                    catch_reg: RESERVED_U32,
+                    finally_pc: RESERVED_U32,
+                }];
+            }
+            let flow = flow::flow(&f).expect("flows");
+            assert_eq!(flow.quiet.is_some(), with_a_try);
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+                Op::ADD => work,
+                Op::RET => Class::Exit,
+                _ => Class::Sure,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let each = code.iter().flatten().filter(|d| !flow.is_nothing(d));
+            let each: Vec<How> = each.map(|d| plan.how(d.pc)).collect();
+            let tries = code.iter().flatten().filter(|d| flow.is_nothing(d));
+            let tries: Vec<How> = tries.map(|d| plan.how(d.pc)).collect();
+            (each, plan.rings[0].weighed, tries)
+        };
+        for (work, all) in [(Class::Sure, How::Native), (Class::Interp, How::Leave)] {
+            let (without, weighed, _) = how(false, work);
+            let (with, same, tries) = how(true, work);
+            assert_eq!((&with, same), (&without, weighed), "{work:?}");
+            assert_eq!(with[1], all, "{work:?}");
+            assert_eq!(tries, [all; 3], "{work:?}");
+        }
     }
 
     #[test]

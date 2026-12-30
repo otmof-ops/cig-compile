@@ -1,0 +1,86 @@
+# What stands in front of a loop where the loop alone is machine code. So it is with a script's own code, and with a function that runs once.
+stick text = "a line, of some words; and 12 more, 3 of them short."
+stick comma = ","
+roll end = ";"
+roll either = null
+if len(text) > 10 { either = " " } else { either = "x" }
+roll largest = "a"
+roll n = [0, 0, 0, 0, 0]
+for i in 0..len(text) {
+  stick c = text[i]
+  if c == comma { n[0] += 1 }
+  if c == end { n[1] += 1 }
+  if c == either { n[2] += 1 }
+  if c > largest { n[3] += 1; largest = c }
+  if c >= "0" and c <= "9" { n[4] += 1 }
+}
+exhale n, largest
+
+# Numbers, bools and null.
+stick step = 3
+stick half = 0.5
+stick below = -1
+stick yes = true
+stick none = null
+roll t = 0
+roll first = null
+for i in 0..40 {
+  if i % step == 0 { t += half }
+  if yes { t += 1 }
+  if first == none and i > 7 { first = i }
+  if i * below < -38 { t += 100 }
+}
+exhale t, first
+
+# Behind a loop that looks at none of it, and in one that is in another.
+stick word = "of"
+stick least = 2
+roll words = text.split(" ")
+roll found = 0
+for i in 0..30 { found += i }
+for w in words {
+  if w == word { found += 1000 }
+  roll k = 0
+  while k < len(w) {
+    if w[k] == comma or w[k] == end { found += 10000 }
+    if k >= least { break }
+    k += 1
+  }
+}
+exhale found
+
+# Turned over in the loop: what was in front of it holds for the first turn alone.
+roll sign = "+"
+roll by = 1
+roll said = ""
+for i in 0..9 {
+  said += sign
+  t += by
+  if i % 2 == 0 { sign = "-"; by = 2 } else { sign = "+"; by = 1.5 }
+}
+exhale said, t, sign, by
+
+# The same in functions that run once, by two roads and by one, and out of the loop again.
+pull once(s, how) {
+  roll what = "a"
+  roll times = 1
+  if how == 1 { what = "o" } else if how == 2 { what = "e"; times = 10 }
+  roll n = 0
+  for i in 0..len(s) { if s[i] == what { n += times } }
+  roll m = 0
+  roll i = 0
+  while true {
+    if i >= len(s) { break }
+    if s[i] < what { m += times }
+    i += 1
+  }
+  snuff [n, m]
+}
+exhale once(text, 0), once(text, 1), once(text, 2)
+pull empty(s) {
+  stick mark = "!"
+  roll n = 0
+  for i in 0..len(s) { if s[i] == mark { n += 1 } }
+  snuff n
+}
+exhale empty(""), empty("!"), empty("a!b!"), empty("é!")

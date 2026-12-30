@@ -3,8 +3,8 @@
 
 # 0027: Texts are compared and loaded by machine code
 
-- Status: accepted and built, 2026-12-27
-- Issues: otmof-ops/cig-script#388 (S5, experiment E3)
+- Status: accepted and built, 2026-12-27; amended 2026-12-28 (sections 1, 3 and 5)
+- Issues: otmof-ops/cig-script#388 (S5, experiments E3 and E24)
 - Related: cig-script's decision 0029, section 9 (how a text lies), [0025](0025-machine-code-looks-for-itself.md), [0026](0026-one-plan-for-a-module.md)
 
 ## Context
@@ -19,6 +19,10 @@ Whether two texts are equal was the interpreter's to say. From machine code that
 
 There's no mask, and nothing behind a text is ever read. It holds for texts of up to 32 bytes. A longer one is loaded and compared like any other.
 
+The bytecode loads a text of the program in front of a loop that uses it, so a loop goes on with it in a register. Such a text is read where the function begins, as the numbers of a function are made there. So the loop knows which one it is, and has its bytes in the code. The bytecode may come into the loop from outside, and is asked whether it brings the same block, which it always does.
+
+Often only the loop is machine code: a function that runs once, and every script's own code. The bytecode has loaded everything in front of the loop then, and the body finds it in the frame. Which registers have a constant there is read from the bytecode, going through it once: whatever every way to the loop loads last, less what a turn writes. So the loop knows its texts all the same, and its numbers too, such as the step of a loop that counts.
+
 ### 2. Any other two are compared where they lie
 
 One block is equal to itself. Otherwise the length, then the last eight bytes, then the words before them from the front. Texts of one length that differ mostly differ near the end or in their only word.
@@ -27,13 +31,33 @@ One block is equal to itself. Otherwise the length, then the last eight bytes, t
 
 Two kinds are never equal, and one block always is. Two functions, builtins or modules that aren't one aren't equal. Only two lists or two maps are left, and what's in them is the runtime's to compare.
 
+**It is asked with the two values and nothing else** (cig-native's `compares`, interface 15; amended 2026-12-28). It changes nothing, runs none of the script's code and looks at no frame. So nothing is written home for it, and what machine code knows and holds stands behind it. Before, the runtime ran the whole instruction, and each time counted as a guess that failed. After 64 of them the way into the machine code was closed for the rest of the run, though nothing had been guessed. That took every `if here == [x, y]` in a loop out of machine code, and every sort by a name.
+
+The order of two texts is asked the same way. Where two values have none, a text and a number say, the answer is that a script has an error there, and the bytecode raises it. That's no guess that failed either.
+
 ### 4. A text of the program goes into a register
 
 The function's row says where its constants are. The register gets one holder more of the constant's block, and lets go of what it had.
 
+### 5. A character of a text is the runtime's own text of it
+
+`s[i]` is a text of one character. The runtime has one such text for each character of one byte, 128 in a row, and hands out that one each time. The context says where the row lies (cig-native's `letters`, interface 15). So where every character of `s` is known to be a byte, the byte at `i` is the place in the row, and `s[i]` is what lies there. One question is asked for all of it: whether `i` is a place in the text, each character is a byte, and there is a row. Nothing is made, and nobody has to hold what comes out, since the row does.
+
+Everything else is the runtime's, in code that seldom runs and comes back: a text that nobody has looked at yet, one with other characters, a place that is counted from the end, and one that isn't there. The runtime reads a short text whole when it's asked for one of its characters. After that the text says what it is, and machine code asks no more.
+
+**A byte that the runtime gives is the row's text too.** So it's lent like the ones that machine code finds: the holder that the register's place had is given back, and the code goes on where it was, with the byte known. Any other character is a new text, which only that place holds, and the code goes on with it in the block's second version. There the byte is known as well: 256.
+
+The row is made when a program first takes a text apart. A program that never does so pays nothing for it, and until then the context has no row.
+
+**The byte stays known.** A text of one character is compared with one of the program's by its byte, and with another character too. One that takes more than a byte has 256 in that place. In UTF-8 it comes behind every text that is one byte, so `c >= "0" and c <= "9"` holds or not by the numbers alone. Only two characters that both take more are asked as texts. Where ways come together and each brings a character, its byte comes along, so a blank from one way and `s[i]` from the other are still compared by their bytes.
+
+`s[i] += v` is an error, and the read says so. The bytecode has two instructions behind such a read that do nothing. That's how it's known here, and it goes to the runtime.
+
 ## What it gives
 
 `json` took 1.15 times the cycles of its bytecode. With 0026 and this it takes 0.62 of them. The other eleven programs don't change, and neither do the 25 of `bench/compute`: they hardly compare texts.
+
+Section 5: `json` takes a text apart by its characters, and asked the runtime for each. With all that was amended here on 2026-12-28, and the lists of [0036](0036-machine-code-fills-what-the-runtime-makes.md)'s section 6, it takes 0.57 of the cycles it took. A loop that counts the words of a text by its characters takes 0.06.
 
 ## What was considered
 
@@ -44,9 +68,13 @@ The function's row says where its constants are. The register gets one holder mo
 ## How it's held
 
 - Every length from 0 to 9 and nine more up to 40, with every byte changed in turn, with and without the mark that says a text is one byte a character, in every shape a comparison has, against the VM's own `equals`.
-- Every pair of kinds of values.
+- Every pair of kinds of values, equal and in order: the runtime is asked once where it has to be, and nothing else of it.
+- `tests/corpus/walk/what-the-runtime-compares.cig`: lists and maps that are alike, that differ, and that hold themselves; texts of every length around eight and sixteen bytes, sorted; and what has no order, caught in a loop. `tests/steps.tsv` says how many steps of it machine code counts.
 - The holders of a constant and of what was in its register are counted after a load.
 - A constant of a function in place is that function's, not the caller's of the same number.
+- A loop goes on with a text of the program: entered with that block it runs to its end, and with another block of the same text it leaves. Where the loop alone is machine code, it knows that text too, but not one of two that two ways load, nor one that a turn changes.
+- Characters of one byte and of more, against each other and against texts of none, one and more bytes, equal and in order, each way round: the answer is the runtime's, and it is asked only where both take more than a byte, or one may be longer.
+- A character: each place of texts of 1 to 300 bytes is the row's own text, with one holder more. Texts that nobody has looked at, others than ASCII, no row, a place from the end and past it, and what is added to go to the runtime. An audited build holds each byte that the runtime gives to the row. `tests/corpus/walk/one-character-of-a-text.cig` has the same for whole programs. A family of random programs (`letters`) takes texts apart that grow, get shorter and get other characters while it does.
 
 ## What would undo it
 

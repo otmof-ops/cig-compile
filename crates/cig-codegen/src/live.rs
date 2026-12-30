@@ -36,6 +36,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::Function;
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::finally::{finallys, Finallys};
 use crate::flow::Flow;
 use crate::types::{reads, writes, written_on, Ty};
 
@@ -91,9 +92,17 @@ fn set(row: &mut [u64], r: u32) {
 /// instruction keeps alive what it reads; one that writes a register
 /// on every way out of it ends that register's life before it. A
 /// `closure` reads the registers its function captures. Where the flow
-/// or the code cannot be read, and in a function with a handler (an
-/// error can go to it from anywhere, and it may read anything), every
-/// register is live everywhere.
+/// or the code cannot be read every register is live everywhere.
+///
+/// An error leaves the frame as it was before the instruction that raised
+/// it, and goes on where it is caught. So what is alive there is alive
+/// before every instruction that its `try` guards, written by that one or
+/// not. Each counts as one that can raise: there is a `steps` before every
+/// statement, and that raises where the budget ends. The register that the
+/// error itself is put into is nobody's until then. A `finally` goes on behind
+/// whoever came into it ([`crate::finally`]), and so do the registers that are
+/// read there. Where the code doesn't say who that is, every register is live
+/// everywhere.
 pub fn live(f: &Function, flow: &Flow) -> Live {
     live_as(f, flow, false)
 }
@@ -123,9 +132,13 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     let Ok((_, table)) = decode_table(&f.instrs) else {
         return every(n);
     };
-    if flow.handlers {
+    let finallys = match flow.has_a_finally() {
+        true => finallys(&table, flow),
+        false => Some(Finallys::default()),
+    };
+    let Some(finallys) = finallys else {
         return every(n);
-    }
+    };
     let index: BTreeMap<u32, usize> = flow
         .pcs
         .iter()
@@ -185,12 +198,34 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             }
         }
     }
+    // Where an error at each instruction may be caught, by the index of that pc, and what of
+    // the registers it finds as they are: all but the one that the error is put into.
+    let mut caught: Vec<Vec<(usize, Vec<u64>)>> = vec![Vec::new(); n];
+    for h in &flow.handler_entries {
+        let Some(at) = index.get(&h.handler_pc) else {
+            return every(n);
+        };
+        let mut found = vec![0u64; words];
+        set(&mut found, h.catch_reg);
+        found.iter_mut().for_each(|word| *word = !*word);
+        for (_, i) in index.range(h.pc_start..h.pc_end) {
+            caught[*i].push((*at, found.clone()));
+        }
+    }
+    for (pc, to) in &finallys.by_error {
+        let at = to.iter().filter_map(|pc| index.get(pc));
+        let ways = at.map(|at| (*at, vec![u64::MAX; words]));
+        if let Some(i) = index.get(pc) {
+            caught[*i].extend(ways);
+        }
+    }
     let mut before = vec![vec![0u64; words]; n];
     loop {
         let mut changed = false;
         for (i, pc) in flow.pcs.iter().enumerate().rev() {
             let mut row = vec![0u64; words];
-            for s in flow.succs.get(pc).map(Vec::as_slice).unwrap_or(&[]) {
+            let ways = finallys.leaves.get(pc).or_else(|| flow.succs.get(pc));
+            for s in ways.map(Vec::as_slice).unwrap_or(&[]) {
                 match index.get(s) {
                     Some(j) => match on_way.get(&(i, *s)) {
                         Some(written) => {
@@ -210,6 +245,11 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             }
             for ((w, k), u) in row.iter_mut().zip(&kills[i]).zip(&uses[i]) {
                 *w = (*w & !k) | u;
+            }
+            for (at, found) in &caught[i] {
+                for ((w, x), f) in row.iter_mut().zip(&before[*at]).zip(found) {
+                    *w |= x & f;
+                }
             }
             if row != before[i] {
                 before[i] = row;
@@ -283,8 +323,9 @@ mod tests {
     use cigscript::cig_bytecode::instr::Instr;
     use cigscript::cig_bytecode::module::{
         BurnRegion, Constant, FuncKind, Function, HandlerEntry, RegionLabel, SpanBase, UpvalDesc,
-        UpvalKind,
+        UpvalKind, RESERVED_U32,
     };
+    use cigscript::cig_bytecode::Operand;
 
     fn mk(instrs: Vec<Instr>, constants: Vec<Constant>, reg_count: u32) -> Function {
         Function {
@@ -500,24 +541,98 @@ mod tests {
         assert_eq!(alive(&f, 2), [1]);
     }
 
-    #[test]
-    fn a_handler_keeps_everything_alive() {
+    /// `try { R1 = R0; R2 = R1; R1 = R2 } ashtray R3 { return [R1, R3] }`, and behind it
+    /// `return R2`.
+    fn with_a_try(finally_pc: u32) -> Function {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
         let mut f = mk(
             vec![
-                Instr::abc(Op::LOADNULL, 0, 0, 0),
-                Instr::abc(Op::RET, 0, 0, 0),
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+                copy(1, 0),
+                copy(2, 1),
+                copy(1, 2),
+                Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+                Instr::abc(Op::RET, 2, 0, 0),
+                Instr::abc(Op::LISTOF, 3, 0, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
             ],
             vec![],
-            3,
+            4,
+        );
+        f.lists = vec![vec![Operand::Reg(1), Operand::Reg(3)]];
+        f.handlers = vec![HandlerEntry {
+            pc_start: 1,
+            pc_end: 5,
+            handler_pc: 6,
+            catch_reg: 3,
+            finally_pc,
+        }];
+        f
+    }
+
+    #[test]
+    fn what_a_catch_reads_is_alive_as_long_as_an_error_may_go_there() {
+        let f = with_a_try(RESERVED_U32);
+        // In front of the `try` too: the first instruction in it may raise before it writes.
+        assert_eq!(alive(&f, 0), [0, 1]);
+        assert_eq!(alive(&f, 1), [0, 1]);
+        assert_eq!(alive(&f, 2), [1]);
+        // Written by the instruction itself, which may raise first.
+        assert_eq!(alive(&f, 3), [1, 2]);
+        assert_eq!(alive(&f, 4), [1, 2]);
+        // Behind it nobody catches anything.
+        assert_eq!(alive(&f, 5), [2]);
+        // The error lies in the register it is put into, which nobody reads before.
+        assert_eq!(alive(&f, 6), [1, 3]);
+    }
+
+    /// `try { if R0 { return R3 = R0 } } finally { R2 = R1 }`, and behind it `return R4`: the
+    /// `finally` goes on to either.
+    #[test]
+    fn what_is_read_behind_a_finally_is_alive_in_it() {
+        let copy = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let leave = Instr::abc(Op::TRY_LEAVE, 0, 0, 0);
+        let mut f = mk(
+            vec![
+                Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+                Instr::asbx(Op::TESTN, 0, 3),
+                copy(3, 0),
+                leave,
+                Instr::abc(Op::RET, 3, 0, 0),
+                leave,
+                Instr::asbx(Op::JMP, 0, 2),
+                copy(2, 1), // the `finally`
+                leave,
+                Instr::abc(Op::RET, 4, 0, 0),
+            ],
+            vec![],
+            5,
         );
         f.handlers = vec![HandlerEntry {
-            pc_start: 0,
-            pc_end: 1,
-            handler_pc: 1,
-            catch_reg: cigscript::cig_bytecode::module::RESERVED_U32,
-            finally_pc: cigscript::cig_bytecode::module::RESERVED_U32,
+            pc_start: 1,
+            pc_end: 6,
+            handler_pc: 7,
+            catch_reg: RESERVED_U32,
+            finally_pc: 7,
         }];
-        assert_eq!(alive(&f, 0), [0, 1, 2]);
+        assert_eq!(alive(&f, 9), [4]);
+        // At its end; and `R1`, since the first `return` stands between the instructions that
+        // the `try` guards.
+        assert_eq!(alive(&f, 8), [1, 3, 4]);
+        assert_eq!(alive(&f, 7), [1, 3, 4]);
+        assert_eq!(alive(&f, 5), [1, 3, 4], "out of the `try`");
+        // An error leads there too, from in front of the write.
+        assert_eq!(alive(&f, 2), [0, 1, 3, 4]);
+        assert_eq!(alive(&f, 0), [0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn everything_is_alive_beside_a_finally_that_is_not_understood() {
+        // The catch runs into it with its `try` open.
+        let f = with_a_try(7);
+        for pc in 0..8 {
+            assert_eq!(alive(&f, pc), [0, 1, 2, 3], "{pc}");
+        }
     }
 
     #[test]
