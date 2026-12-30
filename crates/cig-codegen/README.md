@@ -316,6 +316,10 @@ one. Machine code reads and writes its **elements**:
   copies the tag and the payload to the register.
 - **A write** takes the same, a value that owns no memory, and an old
   element that owns none, so nothing is freed and nothing is shared.
+- **What was asked of an item is known** until somebody may have written
+  to a list, and one that every turn of a loop reads is read in front of
+  the loop. Where two ways meet, each may bring an item of its own
+  ([decision 0041](../../docs/decisions/0041-what-was-asked-of-an-item-is-known.md)).
 - **The next item of a `for` loop** is read the same way: `iterprep`
   leaves a list of what the loop walks and counts from zero, and
   `iternext` takes the item at the count, where the list has one.
@@ -327,6 +331,16 @@ one. Machine code reads and writes its **elements**:
 - **Anything else is the runtime's first, then the interpreter's**
   (below): a map or a string in the register, an index past the end
   (its error), a string read out of a list or written into one.
+
+### A text, where it lies
+
+- **Two texts are compared** by their lengths and then eight bytes at a time, and one with a
+  text of the program with the bytes of that in the code
+  ([decision 0027](../../docs/decisions/0027-texts-in-machine-code.md)).
+- **One character is looked for** by the *finder* (`src/finder.rs`), a function behind the
+  body's code that takes 16 bytes at a time. So the runtime isn't asked for a `replace`, a
+  `contains` or a `find` that finds nothing
+  ([decision 0044](../../docs/decisions/0044-machine-code-looks-into-texts.md)).
 
 ### A map's fields, where they lie
 

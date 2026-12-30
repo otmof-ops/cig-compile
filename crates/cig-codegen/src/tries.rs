@@ -157,6 +157,7 @@ impl<'a> Unasked<'a> {
         let frames = Frames {
             running: &BTreeSet::from([func]),
             typed: &self.typed,
+            is_left: true,
             ..Frames::NONE
         };
         // No other function is compiled to find out.
