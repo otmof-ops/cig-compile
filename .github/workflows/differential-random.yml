@@ -10,15 +10,19 @@ name: differential-random
 # which one list, map or variable goes by several names, five hundred whose objects
 # are functions over what they share, five hundred that ask maps for names they may
 # not have, five hundred that call builtins as values, five hundred in which the last
-# holder of something goes, five hundred with values of any kind at the same place, and
-# five hundred of all of these with parts of them in a `try` and variables that functions
-# share. A program that differs is shrunk to its smallest form and printed with its seed:
+# holder of something goes, five hundred whose variables get large lists from calls, five
+# hundred in which one variable holds a value for another, five hundred over tables of
+# numbers, five hundred with values of any kind at the same place, and five hundred of all
+# of these with parts of them in a `try` and variables that functions share. A program that
+# differs is shrunk to its smallest form
+# and printed with its seed:
 # DIFF_RANDOM=<seed>:1 (or DIFF_TYPED_RANDOM=<seed>:1,
 # DIFF_NESTED_RANDOM=<seed>:1, DIFF_CALLED_RANDOM=<seed>:1,
 # DIFF_PLACED_RANDOM=<seed>:1, DIFF_THROUGH_RANDOM=<seed>:1,
 # DIFF_SHARED_RANDOM=<seed>:1, DIFF_OBJECTS_RANDOM=<seed>:1,
 # DIFF_FIELDS_RANDOM=<seed>:1, DIFF_BUILTINS_RANDOM=<seed>:1,
-# DIFF_HELD_RANDOM=<seed>:1, DIFF_MIXED_RANDOM=<seed>:1 or DIFF_WRAPPED_RANDOM=<seed>:1)
+# DIFF_HELD_RANDOM=<seed>:1, DIFF_LARGE_RANDOM=<seed>:1, DIFF_LENDERS_RANDOM=<seed>:1,
+# DIFF_GRIDS_RANDOM=<seed>:1, DIFF_MIXED_RANDOM=<seed>:1 or DIFF_WRAPPED_RANDOM=<seed>:1)
 # with DIFF_FILTER=random/ replays it.
 #
 # A system's programs are compared in parts, a job each with its share of
@@ -148,7 +152,7 @@ jobs:
             exit 0
           fi
           echo "part $PART of $PARTS: $n random, $n typed and $n nested programs, seeds $first to $(( first + n - 1 )), of the night's $COUNT from seed $SEED, and $(( n / 2 )) of each kind that calls from the first of them on"
-          export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n" DIFF_NESTED_RANDOM="$first:$n" DIFF_CALLED_RANDOM="$first:$(( n / 2 ))" DIFF_PLACED_RANDOM="$first:$(( n / 2 ))" DIFF_THROUGH_RANDOM="$first:$(( n / 2 ))" DIFF_SHARED_RANDOM="$first:$(( n / 2 ))" DIFF_OBJECTS_RANDOM="$first:$(( n / 2 ))" DIFF_FIELDS_RANDOM="$first:$(( n / 2 ))" DIFF_BUILTINS_RANDOM="$first:$(( n / 2 ))" DIFF_HELD_RANDOM="$first:$(( n / 2 ))" DIFF_MIXED_RANDOM="$first:$(( n / 2 ))" DIFF_WRAPPED_RANDOM="$first:$(( n / 2 ))"
+          export DIFF_RANDOM="$first:$n" DIFF_TYPED_RANDOM="$first:$n" DIFF_NESTED_RANDOM="$first:$n" DIFF_CALLED_RANDOM="$first:$(( n / 2 ))" DIFF_PLACED_RANDOM="$first:$(( n / 2 ))" DIFF_THROUGH_RANDOM="$first:$(( n / 2 ))" DIFF_SHARED_RANDOM="$first:$(( n / 2 ))" DIFF_OBJECTS_RANDOM="$first:$(( n / 2 ))" DIFF_FIELDS_RANDOM="$first:$(( n / 2 ))" DIFF_BUILTINS_RANDOM="$first:$(( n / 2 ))" DIFF_HELD_RANDOM="$first:$(( n / 2 ))" DIFF_LARGE_RANDOM="$first:$(( n / 2 ))" DIFF_LENDERS_RANDOM="$first:$(( n / 2 ))" DIFF_GRIDS_RANDOM="$first:$(( n / 2 ))" DIFF_MIXED_RANDOM="$first:$(( n / 2 ))" DIFF_WRAPPED_RANDOM="$first:$(( n / 2 ))"
           # And a few of each kind that calls, made to last and left to choose for themselves what
           # they run on: where native code loads.
           if [ "$RUNNER_OS" = Linux ]; then export DIFF_ALONE="$first:$(( (n + 49) / 50 ))"; fi
