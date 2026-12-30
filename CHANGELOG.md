@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a text comes before is machine code's to say beside one of the program's**
+  (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was
+  the interpreter's, 170 instructions for each half, where `if c >= "0"` was not. And
+  beside a text of a single byte nobody is asked any more, whatever the other one says:
+  its first byte settles it.
+- **A `try` in a script's loop hides no more what its variables are**
+  (otmof-ops/cig-script#388; decision 0030, amended). Behind a catch every register was
+  expected to have whatever its place ever had. So a text that a script had read in
+  front of a loop was none any more behind the first `try` in it, nor in any function
+  that it was given to, and `text[i]` went to the runtime there. Now it's expected to be
+  what it was where the `try` began, or what that wrote. With both changes a script that
+  takes a small language apart by its characters takes 0.31 of the cycles it took.
 - **A loop over a list begins with a `mov`** (otmof-ops/cig-script#388; decision 0040).
   CigScript walks a list itself, and no copy of it, where nothing in the loop writes to
   one (its decision 0039). Machine code still had a frame stood up for the interpreter
