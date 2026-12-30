@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The fields of an object lie in its block** (otmof-ops/cig-script#388; decision 0039).
+  A list or a map of up to 32 values is one block in cig now, where it was two. The word
+  that says a map's shape says by a bit whether its values lie there, and machine code
+  holds that word to a shape it knows anyway. So it goes on to the field and asks nothing
+  more, and a loop that goes from one object to the next waits for one load at each where it
+  waited for two. CHANGELOGFIGURES
 - **What a call is given is lent** (otmof-ops/cig-script#388; decision 0038). A caller
   wrote each argument into the frame of the function it called and counted a holder for
   it, and the function loaded it there again and let go of it. The first four come in

@@ -26,7 +26,7 @@ impl Walk<'_> {
     /// that audits the one at `block` is held to it.
     pub(super) fn nobody_borrows(&mut self, b: &mut Builder, block: Value) {
         if self.g.audits {
-            let busy = b.ins().load(types::I64, block, BUSY);
+            let busy = b.ins().load(types::I32, block, BUSY);
             let is = b.ins().icmp_imm_s(IntCC::NotEqual, busy, 0);
             self.is_so(b, is);
         }
@@ -36,9 +36,29 @@ impl Walk<'_> {
     /// so it has a shape. In a build that audits the one at `block` is held to it.
     pub(super) fn has_a_shape(&mut self, b: &mut Builder, block: Value) {
         if self.g.audits {
-            let is = b.ins().uload32(block, SHAPE);
-            let none = b.ins().icmp_imm_s(IntCC::Equal, is, 0);
+            let word = self.word_of(b, block);
+            let shape = self.bare_shape(b, word);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, shape, 0);
             self.is_so(b, none);
+        }
+    }
+
+    /// Where the word of a map is a shape and nothing else, its values lie behind its head,
+    /// and that is where a body goes without another look. And no map's word is zero. In a
+    /// build that audits the one at `block` is held to both, each time somebody looks into
+    /// it. (With a bit above the shape a body goes by the address, which can't be wrong.)
+    pub(super) fn told_where(&mut self, b: &mut Builder, block: Value) {
+        if self.g.audits {
+            let word = self.word_of(b, block);
+            let shape = self.bare_shape(b, word);
+            let plain = b.ins().icmp(IntCC::Equal, word, shape);
+            let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
+            let behind = b.ins().iadd_imm_s(block, i64::from(VALUES));
+            let elsewhere = b.ins().icmp(IntCC::NotEqual, first, behind);
+            let wrong = b.ins().band(plain, elsewhere);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, word, 0);
+            let wrong = b.ins().bor(wrong, none);
+            self.is_so(b, wrong);
         }
     }
 
@@ -164,6 +184,7 @@ impl Walk<'_> {
     /// In a build that audits: the field still holds what it held, if it has a place.
     pub(super) fn audit_field(&mut self, b: &mut Builder, field: Field) {
         if !self.g.audits || !field.or_nowhere {
+            self.lies_in(b, field.block, field.at);
             return self.audit_holds(b, field.at, field.holds);
         }
         let (there, on) = (b.create_block(), b.create_block());
@@ -174,9 +195,25 @@ impl Walk<'_> {
         let nowhere = b.ins().icmp_imm_s(IntCC::Equal, field.at, 0);
         b.ins().brif(nowhere, on, there);
         b.switch_to_block(there);
+        self.lies_in(b, field.block, field.at);
         self.audit_holds(b, field.at, field.holds);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+    }
+
+    /// In a build that audits: `at` is the place of one of the values that the map at `block`
+    /// has, by the address and the number in its head. (Values that moved leave behind what
+    /// they were. So a body that looks for them where they lay mostly finds the right one,
+    /// and only its place gives it away.)
+    pub(super) fn lies_in(&mut self, b: &mut Builder, block: Value, at: Value) {
+        if self.g.audits {
+            let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
+            let len = b.ins().uload32(block, MAP_LEN);
+            let far = b.ins().isub(at, first);
+            let all = b.ins().imul_imm_s(len, block::ENTRY as i64);
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, far, all);
+            self.is_so(b, outside);
+        }
     }
 
     /// In a build that audits: what is said to lie at `at` lies there.

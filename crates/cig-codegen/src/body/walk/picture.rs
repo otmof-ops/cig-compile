@@ -266,9 +266,12 @@ impl Reg {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Map {
     pub(super) block: Value,
-    /// Where its first value lies.
+    /// Where its first value lies if its word is a shape and nothing else.
     pub(super) first: Value,
-    pub(super) shape: Value,
+    /// The word that says its shape ([`block::SHAPE`]). One that is the same as a shape is
+    /// that shape's, and `first` is true. Else the shape has to be taken out of it, and the
+    /// values are found by their address.
+    pub(super) word: Value,
     /// The literal that it has the shape of, by its function and pc, where somebody
     /// asked: its fields lie where that one's keys say.
     pub(super) like: Option<(u32, u32)>,

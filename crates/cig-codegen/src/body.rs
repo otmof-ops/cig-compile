@@ -7617,6 +7617,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// arguments and its result in registers of the machine's. And the runtime finds the
 /// `try` that takes an error by where that was raised, so a body opens and closes none
 /// for it ([`Flow::is_nothing`]).
+/// Since then, too, a list or a map is one block, and what it is made with lies behind its
+/// head. A map without a shape says so in the word that would have it, and so does one whose
+/// values lie elsewhere.
 const _: () = assert!(cig_native::INTERFACE == 16);
 
 /// Whether an instruction the runtime runs may add to a list or a map

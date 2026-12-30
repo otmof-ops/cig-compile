@@ -904,12 +904,11 @@ impl Walk<'_> {
             }
             None if lies.is_some() => lies.unwrap_or(asked.first),
             None => {
-                let (cells, cell) = self.cell(b, pc)?;
-                let of = b.ins().uload32(cells, cell + SITE_SHAPE);
-                let same = b.ins().icmp(IntCC::Equal, of, asked.shape);
-                only_if(b, same, runtimes);
-                let distance = b.ins().uload16(cells, cell + SITE_OFFSET);
-                b.ins().iadd(asked.first, distance)
+                let cell = self.cell(b, pc)?;
+                self.at_a_site(b, cell, asked, |_, b, other| {
+                    let same = b.ins().icmp_imm_s(IntCC::Equal, other, 0);
+                    only_if(b, same, runtimes);
+                })
             }
         };
         let tag = b.ins().load(types::I8, at, TAG);

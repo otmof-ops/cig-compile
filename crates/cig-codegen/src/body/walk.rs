@@ -76,10 +76,15 @@ use values::{as_float, narrowed, one_more, only_if};
 
 const COUNT: i32 = block::COUNT as i32;
 const BUSY: i32 = block::BUSY as i32;
-const ITEMS: i32 = block::ITEMS as i32;
-const LEN: i32 = block::LEN as i32;
+const LIST_ITEMS: i32 = block::LIST_ITEMS as i32;
+const LIST_LEN: i32 = block::LIST_LEN as i32;
+const LIST_ROOM: i32 = block::LIST_ROOM as i32;
 const SHAPE: i32 = block::SHAPE as i32;
-const ROOM: i32 = block::ROOM as i32;
+const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
+const ELSEWHERE: i64 = block::ELSEWHERE as i64;
+const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
+const MAP_LEN: i32 = block::MAP_LEN as i32;
+const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;

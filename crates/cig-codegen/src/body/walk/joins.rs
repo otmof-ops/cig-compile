@@ -278,8 +278,7 @@ impl Walk<'_> {
                 true
             });
             head.maps.retain_mut(|map| {
-                let is =
-                    |x: &&Map| (x.block, x.first, x.shape) == (map.block, map.first, map.shape);
+                let is = |x: &&Map| (x.block, x.first, x.word) == (map.block, map.first, map.word);
                 let Some(same) = other.maps.iter().find(is) else {
                     return false;
                 };
@@ -661,7 +660,9 @@ impl Walk<'_> {
                         Some(at) => self.ask_record(b, pc, block, at)?,
                         None => self.ask_map(b, block),
                     };
-                    (map.first, map.shape)
+                    // Its first value lies behind the head, for whoever may go by that.
+                    gives.push((asked.other, map.word));
+                    continue;
                 }
                 _ => {
                     let list = self.ask_list(b, block);
@@ -865,18 +866,17 @@ impl Walk<'_> {
             let What::Block(_, block) = self.picture.regs[asked.r as usize].what else {
                 continue;
             };
-            let (first, other) = (value(b, asked.first), value(b, asked.other));
             match asked.is {
                 value::MAP => self.picture.maps.push(Map {
                     block,
-                    first,
-                    shape: other,
+                    first: b.ins().iadd_imm_s(block, i64::from(VALUES)),
+                    word: value(b, asked.other),
                     like: asked.like,
                 }),
                 _ => self.picture.lists.push(List {
                     block,
-                    items: first,
-                    len: other,
+                    items: value(b, asked.first),
+                    len: value(b, asked.other),
                 }),
             }
         }
@@ -957,7 +957,7 @@ impl Walk<'_> {
             }
         }
         for map in &mut self.picture.maps {
-            for v in [&mut map.block, &mut map.first, &mut map.shape] {
+            for v in [&mut map.block, &mut map.first, &mut map.word] {
                 anew(b, v);
             }
         }

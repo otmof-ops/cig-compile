@@ -11,7 +11,6 @@ use super::*;
 use cig_native::frames::IN_PLACE;
 use cig_native::layout::{returned, ARGUMENTS, REFUSED};
 use cig_native::{block, value, Frame, Record};
-use std::rc::Rc;
 
 /// The modes in which a body makes its calls.
 pub(super) const CALLING: [Mode; 5] = [
@@ -203,7 +202,7 @@ pub(super) fn have_nothing(regs: &[Value], said: &str) {
 /// `others`.
 pub(super) fn is_accounted_for(v: &Value, regs: &[Value], others: usize, said: &str) {
     let is_it = |r: &&Value| match (r, v) {
-        (Value::List(r), Value::List(v)) => Rc::ptr_eq(r, v),
+        (Value::List(r), Value::List(v)) => cigscript::held::Held::ptr_eq(r, v),
         _ => false,
     };
     let seen = regs.iter().filter(is_it).count();
