@@ -221,6 +221,35 @@ mod tests {
         assert!(two[1].starts_with("steps") && two[4] == "ret", "{two:?}");
     }
 
+    /// A function keeps records for one `finally` that isn't written out. Behind another one
+    /// that is, still nobody goes on: its end raises the error again. The flow had a way from
+    /// there to whatever stands behind it, and what that reads nobody had there.
+    #[test]
+    fn nobody_goes_on_behind_one_for_errors_beside_one_for_all() {
+        let one = "try { exhale 1 } finally { exhale 2 }";
+        let all = "try { exhale 3 } finally { exhale x; LAST }";
+        for (body, for_errors) in [
+            (format!("{one}\n{all}"), 1),
+            (format!("{all}\n{one}\n{one}"), 2),
+            (format!("try {{ {one} }} finally {{ exhale x; LAST }}"), 1),
+            (all.to_string(), 0),
+        ] {
+            let f = lowered(&body);
+            let flow = crate::flow::flow(&f).expect("flows");
+            assert!(flow.goes_on_unseen(), "{body}");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let ends = of(&f).expect("the lowering's tries").ends;
+            let mut raises = 0;
+            for (pc, (_, behind)) in &ends {
+                let d = code[*pc as usize].expect("an instruction");
+                assert_eq!(flow.only_raises(&d), behind.is_empty(), "{body}: {pc}");
+                assert_eq!(flow.succs[pc].is_empty(), behind.is_empty(), "{body}: {pc}");
+                raises += usize::from(behind.is_empty());
+            }
+            assert_eq!((raises, ends.len()), (for_errors, for_errors + 1), "{body}");
+        }
+    }
+
     #[test]
     fn an_error_comes_to_every_finally_around_it() {
         let f = lowered(

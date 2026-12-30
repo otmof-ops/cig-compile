@@ -854,6 +854,33 @@ exhale work([1, 2, 3], 3)
     assert!(compiled, "{why}");
 }
 
+/// A `finally` with a function in it is one block for all ways, and the VM keeps records of
+/// the tries. One beside it is written out all the same: only errors come to the end of its
+/// own block, which raises them again. A way from there to the next `try` brought nothing of
+/// what that one reads, so the function had no body made from a picture.
+#[test]
+fn a_finally_for_errors_leads_nowhere_beside_one_for_all_ways() {
+    let src = r#"
+stick z = {n: 0, one: 1}
+pull work(big, n) {
+  try { } ashtray e { } finally { }
+  try { } ashtray f { } finally {
+    exhale big
+    z.one = [z.n].map(pack(v) => v)[0]
+  }
+}
+work(1, 2)
+"#;
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let mode = cig_codegen::Mode::WalkedAudited;
+    let rule = cig_codegen::Rule::Every;
+    let made = cig_codegen::script_section(&lowered, Arch::X86_64, rule, mode);
+    let made = made.unwrap_or_else(|why| panic!("{why}"));
+    let (compiled, why) = body_of(&made, src, "work");
+    assert!(compiled, "{why}");
+}
+
 /// A script whose top level calls `work`, a function of `statements`
 /// adds on its argument, in a loop.
 fn straight(statements: usize) -> String {

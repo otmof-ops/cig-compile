@@ -21,9 +21,9 @@
 //!   `forloop`, `iternext`: fall-through and the jump target.
 //! - `try.leave 0`: fall-through, and the `finally_pc` of every open handler
 //!   whose body range contains the instruction, over-approximating a
-//!   pending finally's resumption (see "Handlers" below). In a function that
-//!   is quiet: fall-through alone, or nothing at the end of a `finally`, which
-//!   raises its error again ([`Flow::only_raises`]).
+//!   pending finally's resumption (see "Handlers" below). Nothing at the end of a
+//!   `finally` that only errors come into, which raises its error again
+//!   ([`Flow::only_raises`]). In a function that is quiet: that, or fall-through alone.
 //! - `try.leave` with any other `A`: fall-through. It closes its `try`.
 //! - Every other instruction: fall-through only.
 //!
@@ -43,7 +43,8 @@
 //! function with such a `finally` ([`Flow::goes_on_unseen`]).
 //!
 //! In a function that is quiet ([`Quiet`]) only an error comes into a `finally`, as into
-//! a catch. The lowering has written a copy of it for every other way.
+//! a catch. The lowering has written a copy of it for every other way. A function that isn't
+//! may have such a one beside another that is one block for all ways.
 //!
 //! ## Loop heads
 //!
@@ -86,6 +87,7 @@ use cigscript::cig_bytecode::Quiet;
 use crate::body::Entered;
 use crate::calls::Small;
 use crate::entries::Entry;
+use crate::finally::finallys;
 use crate::names::{self, Names};
 use crate::plan::Weight;
 use crate::splice::Captured;
@@ -153,6 +155,9 @@ pub struct Flow {
     /// is in. So it waits for no `try.enter` and no `try.leave`
     /// ([`Flow::is_nothing`]).
     pub(crate) quiet: Option<Quiet>,
+    /// Of a function that isn't: the ends of its `finally`s that only errors come into, by
+    /// their pcs.
+    pub(crate) raised_again: BTreeSet<u32>,
     /// The functions it calls that only raise, by their numbers in its table of
     /// callees: nothing comes back from such a call ([`Flow::never_returns`]). None
     /// until somebody who knows the module says so.
@@ -230,7 +235,7 @@ impl Flow {
     /// Whether `d` raises an error and does nothing else: a `throw`, or the end of a
     /// `finally` that only errors come into.
     pub(crate) fn only_raises(&self, d: &DecodedInstr) -> bool {
-        only_raises(self.quiet.as_ref(), d)
+        only_raises(self.quiet.as_ref(), d) || self.raised_again.contains(&d.pc)
     }
 
     /// Whether a `try` of the function takes an error that is raised at `pc`, in the
@@ -416,6 +421,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         handlers,
         handler_entries,
         quiet,
+        raised_again: BTreeSet::new(),
         raises: BTreeSet::new(),
         pcs,
         reg_count: f.reg_count,
@@ -429,6 +435,17 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         captured: Vec::new(),
         names: Names::default(),
     };
+    // An error that waits at the end of a `finally` goes on from there, and if nobody else
+    // comes into it, nobody goes on behind it.
+    if flow.goes_on_unseen() {
+        let ends = finallys(&code, &flow).map(|all| all.ends);
+        for (pc, (_, behind)) in ends.into_iter().flatten() {
+            if behind.is_empty() {
+                flow.raised_again.insert(pc);
+                flow.succs.insert(pc, Vec::new());
+            }
+        }
+    }
     // Last: a check is read from the flow itself, and from what is read
     // again in it.
     flow.names = names::names(f, &code, &flow);

@@ -211,6 +211,7 @@ mod tests {
             handlers: false,
             handler_entries: Vec::new(),
             quiet: None,
+            raised_again: BTreeSet::new(),
             raises: BTreeSet::new(),
             resumes: vec![0],
             pcs: ways.iter().map(|(pc, _)| *pc).collect(),
