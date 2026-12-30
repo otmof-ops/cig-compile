@@ -612,6 +612,36 @@ impl Asm {
         self.op(0xf2, true, false, &[0x0f, 0x2c], to.0, Rm::Reg(from.0));
     }
 
+    // ----- sixteen bytes at once -----------------------------------------------------
+
+    /// The low eight bytes of `to` stay, and behind them come those of `with`.
+    pub fn low_halves(&mut self, to: Xmm, with: Xmm) {
+        self.op(0x66, false, false, &[0x0f, 0x6c], to.0, Rm::Reg(with.0));
+    }
+
+    /// Each byte of `to` that is the same in `with` is 255, and each other 0.
+    pub fn same_bytes(&mut self, to: Xmm, with: Xmm) {
+        self.op(0x66, false, false, &[0x0f, 0x74], to.0, Rm::Reg(with.0));
+    }
+
+    /// `to` has the upper bit of each byte of `from`, that of the first one
+    /// lowest, and zeros above the sixteen.
+    pub fn upper_bits(&mut self, to: Reg, from: Xmm) {
+        self.op(0x66, false, false, &[0x0f, 0xd7], to.0, Rm::Reg(from.0));
+    }
+
+    /// `to` is the number of the lowest bit that is one in the low 32 of
+    /// `from`, which has one there.
+    pub fn lowest_bit(&mut self, to: Reg, from: Reg) {
+        self.op(0, false, false, &[0x0f, 0xbc], to.0, Rm::Reg(from.0));
+    }
+
+    /// The low 32 bits of `to` are moved down by as many as `RCX` says, less
+    /// than 32.
+    pub fn shr_by_rcx(&mut self, to: Reg) {
+        self.op(0, false, false, &[0xd3], 5, Rm::Reg(to.0));
+    }
+
     // ----- where it goes on --------------------------------------------------------
 
     /// On, so many bytes from the end of this instruction, where the flags
@@ -1100,6 +1130,30 @@ mod tests {
                     x.int_of(*b, *a)
                 });
             }
+        }
+        s.shape("low_halves, same_bytes, upper_bits, lowest_bit, shr_by_rcx");
+        for a in &floats {
+            for b in &floats {
+                s.one(format!("punpcklqdq {}, {}", f(*a), f(*b)), |x| {
+                    x.low_halves(*a, *b)
+                });
+                s.one(format!("pcmpeqb {}, {}", f(*a), f(*b)), |x| {
+                    x.same_bytes(*a, *b)
+                });
+            }
+            for b in &regs {
+                s.one(format!("pmovmskb {}, {}", r(Size::D, *b), f(*a)), |x| {
+                    x.upper_bits(*b, *a)
+                });
+            }
+        }
+        for (a, b) in &pairs {
+            s.one(format!("bsf {}, {}", r(Size::D, *a), r(Size::D, *b)), |x| {
+                x.lowest_bit(*a, *b)
+            });
+        }
+        for a in &regs {
+            s.one(format!("shr {}, cl", r(Size::D, *a)), |x| x.shr_by_rcx(*a));
         }
         s.shape("sse");
         for (op, name) in sses {
