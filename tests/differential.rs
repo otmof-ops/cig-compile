@@ -2903,7 +2903,8 @@ struct FromProfiles {
 /// the reference runs it, so that the steps after it find what it left,
 /// and records nothing: `cig light` has no recording. The records are
 /// joined, a site's sets by OR, as profiles of one module join
-/// (`Profile::merge`). `None` when no step of the case can be recorded.
+/// (`Profile::merge`). `None` when no step of the case can be recorded, or a run
+/// asked for more memory than there is.
 ///
 /// `Err` when a run that was asked for a profile left none that reads,
 /// with what the run said.
@@ -2943,8 +2944,13 @@ fn the_profile_of(
                     "cig __feedback --profile {mode} {script_name} -- {:?}",
                     step.args
                 );
-                let bytes = std::fs::read(at)
-                    .map_err(|e| format!("{asked} left no profile ({e}): {out:?}"))?;
+                let bytes = match std::fs::read(at) {
+                    Ok(bytes) => bytes,
+                    // A generated program may double a text in each turn of a loop. No machine
+                    // has the memory for that, and there is no run to compare with.
+                    Err(_) if out.stderr.contains("memory allocation of") => return Ok(None),
+                    Err(e) => return Err(format!("{asked} left no profile ({e}): {out:?}")),
+                };
                 let one = Profile::from_bytes(&bytes).map_err(|refused| {
                     format!("{asked} left a profile that does not read: {refused}")
                 })?;
