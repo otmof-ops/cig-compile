@@ -140,6 +140,9 @@ pub struct Flow {
     /// The `iterprep`s that machine code runs: of the loops that walk a list itself
     /// ([`crate::walked`]).
     pub(crate) begins: BTreeSet<u32>,
+    /// The `mov`s that machine code runs though one of their two registers carries a
+    /// cell ([`shares`]).
+    pub(crate) shares: BTreeSet<u32>,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
@@ -408,6 +411,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         loop_heads,
         cells,
         ends_a_cell: ends_a_cell(&code),
+        shares: shares(&code),
         begins: crate::walked::by_themselves(&code, &handler_entries),
         handlers,
         handler_entries,
@@ -458,6 +462,34 @@ pub(crate) fn ends_a_cell(code: &[Option<DecodedInstr>]) -> bool {
     let last = cells.map(|d| d.a).max();
     let mut calls = all().filter(|d| is_call(d.op));
     last.is_some_and(|last| calls.any(|d| last > d.a))
+}
+
+/// The `mov`s between a register that has got a cell and one that never has any. The
+/// lowering reads a variable that a function inside shares by such a `mov`, and writes it by
+/// one. Whether the register carries its cell there is asked when the code runs: here the
+/// instruction that gives it one only has to stand in front. None in a function whose calls
+/// end cells, which are other ones later.
+fn shares(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+    let all = || code.iter().flatten();
+    let cells = all().filter(|d| d.op == Op::CELLNEW);
+    let cells: BTreeSet<u32> = cells.map(|d| d.a).collect();
+    if cells.is_empty() || ends_a_cell(code) {
+        return BTreeSet::new();
+    }
+    let mut made = BTreeSet::new();
+    let mut shares = BTreeSet::new();
+    for d in all() {
+        if d.op == Op::CELLNEW {
+            made.insert(d.a);
+        }
+        let (to, from) = (d.a, d.b_u);
+        let reads = made.contains(&from) && !cells.contains(&to);
+        let writes = made.contains(&to) && !cells.contains(&from);
+        if d.op == Op::MOV && (reads || writes) {
+            shares.insert(d.pc);
+        }
+    }
+    shares
 }
 
 /// The pcs an instruction can go on to.
@@ -791,6 +823,29 @@ mod tests {
         }
         // The registers of a function in a map lie above all of these.
         assert!(!ends(3, Instr::abc(Op::CALLM, 2, 0, 0)));
+    }
+
+    #[test]
+    fn a_shared_variable_is_read_and_written_by_a_mov() {
+        let mov = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let instrs = vec![
+            mov(1, 2),
+            Instr::abc(Op::CELLNEW, 1, 0, 0),
+            mov(1, 2),
+            mov(2, 1),
+            mov(1, 3),
+            Instr::abc(Op::CELLNEW, 3, 0, 0),
+            mov(1, 3),
+            Instr::abc(Op::ADD, 2, 1, 2),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ];
+        // Not in front of the first `cellnew`, and none between two that carry a cell.
+        let shares = |instrs| flow(&mk(instrs, vec![])).expect("it flows").shares;
+        assert_eq!(shares(instrs.clone()), BTreeSet::from([2, 3]));
+        // A call at `R0` ends the cells above it.
+        let call = [Instr::abc(Op::CALLF, 0, 0, 0)];
+        let ends = [&instrs[..], &call].concat();
+        assert_eq!(shares(ends), BTreeSet::new());
     }
 
     #[test]

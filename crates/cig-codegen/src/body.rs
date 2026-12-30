@@ -2325,7 +2325,23 @@ fn compile_one(
         None => live::live(f, flow),
         Some(_) => live::live_by_way(f, flow),
     };
+    // One instruction at a time there is no form for a variable that is shared: the `mov`s
+    // that read and write one are the interpreter's.
+    let shares_none = (!flow.shares.is_empty()).then(|| {
+        let without = Flow {
+            shares: BTreeSet::new(),
+            ..flow.clone()
+        };
+        let mut alone = alone.clone();
+        alone.retain(|pc| !flow.shares.contains(pc));
+        let plan = plan.less(&without, &code, &flow.shares);
+        (without, plan, alone)
+    });
     let one_by_one = || -> Result<crate::ir::Function, String> {
+        let (flow, plan, alone) = match &shares_none {
+            None => (flow, &plan, &alone),
+            Some((flow, plan, alone)) => (flow, plan, alone),
+        };
         // The registers each loop can write with a plain store: a loop
         // counts where its first pc starts a block, which is where its
         // registers are made ready.
@@ -2378,13 +2394,13 @@ fn compile_one(
                 "register {r} is held at pc {pc}, where a push reads the frame"
             ));
         }
-        let left_out = checks_left_out(flow, &plan);
+        let left_out = checks_left_out(flow, plan);
         if let Some(pc) = left_out.iter().find(|pc| pushes.dropped.contains(pc)) {
             return Err(format!("the instruction at pc {pc} is left out twice"));
         }
-        let stores = stores_at(f, &code, &plan, &pushes, &left_out);
+        let stores = stores_at(f, &code, plan, &pushes, &left_out);
         let stores = |pc| stores(pc) || is_called(pc);
-        let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
+        let unstored = unstored_in(flow, &types, &code, plan, &live, mode, stores);
 
         let mut b = Builder::new(called::body_signature(f.arity as usize));
         // `carry(ctx, stop) -> u64`.
@@ -2615,7 +2631,7 @@ fn compile_one(
             flow,
             types: &types,
             code: &code,
-            plan: &plan,
+            plan,
             sites,
             guess: None,
             guessing,
@@ -7671,8 +7687,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// for it ([`Flow::is_nothing`]).
 /// Since then, too, a list or a map is one block, and what it is made with lies behind its
 /// head. A map without a shape says so in the word that would have it, and so does one whose
-/// values lie elsewhere.
-const _: () = assert!(cig_native::INTERFACE == 16);
+/// values lie elsewhere. From interface 17 on the runtime says where the value of a cell lies
+/// that a register carries, and loads a body that has calls in place beside one.
+const _: () = assert!(cig_native::INTERFACE == 17);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -7821,7 +7838,10 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
     }
     // A register that can carry a cell is read and written through it.
     if names_a_cell(f, flow, d) {
-        return Class::Interp;
+        return match flow.shares.contains(&d.pc) {
+            true => Class::Guess(COPIED),
+            false => Class::Interp,
+        };
     }
     // Its two ways on are one (a `forprep` whose jump goes to the next
     // pc, as a range value has it), and it writes on one of them alone:

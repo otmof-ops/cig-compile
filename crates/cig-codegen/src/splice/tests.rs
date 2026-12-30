@@ -709,6 +709,31 @@ fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
     assert_eq!(run(&changed), want);
 }
 
+/// A call ends the cells of its caller from its first argument on, and one in place ends
+/// none. The lowering writes no call that has one to end, and a module may.
+#[test]
+fn a_call_that_ends_a_cell_is_not_in_place() {
+    for (celled, is_placed) in [(2, true), (3, true), (4, false), (7, false)] {
+        let main = BcFunction {
+            reg_count: 8,
+            instrs: vec![
+                Instr::abc(Op::CELLNEW, celled, 0, 0),
+                Instr::asbx(Op::LOADINT, 4, 8),
+                Instr::abc(Op::CALLF, 3, 1, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+            callees: vec![1],
+            children: vec![seven_more()],
+            ..empty()
+        };
+        let module = Module {
+            source_name: String::new(),
+            main,
+        };
+        assert_eq!(spliced(&module, 0).is_some(), is_placed, "R{celled}");
+    }
+}
+
 /// A range names its registers by the first one: none of them can be read
 /// somewhere else.
 #[test]
@@ -885,14 +910,13 @@ fn what_holds_more_than_registers_is_a_call() {
         "  t.push(1)\n".repeat(20)
     ));
     assert!(spliced(&module(&long), 0).is_none());
-    // And a caller whose own frame does.
-    for caller in [
-        "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
-        "burn {\n  exhale f(1)\n}\n",
-    ] {
-        let source = format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
-        assert!(spliced(&module(&source), 0).is_none(), "{caller}");
-    }
+    // And a caller that has a burn open. One that shares a variable ends no cell of its own
+    // with the call.
+    let source = |caller: &str| format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
+    let burns = source("burn {\n  exhale f(1)\n}\n");
+    assert!(spliced(&module(&burns), 0).is_none());
+    let shares = "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(n), n\n";
+    assert_eq!(same_in_place(&source(shares)), 1);
 }
 
 #[test]

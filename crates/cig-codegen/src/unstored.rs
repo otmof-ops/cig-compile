@@ -206,6 +206,7 @@ mod tests {
             loop_heads: BTreeSet::new(),
             cells: BTreeSet::new(),
             ends_a_cell: false,
+            shares: BTreeSet::new(),
             begins: BTreeSet::new(),
             handlers: false,
             handler_entries: Vec::new(),

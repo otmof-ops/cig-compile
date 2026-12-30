@@ -903,6 +903,25 @@ impl Plan {
             .min(cut.copied().unwrap_or(self.end))
     }
 
+    /// This plan with the instructions at `pcs` the interpreter's, one stretch or a part of
+    /// one each. The body is entered where it was.
+    pub(crate) fn less(
+        &self,
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        pcs: &BTreeSet<u32>,
+    ) -> Plan {
+        let mut how = self.how.clone();
+        let native = how.iter_mut().filter(|(_, how)| **how == How::Native);
+        for (_, how) in native.filter(|(pc, _)| pcs.contains(pc)) {
+            *how = How::Stretch;
+        }
+        let (resumes, cuts) = (self.resumes.clone(), self.cuts.clone());
+        let mut plan = Plan::of(flow, code, how, resumes, cuts, self.end);
+        plan.rings.clone_from(&self.rings);
+        plan
+    }
+
     /// The plan of a function whose instructions are of `how`, which the
     /// caller decided, with resume points `resumes`: `flow` and `code` are the
     /// function's, `end` its length, and `cuts` where no stretch runs over.

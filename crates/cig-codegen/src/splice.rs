@@ -954,8 +954,8 @@ struct Splicer<'a, 'm> {
 }
 
 /// Function `func` with its calls at `chosen` written in place, and in those
-/// the calls that can be. `None` where a function holds what cannot be carried
-/// over: a cell or a burn; or where there is nothing to write.
+/// the calls that can be. `None` where there is nothing to write, or none can be
+/// ([`takes_calls`]).
 ///
 /// `itself` are the calls of the function by itself that its machine code makes: they get
 /// its short way in front of them ([`Short`]), and so do those in the calls in place.
@@ -1005,12 +1005,10 @@ pub(crate) fn splice(
 }
 
 /// Whether calls of `f`, whose instructions are `code`, can be written in
-/// place in it: a frame of it holds no cell, which a call would end, and no
-/// burn.
+/// place in it: a frame of it holds no burn, and none of its calls ends a
+/// cell of it, which one in place would not.
 pub(crate) fn takes_calls(f: &BcFunction, code: &[Option<DecodedInstr>]) -> bool {
-    f.regions.is_empty()
-        && f.region_rows.is_empty()
-        && !code.iter().flatten().any(|d| d.op == Op::CELLNEW)
+    f.regions.is_empty() && f.region_rows.is_empty() && !flow::ends_a_cell(code)
 }
 
 impl Splicer<'_, '_> {

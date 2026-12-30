@@ -376,6 +376,7 @@ impl Walk<'_> {
             self.is_outside(b, from);
             self.picture = was.clone();
             self.was_run(&inside, at);
+            self.cells_were_run(b, &inside);
             self.take_the_frame(b, at);
             self.go(b, at)?;
             b.switch_to_block(miss);
@@ -405,6 +406,7 @@ impl Walk<'_> {
         b.switch_to_block(on);
         self.is_outside(b, pc);
         self.was_run(&BTreeSet::from([pc]), next);
+        self.cells_were_run(b, &BTreeSet::from([pc]));
         // A map may have a function of its own under the name of a method, and then
         // the interpreter called that.
         if may_run_others(self.g.f, d) {

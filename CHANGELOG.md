@@ -71,9 +71,10 @@ project follows semantic versioning.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called
-  nothing by itself. Now only what names the variable is the interpreter's. In front of
-  the same 25 programs such a variable cost 1.16 times the cycles, in one of them 3.3
-  times. It costs 1.02 now.
+  nothing by itself. Now the variable is read and written where it lies, too: a loop
+  that adds to one takes 0.06 of the cycles it took. In front of the same 25 programs
+  such a variable cost 1.16 times the cycles, in one of them 3.3 times. It costs nothing
+  that can be measured now. This needs a runtime of `cig-native`'s interface 17.
 - **A function with a `try` is made as any other** (otmof-ops/cig-script#388; decision
   0030, amended). It was made one instruction at a time, with every register in the VM's
   frame, and so was a script's own code if it had a `try` anywhere. Now only what the
