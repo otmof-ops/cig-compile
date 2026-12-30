@@ -976,10 +976,9 @@ impl Walk<'_> {
                 (Kept::Two(tag, bits), _) => What::Any(value(b, *tag), value(b, *bits)),
                 (_, what) => what,
             };
-            // Nobody is lent anything by a place that has nothing.
-            let has = |of: u32| head.regs.get(of as usize).is_some_and(|(reg, _)| reg.owns);
+            // Nobody is lent anything by a place that this head takes for an empty one.
             if let (true, By::Place(of)) = (reg.is_lent(), reg.by) {
-                if !has(of) {
+                if head.empty.contains(&of) {
                     let why = format!("R{r} is lent what lies in R{of}'s place, and nothing does");
                     self.broken = Some(why);
                 }
