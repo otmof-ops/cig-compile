@@ -163,6 +163,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-lies-above-a-call"
     "walk/what-the-runtime-compares"
     "walk/what-waits-in-a-place"
+    "walk/where-the-fields-lie"
 ];
 
 /// Every script of the corpus as a case of the suite.

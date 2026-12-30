@@ -401,3 +401,67 @@ fn a_function_that_needs_its_records_alone_needs_them_with_a_call_in_place() {
         assert_eq!(host.run_calls, [(8, 9), (10, 11)], "{mode:?}");
     }
 }
+
+/// `items = [1, 2, 3]; for i in 0..3 { try { total += items[i]; "${i}" } ashtray { } }`, or the
+/// same without the `try`.
+fn a_loop_over_a_list(tries: bool) -> Module {
+    let of_the_try = |op| match tries {
+        true => Instr::abc(op, 0, 0, 0),
+        false => Instr::abc(Op::NOP, 0, 0, 0),
+    };
+    let mut f = function(
+        8,
+        0,
+        vec![
+            Instr::abc(Op::LISTOF, 0, 0, 0),
+            Instr::asbx(Op::LOADINT, 5, 0),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 3),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 9),
+            steps(1, 1), // pc 6
+            of_the_try(Op::TRY_ENTER),
+            Instr::abc(Op::GETINDEX, 6, 0, 4),
+            Instr::abc(Op::ADD, 5, 5, 6),
+            Instr::abc(Op::INTERP, 7, 4, 0),
+            of_the_try(Op::TRY_LEAVE),
+            Instr::asbx(Op::JMP, 0, 1),
+            of_the_try(Op::TRY_LEAVE), // pc 13, the catch
+            Instr::asbx(Op::FORLOOP, 1, -9),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Int(1), Constant::Int(2), Constant::Int(3)];
+    f.lists = vec![(0..3).map(Operand::Const).collect()];
+    if tries {
+        f.handlers = vec![HandlerEntry {
+            pc_start: 8,
+            pc_end: 12,
+            handler_pc: 13,
+            catch_reg: 6,
+            finally_pc: RESERVED_U32,
+        }];
+    }
+    module(f)
+}
+
+/// Where the VM comes in at a catch nothing is known, and that is nothing to the way that runs:
+/// a loop with a `try` in it asks its list where the items lie as often as without, which is
+/// once. (The runtime puts others there in each turn here, as it makes the text, which it never
+/// does. So who asks again finds those.)
+#[test]
+fn a_loop_with_a_try_knows_what_it_knows_without() {
+    for tries in [false, true] {
+        let (code, rows) = load(&a_loop_over_a_list(tries), Rule::Every, Mode::Walked);
+        let mut frame = vec![Value::Null; 8];
+        let mut host = Recording {
+            moves_list: Some(0),
+            quick_returns: vec![(1, Some((7, Value::Null))); 3],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+        assert_eq!(stop, Stop::At(15), "tries: {tries}");
+        assert_eq!(host.quick_calls, [10; 3], "tries: {tries}");
+        assert_eq!(frame[5].repr(), "6", "tries: {tries}");
+    }
+}

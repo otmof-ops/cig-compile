@@ -26,16 +26,19 @@ project follows semantic versioning.
   and machine code is 1.15 times as large.
 - **A loop takes a number in two kinds** (#388, decision 0038). `half = n / 2` with an odd
   `n` in front of a loop left the machine code for the whole loop.
-- **A `try` is no instruction in machine code** (otmof-ops/cig-script#388; decision
-  0008, amended). The interpreter opened each `try` and closed it, so a loop with one
-  in each turn was mostly left to it. CigScript finds the `try` that takes an error by
-  where that was raised now, and machine code has nobody to ask. A loop with a `try` in
-  each turn takes 0.15 to 0.19 of the cycles it took, a script that turns texts into
-  numbers 0.83 and one that checks records 0.59. A loop in a catch has machine code as
-  any other does. An error that's caught ends the machine code it's raised in, which is
-  entered again at the catch. So a loop that raises in each turn is the bytecode's after
-  64 errors, and takes 1.10 of the cycles it took. A `try` with a `finally` or with a
-  burn inside is opened by the interpreter as before.
+- **A loop with a `try` costs exactly what it costs without one** (otmof-ops/cig-script#388;
+  decisions 0008 and 0030, amended). Four hundred million turns over a list take 12.8
+  billion instructions either way. With a `try` they took 112 billion: the interpreter
+  opened each one and closed it, so most of such a loop was left to it. CigScript finds the
+  `try` that takes an error by where that was raised now, and machine code has nobody to
+  ask. The catch, where nothing is known, goes on by itself up to the next turn, and the way
+  that runs forgets nothing for it. Only what the catch reads costs something: each write of
+  it in the `try` is a store. A script that turns texts into numbers takes 0.80 of the cycles
+  it took, and one that checks records 0.58. A loop in a catch has machine code as any other
+  does. An error that's caught ends the machine code it's raised in, which is entered again
+  at the catch. So a loop that raises in each turn is the bytecode's after 64 errors, and
+  takes 1.05 to 1.06 of the cycles it took. A `try` with a `finally` or with a burn inside is
+  opened by the interpreter as before.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called

@@ -75,7 +75,12 @@ impl Walk<'_> {
         };
         self.unseen = true;
         for (pc, landing) in self.g.plan.resumes.iter().zip(&landings) {
-            if door.is_some() {
+            // An error leads to a catch, with nothing known. It goes on in the second
+            // versions, so that what stands behind the `try` knows what it knows without
+            // one.
+            let mut handlers = self.g.flow.handler_entries.iter();
+            let is_a_catch = handlers.any(|h| [h.handler_pc, h.finally_pc].contains(pc));
+            if door.is_some() || is_a_catch {
                 b.set_cold_block(*landing);
             }
             b.switch_to_block(*landing);
@@ -105,10 +110,13 @@ impl Walk<'_> {
             };
             // Where bodies call it, the runtime calls it as they do, and comes in here with
             // what the body refused: arguments that nobody expected.
-            match *pc == 0 && door.is_some() {
-                true => self.guessed_wrong(b, 0),
-                false => self.go(b, *pc)?,
+            if *pc == 0 && door.is_some() {
+                self.guessed_wrong(b, 0);
+                continue;
             }
+            self.is_aside = is_a_catch;
+            self.go(b, *pc)?;
+            self.is_aside = false;
         }
         self.unseen = false;
 
