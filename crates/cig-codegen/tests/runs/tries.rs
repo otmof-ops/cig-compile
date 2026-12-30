@@ -112,3 +112,70 @@ fn a_catch_finds_a_list_that_was_made_before_the_error() {
         assert_eq!(holders(&a), 1, "{mode:?}");
     }
 }
+
+/// `for i in 0..10 { try { total += held[i] } ashtray e { total += 100 } }`, where the list is
+/// read by a function that is written in the call's place. The body stops in there, where the
+/// bytecode raises the error, and the catch finds the total as it was in front of the call.
+#[test]
+fn an_error_in_a_call_in_place_comes_to_the_try_around_it() {
+    let mut main = function(
+        12,
+        0,
+        vec![
+            Instr::asbx(Op::LOADINT, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 10),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 11),
+            steps(1, 1),
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::MOV, 7, 5, 0),
+            Instr::abc(Op::MOV, 8, 4, 0),
+            Instr::abc(Op::CALLF, 6, 2, 0),
+            Instr::abc(Op::ADD, 0, 0, 6),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::JMP, 0, 2),
+            Instr::abc(Op::ADDK, 0, 0, 0), // pc 13, the catch
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::FORLOOP, 1, -11),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ],
+    );
+    main.constants = vec![Constant::Int(100)];
+    main.children = vec![element()];
+    main.callees = vec![1];
+    main.handlers = vec![HandlerEntry {
+        pc_start: 7,
+        pc_end: 12,
+        handler_pc: 13,
+        catch_reg: 10,
+        finally_pc: RESERVED_U32,
+    }];
+    let m = module(main);
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        let placed = cig_native::Placed {
+            within: 0,
+            pc: 9,
+            func: 1,
+        };
+        assert_eq!(rows[0].calls, [placed], "{mode:?}");
+        let xs = list_of(ints(&[1, 2, 3]));
+        let mut frame = about_to_give(xs.clone());
+        // Three turns, and the beginning of the fourth, whose item is past the end.
+        let turns = [Stop::At(7), Stop::At(12)].repeat(3);
+        let mut host = Recording {
+            run_returns: [&turns[..], &[Stop::At(7)]].concat(),
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 5, &mut frame, 1_000, &mut host);
+        assert_eq!((stop, ctx.within), (Stop::At(1), 1), "{mode:?}");
+        assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+        assert_eq!(frame[0].repr(), "6", "{mode:?}");
+        let ran = [&[(6, 7), (11, 12)].repeat(3)[..], &[(6, 7)]].concat();
+        assert_eq!(host.run_calls, ran, "{mode:?}");
+        // This one, the function's register, and the call's argument, which the bytecode goes
+        // on with in there.
+        assert_eq!(holders(&xs), 3, "{mode:?}");
+    }
+}

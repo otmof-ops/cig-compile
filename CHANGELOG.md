@@ -16,7 +16,8 @@ project follows semantic versioning.
   frame, and so was a script's own code if it had a `try` anywhere. Now only what the
   catch reads is in the frame, and only inside the `try`, where an error may come from
   each instruction. An empty `try` in front of 25 small programs cost 1.16 times the
-  cycles, in one of them 4.5 times. It costs 1.04 now.
+  cycles, in one of them 4.5 times. It costs nothing that can be measured now. And a
+  function that has one gets the small functions it calls written in place.
 - **The plan knows what it costs to make a list** (otmof-ops/cig-script#388). It had
   each at the price of a call of the runtime, so a loop that does little else than make
   lists or maps stayed bytecode, for which machine code takes 0.52 to 0.64 of the

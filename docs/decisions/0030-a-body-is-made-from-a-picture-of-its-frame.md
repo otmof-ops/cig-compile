@@ -68,7 +68,7 @@ At its start a block takes all its steps, if there are so many. If not, the body
 - **A `finally` goes on behind whoever came into it** (`finally.rs`), and an error goes into it from the `try` and from the catch. So what is read behind any of these ways is in the frame when it ends. The kinds of the registers aren't proven in a function that has one, since the interpreter goes on from its end.
 - **The two instructions that open and close a `try`** are the interpreter's.
 
-Before that such a function was made one instruction at a time (below), and one `try` anywhere at the top of a script was enough for its main loop. Put in front of 25 programs of CigScript's `bench/compute`, an empty one cost 1.16 times the cycles, and in `mandel` 4.5 times. It costs 1.04 now, and 1.44 in `closures`, whose loops call through values: no call is put in place in a function with a `try`.
+Before that such a function was made one instruction at a time (below), and one `try` anywhere at the top of a script was enough for its main loop. Put in front of 25 programs of CigScript's `bench/compute`, an empty one cost 1.16 times the cycles, and in `mandel` 4.5 times. It costs nothing that can be measured now.
 
 ### 9. A variable that a function inside shares
 

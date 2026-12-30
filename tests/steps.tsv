@@ -45,7 +45,7 @@ walk/a-key-that-is-not-there	1356	0
 walk/a-large-map-is-true	832	0
 walk/a-list-from-data-with-two-holders	28	0
 walk/a-list-or-a-map	155	0
-walk/a-map-has-its-own-len	32907	4
+walk/a-map-has-its-own-len	32337	7
 walk/a-method-of-its-own	27	0
 walk/a-new-key-and-the-old-places	274	0
 walk/a-new-key-aside	443	0
@@ -81,7 +81,7 @@ walk/what-a-place-lets-go-of	50932	0
 walk/what-a-small-function-is-given	87	0
 walk/what-functions-share	1946	0
 walk/what-goes-as-another-comes	303	0
-walk/what-is-expected-is-no-proof	3282	0
+walk/what-is-expected-is-no-proof	3608	0
 walk/what-is-loaded-before-a-loop	1995	0
 walk/what-is-made-in-place	2058	0
 walk/what-lies-above-a-call	409	0

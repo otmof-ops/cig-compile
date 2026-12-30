@@ -58,7 +58,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::Placed;
 use cigscript::cig_bytecode::instr::{decode_table, wide_prefix, DecodedInstr, Instr};
-use cigscript::cig_bytecode::module::{Function as BcFunction, SpanBase, UpvalDesc, UpvalKind};
+use cigscript::cig_bytecode::module::{
+    Function as BcFunction, SpanBase, UpvalDesc, UpvalKind, RESERVED_U32,
+};
 use cigscript::cig_bytecode::opcode::{Fmt, Op, OperandKind};
 use cigscript::cig_bytecode::Operand;
 
@@ -697,8 +699,7 @@ struct Splicer<'a, 'm> {
 
 /// Function `func` with its calls at `chosen` written in place, and in those
 /// the calls that can be. `None` where a function holds what cannot be carried
-/// over: a handler, a cell or a burn, whose tables name pcs and registers; or
-/// where there is nothing to write.
+/// over: a cell or a burn; or where there is nothing to write.
 pub(crate) fn splice(bares: &Bares<'_>, func: u32, chosen: &BTreeSet<u32>) -> Option<Spliced> {
     let f = bares.function(func)?;
     let (_, code) = decode_table(&f.instrs).ok()?;
@@ -724,7 +725,10 @@ pub(crate) fn splice(bares: &Bares<'_>, func: u32, chosen: &BTreeSet<u32>) -> Op
         closures: BTreeMap::new(),
         between: 0,
     };
-    let targets = targets(&code);
+    let mut targets = targets(&code);
+    // An error goes on there, from anywhere in the `try`.
+    let caught = f.handlers.iter().flat_map(|h| [h.handler_pc, h.finally_pc]);
+    targets.extend(caught);
     splicer.captured_of(None, func);
     splicer.function(&code, &targets, &Shift::default(), 0, &mut Vec::new(), true)?;
     (!splicer.calls.is_empty()).then_some(())?;
@@ -733,10 +737,9 @@ pub(crate) fn splice(bares: &Bares<'_>, func: u32, chosen: &BTreeSet<u32>) -> Op
 
 /// Whether calls of `f`, whose instructions are `code`, can be written in
 /// place in it: a frame of it holds no cell, which a call would end, and no
-/// table of it names pcs.
+/// burn.
 pub(crate) fn takes_calls(f: &BcFunction, code: &[Option<DecodedInstr>]) -> bool {
-    f.handlers.is_empty()
-        && f.regions.is_empty()
+    f.regions.is_empty()
         && f.region_rows.is_empty()
         && !code.iter().flatten().any(|d| d.op == Op::CELLNEW)
 }
@@ -1256,8 +1259,21 @@ impl Splicer<'_, '_> {
         let at = kept.map(|(pc, item)| (*pc, item.at));
         let own = self.starts.iter().filter(|((within, _), _)| *within == 0);
         let own = own.map(|((_, pc), item)| Some((*pc, *pcs.get(*item)?)));
-        let own = own.collect::<Option<_>>()?;
+        let own = own.collect::<Option<BTreeMap<u32, u32>>>()?;
         let at = at.collect();
+        // A `try` holds the calls between its instructions too.
+        let (end, now) = (self.f.instrs.len() as u32, instrs.len() as u32);
+        let moved = |pc: u32| match pc {
+            RESERVED_U32 => Some(pc),
+            pc if pc == end => Some(now),
+            pc => own.get(&pc).copied(),
+        };
+        for h in &mut self.f.handlers {
+            h.pc_start = moved(h.pc_start)?;
+            h.pc_end = moved(h.pc_end)?;
+            h.handler_pc = moved(h.handler_pc)?;
+            h.finally_pc = moved(h.finally_pc)?;
+        }
         let regs = self.bares.function(self.func)?.reg_count;
         let mut stands = BTreeMap::new();
         // Ascending, so that the first pc of each place stays.
