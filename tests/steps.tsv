@@ -40,6 +40,7 @@ walk/a-builtin-is-a-value	12351	0
 walk/a-called-function-with-a-try	20678	0
 walk/a-character-from-two-ways	20152	0
 walk/a-closure-in-place	1420	0
+walk/a-finally-for-errors-beside-one-for-all	2522	0
 walk/a-finally-on-every-way-out	24479	1
 walk/a-function-by-its-own-name	484	0
 walk/a-key-for-whose-map	27018	0
@@ -113,5 +114,6 @@ walk/what-lies-above-a-call	11556	0
 walk/what-the-last-turn-gave	1589	0
 walk/what-the-runtime-compares	173821	2
 walk/what-waits-in-a-place	72000	0
+walk/what-was-lent-before-a-loop	6678	1
 walk/where-the-fields-lie	136106	1
 walk/who-has-it-by-now	3550	0

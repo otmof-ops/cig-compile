@@ -104,7 +104,7 @@ const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
 type Made<T> = Result<T, String>;
 
 /// The places in the frame in which a turn of a loop leaves something: by the loop's first pc
-/// and the register. A walk sees that where a turn ends ([`Walk::left_by_a_turn`]).
+/// and the register. A walk sees that where a turn ends ([`Walk::leaves_behind`]).
 pub(super) type Left = BTreeSet<(u32, u32)>;
 
 /// What a body is made of.

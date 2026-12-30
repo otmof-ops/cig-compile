@@ -25,13 +25,15 @@ use std::sync::atomic::{AtomicI64, Ordering};
 /// The bytecode lets go of what a register had where it writes the register. Native code
 /// waits with that for the next call or the end of the loop's turn, and what a loop makes
 /// waits for what its next turn makes. So in straight code there may be a few more for a
-/// moment: one for each register that was written over since. The programs that had more
-/// when this was written had 3.
+/// moment: what each register had that was written over since, with all that's in it. An object
+/// of functions is a dozen values, a closure for each function and a cell for each variable
+/// they share. A program that makes three of them in one line has 11 more, after four hundred
+/// turns as after a hundred, and leaves nothing behind.
 ///
 /// It is a number and not a share of what there is. A program with ten values that has two
 /// more has them for a reason, and one with ten thousand that has a hundred more keeps
 /// something.
-pub(super) const LONGER: i64 = 8;
+pub(super) const LONGER: i64 = 16;
 
 /// By how many the one that was furthest above its bytecode was above it.
 static FURTHEST: AtomicI64 = AtomicI64::new(0);

@@ -22,12 +22,13 @@
 //! `every`, a body for every function, entered at every resume point;
 //! `every-frame`, the same with every register kept in the frame;
 //! `every-checked`, that with each type the compiler proved held to the
-//! register's real value; `none`, entries alone) and holds each to the
+//! register's real value; `loops`, what the plain one has, for an audit;
+//! `none`, entries alone) and holds each to the
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
-//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`
-//! and those of `DIFF_PROFILE`: a body does not write a held register to
+//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`,
+//! `loops` and those of `DIFF_PROFILE`: a body does not write a held register to
 //! the frame where its place has the value already, and an audited body
 //! compares the two there, so that one it was wrong about stops the run
 //! (`Defect`) whether or not anything would have read it. What a user
@@ -2871,6 +2872,8 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
                 ("every-audited", "c (a body for every function, audited)")
             }
             "every" => ("every", "c (a body for every function)"),
+            "loops" if profiled::audits() => ("loops-audited", "c (the plan's bodies, audited)"),
+            "loops" => ("loops", "c (the plan's bodies)"),
             "every-promoted" => (
                 "every-promoted",
                 "c (every body, one instruction at a time)",
@@ -2881,7 +2884,7 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             other => {
                 panic!(
                     "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
-                     every-checked or none"
+                     every-checked, loops or none"
                 )
             }
         })

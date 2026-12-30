@@ -56,7 +56,16 @@ impl Bodies {
         arities: &[u32],
         record: Option<&Profile>,
     ) -> Bodies {
-        let (code, rows) = load_from(m, Rule::Every, mode, record);
+        Bodies::made(load_from(m, Rule::Every, mode, record), arities)
+    }
+
+    /// Those that a build ships. The runtime comes into a loop of the top level, and into a
+    /// function that machine code calls by way of its beginning alone.
+    pub(super) fn as_it_ships(m: &Module, mode: Mode, arities: &[u32]) -> Bodies {
+        Bodies::made(load(m, Rule::Loops, mode), arities)
+    }
+
+    fn made((code, rows): (cig_native::Code, Vec<cig_native::Body>), arities: &[u32]) -> Bodies {
         let functions = Functions::of(arities.iter().copied());
         for (body, row) in rows.iter().enumerate() {
             let at = code.address(body).expect("a body");

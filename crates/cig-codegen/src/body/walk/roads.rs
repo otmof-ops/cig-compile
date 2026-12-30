@@ -162,7 +162,7 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -307,10 +307,7 @@ impl Walk<'_> {
         let block = self.brings_steps(b, to, block);
         if let Some(head) = self.heads.remove(&to) {
             b.switch_to_block(block);
-            match self.left_by_a_turn(b, to, &head) {
-                true => Self::ends(b, self.g.at(self.here).pc),
-                false => self.fit(b, to, &head)?,
-            }
+            self.fit(b, to, &head, true)?;
             self.heads.insert(to, head);
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
@@ -351,7 +348,7 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
