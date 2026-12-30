@@ -56,6 +56,10 @@ impl Walk<'_> {
         // The registers that nobody reads, and whose places may own something.
         let mut left: Vec<(u32, bool)> = Vec::new();
         for r in 0..self.picture.regs.len() as u32 {
+            if self.is_shared(r) {
+                regs.push((Reg::found(Kinds::ANY), Kept::Frame));
+                continue;
+            }
             let all = || own.iter().map(|way| way.picture.regs[r as usize]);
             let first = own[0].picture.regs[r as usize];
             let is_written = writes.contains_key(&r);

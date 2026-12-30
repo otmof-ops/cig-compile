@@ -286,12 +286,6 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
-/// Whether the function is one that the walk makes: it shares no variable with a function
-/// inside it.
-pub(super) fn has_a_form(g: &Given<'_>) -> bool {
-    g.flow.cells.is_empty()
-}
-
 /// The body of a function in `b`, whose entry block takes `params`.
 pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()> {
     let keeper = keeper::import(b);

@@ -70,11 +70,19 @@ At its start a block takes all its steps, if there are so many. If not, the body
 
 Before that such a function was made one instruction at a time (below), and one `try` anywhere at the top of a script was enough for its main loop. Put in front of 25 programs of CigScript's `bench/compute`, an empty one cost 1.16 times the cycles, and in `mandel` 4.5 times. It costs 1.04 now, and 1.44 in `closures`, whose loops call through values: no call is put in place in a function with a `try`.
 
-### 9. The old way stays for what the walk has no form for
+### 9. A variable that a function inside shares
 
-A function that shares a variable with a function inside it is made one instruction at a time. So is one whose two versions hold more values than a body's stack has room for (64 KB). In real programs a body uses 536 bytes in the middle and 10.8 KB at the most.
+(Since 2026-12-30.) Such a variable lives in a cell. The register carries it, and so does each function that captured it. What lies in the register's own place in the frame is older than the cell, and nobody reads it. So for the walk that register is always alive and never known: its place isn't written, isn't looked at and isn't let go of, all through the function (`is_shared`). Whatever names it is the interpreter's. Everything else in such a function is made as in any other.
 
-And so is one that gets too long. Every way out writes to the frame what is alive there, so the code of a long function with many variables grows with both. The walk stops at 250,000 steps of the intermediate form. The longest function in the programs we measure takes 92,000. One of 900 statements over 48 variables would take 635,000, and wouldn't fit the stack in the end.
+**It makes its calls by itself,** where none of them ends a cell. A call ends the cells of the registers from its first argument on, which are the called function's then. The lowering gives shared variables the lowest registers, in front of everything that comes and goes: of 323 functions here that have some, none has a call that ends one. A function that had would leave its calls to the interpreter.
+
+One shared variable in front of 25 programs of CigScript's `bench/compute` cost 1.16 times the cycles, and in `dispatch` 3.3 times. It costs 1.02 now, and 1.26 in `closures`: no call is put in place in a function that shares a variable.
+
+### 10. The old way stays for what is too long
+
+A function is made one instruction at a time if its two versions hold more values than a body's stack has room for (64 KB). In real programs a body uses 536 bytes in the middle and 10.8 KB at the most.
+
+And if it gets too long. Every way out writes to the frame what is alive there, so the code of a long function with many variables grows with both. The walk stops at 250,000 steps of the intermediate form. The longest function in the programs we measure takes 92,000. One of 900 statements over 48 variables would take 635,000, and wouldn't fit the stack in the end.
 
 ## What it gives
 

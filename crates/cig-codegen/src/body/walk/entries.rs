@@ -270,8 +270,18 @@ impl Walk<'_> {
         Kinds::default()
     }
 
-    /// Whether anybody reads register `r` from `pc` on, before it is written.
+    /// Whether anybody reads register `r` from `pc` on, before it is written. One that may
+    /// carry a cell is always read ([`Walk::is_shared`]).
     pub(super) fn is_live(&self, pc: u32, r: u32) -> bool {
-        r < self.g.flow.reg_count && (self.g.live.before(pc, r) || self.due.contains(&(pc, r)))
+        let is_read = self.g.live.before(pc, r) || self.due.contains(&(pc, r));
+        r < self.g.flow.reg_count && (is_read || self.is_shared(r))
+    }
+
+    /// Whether register `r` may carry a cell: a variable that the function shares with one
+    /// inside it. The interpreter runs whatever names such a register, and knows whether the
+    /// value lies in its place or in the cell. So for machine code there is something in the
+    /// place all through the function that it never looks at, writes or lets go of.
+    pub(super) fn is_shared(&self, r: u32) -> bool {
+        self.g.flow.cells.contains(&r)
     }
 }

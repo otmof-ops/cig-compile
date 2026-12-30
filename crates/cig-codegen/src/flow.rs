@@ -128,6 +128,8 @@ pub struct Flow {
     pub loop_heads: BTreeSet<u32>,
     /// The registers that can carry a cell: the `A` of every `cellnew`.
     pub cells: BTreeSet<u32>,
+    /// A call of the function's ends one of those cells ([`ends_a_cell`]).
+    pub(crate) ends_a_cell: bool,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
@@ -325,6 +327,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         resumes,
         loop_heads,
         cells,
+        ends_a_cell: ends_a_cell(&code),
         handlers,
         handler_entries,
         pcs,
@@ -351,6 +354,17 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
 /// are.
 pub fn is_call(op: Op) -> bool {
     crate::ops::answer(op) == crate::ops::Answer::Call
+}
+
+/// Whether a call in `code` ends a cell of the function's own: it ends those of the
+/// registers from its first argument on, which are the callee's then. (A function that
+/// lies in a map has its registers above all of these.)
+pub(crate) fn ends_a_cell(code: &[Option<DecodedInstr>]) -> bool {
+    let all = || code.iter().flatten();
+    let cells = all().filter(|d| d.op == Op::CELLNEW);
+    let last = cells.map(|d| d.a).max();
+    let mut calls = all().filter(|d| is_call(d.op));
+    last.is_some_and(|last| calls.any(|d| last > d.a))
 }
 
 /// The pcs an instruction can go on to.
@@ -674,6 +688,22 @@ mod tests {
         let fl = flow(&f).unwrap();
         assert!(fl.cells.contains(&2));
         assert!(!fl.cells.contains(&0));
+    }
+
+    #[test]
+    fn a_call_ends_the_cells_of_the_registers_above_it() {
+        let ends = |celled: u8, call: Instr| {
+            let cell = Instr::abc(Op::CELLNEW, celled, 0, 0);
+            let f = mk(vec![cell, call, Instr::abc(Op::RET, 0, 0, 0)], vec![]);
+            flow(&f).expect("it flows").ends_a_cell
+        };
+        for op in [Op::CALL, Op::CALLF] {
+            let call = Instr::abc(op, 2, 1, 0);
+            let found = [1, 2, 3].map(|r| ends(r, call));
+            assert_eq!(found, [false, false, true], "{op:?}");
+        }
+        // The registers of a function in a map lie above all of these.
+        assert!(!ends(3, Instr::abc(Op::CALLM, 2, 0, 0)));
     }
 
     #[test]

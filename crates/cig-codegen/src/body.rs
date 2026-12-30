@@ -1674,11 +1674,10 @@ impl<'m> Callees<'m> {
     }
 
     /// `flow`, which is that of `f`, with the functions `f` calls whose typed
-    /// entries or bodies its own body can call. None in a function that makes
-    /// cells: a call ends the cells of the registers above it, which is the VM's
-    /// to do.
+    /// entries or bodies its own body can call. None where a call ends a cell of
+    /// the function's, which is the VM's to do.
     fn enters(&self, f: &BcFunction, flow: &mut Flow) {
-        if !flow.cells.is_empty() {
+        if flow.ends_a_cell {
             return;
         }
         flow.typed = self.typed.known_to(f);
@@ -2817,14 +2816,10 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
-/// The body made from a picture of its frame ([`walk`]), where that way has a form
-/// for all of it and it doesn't take too much code. What was made is held to the IR's
-/// laws in every build. One that audits itself says why there is none for a function
-/// that should have one.
+/// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
+/// code. What was made is held to the IR's laws in every build. One that audits itself says
+/// why there is none for a function that should have one.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
-    if !walk::has_a_form(given) {
-        return Ok(None);
-    }
     let mut b = Builder::new(called::body_signature());
     let entry = b.create_block();
     let params = b.take_params(entry);
