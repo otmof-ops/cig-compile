@@ -121,7 +121,7 @@ impl Kinds {
     pub(crate) const ANY: Kinds = Kinds(u16::MAX);
     /// What [`Kinds::ANY`] alone may be.
     const ELSE: Kinds = Kinds(1 << 15);
-    const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
+    pub(crate) const NUMBER: Kinds = Kinds::INT.or(Kinds::FLOAT);
     /// The ones that have a place of their own, for what is known to be one.
     const EACH: [Kinds; 9] = [
         Kinds::NULL,
@@ -1455,8 +1455,10 @@ impl<'f> Roads<'f> {
             }
             for from in from {
                 let place = match from {
+                    // Whatever somebody has coughed, or a map of the interpreter's.
+                    From::Error(caught) if caught == r => self.of_kind(Kinds::ANY),
                     // An error may come from anywhere in what it handles.
-                    From::Anywhere => self.register(func, r),
+                    From::Error(_) => self.register(func, r),
                     From::Block(block) => {
                         let written = ways.ends.get(&block).and_then(|now| now.get(&r));
                         match written.copied() {
@@ -1808,8 +1810,8 @@ fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
 enum From {
     /// The end of the block that begins at this pc.
     Block(u32),
-    /// Somewhere inside a `try`.
-    Anywhere,
+    /// Somewhere inside a `try`: an error, which the interpreter puts into this register.
+    Error(u32),
 }
 
 /// The ways through a function's code, and what the registers hold on them.
@@ -1841,9 +1843,9 @@ impl Ways {
             }
         }
         for h in &handlers {
-            let entries = [h.handler_pc, h.finally_pc];
-            for pc in entries.into_iter().filter(|pc| *pc != RESERVED_U32) {
-                come_from.entry(pc).or_default().push(From::Anywhere);
+            let entries = [(h.handler_pc, h.catch_reg), (h.finally_pc, RESERVED_U32)];
+            for (pc, caught) in entries.into_iter().filter(|(pc, _)| *pc != RESERVED_U32) {
+                come_from.entry(pc).or_default().push(From::Error(caught));
             }
         }
         let mut block = 0;
@@ -1984,6 +1986,18 @@ mod tests {
             of.map(|(_, keys)| keys.join(" ")).collect()
         };
         code.iter().flatten().filter(puts).map(grown).collect()
+    }
+
+    #[test]
+    fn what_is_caught_may_be_anything() {
+        let caught = |then: &str| {
+            format!("roll y = null\n  try {{ y = 1 / x }} ashtray e {{ y = {then} }}\n  snuff y")
+        };
+        for then in ["e", "e.message", "[e][0]"] {
+            each_gives(&[(&caught(then), "f(0)", "?")]);
+        }
+        // What the `try` wrote and the catch didn't is known still.
+        each_gives(&[(&caught("7"), "f(0)", "if")]);
     }
 
     #[test]

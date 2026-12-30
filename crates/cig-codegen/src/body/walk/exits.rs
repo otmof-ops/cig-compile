@@ -15,18 +15,31 @@ impl Walk<'_> {
             }
             b.switch_to_block(exit.block);
             self.picture = exit.picture;
+            // Whoever would leave here has left in front of this, and the picture went on
+            // without knowing what lies where.
+            if self.picture.is_over {
+                Self::ends(b, self.g.at(exit.pc).pc);
+                continue;
+            }
             self.whole(b, exit.pc);
-            if exit.guessed {
-                let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
-                self.says(b, bit);
+            if exit.counts {
+                self.counts(b);
             }
             self.stops(b, Stop::At, exit.pc);
         }
     }
 
+    /// The runtime counts this way out.
+    pub(super) fn counts(&mut self, b: &mut Builder) {
+        let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
+        self.says(b, bit);
+    }
+
     /// The context has this flag too. [`LEFT_ON_A_GUESS`] is what the runtime counts:
     /// a body that leaves so after a few steps, again and again, is given up. So
-    /// whatever may happen in every turn of a loop says it, and an error doesn't.
+    /// whatever may happen in every turn of a loop says it. An error does where a `try`
+    /// of the function takes it, and the body is entered again at the catch. One that
+    /// none takes ends the function.
     fn says(&mut self, b: &mut Builder, flag: Value) {
         let ctx = b.use_var(self.ctx);
         let flags = b.ins().load(types::I32, ctx, CTX_FLAGS);
@@ -92,6 +105,9 @@ impl Walk<'_> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let was = self.picture.clone();
         b.switch_to_block(miss);
+        // Asked before the runtime does it: that may be the end of the map. If it has the
+        // same shape behind that, its values lie where they lay.
+        let first = b.ins().load(ADDRESS, map.block, MAP_ITEMS);
         self.done_aside(b, d);
         let mut before = was.clone();
         if let Some((what, _)) = value {
@@ -114,10 +130,11 @@ impl Walk<'_> {
         }
         // The site knows the shape now, or the table does, if the map had the field. If
         // not it has another shape, and may lie elsewhere.
+        let shape = self.shape_in(b, map.word);
         let (cells, cell) = self.cell(b, pc)?;
         let ctx = b.use_var(self.ctx);
         let site = b.ins().iadd_imm_s(cells, i64::from(cell));
-        let spread = b.ins().imul_imm_s(map.shape, i64::from(WAY_SPREAD));
+        let spread = b.ins().imul_imm_s(shape, i64::from(WAY_SPREAD));
         let sum = b.ins().iadd(site, spread);
         let bits = b.ins().iconst(ADDRESS, WAY_BITS as i64);
         let eights = b.ins().band(sum, bits);
@@ -125,14 +142,14 @@ impl Walk<'_> {
         let ways = b.ins().load(ADDRESS, ctx, CTX_WAYS);
         let row = b.ins().iadd(ways, far);
         let of = b.ins().uload32(site, SITE_SHAPE);
-        let in_cell = b.ins().icmp(IntCC::Equal, of, map.shape);
+        let in_cell = b.ins().icmp(IntCC::Equal, of, shape);
         let row = b.ins().iadd_imm_s(row, i64::from(WAY_CELL));
         let cell = b.ins().select(in_cell, site, row);
         let whose = b.ins().load(ADDRESS, row, WAY_SITE - WAY_CELL);
         let ours = b.ins().icmp(IntCC::Equal, whose, site);
         let ours = b.ins().bor(ours, in_cell);
         let of = b.ins().uload32(cell, SITE_SHAPE);
-        let same = b.ins().icmp(IntCC::Equal, of, map.shape);
+        let same = b.ins().icmp(IntCC::Equal, of, shape);
         let known = b.ins().band(ours, same);
         if d.op == Op::SETFIELD {
             // It may have got its key only now.
@@ -149,7 +166,7 @@ impl Walk<'_> {
             b.switch_to_block(here);
         }
         let distance = b.ins().uload16(cell, SITE_OFFSET);
-        let mut place = b.ins().iadd(map.first, distance);
+        let mut place = b.ins().iadd(first, distance);
         if d.op == Op::GETFIELD {
             // A map with too many keys for a shape has no place to tell, nor has one
             // without this key. That matters to whoever writes the field.

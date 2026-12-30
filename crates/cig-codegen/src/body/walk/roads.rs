@@ -6,8 +6,25 @@
 use super::*;
 
 impl Walk<'_> {
+    /// Where a block begins: the plan's blocks, but for those that only the one before
+    /// goes on to and nobody enters. The steps of such a one are taken with the first's,
+    /// so that a straight way asks for its steps once.
+    fn leaders(&self) -> Vec<u32> {
+        let (flow, plan) = (&self.g.flow, &self.g.plan);
+        let is_native = |pc: u32| matches!(plan.how(pc), How::Native);
+        let begins = |pc: &u32| {
+            let before = flow.pcs.partition_point(|x| x < pc).checked_sub(1);
+            let before = before.and_then(|at| flow.pcs.get(at));
+            flow.leaders.binary_search(pc).is_ok()
+                || plan.resumes.contains(pc)
+                || !is_native(*pc)
+                || before.is_none_or(|before| !is_native(*before))
+        };
+        plan.leaders.iter().copied().filter(begins).collect()
+    }
+
     pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
-        let leaders = self.g.plan.leaders.clone();
+        let leaders = self.leaders();
         for (i, from) in leaders.iter().enumerate() {
             if self.is_too_long(b) {
                 return Err(TOO_LONG.to_string());
@@ -81,10 +98,13 @@ impl Walk<'_> {
             if self.filled || Some(pc) == to {
                 break;
             }
+            if pc != self.from && self.g.plan.leaders.binary_search(&pc).is_ok() {
+                self.audit(b, pc);
+            }
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
-                self.ends(b);
+                Self::ends(b, self.g.at(self.here).pc);
                 self.filled = true;
             }
             pc += d.width;
@@ -96,10 +116,9 @@ impl Walk<'_> {
     }
 
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
-    fn ends(&mut self, b: &mut Builder) {
-        let pc = self.g.at(self.here).pc;
+    pub(super) fn ends(b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -116,7 +135,7 @@ impl Walk<'_> {
     /// bytecode's block, which takes whatever comes.
     pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
         if self.picture.is_over {
-            return self.ends(b);
+            return Self::ends(b, self.g.at(self.here).pc);
         }
         let block = b.create_block();
         b.set_cold_block(block);
@@ -168,7 +187,7 @@ impl Walk<'_> {
         let left = b.use_var(self.steps);
         let less = b.ins().iadd_imm_s(left, -n);
         let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
-        self.leave_if(b, short, from, false);
+        self.hand_over_if(b, short, from);
         b.def_var(self.steps, less);
         self.picture.ahead = n;
     }
@@ -204,7 +223,7 @@ impl Walk<'_> {
     pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
         if self.picture.is_over {
             b.switch_to_block(block);
-            self.ends(b);
+            Self::ends(b, self.g.at(self.here).pc);
             return Ok(());
         }
         let was = self.picture.clone();
@@ -280,10 +299,13 @@ impl Walk<'_> {
             ups: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            letters: Vec::new(),
+            anew: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,
             },
+            called: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -291,7 +313,7 @@ impl Walk<'_> {
     }
 
     /// The end of the loop whose first block is at `pc`.
-    fn loop_end(&self, pc: u32) -> u32 {
+    pub(super) fn loop_end(&self, pc: u32) -> u32 {
         let own = self.loops.iter().filter(|(start, _)| *start == pc);
         own.map(|(_, end)| *end).max().unwrap_or(pc)
     }

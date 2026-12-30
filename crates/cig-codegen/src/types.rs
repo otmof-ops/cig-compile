@@ -28,10 +28,9 @@
 //!
 //! ## What is Any, always
 //!
-//! - A function with a handler (`flow.handlers`): every register, at every
-//!   pc. A `catch` or a `finally` can be entered from any instruction of
-//!   its range, and the exact set of pcs that reach each handler pc is
-//!   wider than the bytecode spells out; the pass does not follow it yet.
+//! - A function with a `finally`: every register, at every pc. Where a
+//!   `finally` goes on to when it is through is no way of the function's
+//!   flow.
 //! - A cell register (`A` of any `cellnew`): every pc. The interpreter
 //!   reads and writes the cell, and the closures that captured it share
 //!   whatever is in it.
@@ -170,8 +169,8 @@ pub struct Types {
     numbers: numbers::Calls,
     /// The registers that can carry a cell: `Any` on every edge.
     cells: BTreeSet<u32>,
-    /// The function has a handler: every register is `Any` on every edge.
-    handlers: bool,
+    /// The function has a `finally`: every register is `Any` on every edge.
+    finally: bool,
     /// The guesses the pass was given ([`infer_with`]); none from
     /// [`infer`].
     seeds: Seeds,
@@ -243,7 +242,7 @@ impl Types {
         let Ok(i) = self.pcs.binary_search(&from) else {
             return Vec::new();
         };
-        if self.handlers {
+        if self.finally {
             return vec![Ty::Any; self.reg_count as usize];
         }
         let d = self.code[i];
@@ -305,7 +304,7 @@ impl Types {
     /// Empty on every edge but an instruction's fall-through, and
     /// everywhere when the pass was given no guess.
     pub fn guarded_on(&self, from: u32, to: u32) -> Vec<(u32, Ty)> {
-        if self.seeds.after.is_empty() || self.handlers {
+        if self.seeds.after.is_empty() || self.finally {
             return Vec::new();
         }
         let Ok(i) = self.pcs.binary_search(&from) else {
@@ -418,6 +417,27 @@ pub fn reads(d: &DecodedInstr, f: &Function) -> Vec<u32> {
     let mut out = Vec::new();
     registers_read(d, f, &mut out);
     out
+}
+
+/// Whether the VM may make longer what `d` makes in the place into which `next`, the
+/// instruction behind it, puts it: `m.out = m.out + x` (cig-script's decision 0033, point 9).
+/// `d` is a sum then, or a text in quotes, that writes the register of its first operand. The
+/// VM finds the place by the registers that `next` reads.
+pub(crate) fn grows_where_it_goes(d: &DecodedInstr, next: &DecodedInstr, f: &Function) -> bool {
+    let first = match d.op {
+        Op::ADD | Op::ADDK => Some(d.b_u),
+        Op::INTERP_L => match operands(d, f).first() {
+            Some(Operand::Reg(r)) => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    };
+    first == Some(d.a)
+        && match next.op {
+            Op::SETFIELD | Op::SETINDEX => next.c == d.a,
+            Op::SETUP | Op::CELLSET | Op::MOV => next.b_u == d.a,
+            _ => false,
+        }
 }
 
 /// The operands of a list form, each where it lies: the list of `f`
@@ -669,7 +689,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
                 code: Vec::new(),
                 kty: Vec::new(),
                 cells: flow.cells.clone(),
-                handlers: flow.handlers,
+                finally: flow.has_a_finally(),
                 ..Types::default()
             };
         }
@@ -697,8 +717,8 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         cells: &flow.cells,
     };
 
-    // A function with any handler, or no instructions, is `Any` everywhere.
-    if flow.handlers {
+    // A function with a `finally`, or no instructions, is `Any` everywhere.
+    if flow.has_a_finally() {
         let row: Vec<Ty> = vec![Ty::Any; reg_count as usize];
         return Types {
             reg_count,
@@ -708,7 +728,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             kty,
             numbers,
             cells: flow.cells.clone(),
-            handlers: true,
+            finally: true,
             ..Types::default()
         };
     }
@@ -729,9 +749,8 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             }
         }
     }
-    // Every handler entry pc: every register is Any. (Dead code with
-    // handlers off, kept for parallel structure if handlers is later made
-    // path-sensitive.)
+    // Every handler entry pc: every register is Any, since the error may have come
+    // from anywhere in the handler's range.
     for h in &flow.handler_entries {
         for &pc in &[h.handler_pc, h.finally_pc] {
             if let Ok(i) = pcs.binary_search(&pc) {
@@ -871,7 +890,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         kty,
         numbers,
         cells: flow.cells.clone(),
-        handlers: false,
+        finally: false,
         seeds: seeds.clone(),
         taken_entry,
         taken_after,
@@ -1265,7 +1284,9 @@ mod tests {
     use super::*;
     use crate::flow::flow;
     use cigscript::cig_bytecode::instr::Instr;
-    use cigscript::cig_bytecode::module::{Constant, FuncKind, Function, HandlerEntry, SpanBase};
+    use cigscript::cig_bytecode::module::{
+        Constant, FuncKind, Function, HandlerEntry, SpanBase, RESERVED_U32,
+    };
     use cigscript::cig_bytecode::registers_written;
 
     fn mk(
@@ -1410,29 +1431,48 @@ mod tests {
         assert_eq!(before_ret[0], Ty::Int);
     }
 
-    #[test]
-    fn a_handler_makes_every_register_any() {
-        // One handler (even if structurally weird): every reg is Any.
+    /// `R0 = 1; try { R1 = null; R0 = 2 } ashtray { R2 = 3 }; return R0`.
+    fn with_a_try(finally_pc: u32) -> Types {
         let instrs = vec![
-            Instr::abc(Op::LOADNULL, 0, 0, 0),
+            Instr::asbx(Op::LOADINT, 0, 1),
+            Instr::abc(Op::TRY_ENTER, 0, 0, 0),
             Instr::abc(Op::LOADNULL, 1, 0, 0),
+            Instr::asbx(Op::LOADINT, 0, 2),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::JMP, 0, 1),
+            Instr::asbx(Op::LOADINT, 2, 3), // the catch
             Instr::abc(Op::RET, 0, 0, 0),
         ];
         let handlers = vec![HandlerEntry {
-            pc_start: 0,
-            pc_end: 2,
-            handler_pc: 2,
-            catch_reg: cigscript::cig_bytecode::module::RESERVED_U32,
-            finally_pc: cigscript::cig_bytecode::module::RESERVED_U32,
+            pc_start: 2,
+            pc_end: 5,
+            handler_pc: 6,
+            catch_reg: RESERVED_U32,
+            finally_pc,
         }];
         let f = mk(instrs, vec![], handlers, 4);
-        let fl = flow(&f).unwrap();
-        let t = infer(&f, &fl);
-        for pc in [0, 1, 2] {
-            for r in 0..4 {
-                assert_eq!(t.before(pc)[r], Ty::Any, "pc {pc} r {r}");
-            }
+        infer(&f, &flow(&f).unwrap())
+    }
+
+    #[test]
+    fn what_is_caught_leaves_every_register_any() {
+        let t = with_a_try(RESERVED_U32);
+        assert_eq!(t.before(4)[..3], [Ty::Int, Ty::Null, Ty::Any], "in the try");
+        assert_eq!(t.before(5)[..3], [Ty::Int, Ty::Null, Ty::Any], "behind it");
+        // An error may come from in front of either write.
+        assert_eq!(t.before(6), [Ty::Any; 4], "where it is caught");
+        // The two ways come together.
+        assert_eq!(t.before(7), [Ty::Any; 4]);
+        assert_eq!(t.on_edge(6, 7)[2], Ty::Int);
+    }
+
+    #[test]
+    fn a_finally_makes_every_register_any() {
+        let t = with_a_try(7);
+        for pc in 0..8 {
+            assert_eq!(t.before(pc), [Ty::Any; 4], "pc {pc}");
         }
+        assert_eq!(t.on_edge(0, 1), [Ty::Any; 4]);
     }
 
     #[test]
