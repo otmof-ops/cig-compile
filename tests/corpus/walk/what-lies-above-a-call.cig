@@ -1,0 +1,85 @@
+# A function written in place has its registers above those of the one that calls it, and what it gives may lie there
+# until the next call. That one is the runtime's where the function called shares a variable with one that it makes, and
+# the runtime lets go of nothing above the calling function's own registers. So machine code has to know what is there.
+
+# In place, and what each gives comes from the runtime into one of its own registers.
+pull part_of(list) {
+  snuff list.slice(0, 3)
+}
+
+pull words_of(text, n) {
+  roll all = text.split(" ")
+  roll some = all.slice(0, n)
+  snuff some
+}
+
+# Never in place, and not entered by machine code: the variable is shared.
+pull counts_up(from, of) {
+  snuff pack(by) {
+    from = from + by
+    snuff from
+  }
+}
+
+pull keeps(from, of) {
+  snuff pack(by) {
+    from = from + by
+    snuff [from, of]
+  }
+}
+
+pull in_a_loop(list, n) {
+  roll f = null
+  roll all = []
+  for i in 0..n {
+    f = counts_up(i, part_of(list))
+    all.push(f(2))
+  }
+  snuff all
+}
+
+pull kept_in_a_loop(list, n) {
+  roll f = null
+  roll all = []
+  for i in 0..n {
+    f = keeps(i, part_of(list))
+    all.push(f(2))
+  }
+  snuff all
+}
+
+pull with_two(list, text, n) {
+  roll sum = 0
+  for i in 0..n {
+    stick f = keeps(len(words_of(text, 2)), part_of(list))
+    stick g = counts_up(f(1)[0], words_of(text, i % 3))
+    sum = sum + g(i)
+  }
+  snuff sum
+}
+
+# The one that is called is a value, and what is lent is read behind the call.
+pull by_a_value(make, list, n) {
+  roll last = null
+  for i in 0..n {
+    stick part = part_of(list)
+    stick f = make(i, part_of(part))
+    last = [f(i), part, len(part_of(part))]
+  }
+  snuff last
+}
+
+pull without_a_loop(list) {
+  stick f = counts_up(1, part_of(list))
+  stick g = keeps(2, part_of(part_of(list)))
+  snuff [f(1), g(1), f(1)]
+}
+
+stick list = ["a", [1, 2], {b: 3}, "d", 5]
+exhale in_a_loop(list, 9)
+exhale kept_in_a_loop(list, 4)
+exhale with_two(list, "one two three", 9)
+exhale by_a_value(counts_up, list, 7), by_a_value(keeps, list, 7)
+for i in 0..5 {
+  exhale without_a_loop(list)
+}
