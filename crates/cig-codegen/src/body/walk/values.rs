@@ -362,7 +362,6 @@ impl Walk<'_> {
         let same = |exit: &&Exit| {
             (exit.pc, exit.counts) == (pc, counts)
                 && leaves_alike(exit)
-                && exit.picture.nest == self.picture.nest
                 && exit.picture.ahead == self.picture.ahead
         };
         let mut last = self.exits.iter().enumerate().rev().take(8);

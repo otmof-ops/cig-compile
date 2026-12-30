@@ -897,10 +897,13 @@ impl Plan {
     ///
     /// The plan's answers are not weighed again: a turn that stays
     /// native does not pass through the landing.
-    pub(crate) fn with_loop_resumes(mut self, flow: &Flow) -> Plan {
+    ///
+    /// Of the loops that are the function's `own`: the VM enters nobody in the middle of
+    /// a call in place.
+    pub(crate) fn with_loop_resumes(mut self, flow: &Flow, own: impl Fn(u32) -> bool) -> Plan {
         let mut resumes: BTreeSet<u32> = self.resumes.iter().copied().collect();
         let mut leaders: BTreeSet<u32> = self.leaders.iter().copied().collect();
-        for head in &flow.loop_heads {
+        for head in flow.loop_heads.iter().filter(|head| own(**head)) {
             if self.how(*head) == How::Native {
                 resumes.insert(*head);
                 leaders.insert(*head);

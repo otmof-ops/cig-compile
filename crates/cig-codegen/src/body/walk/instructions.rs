@@ -113,21 +113,15 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
+            self.makes_way_in_place(b, pc, to);
+        }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
             _ if self.g.flow.is_nothing(d) => {}
-            Op::STEPS => {
-                // A function in place has no loop, and the context has the
-                // function's own.
-                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
-                    self.picture.nest = Nest {
-                        is: Some(d.a),
-                        said: false,
-                    };
-                }
-                self.picture.ahead -= i64::from(d.b_u);
-            }
+            // In how many loops that is the runtime finds by itself.
+            Op::STEPS => self.picture.ahead -= i64::from(d.b_u),
             Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
             Op::LOADINT => {
                 let v = self.int(b, i64::from(d.b_s));

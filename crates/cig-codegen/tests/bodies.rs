@@ -2286,10 +2286,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (523, 2_206_508_380_866_071_196),
-    (560, 10_388_318_851_797_557_521),
-    (576, 8_819_275_521_185_195_459),
-    (672, 8_221_157_877_565_097_977),
+    (495, 12_512_251_230_034_457_156),
+    (536, 10_641_597_857_537_407_253),
+    (576, 6_052_355_616_048_863_488),
+    (636, 2_720_838_737_440_207_674),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -3230,7 +3230,6 @@ mod runs {
                 // function's, and nobody was asked for anything.
                 assert_eq!(stop, Stop::At(11), "{mode:?}");
                 assert_eq!(ctx.steps_left, 980, "{mode:?}");
-                assert_eq!(ctx.nest, 1, "{mode:?}: the caller's own, not the callee's");
                 assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
                 assert!(matches!(frame[0], Value::Int(45)), "{}", frame[0].repr());
             }
@@ -4558,7 +4557,6 @@ mod runs {
             // spent and nothing asked of the runtime.
             assert_eq!(stop, Stop::At(8), "{mode:?}");
             assert_eq!(ctx.steps_left, 990, "{mode:?}");
-            assert_eq!(ctx.nest, 1, "{mode:?}: the last `steps` set the nesting");
             assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
             assert!(
                 matches!(frame[0], Value::Int(45)),

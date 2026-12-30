@@ -3,7 +3,7 @@
 
 //! What lies where nobody reads it when a loop begins, and what its turns leave there.
 
-use super::called::{regs, Bodies, PLENTY};
+use super::called::{regs, too_long, Bodies, PLENTY};
 use super::*;
 
 const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
@@ -122,6 +122,7 @@ fn what_a_loop_reads_stays_where_its_lender_goes() {
     f.instrs.insert(end, Instr::abc(Op::LISTOF, 2, 0, 0));
     f.lists = vec![vec![Operand::Reg(7), Operand::Reg(1)]];
     f.kind = FuncKind::Pull;
+    let f = too_long(f);
     let mut main = function(
         9,
         0,

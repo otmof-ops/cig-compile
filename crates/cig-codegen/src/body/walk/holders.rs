@@ -583,6 +583,25 @@ impl Walk<'_> {
     /// own what a run left there seldom does, and asking each at each call takes time.
     pub(super) fn makes_way(&mut self, b: &mut Builder, d: &DecodedInstr, below: u32) {
         let reads_it = typed::reads(d, self.g.f).contains(&d.a);
+        self.makes_way_at(b, d.pc, (Some(d), d.a, reads_it), below);
+    }
+
+    /// The same where a function with a loop begins in the place of its call, whose result goes
+    /// into `R(below)`: it may make something as large, too.
+    pub(super) fn makes_way_in_place(&mut self, b: &mut Builder, pc: u32, below: u32) {
+        let reads_it = self.is_live(pc, below);
+        self.makes_way_at(b, pc, (None, below, reads_it), below);
+    }
+
+    /// In front of `pc`, where the call `d` is, if it's one. The result goes to `a`, which the
+    /// call reads or not.
+    fn makes_way_at(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (d, a, reads_it): (Option<&DecodedInstr>, u32, bool),
+        below: u32,
+    ) {
         for r in 0..below.saturating_add(1).min(self.g.flow.reg_count) {
             let reg = self.picture.regs[r as usize];
             if reg.counted || !reg.has_something() {
@@ -590,16 +609,17 @@ impl Walk<'_> {
             }
             // What a register had that nobody has written over is there for the bytecode too.
             let is_older = reg.has_older();
-            if r == d.a && !reads_it || is_older && !self.is_live(d.pc, r) {
-                self.goes_from(b, d.pc, r, self.is_made(r));
+            let is_lent = |w: &Self| d.is_some_and(|d| w.is_lent_for(d, &reg, below));
+            if r == a && !reads_it || is_older && !self.is_live(pc, r) {
+                self.goes_from(b, pc, r, self.is_made(r));
                 self.picture.regs[r as usize] = Reg::DEAD;
-            } else if is_older && reg.by != By::Place(r) && self.is_lent_for(d, &reg, below) {
-                self.goes_from(b, d.pc, r, false);
+            } else if is_older && reg.by != By::Place(r) && is_lent(self) {
+                self.goes_from(b, pc, r, false);
                 self.picture.regs[r as usize].older = None;
             } else if is_older {
                 // What lies there may as well be the register's own value, and nobody else
                 // have it, whoever was said to lend it.
-                self.store(b, d.pc, r);
+                self.store(b, pc, r);
             }
         }
     }

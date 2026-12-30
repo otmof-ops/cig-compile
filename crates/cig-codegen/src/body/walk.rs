@@ -71,7 +71,7 @@ use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
     tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Known, List,
-    Map, Nest, Of, Older, Picture, Reg, Up, Way, What,
+    Map, Of, Older, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -89,7 +89,6 @@ const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
-const FRAME_NEST: i32 = cig_native::layout::FRAME_NEST as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
@@ -322,8 +321,6 @@ struct Walk<'a> {
     /// the ways to its blocks.
     turning: Option<(u32, u32)>,
     again_ways: BTreeMap<u32, Vec<Way>>,
-    /// The function has loops.
-    nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
     paid: BTreeMap<u32, (i64, i64)>,
     /// The blocks that hardly any run comes to, from where to where.
@@ -429,10 +426,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             ups: Vec::new(),
             numbers: Vec::new(),
             ahead: 0,
-            nest: Nest {
-                is: None,
-                said: true,
-            },
             is_over: false,
             called: false,
         },
@@ -476,7 +469,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         is_general: false,
         turning: None,
         again_ways: BTreeMap::new(),
-        nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
         seldom: Vec::new(),
     };

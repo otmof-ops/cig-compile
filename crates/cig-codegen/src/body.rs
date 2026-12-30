@@ -244,7 +244,6 @@ const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
 const CTX_FLAGS: i32 = cig_native::layout::CONTEXT_FLAGS as i32;
 const CTX_FRAME: i32 = cig_native::layout::CONTEXT_FRAME as i32;
 const CTX_HELPERS: i32 = cig_native::layout::CONTEXT_HELPERS as i32;
-const CTX_NEST: i32 = cig_native::layout::CONTEXT_NEST as i32;
 const CTX_WITHIN: i32 = cig_native::layout::CONTEXT_WITHIN as i32;
 const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
@@ -288,7 +287,6 @@ const _: () = {
     assert!(CTX_FLAGS == 20);
     assert!(CTX_FRAME == 40);
     assert!(CTX_HELPERS == 48);
-    assert!(CTX_NEST == 64);
     assert!(CTX_WITHIN == 68);
     assert!(HLP_RUN == 0);
     assert!(HLP_AGAIN == 16);
@@ -620,6 +618,11 @@ pub(crate) struct Frames<'a> {
     /// planned as with no profile ([`Stands::seen`]), and the guesses its
     /// records give are compiled into that plan.
     pub declared: bool,
+    /// The code is for a run that may leave a body at any step, and then has to get back into
+    /// it (`cig run`: cig-script's decision 0017, and what its interface 18 asks): each body
+    /// has a way in at each native loop's first pc. So a loop without one is the bytecode's.
+    /// A compiled program's bodies are left on a guess, or not at all.
+    pub is_left: bool,
 }
 
 /// No function, for [`Frames`].
@@ -632,6 +635,7 @@ impl Frames<'static> {
         running: &NOBODY,
         typed: &Entries::NONE,
         declared: false,
+        is_left: false,
     };
 }
 
@@ -1025,7 +1029,7 @@ impl Settling<'_> {
         let bare = callees.entered.contains_key(&func);
         let stands = Stands {
             top,
-            runs,
+            is_left: runs || frames.is_left,
             seen,
             bare,
         };
@@ -1402,7 +1406,8 @@ pub fn body_section(
 }
 
 /// [`body_section`], with guesses compiled from `profile`
-/// ([`bodies_from`]). With no profile the section is [`body_section`]'s
+/// ([`bodies_from`]). It is for a script's runs, so each native loop has a way
+/// in, with a guess and without ([`Frames::is_left`]). With no profile the section is [`body_section`]'s
 /// own, byte for byte.
 pub fn body_section_from(
     module: &Verified<'_>,
@@ -1426,7 +1431,11 @@ pub fn body_section_as(
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
     let to: For = arch.into();
-    let mut made = bodies_from(module.module(), rule, to, mode, profile)?;
+    let frames = Frames {
+        is_left: true,
+        ..Frames::NONE
+    };
+    let mut made = bodies_but(module.module(), rule, to, mode, profile, frames)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -1544,7 +1553,7 @@ struct Laid {
     /// A register is held on a guess.
     guessing: bool,
     /// The plan, with a resume point at each native loop's first pc
-    /// where a guess is held or a frame is waiting ([`Frames::running`]).
+    /// where a guess is held or a run gets back into it ([`Stands::is_left`]).
     /// No resume point: nothing of the function is worth machine code.
     plan: Plan,
     /// The pcs of the machine code that runs alone: an inline form, for
@@ -1775,7 +1784,7 @@ impl<'m> Callees<'m> {
     fn known_of(&self, func: u32, records: &Records) -> (Sites, BTreeSet<u32>) {
         let sites = records.sites(func);
         let marks = records.marks(func);
-        // It has no loop: a closed point's region is all that follows it.
+        // A closed point's region is taken to be all that follows it.
         let closed = marks.closed.iter().min().copied();
         let barred = |pc: u32| closed.is_some_and(|closed| pc >= closed);
         (sites.without(barred), marks.left)
@@ -1812,8 +1821,10 @@ impl Laid {
 struct Stands {
     /// It is the module's top level, which runs once.
     top: bool,
-    /// It has a frame now ([`Frames::running`]).
-    runs: bool,
+    /// A run gets back into its body wherever that was left: it has a frame now
+    /// ([`Frames::running`]), or may have one in a run that leaves bodies
+    /// ([`Frames::is_left`]).
+    is_left: bool,
     /// A profile of such runs was kept: one that runs recorded, which has
     /// a record wherever a run came. A profile of declared types is not
     /// one ([`Frames::declared`]).
@@ -1893,9 +1904,9 @@ impl Looked {
         )
         .without_resumes(|pc| self.known.narrowed.interp(pc));
         // A body that holds a guess gets a resume point at each native
-        // loop's first pc, and so does one that a frame is waiting for.
-        match (self.known.guessing || self.stands.runs) && !plan.resumes.is_empty() {
-            true => plan.with_loop_resumes(flow),
+        // loop's first pc, and so does one that a run gets back into.
+        match (self.known.guessing || self.stands.is_left) && !plan.resumes.is_empty() {
+            true => plan.with_loop_resumes(flow, |_| true),
             false => plan,
         }
     }
@@ -2015,7 +2026,8 @@ fn lay_out_in_place(
     let end = f.instrs.len() as u32;
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
-    let mut plan = Plan::of(flow, &code, how, resumes, cuts, end).with_loop_resumes(flow);
+    let plan = Plan::of(flow, &code, how, resumes, cuts, end);
+    let mut plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
     plan.rings.clone_from(&own.plan.rings);
     Ok(known.laid(code, &class, plan, own.seen, own.called))
 }
@@ -2634,7 +2646,6 @@ fn compile_one(
             func,
             written: guess::written(f, flow, &code),
             table,
-            nests: flow::has_loops(&code),
             at: called::entered_as(&mut b, params[1]),
             entered: door.is_some(),
             carry_sig,
@@ -3344,8 +3355,6 @@ struct Emit<'a> {
     written: BTreeMap<u32, guess::Written>,
     /// The table of the program's functions, read when the body is entered.
     table: called::Table,
-    /// The function has a loop that counts its nesting.
-    nests: bool,
     /// What the body was entered with: a resume index, or less than zero where another
     /// body called its function ([`called::entered_as`]).
     at: Value,
@@ -6436,13 +6445,6 @@ impl Emit<'_> {
                 self.filled = false;
                 b.switch_to_block(on);
                 b.def_var(self.steps, left);
-                // A function in place has no loop: its frame's nesting is 0,
-                // and the context has the function's own.
-                if self.from(pc).within == 0 {
-                    let ctx = b.use_var(self.ctx);
-                    let nest = b.ins().iconst(types::I32, i64::from(d.a));
-                    b.ins().store(nest, ctx, CTX_NEST);
-                }
                 Ok(())
             }
             Op::CALLM | Op::CALLM_L if self.calls_a_method(d) => self.method_by_itself(b, d),
@@ -7730,8 +7732,10 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// Since then, too, a list or a map is one block, and what it is made with lies behind its
 /// head. A map without a shape says so in the word that would have it, and so does one whose
 /// values lie elsewhere. From interface 17 on the runtime says where the value of a cell lies
-/// that a register carries, and loads a body that has calls in place beside one.
-const _: () = assert!(cig_native::INTERFACE == 17);
+/// that a register carries, and loads a body that has calls in place beside one. From
+/// interface 18 on a script's run leaves a body at any step, and counts on a way in at each
+/// loop that is machine code ([`Frames::is_left`]).
+const _: () = assert!(cig_native::INTERFACE == 18);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -8303,7 +8307,7 @@ mod scratch {
         let mode = Mode::Promoted;
         let stands = Stands {
             top: false,
-            runs: false,
+            is_left: false,
             seen: false,
             bare: false,
         };
@@ -8344,7 +8348,7 @@ mod scratch {
         let (sites, marks) = (Sites::default(), Marks::default());
         let stands = Stands {
             top: false,
-            runs: false,
+            is_left: false,
             seen: false,
             bare: false,
         };

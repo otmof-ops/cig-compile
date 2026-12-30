@@ -22,18 +22,24 @@
 //! And there are loops that do one thing each (`tests/loops.txt`), some hundred things to
 //! every kind of value. They have no table: machine code counts at least one step a turn,
 //! and closes no way.
+//!
+//! A call that machine code leaves to the VM is as quiet: the function that is called has
+//! its machine code all the same, so not a step is missing. The run says how many calls it
+//! was, and one program is held to a number here, compiled and by a warmed `cig run`.
 
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const COMPILER: &str = env!("CARGO_BIN_EXE_cigcompile");
 const RUNTIME: &str = env!("CARGO_BIN_EXE_cig-runtime");
+const CHERRY: &str = env!("CARGO_BIN_EXE_cig-cherry");
 const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/steps.tsv");
 
 /// The ports, by file: what each calls itself and how much it is asked to do, a size
@@ -189,37 +195,59 @@ enum Bodies {
     Every,
 }
 
-/// The steps that the program's machine code counted in one run, and the ways into it
-/// that the run closed.
-fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
-    let dir = tempfile::tempdir().expect("a folder");
-    let (made, stats) = (dir.path().join("program"), dir.path().join("stats"));
-    let from = program.file.parent().expect("a folder");
-    let run = |what: &Path, args: &[&std::ffi::OsStr]| {
-        let mut c = Command::new(what);
-        c.args(args)
-            .current_dir(from)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.path())
-            .env("CIGSCRIPT_HOME", dir.path().join("cig"))
-            .env("CIG_SEAL_KEY", "file")
-            .env("CIG_WARM", "off")
-            .env("CIG_MAX_STEPS", "0")
-            .env("CIG_INTERNAL_NATIVE_STATS", &stats)
-            .stdin(Stdio::null());
-        if bodies == Bodies::Every {
-            c.env("CIGCOMPILE_BODIES", "every");
-        }
-        let out = c.output().expect("it runs");
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "{}: {said}{}",
-            program.name,
-            String::from_utf8_lossy(&out.stdout)
-        );
-    };
+/// Runs `what` with `args` where the program lies, with `home` for a home. What it says of its
+/// machine code goes into the file `stats` there.
+fn run(what: &Path, args: &[&OsStr], program: &Program, home: &Path, bodies: Bodies) {
+    run_with(what, args, program, home, bodies, &[]);
+}
+
+/// [`run`], with these in its environment, too.
+fn run_with(
+    what: &Path,
+    args: &[&OsStr],
+    program: &Program,
+    home: &Path,
+    bodies: Bodies,
+    more: &[(&str, &str)],
+) {
+    let mut c = Command::new(what);
+    c.args(args)
+        .current_dir(program.file.parent().expect("a folder"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("CIGSCRIPT_HOME", home.join("cig"))
+        .env("CIG_SEAL_KEY", "file")
+        .env("CIG_WARM", "off")
+        .env("CIG_MAX_STEPS", "0")
+        .env("CIG_INTERNAL_NATIVE_STATS", home.join("stats"))
+        .envs(more.iter().copied())
+        .stdin(Stdio::null());
+    if bodies == Bodies::Every {
+        c.env("CIGCOMPILE_BODIES", "every");
+    }
+    let out = c.output().expect("it runs");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{}: {said}{}",
+        program.name,
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// The sum of what a run said in `home` under this name. A program without machine code says
+/// nothing of it.
+fn sum(home: &Path, name: &str) -> u64 {
+    let said = std::fs::read_to_string(home.join("stats")).unwrap_or_default();
+    let words = said.split_whitespace();
+    let of = words.filter_map(|word| word.strip_prefix(name)?.strip_prefix('='));
+    of.map(|n| n.parse::<u64>().expect("a number")).sum()
+}
+
+/// The program is compiled, and has run in `home`.
+fn runs_compiled(program: &Program, home: &Path, bodies: Bodies) {
+    let made = home.join("program");
     let args = [
         "build".as_ref(),
         program.file.as_os_str(),
@@ -228,17 +256,33 @@ fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
         "--runtime".as_ref(),
         RUNTIME.as_ref(),
     ];
-    run(Path::new(COMPILER), &args);
-    let args: Vec<&std::ffi::OsStr> = program.args.iter().map(AsRef::as_ref).collect();
-    run(&made, &args);
-    // A program without machine code says nothing of it.
-    let said = std::fs::read_to_string(&stats).unwrap_or_default();
-    let sum = |name: &str| {
-        let words = said.split_whitespace();
-        let of = words.filter_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-        of.map(|n| n.parse::<u64>().expect("a number")).sum()
-    };
-    (sum("steps"), sum("closed"))
+    run(Path::new(COMPILER), &args, program, home, bodies);
+    let args: Vec<&OsStr> = program.args.iter().map(AsRef::as_ref).collect();
+    run(&made, &args, program, home, bodies);
+}
+
+/// `cig run` has run the program in `home`, with what `cig cherry warm` compiled from the
+/// profile of two runs.
+fn runs_warmed(program: &Program, home: &Path) {
+    // It finds its compiler beside itself.
+    let cig = home.join("cig-of-its-own");
+    std::fs::create_dir(&cig).expect("a folder");
+    std::fs::copy(CHERRY, cig.join("cig-cherry")).expect("its compiler");
+    let cig = cig.join("cig");
+    std::fs::copy(RUNTIME, &cig).expect("a cig");
+    let runs = ["run".as_ref(), program.file.as_os_str()];
+    let warms = ["cherry".as_ref(), "warm".as_ref(), program.file.as_os_str()];
+    for args in [&runs[..], &runs, &warms, &runs] {
+        run(&cig, args, program, home, Bodies::Planned);
+    }
+}
+
+/// The steps that the program's machine code counted in one run, and the ways into it
+/// that the run closed.
+fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
+    let home = tempfile::tempdir().expect("a folder");
+    runs_compiled(program, home.path(), bodies);
+    (sum(home.path(), "steps"), sum(home.path(), "closed"))
 }
 
 /// Each of them, four at a time.
@@ -322,6 +366,90 @@ fn machine_code_counts_the_steps_it_did() {
          Then `CIG_STEPS=write` puts the new numbers in:\n{}",
         moved.join("\n")
     );
+}
+
+/// The first call of a function is the VM's, which finds its machine code then. A program that
+/// calls through values has some ten thousand more of them here, most from inside of a function
+/// that is in place. Each that is left to the VM costs ten times what it costs otherwise, and
+/// neither what the program prints nor its steps say so.
+#[test]
+fn readers_that_call_each_other_through_a_map_leave_no_call_to_the_vm() {
+    let own = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/walk/who-reads-what-comes-next.cig"
+    );
+    let program = Program {
+        name: "walk/who-reads-what-comes-next".to_string(),
+        file: PathBuf::from(own),
+        args: Vec::new(),
+    };
+    const FUNCTIONS: u64 = 10;
+    for warmed in [false, true] {
+        // Where a program may be started from.
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+        match warmed {
+            false => runs_compiled(&program, home.path(), Bodies::Planned),
+            true => runs_warmed(&program, home.path()),
+        }
+        let (steps, carried) = (sum(home.path(), "steps"), sum(home.path(), "carried"));
+        assert!(steps > 200_000, "{steps} steps in machine code: {warmed}");
+        assert!(carried <= FUNCTIONS, "{carried} calls by the VM: {warmed}");
+    }
+}
+
+/// A run leaves its machine code now and then, wherever that is, and looks what is due. Nobody
+/// gets back into a loop of a call in place, so the function's own machine code goes on there.
+#[test]
+fn a_loop_of_a_call_in_place_that_is_left_goes_on_as_machine_code() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let file = home.path().join("turns.cig");
+    let source = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 31 + i) % 1009\n  }\n  snuff t\n}\n\
+                  roll all = 0\nfor k in 0..60 {\n  all += work(5000)\n}\nexhale all\n";
+    std::fs::write(&file, source).expect("the script is written");
+    let program = Program {
+        name: "turns".to_string(),
+        file,
+        args: Vec::new(),
+    };
+    runs_warmed(&program, home.path());
+    let (whole, stats) = (sum(home.path(), "steps"), home.path().join("stats"));
+    assert!(whole > 550_000, "{whole} steps in machine code");
+    // Once more, with a stop in each of the calls.
+    std::fs::write(&stats, "").expect("written over");
+    let cig = home.path().join("cig-of-its-own").join("cig");
+    let slices = [("CIG_INTERNAL_SLICE", "3000")];
+    let args = ["run".as_ref(), program.file.as_os_str()];
+    run_with(&cig, &args, &program, home.path(), Bodies::Planned, &slices);
+    let steps = sum(home.path(), "steps");
+    assert!(steps > whole / 100 * 98, "{steps} steps of {whole}");
+}
+
+/// And it does so from a loop that has the runtime run something in every turn, which counts
+/// steps of its own. Such a run never came by once.
+#[test]
+fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let file = home.path().join("maps.cig");
+    let source = "pull work(d, n) {\n  roll s = 0\n  for i in 0..n {\n    roll t = i\n    for k in 0..40 {\n      \
+                  t = (t * 31 + k) % 1009\n    }\n    s += t + d.map(len).len()\n  }\n  snuff s\n}\n\
+                  exhale work([\"a\", \"bc\"], 5000)\n";
+    std::fs::write(&file, source).expect("the script is written");
+    let program = Program {
+        name: "maps".to_string(),
+        file,
+        args: Vec::new(),
+    };
+    runs_warmed(&program, home.path());
+    let (whole, stats) = (sum(home.path(), "steps"), home.path().join("stats"));
+    assert!(whole > 200_000, "{whole} steps in machine code");
+    // Its machine code is off and on in turns of 5,000 steps, from the first ones on.
+    std::fs::write(&stats, "").expect("written over");
+    let cig = home.path().join("cig-of-its-own").join("cig");
+    let turns = [("CIG_INTERNAL_TRYING", "5000:5000:whole")];
+    let args = ["run".as_ref(), program.file.as_os_str()];
+    run_with(&cig, &args, &program, home.path(), Bodies::Planned, &turns);
+    let off = sum(home.path(), "off");
+    assert!(off >= 5, "off {off} times");
 }
 
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the

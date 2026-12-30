@@ -899,9 +899,6 @@ fn what_holds_more_than_registers_is_a_call() {
         "  try {\n    snuff [x]\n  } ashtray e {\n    snuff 0\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff [x]\n  }\n",
-        "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
-        // It has no way back, and is a loop all the same.
-        "  while true {\n    snuff [x]\n  }\n",
     ] {
         let source = f(body);
         assert!(spliced(&module(&source), 0).is_none(), "{body}");
@@ -919,6 +916,56 @@ fn what_holds_more_than_registers_is_a_call() {
     assert!(spliced(&module(&burns), 0).is_none());
     let shares = "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(n), n\n";
     assert_eq!(same_in_place(&source(shares)), 1);
+}
+
+/// One with a loop goes in place if it calls nobody and is short. What another one with a loop
+/// calls goes in place there.
+#[test]
+fn a_function_with_a_loop_goes_in_place_if_it_calls_nobody() {
+    let made = "pull made(n) {\n  roll t = []\n  for i in 0..n {\n    if i == 2 {\n      continue\n    }\n    t = t + [i]\n  }\n  snuff t\n}\n";
+    let turns = format!("{made}for k in 1..5 {{\n  exhale made(k), made(k + 1)\n}}\n");
+    assert_eq!(same_in_place(&turns), 2);
+    // It has no way back, and is a loop all the same.
+    let once = "pull f(x) {\n  while true {\n    snuff [x]\n  }\n}\nexhale f(3), f([])\n";
+    assert_eq!(same_in_place(once), 2);
+    let rows = "pull rows(n) {\n  roll t = []\n  for i in 0..n {\n    t = t + [made(i)]\n  }\n  snuff t\n}\nexhale rows(4)\n";
+    let rows = format!("{made}{rows}");
+    assert_eq!(same_in_place(&rows), 1, "`made` in `rows`");
+    assert!(spliced(&module(&rows), 0).is_none(), "`rows` stays a call");
+    // Not a long one: without its loop it goes in.
+    let long = |head: &str, foot: &str| {
+        let body = "    t = t + [x, x]\n".repeat(20);
+        format!("pull f(x) {{\n  roll t = []\n  {head} {{\n{body}  }}{foot}\n  snuff t\n}}\nexhale f(3)\n")
+    };
+    let in_place = [long("for i in 0..x", ""), long("if x > 1", "")].map(|source| {
+        let module = module(&source);
+        let size = Bares::of(&functions(&module), std::iter::empty())
+            .at(1)
+            .expect("one that can be in place")
+            .size;
+        assert!((TURNING + 1..=MOST).contains(&size), "{size}");
+        spliced(&module, 0).is_some()
+    });
+    assert_eq!(in_place, [false, true]);
+    // Those with a loop have a sum of their own, and leave the others theirs.
+    let many = format!(
+        "{made}pull plain(x) {{\n  snuff [x]\n}}\n{}exhale plain(1)\n",
+        "exhale made(1)\n".repeat(30)
+    );
+    same_in_place(&many);
+    let many = module(&many);
+    let one = spliced(&many, 0).expect("calls in place");
+    let size = Bares::of(&functions(&many), std::iter::empty())
+        .at(1)
+        .expect("`made` can be")
+        .size;
+    let of = |func: u32| {
+        one.calls
+            .iter()
+            .filter(|call| call.placed.func == func)
+            .count() as u32
+    };
+    assert_eq!((of(1), of(2)), (LOOPS / size, 1), "each of {size}");
 }
 
 #[test]
@@ -969,12 +1016,13 @@ fn a_call_of_itself_has_the_functions_short_way_in_front_of_it() {
         discs(o, n - 1, from, 3 - from - to)\n    moves(o)\n    discs(o, n - 1, 3 - from - to, to)\n  }\n}\n\
         discs(o, 7, 0, 1)\nexhale o\n";
     assert_eq!(short_ways(towers), 4);
-    // One with a loop is none that the runtime makes a frame of in place.
+    // One with a loop, and the test in front of that. It isn't in place where it's called, so
+    // its own two calls are all.
     let permutes = "stick o = {count: 0, v: [0, 1, 2, 3]}\npull swaps(v, i, j) {\n  stick t = v[i]\n  \
         v[i] = v[j]\n  v[j] = t\n}\npull permutes(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
         permutes(o, n - 1)\n    for i in 0..n {\n      swaps(o.v, n - 1, i)\n      permutes(o, n - 1)\n      \
         swaps(o.v, n - 1, i)\n    }\n  }\n}\npermutes(o, 4)\nexhale o\n";
-    assert_eq!(short_ways(permutes), 0);
+    assert_eq!(short_ways(permutes), 2);
     // It counts itself in front of the test.
     let counts = "stick o = {count: 0}\npull down(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
         down(o, n - 1)\n    down(o, n - 1)\n  }\n}\ndown(o, 6)\nexhale o\n";

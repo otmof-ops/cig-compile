@@ -375,14 +375,6 @@ pub(super) struct Up {
     pub(super) holds: Holds,
 }
 
-/// How many loops the function is in, and whether the context says so. Where
-/// nobody knows the context has it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct Nest {
-    pub(super) is: Option<u32>,
-    pub(super) said: bool,
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct Picture {
     pub(super) regs: Vec<Reg>,
@@ -396,7 +388,6 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
-    pub(super) nest: Nest,
     /// The body has left by now, whatever a run brings: a register is of another kind than
     /// it was taken for. No run comes here, and what the picture says of that register
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
@@ -454,7 +445,6 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             ahead: self.ahead,
-            nest: self.nest,
             is_over: self.is_over,
             called: self.called,
         }
@@ -584,7 +574,6 @@ pub(super) struct Head {
     /// The registers whose places the head takes for empty ones though a turn may leave
     /// something there, each way in having emptied them.
     pub(super) empty: BTreeSet<u32>,
-    pub(super) nest: Nest,
     /// As [`Picture::called`].
     pub(super) called: bool,
 }

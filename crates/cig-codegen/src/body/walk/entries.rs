@@ -104,10 +104,6 @@ impl Walk<'_> {
                     false => Reg::DEAD,
                 };
             }
-            self.picture.nest = Nest {
-                is: None,
-                said: true,
-            };
             // Where bodies call it, the runtime calls it as they do, and comes in here with
             // what the body refused: arguments that nobody expected.
             if *pc == 0 && door.is_some() {
@@ -159,8 +155,6 @@ impl Walk<'_> {
             let closure = Door::closure(b, params[0], r0, how);
             b.def_var(self.closure, closure);
         }
-        let none = b.ins().iconst(types::I32, 0);
-        b.ins().store(none, params[0], CTX_NEST);
         let arity = u32::from(self.g.f.arity);
         for r in 0..self.g.flow.reg_count {
             let kinds = || self.g.reach.parameter(self.g.func, r);
@@ -187,10 +181,6 @@ impl Walk<'_> {
                 None => Reg::DEAD,
             };
         }
-        self.picture.nest = Nest {
-            is: Some(0),
-            said: true,
-        };
         self.picture.called = true;
         self.go(b, 0)
     }

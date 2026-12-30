@@ -247,6 +247,10 @@ mod real_world;
 mod shared;
 #[path = "differential/through.rs"]
 mod through;
+#[path = "differential/trees.rs"]
+mod trees;
+#[path = "differential/turning.rs"]
+mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
 #[path = "differential/wrapped.rs"]
@@ -272,13 +276,15 @@ struct Manifest {
 }
 
 /// The floors of the runs native code came to (`DIFF_LATE`): the fewest of the
-/// suite's own scripts that may have one that went on in it, and the fewest that
-/// may have one that gave a function up.
+/// suite's own scripts that may have one that went on in it, the fewest that may
+/// have one that gave a function up, and the fewest with one whose machine code was
+/// all off for a while.
 #[derive(Deserialize, Clone, Copy)]
 struct LateFloors {
     entered: usize,
     twice: usize,
     gave_up: usize,
+    were_off: usize,
 }
 
 /// The floors of the scripts left to warm themselves: the fewest of the
@@ -1040,6 +1046,26 @@ fn suite() {
             jobs.push(Job::GridsRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs of functions that call themselves ([`trees`]):
+    // DIFF_TREES_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TREES_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TreesRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs of functions with a loop ([`turning`]):
+    // DIFF_TURNING_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TURNING_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TurningRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs whose values are of any kind ([`mixed`]):
     // DIFF_MIXED_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_MIXED_RANDOM").ok().and_then(|v| {
@@ -1312,6 +1338,11 @@ fn suite() {
                 if alone { late_floors.gave_up } else { 0 },
                 "had a run that gave a function up",
             ),
+            (
+                tally.late_own.were_off,
+                if alone { late_floors.were_off } else { 0 },
+                "had a run whose machine code was all off for a while",
+            ),
         ] {
             if count < floor {
                 tally.failed.push(format!(
@@ -1459,18 +1490,21 @@ fn suite() {
             false => String::new(),
         };
         println!(
-            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, and {} gave a function up; of the suite's own scripts {} went on in it{}, {} got two builds{} and {} gave one up{}",
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, {} gave a function up, and {} had all of it off for a while; of the suite's own scripts {} went on in it{}, {} got two builds{}, {} gave one up{} and {} had it off{}",
             tally.late.scripts,
             tally.late.came,
             tally.late.inside,
             tally.late.twice,
             tally.late.given_up,
+            tally.late.off,
             tally.late_own.entered,
             floor_of(late_floors.entered),
             tally.late_own.had_two,
             floor_of(late_floors.twice),
             tally.late_own.gave_up,
             floor_of(late_floors.gave_up),
+            tally.late_own.were_off,
+            floor_of(late_floors.were_off),
         );
     }
     if !from_profiles.is_empty() {
@@ -1671,6 +1705,10 @@ enum Job {
     LendersRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
+    /// `DIFF_TREES_RANDOM`'s program of this seed.
+    TreesRandom(u64),
+    /// `DIFF_TURNING_RANDOM`'s program of this seed.
+    TurningRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
     MixedRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
@@ -1775,6 +1813,19 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::GridsRandom(seed) => {
             let family = ("program over tables", grids::random_case as MakeCase);
             let stmts = grids::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::TreesRandom(seed) => {
+            let family = ("program of trees", trees::random_case as MakeCase);
+            let stmts = trees::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::TurningRandom(seed) => {
+            let family = (
+                "program of functions with a loop",
+                turning::random_case as MakeCase,
+            );
+            let stmts = turning::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::MixedRandom(seed) => {
@@ -4260,6 +4311,8 @@ struct NativeLine {
     /// The builds that came while it ran, where that's more than one, which it says
     /// then alone; else 0.
     builds: u64,
+    /// How often all of its machine code was off at once.
+    offs: u64,
 }
 
 /// `unit` in a stats line.
@@ -4279,7 +4332,7 @@ enum Unit {
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
     let (mut refused, mut entries, mut unit) = (None, None, None);
-    let (mut given_up, mut builds) = (0, 0);
+    let (mut given_up, mut builds, mut offs) = (0, 0, 0);
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -4297,6 +4350,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
             "entries" => entries = Some(value.parse::<u64>().ok()?),
             "given_up" => given_up = value.parse::<u64>().ok()?,
             "builds" => builds = value.parse::<u64>().ok()?,
+            "off" => offs = value.parse::<u64>().ok()?,
             "unit" => {
                 unit = Some(match value {
                     "yes" => Unit::Ran,
@@ -4318,6 +4372,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
         unit: unit?,
         given_up,
         builds,
+        offs,
     })
 }
 
@@ -4431,8 +4486,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
-/// `DIFF_GRIDS_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`,
-/// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
+/// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4449,6 +4504,8 @@ fn generated(case: &Case) -> bool {
         "large-random/",
         "lenders-random/",
         "grids-random/",
+        "trees-random/",
+        "turning-random/",
         "mixed-random/",
         "wrapped-random/",
         "looped-random/",
@@ -5609,11 +5666,12 @@ fn knows_what_warm_says() {
             unit: Unit::NotAsked,
             given_up: 0,
             builds: 0,
+            offs: 0,
         })
     );
     assert_eq!(
         native_line(
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3 off=4"
         ),
         Some(NativeLine {
             attached: 1,
@@ -5623,6 +5681,7 @@ fn knows_what_warm_says() {
             unit: Unit::Ran,
             given_up: 2,
             builds: 3,
+            offs: 4,
         })
     );
     assert_eq!(
@@ -5635,6 +5694,7 @@ fn knows_what_warm_says() {
             unit: Unit::Refused,
             given_up: 0,
             builds: 0,
+            offs: 0,
         })
     );
     for line in [

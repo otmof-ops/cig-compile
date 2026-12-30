@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A function with a loop goes in place of its call** (otmof-ops/cig-script#388; decision
+  0018, amended), if it calls nobody and has sixty instructions at most. One with a loop that
+  calls itself has its short way in front of those calls, too. Of the ports of Are We Fast
+  Yet, Permute takes 0.71 of the instructions it took, List 0.82 and Sieve 0.96. The machine
+  code of all twelve is 1.04 as large. This needs a runtime of `cig-native`'s interface 18.
+- **What a hot function calls is machine code with it** (otmof-ops/cig-script#388; decision
+  0010, amended). A run asks for its machine code early, and by then no sample may have
+  fallen in a short function that a hot loop calls. The profile's rule took that for a
+  function nobody calls, and the VM made each call of it. Now the callers' samples count.
+  The second run of Are We Fast Yet's Json takes 0.43 of the instructions, that of Havlak
+  0.46 and that of CD 0.83. Building takes 1.07 of the time over the twelve ports (Havlak
+  1.49, the most) and 1.01 over nine everyday scripts.
 - **A number that may be an int or a float is taken for a float**
   (otmof-ops/cig-script#388; decision 0042). A table of quotients has both, so each sum and
   each product asked both of its numbers, and had two ways to go on. Now one question does,

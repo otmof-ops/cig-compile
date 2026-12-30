@@ -365,6 +365,16 @@ of numbers. Lists of lists have several names, two indexes are one now and then,
 change places, get longer, or are put for others in the loop that reads them. The numbers
 are of both kinds, as their quotients are, and some of those are rounded.
 
+A **trees random mode** (`DIFF_TREES_RANDOM=<seed>:<count>`) makes programs of functions
+that call themselves twice or more and soon end for some arguments. Such a function has
+its short way in front of each call of itself (decision 0018), and whatever it does before
+its first question it has to do once, on either way.
+
+A **turning random mode** (`DIFF_TURNING_RANDOM=<seed>:<count>`) makes programs of
+functions with a loop that call nobody, which go in place of their calls (decision 0018).
+A turn writes to what the function was given, goes on early, returns or raises, and the
+call is in a loop itself, in a `try` or in neither.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from

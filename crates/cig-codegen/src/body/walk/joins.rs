@@ -293,10 +293,6 @@ impl Walk<'_> {
                 };
             }
         }
-        let nest = own[0].picture.nest;
-        let same = own.iter().all(|way| way.picture.nest.is == nest.is);
-        let same = same && !(turns && nest.is.is_some_and(|n| self.is_deeper_later(pc, n)));
-        let said = own.iter().all(|way| way.picture.nest.said);
         let mut head = Head {
             block: b.create_block(),
             regs,
@@ -312,16 +308,6 @@ impl Walk<'_> {
             letters: Vec::new(),
             anew,
             empty,
-            nest: match nest.is.filter(|_| same) {
-                Some(n) => Nest {
-                    is: Some(n),
-                    said: said && !turns && own.len() == ways.len(),
-                },
-                None => Nest {
-                    is: None,
-                    said: true,
-                },
-            },
             // The VM may come in further down in a loop.
             called: !turns && ways.iter().all(|way| way.picture.called),
         };
@@ -448,18 +434,6 @@ impl Walk<'_> {
         }
         let tag = one.tag().filter(|tag| other.tag() == Some(*tag));
         tag.map_or(Holds::Nobody, Holds::One)
-    }
-
-    /// Whether a way back to the loop at `pc` comes from another depth of loops than
-    /// `n`, which the ways into it bring: where the loop itself says how deep it is.
-    fn is_deeper_later(&self, pc: u32, n: u32) -> bool {
-        let mut is = n;
-        self.turn(pc).any(|d| {
-            if d.op == Op::STEPS && self.g.at(d.pc).within == 0 {
-                is = d.a;
-            }
-            flow::target_of(d) == Some(pc) && is != n
-        })
     }
 
     /// What is known of the lists and maps that registers hold all through the
@@ -979,16 +953,6 @@ impl Walk<'_> {
                 gives.push((var, v));
             }
         }
-        match head.nest.is {
-            Some(n) if self.picture.nest.is.is_some_and(|is| is != n) => {
-                return Err(format!("a way to {pc} from another loop"));
-            }
-            is => {
-                if is.is_none() || head.nest.said {
-                    self.say_nest(b);
-                }
-            }
-        }
         // Two registers have one variable where the ways that `head` was made of
         // brought one value for both. This way may bring two.
         let mut given: BTreeMap<usize, Value> = BTreeMap::new();
@@ -1133,7 +1097,7 @@ impl Walk<'_> {
                 self.letters.insert(text.index(), (byte, *sure));
             }
         }
-        (self.picture.ahead, self.picture.nest) = (0, head.nest);
+        self.picture.ahead = 0;
         self.picture.is_over = false;
         self.picture.called = head.called;
         self.picture.maps = head.maps.clone();

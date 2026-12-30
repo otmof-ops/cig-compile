@@ -47,9 +47,12 @@
 //!
 //! A frame of the function has to be its registers and nothing beside them,
 //! since the runtime makes one from the bytecode alone
-//! ([`cig_native::Placed`]): no `try`, no burn, no cell, no loop, and no closure
-//! made in it. What it captured is the closure's, which lies where the call
-//! finds it.
+//! ([`cig_native::Placed`]): no `try`, no burn, no cell, and no closure made in
+//! it. What it captured is the closure's, which lies where the call finds it.
+//! In how many loops such a frame is the place in its code says. So a function with a
+//! loop goes in as well, if it calls nobody ([`TURNING`]). The VM enters no body in the
+//! middle of a call, so there is no way back into such a loop: when the body has left it,
+//! the function's own body goes on.
 //! It has [`MOST`] instructions at most; calls nest [`DEEP`] deep; all of them
 //! together add [`SUM`] instructions to a function; and one that calls itself
 //! goes in once.
@@ -87,6 +90,15 @@ pub(crate) const SUM: u32 = 600;
 /// call: a sum of their own, so that whatever is in place without them is there with them.
 const SHORTS: u32 = 300;
 
+/// The instructions that a function with a loop has at most to go in place. It has to call
+/// nobody, too: what one with calls takes is its calls, and in place it is there once more
+/// with all that it calls (decision 0018, section 8).
+const TURNING: u32 = 60;
+
+/// The instructions that functions with a loop add: a sum of their own, for the same reason
+/// as [`SHORTS`].
+const LOOPS: u32 = 150;
+
 /// How deep they nest.
 pub(crate) const DEEP: usize = 3;
 
@@ -116,6 +128,8 @@ pub(crate) struct Bare {
     captures: bool,
     /// It may call a function of the script's.
     calls: bool,
+    /// It has a loop.
+    turns: bool,
     arity: u32,
 }
 
@@ -198,8 +212,6 @@ impl<'m> Bares<'m> {
             });
         let bare: Vec<Option<Bare>> = bare.collect();
         let numbered = (0u32..).zip(functions);
-        // The runtime makes no frame in place of a function with a loop, so one of those is
-        // called as ever.
         let has_form = |func: u32| bare.get(func as usize).is_some_and(Option::is_some);
         let short = numbered.map(|(func, f)| match has_form(func) {
             true => Short::of(func, f),
@@ -330,7 +342,7 @@ impl Bare {
         };
         let size = code.iter().flatten().count() as u32;
         let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);
-        let fits = size <= MOST && !turns && flow.cells.is_empty();
+        let fits = size <= MOST && flow.cells.is_empty();
         if !fits || !code.iter().flatten().all(known) {
             return None;
         }
@@ -347,6 +359,7 @@ impl Bare {
             lendable: lendable.collect(),
             captures: !f.upvalues.is_empty(),
             calls: code.iter().flatten().any(|d| calls_another(f, &flow, d)),
+            turns,
             arity: u32::from(f.arity),
             code,
         })
@@ -567,6 +580,8 @@ pub(crate) struct Call {
     is_read: bool,
     /// Only the short way of its function is there ([`Short`]), and the call behind it.
     pub(crate) is_short: bool,
+    /// Its function has a loop.
+    turns: bool,
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -643,6 +658,15 @@ impl Spliced {
                 Some(call.first + call.regs)
             }
         }
+    }
+
+    /// Where a function with a loop begins in the place of its call: the register that the
+    /// result goes to.
+    pub(crate) fn begins_to_turn(&self, pc: u32) -> Option<u32> {
+        let at = self.at(pc);
+        let call = self.calls.get(at.within.checked_sub(1)? as usize)?;
+        let begins = at.pc == 0 && !at.added && call.turns;
+        call.first.checked_sub(1).filter(|_| begins)
     }
 
     /// Where the registers of call number `call` start, counted from 0.
@@ -930,9 +954,11 @@ struct Splicer<'a, 'm> {
     starts: BTreeMap<Place, usize>,
     /// Where each function's constants and callees are in the one's.
     pools: BTreeMap<u32, (u32, u32)>,
-    /// The instructions the calls have added so far, and the short ways.
+    /// The instructions the calls have added so far, the short ways, and the functions with
+    /// a loop.
     added: u32,
     added_by_shorts: u32,
+    added_by_loops: u32,
     /// What each call that is written in place has lent; and which of them each
     /// of `calls` is.
     loans: Vec<Loans>,
@@ -987,6 +1013,7 @@ pub(crate) fn splice(
         pools: BTreeMap::new(),
         added: 0,
         added_by_shorts: 0,
+        added_by_loops: 0,
         loans: Vec::new(),
         sites: Vec::new(),
         asks: BTreeMap::new(),
@@ -1079,9 +1106,14 @@ impl Splicer<'_, '_> {
             return false;
         };
         let has_room = match self.shorts {
+            0 if bare.turns => self.added_by_loops + more + bare.size <= LOOPS,
             0 => self.added + more + bare.size <= SUM,
             _ => self.added_by_shorts + more + bare.size <= SHORTS,
         };
+        let is_alone = self.shorts == 0 && !bare.calls && bare.size <= TURNING;
+        if bare.turns && !is_alone {
+            return false;
+        }
         around.len() - self.shorts < DEEP
             && !around.contains(&func)
             && has_room
@@ -1371,6 +1403,7 @@ impl Splicer<'_, '_> {
         let bare = self.bares.written(placed.func, is_short)?;
         let f = self.bares.function(placed.func)?;
         match self.shorts {
+            0 if bare.turns => self.added_by_loops += bare.size,
             0 => self.added += bare.size,
             _ => self.added_by_shorts += bare.size,
         }
@@ -1419,6 +1452,7 @@ impl Splicer<'_, '_> {
             by_index,
             is_read: !by_index && (bare.captures || bare.calls),
             is_short,
+            turns: bare.turns,
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;

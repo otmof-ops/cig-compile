@@ -465,10 +465,6 @@ impl Walk<'_> {
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
-            nest: Nest {
-                is: None,
-                said: true,
-            },
             called: false,
         };
         b.switch_to_block(head.block);
