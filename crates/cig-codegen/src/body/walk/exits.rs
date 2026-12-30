@@ -15,6 +15,12 @@ impl Walk<'_> {
             }
             b.switch_to_block(exit.block);
             self.picture = exit.picture;
+            // Whoever would leave here has left in front of this, and the picture went on
+            // without knowing what lies where.
+            if self.picture.is_over {
+                Self::ends(b, self.g.at(exit.pc).pc);
+                continue;
+            }
             self.whole(b, exit.pc);
             if exit.guessed {
                 let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);

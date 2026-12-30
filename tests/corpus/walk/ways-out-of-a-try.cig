@@ -1,0 +1,153 @@
+# Each way out of a `try`, out of its catch and out of its `finally`, in loops that are machine code. What a way wrote on its way is there behind it.
+pull odd(x) { if x % 2 == 1 { cough "odd ${x}" }; snuff x }
+pull half(x) { snuff odd(x) / 2 }
+
+# The next turn, the end of the loop, and the end of the function.
+pull onward(xs, n) {
+  roll k = 0
+  roll said = 0
+  for i in 0..n {
+    try {
+      k += 1
+      if xs[i % xs.len()] == 3 { continue }
+      if i == n - 5 { break }
+      k += half(xs[i % xs.len()])
+    } ashtray e { said += k; continue }
+    k += 100
+  }
+  snuff [k, said]
+}
+pull found(xs, what) {
+  roll seen = 0
+  for x in xs {
+    try {
+      seen += odd(x)
+      if x == what { snuff "found ${x} at ${seen}" }
+    } ashtray e { if e.message == "odd 9" { snuff [e.message, seen] } }
+  }
+  snuff null
+}
+exhale onward([2, 3, 4, 5, 6], 60), onward([1, 3], 40), onward([2, 4], 3)
+exhale found([1, 2, 3, 4], 4), found([1, 2, 9, 4], 4), found([1, 2], 7)
+
+# The same with a `finally`, which each way comes through, and which may take another one.
+pull at_last(xs, n) {
+  roll k = 0
+  roll last = 0
+  for i in 0..n {
+    try {
+      k += xs[i % xs.len()]
+      if k % 5 == 0 { continue }
+      if k > 400 { break }
+      k += half(k)
+    } ashtray e { k += 3 } finally { last += k; k += 1 }
+    k += 2
+  }
+  snuff [k, last]
+}
+pull but(x) {
+  roll s = []
+  try { s.push(odd(x)); snuff s } ashtray e { s.push(e.message); snuff s } finally { s.push("last") }
+}
+pull taken_over(n) {
+  roll k = 0
+  for i in 0..n {
+    try { if i % 3 == 0 { cough "gone" }; k += i } finally { if i % 2 == 0 { continue } }
+    k += 1000
+  }
+  snuff k
+}
+exhale at_last([1, 2, 3, 4], 90), at_last([5], 30), but(2), but(3)
+try { exhale taken_over(2) } ashtray e { exhale "taken", e.message }
+try { exhale taken_over(9) } ashtray e { exhale "taken", e.message }
+
+# One in another: what the inner one doesn't catch, coughs again or raises in its catch comes to the outer one, with what was written until then.
+pull deeper(n) {
+  roll k = 0
+  roll l = []
+  for i in 0..n {
+    stick at = i % 6
+    try {
+      l = [i]
+      try {
+        k += 1
+        l.push(half(i))
+        if at == 2 { cough {kind: "own", message: "two"} }
+      } ashtray e {
+        l.push(k)
+        if at == 1 { cough e } else if at == 3 { k += l[9] } else { k += 10 }
+      }
+      k += 100
+    } ashtray e {
+      k += len(l)
+      if at == 1 and e.message != "odd ${i}" { k += 1000000 }
+      if at == 3 and l[1] != k - len(l) { k += 1000000 }
+    }
+  }
+  snuff [k, l]
+}
+exhale deeper(60)
+
+# Around a loop, and in a function that is called from one: the error leaves both.
+pull until(xs) {
+  roll k = 0
+  try {
+    for x in xs { k += odd(x) }
+    k += 1000
+  } ashtray e { snuff [k, e.message] }
+  snuff k
+}
+roll all = []
+for i in 0..40 { all.push(until([2, 4, 6 + i % 2, 8])) }
+exhale len(all), all[0], all[1], all[39]
+
+# A new `try` in each turn of a loop that is in a `try`, and errors that come one after another at the same place.
+pull again(n) {
+  roll k = 0
+  roll was = null
+  try {
+    for i in 0..n {
+      try { was = i; k += odd(i % 4) } ashtray e { if was != i { k += 1000000 }; k += 7 }
+      if i > 50 { k += null }
+    }
+  } ashtray e { snuff [k, was, e.kind] } finally { was = "over" }
+  snuff [k, was]
+}
+exhale again(30), again(90)
+
+# Nobody catches it but the script: the position is the one it was raised at.
+pull lost(n) {
+  roll k = 0
+  for i in 0..n {
+    try { k += half(i * 2) } ashtray e { k = 0 }
+    k += odd(i)
+  }
+  snuff k
+}
+for n in [1, 3] { try { exhale lost(n) } ashtray e { exhale e.message, e.line, e.kind } }
+
+# What a `snuff` leaves for behind a `finally` is nobody's in the loop in front, where a call lies over the register that it's put in.
+pull shown(v) {
+  stick s = str(v)
+  if len(s) > 60 { snuff [len(s), s.slice(0, 40)] }
+  snuff s
+}
+pull kept_for_the_end(l, n) {
+  roll t = 0
+  for i in 0..n { try { t += l[i] } finally { exhale t, shown(i) } }
+  try { stick all = [t, l]; snuff all } finally { exhale "end" }
+}
+exhale kept_for_the_end([1, 2, 3], 3)
+
+# What a catch wrote in front of an error of its own is there for the `finally`, and nobody else reads it.
+pull raised_twice(xs, n) {
+  roll got = 0
+  for i in 0..n {
+    try {
+      roll mine = 0
+      try { got += half(xs[i % xs.len()]) } ashtray e { mine = i * 3; cough "again" } finally { got += mine }
+    } ashtray e { got += 1 }
+  }
+  snuff got
+}
+exhale raised_twice([2, 3, 4, 5], 90)

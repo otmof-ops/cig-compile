@@ -195,7 +195,7 @@ exhale quo(10, 3)
 }
 
 #[test]
-fn a_function_with_a_try_has_every_register_any_at_every_pc() {
+fn where_an_error_is_caught_every_register_is_any() {
     let src = "\
 pull guarded(a) {
   try {
@@ -211,11 +211,15 @@ exhale guarded(5)
     let fl = flow(f).expect("flow");
     let t = infer(f, &fl);
     assert!(fl.handlers);
-    for pc in &fl.pcs {
-        for r in 0..f.reg_count as usize {
-            assert_eq!(t.before(*pc)[r], Ty::Any, "pc {pc} r {r}");
-        }
-    }
+    let caught = fl.handler_entries[0].handler_pc;
+    let row = t.before(caught);
+    assert!(row.iter().all(|ty| *ty == Ty::Any), "{row:?}");
+    // The `0` that the catch gives is an int, as it is anywhere.
+    let (_, code) = decode_table(&f.instrs).unwrap();
+    let mut code = code.iter().flatten();
+    let zero = code.find(|d| d.pc >= caught && d.op == Op::LOADINT);
+    let zero = zero.expect("the catch loads a number");
+    assert_eq!(t.before(zero.pc + zero.width)[zero.a as usize], Ty::Int);
 }
 
 #[test]

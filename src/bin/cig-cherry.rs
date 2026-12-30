@@ -18,8 +18,8 @@
 //!
 //! ```text
 //! cig-cherry --versions
-//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
-//! cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+//! cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--threads <N>] [--report]
+//! cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--threads <N>] [--report]
 //! ```
 //!
 //! **What makes the machine code** (`--backend`, decision 0011):
@@ -88,6 +88,13 @@
 //! none. `--versions` has the line `try 1` where this is understood. An
 //! index the module has no function for is refused.
 //!
+//! **How many functions at a time** (`--threads <N>`; decision 0034): this
+//! opens no file, so it can't ask how many processors there are, and makes one
+//! function after another unless it's told. `cig` knows, and says how many are
+//! free. The answer and the report are the same with any number, and no more
+//! are started than pay. `--versions` has the line `threads 1` where this is
+//! understood.
+//!
 //! **What a trial found** is in the profile: a function whose record says
 //! that a trial found its machine code faster is compiled whatever the
 //! rule of volume says, with everything the plan has for it, typed entries
@@ -155,6 +162,10 @@ const RUNNING: u32 = 1;
 /// the answer whatever the rule says.
 const TRY: u32 = 1;
 
+/// What `--threads` means, as `--versions` names it: so many functions are
+/// made at a time, and nobody can tell from the answer.
+const THREADS: u32 = 1;
+
 /// What `--model` takes. The option is for tests, and the help does not
 /// name it: a model that is wrong on purpose, so that what corrects the
 /// model can be seen to (decision 0021).
@@ -173,8 +184,8 @@ stage c program carries for it on standard output: typed entries and bodies.
 `cig cherry warm` starts it; it is not a command to run by hand.
 
 usage: cig-cherry --versions
-       cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
-       cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
+       cig-cherry bodies --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--threads <N>] [--report]
+       cig-cherry entries --arch <x86-64|aarch64> [--backend <flint|cranelift>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--threads <N>] [--report]
 
 `--backend`: what makes the machine code, cig Flint (cig's own) or Cranelift;
 without it, the one that is taken for that machine.
@@ -194,6 +205,9 @@ the code is made, by their index in the module. They get a way into each loop.
 
 `--try <I>` (with `--auto`): the body of function I is in the answer whatever
 pays, for a run to time it against its bytecode.
+
+`--threads <N>`: no more than N functions are made at a time, and without it one
+after the other. The answer is the same with any number.
 ";
 
 /// What a command line asks for.
@@ -227,6 +241,8 @@ struct Compile {
     /// `--model <none|all>`: what the rule of volume goes by, where a test
     /// says so.
     model: Model,
+    /// `--threads <N>`: how many functions may be made at a time.
+    threads: usize,
 }
 
 impl Compile {
@@ -240,7 +256,24 @@ impl Compile {
     }
 }
 
+/// All further memory of this process comes in pages of 4 KiB.
+///
+/// Behind its first megabytes the heap of a static build (`cig-heap`) asks the kernel for pages
+/// of 2 MiB, which is right for what runs for a while. Here each size of block on each thread had
+/// some of those to itself: 133 MB for a question with six threads that needs 54, beside a script
+/// whose container may have no more than that. It costs 6% of the cycles, in page faults
+/// (decision 0034).
+fn small_pages() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: a switch of this process's own, with no pointer in it. A kernel that doesn't know
+    // it says so, and nothing has changed.
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
 fn main() -> ExitCode {
+    small_pages();
     // One line for a panic, and no reading of the environment for how
     // to print it.
     std::panic::set_hook(Box::new(|info| {
@@ -262,8 +295,14 @@ fn main() -> ExitCode {
     match ask {
         Ok(Ask::Help) => answer(HELP.as_bytes()),
         Ok(Ask::Versions) => answer(versions().as_bytes()),
-        Ok(Ask::Bodies(ask)) => bodies(&ask),
-        Ok(Ask::Entries(ask)) => entries(&ask),
+        Ok(Ask::Bodies(ask)) => {
+            cig_codegen::use_threads(ask.threads);
+            bodies(&ask)
+        }
+        Ok(Ask::Entries(ask)) => {
+            cig_codegen::use_threads(ask.threads);
+            entries(&ask)
+        }
         Err(what) => fail(USAGE, &format!("{what} (see `cig-cherry --help`)")),
     }
 }
@@ -295,6 +334,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     let mut tries = None;
     let mut model = None;
     let mut by = None;
+    let mut threads = None;
     while let Some(arg) = rest.next() {
         match arg {
             "--backend" => {
@@ -326,6 +366,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
                 let of = function(rest.next())?;
                 if tries.replace(of).is_some() {
                     return Err("`--try` is given twice".to_string());
+                }
+            }
+            "--threads" => {
+                let most = threads_of(rest.next())?;
+                if threads.replace(most).is_some() {
+                    return Err("`--threads` is given twice".to_string());
                 }
             }
             "--model" => set(&mut model, "--model", rest.next(), &MODELS)?,
@@ -370,6 +416,7 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         running: running.unwrap_or_default(),
         tries,
         model: model.unwrap_or_default(),
+        threads: threads.unwrap_or(1),
     };
     Ok(match command {
         "entries" => Ask::Entries(ask),
@@ -409,6 +456,18 @@ fn function(value: Option<&str>) -> Result<u32, String> {
         .then(|| value.parse::<u32>().ok())
         .flatten()
         .ok_or_else(|| format!("`--try {value}` is not a function by its index"))
+}
+
+/// The value of `--threads`: a number of at least one, in decimal digits and
+/// nothing else.
+fn threads_of(value: Option<&str>) -> Result<usize, String> {
+    let value = value.ok_or("`--threads` needs a value: how many functions at a time")?;
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    digits
+        .then(|| value.parse::<usize>().ok())
+        .flatten()
+        .filter(|most| *most > 0)
+        .ok_or_else(|| format!("`--threads {value}` is not how many functions at a time"))
 }
 
 /// How many functions `module` has, its top level among them.
@@ -488,7 +547,7 @@ fn versions() -> String {
     let arches: Vec<&str> = ARCHES.iter().map(|(n, _)| *n).collect();
     // The machine this runs on, which is the one `cig` asks for.
     let here = Arch::host().unwrap_or(Arch::X86_64);
-    let lines: [(&str, String); 13] = [
+    let lines: [(&str, String); 14] = [
         ("cig-cherry", env!("CARGO_PKG_VERSION").to_string()),
         ("cigscript", cigscript::VERSION.to_string()),
         ("lowering", cigscript::lower::VERSION.to_string()),
@@ -509,6 +568,8 @@ fn versions() -> String {
         ("running", RUNNING.to_string()),
         // And one that puts in a body no rule asked for, this one.
         ("try", TRY.to_string()),
+        // And one that can be told how many processors are free, this one.
+        ("threads", THREADS.to_string()),
     ];
     let mut said: String = lines.iter().map(|(n, v)| format!("{n} {v}\n")).collect();
     for by in BackEnd::ALL {
@@ -1061,6 +1122,7 @@ mod tests {
                 running: BTreeSet::new(),
                 tries: None,
                 model: Model::Counted,
+                threads: 1,
             }))
         );
         assert_eq!(
@@ -1075,6 +1137,7 @@ mod tests {
                 running: BTreeSet::new(),
                 tries: None,
                 model: Model::Counted,
+                threads: 1,
             }))
         );
         for refused in [
@@ -1113,6 +1176,7 @@ mod tests {
                 running: BTreeSet::new(),
                 tries: None,
                 model: Model::Counted,
+                threads: 1,
             }))
         );
         assert_eq!(
@@ -1127,6 +1191,7 @@ mod tests {
                 running: BTreeSet::new(),
                 tries: None,
                 model: Model::Counted,
+                threads: 1,
             }))
         );
         for refused in [
@@ -1263,6 +1328,55 @@ mod tests {
         );
     }
 
+    /// The switch is the process's, so this is so for whatever other test runs beside it. That
+    /// changes how their memory comes in, and nothing they could see.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn its_memory_comes_in_small_pages() {
+        small_pages();
+        // SAFETY: it only asks for the switch.
+        let off = unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) };
+        assert_eq!(off, 1);
+    }
+
+    /// `--threads` takes a number of at least one, once, with and without `--auto`.
+    #[test]
+    fn threads_takes_how_many_functions_at_a_time() {
+        let asked_with =
+            |value: &str| match asked(&["bodies", "--arch", "x86-64", "--threads", value]) {
+                Ok(Ask::Bodies(ask)) => Some(ask.threads),
+                _ => None,
+            };
+        assert_eq!(
+            ["1", "6", "64"].map(asked_with),
+            [Some(1), Some(6), Some(64)]
+        );
+        for refused in [
+            "",
+            "0",
+            "-1",
+            "+1",
+            " 1",
+            "x",
+            "1.5",
+            "99999999999999999999999",
+        ] {
+            assert_eq!(asked_with(refused), None, "{refused:?}");
+        }
+        let plain = ["entries", "--arch", "x86-64"];
+        let Ok(Ask::Entries(ask)) = asked(&plain) else {
+            panic!("asked without it");
+        };
+        assert_eq!(ask.threads, 1, "nobody said anything");
+        let with = |more: &[&str]| asked(&[&plain[..], more].concat());
+        assert!(with(&["--threads"]).is_err());
+        assert_eq!(
+            with(&["--threads", "2", "--threads", "2"]).unwrap_err(),
+            "`--threads` is given twice"
+        );
+        assert!(versions().contains("\nthreads 1\n"));
+    }
+
     /// `--running` takes functions by their index, once, with `--auto`.
     #[test]
     fn running_takes_functions_by_their_index_with_auto() {
@@ -1325,6 +1439,7 @@ mod tests {
             running: BTreeSet::new(),
             tries: None,
             model: Model::Counted,
+            threads: 1,
         };
         assert_eq!(
             asked(&["bodies", "--arch", "x86-64", "--profile", "96"]),
@@ -1401,6 +1516,7 @@ mod tests {
             running: BTreeSet::new(),
             tries: None,
             model: Model::Counted,
+            threads: 1,
         };
         assert_eq!(
             asked(&["entries", "--arch", "x86-64", "--profile", "96", "--auto"]),

@@ -24,8 +24,24 @@ Smaller scripts take what they took, give or take: nearly all of a build of 10 k
 **The machine code of a module's functions is made by several threads.** Everything that a function's code is made from is settled before the first one is made: the plan, which functions go in place, whom a call reaches (decisions 0026 and 0029). From there on no function's code hangs on another's. So each thread takes the next function that nobody has, and what came of them is put one behind another in their own order, as before.
 
 - **The bytes are the same** however many threads there were. Nothing about the threads is in the program or in the record.
-- **As many threads as pay:** one for each hundred instructions of bytecode, no more than whoever runs the generator allows, and eight at most. A small script starts none. cigcompile allows as many as the machine has processors. The generator itself doesn't ask, since the system answers from files of it, and cig-cherry promises to open none: it makes one function after the other, as before.
+- **As many threads as pay:** one for each hundred instructions of bytecode, no more than whoever runs the generator allows, and eight at most. A small script starts none. cigcompile allows as many as the machine has processors. The generator itself doesn't ask, since the system answers from files of it, and cig-cherry promises to open none: it makes one function after the other, unless it is told (below).
 - **An error is the first function's that has one,** also when a later function met its own sooner.
+
+**`cig` tells cig-cherry** (amended on 30 December 2026). A run that asks for machine code goes on meanwhile, and in a first run it waits for the answer long enough to matter: the code for Json of Are We Fast Yet takes 104 ms, in which the run does by bytecode what takes it a tenth of that afterwards. `cig` knows how many processors there are, takes off the one that the run is on, and says so with `--threads N`, where cig-cherry's `--versions` has the line `threads 1`. The answer and the report are the same bytes with any number.
+
+**What it holds meanwhile** (added on 30 December 2026). Several functions at a time are several in memory, and the script that waits may have a small container to itself. Most of what cig-cherry took was air: behind its first megabytes the heap of a static build asks the kernel for pages of 2 MiB (cig-script's `cig-heap`), and each size of block on each thread had some of those to itself. So cig-cherry has its memory in pages of 4 KiB. That costs 6% of the cycles, in page faults. Its largest resident size for a question that a first run asks, in MB:
+
+| | one function at a time | six | one, small pages | six, small pages |
+|---|---:|---:|---:|---:|
+| Havlak | 81 | 191 | 57 | 93 |
+| CD | 71 | 147 | 43 | 69 |
+| Json | 58 | 133 | 34 | 54 |
+| Towers | 54 | 72 | 31 | 31 |
+| NBody | 48 | 48 | 19 | 19 |
+| Bounce | 28 | 36 | 12 | 14 |
+| Sieve | 16 | 16 | 9 | 8 |
+
+So six at a time take about what one took. cigcompile, which a person waits for, keeps its large pages.
 
 ## What it gives
 

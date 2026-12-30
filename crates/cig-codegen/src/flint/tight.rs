@@ -25,6 +25,7 @@
 //! And everywhere, **a jump is as short as its way**: two bytes where the
 //! place is near, five or six where it is not.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
@@ -361,6 +362,89 @@ struct Run {
     at: Vec<usize>,
 }
 
+/// How many pieces from each one on may be in a run that is there again: as far as each piece and
+/// the next one are side by side somewhere else too. Most aren't, and need no other look.
+fn twice(is: &[u32], free: &[usize]) -> Vec<usize> {
+    let pairs = || is.windows(2).zip(free).filter(|(_, free)| **free > 1);
+    let mut times: Map<u64, u32> = Map::default();
+    let one = |pair: &[u32]| u64::from(pair[0]) << 32 | u64::from(pair[1]);
+    for (pair, _) in pairs() {
+        *times.entry(one(pair)).or_default() += 1;
+    }
+    let mut twice = vec![1; is.len()];
+    for at in (0..is.len().saturating_sub(1)).rev() {
+        if free[at] > 1 && times[&one(&is[at..at + 2])] > 1 {
+            twice[at] = 1 + twice[at + 1];
+        }
+    }
+    twice
+}
+
+/// The hash of any run of pieces, by the hashes of all there is before each of them.
+struct Hashes(Vec<u64>);
+
+impl Hashes {
+    const BASE: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn of(is: &[u32]) -> Hashes {
+        let mut hash = 0u64;
+        let next = is.iter().map(|is| {
+            hash = hash
+                .wrapping_mul(Self::BASE)
+                .wrapping_add(u64::from(*is) + 1);
+            hash
+        });
+        Hashes(std::iter::once(0).chain(next).collect())
+    }
+
+    fn power(long: usize) -> u64 {
+        (0..long).fold(1, |power, _| power.wrapping_mul(Self::BASE))
+    }
+
+    /// Of `long` pieces from `at` on, with [`Hashes::power`] of `long`.
+    fn run(&self, at: usize, long: usize, power: u64) -> u64 {
+        self.0[at + long].wrapping_sub(self.0[at].wrapping_mul(power))
+    }
+}
+
+/// For each run its first place, and which of the runs that are there again it is.
+type Found = Map<u64, (usize, Option<usize>)>;
+
+/// The runs of `long` pieces that are there more than once, each with its places, in the order of
+/// the first ones. No two places of a run lie over each other. `found` is only room to work in.
+fn again(
+    is: &[u32],
+    free: &[usize],
+    twice: &[usize],
+    hashes: &Hashes,
+    long: usize,
+    found: &mut Found,
+) -> Vec<Vec<usize>> {
+    found.clear();
+    let mut places: Vec<Vec<usize>> = Vec::new();
+    let power = Hashes::power(long);
+    for at in (0..is.len()).filter(|at| free[*at] >= long && twice[*at] >= long) {
+        let (first, own) = match found.entry(hashes.run(at, long, power)) {
+            Entry::Vacant(new) => {
+                new.insert((at, None));
+                continue;
+            }
+            Entry::Occupied(old) => old.into_mut(),
+        };
+        let last = own.map_or(*first, |own| places[own][places[own].len() - 1]);
+        if at < last + long || is[*first..*first + long] != is[at..at + long] {
+            continue;
+        }
+        let own = *own.get_or_insert_with(|| {
+            places.push(vec![*first]);
+            places.len() - 1
+        });
+        places[own].push(at);
+    }
+    places.sort_unstable_by_key(|own| own[0]);
+    places
+}
+
 /// The runs that are there more than once, for as long as it pays to have
 /// them once.
 fn runs(loose: &Loose, pieces: &[Piece], shared: &[usize], left: &[Left]) -> Vec<Run> {
@@ -397,30 +481,15 @@ fn runs(loose: &Loose, pieces: &[Piece], shared: &[usize], left: &[Left]) -> Vec
             free[at] = 1 + if on { free[at + 1] } else { 0 };
         }
     }
-    let same = |a: usize, b: usize, long: usize| {
-        (0..long).all(|n| piece(a + n).map(|p| p.is) == piece(b + n).map(|p| p.is))
-    };
+    let is = (0..left.len()).map(|at| piece(at).map_or(u32::MAX, |piece| piece.is));
+    let is: Vec<u32> = is.collect();
+    let twice = twice(&is, &free);
+    let hashes = Hashes::of(&is);
     let mut all = Vec::new();
+    let mut found = Map::default();
     for long in LONG {
-        let mut found: Map<u64, usize> = Map::default();
-        let mut places: Vec<Vec<usize>> = Vec::new();
-        let may = free.iter().enumerate().filter(|(_, n)| **n >= long);
-        for (at, _) in may {
-            let mut hash = Quick::default();
-            for n in 0..long {
-                hash.write_u32(piece(at + n).map_or(0, |piece| piece.is));
-            }
-            let new = places.len();
-            let one = *found.entry(hash.finish()).or_insert(new);
-            match places.get_mut(one) {
-                None => places.push(vec![at]),
-                Some(own) if at >= own[own.len() - 1] + long && same(own[0], at, long) => {
-                    own.push(at);
-                }
-                Some(_) => {}
-            }
-        }
-        for mut own in places.into_iter().filter(|own| own.len() > 1) {
+        let places = again(&is, &free, &twice, &hashes, long, &mut found);
+        for mut own in places {
             // Another one of this length may have taken some of it.
             own.retain(|at| free[*at] >= long);
             let Some(first) = own.first() else {
@@ -684,6 +753,47 @@ impl Tight<'_> {
 mod tests {
     use super::*;
     use crate::ir::random::Random;
+
+    /// [`again`] finds what a look at each run and each one before it finds.
+    #[test]
+    fn what_is_there_again_is_found_as_by_looking_at_everything() {
+        let (mut some, mut none) = (0, 0);
+        for seed in 0..600 {
+            let mut random = Random::new(seed);
+            let kinds = 1 + random.below(9) as u32;
+            let mut is: Vec<u32> = (0..random.below(120))
+                .map(|_| random.below(kinds as usize) as u32)
+                .collect();
+            // Here and there what may lie in no run, and a run that ends before the next piece.
+            let mut free = vec![0; is.len() + 1];
+            for at in (0..is.len()).rev() {
+                if random.percent(8) {
+                    is[at] = u32::MAX;
+                } else {
+                    free[at] = 1 + if random.percent(6) { 0 } else { free[at + 1] };
+                }
+            }
+            let (twice, hashes, mut found) = (twice(&is, &free), Hashes::of(&is), Map::default());
+            for long in LONG {
+                let mut plain: Vec<Vec<usize>> = Vec::new();
+                for at in (0..is.len()).filter(|at| free[*at] >= long) {
+                    let same =
+                        |own: &&mut Vec<usize>| is[own[0]..own[0] + long] == is[at..at + long];
+                    match plain.iter_mut().find(same) {
+                        Some(own) if at >= own[own.len() - 1] + long => own.push(at),
+                        Some(_) => {}
+                        None => plain.push(vec![at]),
+                    }
+                }
+                plain.retain(|own| own.len() > 1);
+                let quick = again(&is, &free, &twice, &hashes, long, &mut found);
+                assert_eq!(quick, plain, "{long} of {is:?}, {free:?}");
+                some += plain.len();
+                none += usize::from(plain.is_empty());
+            }
+        }
+        assert!(some > 5_000 && none > 500, "{some} {none}");
+    }
 
     /// Code that means nothing: its pieces are of bytes no jump begins with,
     /// and so are the blocks between them.

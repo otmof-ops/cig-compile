@@ -152,10 +152,10 @@ impl Smalls {
     /// `flow`, which is `f`'s, with the small functions `f` calls in it: what
     /// the type pass and the plan know of a call ([`Flow::small`]).
     ///
-    /// None in a function that makes cells: a call ends the cells of the
-    /// registers above it, and one written in place would not.
+    /// None where a call ends a cell of the function's: one written in place
+    /// would not.
     pub(crate) fn known_to(&self, f: &BcFunction, mut flow: Flow) -> Flow {
-        if flow.cells.is_empty() {
+        if !flow.ends_a_cell {
             let callees = f.callees.iter().zip(0u32..);
             let small = callees.filter_map(|(func, k)| Some((k, self.at(*func)?.clone())));
             flow.small = small.collect();
@@ -764,10 +764,11 @@ exhale inc(1), half(1), is_int(1), maybe(1), raises(1), listed(1)
         assert!(written("is_int", Ty::Any).is_none());
     }
 
-    /// A call ends the cells of the registers above it. One written in place
-    /// would not, so a function that makes any has none.
+    /// A call ends the cells of the registers above it, and one written in place
+    /// would not. The lowering puts such variables below every call
+    /// ([`flow::ends_a_cell`]).
     #[test]
-    fn a_function_that_makes_cells_knows_no_small_ones() {
+    fn a_function_that_shares_a_variable_knows_small_ones_too() {
         let known = |text: &str| {
             let module = module(text);
             let functions = functions(&module);
@@ -779,16 +780,17 @@ exhale inc(1), half(1), is_int(1), maybe(1), raises(1), listed(1)
         };
         let one = "pull one(x) { snuff x + 1 }\n";
         let none = "pull caller(x) { snuff one(x) }\nexhale caller(1)\n";
-        let cell = "pull caller(x) {
-  roll k = one(x)
+        assert_eq!(known(&format!("{one}{none}")), 1);
+        // The variable lies below the only call.
+        let below = "pull caller(x) {
+  roll k = x
   stick later = pack() => k
   k = one(k)
   snuff later()
 }
 exhale caller(1)
 ";
-        assert_eq!(known(&format!("{one}{none}")), 1);
-        assert_eq!(known(&format!("{one}{cell}")), 0);
+        assert_eq!(known(&format!("{one}{below}")), 1);
     }
 
     #[test]

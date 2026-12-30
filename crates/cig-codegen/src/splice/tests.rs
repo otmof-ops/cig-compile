@@ -9,7 +9,7 @@
 use super::*;
 use cigscript::burn::{Kernel, Mode};
 use cigscript::cig_bytecode::instr::decode;
-use cigscript::cig_bytecode::module::{Constant, FuncKind, Module};
+use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, Module};
 use cigscript::cig_bytecode::{parse_module, verify_module};
 use cigscript::interp::Interp;
 use std::cell::RefCell;
@@ -246,7 +246,27 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [7, 1, 4, 1, 2, 2, 1]);
+    assert_eq!(in_place, [7, 1, 4, 2, 2, 2, 1]);
+}
+
+/// An error in a call in place comes to the `try` around it, with the registers as
+/// they are then, and the table of the function's says where that is.
+#[test]
+fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
+    let calls = [
+        // What the catch finds of its variables, in front of the first call that raises
+        // and behind it.
+        "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\nroll t = 0\nfor i in 0..5 {\n  try {\n    t = t + at([1, 2, 3], i)\n    t = t + at([t], i)\n  } ashtray e {\n    exhale i, t, e.message\n  }\n}\nexhale t\n",
+        // One in another, with a `finally`, and calls in each part of them.
+        "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\npull said(x) {\n  snuff \"said ${x}\"\n}\nfor i in 0..6 {\n  try {\n    try {\n      exhale half(i)\n    } finally {\n      exhale said(i)\n    }\n    exhale half(half(i))\n  } ashtray e {\n    exhale said(e.message), half(4)\n  }\n}\n",
+        // Ways out of one that raise nothing, and an error that nobody catches.
+        "pull known(m, k) {\n  stick v = m[k]\n  if v == null {\n    cough k\n  }\n  snuff v\n}\npull first(m, ks) {\n  for k in ks {\n    try {\n      snuff known(m, k)\n    } ashtray e {\n      if k == \"last\" {\n        break\n      }\n      continue\n    }\n  }\n  snuff known(m, \"none\")\n}\nexhale first({b: 2}, [\"a\", \"b\"])\nexhale first({b: 2}, [\"a\", \"last\", \"b\"])\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(source));
+    }
+    assert_eq!(in_place, [2, 6, 2]);
 }
 
 /// A function that makes functions is written in place where each of them takes
@@ -271,7 +291,7 @@ fn a_function_that_makes_functions_runs_the_same_in_place() {
         in_place.push(same_in_place(source));
     }
     // Two in `uses`, and it with them in the top level; and so on.
-    assert_eq!(in_place, [5, 10, 2, 1]);
+    assert_eq!(in_place, [5, 10, 2, 3]);
     // What the maker itself captured is its own closure's, which a call in
     // place has not: it stays a call, where one that reads the same variable
     // and hands on a value of its own does not.
@@ -366,7 +386,8 @@ fn a_call_through_a_value_with_its_functions_in_place_runs_the_same() {
     for taken in ["early", "none", "apart"] {
         let source = ways.replace("TAKEN", taken);
         let written = same_through(&source, &["early", "none", "apart"], taken);
-        assert_eq!(written, 2, "both calls of `with`, for {taken}");
+        // And with it in the top level's `try`.
+        assert_eq!(written, 4, "both calls of `with`, for {taken}");
     }
 }
 
@@ -529,13 +550,9 @@ fn lent(one: &Spliced) -> Vec<(u32, u32)> {
     lent.into_iter().collect()
 }
 
-/// An argument is read where the caller has it for as long as that holds what
-/// the call would have. The lowering writes no call of the last three kinds,
-/// and a module may.
-#[test]
-fn an_argument_is_lent_while_the_caller_keeps_its_value() {
-    // `f(x) { t = 7; snuff x + t }`, with `t` in its last register.
-    let f = BcFunction {
+/// `f(x) { t = 7; snuff x + t }`, with `t` in its last register.
+fn seven_more() -> BcFunction {
+    BcFunction {
         name: "f".into(),
         reg_count: 4,
         arity: 1,
@@ -545,7 +562,14 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
             Instr::abc(Op::RET, 1, 0, 0),
         ],
         ..empty()
-    };
+    }
+}
+
+/// An argument is read where the caller has it for as long as that holds what
+/// the call would have. The lowering writes no call of the last three kinds,
+/// and a module may.
+#[test]
+fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     // `R1 = 5`, then `R3 = f(R4)`: its registers are `R4` to `R7`.
     let is_five = Instr::asbx(Op::LOADINT, 1, 5);
     let copied = Instr::abc(Op::MOV, 4, 1, 0);
@@ -569,7 +593,7 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
             reg_count: 8,
             instrs,
             callees: vec![1],
-            children: vec![f.clone()],
+            children: vec![seven_more()],
             ..empty()
         };
         let module = Module {
@@ -590,6 +614,51 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
         };
         assert_eq!(run(&changed), want);
     }
+}
+
+/// An error comes in behind the copy of an argument, and there the register has something
+/// else. The lowering writes no such `try`, and a module may.
+#[test]
+fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
+    // `R3 = f(R4)`, where `R4` is 5 or, behind the error, still 8.
+    let main = BcFunction {
+        reg_count: 8,
+        instrs: vec![
+            Instr::asbx(Op::LOADINT, 1, 5),
+            Instr::asbx(Op::LOADINT, 4, 8),
+            Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+            Instr::abc(Op::SUB, 2, 1, 0), // `5 - null`
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::abc(Op::CALLF, 3, 1, 0), // the catch
+            Instr::abc(Op::EXHALE, 3, 1, 0),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ],
+        handlers: vec![HandlerEntry {
+            pc_start: 3,
+            pc_end: 5,
+            handler_pc: 6,
+            catch_reg: 2,
+            finally_pc: RESERVED_U32,
+        }],
+        callees: vec![1],
+        children: vec![seven_more()],
+        ..empty()
+    };
+    let module = Module {
+        source_name: String::new(),
+        main,
+    };
+    let want = run(&module);
+    assert_eq!(want.0.trim(), "15");
+    let one = spliced(&module, 0).expect("a call in place");
+    assert_eq!(lent(&one), []);
+    let mut changed = module.clone();
+    changed.main = BcFunction {
+        children: module.main.children.clone(),
+        ..one.f
+    };
+    assert_eq!(run(&changed), want);
 }
 
 /// A range names its registers by the first one: none of them can be read
@@ -769,7 +838,6 @@ fn what_holds_more_than_registers_is_a_call() {
     assert!(spliced(&module(&long), 0).is_none());
     // And a caller whose own frame does.
     for caller in [
-        "try {\n  exhale f(1)\n} ashtray e {\n  exhale 0\n}\n",
         "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
         "burn {\n  exhale f(1)\n}\n",
     ] {

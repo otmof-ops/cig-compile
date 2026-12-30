@@ -157,6 +157,11 @@
 //! instruction is slower than in the VM's own loop and a call much slower
 //! ([`held`]). It is most often left, and the body with it.
 //!
+//! **What only an error leads to** is in no ring. A handler runs in none of the
+//! turns that raise nothing, and in the others the interpreter unwinds to it: machine
+//! code there begins with a way in and ends with one out. So it is weighed by
+//! itself ([`settle_aside`]), and a handler that does little is the interpreter's.
+//!
 //! With [`Rule::Every`] nothing is weighed: every instruction that has
 //! an inline form is native, the rest are stretches, and every resume
 //! point the bytecode has is one. It is the rule the tests build with,
@@ -224,6 +229,12 @@ pub(crate) enum Class {
     /// `moves` when it may add to a list or a map or take from one, so
     /// nothing is in view after it.
     Quick { moves: bool, direct: bool },
+    /// A list or a map that machine code makes by itself out of so many values: the
+    /// runtime gives an empty block, and they are put where they lie. It moves nothing.
+    Made(u8),
+    /// `[x].repeat(n)`: the runtime makes the list of one longer where it lies, and the
+    /// interpreter makes a second one.
+    Repeated,
     /// No inline form: the interpreter's.
     Interp,
     /// `call`: the VM's own instruction makes the frame, in the VM's
@@ -302,7 +313,7 @@ impl Class {
     /// The interpreter runs the instruction whatever its operands are, called
     /// from machine code or with the body left.
     pub(crate) fn is_left(&self) -> bool {
-        let told = matches!(self, Class::Told(Told::StrOrd | Told::ListAdd));
+        let told = matches!(self, Class::Told(Told::ListAdd));
         told || matches!(self, Class::Interp | Class::Call | Class::CallIndex)
     }
 }
@@ -389,7 +400,10 @@ pub(crate) enum Told {
     /// `==` or `!=` on two strings: the inline form's test fails and
     /// the interpreter runs the instruction through `again`.
     StrEq,
-    /// `<` or `<=` on two strings: through `again`, as an equality.
+    /// `<` or `<=` on two strings: one question to the runtime (`compares`),
+    /// which runs no instruction, so nothing is written home for it. A string
+    /// beside one of a single byte is a comparison of two numbers, and costs
+    /// next to nothing; the plan doesn't see that.
     StrOrd,
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
@@ -434,6 +448,27 @@ pub(crate) struct Site {
     /// the call of the runtime (`quick`, or `again` where `quick` has
     /// no answer), and the interpreter's work under it.
     pub native: u32,
+}
+
+/// What it costs to make a list or a map ([`Costs::made`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Making {
+    /// One with nothing in it.
+    pub empty: u32,
+    /// One with something in it, beside what is in it.
+    pub one: u32,
+    /// Each value in it.
+    pub value: u32,
+}
+
+impl Making {
+    /// One with `values` in it.
+    fn of(self, values: u8) -> u32 {
+        match values {
+            0 => self.empty,
+            n => self.one + self.value * u32::from(n),
+        }
+    }
 }
 
 /// Who runs an instruction.
@@ -487,6 +522,14 @@ pub(crate) struct Costs {
     /// that goes through its fast path's function.
     pub quick: u32,
     pub quick_call: u32,
+    /// A list or a map made by machine code, and by the interpreter ([`Class::Made`]):
+    /// what an empty one costs, what one with something in it costs beside its values,
+    /// and each value.
+    pub made: Making,
+    pub made_interp: Making,
+    /// `[x].repeat(n)` in machine code, and by the interpreter's call of the method.
+    pub repeated: u32,
+    pub repeated_interp: u32,
     /// The VM enters a body at its function's first instruction, on
     /// the frame a call has just made: nothing is held in a machine
     /// register there, so nothing is read back from the frame.
@@ -587,6 +630,10 @@ impl Costs {
 ///   call in it took 100 more.
 /// - **`quick_call` is 30.** It stands for a text built (43) and a method of a map
 ///   (18). **`quick` is 12:** nothing the plan meets often is one any more.
+/// - **`made` and `repeated`** are of lists and maps of 0 to 32 values in a loop, each
+///   gone at the end of its turn (the README, "Measured on 2026-12-29"). A map takes some
+///   10 more than a list as machine code and 8 more on the bytecode. `repeated` is of
+///   eight times.
 /// - **`guard` is 1, `leave` is 330 and `held` is 9,860 in 10,000:** a register
 ///   held on a guess from a profile (decision 0010). The compare and the load are
 ///   three machine instructions. A leave is the way out, the rest of the turn in
@@ -617,6 +664,18 @@ pub(crate) const COSTS: Costs = Costs {
     field_interp: 18,
     quick: 12,
     quick_call: 30,
+    made: Making {
+        empty: 90,
+        one: 115,
+        value: 7,
+    },
+    made_interp: Making {
+        empty: 102,
+        one: 152,
+        value: 16,
+    },
+    repeated: 128,
+    repeated_interp: 405,
     begin: 210,
     stays: 0,
     carry: 40,
@@ -642,7 +701,7 @@ pub(crate) const COSTS: Costs = Costs {
         },
         Site {
             left: 25,
-            native: 184,
+            native: 35,
         },
         Site {
             left: 86,
@@ -957,6 +1016,8 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Called(_)
                 | Class::Tried
                 | Class::Entry
+                | Class::Made(_)
+                | Class::Repeated
                 | Class::Quick { .. } => How::Native,
                 Class::Interp => How::Stretch,
                 Class::Call | Class::CallIndex if carry => How::Stretch,
@@ -1097,6 +1158,7 @@ fn loops(
 ) -> (BTreeMap<u32, How>, Vec<Ring>) {
     let outer = loops_of(code);
     let carried = carried_nops(code);
+    let aside = by_an_error(flow);
     let settled = |seconds: &BTreeSet<u32>| {
         let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
         let seen = Seen {
@@ -1105,6 +1167,7 @@ fn loops(
             guards,
             carried: &carried,
             seconds,
+            aside: &aside,
         };
         let mut rings = Vec::new();
         let nests = outer.iter();
@@ -1114,6 +1177,7 @@ fn loops(
             let line = (&shares(flow, code), (asked.by_vm, asked.bare));
             rings.push(settle_line(&outer, &kinds, &seen, line, &mut how));
         }
+        settle_aside(&seen, code, &mut how);
         (how, rings)
     };
     // First as the function with no body, whose bytecode the VM reads
@@ -1146,6 +1210,82 @@ struct Seen<'a> {
     /// ([`second_steps`]) while the function is weighed as one with no
     /// body; none while it is weighed as one that keeps a body.
     seconds: &'a BTreeSet<u32>,
+    /// What only an error leads to ([`by_an_error`]): in no ring and no line, and
+    /// weighed by itself ([`settle_aside`]).
+    aside: &'a BTreeSet<u32>,
+}
+
+/// The pcs that only an error leads to: a `try`'s handler, and what follows it alone.
+fn by_an_error(flow: &Flow) -> BTreeSet<u32> {
+    let mut aside: BTreeSet<u32> = flow.pcs.iter().copied().collect();
+    let mut next = vec![0];
+    while let Some(pc) = next.pop() {
+        if aside.remove(&pc) {
+            next.extend(flow.succs.get(&pc).into_iter().flatten());
+        }
+    }
+    aside
+}
+
+/// Settle what only an error leads to. The interpreter unwinds to it whatever ran before,
+/// so machine code there begins with a way into the body. Where the interpreter goes on
+/// behind it, it also ends with one out of the body, and a handler that does little isn't
+/// worth both, however little machine code takes for it. Where machine code goes on
+/// behind it, the body is entered in any case: here or there.
+///
+/// Between the two halves of a stretch it belongs to that stretch. Whatever else it were
+/// would cut the stretch in two: one more run of the interpreter, in the turns that raise
+/// nothing.
+///
+/// Its loops are settled already, and stay as they are.
+fn settle_aside(seen: &Seen, code: &[Option<DecodedInstr>], how: &mut BTreeMap<u32, How>) {
+    let loops = loop_spans(code);
+    let in_a_loop_of_its_own = |pc: u32| {
+        let mut around = loops.iter().filter(|(from, to)| (*from..*to).contains(&pc));
+        around.any(|(from, _)| seen.aside.contains(from))
+    };
+    let own = |pc: &u32| !seen.carried.contains(pc) && !in_a_loop_of_its_own(*pc);
+    for part in seen.flow.pcs.split(|pc| !seen.aside.contains(pc)) {
+        let mut items = vec![Item::Own(ENDS, Class::Exit)];
+        items.extend(
+            part.iter()
+                .copied()
+                .filter(own)
+                .filter_map(|pc| seen.item(pc)),
+        );
+        if items.len() < 2 {
+            continue;
+        }
+        let is_in_one = |(pc, h): (&u32, &How)| {
+            let counts = !seen.carried.contains(pc);
+            counts.then_some(*h == How::Stretch)
+        };
+        let before = how.range(..part[0]).rev().find_map(is_in_one);
+        let after = how.range(part[part.len() - 1] + 1..).find_map(is_in_one);
+        let left = part.iter().all(|pc| how.get(pc) != Some(&How::Native));
+        if left && before == Some(true) && after == Some(true) {
+            for pc in part.iter().filter(|pc| seen.item(**pc).is_some()) {
+                how.insert(*pc, How::Stretch);
+            }
+            continue;
+        }
+        let behind = part.iter().filter_map(|pc| seen.flow.succs.get(pc));
+        let mut behind = behind.flatten().filter(|pc| !seen.aside.contains(pc));
+        let goes_on = behind.any(|pc| how.get(pc) == Some(&How::Native));
+        if goes_on {
+            items.push(Item::Loop(ENDS, ENDS, Inner::Native { whole: false }));
+        }
+        let costs = Costs {
+            turns: u32::MAX,
+            begin: COSTS.enter,
+            end: if goes_on { 0 } else { COSTS.out },
+            stays: 0,
+            beside: 0,
+            ..COSTS
+        };
+        let (states, _) = cheapest_guarded(&items, &costs, seen.guards, &[]);
+        answer(&items, &states, how);
+    }
 }
 
 impl Seen<'_> {
@@ -1402,6 +1542,11 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Quick { direct: true, .. }), NATIVE | VIEWED) => c.quick,
         (Item::Own(_, Class::Quick { direct: false, .. }), NATIVE | VIEWED) => c.quick_call,
         (Item::Own(_, Class::Quick { .. }), _) => 0,
+        (Item::Own(_, Class::Made(n)), NATIVE | VIEWED) => c.made.of(*n),
+        (Item::Own(_, Class::Made(n)), _) => c.made_interp.of(*n),
+        (Item::Own(_, Class::Repeated), NATIVE) => c.repeated,
+        (Item::Own(_, Class::Repeated), VIEWED) => NEVER,
+        (Item::Own(_, Class::Repeated), _) => c.repeated_interp,
         (Item::Own(_, Class::Interp), NATIVE | VIEWED) => NEVER,
         (Item::Own(_, Class::Interp), _) => 0,
         // What the profile says the site is: the runtime is asked at
@@ -1754,14 +1899,19 @@ fn settle(
         if pc < skip_to || seen.carried.contains(&pc) {
             continue;
         }
+        let is_aside = seen.aside.contains(&pc);
         if let Some(i) = inner.peek().filter(|i| i.start == pc) {
             let inside = settle(i, seen, how, rings, false);
-            items.push(Item::Loop(i.start, i.end, inside.kind));
+            if !is_aside {
+                items.push(Item::Loop(i.start, i.end, inside.kind));
+            }
             skip_to = i.end;
             inner.next();
             continue;
         }
-        items.extend(seen.item(pc));
+        if !is_aside {
+            items.extend(seen.item(pc));
+        }
     }
     let (states, compared) = cheapest_guarded(&items, &COSTS, seen.guards, &[]);
     let weighed = weighed(&items, &states, compared, &COSTS, &[]);
@@ -1859,13 +2009,18 @@ fn settle_line(
         if pc < skip_to || seen.carried.contains(&pc) {
             continue;
         }
+        let is_aside = seen.aside.contains(&pc);
         if let Some((l, kind)) = loops.peek().filter(|(l, _)| l.start == pc) {
-            items.push(Item::Loop(l.start, l.end, **kind));
+            if !is_aside {
+                items.push(Item::Loop(l.start, l.end, **kind));
+            }
             skip_to = l.end;
             loops.next();
             continue;
         }
-        items.extend(seen.item(pc));
+        if !is_aside {
+            items.extend(seen.item(pc));
+        }
     }
     let often: Vec<u32> = items
         .iter()
@@ -2243,9 +2398,7 @@ mod tests {
             .filter(|told| costs(**told).0 < costs(**told).1);
         assert_eq!(by_itself.copied().collect::<Vec<_>>(), [Told::StrEq]);
         // Among enough proven work the loop is machine code around the
-        // site. One the runtime runs where the frame stands is asked
-        // from the machine code; one that goes through `again` costs
-        // more than a stretch, and is one.
+        // site, and the runtime is asked from it.
         let among = |told: Told| {
             let mut classes = vec![Class::Sure; 30];
             classes.push(Class::Told(told));
@@ -2254,11 +2407,7 @@ mod tests {
             states[30]
         };
         for told in Told::ALL {
-            let state = match told {
-                Told::StrOrd => STRETCH,
-                _ => NATIVE,
-            };
-            assert_eq!(among(told), state, "{told:?}");
+            assert_eq!(among(told), NATIVE, "{told:?}");
         }
     }
 
@@ -2436,6 +2585,7 @@ mod tests {
             guards: &NO_GUARDS,
             carried: &carried_nops(&code),
             seconds: &seconds,
+            aside: &BTreeSet::new(),
         };
         let loops = loops_of(&code);
         assert_eq!(loops.len(), 1);
@@ -2556,6 +2706,94 @@ mod tests {
             bare,
         };
         plan(Rule::Loops, &flow, &code, &classes, &NO_GUARDS, end, asked)
+    }
+
+    /// A list or a map of whatever size costs less as machine code than the interpreter
+    /// takes to make it, so a loop gets machine code for making one and nothing else.
+    #[test]
+    fn a_loop_that_makes_a_list_is_worth_machine_code() {
+        for n in 0..=32 {
+            assert!(COSTS.made.of(n) < COSTS.made_interp.of(n), "{n} values");
+        }
+        // `loop: steps; add; make; jump back`, and with the runtime's call it was before.
+        let how = |class: Class| {
+            let made = Instr::abc(Op::ADD, 2, 2, 2);
+            let instrs = vec![steps_at(1), made, made, Instr::asbx(Op::LOOP, 0, -4)];
+            planned(instrs, &[Class::Sure, Class::Sure, class, Class::Sure]).how(2)
+        };
+        assert_eq!(how(Class::Made(2)), How::Native);
+        assert_eq!(how(Class::Repeated), How::Native);
+        let asked = Class::Quick {
+            moves: false,
+            direct: false,
+        };
+        assert_ne!(
+            how(asked),
+            How::Native,
+            "nothing to gain but the call to pay"
+        );
+    }
+
+    /// A small handler between the interpreter's code is the interpreter's too, whatever
+    /// machine code would take for it: a way in and a way out are dearer. One that does much
+    /// is worth both. One that leads back into machine code is worth what it saves, since the
+    /// body is entered behind it in any case. One in the middle of a stretch is part of it.
+    /// What stands around a handler is weighed as if it weren't there.
+    #[test]
+    fn a_handler_pays_for_its_own_way_in_and_out() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        // A loop with a `try` of 40 additions, so many of a class in its handler, and
+        // maybe 40 behind it.
+        const TRIED: u32 = 40;
+        const HANDLER: u32 = 4 + TRIED;
+        let how = |class: Class, times: u32, around: Class, behind: u32| {
+            let mut instrs = vec![steps_at(1), Instr::abx(Op::TRY_ENTER, 0, 0)];
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); TRIED as usize]);
+            instrs.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+            instrs.push(Instr::asbx(Op::JMP, 0, times as i16));
+            instrs.extend(vec![Instr::abc(Op::ADD, 3, 3, 3); times as usize]);
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); behind as usize]);
+            let back = HANDLER + times + behind + 1;
+            instrs.push(Instr::asbx(Op::LOOP, 0, -(back as i16)));
+            let mut f = top_level(instrs);
+            f.handlers = vec![HandlerEntry {
+                pc_start: 2,
+                pc_end: 2 + TRIED,
+                handler_pc: HANDLER,
+                catch_reg: RESERVED_U32,
+                finally_pc: RESERVED_U32,
+            }];
+            let flow = flow::flow(&f).expect("flows");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Interp,
+                _ if (HANDLER..HANDLER + times).contains(&d.pc) => class,
+                _ => around,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            (plan.how(HANDLER), plan.rings[0].weighed)
+        };
+        let says = "the loop weighs the same without what it doesn't run";
+        let (little, around) = how(Class::Made(4), 1, Class::Interp, 0);
+        assert_eq!(little, How::Leave);
+        let (much, still) = how(Class::Made(32), 8, Class::Interp, 0);
+        assert_eq!(much, How::Native);
+        assert_eq!(around, still, "{says}");
+        let (little, around) = how(Class::Made(4), 1, Class::Sure, 40);
+        assert_eq!(little, How::Native);
+        let (none, still) = how(Class::Interp, 1, Class::Sure, 40);
+        assert_eq!(none, How::Leave);
+        assert_eq!(around, still, "{says}");
+        let (little, _) = how(Class::Made(4), 1, Class::Sure, 0);
+        assert_eq!(little, How::Stretch);
     }
 
     #[test]
