@@ -1,0 +1,102 @@
+# A variable that a loop reads may have its value from another one, which the loop writes over, or from a field, an item or an
+# argument that somebody takes away. A character of one byte is a text that the runtime has for good. One of two bytes is
+# new, and lies where it was put first. So on each way to the loop somebody else may have what the variable is lent.
+pull from_a_place(s, n) {
+  roll v = s
+  roll w = null
+  w = s[0]
+  v = w
+  for i in 0..n { w = v }
+  snuff [v, w]
+}
+pull from_two_places(s, n) {
+  roll a = s[0]
+  roll b = s[s.len() - 1]
+  roll c = a
+  roll d = b
+  roll e = c
+  for i in 0..n {
+    a = d
+    b = [i]
+    if i % 2 == 1 { a = e }
+  }
+  snuff [a, b, c, d, e]
+}
+pull from_an_object(o, l, n) {
+  roll x = o.x
+  roll y = l[0]
+  roll z = x
+  roll seen = 0
+  for i in 0..n {
+    x = y
+    o.x = [i]
+    l[0] = "l${i}"
+    seen += len(z) + len(y) + len(x)
+  }
+  snuff [x, y, z, seen, o, l]
+}
+pull in_two_loops(s, n) {
+  roll a = s[0]
+  roll b = a
+  roll all = []
+  for i in 0..n {
+    a = [b, i]
+    roll c = s[i % s.len()]
+    roll d = c
+    for j in 0..n { c = d; if j == 1 { d = b } }
+    all.push([c, d])
+  }
+  snuff [a, b, all]
+}
+pull while_it_lasts(s, n) {
+  roll a = s[0]
+  roll b = a
+  roll i = 0
+  while i < n { a = b; i += 1; if i == 2 { b = s[1]; a = null } }
+  snuff [a, b]
+}
+# What a catch keeps of an error is lent from inside of that, and the error goes where the turn ends.
+pull by_a_catch(xs, n) {
+  roll said = null
+  roll last = null
+  roll got = 0
+  for i in 0..n {
+    try {
+      got += xs[i % 5] + 1
+    } ashtray e {
+      last = said
+      said = e.message
+    }
+  }
+  snuff [said, last, got]
+}
+pull by_a_catch_and_a_call(o, n) {
+  roll said = "none"
+  roll was = said
+  for i in 0..n {
+    try {
+      if i % 3 == 1 { cough "no ${i}" }
+      if i % 3 == 2 { cough {message: [i, o], line: 0} }
+    } ashtray e {
+      was = said
+      said = e.message
+      o.x = said
+    }
+    o.y = was
+  }
+  snuff [said, was, o]
+}
+for turn in 0..70 {
+  stick s = ["abc", "éa", "ñoño", "b日", "zz"][turn % 5]
+  stick n = turn % 4
+  stick a = from_a_place(s, n)
+  stick b = from_two_places(s, n)
+  stick c = from_an_object({x: s[1], y: "y"}, [s[0], s], n)
+  stick d = in_two_loops(s, n)
+  stick e = while_it_lasts(s, n)
+  if turn < 20 { exhale a, b, c; exhale d, e }
+}
+for n in [0, 1, 4, 6, 70] {
+  exhale by_a_catch([1, "x", 3], n), by_a_catch(["a", 2, 3, null, 5], n)
+  exhale by_a_catch_and_a_call({x: 1, y: 2}, n)
+}

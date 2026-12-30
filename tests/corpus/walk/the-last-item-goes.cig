@@ -1,0 +1,91 @@
+# `xs.pop()`: the last item goes from the list to whoever asked, with the holder that it had there, and a list of nothing
+# gives null.
+pull empties(xs) {
+  stick out = []
+  while xs.len() > 0 { out.push(xs.pop()) }
+  snuff [out, xs, xs.pop(), xs.pop()]
+}
+for turn in 0..70 { empties([1, 2.5, "three", [4], {five: 5}, null, true]) }
+exhale empties([1, 2.5, "three", [4], {five: 5}, null, true])
+# A stack that goes up and down, of what is made for it, and of what somebody else has too.
+pull walks(n) {
+  stick stack = [[0]]
+  stick kept = []
+  roll sum = 0
+  for i in 0..n {
+    stack.push([i, "item ${i}"])
+    if i % 3 == 0 { stack.push(stack[-1]) }
+    if i % 5 < 3 {
+      stick last = stack[stack.len() - 1]
+      stick gone = stack.pop()
+      if last != gone { sum += 1000000 }
+      sum += gone[0]
+      if i % 7 == 0 { kept.push(gone) }
+    }
+    if i % 11 == 10 { stack.pop() }
+  }
+  snuff [sum, stack.len(), kept.len(), kept[-1], stack[-1]]
+}
+for turn in 0..5 { walks(40) }
+exhale walks(3000)
+# The list goes with its last item, or before it, and the item is read after that.
+pull inside_out(depth) {
+  roll at = []
+  for i in 0..depth { at = [i, at] }
+  roll seen = 0
+  while at != null and at.len() > 0 {
+    at = at.pop()
+    seen += 1
+  }
+  snuff [seen, at]
+}
+for turn in 0..70 { inside_out(3) }
+exhale inside_out(200)
+# What was read out of the list is read still when the item has gone from there and from whoever took it.
+pull outlives(n) {
+  stick stack = []
+  roll sum = 0
+  for i in 0..n {
+    stack.push([i])
+    stick seen = stack[0]
+    roll gone = stack.pop()
+    gone = null
+    sum += seen[0]
+  }
+  snuff sum
+}
+for turn in 0..5 { outlives(20) }
+exhale outlives(200)
+# Behind it the list is one shorter, under each of its names.
+pull shorter(xs, ys) {
+  stick n = xs.len()
+  stick last = ys[n - 1]
+  xs.pop()
+  try { snuff [last, ys[n - 1]] } ashtray e { snuff [last, e.message, ys.len()] }
+}
+for turn in 0..70 { stick xs = [[1], [2], [3]]; shorter(xs, xs) }
+stick three = [[1], [2], [3]]
+exhale shorter(three, three), shorter([4, 5], [6, 7])
+pull takes_itself() {
+  roll xs = [1, [2, [3]]]
+  xs = xs.pop()
+  xs = xs.pop()
+  snuff xs
+}
+for turn in 0..70 { takes_itself() }
+exhale takes_itself()
+# A map may have a function of that name, and nothing else has one.
+stick own = {pop: pack() => "mine"}
+pull asks(x) { try { snuff x.pop() } ashtray e { snuff e.message } }
+for x in [[1, 2], own, [], "text", 5, null, {a: 1}, [[3]]] { exhale asks(x) }
+# Two names for one list, and a loop that goes over it.
+pull two_names(n) {
+  stick xs = []
+  stick ys = xs
+  for i in 0..n { xs.push(i); if i % 2 == 1 { ys.pop() } }
+  roll sum = 0
+  for x in xs { sum += x; if x % 4 == 0 { ys.pop() } }
+  snuff [xs.len(), ys == xs, sum]
+}
+for turn in 0..5 { two_names(20) }
+exhale two_names(200)

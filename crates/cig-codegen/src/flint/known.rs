@@ -102,13 +102,15 @@ impl Known {
         }
 
         // The order the code lies in, and where each block is entered from.
+        // Those that were laid apart lie behind the others that run.
         // Those that hardly ever run lie last, each behind all that lead to it but for
         // the ways back: whoever filled them did so in an order of its own.
         let there = |block: &Block| reached[block.index()] && !f.is_cold(*block);
-        let warm: Vec<Block> = f.filled().filter(there).collect();
+        let warm = f.filled().filter(there);
+        let (apart, warm): (Vec<Block>, Vec<Block>) = warm.partition(|block| f.is_apart(*block));
         let cold = after.iter().rev().copied();
         let cold: Vec<Block> = cold.filter(|block| f.is_cold(*block)).collect();
-        let order = [warm, cold].concat();
+        let order = [warm, apart, cold].concat();
         if order.first() != Some(&first) {
             return Err("the first block is cold".to_string());
         }
