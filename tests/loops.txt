@@ -59,6 +59,23 @@ less or equal: ints floats both texts words
       s += 1
     }
 
+less than a letter: texts words
+    if d[i % 5] < "t" {
+      s += 1
+    }
+
+a letter or less: texts words
+    stick a = "m" <= d[i % 5]
+    if a {
+      s += 1
+    }
+
+less than a word: texts words
+    stick a = d[i % 5] <= "the"
+    if a {
+      s += 1
+    }
+
 equal: ints floats both texts bools nulls lists maps
     stick a = d[i % 5]
     stick b = d[(i + 1) % 5]

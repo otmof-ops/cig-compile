@@ -2168,6 +2168,13 @@ fn classes(
                 Some(_) => guess::told(d, sites),
                 None => guess::told(d, sites).or_else(|| Some(written.get(&d.pc)?.told)),
             };
+            // A record says that both are texts, and the program that one is a single byte.
+            let of_a_byte = written.get(&d.pc).map(|written| written.told);
+            let of_a_byte = of_a_byte.filter(|told| *told == plan::Told::StrByte);
+            let told = told.map(|told| match told {
+                plan::Told::StrOrd => of_a_byte.unwrap_or(told),
+                _ => told,
+            });
             if let Some(told) = told {
                 c = Class::Told(told);
             }
@@ -2326,15 +2333,21 @@ fn compile_one(
         Some(_) => live::live_by_way(f, flow),
     };
     // One instruction at a time there is no form for a variable that is shared: the `mov`s
-    // that read and write one are the interpreter's.
-    let shares_none = (!flow.shares.is_empty()).then(|| {
+    // that read and write one are the interpreter's. And there is none for an order beside a
+    // text of the program.
+    let ordered = code
+        .iter()
+        .flatten()
+        .filter(|d| matches!(d.op, Op::LTK | Op::LEK) && texts::known_text(f, Some(d.c)).is_some());
+    let formless: BTreeSet<u32> = ordered.map(|d| d.pc).chain(flow.shares.clone()).collect();
+    let shares_none = (!formless.is_empty()).then(|| {
         let without = Flow {
             shares: BTreeSet::new(),
             ..flow.clone()
         };
         let mut alone = alone.clone();
-        alone.retain(|pc| !flow.shares.contains(pc));
-        let plan = plan.less(&without, &code, &flow.shares);
+        alone.retain(|pc| !formless.contains(pc));
+        let plan = plan.less(&without, &code, &formless);
         (without, plan, alone)
     });
     let one_by_one = || -> Result<crate::ir::Function, String> {
@@ -7958,9 +7971,14 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             let x = ty(d.b_u);
             let y = match d.op {
                 Op::LT | Op::LE => ty(d.c),
-                _ => match konst(d.c) {
-                    Some(t) => t,
-                    None => return Class::Interp,
+                _ => match (konst(d.c), texts::known_text(f, Some(d.c))) {
+                    (Some(t), _) => t,
+                    // Whatever has an order with a text is one, and what comes first
+                    // their bytes say.
+                    (None, Some(text)) if x == Ty::Any => {
+                        return Class::Told(plan::Told::order(text))
+                    }
+                    _ => return Class::Interp,
                 },
             };
             if no_number(x) || no_number(y) {

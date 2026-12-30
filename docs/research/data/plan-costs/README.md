@@ -792,6 +792,8 @@ Of 274 programs, each with 100,000 turns, on one fast core (`results/choices-202
 
 So asking from machine code costs what the bytecode pays, and is no reason to leave a loop there. In the plan's unit that's 35 for `StrOrd`, where it was 184. (Nearly all of the 417 is the C library's `memcmp`, a byte at a time in the build that ships.)
 
+Beside a single byte any text is as quick as a character, since its first byte settles it: `a < "t"` takes +3 as machine code and +57 on the bytecode. That is `StrByte`: 4, and 37 left to the VM.
+
 **What only an error leads to is weighed by itself.** A handler was a part of the loop around it, as if each turn ran it. Once a list was cheap to make, a loop that raises in every turn and makes a list in its handler got machine code for the handler alone, and took 1.32 of the instructions: the VM unwinds to a handler, so machine code there begins with a way into the body, and it ended with one out of it. Now a handler that leads back to the interpreter's code pays for both ways. One that leads into machine code pays for neither, since the body is entered behind it in any case. And one that lies between the two halves of a stretch belongs to the stretch: cut out, it cost each turn one more run of the interpreter, and `checked-records` took 1.09 of the instructions.
 
 ## Measured on 2026-12-30: turns that raise
