@@ -10,11 +10,13 @@ use super::*;
 use cigscript::burn::{Kernel, Mode};
 use cigscript::cig_bytecode::instr::decode;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, Module};
-use cigscript::cig_bytecode::{parse_module, verify_module};
+use cigscript::cig_bytecode::{parse_module, verify_module, Quiet};
 use cigscript::interp::Interp;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
+
+static NONE: BTreeSet<u32> = BTreeSet::new();
 
 fn module(source: &str) -> Module {
     let program = cigscript::syntax::parse(source).expect("the script parses");
@@ -49,7 +51,14 @@ fn calls(f: &BcFunction) -> BTreeSet<u32> {
 fn spliced(module: &Module, func: u32) -> Option<Spliced> {
     let functions = functions(module);
     let chosen = calls(functions[func as usize]);
-    splice(&Bares::of(&functions, std::iter::empty()), func, &chosen)
+    let bares = Bares::of(&functions, std::iter::empty());
+    let f = functions[func as usize];
+    let is_of_itself = |pc: &&u32| {
+        let d = decode(&f.instrs, **pc).expect("a call");
+        bares.is_of_itself(func, &d)
+    };
+    let itself = chosen.iter().filter(is_of_itself).copied().collect();
+    splice(&bares, func, &chosen, &itself)
 }
 
 #[derive(Clone, Default)]
@@ -142,6 +151,7 @@ fn same_in_place(source: &str) -> usize {
         };
         count += one.calls.len();
         says_where_it_is_from(&module, func, &one);
+        catches_what_they_do_alone(&module, func, &one);
         let (mut changed, mut numbers) = (module.clone(), first.clone());
         put(&mut changed, &mut numbers, func, &one);
         assert_eq!(run(&changed), want, "fn{func} of {source}");
@@ -149,6 +159,66 @@ fn same_in_place(source: &str) -> usize {
     }
     assert_eq!(run(&all), want, "{source}");
     count
+}
+
+/// The VM asks each function alone whether it has to keep a record of its tries, and which one
+/// takes an error: the one that it's raised in first, and then each that called. Machine code
+/// is made of the function with its calls in place and asks that one, so both have to say the
+/// same.
+fn catches_what_they_do_alone(module: &Module, func: u32, one: &Spliced) {
+    let functions = functions(module);
+    let quiet = |f: &BcFunction| {
+        let (_, code) = decode_table(&f.instrs).expect("it decodes");
+        Quiet::of(f, &code)
+    };
+    let alone: Vec<Option<Quiet>> = functions.iter().map(|f| quiet(f)).collect();
+    let together = quiet(&one.f);
+    let own = functions[func as usize];
+    let keeps_records = !own.handlers.is_empty() && alone[func as usize].is_none();
+    let has_a_table = !one.f.handlers.is_empty() && !keeps_records;
+    assert_eq!(together.is_some(), has_a_table, "fn{func}");
+    let Some(together) = together else {
+        return;
+    };
+    // Where it goes on in `f`, and whether an error waits there.
+    let lands = |quiet: &Quiet, f: &BcFunction, pc: u32, is_exit: bool| {
+        let takes = match is_exit {
+            true => quiet.after_exit(pc as usize)?,
+            false => quiet.at(pc as usize)?,
+        };
+        let h = f.handlers[takes.handler as usize];
+        let to = if takes.waits {
+            h.finally_pc
+        } else {
+            h.handler_pc
+        };
+        Some((to, takes.waits))
+    };
+    for pc in crate::flow::flow(&one.f).expect("it flows").pcs {
+        for is_exit in [false, true] {
+            let at = one.at(pc);
+            let (mut within, mut own) = (at.within, at.pc);
+            let want = loop {
+                let of = match within {
+                    0 => func,
+                    n => one.calls[n as usize - 1].placed.func,
+                } as usize;
+                let takes = alone[of].as_ref();
+                let takes = takes.and_then(|quiet| lands(quiet, functions[of], own, is_exit));
+                if let Some((to, waits)) = takes {
+                    break Some((within, to, waits));
+                }
+                if within == 0 {
+                    break None;
+                }
+                let call = &one.calls[within as usize - 1].placed;
+                (within, own) = (call.within, call.pc);
+            };
+            let found = lands(&together, &one.f, pc, is_exit);
+            let found = found.map(|(to, waits)| (one.at(to).within, one.at(to).pc, waits));
+            assert_eq!(found, want, "fn{func}, pc {pc}");
+        }
+    }
 }
 
 /// Each instruction of the one function that is not added is the one its place
@@ -207,7 +277,10 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
             }
         }
         if one.is_own(d.pc) {
-            assert_eq!(one.of_own(at.pc), Some(d.pc));
+            // Whoever comes to a call that has questions in front of it is asked first.
+            let first = one.of_own(at.pc).expect("its place");
+            let is_asked = one.at(first).added && one.at(first).pc == at.pc;
+            assert!(first == d.pc || is_asked, "pc {}, and first {first}", d.pc);
             assert!(last < Some(at.pc), "its own are in their order");
             last = Some(at.pc);
             assert_eq!(one.own_at(d.pc), at.pc);
@@ -246,7 +319,7 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [7, 1, 4, 2, 2, 2, 1]);
+    assert_eq!(in_place, [7, 1, 4, 4, 2, 2, 1]);
 }
 
 /// An error in a call in place comes to the `try` around it, with the registers as
@@ -257,7 +330,8 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
         // What the catch finds of its variables, in front of the first call that raises
         // and behind it.
         "pull at(xs, i) {\n  stick k = i * 2\n  snuff xs[k]\n}\nroll t = 0\nfor i in 0..5 {\n  try {\n    t = t + at([1, 2, 3], i)\n    t = t + at([t], i)\n  } ashtray e {\n    exhale i, t, e.message\n  }\n}\nexhale t\n",
-        // One in another, with a `finally`, and calls in each part of them.
+        // One in another, with a `finally`, and calls in each part of them. The one in the
+        // `finally` is there twice.
         "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\npull said(x) {\n  snuff \"said ${x}\"\n}\nfor i in 0..6 {\n  try {\n    try {\n      exhale half(i)\n    } finally {\n      exhale said(i)\n    }\n    exhale half(half(i))\n  } ashtray e {\n    exhale said(e.message), half(4)\n  }\n}\n",
         // Ways out of one that raise nothing, and an error that nobody catches.
         "pull known(m, k) {\n  stick v = m[k]\n  if v == null {\n    cough k\n  }\n  snuff v\n}\npull first(m, ks) {\n  for k in ks {\n    try {\n      snuff known(m, k)\n    } ashtray e {\n      if k == \"last\" {\n        break\n      }\n      continue\n    }\n  }\n  snuff known(m, \"none\")\n}\nexhale first({b: 2}, [\"a\", \"b\"])\nexhale first({b: 2}, [\"a\", \"last\", \"b\"])\n",
@@ -266,7 +340,33 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [2, 6, 2]);
+    assert_eq!(in_place, [2, 7, 2]);
+}
+
+/// A `try` of a function in place takes an error that is raised in it, with what its catch
+/// reads where it lies: what the caller lent, too.
+#[test]
+fn a_function_with_a_try_of_its_own_runs_the_same_in_place() {
+    let half = "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\n";
+    let calls = [
+        // With an error in every other turn, from the function and out of one it calls.
+        "pull at(xs, i) {\n  try {\n    snuff xs[i]\n  } ashtray e {\n    snuff [len(xs), i, e.message]\n  }\n}\npull tried(x) {\n  roll y = x + 1\n  try {\n    y = half(x)\n    y += 1\n  } ashtray e {\n    y = [x, y, e.message]\n  }\n  snuff y\n}\nstick xs = [1, 2]\nfor i in 0..4 {\n  exhale at(xs, i), tried(i)\n}\n",
+        // One in the `try` of the caller, and one in another: who is asked first, and who when
+        // the catch raises again.
+        "pull again(x) {\n  try {\n    snuff half(x)\n  } ashtray e {\n    if x > 2 {\n      cough \"again: ${e.message}\"\n    }\n    snuff 0\n  }\n}\npull both(x) {\n  try {\n    snuff again(x) + half(x + 1)\n  } ashtray e {\n    snuff e.message\n  }\n}\nfor i in 0..6 {\n  try {\n    exhale both(i), again(i)\n  } ashtray e {\n    exhale \"out\", e.message\n  }\n}\n",
+        // With a `finally` on every way out, for a value, a `snuff` in there, and an error that
+        // comes through it.
+        "roll open = 0\npull counted(x) {\n  open += 1\n  try {\n    if x == 4 {\n      snuff [open]\n    }\n    snuff half(x)\n  } finally {\n    open -= 1\n  }\n}\npull own(x) {\n  try {\n    x = half(x)\n  } ashtray {\n    x = 0 - x\n  } finally {\n    if x == 2 {\n      snuff \"own\"\n    }\n    x *= 10\n  }\n  snuff x\n}\nfor i in 0..6 {\n  try {\n    exhale own(i)\n    exhale counted(i), open\n  } ashtray e {\n    exhale e.message, open\n  }\n}\n",
+        // Where the VM keeps records for the caller, one with a `try` stays a call.
+        "pull tried(x) {\n  try {\n    snuff half(x)\n  } ashtray {\n    snuff 0\n  }\n}\npull kept(x) {\n  try {\n    snuff [tried(x), half(4)]\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n}\nfor i in 0..3 {\n  exhale kept(i)\n}\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(&format!("{half}{source}")));
+    }
+    // `counted` of the third one shares a variable with the top level, so it's called through a
+    // value, and nobody has seen here which one that is.
+    assert_eq!(in_place, [4, 10, 4, 2]);
 }
 
 /// A function that makes functions is written in place where each of them takes
@@ -291,7 +391,7 @@ fn a_function_that_makes_functions_runs_the_same_in_place() {
         in_place.push(same_in_place(source));
     }
     // Two in `uses`, and it with them in the top level; and so on.
-    assert_eq!(in_place, [5, 10, 2, 3]);
+    assert_eq!(in_place, [5, 10, 2, 6]);
     // What the maker itself captured is its own closure's, which a call in
     // place has not: it stays a call, where one that reads the same variable
     // and hands on a value of its own does not.
@@ -344,7 +444,7 @@ fn same_through(source: &str, names: &[&str], taken: &str) -> usize {
     for func in numbered {
         let mut chosen = calls(functions[func as usize]);
         chosen.extend(through(func));
-        let Some(mut one) = splice(&bares, func, &chosen) else {
+        let Some(mut one) = splice(&bares, func, &chosen, &NONE) else {
             continue;
         };
         let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
@@ -451,7 +551,7 @@ fn the_functions_of_a_place_add_up() {
     let seen = places.iter().map(|pc| ((caller, *pc), targets.clone()));
     let bares = Bares::of(&all, seen);
     let size = bares.at(targets[0]).expect("one that can be in place").size;
-    let one = splice(&bares, caller, &places).expect("calls in place");
+    let one = splice(&bares, caller, &places, &NONE).expect("calls in place");
     let fit = (SUM / size) as usize;
     assert!((4..8).contains(&fit), "{size} instructions each");
     assert_eq!(one.calls.len(), fit, "of eight");
@@ -661,6 +761,60 @@ fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
     assert_eq!(run(&changed), want);
 }
 
+/// A function in place may write a variable that its caller shares, while it still reads what
+/// it was given, and the value of such a variable doesn't lie in the register that carries it.
+/// The lowering reads one into another register first, and that one is lent. A module need not.
+#[test]
+fn a_shared_variable_lends_nothing() {
+    for (from, lends) in [(1, vec![(4, 1)]), (0, Vec::new())] {
+        let main = BcFunction {
+            reg_count: 8,
+            instrs: vec![
+                Instr::abc(Op::CELLNEW, 0, 0, 0),
+                Instr::asbx(Op::LOADINT, 0, 8),
+                Instr::asbx(Op::LOADINT, 1, 9),
+                Instr::abc(Op::MOV, 4, from, 0),
+                Instr::abc(Op::CALLF, 3, 1, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+            callees: vec![1],
+            children: vec![seven_more()],
+            ..empty()
+        };
+        let module = Module {
+            source_name: String::new(),
+            main,
+        };
+        let one = spliced(&module, 0).expect("it is in place");
+        assert_eq!(lent(&one), lends, "R{from}");
+    }
+}
+
+/// A call ends the cells of its caller from its first argument on, and one in place ends
+/// none. The lowering writes no call that has one to end, and a module may.
+#[test]
+fn a_call_that_ends_a_cell_is_not_in_place() {
+    for (celled, is_placed) in [(2, true), (3, true), (4, false), (7, false)] {
+        let main = BcFunction {
+            reg_count: 8,
+            instrs: vec![
+                Instr::abc(Op::CELLNEW, celled, 0, 0),
+                Instr::asbx(Op::LOADINT, 4, 8),
+                Instr::abc(Op::CALLF, 3, 1, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+            callees: vec![1],
+            children: vec![seven_more()],
+            ..empty()
+        };
+        let module = Module {
+            source_name: String::new(),
+            main,
+        };
+        assert_eq!(spliced(&module, 0).is_some(), is_placed, "R{celled}");
+    }
+}
+
 /// A range names its registers by the first one: none of them can be read
 /// somewhere else.
 #[test]
@@ -799,7 +953,8 @@ fn a_function_goes_in_so_often_and_so_deep_and_no_further() {
         within.collect::<Vec<_>>()
     };
     assert_eq!(within(0), [0], "`tree` in the top level, and none in that");
-    assert_eq!(within(1), [0, 0], "two calls of it, and none in either");
+    let short = "two calls of it, and its short way at the two calls in each";
+    assert_eq!(within(1), [0, 1, 1, 0, 4, 4], "{short}");
     // Eighty calls of a function of some ten: the sum ends it.
     let body = "  t = t + f(t, 1)\n".repeat(80);
     let many = format!("pull f(a, b) {{\n  stick l = [a, b]\n  snuff l[0] + l[1]\n}}\nroll t = 0\n{body}exhale t\n");
@@ -820,7 +975,8 @@ fn what_holds_more_than_registers_is_a_call() {
     let control = f("  snuff [x]\n");
     assert_eq!(same_in_place(&control), 1);
     for body in [
-        "  try {\n    snuff [x]\n  } ashtray e {\n    snuff 0\n  }\n",
+        // A `finally` with a function in it isn't written out: the VM keeps a record.
+        "  try {\n    snuff [x]\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff [x]\n  }\n",
         "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
@@ -836,14 +992,13 @@ fn what_holds_more_than_registers_is_a_call() {
         "  t.push(1)\n".repeat(20)
     ));
     assert!(spliced(&module(&long), 0).is_none());
-    // And a caller whose own frame does.
-    for caller in [
-        "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
-        "burn {\n  exhale f(1)\n}\n",
-    ] {
-        let source = format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
-        assert!(spliced(&module(&source), 0).is_none(), "{caller}");
-    }
+    // And a caller that has a burn open. One that shares a variable ends no cell of its own
+    // with the call.
+    let source = |caller: &str| format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
+    let burns = source("burn {\n  exhale f(1)\n}\n");
+    assert!(spliced(&module(&burns), 0).is_none());
+    let shares = "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(n), n\n";
+    assert_eq!(same_in_place(&source(shares)), 1);
 }
 
 #[test]
@@ -855,7 +1010,7 @@ fn a_call_that_is_not_chosen_stays_one() {
     let chosen = calls(functions[0]);
     assert_eq!(chosen.len(), 2);
     let second = BTreeSet::from([*chosen.last().expect("two calls")]);
-    let one = splice(&bares, 0, &second).expect("one call in place");
+    let one = splice(&bares, 0, &second, &NONE).expect("one call in place");
     // `g`, and the `f` in it: what is inside goes in with it.
     let rows: Vec<Placed> = one.calls.iter().map(|call| call.placed).collect();
     assert_eq!(rows.len(), 2);
@@ -863,7 +1018,7 @@ fn a_call_that_is_not_chosen_stays_one() {
     assert!(second.contains(&rows[0].pc));
     let left = calls(&one.f);
     assert_eq!(left.len(), 1, "the first is a call still");
-    assert!(splice(&bares, 0, &BTreeSet::new()).is_none());
+    assert!(splice(&bares, 0, &NONE, &NONE).is_none());
     let constants = |f: &BcFunction| {
         f.constants
             .iter()
@@ -871,4 +1026,76 @@ fn a_call_that_is_not_chosen_stays_one() {
             .count()
     };
     assert_eq!(constants(&one.f), constants(functions[0]));
+}
+
+/// How many short ways a module has where its functions call themselves, which runs the same
+/// with them.
+fn short_ways(source: &str) -> usize {
+    same_in_place(source);
+    let module = module(source);
+    let all = (0..functions(&module).len() as u32).filter_map(|func| spliced(&module, func));
+    let calls: Vec<Call> = all.flat_map(|one| one.calls).collect();
+    calls.iter().filter(|call| call.is_short).count()
+}
+
+/// Where a function calls itself, a question stands in front of each call that isn't in place
+/// whether its arguments take the short way, and that way is there. Whatever the function does
+/// in front of its test it does once, and a step counts once.
+#[test]
+fn a_call_of_itself_has_the_functions_short_way_in_front_of_it() {
+    // The discs of a tower: the first level is in place, and its two calls have the short way.
+    let towers = "stick o = {moves: 0}\npull moves(o) { o.moves += 1 }\n\
+        pull discs(o, n, from, to) {\n  if n == 1 {\n    moves(o)\n  } else {\n    \
+        discs(o, n - 1, from, 3 - from - to)\n    moves(o)\n    discs(o, n - 1, 3 - from - to, to)\n  }\n}\n\
+        discs(o, 7, 0, 1)\nexhale o\n";
+    assert_eq!(short_ways(towers), 4);
+    // One with a loop is none that the runtime makes a frame of in place.
+    let permutes = "stick o = {count: 0, v: [0, 1, 2, 3]}\npull swaps(v, i, j) {\n  stick t = v[i]\n  \
+        v[i] = v[j]\n  v[j] = t\n}\npull permutes(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
+        permutes(o, n - 1)\n    for i in 0..n {\n      swaps(o.v, n - 1, i)\n      permutes(o, n - 1)\n      \
+        swaps(o.v, n - 1, i)\n    }\n  }\n}\npermutes(o, 4)\nexhale o\n";
+    assert_eq!(short_ways(permutes), 0);
+    // It counts itself in front of the test.
+    let counts = "stick o = {count: 0}\npull down(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
+        down(o, n - 1)\n    down(o, n - 1)\n  }\n}\ndown(o, 6)\nexhale o\n";
+    assert_eq!(short_ways(counts), 4);
+    // It asks by less than, of two arguments, and gives something back.
+    let sums = "pull sum(v, from, to) {\n  if to <= from { snuff 0 }\n  stick rest = (from + to) % 2\n  \
+        stick at = (from + to - rest) / 2\n  snuff sum(v, from, at) + v[at] + sum(v, at + 1, to)\n}\n\
+        exhale sum([1, 2, 3, 4, 5, 6, 7], 0, 7)\n";
+    assert_eq!(short_ways(sums), 4);
+    let fib = "pull fib(n) {\n  if n < 2 { snuff n }\n  snuff fib(n - 1) + fib(n - 2)\n}\nexhale fib(12), fib(1), fib(0 - 3)\n";
+    assert_eq!(short_ways(fib), 4);
+    let depth = "pull depth(t, seen) {\n  if t == null { snuff seen }\n  stick a = depth(t.a, seen + 1)\n  \
+        stick b = depth(t.b, seen + 1)\n  if a > b { snuff a }\n  snuff b\n}\n\
+        exhale depth({a: {a: null, b: {a: null, b: null}}, b: null}, 0)\n";
+    assert_eq!(short_ways(depth), 4);
+}
+
+/// What the test asks has to be the arguments as they come. There is no such way where the
+/// function has changed one, asks for something that it reads, calls itself on both sides or
+/// only once, or doesn't come to an end soon.
+#[test]
+fn a_function_without_such_a_way_is_called_as_ever() {
+    let changed = "pull down(n) {\n  n = n - 1\n  if n < 1 { snuff 1 }\n  snuff down(n) + down(n - 1)\n}\nexhale down(9)\n";
+    let reads = "pull down(o) {\n  if o.n < 1 { snuff 1 }\n  o.n -= 1\n  snuff down(o) + down({n: o.n - 1})\n}\nexhale down({n: 7})\n";
+    let both = "pull down(n) {\n  if n > 5 { snuff down(n - 2) }\n  if n < 1 { snuff 0 }\n  snuff down(n - 1) + 1\n}\nexhale down(11)\n";
+    let once =
+        "pull down(n) {\n  if n < 1 { snuff 0 }\n  snuff down(n - 1) + 1\n}\nexhale down(9)\n";
+    let turns = "pull down(n) {\n  if n < 1 {\n    roll t = 0\n    while t < 3 { t += 1 }\n    snuff t\n  }\n  snuff down(n - 1) + down(n - 2)\n}\nexhale down(6)\n";
+    for source in [changed, reads, both, once, turns] {
+        assert_eq!(short_ways(source), 0, "{source}");
+    }
+}
+
+/// An error on the short way comes from the function, and one of the question itself from
+/// the function's own test: the call is made for that.
+#[test]
+fn an_error_on_the_short_way_is_the_functions() {
+    let raises = "pull down(n) {\n  if n == 0 { cough \"at the bottom\" }\n  snuff down(n - 1) + down(n - 1)\n}\nexhale down(5)\n";
+    let kinds = "pull down(n, least) {\n  if n < least { snuff n }\n  snuff down(n - 1, \"one\") + down(n - 1, least)\n}\nexhale down(5, 1)\n";
+    for source in [raises, kinds] {
+        assert_eq!(short_ways(source), 4, "{source}");
+        assert!(run(&module(source)).1.is_some(), "{source}");
+    }
 }
