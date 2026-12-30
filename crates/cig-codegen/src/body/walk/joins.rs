@@ -586,6 +586,11 @@ impl Walk<'_> {
     /// for empty ones goes here, and the next walk knows of it. But that may be a value that the
     /// next turn reads, or be lent to one: then there is no body before that walk, and this is
     /// true.
+    ///
+    /// Of a value that lies in its own place no program is known that needs this. On the way that
+    /// runs the next walk knows of the place anyway. So it takes a register that the turns are
+    /// lent and never hold, and a way back that seldom runs and brings a value of its own in the
+    /// register's place: that value would go while the next turn reads it.
     pub(super) fn left_by_a_turn(&mut self, b: &Builder, pc: u32, head: &Head) -> bool {
         let is_left = |r: &u32| self.picture.regs[*r as usize].owns;
         let left: Vec<u32> = head.empty.iter().copied().filter(is_left).collect();
