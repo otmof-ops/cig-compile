@@ -34,8 +34,10 @@
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const COMPILER: &str = env!("CARGO_BIN_EXE_cigcompile");
 const RUNTIME: &str = env!("CARGO_BIN_EXE_cig-runtime");
@@ -226,7 +228,7 @@ fn run_with(
     if bodies == Bodies::Every {
         c.env("CIGCOMPILE_BODIES", "every");
     }
-    let out = c.output().expect("it runs");
+    let out = output_of(&mut c);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
@@ -235,6 +237,24 @@ fn run_with(
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+/// What `c` says once it has run. A file that was written a moment ago can't be started while
+/// anybody has it open to write, and a child that another thread of this test forked meanwhile
+/// has it, up to where that child starts its own program. So such a start is tried again.
+fn output_of(c: &mut Command) -> Output {
+    let begun = Instant::now();
+    loop {
+        match c.output() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && begun.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            out => return out.expect("it runs"),
+        }
+    }
+}
+
+/// So long at the most: a fork is over in milliseconds, on a busy machine too.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The sum of what a run said in `home` under this name. A program without machine code says
 /// nothing of it.
@@ -455,21 +475,12 @@ fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the
 /// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
 /// ends in an error.
-const LEFT: [&str; 14] = [
+const LEFT: [&str; 5] = [
     "concat, texts",
     "filter, ints",
-    "first and last, ints",
-    "in a text, ints",
-    "in a text, texts",
-    "join, texts",
     "map of items, ints",
-    "method sum, both",
-    "method sum, floats",
-    "method sum, ints",
     "reduce, ints",
-    "sorted, ints",
     "try that calls what only raises, ints",
-    "upper, words",
 ];
 
 /// Whatever a loop does and whichever kind of value it does it to: it stays in machine
