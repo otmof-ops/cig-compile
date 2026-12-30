@@ -245,3 +245,89 @@ fn what_the_next_turn_is_lent_out_of_a_place_stays_there() {
         }
     }
 }
+
+/// `f() { s = "ab"; for i in 0..3 { s = s + "c"; last = s; if i < 1 {}; if 1 < i { s = "c" } };
+/// return [last] }`,
+/// called in each of two turns. A text that a loop makes longer is at home where two ways come
+/// together, so the last turn puts the new `s` there, and the old one goes. `last` is lent that
+/// on both ways, by the place of `s`. On this one it has to have a holder of its own from there
+/// on, and keep it: nobody lends it then, and its place mustn't count as one that has nothing.
+#[test]
+fn what_a_register_is_lent_stays_where_a_way_puts_something_else_in_its_lenders_place() {
+    let mut f = turns(&[
+        Instr::abc(Op::ADD, 1, 1, 0),
+        Instr::abc(Op::MOV, 7, 1, 0),
+        // Two ways that do the same: behind them nobody knows the text of `s` by its name.
+        Instr::abc(Op::LTJ, 6, 5, 1),
+        Instr::asbx(Op::JMP, 0, 1),
+        Instr::asbx(Op::LOADINT, 9, 0),
+        Instr::abc(Op::LTJ, 5, 6, 1),
+        Instr::asbx(Op::JMP, 0, 1),
+        Instr::abc(Op::MOV, 1, 0, 0),
+    ]);
+    f.instrs.insert(0, Instr::abx(Op::LOADK, 0, 0));
+    f.instrs.insert(1, Instr::abx(Op::LOADK, 1, 1));
+    f.constants = ["c", "ab"].map(|text| Constant::Str(text.into())).into();
+    let end = f.instrs.len() - 1;
+    f.instrs.insert(end, Instr::abc(Op::LISTOF, 2, 0, 0));
+    f.lists = vec![vec![Operand::Reg(7)]];
+    f.kind = FuncKind::Pull;
+    let mut main = function(
+        9,
+        0,
+        vec![
+            Instr::asbx(Op::LOADINT, 1, 0),
+            Instr::asbx(Op::LOADINT, 2, 2),
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::asbx(Op::FORPREP, 1, 6),
+            steps(1, 1), // pc 4, where the runtime comes in
+            Instr::asbx(Op::LOADINT, 7, 0),
+            Instr::asbx(Op::LOADINT, 8, 0),
+            Instr::abc(Op::CALLF, 6, 2, 0),
+            Instr::abc(Op::MOV, 5, 6, 0),
+            Instr::asbx(Op::FORLOOP, 1, -6),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    main.children = vec![f];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in MODES {
+        let bodies = Bodies::as_it_ships(&m, mode, &[0, 2]);
+        let resumes: Vec<&[u32]> = bodies.rows.iter().map(|row| &row.resumes[..]).collect();
+        assert_eq!(resumes, [&[4][..], &[0]], "{mode:?}: nobody else comes in");
+        let count = |n| Value::Int(n);
+        let its = vec![Value::Null, count(0), count(2), count(1), count(0)];
+        let mut its = regs(its);
+        // The program has its own texts for good, so the runtime makes the first one longer. It
+        // is made longer where it lies from there on, being known to be one of single bytes.
+        let made = || {
+            let text = Value::str("abc");
+            if let Value::Str(text) = &text {
+                let _ = cig_native::text::Text::is_one_byte(text);
+            }
+            (1, Some((1, text)))
+        };
+        let mut host = Recording {
+            called_at: 7,
+            quick_returns: vec![made(), made()],
+            ..Recording::default()
+        };
+        let came = bodies.enter(4, &mut its, PLENTY, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::At(10), vec![0, 2]),
+            "{mode:?}"
+        );
+        let Value::List(list) = &its[5] else {
+            panic!("{mode:?}: {}", its[5].repr());
+        };
+        // The list's item, and nobody else. A text that was let go of has any number there.
+        let held = holders(&list.borrow()[0]);
+        if held != 1 {
+            std::mem::forget(its);
+            panic!("{mode:?}: {held} hold it");
+        }
+        assert_eq!(its[5].repr(), "[\"abccc\"]", "{mode:?}");
+    }
+}
