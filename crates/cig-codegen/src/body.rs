@@ -1602,6 +1602,8 @@ struct Callees<'m> {
     captures: Vec<u32>,
     /// Which functions only raise ([`only_raises`]).
     raise: Vec<bool>,
+    /// Which loops of each may walk a list itself.
+    walks: crate::walked::Walks,
 }
 
 /// Whether nothing comes back from a call of `f`: no `ret` is in it, nor a tail call. (A
@@ -1660,6 +1662,7 @@ impl<'m> Callees<'m> {
             own: BTreeSet::new(),
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
             raise: functions.iter().map(|f| only_raises(f)).collect(),
+            walks: crate::walked::Walks::of(functions),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -1718,6 +1721,7 @@ impl<'m> Callees<'m> {
         flow: Flow,
     ) -> Flow {
         let mut flow = self.smalls.known_to(f, flow);
+        flow.begins = self.walks.of_function(func);
         let raises = |func: &u32| self.raise.get(*func as usize) == Some(&true);
         let callees = (0u32..).zip(&f.callees);
         flow.raises = callees
@@ -2342,6 +2346,23 @@ fn compile_one(
                 let own = one.instructions().filter(is_own);
                 flow.own = own.map(|(pc, _)| pc).collect();
             }
+            let begins = one.instructions().filter_map(|(pc, at)| {
+                let own = (one.function_at(pc, func), at.pc);
+                let mut through = callees.walks.at(own)?.to_vec();
+                if let Some(call) = at.within.checked_sub(1) {
+                    let first = one.first(call as usize)?;
+                    let bare = callees.bares.at(own.0)?;
+                    through.retain(|to| bare.reads_from(at.pc, to.register));
+                    for to in &mut through {
+                        // An argument that it was lent the call has where the lender has it.
+                        let own = first + to.register;
+                        let lent = one.read(pc).iter().find(|lent| lent.to == own);
+                        to.register = lent.map_or(own, |lent| lent.from);
+                    }
+                }
+                Some((pc, through))
+            });
+            flow.begins = begins.collect();
             flow.captured = one.captured().to_vec();
             // The VM asks it of the function alone, and by that the plan has said already who
             // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
@@ -8124,7 +8145,7 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
         },
         // The beginning of a loop: a `mov` of a list that nobody writes to in it, and else
         // a list of what there is to visit.
-        Op::ITERPREP if flow.begins.contains(&d.pc) => Class::Guess(COPIED),
+        Op::ITERPREP if flow.begins.contains_key(&d.pc) => Class::Guess(COPIED),
         Op::ITERPREP => quick(false, false),
         // The next item of a `for` loop over a list, whatever it is.
         Op::ITERNEXT => Class::Index(COPIED),

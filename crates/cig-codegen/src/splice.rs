@@ -361,6 +361,11 @@ impl<'m> Bares<'m> {
 }
 
 impl Bare {
+    /// Whether register `r` of the function is read from `pc` on, before anything else is put into it.
+    pub(crate) fn reads_from(&self, pc: u32, r: u32) -> bool {
+        self.live.before(pc, r)
+    }
+
     fn of(f: &BcFunction) -> Option<Bare> {
         // A `wide` takes a word more.
         if f.instrs.len() as u32 > 2 * MOST {
@@ -1948,7 +1953,8 @@ impl Splicer<'_, '_> {
     }
 
     /// The lent arguments item `i` reads: of the function it is of. Where the VM may make a
-    /// sum in the place into which the next instruction puts it, it reads that one's, too.
+    /// sum in the place into which the next instruction puts it, it reads that one's, too. And
+    /// where it begins a loop it looks for the list in what that writes to ([`crate::walked`]).
     fn read(&self, i: usize) -> Option<Vec<Lent>> {
         let at = self.items[i].at;
         if at.within == 0 || at.added {
@@ -1966,7 +1972,8 @@ impl Splicer<'_, '_> {
         if let Some(next) = next.filter(|next| typed::grows_where_it_goes(d, next, f)) {
             reads.extend(typed::reads(next, f));
         }
-        let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p));
+        let looks = |p: u32| d.op == Op::ITERPREP && bare.live.before(at.pc, p);
+        let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p) || looks(p));
         let of_it = loans.each.iter().filter(of_it);
         Some(of_it.map(|loan| loan.lent).collect())
     }

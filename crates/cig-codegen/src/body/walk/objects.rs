@@ -5,6 +5,11 @@
 
 use super::*;
 
+// Nothing whose tag comes before a map's has a function of its own under a name.
+const _: () = assert!(value::NULL < value::MAP && value::BOOL < value::MAP);
+const _: () = assert!(value::INT < value::MAP && value::FLOAT < value::MAP);
+const _: () = assert!(value::STR < value::MAP && value::LIST < value::MAP);
+
 /// So many fields are remembered at the most.
 const REMEMBERED: usize = 256;
 
@@ -1424,11 +1429,12 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// `iterprep A` of a loop in which nothing writes to a list ([`crate::walked`]). The loop's
+    /// `iterprep A` of a loop in which nothing writes to the list ([`crate::walked`]). The loop's
     /// register has the list itself, lent as behind a `mov`, and the next one a zero.
     ///
     /// Where nobody knows what is walked it may be a text or a map, and of those the runtime
-    /// makes a list. So the loop has either in its place there, with a holder.
+    /// makes a list. So it does of a list that the loop writes to by some other name, which is
+    /// asked here. So the loop has either in its place there, with a holder.
     pub(super) fn begins_a_walk(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let (pc, next, of) = (d.pc, d.pc + d.width, Of::Reg(d.a));
         let (list, index) = (d.a + 1, d.a + 2);
@@ -1437,8 +1443,17 @@ impl Walk<'_> {
             return self.by_the_runtime(b, d);
         }
         let is_one = tag_but_null(kinds) == Some(value::LIST);
+        // What the loop writes to. Of what nobody reads any more a turn puts something else into the
+        // register first. In a call in place that was said of the function, and all are read.
+        let mut through = self.g.flow.begins.get(&pc).cloned().unwrap_or_default();
+        if self.g.at(pc).within == 0 {
+            through.retain(|to| self.is_live(pc, to.register));
+        }
+        if through.iter().any(|to| !self.is_live(pc, to.register)) {
+            return self.by_the_runtime(b, d);
+        }
         let none = self.int(b, 0);
-        if is_one && self.goes_on_with(b, pc, &[(of, value::LIST)])? {
+        if through.is_empty() && is_one && self.goes_on_with(b, pc, &[(of, value::LIST)])? {
             let of = self.picture.regs[d.a as usize];
             self.set(b, next, list, of.what, Kinds::LIST);
             let by = match of.stored {
@@ -1462,9 +1477,22 @@ impl Walk<'_> {
             b.set_cold_block(own);
             b.set_cold_block(on);
         }
-        let is = b
+        let mut is = b
             .ins()
             .icmp_imm_s(IntCC::Equal, tag, i64::from(value::LIST));
+        for to in through {
+            let (tag, its) = self.look(b, to.register)?;
+            if to.writes {
+                // The same bits under another tag are no list. That has a copy for nothing.
+                let another = b.ins().icmp(IntCC::NotEqual, its, bits);
+                is = b.ins().band(is, another);
+            }
+            if to.calls {
+                let map = i64::from(value::MAP);
+                let has_no_own = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, tag, map);
+                is = b.ins().band(is, has_no_own);
+            }
+        }
         b.ins().brif(is, own, other);
         let mut was = self.picture.clone();
         self.keep_what_it_lent(&mut was, d);

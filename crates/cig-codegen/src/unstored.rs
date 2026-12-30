@@ -207,7 +207,7 @@ mod tests {
             cells: BTreeSet::new(),
             ends_a_cell: false,
             shares: BTreeSet::new(),
-            begins: BTreeSet::new(),
+            begins: BTreeMap::new(),
             handlers: false,
             handler_entries: Vec::new(),
             quiet: None,

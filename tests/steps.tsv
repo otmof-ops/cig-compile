@@ -53,6 +53,7 @@ walk/a-list-or-a-map	391	0
 walk/a-list-that-begins-further-on	301043	0
 walk/a-list-that-is-walked	54274	5
 walk/a-loop-that-counts	17782	1
+walk/a-loop-that-writes-elsewhere	25510	0
 walk/a-map-has-its-own-len	33653	7
 walk/a-map-has-its-own-len-in-a-try	72812	9
 walk/a-method-of-both	1669	0

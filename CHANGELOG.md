@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop over a list begins in machine code though it writes to another list**
+  (otmof-ops/cig-script#388; decision 0040, amended). It looks once whether that's the one it
+  walks, and has the runtime copy it if so. Before, any write to any list, and any call that
+  wasn't written in place, made it a copy: five holders more and five less for a walk of five
+  objects. A script that finds its ways through a graph takes 0.86 of its cycles.
 - **Where two ways meet, each brings what it knows of its own item**
   (otmof-ops/cig-script#388; decision 0041, amended). A heap looks for the smaller of two
   children, `if heap[child + 1].n < heap[child].n { child += 1 }`, and then read
