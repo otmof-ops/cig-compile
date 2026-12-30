@@ -158,6 +158,9 @@ impl Parting {
             Made::Both(x, y) | Made::Either(x, y) => {
                 let (x, y) = first(self, x, y);
                 let next = self.f.add_block(cold);
+                if self.f.is_apart(then) && self.f.is_apart(other) {
+                    self.f.set_apart(next);
+                }
                 let own = match made {
                     Made::Both(..) => self.ask(x, next, other, cold, deep, more),
                     _ => self.ask(x, then, next, cold, deep, more),

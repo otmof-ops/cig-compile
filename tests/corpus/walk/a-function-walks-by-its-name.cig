@@ -1,0 +1,63 @@
+# `map` and `filter` with functions that have a name: whose variable has one function for good, or
+# one on this way, is taken for that, and is asked for when the code runs. Whatever else the variable
+# has then is called as ever.
+roll times = 0
+roll seen = []
+pull double(x) { snuff x * 2 }
+pull counts(x) {
+  times += 1
+  snuff [times, x]
+}
+pull quote(x) {
+  if type_of(x) == "string" and x.contains(",") { snuff "'" + x + "'" }
+  snuff x
+}
+pull even(x) { snuff x % 2 == 0 }
+pull five(x) {
+  if x == 5 { cough "five" }
+  snuff x
+}
+pull keeps(x) {
+  seen.push(x)
+  snuff seen.len()
+}
+
+# Captured by the function around, which was made where they had their functions already.
+pull all(xs) { snuff [xs.map(double), xs.map(counts), xs.filter(even)] }
+
+# One that is made in here, with something that it captures, and lies in two registers.
+pull with(xs, k) {
+  stick mine = pack(x) => [x, k]
+  snuff xs.map(mine)
+}
+
+# One that is another in one of the turns, and one that is an argument.
+pull changes(xs, k) {
+  roll f = double
+  stick out = []
+  for i in 0..4 {
+    out.push(xs.map(f))
+    if i == k { f = pack(x) => [x, i] }
+  }
+  snuff out
+}
+pull given(xs, f) { snuff xs.map(f) }
+
+for i in 0..400 {
+  stick xs = [i, i + 1, 3]
+  stick a = all(xs)
+  stick b = with(xs, i % 3)
+  stick c = changes(xs, i % 5)
+  stick d = given(xs, [double, counts, even, str][i % 4])
+  if i % 133 == 0 { exhale a, b, c, d }
+}
+exhale with([], 1), with(["a", null, [1]], "k"), times
+exhale ["a,b", 7, "c"].map(quote), [1, 2, 3].filter(even), ["x"].map(str)
+
+# An error in the middle, and what was done in front of it.
+for xs in [[1, 2], [4, 5, 6], [], [5]] {
+  try { exhale xs.map(five), xs.map(keeps) } ashtray e { exhale e.message, seen }
+}
+stick by = {of: double, map: pack(f) => f(21)}
+exhale [1, 2].map(by.of), by.map(double)
+try { exhale [1, "a"].map(double), [null].map(double) } ashtray e { exhale e.message }

@@ -1,0 +1,69 @@
+# A text is held against one that stands in the program. Where that one is a single byte, the other's first byte says which
+# comes first, and how long it is where the two are the same. Any other pair the runtime puts in order. Nothing is guessed
+# either way, so a loop that asks in every turn stays machine code.
+pull is_digit(c) { snuff c >= "0" and c <= "9" }
+pull is_letter(c) { snuff "a" <= c and "z" >= c }
+pull is_between(c) { snuff c < "mia" and c > "mi" }
+pull each_way(c) { snuff [c < "m", c <= "m", c > "m", c >= "m", "m" < c, "m" <= c, "m" > c, "m" >= c] }
+pull each_long(c) { snuff [c < "mi", c <= "mi", c > "mi", c >= "mi", "mi" < c, "mi" <= c, "mi" > c, "mi" >= c] }
+stick texts = json.parse("[\"\", \"0\", \"9\", \"91\", \"a\", \"m\", \"mi\", \"mia\", \"mi\\u0000\", \"m\\u0000\", \"n\", \"z\", \"zz\", \"é\", \"\\u0000\", \"a text that is long enough\"]")
+pull counts(xs, n) {
+  stick found = [0, 0, 0, 0]
+  for i in 0..n {
+    stick x = xs[i % xs.len()]
+    if is_digit(x) { found[0] += 1 }
+    if is_letter(x) { found[1] += 1 }
+    if is_between(x) { found[2] += 1 }
+    if x < "n" and not (x <= "a") { found[3] += i }
+  }
+  snuff found
+}
+for turn in 0..3 { counts(texts, 40) }
+exhale counts(texts, 4000)
+for x in texts { exhale x.len(), each_way(x), each_long(x) }
+# Characters of a text, by a function that is written where it is called, and by one that nobody knows beforehand.
+pull kinds_of(text, asks) {
+  roll digits = 0
+  roll letters = 0
+  for i in 0..text.len() {
+    if is_digit(text[i]) { digits += 1 }
+    if asks(text[i]) { letters += 1 }
+  }
+  snuff [digits, letters]
+}
+stick line = "v12 = (7 + v3) * é - 40;\n".repeat(30)
+for turn in 0..5 { kinds_of(line, is_letter) }
+exhale kinds_of(line, is_letter), kinds_of(line, is_digit), kinds_of("0123456789".repeat(9), is_letter)
+# What has no order with a text is an error, in whatever turn it comes.
+pull least(xs) {
+  stick said = []
+  for i in 0..xs.len() * 9 {
+    stick x = xs[i % xs.len()]
+    try {
+      if x < "m" { said.push("before") } else { said.push("behind") }
+      if x >= "mi" { said.push("late") }
+    } ashtray e {
+      if i < xs.len() { said.push(e.message) } else { said.push(i) }
+    }
+  }
+  snuff said
+}
+for turn in 0..3 { least(["a", "z"]) }
+exhale least(["a", 1, "m", null, 1.5, "mi", ["m"], {m: 1}, true, "mj"])
+# What an error finds in the registers that a `try` had before: a text stays one behind the catch.
+pull reads_on(text, n) {
+  for i in 0..2 { stick some = [text]; stick other = some[0]; if other == "" { snuff null } }
+  roll wrong = 0
+  stick word = text + "!"
+  roll seen = 0
+  for i in 0..n {
+    try {
+      if i % 50 == 7 { cough i }
+      if is_digit(word[i % word.len()]) { seen += 1 }
+    } ashtray e { wrong += 1 }
+    if word[i % 3] < "2" { seen += 100 }
+  }
+  snuff [wrong, seen, word]
+}
+for turn in 0..3 { reads_on("1a2b", 30) }
+exhale reads_on("1a2b3c", 3000)
