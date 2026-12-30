@@ -125,11 +125,11 @@ The function in place may write a variable while its caller still has what that 
 
 **Nobody has counted these calls, so less goes in place of them.** A function that calls others has captured them, and with no profile it was a call itself until now. The program knows of nearly all of these calls whom they reach. With all that fits in place, three deep, Havlak of Are We Fast Yet took three times the work to compile and ran no faster, `json` ran 2% slower, and the machine code of cig-orchestrator's script grew by a quarter. So with no profile:
 
-- the function has 40 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)). With 32 an everyday script that reads records ran 10% slower;
+- the function has 20 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)), or 40 where the call is in a loop of the function that makes it. A run comes to such a call again and again, and to one outside of every loop once. Most of what the calls outside add runs seldom: with 40 for every call the five functions that set up what Havlak works on have 782,000 bytes of machine code, and 208,000 with 20 there. Of 90 programs none runs slower for it by a hundredth. With 10 there `cd` takes 3.5% more instructions;
 - what it calls in its turn goes in only where every run of it comes to that call;
 - those together add 100 instructions to a function at most, and not 600. With none of them `cd` and a loop that makes functions ran 4 to 5% slower, and with 200 nothing ran faster.
 
-With these rules Havlak takes 2.3 times the work, `cd` 1.4, `json` 1.1, an everyday script 1.0 to 1.4 and cig-orchestrator's 1.2, whose machine code is 12% longer. Nothing that we measured runs slower but NBody, by 1.4% (it calls its step from a function in place, which writes what it hands over into the frame first).
+With these rules Havlak takes 1.4 times the work, `cd` and `json` 1.1, NBody 1.3, an everyday script 1.0 to 1.4 and cig-orchestrator's 1.1, whose machine code is 7% longer. Nothing that we measured runs slower but NBody, by 1.7% (it calls its step from a function in place, which writes what it hands over into the frame first).
 
 A profile has counted the calls that it speaks of, so none of this holds with one. And where a profile of runs has no record of a call it never came, and nothing goes in place, whatever the program says.
 

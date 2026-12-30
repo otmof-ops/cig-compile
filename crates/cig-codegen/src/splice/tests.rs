@@ -596,21 +596,21 @@ fn the_functions_of_a_place_add_up() {
 }
 
 /// With no profile, what a function in place calls through a value goes in as well where every
-/// run comes to that call, up to [`NESTED`] instructions. A function has [`TOLD`] at most. A
-/// profile counted the calls that it says, so none of this holds with one.
+/// run comes to that call, up to [`NESTED`] instructions. A function has [`TOLD`] at most where
+/// no loop calls it. A profile counted the calls that it says, so none of this holds with one.
 #[test]
 fn what_a_function_in_place_calls_goes_in_where_every_run_makes_the_call() {
     let sums = |n: usize| "  t = t + x\n".repeat(n);
-    let (long, too_long) = (sums(16), sums(19));
+    let (long, too_long) = (sums(6), sums(9));
     let source = format!(
         "pull work(x) {{\n  snuff x + 1\n}}\npull long(x) {{\n  roll t = x\n{long}  snuff t\n}}\n\
          pull too_long(x) {{\n  roll t = x\n{too_long}  snuff t\n}}\n\
          pull twice(f, x) {{\n  stick a = f(x)\n  if x > 5 {{\n    snuff f(a)\n  }}\n  snuff a\n}}\n\
          pull half(f, x) {{\n  if x > 3 {{\n    snuff twice(f, x)\n  }}\n  snuff 0\n}}\n\
          pull after(f, x) {{\n  roll y = x\n  if x > 3 {{\n    y = twice(f, x)\n  }}\n  snuff f(y)\n}}\n\
-         pull three(f, x) {{\n  snuff f(f(f(x)))\n}}\n\
-         pull with(g, f, x) {{\n  snuff g(f, x)\n}}\n\
-         exhale with(twice, work, 9), with(half, work, 9), with(after, work, 9), with(three, long, 1)\n"
+         pull seven(f, x) {{\n  snuff f(f(f(f(f(f(f(x)))))))\n}}\n\
+         pull with(g, f, x) {{\n  roll r = 0\n  for i in 0..2 {{\n    r = g(f, x)\n  }}\n  snuff r\n}}\n\
+         exhale with(twice, work, 9), with(half, work, 9), with(after, work, 9), with(seven, long, 1)\n"
     );
     let module = module(&source);
     let all = functions(&module);
@@ -630,7 +630,7 @@ fn what_a_function_in_place_calls_goes_in_where_every_run_makes_the_call() {
             (caller, outer),
             (number("twice"), inner),
             (number("after"), inner),
-            (number("three"), inner),
+            (number("seven"), inner),
         ];
         let seen = callers.into_iter().flat_map(|(func, callee)| {
             let calls = through(func).into_iter();
@@ -658,17 +658,18 @@ fn what_a_function_in_place_calls_goes_in_where_every_run_makes_the_call() {
     let size = |n: usize, name: &str| bares[n].at(number(name)).expect("one in place").size;
     let (long, too_long) = (size(0, "long"), size(1, "too_long"));
     assert!(long <= TOLD && TOLD < too_long, "{long} and {too_long}");
-    assert_eq!(NESTED / long, 2, "{long} instructions");
-    assert_eq!(placed("three", "long", true).len(), 1 + 3);
-    assert_eq!(placed("three", "long", false).len(), 1 + 2);
-    assert_eq!(placed("three", "too_long", true).len(), 1 + 3);
-    assert_eq!(placed("three", "too_long", false), ["three"]);
+    let fit = (NESTED / long) as usize;
+    assert!((3..7).contains(&fit), "{long} instructions");
+    assert_eq!(placed("seven", "long", true).len(), 1 + 7);
+    assert_eq!(placed("seven", "long", false).len(), 1 + fit);
+    assert_eq!(placed("seven", "too_long", true).len(), 1 + 7);
+    assert_eq!(placed("seven", "too_long", false), ["seven"]);
 }
 
 /// The program says whom a call through a value reaches where no run was recorded, if the
-/// function has [`TOLD`] instructions at most. Where one was, a call that has no record never
-/// came, and nothing goes in place there. One that has a record was counted, and a function of
-/// any length goes in that fits.
+/// function has [`REPEATED`] instructions at most and a loop calls it. Where one was, a call that
+/// has no record never came, and nothing goes in place there. One that has a record was counted,
+/// and a function of any length goes in that fits.
 #[test]
 fn the_program_speaks_for_a_call_only_where_no_profile_does() {
     use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
@@ -712,12 +713,44 @@ fn the_program_speaks_for_a_call_only_where_no_profile_does() {
     }
 }
 
+/// With no profile a function that is longer than [`TOLD`] goes in place of a call that a loop of
+/// the function around makes, and not of one that every run of that makes once.
+#[test]
+fn a_loop_has_larger_functions_in_place_than_a_run_through() {
+    let work = "  n += x\n".repeat(7);
+    let source = format!(
+        "roll n = 0\npull f(x) {{\n{work}}}\nf(1)\nfor i in 0..9 {{\n  f(i)\n}}\nf(2)\nexhale n\n"
+    );
+    let module = module(&source);
+    let all = functions(&module);
+    let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+    let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+    let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+    let reach = crate::often::Often::reach_of(&all);
+    let records = crate::guess::Records::of(None);
+    let bares = crate::body::bares(&all, &records, Some(&reach), false);
+    let size = bares.at(1).expect("a bare one").size;
+    assert!((TOLD + 1..=REPEATED).contains(&size), "{size} instructions");
+    let goes_in: Vec<bool> = calls
+        .iter()
+        .map(|pc| bares.targets(0, *pc) == [1])
+        .collect();
+    assert_eq!(goes_in, [false, true, false]);
+}
+
 /// How long a function is goes by the machine code it makes, and a builtin's call makes as much
-/// as [`ASKED`] plain instructions. So a function with a few of them is a call where one with as
-/// many sums goes in place.
+/// as [`ASKED`] plain instructions, if it's the runtime that does it. So a function with a few of
+/// them is a call where one with as many sums goes in place, and as many `math.abs(n)`, which
+/// machine code does by itself.
 #[test]
 fn a_builtin_counts_for_as_much_code_as_it_makes() {
-    for (line, goes_in) in [("  n += 1\n", true), ("  n = x.contains(\"a\")\n", false)] {
+    let lines = [
+        ("  n += 1\n", true),
+        ("  n = math.abs(n)\n", true),
+        ("  n = len(x)\n", true),
+        ("  n = x.contains(\"a\")\n", false),
+    ];
+    for (line, goes_in) in lines {
         let work = line.repeat(5);
         let source = format!(
             "roll n = 0\npull f(x) {{\n{work}}}\nfor i in 0..9 {{\n  f(\"b\")\n}}\nexhale n\n"

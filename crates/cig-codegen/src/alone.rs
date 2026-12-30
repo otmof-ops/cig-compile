@@ -19,6 +19,8 @@ use cigscript::cig_bytecode::opcode::Op;
 use cigscript::stdlib::Alone;
 use cigscript::value::Builtin;
 
+use crate::body::length_of;
+use crate::numbers;
 use crate::types as typed;
 
 /// What the runtime is asked for.
@@ -145,6 +147,13 @@ impl Asks {
 /// it is none.
 pub(crate) fn changes(f: &BcFunction, d: &DecodedInstr) -> Option<bool> {
     call_of(f, d).map(|asks| asks.changes(None))
+}
+
+/// Whether the runtime is asked for what `d` does. What a builtin on numbers does machine code
+/// does by itself, and so it finds how long something is: `math.abs(x)`, `len(x)`.
+pub(crate) fn is_asked(f: &BcFunction, d: &DecodedInstr) -> bool {
+    let is_done_here = numbers::call_of(f, d).is_some() || length_of(f, d).is_some();
+    !is_done_here && call_of(f, d).is_some()
 }
 
 /// Whether nothing that `d` does is seen by anybody who has read something of a list, of a map

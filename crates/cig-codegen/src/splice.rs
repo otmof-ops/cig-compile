@@ -65,9 +65,9 @@
 //!
 //! **With no profile** the program says whom a call through a value reaches, and it knows that
 //! of most of them, but nobody has counted how often one comes. So the function has [`TOLD`]
-//! instructions at most ([`Bares::uncounted`]). What one in place calls goes in as well where
-//! every run of it comes to that call, and not where some do, and together these add
-//! [`NESTED`] instructions at most.
+//! instructions at most, or [`REPEATED`] where a loop makes the call ([`Bares::uncounted`]).
+//! What one in place calls goes in as well where every run of it comes to that call, and not
+//! where some do, and together these add [`NESTED`] instructions at most.
 //!
 //! **A call of itself that stays a call has the short way of its function in front of it**
 //! ([`Short`]), if that has one: `if disks == 1 { .. }`. A question asks of the arguments what
@@ -99,9 +99,14 @@ pub(crate) const MOST: u32 = 80;
 pub(crate) const SUM: u32 = 600;
 
 /// The instructions that a function has at most to go in place of a call through a value that
-/// nobody has counted. The largest script there is had 8% more machine code with [`MOST`], and
-/// no program of 22 ran faster.
-const TOLD: u32 = 40;
+/// nobody has counted. With twice as many Havlak of Are We Fast Yet has 1.5 times the machine
+/// code, and of 90 programs none runs faster by a hundredth. With half as many CD takes 1.04
+/// times the instructions.
+const TOLD: u32 = 20;
+
+/// The same where the call is in a loop of the function that makes it: one run of that comes to
+/// it again and again.
+const REPEATED: u32 = 40;
 
 /// The instructions that such calls add behind the first one, where a function in place makes
 /// them ([`Splicer::call_through`]). With no bound Havlak of Are We Fast Yet had 1.2 times the
@@ -124,10 +129,10 @@ const LOOPS: u32 = 150;
 /// How deep they nest.
 pub(crate) const DEEP: usize = 3;
 
-/// So many instructions a builtin's call is as long as ([`crate::alone`]). With its way out it's
-/// 210 to 380 bytes of machine code, where a plain instruction is 28. Counted as one, functions
-/// that call builtins went in place all over, and the largest script there is had 8% more
-/// machine code than with this.
+/// So many instructions a builtin's call is as long as, if the runtime is asked for it
+/// ([`crate::alone::is_asked`]). With its way out it's 210 to 380 bytes of machine code, where a
+/// plain instruction is 28. Counted as one, functions that call builtins went in place all over,
+/// and the largest script there is had 8% more machine code than with this.
 const ASKED: u32 = 10;
 
 /// The registers the one function has at most.
@@ -275,8 +280,16 @@ impl<'m> Bares<'m> {
     pub(crate) fn uncounted(mut self) -> Bares<'m> {
         self.is_counted = false;
         let mut targets = std::mem::take(&mut self.targets);
-        for to in targets.values_mut() {
-            to.retain(|func| self.at(*func).is_some_and(|bare| bare.size <= TOLD));
+        let mut loops: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+        for ((caller, pc), to) in &mut targets {
+            let loops = loops.entry(*caller).or_insert_with(|| {
+                let code = self.function(*caller).map(|f| decode_table(&f.instrs));
+                code.and_then(Result::ok)
+                    .map_or(Vec::new(), |(_, code)| plan::loop_spans(&code))
+            });
+            let is_repeated = loops.iter().any(|(from, to)| (*from..*to).contains(pc));
+            let most = if is_repeated { REPEATED } else { TOLD };
+            to.retain(|func| self.at(*func).is_some_and(|bare| bare.size <= most));
         }
         targets.retain(|_, to| !to.is_empty());
         self.targets = targets;
@@ -391,9 +404,9 @@ impl Bare {
         let known = |d: &DecodedInstr| {
             !matches!(ops::answer(d.op), Answer::Declined | Answer::Prefix) && d.op != Op::TAILCALL
         };
-        let long = |d: &DecodedInstr| match crate::alone::changes(f, d) {
-            Some(_) => ASKED,
-            None => 1,
+        let long = |d: &DecodedInstr| match crate::alone::is_asked(f, d) {
+            true => ASKED,
+            false => 1,
         };
         let size = code.iter().flatten().map(long).sum();
         let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);

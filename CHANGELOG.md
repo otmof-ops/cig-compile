@@ -174,8 +174,8 @@ project follows semantic versioning.
   called through a value, and only a profile said which function that is. Where there's
   none, the program does now. A loop that calls one takes 0.37 to 0.50 of the cycles it
   took, and CD of Are We Fast Yet 0.88. Nobody has counted how often such a call comes, so
-  only functions of 40 instructions at most go in place by this. Most scripts take 1.0 to
-  1.4 times the work to compile for it, and Havlak 2.3 times.
+  only functions of 20 instructions at most go in place by this, or 40 where a loop calls
+  them. Most scripts take 1.0 to 1.4 times the work to compile for it, Havlak among them.
 - **A function puts texts and lists into the script's variables by itself**
   (otmof-ops/cig-script#388; decision 0030, amended). `last = line`, where `last` is a
   variable around the function, had the runtime write it each time, unless it was a number.
