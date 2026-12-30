@@ -312,6 +312,9 @@ project follows semantic versioning.
   every other release is position-independent: Rust links a static program
   that way for x86-64 only. `ci/static-pie.sh` links theirs, and a release
   reads each Linux build's own bytes for it.
+- **The budget for a compiled hello's memory is on what it has of its own**
+  (otmof-ops/cig-compile#30): under 2 MB, and it has 0.5. It was on the peak, 14 MB, and
+  most of that is the program's file, which the kernel maps in pieces as large as it likes.
 - **The speed gate times what ships**: the static runtime, with the allocator a
   release has, and each round from files written anew. It timed a build nobody
   has, which was 11% slower on `maps` for a reason no release had
