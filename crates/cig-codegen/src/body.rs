@@ -2293,7 +2293,7 @@ fn compile_one(
     // What the function's own instructions prove of its registers, where it
     // is compiled with others.
     let own_types = one.is_some().then(|| own.types.clone());
-    let is_quiet = flow.quiet.is_some();
+    let keeps_records = flow.keeps_records();
     let its = (f, flow);
     let mut own = Some(own);
     let (f, flow, laid) = match &one {
@@ -2316,7 +2316,7 @@ fn compile_one(
             flow.captured = one.captured().to_vec();
             // The VM asks it of the function alone, and by that the plan has said already who
             // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
-            flow.quiet = flow.quiet.filter(|_| is_quiet);
+            flow.quiet = flow.quiet.filter(|_| !keeps_records);
             flow_of_one = flow;
             let (own, how) = (own.as_ref().ok_or("it is laid out")?, (mode, walks));
             let laid = lay_out_in_place(one, &flow_of_one, own, func, callees, records, how)?;

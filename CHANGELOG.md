@@ -5,11 +5,15 @@ project follows semantic versioning.
 
 ## Unreleased
 
-- **A function with a loop goes in place of its call** (otmof-ops/cig-script#388; decision
-  0018, amended), if it calls nobody and has sixty instructions at most. One with a loop that
-  calls itself has its short way in front of those calls, too. Of the ports of Are We Fast
-  Yet, Permute takes 0.71 of the instructions it took, List 0.82 and Sieve 0.96. The machine
-  code of all twelve is 1.04 as large. This needs a runtime of `cig-native`'s interface 18.
+- **A function with a loop, or with a `try`, goes in place of its call**
+  (otmof-ops/cig-script#388; decision 0018, amended). One with a loop does if it calls nobody
+  and has sixty instructions at most. One with a loop that calls itself has its short way in
+  front of those calls, too. Of the ports of Are We Fast Yet, Permute takes 0.71 of the
+  instructions it took, List 0.82 and Sieve 0.96. The machine code of all twelve is 1.04 as
+  large. One with a `try` goes in as any other does. A loop that calls one takes 0.28 to 0.48
+  of the cycles it took, and 0.72 where one call in fifty raises. Where each one does it's
+  0.93 to 0.97: the loop is the bytecode's soon, as before. This needs a runtime of
+  `cig-native`'s interface 18.
 - **What a hot function calls is machine code with it** (otmof-ops/cig-script#388; decision
   0010, amended). A run asks for its machine code early, and by then no sample may have
   fallen in a short function that a hot loop calls. The profile's rule took that for a

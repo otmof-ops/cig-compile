@@ -6,7 +6,7 @@
 //! the body begins there with nothing but what lies in it. Opening the `try` and closing it
 //! is nobody's to do where the function is quiet, and the interpreter's where it isn't.
 
-use super::called::{calls_once, regs, sum, Bodies, Room, PLENTY};
+use super::called::{calls_once, regs, sum, too_long, Bodies, Room, PLENTY};
 use super::*;
 use cigscript::cig_bytecode::module::{HandlerEntry, RESERVED_U32};
 
@@ -117,7 +117,7 @@ fn a_function_with_a_quiet_try_is_called_and_comes_back_with_what_its_catch_read
         let said = format!("{mode:?}, guarded up to {end}");
         let mut f = divider(Instr::abc(Op::ADDK, 2, 0, 0), end);
         f.kind = FuncKind::Pull;
-        let m = calls_once(f);
+        let m = calls_once(too_long(f));
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let mut its = regs(vec![Value::Int(7), Value::Int(2)]);
         let mut host = Recording {

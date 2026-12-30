@@ -40,11 +40,12 @@ What a call gives is handed over in the same spirit: the callee's register is mo
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell. (One that makes functions can be in place since 2026-12-26: section 7. One with a loop since 2026-12-30: section 8.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that has a burn has no calls in place, nor has one where a call ends a cell of the function's own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9): the runtime ends it where it makes a frame. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try` with a record, no burn, no cell. (One that makes functions can be in place since 2026-12-26: section 7. One with a `try` since 2026-12-30: section 8. One with a loop since then, too: section 9.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that has a burn has no calls in place, nor has one where a call ends a cell of the function's own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9): the runtime ends it where it makes a frame. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
 
 **A call of itself that stays a call has the function's short way in front of it** (2026-12-30). `if disks == 1 { .. } else { .. }`: half of the calls of a tree or more end at once, and each of these was a whole call. Where a function begins with a test of its arguments, calls itself twice or more on one side of that and is soon at its end on the other, a question asks in the caller what the test asks. Where the arguments take the short way its instructions are there, up to 24 of them with those in front of the test. Where they don't, the call is made as if nobody had asked.
 
 - The question looks at arguments alone, and at numbers that stand there for good. So whatever the function does in front of its test it does once, on either way.
+- A function with a `try` has none: an error on the short way would be for a catch that isn't there.
 - The short ways have a sum of their own, 300 instructions with what they call. So they take no room from what is in place without them.
 - It is no part of the call: machine code that leaves at one stands in front of that, and the interpreter makes it.
 - The short way counts its own steps, and is a call in place to the runtime like any other. In place of the long side an instruction stands that leaves to the interpreter. Nobody comes to it who was asked before.
@@ -76,7 +77,28 @@ One thing only a frame has: what the maker captured itself. A function that hand
 
 `closures` makes a function in each of its 100,000 turns and calls it. Warmed, it takes 0.535 of the cycles and 0.510 of the instructions it took, since both calls are in the loop's machine code now. The seven other programs measured with it are where they were (0.99 to 1.01).
 
-### 8. A function with a loop (2026-12-30)
+### 8. A function with a `try` (2026-12-30)
+
+The VM keeps no record of a `try` in most functions (cig-script's decision 0038), so a frame of such a function is its registers and nothing beside them. It's written in place as any other.
+
+Its handlers come along. Each gets the pcs that its `try` has in the one function, the catch's too, and is one more in that function's table. The passes read this table as they read any function's. So what the catch reads is alive at each instruction in the `try`, an argument that was lent as well, and is in the frame wherever an error leaves the body.
+
+No machine code leads to the catch. An error leaves the body, the runtime makes the frames of the calls it's in and offers the error to them, the innermost first. Then the bytecode runs the catch and the rest of the function, and the caller up to the next place where it can enter its body. For the caller's body the error counts as a failed guess, like one that a `try` of its own takes: a loop in which a call raises in every turn is given up.
+
+A function that the VM keeps records for takes none with a `try` in place: the interpreter would run each `try.enter` of it.
+
+| what the function does that a loop calls in each turn | instructions | cycles |
+|---|---:|---:|
+| `try { snuff i * 2 } ashtray e { snuff 0 }` | 0.30 | 0.48 |
+| `roll open = 1; try { snuff a + open } finally { open -= 1 }` | 0.26 | 0.28 |
+| `try { snuff odd(x) } ashtray { snuff 1 }`, and `odd` raises once in fifty calls | 0.65 | 0.72 |
+| the same, and `odd` raises each time | 0.95 | 0.93 |
+| `try { snuff a[i + 3] } ashtray { snuff 1 }`, and there is no such item | 0.96 | 0.97 |
+| an everyday script that reads records with errors in them | 0.87 | 0.91 |
+
+Machine instructions and cycles in builds as they ship, against the build in which each of these is a call. The other 74 programs measured (the kit's, `bench/compute`, the everyday ones and twelve of Are We Fast Yet) run the instructions they ran, within 0.1%.
+
+### 9. A function with a loop (2026-12-30)
 
 A frame says in how many loops its function is, and machine code said that at each `steps`. The runtime finds it by the place in the bytecode now (cig-script's decision 0018, section 2). So a frame of a function with a loop is its registers and nothing beside them, too.
 

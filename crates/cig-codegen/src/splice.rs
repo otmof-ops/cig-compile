@@ -43,12 +43,18 @@
 //!   any, and before the body stops where the bytecode would read it, it gets
 //!   its copy after all ([`Spliced::due`]).
 //!
+//! - **A `try` of the function's is one of the whole.** What its catch reads is
+//!   alive at each instruction in there, as in the function itself. An error ends
+//!   the body, the runtime makes the frames of the calls, and the VM runs the
+//!   catch: no way of the one function leads there.
+//!
 //! ## Which calls
 //!
 //! A frame of the function has to be its registers and nothing beside them,
 //! since the runtime makes one from the bytecode alone
-//! ([`cig_native::Placed`]): no `try`, no burn, no cell, and no closure made in
-//! it. What it captured is the closure's, which lies where the call finds it.
+//! ([`cig_native::Placed`]): no `try` that the VM keeps a record of, no burn, no cell,
+//! and no closure made in it that takes more than registers. What it captured is the
+//! closure's, which lies where the call finds it.
 //! In how many loops such a frame is the place in its code says. So a function with a
 //! loop goes in as well, if it calls nobody ([`TURNING`]). The VM enters no body in the
 //! middle of a call, so there is no way back into such a loop: when the body has left it,
@@ -68,10 +74,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cig_native::Placed;
 use cigscript::cig_bytecode::instr::{decode_table, wide_prefix, DecodedInstr, Instr};
 use cigscript::cig_bytecode::module::{
-    Function as BcFunction, SpanBase, UpvalDesc, UpvalKind, RESERVED_U32,
+    Function as BcFunction, HandlerEntry, SpanBase, UpvalDesc, UpvalKind, RESERVED_U32,
 };
 use cigscript::cig_bytecode::opcode::{Fmt, Op, OperandKind};
-use cigscript::cig_bytecode::Operand;
+use cigscript::cig_bytecode::{Operand, Quiet};
 
 use crate::flow;
 use crate::live::{self, Live};
@@ -92,7 +98,7 @@ const SHORTS: u32 = 300;
 
 /// The instructions that a function with a loop has at most to go in place. It has to call
 /// nobody, too: what one with calls takes is its calls, and in place it is there once more
-/// with all that it calls (decision 0018, section 8).
+/// with all that it calls (decision 0018, section 9).
 const TURNING: u32 = 60;
 
 /// The instructions that functions with a loop add: a sum of their own, for the same reason
@@ -328,8 +334,7 @@ impl Bare {
 
     /// The same of `f` where these are the instructions of it that count.
     fn with(f: &BcFunction, code: Vec<Option<DecodedInstr>>) -> Option<Bare> {
-        let holds_registers_alone = f.handlers.is_empty()
-            && f.regions.is_empty()
+        let holds_registers_alone = f.regions.is_empty()
             && f.region_rows.is_empty()
             && f.children.iter().all(captures_registers)
             && !f.requires_burn;
@@ -337,6 +342,9 @@ impl Bare {
             return None;
         }
         let flow = flow::flow(f).ok()?;
+        if flow.keeps_records() {
+            return None;
+        }
         let known = |d: &DecodedInstr| {
             !matches!(ops::answer(d.op), Answer::Declined | Answer::Prefix) && d.op != Op::TAILCALL
         };
@@ -354,7 +362,7 @@ impl Bare {
             size,
             nulls,
             live,
-            targets: targets(&code),
+            targets: targets(f, &code),
             shares: plan::shares(&flow, &code),
             lendable: lendable.collect(),
             captures: !f.upvalues.is_empty(),
@@ -378,13 +386,17 @@ impl Short {
                     .get(d.c as usize)
                     .is_some_and(|callee| *callee == func)
         };
+        // An error on the short way would be for a `try` whose catch isn't there.
+        if !f.handlers.is_empty() {
+            return None;
+        }
         let (_, code) = decode_table(&f.instrs).ok()?;
         // One that calls itself once goes down a list, and has one such end.
         if code.iter().flatten().filter(|d| is_itself(d)).count() < 2 {
             return None;
         }
         // Every call runs these, up to the first instruction that jumps.
-        let targets = targets(&code);
+        let targets = targets(f, &code);
         let mut first = Vec::new();
         let mut test = None;
         for d in code.iter().flatten() {
@@ -506,9 +518,12 @@ fn captures_registers(child: &BcFunction) -> bool {
         .all(|up| up.kind == UpvalKind::ParentLocal)
 }
 
-/// The pcs a function's instructions jump to.
-fn targets(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    code.iter().flatten().filter_map(flow::target_of).collect()
+/// The pcs a function's instructions jump to, and those where an error goes on, from
+/// anywhere in a `try`.
+fn targets(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+    let caught = f.handlers.iter().flat_map(|h| [h.handler_pc, h.finally_pc]);
+    let jumps = code.iter().flatten().filter_map(flow::target_of);
+    jumps.chain(caught).collect()
 }
 
 /// Whether `f` only reads its argument number `p`, and each instruction that
@@ -849,6 +864,7 @@ struct Shift {
     lists: u32,
     callees: u32,
     children: u32,
+    handlers: u32,
     /// What its captured variables are numbered from.
     captured: u32,
     /// Where its lent arguments are, by their numbers.
@@ -869,6 +885,7 @@ impl Shift {
             OperandKind::List => operand + self.lists,
             OperandKind::Callee => operand + self.callees,
             OperandKind::Func => operand + self.children,
+            OperandKind::Handler => operand + self.handlers,
             OperandKind::Upvalue => operand + self.captured,
             _ => operand,
         }
@@ -980,6 +997,12 @@ struct Splicer<'a, 'm> {
     shorts: usize,
     /// Where an instruction stands in one that leaves in place of the long side.
     left_out: BTreeSet<Place>,
+    /// The function keeps records of its tries, so a `try` of a function in place would be
+    /// one the interpreter has to run.
+    keeps_records: bool,
+    /// The handlers of the functions in place, by their numbers in `f`: the call each is
+    /// of, and the item behind that function's last.
+    caught: BTreeMap<usize, (u32, usize)>,
 }
 
 /// Function `func` with its calls at `chosen` written in place, and in those
@@ -1025,11 +1048,10 @@ pub(crate) fn splice(
         between: 0,
         shorts: 0,
         left_out: BTreeSet::new(),
+        keeps_records: !f.handlers.is_empty() && Quiet::of(f, &code).is_none(),
+        caught: BTreeMap::new(),
     };
-    let mut targets = targets(&code);
-    // An error goes on there, from anywhere in the `try`.
-    let caught = f.handlers.iter().flat_map(|h| [h.handler_pc, h.finally_pc]);
-    targets.extend(caught);
+    let targets = targets(f, &code);
     splicer.captured_of(None, func);
     splicer.function(&code, &targets, &Shift::default(), 0, &mut Vec::new(), true)?;
     (!splicer.calls.is_empty()).then_some(())?;
@@ -1116,6 +1138,7 @@ impl Splicer<'_, '_> {
         }
         around.len() - self.shorts < DEEP
             && !around.contains(&func)
+            && (f.handlers.is_empty() || !self.keeps_records)
             && has_room
             && first + f.reg_count <= REGISTERS
     }
@@ -1425,6 +1448,7 @@ impl Splicer<'_, '_> {
             // each call has its own.
             lists: self.f.lists.len() as u32,
             children: self.f.children.len() as u32,
+            handlers: self.f.handlers.len() as u32,
             lent,
         };
         for child in &f.children {
@@ -1479,7 +1503,22 @@ impl Splicer<'_, '_> {
             });
         }
         around.push(placed.func);
+        // Its tries have their numbers from here on, and their places when all is written
+        // ([`Splicer::laid_out`]).
+        let handlers = self.f.handlers.len();
+        self.f
+            .handlers
+            .extend(f.handlers.iter().map(|h| HandlerEntry {
+                catch_reg: match h.catch_reg {
+                    RESERVED_U32 => RESERVED_U32,
+                    r => first + r,
+                },
+                ..*h
+            }));
         self.function(&bare.code, &bare.targets, &inner, call, around, falls)?;
+        let behind = self.items.len();
+        let its = handlers..handlers + f.handlers.len();
+        self.caught.extend(its.map(|h| (h, (call, behind))));
         around.pop();
         Some(())
     }
@@ -1707,7 +1746,16 @@ impl Splicer<'_, '_> {
             pc if pc == end => Some(now),
             pc => own.get(&pc).copied(),
         };
-        for h in &mut self.f.handlers {
+        for (n, h) in self.f.handlers.iter_mut().enumerate() {
+            // One of a function in place: its last instruction ends where the call does.
+            let there = self.caught.get(&n).copied();
+            let moved = |pc: u32| match there {
+                Some((call, behind)) if pc != RESERVED_U32 => {
+                    let item = self.starts.get(&(call, pc)).copied();
+                    pcs.get(item.unwrap_or(behind)).copied().or(Some(now))
+                }
+                _ => moved(pc),
+            };
             h.pc_start = moved(h.pc_start)?;
             h.pc_end = moved(h.pc_end)?;
             h.handler_pc = moved(h.handler_pc)?;

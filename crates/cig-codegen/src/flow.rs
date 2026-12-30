@@ -222,6 +222,11 @@ impl Flow {
         self.quiet.is_none() && self.has_a_finally()
     }
 
+    /// Whether the VM keeps a record of its tries.
+    pub(crate) fn keeps_records(&self) -> bool {
+        self.handlers && self.quiet.is_none()
+    }
+
     /// Whether `d` is nobody's to run: it opens or closes a `try` of a function that
     /// is quiet. (At the end of a `finally` there an error waits, and somebody has it.)
     pub(crate) fn is_nothing(&self, d: &DecodedInstr) -> bool {
