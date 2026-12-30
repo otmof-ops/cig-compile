@@ -18,10 +18,42 @@ impl Walk<'_> {
             Some(_) => entered,
             None => called,
         });
-        let is_called = b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, params[1], i64::from(CALLED as i32));
-        b.ins().brif(is_called, called, entered);
+        // One comparison says that the function is called, and with what it expects.
+        let expected = self.expected_arguments(door.is_some());
+        let (mut asked, mut is) = (CALLED, CALLED);
+        for (at, tag) in (0..).step_by(8).zip(&expected) {
+            if let Some(tag) = tag {
+                asked |= 0xFF << at;
+                is |= u32::from(*tag) << at;
+            }
+        }
+        let refused = b.create_block();
+        b.set_cold_block(refused);
+        if asked == CALLED {
+            let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, self.at, 0);
+            b.ins().brif(is_called, called, entered);
+        } else {
+            // Of an argument that the function doesn't take nobody says anything but null.
+            let all = expected.iter().all(Option::is_some);
+            let its = match all {
+                true => self.at,
+                false => {
+                    let asked = b.ins().iconst(types::I32, i64::from(asked as i32));
+                    b.ins().band(self.at, asked)
+                }
+            };
+            let other = b.create_block();
+            b.set_cold_block(other);
+            let is_so = b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(is as i32));
+            b.ins().brif(is_so, called, other);
+            // Something else came than was expected. The VM makes that call.
+            b.switch_to_block(other);
+            let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, self.at, 0);
+            b.ins().brif(is_called, refused, entered);
+        }
+        b.switch_to_block(refused);
+        let bits = b.ins().iconst(types::I64, REFUSED as i64);
+        called::comes_back(b, bits);
 
         b.switch_to_block(entered);
         let defect = b.create_block();
@@ -33,18 +65,22 @@ impl Walk<'_> {
             .iter()
             .map(|_| b.create_block())
             .collect();
-        b.ins().br_table(params[1], defect, &landings);
+        b.ins().br_table(self.at, defect, &landings);
         b.switch_to_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        b.ins().return_(&[bits]);
-        let all = 0..self.g.flow.reg_count;
+        called::comes_back(b, bits);
         let own = match self.g.one {
             Some(one) => one.own_registers(),
             None => self.g.flow.reg_count,
         };
         self.unseen = true;
         for (pc, landing) in self.g.plan.resumes.iter().zip(&landings) {
-            if door.is_some() {
+            // An error leads to a catch, with nothing known. It goes on in the second
+            // versions, so that what stands behind the `try` knows what it knows without
+            // one.
+            let mut handlers = self.g.flow.handler_entries.iter();
+            let is_a_catch = handlers.any(|h| [h.handler_pc, h.finally_pc].contains(pc));
+            if door.is_some() || is_a_catch {
                 b.set_cold_block(*landing);
             }
             b.switch_to_block(*landing);
@@ -62,61 +98,91 @@ impl Walk<'_> {
                 _ => own,
             };
             self.clean(b, (0..had).filter(|r| !self.is_live(*pc, *r)).collect());
-            for r in all.clone() {
+            for r in 0..self.g.flow.reg_count {
                 self.picture.regs[r as usize] = match self.is_live(*pc, r) {
                     true => Reg::found(self.starts(*pc, r)),
                     false => Reg::DEAD,
                 };
             }
-            self.picture.nest = Nest {
-                is: None,
-                said: true,
-            };
+            // Where bodies call it, the runtime calls it as they do, and comes in here with
+            // what the body refused: arguments that nobody expected.
+            if *pc == 0 && door.is_some() {
+                self.guessed_wrong(b, 0);
+                continue;
+            }
+            self.is_aside = is_a_catch;
             self.go(b, *pc)?;
+            self.is_aside = false;
         }
         self.unseen = false;
 
-        // By another body: a record, one call more, and its registers as it finds
-        // them.
+        // By another body.
         b.switch_to_block(called);
-        let refused = |b: &mut Builder| {
-            let bits = b.ins().iconst(types::I64, REFUSED as i64);
-            b.ins().return_(&[bits]);
-        };
-        let Some(door) = door else {
-            refused(b);
-            return Ok(());
-        };
-        let no = b.create_block();
-        b.set_cold_block(no);
-        let steps = door.record(b, params[0], params[2], params[3], rows, no)?;
-        b.def_var(self.frame, params[2]);
+        match door {
+            Some(door) => self.is_called(b, (door, refused), params, rows, &expected),
+            None => {
+                b.ins().jump(refused, &[]);
+                Ok(())
+            }
+        }
+    }
+
+    /// The tag that each of the first arguments is expected to have where another body
+    /// calls the function: one that is read, and is of one kind as far as anybody can say.
+    fn expected_arguments(&self, is_called: bool) -> Vec<Option<u8>> {
+        let takes = (0..u32::from(self.g.f.arity)).take(ARGUMENTS);
+        let kinds = |r: u32| tag_of(self.g.reach.parameter(self.g.func, r));
+        let expected = takes.map(|r| kinds(r).filter(|_| is_called && self.is_live(0, r)));
+        expected.collect()
+    }
+
+    /// Another body calls the function, with arguments of these tags as far as that is
+    /// known: a record, one call more, and its registers as it finds them. The first
+    /// arguments are lent it for as long as it runs, and are in no register's place.
+    fn is_called(
+        &mut self,
+        b: &mut Builder,
+        (door, no): (Door, Block),
+        params: &[Value],
+        rows: Value,
+        tags: &[Option<u8>],
+    ) -> Made<()> {
+        let (how, r0) = (params[1], params[2]);
+        let steps = door.record(b, params[0], r0, how, rows, no)?;
+        b.def_var(self.frame, r0);
         b.def_var(self.steps, steps);
         if (self.g.captures)(self.g.func) != 0 {
-            let below = PAYLOAD - value::SIZE as i32;
-            let closure = b.ins().load(ADDRESS, params[2], below);
+            let closure = Door::closure(b, params[0], r0, how);
             b.def_var(self.closure, closure);
         }
-        let none = b.ins().iconst(types::I32, 0);
-        b.ins().store(none, params[0], CTX_NEST);
-        // Whoever was called there before has left nothing.
         let arity = u32::from(self.g.f.arity);
-        for r in all {
-            self.picture.regs[r as usize] = match r {
-                _ if r < arity => Reg::found(self.g.reach.parameter(self.g.func, r)),
-                _ if r < door.own_registers() => Reg::NULL,
-                // Those of the calls in place.
-                _ => Reg::DEAD,
+        for r in 0..self.g.flow.reg_count {
+            let kinds = || self.g.reach.parameter(self.g.func, r);
+            self.picture.regs[r as usize] = match tags.get(r as usize) {
+                Some(_) if !self.is_live(0, r) => Reg::DEAD,
+                Some(tag) => {
+                    let bits = params[called::WORDS + r as usize];
+                    let what = match tag {
+                        Some(tag) => What::of(*tag, narrowed(b, *tag, bits)),
+                        None => What::Any(called::tag_of_argument(b, how, r), bits),
+                    };
+                    Reg {
+                        what,
+                        stored: false,
+                        owns: false,
+                        by: By::Always,
+                        ..Reg::found(kinds())
+                    }
+                }
+                None if r < arity => Reg::found(kinds()),
+                None if r < door.own_registers() => Reg::NULL,
+                // Those of the calls in place. Whoever was called there before has left
+                // nothing.
+                None => Reg::DEAD,
             };
         }
-        self.picture.nest = Nest {
-            is: Some(0),
-            said: true,
-        };
-        self.go(b, 0)?;
-        b.switch_to_block(no);
-        refused(b);
-        Ok(())
+        self.picture.called = true;
+        self.go(b, 0)
     }
 
     /// Nothing that owns memory lies in the places of these registers after this,
@@ -199,7 +265,8 @@ impl Walk<'_> {
             b.ins().jump(on, &[]);
             b.switch_to_block(last);
         }
-        self.gives_up(b, (r, 1), false);
+        let often = !self.leaves && self.picture.regs[r as usize].is_new;
+        self.gives_up(b, (r, 1), often);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
     }
@@ -278,9 +345,9 @@ impl Walk<'_> {
     }
 
     /// Whether register `r` may carry a cell: a variable that the function shares with one
-    /// inside it. The interpreter runs whatever names such a register, and knows whether the
-    /// value lies in its place or in the cell. So for machine code there is something in the
-    /// place all through the function that it never looks at, writes or lets go of.
+    /// inside it. The value lies in the cell, and is read and written there
+    /// ([`Walk::ask_cell`]). Whatever lies in the register's place is older, and for machine
+    /// code it's there all through the function: never looked at, written or let go of.
     pub(super) fn is_shared(&self, r: u32) -> bool {
         self.g.flow.cells.contains(&r)
     }

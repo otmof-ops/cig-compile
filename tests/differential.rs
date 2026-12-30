@@ -8,8 +8,11 @@
 //!
 //! `CIGSCRIPT_SRC` names the checkout (the version cigcompile pins; checked).
 //! The interpreter is this build's `cig-runtime`: `cig` of that version.
-//! `DIFF_FILTER=<text>` runs only the cases whose name holds it. A run that
+//! `DIFF_FILTER=<text>` runs only the cases whose name holds it, and
+//! `DIFF_WITHOUT=<text>` leaves those out: another job has them. A run that
 //! compares nothing fails, whatever left it nothing to compare.
+//! `DIFF_HALF=even` and `DIFF_HALF=odd` each run every second case of those
+//! that are left, and together all of them.
 //! Without `CIGSCRIPT_SRC` the suite says so and passes: CI always sets it.
 //! `DIFF_AS=cigar` builds each script as a mild `.cigar` file (the same text,
 //! named `.cigar`, cigar-script#7) and holds the program to the same
@@ -19,12 +22,13 @@
 //! `every`, a body for every function, entered at every resume point;
 //! `every-frame`, the same with every register kept in the frame;
 //! `every-checked`, that with each type the compiler proved held to the
-//! register's real value; `none`, entries alone) and holds each to the
+//! register's real value; `loops`, what the plain one has, for an audit;
+//! `none`, entries alone) and holds each to the
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
-//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`
-//! and those of `DIFF_PROFILE`: a body does not write a held register to
+//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`,
+//! `loops` and those of `DIFF_PROFILE`: a body does not write a held register to
 //! the frame where its place has the value already, and an audited body
 //! compares the two there, so that one it was wrong about stops the run
 //! (`Defect`) whether or not anything would have read it. What a user
@@ -199,22 +203,36 @@
 //! step after another ([`late`]). `0` leaves these runs out, `all` has it come
 //! at each of the first 300 steps.
 
+#[path = "differential/alive.rs"]
+mod alive;
 #[path = "differential/alone.rs"]
 mod alone;
 #[path = "differential/builtins.rs"]
 mod builtins;
 #[path = "differential/called.rs"]
 mod called;
+#[path = "differential/fenced.rs"]
+mod fenced;
 #[path = "differential/fields.rs"]
 mod fields;
 #[path = "differential/gen.rs"]
 mod gen;
+#[path = "differential/grids.rs"]
+mod grids;
 #[path = "differential/held.rs"]
 mod held;
+#[path = "differential/keyed.rs"]
+mod keyed;
+#[path = "differential/large.rs"]
+mod large;
 #[path = "differential/late.rs"]
 mod late;
+#[path = "differential/lenders.rs"]
+mod lenders;
 #[path = "differential/log.rs"]
 mod log;
+#[path = "differential/looped.rs"]
+mod looped;
 #[path = "differential/mixed.rs"]
 mod mixed;
 #[path = "differential/nested.rs"]
@@ -231,6 +249,10 @@ mod real_world;
 mod shared;
 #[path = "differential/through.rs"]
 mod through;
+#[path = "differential/trees.rs"]
+mod trees;
+#[path = "differential/turning.rs"]
+mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
 #[path = "differential/wrapped.rs"]
@@ -256,12 +278,15 @@ struct Manifest {
 }
 
 /// The floors of the runs native code came to (`DIFF_LATE`): the fewest of the
-/// suite's own scripts that may have one that went on in it, and the fewest that
-/// may have one that gave a function up.
+/// suite's own scripts that may have one that went on in it, the fewest that may
+/// have one that gave a function up, and the fewest with one whose machine code was
+/// all off for a while.
 #[derive(Deserialize, Clone, Copy)]
 struct LateFloors {
     entered: usize,
+    twice: usize,
     gave_up: usize,
+    were_off: usize,
 }
 
 /// The floors of the scripts left to warm themselves: the fewest of the
@@ -825,6 +850,7 @@ fn suite() {
     late::knows_where_it_comes();
     let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
+    alive::knows_a_value_that_goes_too_late();
     alone::knows_a_call_that_is_made_again();
     // Whether scripts are left to warm themselves: where the warmed way
     // runs and this cig starts a compiler by itself on this system.
@@ -844,11 +870,14 @@ fn suite() {
         }
     }
     let filter = std::env::var("DIFF_FILTER").unwrap_or_default();
+    let without = std::env::var("DIFF_WITHOUT").unwrap_or_default();
+    let is_asked_for =
+        |name: &str| name.contains(&filter) && (without.is_empty() || !name.contains(&without));
     // Every job, in the order the log shows them: a job's number in this
     // list is its place in the log, however many are compared at once.
     let mut jobs: Vec<Job> = all_cases(&src)
         .into_iter()
-        .filter(|c| c.script.contains(&filter))
+        .filter(|c| is_asked_for(&c.script))
         .map(Job::Case)
         .collect();
     if "explain pages".contains(filter.as_str()) {
@@ -858,7 +887,7 @@ fn suite() {
     // edges and their overflows, text past ASCII.
     for (name, text) in gen::edges() {
         let case = edge_case(name, &text);
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -867,7 +896,7 @@ fn suite() {
     // 13,000-line program to parity; `cig run` vs the program holds the
     // live entry points (--version, help, toolchains --markdown).
     for case in real_world::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -877,7 +906,7 @@ fn suite() {
     // Stage `c` is one more value in `programs` later; the comparison
     // loop already reads each `(stage, path)` row it finds.
     for case in typed::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -886,7 +915,7 @@ fn suite() {
     called::no_script_is_left_out(&own.collect());
     // Small functions called from loops, an edge a script ([`called`]).
     for case in called::cases() {
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -895,7 +924,7 @@ fn suite() {
     // versus `0.0`. Both sides run each one.
     for (name, text) in gen::typed_edges() {
         let case = edge_case(&format!("typed-{name}"), &text);
-        if case.script.contains(&filter) {
+        if is_asked_for(&case.script) {
             jobs.push(Job::Case(case));
         }
     }
@@ -969,6 +998,16 @@ fn suite() {
             jobs.push(Job::FieldsRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs that look into maps by texts ([`keyed`]):
+    // DIFF_KEYED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_KEYED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::KeyedRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs that call builtins as values ([`builtins`]):
     // DIFF_BUILTINS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_BUILTINS_RANDOM").ok().and_then(|v| {
@@ -989,6 +1028,56 @@ fn suite() {
             jobs.push(Job::HeldRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs whose variables get large lists from calls ([`large`]):
+    // DIFF_LARGE_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_LARGE_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::LargeRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs about who holds a value for whom ([`lenders`]):
+    // DIFF_LENDERS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_LENDERS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs over tables of numbers ([`grids`]):
+    // DIFF_GRIDS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::GridsRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs of functions that call themselves ([`trees`]):
+    // DIFF_TREES_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TREES_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TreesRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs of functions with a loop ([`turning`]):
+    // DIFF_TURNING_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TURNING_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TurningRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs whose values are of any kind ([`mixed`]):
     // DIFF_MIXED_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_MIXED_RANDOM").ok().and_then(|v| {
@@ -1007,6 +1096,15 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::WrappedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_LOOPED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::LoopedRandom(seed.wrapping_add(k)));
         }
     }
     // The typed random mode: DIFF_TYPED_RANDOM=<seed>:<count>
@@ -1047,11 +1145,25 @@ fn suite() {
         });
         let written = programs_left_to_warm_themselves(&src);
         for case in written.into_iter().chain(made.into_iter().flatten()) {
-            if case.script.contains(&filter) {
+            if is_asked_for(&case.script) {
                 jobs.push(Job::LeftAlone(case));
             }
         }
     }
+    // Which half goes by a case's place in the list, so that each kind is in both.
+    let half = std::env::var("DIFF_HALF").ok().map(|half| match &*half {
+        "even" => 0,
+        "odd" => 1,
+        _ => panic!("DIFF_HALF names `{half}`: even or odd"),
+    });
+    if let Some(half) = half {
+        let mut places = 0..;
+        jobs.retain(|_| places.next().is_some_and(|place: usize| place % 2 == half));
+        println!("differential: every second case, {} of them", jobs.len());
+    }
+    // The floors below are for a run that nothing was left out of. (What `DIFF_WITHOUT` leaves to
+    // another job is not so much that one of them would miss it.)
+    let has_all = filter.is_empty() && half.is_none();
     let started = Instant::now();
     let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
     // A command stopped at the limit differs from everything it is
@@ -1069,7 +1181,9 @@ fn suite() {
     // run in which nothing differs because nothing was compared.
     if tally.passed == 0 && tally.failed.is_empty() {
         tally.failed.push(if tally.skipped.is_empty() {
-            format!("nothing was compared: no case's name holds {filter:?} (DIFF_FILTER)")
+            format!(
+                "nothing was compared: no case's name holds {filter:?} (DIFF_FILTER) and not {without:?} (DIFF_WITHOUT)"
+            )
         } else {
             format!(
                 "nothing was compared: all {} cases were skipped",
@@ -1124,15 +1238,14 @@ fn suite() {
     // what the filter left, and the budget sweep alone (DIFF_BUDGETS=only)
     // makes no run without a budget: neither has a floor.
     let floors = manifest().warmed;
-    let floored = !matches!(warmed, WarmedWay::Out | WarmedWay::SelfOnly)
-        && filter.is_empty()
-        && !only_budgets;
+    let floored =
+        !matches!(warmed, WarmedWay::Out | WarmedWay::SelfOnly) && has_all && !only_budgets;
     // The scripts left to warm themselves: every run of each was held to
     // the tree-walker, and the two counts have floors, for the reason the
     // warmed way's have: a script that never had itself compiled passes
     // every row on its bytecode.
     let self_floors = manifest().self_warmed;
-    let self_floored = alone && filter.is_empty() && !only_budgets;
+    let self_floored = alone && has_all && !only_budgets;
     let (left, made) = (tally.left_alone, tally.left_alone_made);
     for left in [left, made] {
         if left.compared != left.scripts * SELF_RUNS {
@@ -1223,6 +1336,11 @@ fn suite() {
                 "had a run that went on in it",
             ),
             (
+                tally.late_own.had_two,
+                late_floors.twice,
+                "had a run that a second build came to",
+            ),
+            (
                 tally.late_own.gave_up,
                 // A run tries its functions by the clock, and gives one up,
                 // where cig times its runs on this system: which came, on
@@ -1231,6 +1349,11 @@ fn suite() {
                 // found ([`warms_itself_here`]), and nowhere by a date.
                 if alone { late_floors.gave_up } else { 0 },
                 "had a run that gave a function up",
+            ),
+            (
+                tally.late_own.were_off,
+                if alone { late_floors.were_off } else { 0 },
+                "had a run whose machine code was all off for a while",
             ),
         ] {
             if count < floor {
@@ -1246,10 +1369,8 @@ fn suite() {
     // floor for each build that was asked for, counted as the warmed
     // way's are.
     let profile_floors = manifest().profiled;
-    let profiles_floored = !from_profiles.is_empty()
-        && filter.is_empty()
-        && !only_budgets
-        && warmed != WarmedWay::SelfOnly;
+    let profiles_floored =
+        !from_profiles.is_empty() && has_all && !only_budgets && warmed != WarmedWay::SelfOnly;
     // The runs of a program say what it closed: under `DIFF_WARMED=only` the
     // programs are built and none is run.
     let closing_floor = match warmed {
@@ -1314,6 +1435,10 @@ fn suite() {
             }
         }
     }
+    let on_the_fence = fenced::in_all(tally.passed + tally.failed.len());
+    if let Some((_, Some(wrong))) = &on_the_fence {
+        tally.failed.push(wrong.clone());
+    }
     let cherry = if warmed == WarmedWay::Out {
         String::new()
     } else {
@@ -1332,6 +1457,12 @@ fn suite() {
         tally.typed_loaded,
         tally.typed_native
     );
+    if let Some((said, _)) = on_the_fence {
+        println!("{said}");
+    }
+    if let Some(line) = alive::summary() {
+        println!("{line}");
+    }
     if left.scripts > 0 {
         println!(
             "  left to warm themselves: {} programs of bench/compute, {} runs held to the tree-walker; {} asked a compiler, {} warmed themselves{}, {} ran native code in their fifth run{}; {} had not decided by then, and {} of them went on both ways{}",
@@ -1371,15 +1502,21 @@ fn suite() {
             false => String::new(),
         };
         println!(
-            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, and {} runs gave a function up; of the suite's own scripts {} went on in it{} and {} gave one up{}",
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, {} gave a function up, and {} had all of it off for a while; of the suite's own scripts {} went on in it{}, {} got two builds{}, {} gave one up{} and {} had it off{}",
             tally.late.scripts,
             tally.late.came,
             tally.late.inside,
+            tally.late.twice,
             tally.late.given_up,
+            tally.late.off,
             tally.late_own.entered,
             floor_of(late_floors.entered),
+            tally.late_own.had_two,
+            floor_of(late_floors.twice),
             tally.late_own.gave_up,
             floor_of(late_floors.gave_up),
+            tally.late_own.were_off,
+            floor_of(late_floors.were_off),
         );
     }
     if !from_profiles.is_empty() {
@@ -1517,7 +1654,7 @@ fn suite() {
     // The budget sweep alone (DIFF_BUDGETS=only) is one row a script, and
     // only for scripts with a one-step real run.
     let floor = if only_budgets { 20 } else { 40 };
-    if filter.is_empty() && warmed != WarmedWay::SelfOnly {
+    if has_all && warmed != WarmedWay::SelfOnly {
         assert!(
             tally.passed >= floor,
             "only {} cases ran: did a glob come back empty?",
@@ -1574,10 +1711,24 @@ enum Job {
     BuiltinsRandom(u64),
     /// `DIFF_HELD_RANDOM`'s program of this seed.
     HeldRandom(u64),
+    /// `DIFF_LARGE_RANDOM`'s program of this seed.
+    LargeRandom(u64),
+    /// `DIFF_LENDERS_RANDOM`'s program of this seed.
+    LendersRandom(u64),
+    /// `DIFF_GRIDS_RANDOM`'s program of this seed.
+    GridsRandom(u64),
+    /// `DIFF_TREES_RANDOM`'s program of this seed.
+    TreesRandom(u64),
+    /// `DIFF_TURNING_RANDOM`'s program of this seed.
+    TurningRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
     MixedRandom(u64),
+    /// `DIFF_KEYED_RANDOM`'s program of this seed.
+    KeyedRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
     WrappedRandom(u64),
+    /// `DIFF_LOOPED_RANDOM`'s program of this seed.
+    LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
@@ -1650,6 +1801,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = fields::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::KeyedRandom(seed) => {
+            let family = ("program of keys", keyed::random_case as MakeCase);
+            let stmts = keyed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::BuiltinsRandom(seed) => {
             let family = (
                 "program of builtins as values",
@@ -1663,6 +1819,34 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = held::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::LargeRandom(seed) => {
+            let family = ("program of large lists", large::random_case as MakeCase);
+            let stmts = large::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::LendersRandom(seed) => {
+            let family = ("program of lenders", lenders::random_case as MakeCase);
+            let stmts = lenders::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::GridsRandom(seed) => {
+            let family = ("program over tables", grids::random_case as MakeCase);
+            let stmts = grids::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::TreesRandom(seed) => {
+            let family = ("program of trees", trees::random_case as MakeCase);
+            let stmts = trees::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::TurningRandom(seed) => {
+            let family = (
+                "program of functions with a loop",
+                turning::random_case as MakeCase,
+            );
+            let stmts = turning::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
@@ -1671,6 +1855,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::WrappedRandom(seed) => {
             let family = ("wrapped program", wrapped::random_case as MakeCase);
             let stmts = wrapped::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::LoopedRandom(seed) => {
+            let family = ("program in a loop", looped::random_case as MakeCase);
+            let stmts = looped::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::TypedRandom(seed) => {
@@ -2021,6 +2210,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         for (k, v) in &case.env {
             c.env(k, v);
         }
+        fenced::counts(c);
     };
     // The warmed way (DIFF_WARMED). `warm` is `cig cherry warm` of the
     // script, in the home a `lay_out` has just emptied, with `--verbose`:
@@ -2452,14 +2642,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             },
         )
     }));
-    // How many lists, maps and scopes a run left behind, in a build that counts
-    // them (`--features count-values`). A value that machine code counts once
-    // too often is never freed, and nothing a script prints says so.
-    let left_at = sb.path().join("left-alive");
-    let left_alive = || -> Option<i64> {
-        let text = std::fs::read_to_string(&left_at).ok()?;
-        text.trim().parse().ok()
-    };
+    // How many values a run had and left, in a build that counts them.
+    let counts = alive::Counts::under(sb.path());
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -2473,7 +2657,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     _ => lay_out(),
                 }
                 let home = sb.path().join("home");
-                let (mut outs, mut left) = (Vec::new(), Vec::new());
+                let (mut outs, mut alive) = (Vec::new(), Vec::new());
                 let mut order: Vec<String> = Vec::new();
                 for step in &r.steps {
                     let program = match other {
@@ -2499,14 +2683,13 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                     c.arg("--").args(&step.args);
-                    let _ = std::fs::remove_file(&left_at);
-                    c.env("CIG_INTERNAL_LIVE", &left_at);
+                    counts.ask(&mut c);
                     outs.push(match other {
                         Some(Way::Warmed { by, start, .. }) => start(*by, &mut c),
                         Some(Way::Program(at)) if asked(at) => run_asked(&mut c, at),
                         _ => run(&mut c),
                     });
-                    left.push(left_alive());
+                    alive.push(counts.said());
                     // The runs this step made, after the earlier steps':
                     // two runs in one millisecond still line up the same
                     // on both sides.
@@ -2521,7 +2704,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     tree: tree(&work),
                     journals: journals(&home, &order),
                     engines: engines(&home, &order),
-                    left,
+                    alive,
                 }
             };
             let Side {
@@ -2551,8 +2734,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     continue;
                 }
             }
-            // What the bytecode leaves behind, which the stage b program is.
-            let mut by_bytecode: Option<Vec<Option<i64>>> = None;
+            // What the bytecode had and left, which the stage b program is.
+            let mut by_bytecode: Option<Vec<Option<alive::Alive>>> = None;
             for (stage, other) in &ways {
                 let warmed = matches!(other, Way::Warmed { .. });
                 let name = match *stage {
@@ -2565,7 +2748,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                     tree: tb,
                     journals: jb,
                     engines: eb,
-                    left,
+                    alive,
                 } = side(Some(other));
                 // A program shows its check's warnings when it is compiled,
                 // so the interpreter's are left out for it. A warmed run is
@@ -2593,12 +2776,14 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 let engines_right = ea.iter().all(|e| e == "tree") && eb.iter().all(|e| e == want);
                 same &= engines_right;
                 if *stage == "b" {
-                    by_bytecode = Some(left.clone());
+                    by_bytecode = Some(alive.clone());
                 }
-                let lost = by_bytecode
-                    .as_ref()
-                    .filter(|kept| want == "vm" && **kept != left);
-                same &= lost.is_none();
+                let of_the_bytecode = by_bytecode.iter().flatten().filter(|_| want == "vm");
+                let each = alive.iter().zip(of_the_bytecode);
+                let kept: Vec<String> = each
+                    .filter_map(|(its, bytecode)| alive::wrong(*its, *bytecode))
+                    .collect();
+                same &= kept.is_empty();
                 // The .out files are written with Unix paths (CigScript's own
                 // tests skip the path-printing ones on Windows too).
                 if let Some(want) = case
@@ -2629,10 +2814,8 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                             "the records name the wrong engine: the interpreter's say {ea:?} (tree is right), the other side's {eb:?} ({want} is right)\n"
                         );
                     }
-                    if let Some(kept) = lost {
-                        s += &format!(
-                            "it leaves {left:?} lists, maps and scopes behind, and the bytecode {kept:?}\n"
-                        );
+                    for why in &kept {
+                        s += &format!("{why}\n");
                     }
                     if s.is_empty() {
                         s = "stdout differs from the .out file".to_string();
@@ -2730,8 +2913,8 @@ struct Side {
     tree: String,
     journals: String,
     engines: Vec<String>,
-    /// How many values each left behind, where that is counted.
-    left: Vec<Option<i64>>,
+    /// How many values each had and left behind, where that is counted.
+    alive: Vec<Option<alive::Alive>>,
 }
 
 /// The other side of a row: what is held to the reference's `cig run`.
@@ -2778,6 +2961,8 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
                 ("every-audited", "c (a body for every function, audited)")
             }
             "every" => ("every", "c (a body for every function)"),
+            "loops" if profiled::audits() => ("loops-audited", "c (the plan's bodies, audited)"),
+            "loops" => ("loops", "c (the plan's bodies)"),
             "every-promoted" => (
                 "every-promoted",
                 "c (every body, one instruction at a time)",
@@ -2788,7 +2973,7 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             other => {
                 panic!(
                     "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
-                     every-checked or none"
+                     every-checked, loops or none"
                 )
             }
         })
@@ -2829,7 +3014,8 @@ struct FromProfiles {
 /// the reference runs it, so that the steps after it find what it left,
 /// and records nothing: `cig light` has no recording. The records are
 /// joined, a site's sets by OR, as profiles of one module join
-/// (`Profile::merge`). `None` when no step of the case can be recorded.
+/// (`Profile::merge`). `None` when no step of the case can be recorded, or a run
+/// asked for more memory than there is.
 ///
 /// `Err` when a run that was asked for a profile left none that reads,
 /// with what the run said.
@@ -2869,8 +3055,13 @@ fn the_profile_of(
                     "cig __feedback --profile {mode} {script_name} -- {:?}",
                     step.args
                 );
-                let bytes = std::fs::read(at)
-                    .map_err(|e| format!("{asked} left no profile ({e}): {out:?}"))?;
+                let bytes = match std::fs::read(at) {
+                    Ok(bytes) => bytes,
+                    // A generated program may double a text in each turn of a loop. No machine
+                    // has the memory for that, and there is no run to compare with.
+                    Err(_) if out.stderr.contains("memory allocation of") => return Ok(None),
+                    Err(e) => return Err(format!("{asked} left no profile ({e}): {out:?}")),
+                };
                 let one = Profile::from_bytes(&bytes).map_err(|refused| {
                     format!("{asked} left a profile that does not read: {refused}")
                 })?;
@@ -4136,6 +4327,11 @@ struct NativeLine {
     unit: Unit,
     /// The functions the run's trials gave up.
     given_up: u64,
+    /// The builds that came while it ran, where that's more than one, which it says
+    /// then alone; else 0.
+    builds: u64,
+    /// How often all of its machine code was off at once.
+    offs: u64,
 }
 
 /// `unit` in a stats line.
@@ -4155,7 +4351,7 @@ enum Unit {
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
     let (mut refused, mut entries, mut unit) = (None, None, None);
-    let mut given_up = 0;
+    let (mut given_up, mut builds, mut offs) = (0, 0, 0);
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -4172,6 +4368,8 @@ fn native_line(line: &str) -> Option<NativeLine> {
             "refused" => refused = Some(value.parse::<u64>().ok()?),
             "entries" => entries = Some(value.parse::<u64>().ok()?),
             "given_up" => given_up = value.parse::<u64>().ok()?,
+            "builds" => builds = value.parse::<u64>().ok()?,
+            "off" => offs = value.parse::<u64>().ok()?,
             "unit" => {
                 unit = Some(match value {
                     "yes" => Unit::Ran,
@@ -4192,6 +4390,8 @@ fn native_line(line: &str) -> Option<NativeLine> {
         refused: refused?,
         unit: unit?,
         given_up,
+        builds,
+        offs,
     })
 }
 
@@ -4304,8 +4504,10 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_TYPED_RANDOM`, `DIFF_NESTED_RANDOM`, `DIFF_CALLED_RANDOM`,
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
-/// `DIFF_HELD_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`) and not one of the
-/// suite's own scripts.
+/// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
+/// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_LOOPED_RANDOM`) and not one of the suite's
+/// own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4319,8 +4521,15 @@ fn generated(case: &Case) -> bool {
         "fields-random/",
         "builtins-random/",
         "held-random/",
+        "large-random/",
+        "lenders-random/",
+        "grids-random/",
+        "trees-random/",
+        "turning-random/",
         "mixed-random/",
         "wrapped-random/",
+        "keyed-random/",
+        "looped-random/",
     ]
     .iter()
     .any(|kind| case.script.starts_with(kind))
@@ -5477,11 +5686,13 @@ fn knows_what_warm_says() {
             refused: 0,
             unit: Unit::NotAsked,
             given_up: 0,
+            builds: 0,
+            offs: 0,
         })
     );
     assert_eq!(
         native_line(
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3 off=4"
         ),
         Some(NativeLine {
             attached: 1,
@@ -5490,6 +5701,8 @@ fn knows_what_warm_says() {
             refused: 0,
             unit: Unit::Ran,
             given_up: 2,
+            builds: 3,
+            offs: 4,
         })
     );
     assert_eq!(
@@ -5501,6 +5714,8 @@ fn knows_what_warm_says() {
             refused: 3,
             unit: Unit::Refused,
             given_up: 0,
+            builds: 0,
+            offs: 0,
         })
     );
     for line in [

@@ -500,7 +500,14 @@ impl Making<'_> {
         match self.random.percent(60) {
             true => {
                 let n = self.random.below((long / bytes) as usize) as i32;
-                (at, part.start + n * bytes)
+                let (mut at, mut on) = (at, part.start + n * bytes);
+                // Sometimes by a sum or two.
+                while self.random.percent(30) {
+                    let some = 8 * self.random.below(12) as i32 - 32;
+                    at = self.ins().iadd_imm_s(at, i64::from(some));
+                    on -= some;
+                }
+                (at, on)
             }
             false => {
                 let n = self.value(I64);

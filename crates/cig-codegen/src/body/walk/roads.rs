@@ -6,8 +6,26 @@
 use super::*;
 
 impl Walk<'_> {
+    /// Where a block begins: the plan's blocks, but for those that only the one before
+    /// goes on to and nobody enters. The steps of such a one are taken with the first's,
+    /// so that a straight way asks for its steps once.
+    fn leaders(&self) -> Vec<u32> {
+        let (flow, plan) = (&self.g.flow, &self.g.plan);
+        let is_native = |pc: u32| matches!(plan.how(pc), How::Native);
+        let begins = |pc: &u32| {
+            let before = flow.pcs.partition_point(|x| x < pc).checked_sub(1);
+            let before = before.and_then(|at| flow.pcs.get(at));
+            flow.leaders.binary_search(pc).is_ok()
+                || plan.resumes.contains(pc)
+                || !is_native(*pc)
+                || before.is_none_or(|before| !is_native(*before))
+        };
+        plan.leaders.iter().copied().filter(begins).collect()
+    }
+
     pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
-        let leaders = self.g.plan.leaders.clone();
+        let leaders = self.leaders();
+        self.pays(&leaders);
         for (i, from) in leaders.iter().enumerate() {
             if self.is_too_long(b) {
                 return Err(TOO_LONG.to_string());
@@ -28,7 +46,56 @@ impl Walk<'_> {
                 self.rest(b, pc, to)?;
             }
             self.is_aside = false;
+            // The loops that end here and have a second version are walked through again.
+            let next = to.unwrap_or(u32::MAX);
+            for pc in std::mem::take(&mut self.again) {
+                match self.loop_end(pc) <= next {
+                    true => self.turns_again(b, pc, &leaders)?,
+                    false => self.again.push(pc),
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// The second version of the loop at `pc`, block by block. Whoever goes aside in the first one
+    /// comes here at the end of that turn and stays until the loop ends. It takes whatever
+    /// comes, like all code aside, but it's no code that seldom runs: once somebody is here, he may
+    /// be for long. So it lies behind the code that runs, and is made like it.
+    fn turns_again(&mut self, b: &mut Builder, pc: u32, leaders: &[u32]) -> Made<()> {
+        let end = self.loop_end(pc);
+        let head = self
+            .again_heads
+            .remove(&pc)
+            .ok_or("a loop with no second head")?;
+        b.lays_apart(true);
+        (self.is_aside, self.turning) = (true, Some((pc, end)));
+        b.switch_to_block(head.block);
+        self.stand_at(b, &head);
+        self.read_anew(b);
+        self.again_heads.insert(pc, head);
+        let own = leaders
+            .iter()
+            .enumerate()
+            .filter(|(_, from)| (pc..end).contains(from));
+        for (i, from) in own {
+            let to = leaders.get(i + 1).copied();
+            self.from = *from;
+            if *from != pc {
+                let Some(ways) = self.again_ways.remove(from) else {
+                    continue;
+                };
+                self.come_together(b, *from, ways)?;
+            }
+            self.filled = false;
+            self.block(b, *from, to)?;
+            while let Some(at) = self.asides.keys().next().copied() {
+                self.filled = true;
+                self.rest(b, at, to)?;
+            }
+        }
+        (self.is_aside, self.turning) = (false, None);
+        b.lays_apart(false);
         Ok(())
     }
 
@@ -54,7 +121,7 @@ impl Walk<'_> {
             }
             How::Stretch => self.stretch(b, from, self.g.plan.stretch_end(from)),
             How::Native => {
-                self.take_steps(b, from, to);
+                self.take_steps(b, from);
                 self.rest(b, from, to)
             }
         }
@@ -81,6 +148,9 @@ impl Walk<'_> {
             if self.filled || Some(pc) == to {
                 break;
             }
+            if pc != self.from && self.g.plan.leaders.binary_search(&pc).is_ok() {
+                self.audit(b, pc);
+            }
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
@@ -98,7 +168,7 @@ impl Walk<'_> {
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
     pub(super) fn ends(b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -107,6 +177,7 @@ impl Walk<'_> {
             picture: self.picture.clone(),
             unseen: self.unseen,
             aside: self.is_aside,
+            short: (self.g.one).is_some_and(|one| one.is_back_from_a_short_way(self.here)),
         }
     }
 
@@ -140,7 +211,7 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -154,22 +225,97 @@ impl Walk<'_> {
         d.ok_or_else(|| format!("nothing at pc {pc}"))
     }
 
-    /// The steps of all instructions from `from` to the next block are taken
-    /// here, if there are so many.
-    fn take_steps(&mut self, b: &mut Builder, from: u32, to: Option<u32>) {
-        let to = to.unwrap_or(self.g.code.len() as u32);
-        let all = self.g.code.iter().flatten();
-        let own = all.filter(|d| (from..to).contains(&d.pc) && d.op == Op::STEPS);
-        let n: i64 = own.map(|d| i64::from(d.b_u)).sum();
-        if n == 0 {
-            return;
+    /// Whether `pc` is in a block that hardly any run comes to.
+    pub(super) fn is_seldom(&self, pc: u32) -> bool {
+        self.seldom
+            .iter()
+            .any(|(from, to)| (*from..*to).contains(&pc))
+    }
+
+    /// Which steps each block takes ([`ahead`]).
+    fn pays(&mut self, leaders: &[u32]) {
+        let (flow, plan) = (self.g.flow, self.g.plan);
+        let mut parts = BTreeMap::new();
+        for (i, from) in leaders.iter().enumerate() {
+            let runs = plan.how(*from) == How::Native;
+            let code = self.g.code.get(*from as usize..).unwrap_or_default();
+            let to = leaders.get(i + 1).copied().unwrap_or(u32::MAX);
+            let own = code.iter().flatten().take_while(|d| d.pc < to && runs);
+            let last = own.clone().last();
+            let spent = own.clone().fold(false, |spent, d| match d.op {
+                Op::STEPS => false,
+                _ => spent || !self.g.flow.is_nothing(d) && may_run_others(self.g.f, d),
+            });
+            let steps = own.filter(|d| d.op == Op::STEPS);
+            let goes = last.and_then(|d| flow.succs.get(&d.pc));
+            let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(from));
+            let is_seldom = |one: &Spliced| one.is_seldom(*from);
+            let part = ahead::Part {
+                own: steps.map(|d| i64::from(d.b_u)).sum(),
+                to: goes.cloned().unwrap_or_default(),
+                is_bare: !runs
+                    || *from == 0
+                    || plan.resumes.contains(from)
+                    || flow.loop_heads.contains(from),
+                is_seldom: self.lost.contains(from) || self.g.one.is_some_and(is_seldom),
+                is_spent: spent,
+                within: around.min_by_key(|(a, z)| z - a).copied(),
+            };
+            if part.is_seldom {
+                self.seldom.push((*from, to));
+            }
+            parts.insert(*from, part);
         }
+        let all = ahead::ahead(&parts).into_iter();
+        let all = all.map(|(pc, of)| {
+            let own = parts.get(&pc).map_or(0, |part| part.own);
+            (pc, (of.begins, own + of.ends - of.begins))
+        });
+        self.paid = all.collect();
+    }
+
+    /// The steps that the block at `from` takes, if there are so many.
+    fn take_steps(&mut self, b: &mut Builder, from: u32) {
+        let n = self.paid.get(&from).map_or(0, |(_, takes)| *takes);
+        if n != 0 {
+            self.takes(b, n, from);
+        }
+    }
+
+    /// `n` steps more are ahead, or the body leaves at `pc` where there aren't so many.
+    fn takes(&mut self, b: &mut Builder, n: i64, pc: u32) {
         let left = b.use_var(self.steps);
         let less = b.ins().iadd_imm_s(left, -n);
         let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
-        self.leave_if(b, short, from, false);
+        self.hand_over_if(b, short, pc);
         b.def_var(self.steps, less);
-        self.picture.ahead = n;
+        self.picture.ahead += n;
+    }
+
+    /// `block` is on the way to `to`, where so many steps are ahead as there are for whoever
+    /// comes there. What comes behind `block` then.
+    fn brings_steps(&mut self, b: &mut Builder, to: u32, block: Block) -> Block {
+        let wants = self.paid.get(&to).map_or(0, |(begins, _)| *begins);
+        let more = wants - self.picture.ahead;
+        if more == 0 {
+            return block;
+        }
+        b.switch_to_block(block);
+        match more > 0 {
+            true => self.takes(b, more, to),
+            false => {
+                let left = b.use_var(self.steps);
+                let left = b.ins().iadd_imm_s(left, -more);
+                b.def_var(self.steps, left);
+                self.picture.ahead = wants;
+            }
+        }
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().jump(on, &[]);
+        on
     }
 
     /// On to `to` from here.
@@ -207,11 +353,33 @@ impl Walk<'_> {
             return Ok(());
         }
         let was = self.picture.clone();
-        self.picture.ahead = 0;
-        if let Some(head) = self.heads.remove(&to) {
+        let is_within = |(from, end): (u32, u32)| (from..end).contains(&to);
+        let stays = self.turning.is_none_or(is_within);
+        let block = match stays {
+            true => block,
+            // Behind a loop's second version nobody is in a loop any more that may take long.
+            false => {
+                let out = b.create_block();
+                b.set_cold_block(out);
+                b.switch_to_block(block);
+                b.ins().jump(out, &[]);
+                out
+            }
+        };
+        let block = self.brings_steps(b, to, block);
+        // Whoever has gone aside in a loop with a second version goes on in that one.
+        let again = match self.is_aside {
+            true => self.again_heads.remove(&to),
+            false => None,
+        };
+        let is_again = again.is_some();
+        if let Some(head) = again.or_else(|| self.heads.remove(&to)) {
             b.switch_to_block(block);
-            self.fit(b, to, &head)?;
-            self.heads.insert(to, head);
+            self.fit(b, to, &head, true)?;
+            match is_again {
+                true => self.again_heads.insert(to, head),
+                false => self.heads.insert(to, head),
+            };
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
         } else {
@@ -219,6 +387,7 @@ impl Walk<'_> {
             // knowing what it knows. A loop has one version.
             let way = self.way(block);
             let ways = match self.is_aside && !self.g.flow.loop_heads.contains(&to) {
+                true if stays && self.turning.is_some() => &mut self.again_ways,
                 true => &mut self.seconds,
                 false => &mut self.ways,
             };
@@ -251,12 +420,23 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
         self.read_anew(b);
         self.heads.insert(pc, head);
+        if self.g.seen.is_some_and(|seen| seen.bets.contains(&pc)) {
+            // Its second version's head is made of what is known here. So what no turn changes is
+            // in the same variables for both, and nobody has to bring it there.
+            let way = self.way(b.current_block().ok_or("no block is filled")?);
+            self.is_general = true;
+            let head = self.meet(b, pc, &[way], true);
+            self.is_general = false;
+            b.set_block_apart(head.block);
+            self.again_heads.insert(pc, head);
+            self.again.push(pc);
+        }
         Ok(true)
     }
 
@@ -275,16 +455,18 @@ impl Walk<'_> {
             regs,
             maps: Vec::new(),
             lists: Vec::new(),
+            items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
+            numbers: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
+            ahead: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
-            nest: Nest {
-                is: None,
-                said: true,
-            },
+            empty: BTreeSet::new(),
+            called: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);

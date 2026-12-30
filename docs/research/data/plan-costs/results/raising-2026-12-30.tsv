@@ -1,0 +1,12 @@
+loop	cycles_plan	cycles_every	cycles_none	instructions_plan	instructions_every	instructions_none	same
+nothing raised, ints	13.6	12.7	35.3	44.0	52.0	216.0	yes
+raised in the loop, ints	236.0	288.9	195.2	1361.9	1758.2	1111.2	yes
+raised in one turn of ten, ints	50.1	51.1	68.0	222.7	229.6	354.4	yes
+coughed in the loop, ints	231.8	310.7	226.0	1233.9	1827.2	1234.2	yes
+coughed behind a test, ints	281.7	322.0	230.9	1550.0	1864.3	1287.4	yes
+raised by the runtime, ints	356.2	338.6	317.2	2016.8	2014.4	1799.5	yes
+raised by who is called, ints	351.1	398.3	273.6	2032.5	2390.4	1612.5	yes
+raised by who is called, in one turn of ten, ints	61.7	63.3	150.9	282.2	297.2	850.4	yes
+coughed by who is called, ints	298.4	419.0	295.4	1681.1	2406.5	1681.4	yes
+caught by who is called, ints	391.4	466.0	287.2	2283.6	3029.3	1728.3	yes
+a loop in a catch, ints	442.5	333.6	637.0	2747.4	2162.1	3755.6	yes
