@@ -290,6 +290,11 @@ impl Reach {
         self.calls.get(&(func, pc)).map_or(&[], Vec::as_slice)
     }
 
+    /// All that [`Reach::at`] says.
+    pub(crate) fn callees(&self) -> impl Iterator<Item = ((u32, u32), &[u32])> + '_ {
+        self.calls.iter().map(|(place, to)| (*place, to.as_slice()))
+    }
+
     /// The calls by a name that the runtime has a method under, and that go to a function which
     /// a map has under it, by the function each is in and its pc. The program puts one there,
     /// and what the call is on is always a map: as far as the program says, or in each run of
@@ -1140,6 +1145,8 @@ impl<'f> Roads<'f> {
         // text it holds.
         let mut now: BTreeMap<u32, Place> = BTreeMap::new();
         let mut texts: BTreeMap<u32, &'f str> = BTreeMap::new();
+        // The `try`s that the code is in, and how many it has come to.
+        let (mut open, mut begun): (Vec<usize>, usize) = (Vec::new(), 0);
         // The registers that a function made so far has captured. Before that
         // they held other things, which it never sees.
         let mut shared: BTreeSet<u32> = BTreeSet::new();
@@ -1158,6 +1165,12 @@ impl<'f> Roads<'f> {
                 ways.ends.insert(block, std::mem::take(&mut now));
                 texts.clear();
                 block = d.pc;
+            }
+            open.retain(|at| ways.tries.get(*at).is_some_and(|tried| tried.to > d.pc));
+            while let Some(tried) = ways.tries.get_mut(begun).filter(|tried| tried.from <= d.pc) {
+                tried.begins = (block, now.clone());
+                open.push(begun);
+                begun += 1;
             }
             // What it reads that the block has not written lies where the ways to
             // the block come together.
@@ -1463,6 +1476,11 @@ impl<'f> Roads<'f> {
                 }
                 now.insert(r, place);
                 texts.remove(&r);
+                for at in &open {
+                    if let Some(tried) = ways.tries.get_mut(*at) {
+                        tried.writes.entry(r).or_default().push(place);
+                    }
+                }
             }
             if let (Op::LOADK, Some(Constant::Str(name))) = (d.op, f.constants.get(d.b_u as usize))
             {
@@ -1505,9 +1523,23 @@ impl<'f> Roads<'f> {
             for from in from {
                 let place = match from {
                     // Whatever somebody has coughed, or a map of the interpreter's.
-                    From::Error(caught) if caught == r => self.of_kind(Kinds::ANY),
-                    // An error may come from anywhere in what it handles.
-                    From::Error(_) => self.register(func, r),
+                    From::Try(_, caught) if caught == r => self.of_kind(Kinds::ANY),
+                    // An error may come from anywhere in what it handles: it finds what was
+                    // there where that begins, or was written since.
+                    From::Try(at, _) => {
+                        let Some(tried) = ways.tries.get_mut(at) else {
+                            continue;
+                        };
+                        let (block, held) = (tried.begins.0, tried.begins.1.get(&r).copied());
+                        for place in tried.writes.remove(&r).unwrap_or_default() {
+                            self.road(place, to);
+                        }
+                        match held {
+                            Some(place) => place,
+                            None => self.at_the_start_of(block, r, ways),
+                        }
+                    }
+                    From::Finally => self.register(func, r),
                     From::Block(block) => {
                         let written = ways.ends.get(&block).and_then(|now| now.get(&r));
                         match written.copied() {
@@ -1886,8 +1918,22 @@ fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
 enum From {
     /// The end of the block that begins at this pc.
     Block(u32),
-    /// Somewhere inside a `try`: an error, which the interpreter puts into this register.
-    Error(u32),
+    /// Somewhere inside the `try` that is so many in [`Ways::tries`]: an error, which the
+    /// interpreter puts into this register.
+    Try(usize, u32),
+    /// Somewhere inside a `try` or its catch: whoever comes into its `finally`.
+    Finally,
+}
+
+/// What an error finds in the registers that was raised in a `try`.
+struct Tried {
+    /// The pcs that the `try` is from and to.
+    from: u32,
+    to: u32,
+    /// What was written since the block began that it begins in, and where that block is.
+    begins: (u32, BTreeMap<u32, Place>),
+    /// What it writes into each register.
+    writes: BTreeMap<u32, Vec<Place>>,
 }
 
 /// The ways through a function's code, and what the registers hold on them.
@@ -1902,11 +1948,15 @@ struct Ways {
     starts: BTreeMap<(u32, u32), Place>,
     /// The ones of those that no road leads to yet.
     left: Vec<(u32, u32)>,
+    /// Each `try` that has a catch, in the order that they begin in.
+    tries: Vec<Tried>,
 }
 
 impl Ways {
     fn of(part: Part<'_>) -> Ways {
-        let handlers: Vec<HandlerFlow> = part.f.handlers.iter().map(HandlerFlow::of).collect();
+        let handlers = part.f.handlers.iter().map(HandlerFlow::of);
+        let mut handlers: Vec<HandlerFlow> = handlers.collect();
+        handlers.sort_by_key(|h| (h.pc_start, std::cmp::Reverse(h.pc_end)));
         let code = part.code.iter().flatten();
         let code = code.map(|d| (d.pc, d.pc + d.width, flow::successors(d, &handlers)));
         let code: Vec<(u32, u32, Vec<u32>)> = code.collect();
@@ -1918,10 +1968,23 @@ impl Ways {
                 come_from.entry(*pc).or_default();
             }
         }
+        let mut tries = Vec::new();
         for h in &handlers {
-            let entries = [(h.handler_pc, h.catch_reg), (h.finally_pc, RESERVED_U32)];
-            for (pc, caught) in entries.into_iter().filter(|(pc, _)| *pc != RESERVED_U32) {
-                come_from.entry(pc).or_default().push(From::Error(caught));
+            if h.finally_pc != RESERVED_U32 {
+                come_from
+                    .entry(h.finally_pc)
+                    .or_default()
+                    .push(From::Finally);
+            }
+            if h.handler_pc != h.finally_pc {
+                let from = From::Try(tries.len(), h.catch_reg);
+                come_from.entry(h.handler_pc).or_default().push(from);
+                tries.push(Tried {
+                    from: h.pc_start,
+                    to: h.pc_end,
+                    begins: (0, BTreeMap::new()),
+                    writes: BTreeMap::new(),
+                });
             }
         }
         let mut block = 0;
@@ -1937,6 +2000,7 @@ impl Ways {
         }
         Ways {
             come_from,
+            tries,
             ..Ways::default()
         }
     }
@@ -2147,6 +2211,40 @@ mod tests {
         }
         // What the `try` wrote and the catch didn't is known still.
         each_gives(&[(&caught("7"), "f(0)", "if")]);
+    }
+
+    #[test]
+    fn an_error_finds_what_was_there_where_its_try_began_and_what_that_wrote() {
+        // The place of `y` had a text and a list before.
+        let of = |inside: &str, behind: &str| {
+            format!(
+                "for i in 0..2 {{ stick a = \"a\"\n stick b = [a]\n x = b.len() }}\n  \
+                 roll y = 7\n  try {{ {inside} }} ashtray e {{ {behind} }}\n  snuff y"
+            )
+        };
+        for (inside, behind, kinds) in [
+            ("cough y", "x = 1", "i"),
+            ("y = null\n cough y", "x = 1", "ni"),
+            // In a `try` around it, and in one of its own.
+            (
+                "try { y = 1.5\n cough y } ashtray e { y = true\n cough y }",
+                "x = 1",
+                "bif",
+            ),
+            (
+                "try { y = 1.5\n cough y } ashtray e { x = 2 }\n cough y",
+                "x = 1",
+                "if",
+            ),
+            // In a loop, whose head it comes to again.
+            (
+                "for i in 0..3 { y = x < i\n if y { cough y } }",
+                "y = 1.5",
+                "bif",
+            ),
+        ] {
+            each_gives(&[(&of(inside, behind), "f(0)", kinds)]);
+        }
     }
 
     #[test]

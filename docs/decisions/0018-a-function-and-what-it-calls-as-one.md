@@ -34,11 +34,25 @@ A call copies its arguments. For a list, a map or a text that is a count up and 
 
 The runtime knows nothing of it. For the one instruction it runs in its quick way, the argument's register shows the caller's value: the same bits, counted by the caller's register alone, there while the runtime reads them and gone right after. For whatever may end the frame (an instruction the interpreter runs, a stop in the middle) the register gets a real copy first.
 
+A register that carries a cell lends nothing: a variable that a function shares with one inside it, and so the name of a function that names itself. What is lent is read in its register's place, and there lies something older than what the cell has. The `mov` out of the cell stays, and is machine code.
+
 What a call gives is handed over in the same spirit: the callee's register is moved from, not copied and freed.
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a burn, has no calls in place. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try` with a record, no burn, no cell. (One that makes functions can be in place since 2026-12-26: section 7. One with a `try` since 2026-12-30: section 8. One with a loop since then, too: section 9.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that has a burn has no calls in place, nor has one where a call ends a cell of the function's own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9): the runtime ends it where it makes a frame. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+
+**A call of itself that stays a call has the function's short way in front of it** (2026-12-30). `if disks == 1 { .. } else { .. }`: half of the calls of a tree or more end at once, and each of these was a whole call. Where a function begins with a test of its arguments, calls itself twice or more on one side of that and is soon at its end on the other, a question asks in the caller what the test asks. Where the arguments take the short way its instructions are there, up to 24 of them with those in front of the test. Where they don't, the call is made as if nobody had asked.
+
+- The question looks at arguments alone, and at numbers that stand there for good. So whatever the function does in front of its test it does once, on either way.
+- A function with a `try` has none: an error on the short way would be for a catch that isn't there.
+- The short ways have a sum of their own, 300 instructions with what they call. So they take no room from what is in place without them.
+- It is no part of the call: machine code that leaves at one stands in front of that, and the interpreter makes it.
+- The short way counts its own steps, and is a call in place to the runtime like any other. In place of the long side an instruction stands that leaves to the interpreter. Nobody comes to it who was asked before.
+- Only the function's own body has it. Whoever calls it from outside does so with a tree in front of it.
+- Behind the call the machine code goes on with what the call left, and the short way is made to fit that. So the call's own way doesn't pay for the other one.
+- The first level of such a function is in place already. So it depends on the height at which a tree is entered whether its leaves are calls. At the one height it is entered at, this wins nothing and costs 3 to 6%; at the other it saves 16 to 46% of a walk over a tree or of the discs of a tower. Which one a program gets is chance.
+- It takes no part of the depth that calls in place nest to, since otherwise what it calls would be calls again.
 
 ### 5. What the plan weighs
 
@@ -62,6 +76,76 @@ At first a function with another one declared in it stayed a call. Nothing in it
 One thing only a frame has: what the maker captured itself. A function that hands such a variable on to one it makes stays a call.
 
 `closures` makes a function in each of its 100,000 turns and calls it. Warmed, it takes 0.535 of the cycles and 0.510 of the instructions it took, since both calls are in the loop's machine code now. The seven other programs measured with it are where they were (0.99 to 1.01).
+
+### 8. A function with a `try` (2026-12-30)
+
+The VM keeps no record of a `try` in most functions (cig-script's decision 0038), so a frame of such a function is its registers and nothing beside them. It's written in place as any other.
+
+Its handlers come along. Each gets the pcs that its `try` has in the one function, the catch's too, and is one more in that function's table. The passes read this table as they read any function's. So what the catch reads is alive at each instruction in the `try`, an argument that was lent as well, and is in the frame wherever an error leaves the body.
+
+No machine code leads to the catch. An error leaves the body, the runtime makes the frames of the calls it's in and offers the error to them, the innermost first. Then the bytecode runs the catch and the rest of the function, and the caller up to the next place where it can enter its body. For the caller's body the error counts as a failed guess, like one that a `try` of its own takes: a loop in which a call raises in every turn is given up.
+
+A function that the VM keeps records for takes none with a `try` in place: the interpreter would run each `try.enter` of it.
+
+| what the function does that a loop calls in each turn | instructions | cycles |
+|---|---:|---:|
+| `try { snuff i * 2 } ashtray e { snuff 0 }` | 0.30 | 0.48 |
+| `roll open = 1; try { snuff a + open } finally { open -= 1 }` | 0.26 | 0.28 |
+| `try { snuff odd(x) } ashtray { snuff 1 }`, and `odd` raises once in fifty calls | 0.65 | 0.72 |
+| the same, and `odd` raises each time | 0.95 | 0.93 |
+| `try { snuff a[i + 3] } ashtray { snuff 1 }`, and there is no such item | 0.96 | 0.97 |
+| an everyday script that reads records with errors in them | 0.87 | 0.91 |
+
+Machine instructions and cycles in builds as they ship, against the build in which each of these is a call. The other 74 programs measured (the kit's, `bench/compute`, the everyday ones and twelve of Are We Fast Yet) run the instructions they ran, within 0.1%.
+
+### 9. A function with a loop (2026-12-30)
+
+A frame says in how many loops its function is, and machine code said that at each `steps`. The runtime finds it by the place in the bytecode now (cig-script's decision 0018, section 2). So a frame of a function with a loop is its registers and nothing beside them, too.
+
+**It goes in place if it calls nobody and has 60 instructions at most.** What one with calls takes is its calls. In place of a call it would be there once more, with all that it calls. Counted over the twelve ports of Are We Fast Yet and 25 programs that compute, against no function with a loop in place:
+
+| in place | instructions of the ports, in the mean | their machine code | that of the 25 |
+|---|---:|---:|---:|
+| only the short way of one that calls itself (section 4) | 0.970 | 0.99 | 0.98 |
+| and each that calls nobody, up to 60 instructions | 0.951 | 1.04 | 0.98 |
+| the same up to 80 | 0.953 | 1.06 | 0.98 |
+| each up to 80, with what it calls | 0.957 | 1.39 | 1.13 |
+
+List takes 0.82 of the instructions, Sieve 0.96. Permute takes 0.71: it has a loop and calls itself, so it had no short way until now. With the calling ones in place its code was 3.3 times as large, and Json took 1.05.
+
+- **They have a sum of their own,** 150 instructions, as the short ways have.
+- **Nobody gets into such a loop from outside.** The VM enters a body at an instruction of its own function. When machine code is left in the middle of the loop, since a guess failed or since the run looks at what is due, the runtime makes the frame, and the function's own body goes on at the loop's next turn. So the function has a body where its loop pays, whoever has it in place.
+- **What waits goes before it begins.** Something older in a register's place goes when another value takes the place, and in front of a call at once: what is called may make something as large ([0038](0038-what-a-call-is-given-is-lent.md)). A function with a loop may do that in place as well (`Walk::makes_way_in_place`). One without makes a few small things at the most, so nobody asks there.
+
+### 10. A function that writes its caller's variables (2026-12-30)
+
+Most scripts are written so: a few variables at the top, functions that write them, and a loop at the top that calls those. The caller shares these variables, and has its calls in place where none of them ends a cell of its own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9). But a function that has captured something is called through a value, and only a profile said which one that is. Where there's none the program says it now, if one function alone can come to that call (`reach.rs`). In front of the function stands the question whether it is that one, so the program needn't be right.
+
+The function in place may write a variable while its caller still has what that held, or while it reads an argument that came from there. The variable itself lends nothing (section 3). What was read out of it is lent like what comes out of a map: whoever still reads that gets a holder before the variable has another value.
+
+**Nobody has counted these calls, so less goes in place of them.** A function that calls others has captured them, and with no profile it was a call itself until now. The program knows of nearly all of these calls whom they reach. With all that fits in place, three deep, Havlak of Are We Fast Yet took three times the work to compile and ran no faster, `json` ran 2% slower, and the machine code of cig-orchestrator's script grew by a quarter. So with no profile:
+
+- the function has 40 instructions at most, and not 80 ([0031](0031-larger-functions-are-written-in-place.md)). With 32 an everyday script that reads records ran 10% slower;
+- what it calls in its turn goes in only where every run of it comes to that call;
+- those together add 100 instructions to a function at most, and not 600. With none of them `cd` and a loop that makes functions ran 4 to 5% slower, and with 200 nothing ran faster.
+
+With these rules Havlak takes 2.3 times the work, `cd` 1.4, `json` 1.1, an everyday script 1.0 to 1.4 and cig-orchestrator's 1.2, whose machine code is 12% longer. Nothing that we measured runs slower but NBody, by 1.4% (it calls its step from a function in place, which writes what it hands over into the frame first).
+
+A profile has counted the calls that it speaks of, so none of this holds with one. And where a profile of runs has no record of a call it never came, and nothing goes in place, whatever the program says.
+
+| what the function does that a loop at the top calls in each turn | instructions | cycles |
+|---|---:|---:|
+| `last = t; snuff len(t)`, with texts | 0.09 | 0.08 |
+| `stick was = top; top = x; snuff was`, with lists | 0.10 | 0.08 |
+| `if x > most { most = x }` | 0.43 | 0.42 |
+| `open += 1; try { snuff a } finally { open -= 1 }` | 0.44 | 0.37 |
+| `count += i`, and the loop reads `count` and sets it back | 0.47 | 0.38 |
+| `if x % 3 == 0 { hits += 1; snuff true }; misses += 1; snuff false` | 0.51 | 0.45 |
+| `total += x; seen[x % 8] = total; snuff total` | 0.53 | 0.50 |
+| CD of Are We Fast Yet | 0.91 | 0.88 |
+| an everyday script that reads records with errors in them | 0.76 | 0.92 |
+
+Machine instructions and cycles in builds as they ship, against the build in which each of these is a call. The first two have the writes of texts and lists from [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9, in them: with the function in place and the write still the runtime's, they took 1.46 and 1.44 of the instructions.
 
 ## What it gives
 
@@ -109,6 +193,8 @@ Its 144 calls in place are nearly all in functions that a run of `help` does not
 - Native code that comes at any step of a run, and is left and gone back to after any number of steps: that is where a body meets a frame the bytecode left in the middle of a call.
 - The audited build looks at every register it takes for granted, at every place a store was left out, and at every view it kept. Both rules of section 6 come from it.
 - The one function is bytecode, so the VM runs it in the crate's own tests, beside the functions it was made from.
+- `tests/corpus/walk/a-function-with-a-loop-in-place.cig`, and `DIFF_TURNING_RANDOM`: random functions with a loop, in place and called. `tests/steps.rs` holds that a loop in place goes on as machine code when it was left.
+- `tests/corpus/walk/the-short-way-of-a-call.cig`: towers, permutations, trees, sums of halves, texts and Ackermann's function, whose calls end early, with errors on the short way and in the question.
 
 ## What would undo it
 

@@ -113,21 +113,15 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
+            self.makes_way_in_place(b, pc, to);
+        }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
             _ if self.g.flow.is_nothing(d) => {}
-            Op::STEPS => {
-                // A function in place has no loop, and the context has the
-                // function's own.
-                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
-                    self.picture.nest = Nest {
-                        is: Some(d.a),
-                        said: false,
-                    };
-                }
-                self.picture.ahead -= i64::from(d.b_u);
-            }
+            // In how many loops that is the runtime finds by itself.
+            Op::STEPS => self.picture.ahead -= i64::from(d.b_u),
             Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
             Op::LOADINT => {
                 let v = self.int(b, i64::from(d.b_s));
@@ -142,6 +136,8 @@ impl Walk<'_> {
                 self.gives(b, d, what);
                 self.is_lent(d.a, By::Always, None);
             }
+            Op::MOV if self.is_shared(d.b_u) => self.gets_shared(b, d),
+            Op::MOV if self.is_shared(d.a) => self.puts_shared(b, d)?,
             Op::MOV => {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
@@ -328,11 +324,12 @@ impl Walk<'_> {
                 self.call_method(b, d)?;
             }
             Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM | Op::CALLM_L if popped_from(self.g.f, d).is_some() => self.pop(b, d)?,
             Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,
-                None => self.by_the_runtime(b, d)?,
+                None => self.asks(b, d)?,
             },
         }
         Ok(())
