@@ -400,6 +400,14 @@ loop in it. And variables are shared: functions that read and write them stand b
 their declarations, are called here and there, and some of them are kept until the program
 is nearly over. No other mode writes either, and everyday scripts have both all the time.
 
+An **outlives random mode** (`DIFF_OUTLIVES_RANDOM=<seed>:<count>`) makes programs where a
+value outlives the place it came from. After `last = s` machine code counts nobody: `last`
+is lent what lies in the place of `s`. Then `s` gets something new, on one way through a
+turn and not on the other, and `last` alone has the old one. So these programs have texts,
+lists and maps that go from one variable to another, into lists and maps and out of them,
+and whatever they came from is written again on one way out of two. A freed value often
+still reads right, so the heap with a fence is where this mode finds the most.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out
