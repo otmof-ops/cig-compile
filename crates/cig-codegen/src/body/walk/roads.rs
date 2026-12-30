@@ -167,7 +167,7 @@ impl Walk<'_> {
         let left = b.use_var(self.steps);
         let less = b.ins().iadd_imm_s(left, -n);
         let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
-        self.leave_if(b, short, from, false);
+        self.hand_over_if(b, short, from);
         b.def_var(self.steps, less);
         self.picture.ahead = n;
     }

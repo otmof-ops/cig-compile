@@ -367,7 +367,7 @@ impl Walk<'_> {
         if ahead != 0 {
             let left = b.use_var(self.steps);
             let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
-            self.leave_if(b, short, next, false);
+            self.hand_over_if(b, short, next);
         }
         Ok(())
     }

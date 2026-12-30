@@ -1581,6 +1581,16 @@ struct Callees<'m> {
     reach: Option<crate::reach::Reach>,
     /// How many variables each function captures.
     captures: Vec<u32>,
+    /// Which functions only raise ([`only_raises`]).
+    raise: Vec<bool>,
+}
+
+/// Whether nothing comes back from a call of `f`: no `ret` is in it, nor a tail call. (A
+/// word that is no instruction may look like one. Then the function is taken to come
+/// back, which costs nothing but what knowing better would save.)
+fn only_raises(f: &BcFunction) -> bool {
+    let comes_back = |op| matches!(op, Some(Op::RET | Op::TAILCALL));
+    !f.instrs.iter().any(|i| comes_back(i.op()))
 }
 
 impl<'m> Callees<'m> {
@@ -1605,6 +1615,7 @@ impl<'m> Callees<'m> {
             together: None,
             reach: None,
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
+            raise: functions.iter().map(|f| only_raises(f)).collect(),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -1658,6 +1669,11 @@ impl<'m> Callees<'m> {
         flow: Flow,
     ) -> Flow {
         let mut flow = self.smalls.known_to(f, flow);
+        let raises = |func: &u32| self.raise.get(*func as usize) == Some(&true);
+        let callees = (0u32..).zip(&f.callees);
+        flow.raises = callees
+            .filter_map(|(k, func)| raises(func).then_some(k))
+            .collect();
         self.enters(f, &mut flow);
         if !self.weights.is_empty() && splice::takes_calls(f, code) {
             let callees = (0u32..).zip(&f.callees);
@@ -2226,6 +2242,7 @@ fn compile_one(
     // What the function's own instructions prove of its registers, where it
     // is compiled with others.
     let own_types = one.is_some().then(|| own.types.clone());
+    let is_quiet = flow.quiet.is_some();
     let (f, flow, laid) = match &one {
         None => (f, flow, own),
         Some(one) => {
@@ -2235,6 +2252,9 @@ fn compile_one(
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
             callees.enters(&one.f, &mut flow);
             flow.captured = one.captured().to_vec();
+            // The VM asks it of the function alone, and by that the plan has said already who
+            // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
+            flow.quiet = flow.quiet.filter(|_| is_quiet);
             flow_of_one = flow;
             let laid = lay_out_in_place(one, &flow_of_one, &own, func, callees, records, mode)?;
             (&one.f, &flow_of_one, laid)
@@ -6285,6 +6305,7 @@ impl Emit<'_> {
         }
         match d.op {
             Op::NOP => Ok(()),
+            _ if self.flow.is_nothing(d) => Ok(()),
             Op::JMP | Op::LOOP => {
                 let t = flow::target_of(d).ok_or("a jump before the function")?;
                 self.go(b, pc, t)
@@ -7593,7 +7614,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// that a body fills, and takes the last holder of one back. From interface 15 on a
 /// function that returns leaves nothing in its registers, and a body looks at none of
 /// its own when it is entered. From interface 16 on a call hands over its first
-/// arguments and its result in registers of the machine's.
+/// arguments and its result in registers of the machine's. And the runtime finds the
+/// `try` that takes an error by where that was raised, so a body opens and closes none
+/// for it ([`Flow::is_nothing`]).
 const _: () = assert!(cig_native::INTERFACE == 16);
 
 /// Whether an instruction the runtime runs may add to a list or a map
@@ -7707,6 +7730,9 @@ fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
 /// gives up a body whose guesses keep failing, so a wrong estimate
 /// costs microseconds, where a guess not taken costs the loop.
 fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
+    if flow.is_nothing(d) {
+        return Class::Nothing;
+    }
     // The generator's one list of opcodes first. A `callf` makes a
     // frame as a `call` does, and is left or carried as one: which
     // function it enters is the VM's to read from the instruction.

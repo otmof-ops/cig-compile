@@ -471,8 +471,8 @@ pub(super) struct Exit {
     pub(super) block: Block,
     pub(super) pc: u32,
     pub(super) picture: Picture,
-    /// Because something was not as expected.
-    pub(super) guessed: bool,
+    /// The runtime counts it ([`super::LEFT_ON_A_GUESS`]).
+    pub(super) counts: bool,
 }
 
 /// An operand: a register, or one of the function's constants.

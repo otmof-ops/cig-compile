@@ -2315,6 +2315,7 @@ mod runs {
     mod methods;
     mod numbers;
     mod orders;
+    mod quiet;
     mod repeats;
     mod texts;
     mod tries;

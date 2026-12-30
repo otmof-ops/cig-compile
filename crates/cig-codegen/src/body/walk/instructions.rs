@@ -116,6 +116,7 @@ impl Walk<'_> {
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
+            _ if self.g.flow.is_nothing(d) => {}
             Op::STEPS => {
                 // A function in place has no loop, and the context has the
                 // function's own.
@@ -559,7 +560,7 @@ impl Walk<'_> {
         if !self.picture.called {
             let by_the_vm = IntCC::SignedGreaterThanOrEqual;
             let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
-            self.leave_if(b, by_the_vm, pc, false);
+            self.hand_over_if(b, by_the_vm, pc);
         }
         // The result is counted for the caller, or moves out of its place here.
         if self.picture.regs[d.a as usize].stored && what.may_own() {

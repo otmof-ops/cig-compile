@@ -60,9 +60,14 @@ impl Walk<'_> {
         }
     }
 
-    /// The body leaves here, and the bytecode goes on at `pc`.
+    /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
+    /// like any other: where it's caught, the runtime counts it.
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+            self.counts(b);
+        }
         self.stops(b, Stop::At, pc);
         self.filled = true;
     }
@@ -434,7 +439,7 @@ impl Walk<'_> {
         if self.picture.ahead != 0 {
             let left = b.use_var(self.steps);
             let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, left, 0);
-            self.leave_if(b, short, next, false);
+            self.hand_over_if(b, short, next);
         }
     }
 

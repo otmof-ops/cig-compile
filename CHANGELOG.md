@@ -14,6 +14,16 @@ project follows semantic versioning.
   and machine code is 1.15 times as large.
 - **A loop takes a number in two kinds** (#388, decision 0038). `half = n / 2` with an odd
   `n` in front of a loop left the machine code for the whole loop.
+- **A `try` is no instruction in machine code** (otmof-ops/cig-script#388; decision
+  0008, amended). The interpreter opened each `try` and closed it, so a loop with one
+  in each turn was mostly left to it. CigScript finds the `try` that takes an error by
+  where that was raised now, and machine code has nobody to ask. A loop with a `try` in
+  each turn takes 0.15 to 0.19 of the cycles it took, a script that turns texts into
+  numbers 0.83 and one that checks records 0.59. A loop in a catch has machine code as
+  any other does. An error that's caught ends the machine code it's raised in, which is
+  entered again at the catch. So a loop that raises in each turn is the bytecode's after
+  64 errors, and takes 1.10 of the cycles it took. A `try` with a `finally` or with a
+  burn inside is opened by the interpreter as before.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called
@@ -32,7 +42,7 @@ project follows semantic versioning.
   lists or maps stayed bytecode, for which machine code takes 0.52 to 0.64 of the
   cycles. And what only an error leads to is weighed by itself: the VM comes to a
   handler, so machine code there may have to pay for a way in and a way out. A test holds
-  130 loops that do one thing each, 274 programs for as many kinds of values, to staying
+  133 loops that do one thing each, 277 programs for as many kinds of values, to staying
   in machine code.
 - **A function leaves nothing behind** (otmof-ops/cig-script#388; decision 0037).
   One that returned left in its registers what they had, and each call began with a
