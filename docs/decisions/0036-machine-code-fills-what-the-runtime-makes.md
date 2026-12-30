@@ -76,6 +76,10 @@ Storage of Are We Fast Yet makes 5,461 such lists in a turn, and takes 0.64 of t
 
 A character whose byte is known takes 13 instructions, and a text that nobody knows some 40. A request took 90 for making the frame whole alone. A script that reads a table takes 0.67 of its instructions and 0.7 of the cycles, and a loop of `s += "x"` 0.54 and 0.9.
 
+### 8. A list's last item goes to whoever asks for it
+
+(Since 2026-12-30.) `xs.pop()` is a length that is one less, and a value that moves with the holder that it had in the list. So nothing is counted. Whoever was lent an item of that list holds it from there on, since the variable's place may let go of it first. A list of nothing gives null. A map may have a function under that name, and is no list.
+
 ## What it gives
 
 In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:

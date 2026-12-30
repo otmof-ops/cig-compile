@@ -7779,6 +7779,23 @@ fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
     flow.functions != 0 && flow.method(f, d).is_some()
 }
 
+/// The register with the list whose last item `d` takes out (`xs.pop()`), in each way the
+/// lowering writes that, as [`length_of`] has it. A map may have a function of that name.
+fn popped_from(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
+    let is_pop = || match f.constants.get(d.b_u as usize) {
+        Some(Constant::Str(name)) => name == "pop",
+        _ => false,
+    };
+    match d.op {
+        Op::CALLM if d.c == 0 && is_pop() => Some(d.a),
+        Op::CALLM_L if is_pop() => match typed::operands(d, f) {
+            [Operand::Reg(r)] => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `d` is a method call machine code has a form for: a `push`
 /// of one value (`xs.push(v)`), which a list answers.
 fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {

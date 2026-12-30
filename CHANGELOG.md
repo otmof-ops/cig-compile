@@ -5,6 +5,10 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`xs.pop()` is machine code's** (otmof-ops/cig-script#388; decision 0036, amended). It
+  was a request of the runtime, with a frame made for it where the list was somebody's
+  argument. Now the item goes from the list into the variable with the holder that it had
+  there. A script that finds its ways through a graph with a heap takes 0.82 of the cycles.
 - **A text that grows is made longer by machine code** (otmof-ops/cig-script#388;
   decision 0036, amended). `field += c` was one request of the runtime for each character.
   Where only the variable holds the text, up to fifteen bytes go behind it where it lies,

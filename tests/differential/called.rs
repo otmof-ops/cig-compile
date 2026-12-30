@@ -156,6 +156,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/read-for-the-last-time"
     "walk/taken-from-the-front"
     "walk/two-that-were-one"
+    "walk/the-last-item-goes"
     "walk/the-size-of-a-map"
     "walk/ways-out-of-a-try"
     "walk/what-a-call-is-given"
