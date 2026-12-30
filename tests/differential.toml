@@ -71,12 +71,15 @@ both = 1
 # `native_code_that_came_was_really_entered`): the fewest of the suite's own
 # scripts with a run that counted steps in machine code after it came. A run
 # whose code came and was never entered passes its row on its bytecode.
+# `twice` is the fewest with a run that got a second build after it: half of the
+# count on Linux when it was set (205), since fewer scripts run on Windows.
 # `gave_up` is the fewest with a run that gave a function up in the middle, its
 # frames in machine code or on the way there. The first is four fifths of the
 # count when it was set (102). The second was 21, and a script that ends early
 # may or may not come to it, by the turns that are drawn: two thirds.
 [late]
 entered = 80
+twice = 100
 gave_up = 14
 
 # The floors of the builds from a profile (DIFF_PROFILE,

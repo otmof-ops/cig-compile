@@ -154,7 +154,7 @@ fn compiled(builtin_at: u8, args: &[Value], which: fn(usize) -> bool) -> Vec<Com
 fn check(interp: &mut Interp, name: &str, args: &[Value], each: &[Compiled]) -> usize {
     let catalogue = cigscript::stdlib::builtin_catalogue();
     let at = usize::from(builtin(name));
-    let want = (catalogue[at].func)(interp, args, Span::default());
+    let want = catalogue[at].run(interp, args, Span::default());
     let floats = args.iter().filter(|arg| matches!(arg, Value::Float(_)));
     let floats = floats.count();
     let is_mixed = floats != 0 && floats != args.len();

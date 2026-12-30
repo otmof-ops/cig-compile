@@ -1971,9 +1971,9 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
 
 /// A body from a profile differs from the body with no profile only
 /// where the profile gives a guess: a record of one function's sites
-/// changes that function's code and that of whoever has it in place on a
-/// guess of its own, and no other body's, every body is entered where it
-/// was. A record of two kinds, or of a pair with no inline form, gives
+/// changes that function's code and that of whoever has it in place, and
+/// no other body's, unless all calls of it say already what it gets. Every
+/// body is entered where it was. A record of two kinds, or of a pair with no inline form, gives
 /// no guess and still says what to expect there. One that is a field's, a
 /// call's or a method's changes no byte.
 #[test]
@@ -1991,7 +1991,8 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
     };
     // One function's record at a time: `add` (1), `scale` (2), `at` (3), of floats
     // where the script's own calls give ints. The top level has all three in place.
-    // The first two take their types from its arguments, and `at` takes a list, which
+    // Every call there is gives the first two ints, so their bodies ask for those where
+    // they are entered (decision 0038), and no record says more. `at` takes a list, which
     // only the record says.
     for only in 1u32..=3 {
         let bytes = from(&profile_of(&module, |f| f == only, floats_everywhere));
@@ -2006,7 +2007,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
             );
             assert_eq!(
                 ours.2 != theirs.2,
-                ours.0 == only || (ours.0 == 0 && only == 3),
+                only == 3 && (ours.0 == 3 || ours.0 == 0),
                 "fn{}'s code, with a record of fn{only} alone",
                 ours.0
             );

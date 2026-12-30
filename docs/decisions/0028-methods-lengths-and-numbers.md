@@ -19,7 +19,11 @@ Some names are no method of any text, list or map in the runtime. Under such a n
 
 The registers of that function lie above all of the caller's, with the function's value first. The arguments of such a call may lie anywhere, and the caller may still read what's behind them. The runtime puts the call in the same place, so either of the two can finish what the other began. The result moves down to the call's own register.
 
-Which names those are is asked of the runtime itself. A call under one of its names (`o.get(x)`) stays with it.
+Which names those are is asked of the runtime itself.
+
+**And how many arguments its methods take** (amended on 30 December 2026). `o.cls.contains(o, x)` is how a script calls a function of a class: it lies in a map, and has the object as its first argument. A text and a list have a method `contains`, with one argument. So a call with two is a function of the script's or an error, as under any other name. It had stayed with the runtime for its name alone. Havlak of Are We Fast Yet makes 665,170 such calls. For each the runtime stood a frame up, found that it has no such method, and had the interpreter make the call. With the body making it Havlak takes 0.84 of the instructions and 0.81 of the cycles it took. The other ports don't have such calls, and take what they took.
+
+**Where a method takes just as many** (`o.get(k)`, `o.len()`) the program says whose it is, as far as anybody knows. The analysis that follows functions through the module ([0029](0029-the-plan-follows-functions.md)) goes into the maps that have a function under the name. If one may be there, and nothing but a map comes to the call, or never did in the runs that a profile is of, the body calls that function by itself. It asks for a map first. A text or a list that comes all the same goes aside, where the runtime calls its method, and counts as no guess that failed. A map without such a function has the runtime's method, if there is one.
 
 ### 2. A length is read
 
@@ -29,7 +33,7 @@ Which names those are is asked of the runtime itself. A call under one of its na
 
 **And a map's own `len` is a function like any other** (amended on 30 December 2026). A map can have a function under the name of any method, and `o.len()` calls that one. It may change the map, a list that somebody holds, a shared variable. A body made from a picture of its frame (0030) forgot what it knew behind every other method, and not behind this one, since for a list and a text it's a load. A program whose maps have such a function could read a list that was gone, and crash. So
 - every method may run a function of the script's (`may_run_others`), unless whoever asks knows that `x` is a list or a text;
-- of a value that's known to be a map the runtime does the call, and all that's known is forgotten;
+- of a value that's known to be a map the runtime does the call, unless the body calls the map's own function by itself (section 1), and all that's known is forgotten;
 - where nobody knows what `x` is, a map leaves the body, and the bytecode calls whatever it has;
 - what the runtime does aside, so that the code goes on with what it knew, may run no function at all, and a body that has such a place isn't made.
 
@@ -42,6 +46,15 @@ A float becomes an int by cutting off what's behind the point, for which both ma
 ### 4. A return lets go of what it was called through
 
 `f(x)` through a value has that value in the register below the function's own, and the result goes there. The value used to be left in the function's registers until a later call took them. If nobody else held it, the closure and what it captured lived on. It's let go of at the return now, as the VM does.
+
+### 5. A builtin that looks at nothing needs no frame
+
+(Since 30 December 2026.) `t.slice(0, 3)`, `m.has(k)`, `str(x)`: 109 of the runtime's 178 builtins and methods are given their arguments and nothing else, and the runtime says so by their type (cig-script's decision 0047, interface 18). For each of these calls the interpreter ran the one instruction. So a frame had to stand, with whatever the instruction reads written to it and counted. Now machine code calls the builtin, if it takes three values at the most. They go in registers of the machine's as the body has them, lent, and what it gives comes back in two.
+
+- **All that is known stays known** where the builtin changes nothing: which list lies where, what a field holds, that a register is lent an item.
+- **Eight change the list or the map that they're called on,** and may let go of something that lies in there: `m.set(k, v)` does, of what was under `k`. Whoever was lent anything from inside of a list or a map holds it first, the arguments of the call too. Behind it nobody knows anything of lists and maps.
+- **A method is found by what it's called on,** which the runtime looks at. A map may have a function of its own under the name, and a number has no methods. Then nothing is done, the runtime says so, and the code goes on aside, where the instruction is run as before.
+- **An error waits with the runtime.** The body returns with the pc of the call, and the VM finds the place by that.
 
 ## What it gives
 

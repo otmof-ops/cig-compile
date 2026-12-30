@@ -50,6 +50,9 @@ impl Walk<'_> {
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let bits = b.ins().load(types::I64, frame, Self::slot(r) + PAYLOAD);
+        if self.picture.regs[r as usize].is_new {
+            self.made.insert(bits);
+        }
         self.is_seen_as(r, What::Any(tag, bits));
         Ok((tag, bits))
     }
@@ -307,8 +310,34 @@ impl Walk<'_> {
         self.leave_if(b, other, pc, true);
     }
 
-    /// The body leaves at `pc` where `no`.
+    /// The body leaves at `pc`, in a block that seldom runs: a guess was wrong.
+    pub(super) fn guessed_wrong(&mut self, b: &mut Builder, pc: u32) {
+        let out = b.create_block();
+        b.set_cold_block(out);
+        b.ins().jump(out, &[]);
+        self.exits.push(Exit {
+            block: out,
+            pc,
+            picture: self.picture.of_a_way_out(self.g.audits),
+            counts: true,
+        });
+    }
+
+    /// The body leaves at `pc` where `no`: a guess failed there or, if it isn't `guessed`,
+    /// the bytecode has an error.
     pub(super) fn leave_if(&mut self, b: &mut Builder, no: Value, pc: u32, guessed: bool) {
+        let counts = guessed || self.g.flow.catches(pc);
+        self.leave_where(b, no, pc, counts);
+    }
+
+    /// The body leaves at `pc` where `no`, and nothing went wrong: the steps end there, or
+    /// it's the interpreter's turn.
+    pub(super) fn hand_over_if(&mut self, b: &mut Builder, no: Value, pc: u32) {
+        self.leave_where(b, no, pc, false);
+    }
+
+    /// The body leaves at `pc` where `no`, and the runtime counts that if it `counts`.
+    fn leave_where(&mut self, b: &mut Builder, no: Value, pc: u32, counts: bool) {
         let on = b.create_block();
         if b.is_cold() {
             b.set_cold_block(on);
@@ -326,7 +355,7 @@ impl Walk<'_> {
                 })
         };
         let same = |exit: &&Exit| {
-            (exit.pc, exit.guessed) == (pc, guessed)
+            (exit.pc, exit.counts) == (pc, counts)
                 && leaves_alike(exit)
                 && exit.picture.nest == self.picture.nest
                 && exit.picture.ahead == self.picture.ahead
@@ -343,7 +372,7 @@ impl Walk<'_> {
             block: out,
             pc,
             picture: self.picture.of_a_way_out(self.g.audits),
-            guessed,
+            counts,
         });
         b.ins().brif(no, out, on);
         b.switch_to_block(on);
