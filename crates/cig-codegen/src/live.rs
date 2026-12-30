@@ -721,7 +721,10 @@ mod tests {
         for pc in [3, 4, 5, 6, 7, 8, 10] {
             assert_eq!(alive(&f, pc), [0, 1], "{pc}");
         }
-        assert_eq!([9, 11].map(|pc| alive(&f, pc)), [[1], [1]]);
+        assert_eq!(alive(&f, 9), [1]);
+        // Nobody goes on from the outer one's end to what stands behind it. The flow has a way
+        // there, and code is made for that.
+        assert_eq!(alive(&f, 11), [0, 1]);
     }
 
     /// `try { try { R1 = R0 } ashtray { }; return R2 = R1 } finally { R3 = R0 }`: the end of
