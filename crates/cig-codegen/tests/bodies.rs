@@ -2406,10 +2406,11 @@ mod runs {
         /// `look` answers with an address that is not the value's from this
         /// call on (counted from zero), as if what lies there had moved.
         moves_at: Option<usize>,
-        /// A value to look at whenever `clear` is asked for: how many held it
-        /// then, once a call.
+        /// A value to look at whenever `clear` or `quick` is asked for: how many held
+        /// it then, once a call.
         watched: Option<Value>,
         held_at_clear: Vec<usize>,
+        held_at_quick: Vec<usize>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2847,6 +2848,7 @@ mod runs {
         fn quick(&mut self, _ctx: &mut Context, pc: u32) -> u32 {
             wreck_registers();
             self.quick_calls.push(pc);
+            self.held_at_quick.extend(self.watched.iter().map(holders));
             if !self.reads_nothing {
                 let found = self.regs().iter().map(Value::repr).collect();
                 self.quick_frames.push(found);

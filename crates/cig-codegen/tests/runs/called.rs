@@ -480,6 +480,49 @@ pub(super) fn sum() -> Function {
     apart(2, vec![Instr::abc(Op::ADD, 2, 0, 1)], (3, 2))
 }
 
+/// What a call gave lies where the next one puts its result, and nobody reads it any
+/// more. It goes before the next function is called, which may make something as large.
+#[test]
+fn what_the_last_call_gave_is_gone_while_the_next_one_runs() {
+    // `r = same(x); r = sum(a, b); snuff r`: the runtime makes the sum of two texts.
+    let same = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
+    let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+    let mut main = function(
+        6,
+        3,
+        vec![
+            steps(0, 1),
+            copy(4, 0),
+            Instr::abc(Op::CALLF, 3, 1, 0),
+            copy(4, 1),
+            copy(5, 2),
+            Instr::abc(Op::CALLF, 3, 2, 1),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ],
+    );
+    main.children = vec![same, sum()];
+    main.callees = vec![1, 2];
+    let m = module(main);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 1, 2]);
+        let x = list_of(ints(&[1]));
+        let mut regs = regs(vec![x.clone(), Value::str("a"), Value::str("b")]);
+        let mut host = Recording {
+            called_at: 4,
+            quick_returns: vec![(1, Some((2, Value::str("ab"))))],
+            watched: Some(x.clone()),
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut regs, PLENTY, &mut host);
+        let calls = vec![0, 1, 1];
+        assert_eq!((came.stop, came.calls), (Stop::At(6), calls), "{said}");
+        // This test has it twice, and no register any more.
+        assert_eq!(host.held_at_quick, [2], "{said}");
+        assert_eq!(regs[3].repr(), "\"ab\"", "{said}");
+    }
+}
+
 #[test]
 fn a_call_with_no_room_is_the_runtimes_to_make() {
     // The caller has five registers and the function seven from the fourth on.
@@ -589,6 +632,62 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
             assert_eq!(came.stop, ends, "{said}");
             assert_eq!(host.carry_calls, [(Stop::Raised(1), 1)], "{said}");
         }
+    }
+}
+
+/// Nobody holds what the register of a call's result was lent before: the function that is
+/// called may put something else where that came from, and then it's gone. So the body
+/// doesn't look there again when the call comes back with an error.
+#[test]
+fn what_the_results_register_was_lent_is_left_alone_behind_an_error() {
+    // `r = o.n; i = r[i]; r = sum(x, y); snuff r + i`, and there is no such sum.
+    let copy = |to: u8, from: u8| Instr::abc(Op::MOV, to, from, 0);
+    let mut main = function(
+        7,
+        4,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::GETFIELD, 4, 0, 0),
+            Instr::abc(Op::GETINDEX, 3, 4, 3),
+            copy(5, 1),
+            copy(6, 2),
+            Instr::abc(Op::CALLF, 4, 2, 0),
+            Instr::abc(Op::ADD, 4, 4, 3),
+            Instr::abc(Op::RET, 4, 0, 0),
+        ],
+    );
+    main.constants = vec![Constant::Str("n".into())];
+    main.children = vec![sum()];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let n = list_of(ints(&[7]));
+        let o = record(&[("n", n.clone())]);
+        let mut its = regs(vec![o.clone(), Value::str("a"), Value::Null, Value::Int(0)]);
+        let mut host = Recording {
+            called_at: 5,
+            again_returns: vec![Stop::Raised(1)],
+            quick_returns: vec![(2, None)],
+            carry_returns: vec![(Stop::Raised(5), None)],
+            ..Recording::default()
+        };
+        host.sites.resize(256, 0);
+        host.sites[1] = found(shape_of(&o), 0);
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(
+            (came.stop, came.calls),
+            (Stop::Raised(5), vec![0, 1]),
+            "{said}"
+        );
+        assert_eq!(
+            its[3].repr(),
+            "7",
+            "{said}: it read the field's list by itself"
+        );
+        assert_eq!(its[4].repr(), "null", "{said}");
+        is_accounted_for(&n, &its, 1, &said);
     }
 }
 

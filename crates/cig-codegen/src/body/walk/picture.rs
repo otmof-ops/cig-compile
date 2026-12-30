@@ -137,6 +137,10 @@ pub(super) struct Reg {
     /// The list or the map that lies in its place where the value isn't stored, if anybody
     /// knows.
     pub(super) older: Option<Value>,
+    /// What lies in its place where the value isn't stored is something that the register
+    /// had, and owns memory as far as anybody can say. If not, the place may own something
+    /// all the same: a run may have come in from the bytecode, which left it there.
+    pub(super) waits: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
@@ -181,6 +185,16 @@ impl Reg {
     pub(super) fn is_left(&self) -> bool {
         let is_known = matches!(self.what, What::Block(..) | What::Any(..));
         self.owns && !(self.stored && is_known)
+    }
+
+    /// Something that owns memory lies in its place, as far as anybody can say.
+    pub(super) fn has_something(&self) -> bool {
+        self.owns
+            && match self.what {
+                What::Dead => !self.is_seldom_left(),
+                what if self.stored => what.may_own() && may_own(self.likely),
+                _ => self.waits,
+            }
     }
 
     /// So it is with a register that nobody reads, and mostly nothing lies there.
@@ -230,6 +244,7 @@ impl Reg {
             by: By::Nobody,
             from: None,
             older: None,
+            waits: false,
             counted: false,
             is_new: false,
         }
@@ -243,6 +258,7 @@ impl Reg {
         by: By::Nobody,
         from: None,
         older: None,
+        waits: false,
         counted: false,
         is_new: false,
     };
@@ -257,6 +273,7 @@ impl Reg {
         by: By::Nobody,
         from: None,
         older: None,
+        waits: false,
         counted: false,
         is_new: false,
     };

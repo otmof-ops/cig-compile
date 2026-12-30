@@ -136,6 +136,7 @@ impl Walk<'_> {
             .filter(due)
             .collect();
         self.store_all(b, pc, due);
+        self.makes_way(b, d, below);
         // Whatever is older than an argument goes, and so does what lies behind them.
         let own = |n: usize| below + 1 + n as u32;
         for n in 0..takes.len() {
@@ -562,7 +563,7 @@ impl Walk<'_> {
             let ctx = b.use_var(w.ctx);
             let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
             b.def_var(w.frame, frame);
-            w.is_whole_behind(b, d);
+            w.is_whole_behind(b, d, call);
             w.picture = was.clone();
         };
         let gives = |w: &mut Self, b: &mut Builder| {
@@ -776,9 +777,21 @@ impl Walk<'_> {
 
     /// In a block that seldom runs: the frame has everything that is read behind the call
     /// `d`, for the bytecode, which goes on there.
-    fn is_whole_behind(&mut self, b: &mut Builder, d: &DecodedInstr) {
+    ///
+    /// What the register of the result had before the call is read by nobody behind it. That
+    /// one was lent a field's value, say, and nothing was counted for the call: the function
+    /// that was called may have put something else into the field, and then it's gone.
+    ///
+    /// Whatever else is lent that way was held before the call ([`Walk::hands_over`]), or the
+    /// function gets no body.
+    fn is_whole_behind(&mut self, b: &mut Builder, d: &DecodedInstr, call: &Calling) {
+        let result = &mut self.picture.regs[d.a as usize];
+        *result = result.or_another();
         let read = self.read_behind(d);
-        let is_lost = |r: &&u32| self.picture.regs[**r as usize].what == What::Dead;
+        let is_lost = |r: &&u32| {
+            let reg = &self.picture.regs[**r as usize];
+            reg.what == What::Dead || reg.is_lent() && !self.is_lent_for(d, reg, call.below)
+        };
         if let Some(r) = read.iter().find(is_lost) {
             self.broken = Some(format!("R{r} is read behind {}, and nowhere", d.pc));
         }

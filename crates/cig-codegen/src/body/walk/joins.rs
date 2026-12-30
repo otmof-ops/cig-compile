@@ -179,6 +179,8 @@ impl Walk<'_> {
                 true if all().all(own_place) => By::Place(r),
                 _ => By::Nobody,
             };
+            // A turn may leave there what it has put into the register.
+            let put_there = turns && is_written && may_own(written);
             let reg = Reg {
                 what,
                 stored,
@@ -188,6 +190,7 @@ impl Walk<'_> {
                 // The ways may have other names for it.
                 from: None,
                 older: None,
+                waits: !stored && owns && (put_there || all().any(|reg| reg.has_something())),
                 counted: false,
                 is_new: all().all(|reg| reg.is_new),
             };
@@ -616,12 +619,15 @@ impl Walk<'_> {
             // way may have left something: whoever asks that place then seldom finds any.
             // But what a loop makes anew waits.
             let regs = (0u32..).zip(&head.regs).zip(&self.picture.regs);
+            //
+            // So does what waits behind a value that is read there, unless the head knows of
+            // it: nobody would let go of it before the next turn calls something.
             let known = regs.filter(|((r, (want, _)), now)| {
-                want.what == What::Dead
-                    && now.owns
-                    && !now.is_left()
-                    && !head.anew.contains(r)
-                    && !self.lends(&self.picture, pc, *r, &[])
+                let its = match want.what {
+                    What::Dead => now.owns && !now.is_left() && !head.anew.contains(r),
+                    _ => now.owns && !now.stored && now.waits && !want.waits,
+                };
+                its && !self.lends(&self.picture, pc, *r, &[])
             });
             let known = known.map(|((r, _), _)| r).collect();
             self.lie_empty(b, pc, known);

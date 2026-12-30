@@ -5,7 +5,7 @@
 
 **Status:** accepted and built, 2026-12-30 (otmof-ops/cig-script#388: experiment E20, its second step)
 
-- Related: [0026](0026-one-plan-for-a-module.md) (one body enters another), [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md) (who holds what), [0035](0035-a-variable-goes-home-late.md) (registers), [0037](0037-a-function-leaves-nothing-behind.md) (a function leaves nothing behind); cig-script's decision 0038 (the runtime's half, interface 16)
+- Related: [0026](0026-one-plan-for-a-module.md) (one body enters another), [0030](0030-a-body-is-made-from-a-picture-of-its-frame.md) (who holds what), [0035](0035-a-variable-goes-home-late.md) (registers), [0037](0037-a-function-leaves-nothing-behind.md) (a function leaves nothing behind); cig-script's decision 0041 (the runtime's half, interface 16)
 
 ## Context
 
@@ -37,6 +37,10 @@ It lets go of it behind the call. A value that the caller's own register keeps, 
 ### 3. The caller's frame
 
 Nobody looks at a caller's registers while the function that it called runs well. So before a call only that goes to its place which the called function could take from somebody. Where the function comes back in another way, cold code behind the call makes the frame whole, and only if there is no way on.
+
+**What was only lent may be gone by then.** The register that gets the call's result counts as read behind the call, and nobody holds what it had before. `len(o.n)` leaves a field's list in the register that `o.size()` gives its result to. That function may put another list into the field and raise. The cold code took the old list for the register's value, and wrote one that was freed into the frame, with a holder more. So it forgets what that register had. It also looks whether everything it writes was held before the call, or is lent by something the called function can't reach. A function where that isn't so gets no body.
+
+**What is older goes first.** A register that is written over keeps its old value in its place until the place is used, since that costs least. It doesn't wait for as long as a call takes. The function may make something as large, and a loop that makes a list by a call would hold two of them: Json took 2 MB more so from its third turn on. So before a call every place lets go of what is older than its register's own value, and so does the place that gets the result. Only a place in which the picture knows of something is asked. (With each one asked that *may* own something, Permute took 1.08 of the instructions.) In a call by index this is one better than the bytecode, which keeps the last result until the new one is there.
 
 ### 4. One way in
 
@@ -101,7 +105,9 @@ In the mean of these nine that is 0.925 of the cycles. Havlak takes 0.99 of the 
 - **An audited build** asks of everything that a register is lent whether it still has a holder, wherever it looks at the frame.
 - `tests/corpus/walk/what-a-call-is-given.cig`: arguments that go from where the caller had them while the function still reads them; read again behind the call; kept, given back and dropped; more than four; written over in the function; of kinds that no call shows; with an error on the way; called back by a builtin.
 - `tests/corpus/walk/what-a-called-function-raises.cig`: calls that fail, with a catch around them that reads numbers which lie nowhere but in the machine's registers, and values that the function called has written over meanwhile. In place, through a value, as an object's function, one in another, and with a `finally` on every way out.
-- **The generator's tests** call bodies as the runtime does: with lent lists that stay the caller's, with a closure that lies in no register, and with kinds that the body refuses.
+- `tests/corpus/walk/what-the-last-turn-gave.cig`: a call's result that takes the place of the last one, where somebody still has that, where the call reads it or a part of it, and where the call goes wrong.
+- `tests/corpus/walk/what-a-raise-takes-along.cig`: a function puts something else into the place that a value came from, and raises. The caller had that value in the register of the call's result, in one that is read again, or in one that a function in place was lent.
+- **The generator's tests** call bodies as the runtime does: with lent lists that stay the caller's, with a closure that lies in no register, and with kinds that the body refuses. Two of them count who still holds the last call's result while the next function runs.
 - **Every guess about arguments and results made wrong on purpose:** a compiler that expects what never comes, over the scripts and random programs of nine families. The output has to be the same.
 - **Random programs** of thirteen families, seven thousand in three modes each, audited, on a runtime that counts what is left behind, and 160 of each kind on one with debug assertions.
 - **24 planted mistakes.** Four turned out to be none: the code is more careful there than it has to be. Of the others two were seen by nothing. A value that a field lends matters two calls down, where a third function writes over the field, since the function called holds what it was lent while it lets go of anything. And what the result's register had before is read behind the call only where an object's function is called under a name that isn't a method of the runtime's too. Both are in the corpus now.
