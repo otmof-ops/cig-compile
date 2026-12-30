@@ -62,6 +62,8 @@ Every figure of the plan that a decision rested on was measured again ([the kit]
 
 A `throw` ends a function's frame, as a return does. What leads only to one is taken to be hardly ever reached.
 
+**A builtin calls on a frame** (amended 2026-12-30). The VM's loop has a function's body run a call with no frame, if a frame of it is its registers alone. That costs 25 units, not 310. `rows.map(quote)` isn't such a call: a builtin has a frame for each call of what it was given. The plan took one for the other, so a function that a builtin calls had a body for the sake of a few instructions. Now the calls of a function that come from no place known to call it are a builtin's (`Together::framed`), and cost what any way in on a frame does. @FRAMED@
+
 ## What it gives
 
 User cycles of a default build over the same program's on bytecode, for twelve programs of Are We Fast Yet in CigScript. Medians of three on one performance core of an Intel Core Ultra 7, with the static runtime a release has. "Now" is this decision, [0027](0027-texts-in-machine-code.md) and the two rules about types that came with them: a float on one side makes a float, and a value is asked what it is before it's read.

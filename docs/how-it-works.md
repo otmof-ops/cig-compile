@@ -332,6 +332,13 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **keyed random mode** (`DIFF_KEYED_RANDOM=<seed>:<count>`) makes programs that look
+into maps by texts. Machine code asks once where the value under a key lies, and reads and
+writes it there until some map may have got a key or lost one. So the loops here ask, read
+and write the same few maps by keys and by the fields' names. Two variables may have one
+map, and two texts the same letters. In between keys come and go, in functions that the
+loop calls too, and some maps grow into tables.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's
@@ -348,6 +355,18 @@ other hold them. Most statements only move values about: out of the middle of
 something, into something else, or away. The generator knows the kind of every
 variable, so that nearly all of them do something.
 
+A **large random mode** (`DIFF_LARGE_RANDOM=<seed>:<count>`) makes programs whose
+variables get lists of a hundred rows from calls, one after the other. They hand them
+on, are written over, and get the next ones. A list that stays a little too long changes
+nothing that a program prints. A build that counts values (`--features count-values`)
+says how many there are at a time, and that is held to the bytecode's number.
+
+A **lenders random mode** (`DIFF_LENDERS_RANDOM=<seed>:<count>`) makes programs whose
+variables are copies of each other, of arguments, and of what a field or an item has.
+Functions take a value out of a field while a variable has it still, errors are caught in
+between, and a loop leaves some of the variables as they were in front of it. Only `len`
+and `==` look at a value before the end, since machine code does these by itself.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from
@@ -360,9 +379,18 @@ and move values about.
 A **wrapped random mode** (`DIFF_WRAPPED_RANDOM=<seed>:<count>`) takes the programs of
 the other modes and changes them. Runs of statements go into a `try`, most of them with
 something that raises now and then, in one of eleven ways, and the catch shows variables as
-it finds them. And variables are shared: functions that read and write them stand behind
+it finds them. Some have a `finally`, with a catch or without. It writes a variable now and
+then, raises, leaves by a `break`, a `continue` or a `snuff` of its own, or has a `try` or a
+loop in it. And variables are shared: functions that read and write them stand behind
 their declarations, are called here and there, and some of them are kept until the program
 is nearly over. No other mode writes either, and everyday scripts have both all the time.
+
+A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
+the programs of the other modes, but for their functions and what those name. A program that
+runs once hardly comes back to where its machine code began. In a loop every way in and out
+meets what the turn before has left. With `--features fence-heap` the suite's runtime ends a
+program at the first touch of anything that was freed, so a turn that reads what another one
+let go of differs, and not only where the memory holds something else by then.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
@@ -614,6 +642,9 @@ with a body for every function that comes at a step of the suite's choosing: 1,
 2, 3, 5, 8 and so on, until the run is over before it. It does so once with a
 body made from no profile and once from the script's own, whose guesses every
 way in checks first; and once more with a step budget that ends right after.
+In one more run a second build comes at each of those steps, to frames that are
+in the first since the step before it: in calls, and in functions that a builtin
+calls back.
 Machine code also leaves and is gone back to (cig-script's decision 0017): the
 same numbers are how many steps a body is given at a time, and how long the
 turns are in which a run tries its functions with and without their code, or

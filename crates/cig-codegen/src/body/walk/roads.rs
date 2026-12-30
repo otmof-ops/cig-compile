@@ -6,8 +6,26 @@
 use super::*;
 
 impl Walk<'_> {
+    /// Where a block begins: the plan's blocks, but for those that only the one before
+    /// goes on to and nobody enters. The steps of such a one are taken with the first's,
+    /// so that a straight way asks for its steps once.
+    fn leaders(&self) -> Vec<u32> {
+        let (flow, plan) = (&self.g.flow, &self.g.plan);
+        let is_native = |pc: u32| matches!(plan.how(pc), How::Native);
+        let begins = |pc: &u32| {
+            let before = flow.pcs.partition_point(|x| x < pc).checked_sub(1);
+            let before = before.and_then(|at| flow.pcs.get(at));
+            flow.leaders.binary_search(pc).is_ok()
+                || plan.resumes.contains(pc)
+                || !is_native(*pc)
+                || before.is_none_or(|before| !is_native(*before))
+        };
+        plan.leaders.iter().copied().filter(begins).collect()
+    }
+
     pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
-        let leaders = self.g.plan.leaders.clone();
+        let leaders = self.leaders();
+        self.pays(&leaders);
         for (i, from) in leaders.iter().enumerate() {
             if self.is_too_long(b) {
                 return Err(TOO_LONG.to_string());
@@ -54,7 +72,7 @@ impl Walk<'_> {
             }
             How::Stretch => self.stretch(b, from, self.g.plan.stretch_end(from)),
             How::Native => {
-                self.take_steps(b, from, to);
+                self.take_steps(b, from);
                 self.rest(b, from, to)
             }
         }
@@ -81,6 +99,9 @@ impl Walk<'_> {
             if self.filled || Some(pc) == to {
                 break;
             }
+            if pc != self.from && self.g.plan.leaders.binary_search(&pc).is_ok() {
+                self.audit(b, pc);
+            }
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
@@ -98,7 +119,7 @@ impl Walk<'_> {
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
     pub(super) fn ends(b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -107,6 +128,7 @@ impl Walk<'_> {
             picture: self.picture.clone(),
             unseen: self.unseen,
             aside: self.is_aside,
+            short: (self.g.one).is_some_and(|one| one.is_back_from_a_short_way(self.here)),
         }
     }
 
@@ -140,7 +162,7 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -154,22 +176,97 @@ impl Walk<'_> {
         d.ok_or_else(|| format!("nothing at pc {pc}"))
     }
 
-    /// The steps of all instructions from `from` to the next block are taken
-    /// here, if there are so many.
-    fn take_steps(&mut self, b: &mut Builder, from: u32, to: Option<u32>) {
-        let to = to.unwrap_or(self.g.code.len() as u32);
-        let all = self.g.code.iter().flatten();
-        let own = all.filter(|d| (from..to).contains(&d.pc) && d.op == Op::STEPS);
-        let n: i64 = own.map(|d| i64::from(d.b_u)).sum();
-        if n == 0 {
-            return;
+    /// Whether `pc` is in a block that hardly any run comes to.
+    pub(super) fn is_seldom(&self, pc: u32) -> bool {
+        self.seldom
+            .iter()
+            .any(|(from, to)| (*from..*to).contains(&pc))
+    }
+
+    /// Which steps each block takes ([`ahead`]).
+    fn pays(&mut self, leaders: &[u32]) {
+        let (flow, plan) = (self.g.flow, self.g.plan);
+        let mut parts = BTreeMap::new();
+        for (i, from) in leaders.iter().enumerate() {
+            let runs = plan.how(*from) == How::Native;
+            let code = self.g.code.get(*from as usize..).unwrap_or_default();
+            let to = leaders.get(i + 1).copied().unwrap_or(u32::MAX);
+            let own = code.iter().flatten().take_while(|d| d.pc < to && runs);
+            let last = own.clone().last();
+            let spent = own.clone().fold(false, |spent, d| match d.op {
+                Op::STEPS => false,
+                _ => spent || !self.g.flow.is_nothing(d) && may_run_others(self.g.f, d),
+            });
+            let steps = own.filter(|d| d.op == Op::STEPS);
+            let goes = last.and_then(|d| flow.succs.get(&d.pc));
+            let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(from));
+            let is_seldom = |one: &Spliced| one.is_seldom(*from);
+            let part = ahead::Part {
+                own: steps.map(|d| i64::from(d.b_u)).sum(),
+                to: goes.cloned().unwrap_or_default(),
+                is_bare: !runs
+                    || *from == 0
+                    || plan.resumes.contains(from)
+                    || flow.loop_heads.contains(from),
+                is_seldom: self.lost.contains(from) || self.g.one.is_some_and(is_seldom),
+                is_spent: spent,
+                within: around.min_by_key(|(a, z)| z - a).copied(),
+            };
+            if part.is_seldom {
+                self.seldom.push((*from, to));
+            }
+            parts.insert(*from, part);
         }
+        let all = ahead::ahead(&parts).into_iter();
+        let all = all.map(|(pc, of)| {
+            let own = parts.get(&pc).map_or(0, |part| part.own);
+            (pc, (of.begins, own + of.ends - of.begins))
+        });
+        self.paid = all.collect();
+    }
+
+    /// The steps that the block at `from` takes, if there are so many.
+    fn take_steps(&mut self, b: &mut Builder, from: u32) {
+        let n = self.paid.get(&from).map_or(0, |(_, takes)| *takes);
+        if n != 0 {
+            self.takes(b, n, from);
+        }
+    }
+
+    /// `n` steps more are ahead, or the body leaves at `pc` where there aren't so many.
+    fn takes(&mut self, b: &mut Builder, n: i64, pc: u32) {
         let left = b.use_var(self.steps);
         let less = b.ins().iadd_imm_s(left, -n);
         let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
-        self.leave_if(b, short, from, false);
+        self.hand_over_if(b, short, pc);
         b.def_var(self.steps, less);
-        self.picture.ahead = n;
+        self.picture.ahead += n;
+    }
+
+    /// `block` is on the way to `to`, where so many steps are ahead as there are for whoever
+    /// comes there. What comes behind `block` then.
+    fn brings_steps(&mut self, b: &mut Builder, to: u32, block: Block) -> Block {
+        let wants = self.paid.get(&to).map_or(0, |(begins, _)| *begins);
+        let more = wants - self.picture.ahead;
+        if more == 0 {
+            return block;
+        }
+        b.switch_to_block(block);
+        match more > 0 {
+            true => self.takes(b, more, to),
+            false => {
+                let left = b.use_var(self.steps);
+                let left = b.ins().iadd_imm_s(left, -more);
+                b.def_var(self.steps, left);
+                self.picture.ahead = wants;
+            }
+        }
+        let on = b.create_block();
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().jump(on, &[]);
+        on
     }
 
     /// On to `to` from here.
@@ -207,10 +304,10 @@ impl Walk<'_> {
             return Ok(());
         }
         let was = self.picture.clone();
-        self.picture.ahead = 0;
+        let block = self.brings_steps(b, to, block);
         if let Some(head) = self.heads.remove(&to) {
             b.switch_to_block(block);
-            self.fit(b, to, &head)?;
+            self.fit(b, to, &head, true)?;
             self.heads.insert(to, head);
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
@@ -251,7 +348,7 @@ impl Walk<'_> {
         for way in ways {
             b.switch_to_block(way.block);
             self.picture = way.picture;
-            self.fit(b, pc, &head)?;
+            self.fit(b, pc, &head, false)?;
         }
         b.switch_to_block(head.block);
         self.stand_at(b, &head);
@@ -276,15 +373,19 @@ impl Walk<'_> {
             maps: Vec::new(),
             lists: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
+            numbers: Vec::new(),
             asked: Vec::new(),
             known: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
+            empty: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,
             },
+            called: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);

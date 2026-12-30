@@ -86,6 +86,7 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 
 use entries::Entries;
 
+mod alone;
 pub mod backend;
 mod body;
 mod calls;
@@ -120,6 +121,7 @@ mod together;
 mod tries;
 pub mod types;
 mod unstored;
+mod walked;
 
 pub use backend::{BackEnd, For};
 pub use body::{
