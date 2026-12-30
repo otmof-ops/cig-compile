@@ -3,7 +3,7 @@
 
 # 0027: Texts are compared and loaded by machine code
 
-- Status: accepted and built, 2026-12-27; amended 2026-12-28 (sections 1, 3 and 5)
+- Status: accepted and built, 2026-12-27; amended 2026-12-28 (sections 1, 3 and 5) and 2026-12-30 (section 3)
 - Issues: otmof-ops/cig-script#388 (S5, experiments E3 and E24)
 - Related: cig-script's decision 0029, section 9 (how a text lies), [0025](0025-machine-code-looks-for-itself.md), [0026](0026-one-plan-for-a-module.md)
 
@@ -34,6 +34,8 @@ Two kinds are never equal, and one block always is. Two functions, builtins or m
 **It is asked with the two values and nothing else** (cig-native's `compares`, interface 15; amended 2026-12-28). It changes nothing, runs none of the script's code and looks at no frame. So nothing is written home for it, and what machine code knows and holds stands behind it. Before, the runtime ran the whole instruction, and each time counted as a guess that failed. After 64 of them the way into the machine code was closed for the rest of the run, though nothing had been guessed. That took every `if here == [x, y]` in a loop out of machine code, and every sort by a name.
 
 The order of two texts is asked the same way. Where two values have none, a text and a number say, the answer is that a script has an error there, and the bytecode raises it. That's no guess that failed either.
+
+**Beside a text of a single byte the order is known** (amended 2026-12-30). Such a text stands in the program (`c >= "0"`), or a character that was read is one (section 5). The other one's first byte says which comes first, or that it has none. Where the two bytes are the same, the longer text comes behind. It's two loads and two compares, whatever the other text says and however long it is. Beside a text that isn't one, the script has an error: the body leaves for that, and that's no guess that failed.
 
 ### 4. A text of the program goes into a register
 
@@ -70,10 +72,11 @@ Section 5: `json` takes a text apart by its characters, and asked the runtime fo
 - Every length from 0 to 9 and nine more up to 40, with every byte changed in turn, with and without the mark that says a text is one byte a character, in every shape a comparison has, against the VM's own `equals`.
 - Every pair of kinds of values, equal and in order: the runtime is asked once where it has to be, and nothing else of it.
 - `tests/corpus/walk/what-the-runtime-compares.cig`: lists and maps that are alike, that differ, and that hold themselves; texts of every length around eight and sixteen bytes, sorted; and what has no order, caught in a loop. `tests/steps.tsv` says how many steps of it machine code counts.
+- `tests/corpus/walk/in-order-with-a-text.cig`: texts before, at and behind one of the program's, of a single byte and longer ones, each way round, as a value and in an `if`; what isn't a text, caught in a loop. And with a machine for each pair (`runs/orders.rs`): whom the runtime is asked about, and that an error leaves the way in open.
 - The holders of a constant and of what was in its register are counted after a load.
 - A constant of a function in place is that function's, not the caller's of the same number.
 - A loop goes on with a text of the program: entered with that block it runs to its end, and with another block of the same text it leaves. Where the loop alone is machine code, it knows that text too, but not one of two that two ways load, nor one that a turn changes.
-- Characters of one byte and of more, against each other and against texts of none, one and more bytes, equal and in order, each way round: the answer is the runtime's, and it is asked only where both take more than a byte, or one may be longer.
+- Characters of one byte and of more, against each other and against texts of none, one and more bytes, equal and in order, each way round: the answer is the runtime's, and it is asked only where neither is known to be a single byte.
 - A character: each place of texts of 1 to 300 bytes is the row's own text, with one holder more. Texts that nobody has looked at, others than ASCII, no row, a place from the end and past it, and what is added to go to the runtime. An audited build holds each byte that the runtime gives to the row. `tests/corpus/walk/one-character-of-a-text.cig` has the same for whole programs. A family of random programs (`letters`) takes texts apart that grow, get shorter and get other characters while it does.
 
 ## What would undo it

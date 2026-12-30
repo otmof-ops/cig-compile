@@ -116,4 +116,4 @@ macOS on arm64 and Windows on x86-64 and arm64 run a stage c program's bytecode 
 
 - **Raise an error, format one, or run a burn.** The interpreter does, at the instruction a body stops at.
 - **Count a reference.** The runtime does.
-- **Handle an error or an open burn.** The instructions of a `try` and of a burn are the interpreter's, and a catch is a way in like any other.
+- **Handle an error or an open burn.** An error leaves the body with the place it was raised at, the runtime finds the handler by that, and a catch is a way in like any other. A burn is the interpreter's to open and to close, and so is each `try` of a function that the VM keeps records for: one with a burn in a `try`, or with a `finally` that isn't written out.

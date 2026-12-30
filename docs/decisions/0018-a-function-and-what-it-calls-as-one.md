@@ -34,11 +34,24 @@ A call copies its arguments. For a list, a map or a text that is a count up and 
 
 The runtime knows nothing of it. For the one instruction it runs in its quick way, the argument's register shows the caller's value: the same bits, counted by the caller's register alone, there while the runtime reads them and gone right after. For whatever may end the frame (an instruction the interpreter runs, a stop in the middle) the register gets a real copy first.
 
+A register that carries a cell lends nothing: a variable that a function shares with one inside it, and so the name of a function that names itself. What is lent is read in its register's place, and there lies something older than what the cell has. The `mov` out of the cell stays, and is machine code.
+
 What a call gives is handed over in the same spirit: the callee's register is moved from, not copied and freed.
 
 ### 4. Which functions
 
-A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell, no loop. (One that makes functions can be in place since 2026-12-26: section 7.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that makes cells, or that has a burn, has no calls in place. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+A frame of it has to be its registers and nothing beside them, since the runtime makes one from the bytecode alone: no `try`, no burn, no cell. (One that makes functions can be in place since 2026-12-26: section 7. One with a loop since 2026-12-30: section 8.) It has 40 instructions at most, calls in place nest three deep, all of them add 200 instructions to a function, and one that calls itself goes in once. A function that has a burn has no calls in place, nor has one where a call ends a cell of the function's own ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 9): the runtime ends it where it makes a frame. One that has a `try` does: its table names pcs of its own, and they go where the instructions went, with those of the calls between them. An error in a call in place leaves machine code there, and the runtime makes the frames of the calls it is in, so it comes to the `try` as it would without machine code.
+
+**A call of itself that stays a call has the function's short way in front of it** (2026-12-30). `if disks == 1 { .. } else { .. }`: half of the calls of a tree or more end at once, and each of these was a whole call. Where a function begins with a test of its arguments, calls itself twice or more on one side of that and is soon at its end on the other, a question asks in the caller what the test asks. Where the arguments take the short way its instructions are there, up to 24 of them with those in front of the test. Where they don't, the call is made as if nobody had asked.
+
+- The question looks at arguments alone, and at numbers that stand there for good. So whatever the function does in front of its test it does once, on either way.
+- The short ways have a sum of their own, 300 instructions with what they call. So they take no room from what is in place without them.
+- It is no part of the call: machine code that leaves at one stands in front of that, and the interpreter makes it.
+- The short way counts its own steps, and is a call in place to the runtime like any other. In place of the long side an instruction stands that leaves to the interpreter. Nobody comes to it who was asked before.
+- Only the function's own body has it. Whoever calls it from outside does so with a tree in front of it.
+- Behind the call the machine code goes on with what the call left, and the short way is made to fit that. So the call's own way doesn't pay for the other one.
+- The first level of such a function is in place already. So it depends on the height at which a tree is entered whether its leaves are calls. At the one height it is entered at, this wins nothing and costs 3 to 6%; at the other it saves 16 to 46% of a walk over a tree or of the discs of a tower. Which one a program gets is chance.
+- It takes no part of the depth that calls in place nest to, since otherwise what it calls would be calls again.
 
 ### 5. What the plan weighs
 
@@ -62,6 +75,25 @@ At first a function with another one declared in it stayed a call. Nothing in it
 One thing only a frame has: what the maker captured itself. A function that hands such a variable on to one it makes stays a call.
 
 `closures` makes a function in each of its 100,000 turns and calls it. Warmed, it takes 0.535 of the cycles and 0.510 of the instructions it took, since both calls are in the loop's machine code now. The seven other programs measured with it are where they were (0.99 to 1.01).
+
+### 8. A function with a loop (2026-12-30)
+
+A frame says in how many loops its function is, and machine code said that at each `steps`. The runtime finds it by the place in the bytecode now (cig-script's decision 0018, section 2). So a frame of a function with a loop is its registers and nothing beside them, too.
+
+**It goes in place if it calls nobody and has 60 instructions at most.** What one with calls takes is its calls. In place of a call it would be there once more, with all that it calls. Counted over the twelve ports of Are We Fast Yet and 25 programs that compute, against no function with a loop in place:
+
+| in place | instructions of the ports, in the mean | their machine code | that of the 25 |
+|---|---:|---:|---:|
+| only the short way of one that calls itself (section 4) | 0.970 | 0.99 | 0.98 |
+| and each that calls nobody, up to 60 instructions | 0.951 | 1.04 | 0.98 |
+| the same up to 80 | 0.953 | 1.06 | 0.98 |
+| each up to 80, with what it calls | 0.957 | 1.39 | 1.13 |
+
+List takes 0.82 of the instructions, Sieve 0.96. Permute takes 0.71: it has a loop and calls itself, so it had no short way until now. With the calling ones in place its code was 3.3 times as large, and Json took 1.05.
+
+- **They have a sum of their own,** 150 instructions, as the short ways have.
+- **Nobody gets into such a loop from outside.** The VM enters a body at an instruction of its own function. When machine code is left in the middle of the loop, since a guess failed or since the run looks at what is due, the runtime makes the frame, and the function's own body goes on at the loop's next turn. So the function has a body where its loop pays, whoever has it in place.
+- **What waits goes before it begins.** Something older in a register's place goes when another value takes the place, and in front of a call at once: what is called may make something as large ([0038](0038-what-a-call-is-given-is-lent.md)). A function with a loop may do that in place as well (`Walk::makes_way_in_place`). One without makes a few small things at the most, so nobody asks there.
 
 ## What it gives
 
@@ -109,6 +141,8 @@ Its 144 calls in place are nearly all in functions that a run of `help` does not
 - Native code that comes at any step of a run, and is left and gone back to after any number of steps: that is where a body meets a frame the bytecode left in the middle of a call.
 - The audited build looks at every register it takes for granted, at every place a store was left out, and at every view it kept. Both rules of section 6 come from it.
 - The one function is bytecode, so the VM runs it in the crate's own tests, beside the functions it was made from.
+- `tests/corpus/walk/a-function-with-a-loop-in-place.cig`, and `DIFF_TURNING_RANDOM`: random functions with a loop, in place and called. `tests/steps.rs` holds that a loop in place goes on as machine code when it was left.
+- `tests/corpus/walk/the-short-way-of-a-call.cig`: towers, permutations, trees, sums of halves, texts and Ackermann's function, whose calls end early, with errors on the short way and in the question.
 
 ## What would undo it
 

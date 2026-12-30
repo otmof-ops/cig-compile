@@ -93,7 +93,7 @@ impl Walk<'_> {
             for lent in one.read(pc).iter().chain(one.framed(pc)) {
                 let reg = self.picture.regs[lent.to as usize];
                 let goes = reg.owns && !reg.is_left() && !b.is_cold();
-                if goes && !self.lends(&self.picture, pc, lent.to) {
+                if goes && !self.lends(&self.picture, pc, lent.to, &[]) {
                     self.let_go_of(b, pc, lent.to);
                 }
                 let reg = &mut self.picture.regs[lent.to as usize];
@@ -113,20 +113,15 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
+            self.makes_way_in_place(b, pc, to);
+        }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
-            Op::STEPS => {
-                // A function in place has no loop, and the context has the
-                // function's own.
-                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
-                    self.picture.nest = Nest {
-                        is: Some(d.a),
-                        said: false,
-                    };
-                }
-                self.picture.ahead -= i64::from(d.b_u);
-            }
+            _ if self.g.flow.is_nothing(d) => {}
+            // In how many loops that is the runtime finds by itself.
+            Op::STEPS => self.picture.ahead -= i64::from(d.b_u),
             Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
             Op::LOADINT => {
                 let v = self.int(b, i64::from(d.b_s));
@@ -141,6 +136,8 @@ impl Walk<'_> {
                 self.gives(b, d, what);
                 self.is_lent(d.a, By::Always, None);
             }
+            Op::MOV if self.is_shared(d.b_u) => self.gets_shared(b, d),
+            Op::MOV if self.is_shared(d.a) => self.puts_shared(b, d)?,
             Op::MOV => {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
@@ -296,6 +293,7 @@ impl Walk<'_> {
             Op::SETINDEX => self.setindex(b, d)?,
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
+            Op::ITERPREP if self.g.flow.begins.contains(&pc) => self.begins_a_walk(b, d)?,
             Op::ITERNEXT => {
                 let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
                 let n = self.as_one(b, pc, d.a + 2, value::INT)?;
@@ -322,11 +320,12 @@ impl Walk<'_> {
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
-            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
-            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
-            Op::CALLM | Op::CALLM_L if methods::call_of(self.g.f, d).is_some() => {
+            Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
                 self.call_method(b, d)?;
             }
+            Op::CALLM if is_push(self.g.f, d) => self.push(b, d)?,
+            Op::CALLM | Op::CALLM_L if popped_from(self.g.f, d).is_some() => self.pop(b, d)?,
+            Op::CALLM if is_repeat(self.g.f, d) => self.repeats(b, d)?,
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,
@@ -554,65 +553,27 @@ impl Walk<'_> {
 
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let pc = d.pc;
-        if self.what(d.a)? == What::Unseen {
-            self.look(b, d.a)?;
-        }
+        self.look_if_unseen(b, d.a)?;
         let what = self.what(d.a)?;
-        let by_the_vm = b
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, self.at, i64::from(CALLED as i32));
-        self.leave_if(b, by_the_vm, pc, false);
+        if !self.picture.called {
+            let by_the_vm = IntCC::SignedGreaterThanOrEqual;
+            let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
+            self.hand_over_if(b, by_the_vm, pc);
+        }
         // The result is counted for the caller, or moves out of its place here.
-        let moves = self.picture.regs[d.a as usize].stored && what.may_own();
-        if !moves {
+        if self.picture.regs[d.a as usize].stored && what.may_own() {
+            self.is_empty_now(b, d.a);
+            self.picture.regs[d.a as usize] = Reg::DEAD;
+        } else {
             self.count(b, what);
         }
-        let to = -(value::SIZE as i32);
-        let from = Self::slot(d.a);
-        let frame = b.use_var(self.frame);
-        let null = b.ins().iconst(types::I8, i64::from(value::NULL));
-        if moves {
-            b.ins().store(null, frame, from + TAG);
-        }
-        let (tag, bits) = self.parts(b, what);
-        // What the caller's register held: the function's own value, where it was
-        // called through one, and that the map or the variable it came from has
-        // still, or something older.
-        let had = b.ins().load(types::I8, frame, to + TAG);
-        let owns = Self::owns(b, had);
-        let [aside, others, last, gives] = [(); 4].map(|()| b.create_block());
-        for aside in [aside, others, last] {
-            b.set_cold_block(aside);
-        }
-        b.ins().brif(owns, aside, gives);
-        b.switch_to_block(aside);
-        let held = b.ins().load(types::I64, frame, to + PAYLOAD);
-        let holders = b.ins().load(types::I64, held, COUNT);
-        let alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
-        b.ins().brif(alone, last, others);
-        // Nobody else has it, and it goes. The result was counted before that, or moved
-        // out of its place here, so nothing takes it along.
-        b.switch_to_block(last);
-        let below = b.ins().iadd_imm_s(frame, i64::from(to));
-        self.lets_go_at(b, below, 1, true);
-        b.ins().jump(gives, &[]);
-        b.switch_to_block(others);
-        let less = b.ins().iadd_imm_s(holders, -1);
-        b.ins().store(less, held, COUNT);
-        b.ins().jump(gives, &[]);
-        b.switch_to_block(gives);
-        b.ins().store(tag, frame, to + TAG);
-        if what != What::Null {
-            b.ins().store(bits, frame, to + PAYLOAD);
-        }
-        if moves {
-            self.picture.regs[d.a as usize] = Reg::DEAD;
-        }
         self.leaves_nothing(b);
-        let ctx = b.use_var(self.ctx);
+        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
         let left = b.use_var(self.steps);
         b.ins().store(left, ctx, CTX_STEPS_LEFT);
-        Door::is_over(b, ctx, frame);
+        let (tag, bits) = self.parts(b, what);
+        let tag = what.tag().map_or(Tag::Is(tag), Tag::Known);
+        Door::is_over(b, ctx, frame, (tag, bits));
         self.filled = true;
         Ok(())
     }

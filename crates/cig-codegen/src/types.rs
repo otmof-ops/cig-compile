@@ -28,7 +28,8 @@
 //!
 //! ## What is Any, always
 //!
-//! - A function with a `finally`: every register, at every pc. Where a
+//! - A function with a `finally` that a way out of its `try` leads into
+//!   ([`Flow::goes_on_unseen`]): every register, at every pc. Where such a
 //!   `finally` goes on to when it is through is no way of the function's
 //!   flow.
 //! - A cell register (`A` of any `cellnew`): every pc. The interpreter
@@ -169,7 +170,8 @@ pub struct Types {
     numbers: numbers::Calls,
     /// The registers that can carry a cell: `Any` on every edge.
     cells: BTreeSet<u32>,
-    /// The function has a `finally`: every register is `Any` on every edge.
+    /// A way goes through a `finally` to nobody knows where: every register is `Any` on
+    /// every edge.
     finally: bool,
     /// The guesses the pass was given ([`infer_with`]); none from
     /// [`infer`].
@@ -417,6 +419,27 @@ pub fn reads(d: &DecodedInstr, f: &Function) -> Vec<u32> {
     let mut out = Vec::new();
     registers_read(d, f, &mut out);
     out
+}
+
+/// Whether the VM may make longer what `d` makes in the place into which `next`, the
+/// instruction behind it, puts it: `m.out = m.out + x` (cig-script's decision 0033, point 9).
+/// `d` is a sum then, or a text in quotes, that writes the register of its first operand. The
+/// VM finds the place by the registers that `next` reads.
+pub(crate) fn grows_where_it_goes(d: &DecodedInstr, next: &DecodedInstr, f: &Function) -> bool {
+    let first = match d.op {
+        Op::ADD | Op::ADDK => Some(d.b_u),
+        Op::INTERP_L => match operands(d, f).first() {
+            Some(Operand::Reg(r)) => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    };
+    first == Some(d.a)
+        && match next.op {
+            Op::SETFIELD | Op::SETINDEX => next.c == d.a,
+            Op::SETUP | Op::CELLSET | Op::MOV => next.b_u == d.a,
+            _ => false,
+        }
 }
 
 /// The operands of a list form, each where it lies: the list of `f`
@@ -668,7 +691,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
                 code: Vec::new(),
                 kty: Vec::new(),
                 cells: flow.cells.clone(),
-                finally: flow.has_a_finally(),
+                finally: flow.goes_on_unseen(),
                 ..Types::default()
             };
         }
@@ -696,8 +719,9 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         cells: &flow.cells,
     };
 
-    // A function with a `finally`, or no instructions, is `Any` everywhere.
-    if flow.has_a_finally() {
+    // A function with a `finally` that goes on to nobody knows where, or no instructions,
+    // is `Any` everywhere.
+    if flow.goes_on_unseen() {
         let row: Vec<Ty> = vec![Ty::Any; reg_count as usize];
         return Types {
             reg_count,
