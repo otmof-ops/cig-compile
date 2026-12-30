@@ -26,7 +26,7 @@ And from the code:
 - **`leave` returns `Stop::At(pc)`** after `sync` and `flush_steps`. `sync` stores every register the type pass holds before that pc.
 - **A register the runtime wrote is stale in its machine register** until it is read back from the frame (`after_run`).
 - **A resume point is a native instruction the interpreter can arrive at** (`resumes` in `plan.rs`): pc 0, a native instruction after one that is not native, a handler's entry. A loop that is native whole has none.
-- **A function with a handler has every register as "anything"** at every pc (`crates/cig-codegen/src/types.rs`), so nothing in it is held. A register that carries a captured cell is "anything" at every pc too.
+- **A function with a handler has every register as "anything"** at every pc (`crates/cig-codegen/src/types.rs`), so nothing in it is held. A register that carries a captured cell is "anything" at every pc too. (Since 2026-12-30 the registers are "anything" only where a handler begins. Nothing is held on a guess in such a function all the same.)
 - **`cig-cherry bodies` reads standard input to its end as one module** (`src/bin/cig-cherry.rs`).
 
 ## The decision

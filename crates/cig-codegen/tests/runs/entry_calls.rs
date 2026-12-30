@@ -7,7 +7,8 @@
 
 use super::*;
 use cig_native::frames::signature;
-use cig_native::{Frame, Ty};
+use cig_native::layout::returned;
+use cig_native::{Frame, Record, Ty};
 
 const CALLING: [Mode; 5] = [
     Mode::Promoted,
@@ -29,10 +30,9 @@ struct Script {
     constants: Vec<Vec<Value>>,
 }
 
-/// What a run came to: the stop, the steps left, and what the caller's call left
-/// in its register.
+/// What a run came to: the steps left, and what `work` gave, which is what its call
+/// did.
 struct Came {
-    stop: Stop,
     steps: i64,
     gave: String,
 }
@@ -74,7 +74,7 @@ impl Script {
         self.functions.open_entry(func, code, signature(&args, ret));
     }
 
-    /// `work`'s call: its pc, the pc after it, and the register of its result.
+    /// `work`'s call: its pc, the pc after it, and the register of what it gives.
     fn call(&self) -> (u32, u32, usize) {
         let work = self.func("work");
         let f = every_function(&self.module).nth(work).expect("it");
@@ -84,7 +84,8 @@ impl Script {
         (call.pc, call.pc + call.width, call.a as usize)
     }
 
-    /// Enter `work` at its first instruction, with room for so many calls.
+    /// Call `work` as the runtime does, on a record of the runtime's own, with room for
+    /// so many calls.
     fn run(&self, calls: usize, host: &mut Recording) -> Came {
         let work = self.func("work");
         let bodies = &self.section.bodies;
@@ -98,7 +99,8 @@ impl Script {
             self.functions.know(func, cells, constants.as_ptr().cast());
         }
         let mut regs = vec![Value::Null; 40];
-        regs[0] = Value::Int(1);
+        let args = [Value::Int(1), Value::Null, Value::Null, Value::Null];
+        let mut gave = Value::Null;
         // The limit on an entry's own calls is what the body makes of the room
         // there is: what the context says before it is nobody's.
         let mut ctx = Context::new(STEPS, 1_000_000);
@@ -111,13 +113,15 @@ impl Script {
         let records = records.as_mut_ptr_range();
         (ctx.top, ctx.top_end) = (records.start, records.end);
         host.frame = Some((regs.as_mut_ptr(), regs.len()));
-        let stop = self.code.enter(body, 0, &mut ctx, host);
+        let (on, lent) = (Record::Ours(None), (&args, &mut gave));
+        let what = self.code.enter_called(body, on, lent, &mut ctx, host);
         assert_eq!(ctx.top, records.start, "an entry has no record");
         assert_eq!(ctx.flags, 0);
+        assert!(what.is_some_and(|what| returned(what).is_some()));
+        super::called::have_nothing(&regs, "it leaves nothing");
         Came {
-            stop: stop.expect("a body"),
             steps: ctx.steps_left,
-            gave: regs[self.call().2].repr(),
+            gave: gave.repr(),
         }
     }
 }
@@ -166,7 +170,6 @@ fn a_typed_entry_is_called_with_the_numbers_alone() {
             let mut host = Recording::default();
             let came = script.run(9, &mut host);
             assert_eq!(came.gave, gives, "{call}, {mode:?}");
-            assert!(matches!(came.stop, Stop::At(_)), "{:?}", came.stop);
             assert_eq!(host.run_calls, [], "{call}, {mode:?}");
         }
         let left = |turns: u32| {

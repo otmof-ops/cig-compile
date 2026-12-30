@@ -332,6 +332,12 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
+that call builtins as values: `len` in a variable, in a list or a map, given to a
+function, captured, and as what a list is mapped with. A function of the script's
+takes over what it is given. A builtin reads that where it lies and leaves it there.
+Machine code doesn't know which of the two it calls, and goes on behind both alike.
+
 A **held random mode** (`DIFF_HELD_RANDOM=<seed>:<count>`) makes programs in
 which the last holder of something goes. A register that got its value from a
 field, an item or another register is lent it, and machine code counts it only
@@ -350,6 +356,13 @@ version for whatever else comes, which hardly runs in programs that keep a
 variable to one kind. Some of the functions reckon with numbers of both kinds, at
 their edges too. The others compare, ask what counts as true, ask for the kind,
 and move values about.
+
+A **wrapped random mode** (`DIFF_WRAPPED_RANDOM=<seed>:<count>`) takes the programs of
+the other modes and changes them. Runs of statements go into a `try`, most of them with
+something that raises now and then, in one of eleven ways, and the catch shows variables as
+it finds them. And variables are shared: functions that read and write them stand behind
+their declarations, are called here and there, and some of them are kept until the program
+is nearly over. No other mode writes either, and everyday scripts have both all the time.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

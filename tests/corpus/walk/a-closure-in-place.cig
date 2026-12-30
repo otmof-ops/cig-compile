@@ -38,3 +38,55 @@ pull tried(f, x) {
   }
 }
 exhale tried(one, 3), tried(3, 3), tried(null, 0), tried(one, 2)
+
+# A closure that is written in place calls a function that isn't, and that one asks the runtime for things. The runtime makes
+# frames of both then, and the closure's has to hold what it captured: an error goes through it, and a list that only the
+# closure has is read behind the call.
+pull asks(x, fail) {
+  roll s = ""
+  for k in 0..2 { s = s + "${x}." }
+  if fail { cough "asked ${s}" }
+  snuff s
+}
+pull closures(by, list) {
+  snuff [
+    pack(x) {
+      stick got = asks(x, x == by)
+      snuff [got, by, list[0]]
+    },
+    pack(x) {
+      stick got = asks(list[1], false)
+      snuff [x, got, by]
+    }
+  ]
+}
+pull in_place_twice(n) {
+  roll all = []
+  for i in 0..n {
+    stick two = closures(3, ["l${i}", i])
+    stick f = two[0]
+    stick g = two[1]
+    all.push(g(i))
+    try {
+      all.push(f(i))
+    } ashtray e {
+      all.push([e.message, i])
+    }
+  }
+  snuff all
+}
+for row in in_place_twice(5) { exhale row }
+pull with_one(n) {
+  stick f = closures(7, ["one", 2])[0]
+  roll all = []
+  for i in 0..n { all.push(f(i)) }
+  snuff all
+}
+exhale with_one(4)
+pull and_fails(n) {
+  stick f = closures(2, ["one", 2])[0]
+  roll all = []
+  for i in 0..n { all.push(f(i)) }
+  snuff all
+}
+try { exhale and_fails(4) } ashtray e { exhale e.message, e.line }

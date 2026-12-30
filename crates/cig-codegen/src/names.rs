@@ -217,9 +217,9 @@ enum Holds {
 /// reaches: a text constant where every write of it on every way there is a
 /// `loadk` of a text, and all of them name the same kinds of value. A
 /// forward pass to a fixed point. The register holds anything where the
-/// function is entered, after any other write, after a call that leaves it
-/// undefined, and everywhere in a function with a handler or with a cell in
-/// that register.
+/// function is entered and where an error is caught, after any other write,
+/// after a call that leaves it undefined, and everywhere in a function with a
+/// `finally` or with a cell in that register.
 fn texts(
     f: &BcFunction,
     code: &[Option<DecodedInstr>],
@@ -227,14 +227,15 @@ fn texts(
     r: u32,
 ) -> BTreeMap<u32, Holds> {
     let mut before: BTreeMap<u32, Holds> = BTreeMap::new();
-    if flow.handlers || flow.cells.contains(&r) {
+    if flow.has_a_finally() || flow.cells.contains(&r) {
         return before;
     }
     let Some(first) = flow.pcs.first() else {
         return before;
     };
-    before.insert(*first, Holds::Other);
-    let mut work = vec![*first];
+    let caught = flow.handler_entries.iter().map(|h| h.handler_pc);
+    let mut work: Vec<u32> = caught.chain([*first]).collect();
+    before.extend(work.iter().map(|pc| (*pc, Holds::Other)));
     while let Some(pc) = work.pop() {
         let (Some(d), Some(held)) = (code.get(pc as usize).copied().flatten(), before.get(&pc))
         else {
