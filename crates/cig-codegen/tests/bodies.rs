@@ -2305,7 +2305,7 @@ mod runs {
     use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
     mod called;
@@ -2317,6 +2317,7 @@ mod runs {
     mod orders;
     mod quiet;
     mod repeats;
+    mod shared;
     mod texts;
     mod tries;
     mod truth;
@@ -2348,6 +2349,12 @@ mod runs {
         /// What it returns, and what it writes first into the body's register:
         /// one a call, in order.
         carry_returns: Vec<(Stop, Option<(u32, Value)>)>,
+        /// The cells that registers carry, the last one of each: `captured` says where that
+        /// holds its value. None moves when another comes.
+        cells: BTreeMap<u32, LinkedList<Value>>,
+        /// What `run` does to a cell, one a call: the register, whether it gets another one,
+        /// and what that holds then.
+        run_cells: Vec<Option<(u32, bool, Value)>>,
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
         run_calls: Vec<(u32, u32)>,
@@ -2729,6 +2736,15 @@ mod runs {
                     self.regs()[reg as usize] = value;
                 }
             }
+            if !self.run_cells.is_empty() {
+                if let Some((reg, is_new, value)) = self.run_cells.remove(0) {
+                    let cells = self.cells.entry(reg).or_default();
+                    match cells.back_mut().filter(|_| !is_new) {
+                        Some(cell) => *cell = value,
+                        None => cells.push_back(value),
+                    }
+                }
+            }
             if !self.run_captures.is_empty() {
                 let (up, value) = self.run_captures.remove(0);
                 self.captures[up] = value;
@@ -2926,6 +2942,16 @@ mod runs {
         }
         fn captured(&mut self, up: u32) -> *const Value {
             wreck_registers();
+            if up & cig_native::layout::OWN_CELL != 0 {
+                self.captured_calls.push(up);
+                let own = up & !cig_native::layout::OWN_CELL;
+                if let Some(at) = self.captured_at.get(own as usize) {
+                    return *at as *const Value;
+                }
+                let cells = self.cells.get_mut(&own);
+                let cell = cells.and_then(LinkedList::back_mut);
+                return cell.map_or(std::ptr::null(), |cell| std::ptr::from_mut(cell));
+            }
             let calls = self.captured_calls.len();
             let moved = self.captured_moves_at.is_some_and(|n| calls >= n);
             self.captured_calls.push(up);
@@ -2949,6 +2975,9 @@ mod runs {
         fn captured_in(&mut self, reg: u32, up: u32) -> *const Value {
             wreck_registers();
             self.captured_in_calls.push((reg, up));
+            if let Some(at) = self.captured_at.get(up as usize) {
+                return *at as *const Value;
+            }
             let func = function_of(&self.regs()[reg as usize]);
             let closed = match self.shares {
                 true => func.map(|_| &mut self.captures),

@@ -614,8 +614,8 @@ fn seven_more() -> BcFunction {
 }
 
 /// An argument is read where the caller has it for as long as that holds what
-/// the call would have. The lowering writes no call of the last three kinds,
-/// and a module may.
+/// the call would have. The lowering writes no call of the last four kinds,
+/// and a module may: but for a function through a value, which the last is, too.
 #[test]
 fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     // `R1 = 5`, then `R3 = f(R4)`: its registers are `R4` to `R7`.
@@ -623,12 +623,14 @@ fn an_argument_is_lent_while_the_caller_keeps_its_value() {
     let copied = Instr::abc(Op::MOV, 4, 1, 0);
     let written = Instr::asbx(Op::LOADINT, 1, 9);
     let read = Instr::abc(Op::MOV, 2, 4, 0);
+    let celled = Instr::abc(Op::CELLNEW, 1, 0, 0);
     let above = [Instr::asbx(Op::LOADINT, 7, 5), Instr::abc(Op::MOV, 4, 7, 0)];
     for (ahead, is_lent, says) in [
         (vec![is_five, copied], vec![(4, 1)], "12 5 null"),
         (vec![is_five, copied, written], vec![], "12 9 null"),
         (vec![is_five, copied, read], vec![], "12 5 5"),
         (above.to_vec(), vec![], "12 null null"),
+        (vec![is_five, celled, copied], vec![], "12 5 null"),
     ] {
         let mut instrs = ahead;
         instrs.extend([
@@ -707,6 +709,31 @@ fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
         ..one.f
     };
     assert_eq!(run(&changed), want);
+}
+
+/// A call ends the cells of its caller from its first argument on, and one in place ends
+/// none. The lowering writes no call that has one to end, and a module may.
+#[test]
+fn a_call_that_ends_a_cell_is_not_in_place() {
+    for (celled, is_placed) in [(2, true), (3, true), (4, false), (7, false)] {
+        let main = BcFunction {
+            reg_count: 8,
+            instrs: vec![
+                Instr::abc(Op::CELLNEW, celled, 0, 0),
+                Instr::asbx(Op::LOADINT, 4, 8),
+                Instr::abc(Op::CALLF, 3, 1, 0),
+                Instr::abc(Op::RET, 3, 0, 0),
+            ],
+            callees: vec![1],
+            children: vec![seven_more()],
+            ..empty()
+        };
+        let module = Module {
+            source_name: String::new(),
+            main,
+        };
+        assert_eq!(spliced(&module, 0).is_some(), is_placed, "R{celled}");
+    }
 }
 
 /// A range names its registers by the first one: none of them can be read
@@ -885,14 +912,13 @@ fn what_holds_more_than_registers_is_a_call() {
         "  t.push(1)\n".repeat(20)
     ));
     assert!(spliced(&module(&long), 0).is_none());
-    // And a caller whose own frame does.
-    for caller in [
-        "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(1)\n",
-        "burn {\n  exhale f(1)\n}\n",
-    ] {
-        let source = format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
-        assert!(spliced(&module(&source), 0).is_none(), "{caller}");
-    }
+    // And a caller that has a burn open. One that shares a variable ends no cell of its own
+    // with the call.
+    let source = |caller: &str| format!("pull f(x) {{\n  snuff [x]\n}}\n{caller}");
+    let burns = source("burn {\n  exhale f(1)\n}\n");
+    assert!(spliced(&module(&burns), 0).is_none());
+    let shares = "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(n), n\n";
+    assert_eq!(same_in_place(&source(shares)), 1);
 }
 
 #[test]

@@ -693,3 +693,19 @@ pushed to another: ints texts lists
       out.push(x)
     }
     s += len(out)
+
+variable that a function reads too: ints floats both
+  before stick see = pack() => s
+    s += d[i % 5]
+
+variable that a function writes too: ints
+  before stick add = pack(x) { s += x }
+    add(d[i % 5])
+    s += 1
+
+shared list: ints
+  before roll l = [0]
+  before stick see = pack() { l = [1]; snuff l }
+  gives see()
+    l[0] = l[0] + d[i % 5]
+    s += l[0]

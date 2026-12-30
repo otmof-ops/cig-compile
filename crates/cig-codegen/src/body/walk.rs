@@ -281,6 +281,9 @@ struct Walk<'a> {
     due: BTreeSet<(u32, u32)>,
     /// What went wrong where nobody could say so.
     broken: Option<String>,
+    /// For each register that carries a cell and is read or written here: where the cell's
+    /// value lies, or 0 as long as nobody has asked ([`Walk::ask_cell`]).
+    own_cells: BTreeMap<u32, Variable>,
     /// The function has loops.
     nests: bool,
 }
@@ -415,12 +418,14 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         shapes: BTreeMap::new(),
         due: due(g),
         broken: None,
+        own_cells: BTreeMap::new(),
         nests: flow::has_loops(g.code),
     };
     let writes = g.code.iter().flatten().filter(|d| d.op == Op::SETFIELD);
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();
     w.written = written;
     w.make_constants(b);
+    w.begin_with_no_cell(b);
     w.read_shapes(b)?;
     w.read_texts(b)?;
     w.enter(b, params, rows)?;

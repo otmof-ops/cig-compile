@@ -289,7 +289,7 @@ const ELSEWHERE: u64 = 255;
 
 /// Such a variable, holding `v`: a block with the value in it, and the capture
 /// that says where the block is.
-fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
+pub(super) fn shared(v: &Value) -> (Box<[u64; 5]>, [u64; 2]) {
     let [tag, payload] = words(v);
     let block = Box::new([COUNTS, COUNTS, 0, tag, payload]);
     let at = std::ptr::from_ref(&*block) as u64;

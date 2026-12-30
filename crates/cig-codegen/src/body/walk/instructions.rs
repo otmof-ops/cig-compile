@@ -142,6 +142,8 @@ impl Walk<'_> {
                 self.gives(b, d, what);
                 self.is_lent(d.a, By::Always, None);
             }
+            Op::MOV if self.is_shared(d.b_u) => self.gets_shared(b, d),
+            Op::MOV if self.is_shared(d.a) => self.puts_shared(b, d)?,
             Op::MOV => {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];

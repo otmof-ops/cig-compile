@@ -77,11 +77,15 @@ Before that such a function was made one instruction at a time (below), and one 
 
 ### 9. A variable that a function inside shares
 
-(Since 2026-12-30.) Such a variable lives in a cell. The register carries it, and so does each function that captured it. What lies in the register's own place in the frame is older than the cell, and nobody reads it. So for the walk that register is always alive and never known: its place isn't written, isn't looked at and isn't let go of, all through the function (`is_shared`). Whatever names it is the interpreter's. Everything else in such a function is made as in any other.
+(Since 2026-12-30.) Such a variable lives in a cell. The register carries it, and so does each function that captured it. What lies in the register's own place in the frame is older than the cell, and nobody reads it. So for the walk that register is always alive and never known: its place isn't written, isn't looked at and isn't let go of, all through the function (`is_shared`). Everything else in such a function is made as in any other.
+
+**Machine code reads and writes the variable in its cell.** The lowering reads one by a `mov` and writes it by a `mov`, and by nothing else. The runtime says where the value of a cell lies that a register carries (`captured`, interface 17), once for each cell: it stays there for as long as the register carries it, and a turn of a loop goes on with what the one before asked for. From there on it's a variable like one that the function itself captured. What it holds is known until something runs that may write it. The instructions that give a register a cell are the interpreter's, and behind them it is asked again.
+
+Asked by the interpreter for each of them, a loop that adds to such a variable took 800 instructions a turn, as many as the bytecode. It takes 37, where a variable that nobody shares takes 29.
 
 **It makes its calls by itself,** where none of them ends a cell. A call ends the cells of the registers from its first argument on, which are the called function's then. The lowering gives shared variables the lowest registers, in front of everything that comes and goes: of 323 functions here that have some, none has a call that ends one. A function that had would leave its calls to the interpreter.
 
-One shared variable in front of 25 programs of CigScript's `bench/compute` cost 1.16 times the cycles, and in `dispatch` 3.3 times. It costs 1.02 now, and 1.26 in `closures`: no call is put in place in a function that shares a variable.
+One shared variable in front of 25 programs of CigScript's `bench/compute` cost 1.16 times the cycles, and in `dispatch` 3.3 times. It costs nothing that can be measured now. That takes calls in place too, which such a function has where they end no cell: one in place ends none ([0018](0018-a-function-and-what-it-calls-as-one.md)).
 
 ### 10. The old way stays for what is too long
 

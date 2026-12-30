@@ -921,6 +921,9 @@ struct Splicer<'a, 'm> {
     /// Its calls of itself that get its short way.
     itself: &'a BTreeSet<u32>,
     f: BcFunction,
+    /// The function's own registers that carry a cell: what lies in the place of one is
+    /// older than its value. A function in place has none.
+    cells: BTreeSet<u32>,
     items: Vec<Item>,
     calls: Vec<Call>,
     /// The item each place starts.
@@ -954,8 +957,8 @@ struct Splicer<'a, 'm> {
 }
 
 /// Function `func` with its calls at `chosen` written in place, and in those
-/// the calls that can be. `None` where a function holds what cannot be carried
-/// over: a cell or a burn; or where there is nothing to write.
+/// the calls that can be. `None` where there is nothing to write, or none can be
+/// ([`takes_calls`]).
 ///
 /// `itself` are the calls of the function by itself that its machine code makes: they get
 /// its short way in front of them ([`Short`]), and so do those in the calls in place.
@@ -970,7 +973,9 @@ pub(crate) fn splice(
     if chosen.is_empty() && itself.is_empty() || !takes_calls(f, &code) {
         return None;
     }
+    let cells = code.iter().flatten().filter(|d| d.op == Op::CELLNEW);
     let mut splicer = Splicer {
+        cells: cells.map(|d| d.a).collect(),
         bares,
         func,
         chosen,
@@ -1005,12 +1010,10 @@ pub(crate) fn splice(
 }
 
 /// Whether calls of `f`, whose instructions are `code`, can be written in
-/// place in it: a frame of it holds no cell, which a call would end, and no
-/// burn.
+/// place in it: a frame of it holds no burn, and none of its calls ends a
+/// cell of it, which one in place would not.
 pub(crate) fn takes_calls(f: &BcFunction, code: &[Option<DecodedInstr>]) -> bool {
-    f.regions.is_empty()
-        && f.region_rows.is_empty()
-        && !code.iter().flatten().any(|d| d.op == Op::CELLNEW)
+    f.regions.is_empty() && f.region_rows.is_empty() && !flow::ends_a_cell(code)
 }
 
 impl Splicer<'_, '_> {
@@ -1452,6 +1455,9 @@ impl Splicer<'_, '_> {
     /// instructions in front of the call put in its registers, from `first` on,
     /// is a copy of one of the caller's own that keeps its value until the call
     /// is over. The copies are left out.
+    ///
+    /// A register that carries a cell lends nothing. Machine code and the runtime read
+    /// what is lent in its register's place, and there lies something older.
     fn lend(
         &mut self,
         lendable: &[Option<u32>],
@@ -1466,7 +1472,7 @@ impl Splicer<'_, '_> {
                 continue;
             };
             // Below the call's registers: the function writes none of those.
-            if from + 1 >= first {
+            if from + 1 >= first || self.cells.contains(&from) {
                 continue;
             }
             self.items[since].dropped = true;
