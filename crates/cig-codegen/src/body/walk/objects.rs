@@ -724,7 +724,9 @@ impl Walk<'_> {
             if field.or_nowhere {
                 return Err("a field that is written, and lies nowhere".to_string());
             }
-            self.audit_field(b, field);
+            if !self.has_the_sum(d) {
+                self.audit_field(b, field);
+            }
             let had = field.holds.tag();
             if had.is_none_or(|had| had >= value::OWNS) && may_own {
                 self.hold_what_is_lent(b, (pc, next), by, Some(block));

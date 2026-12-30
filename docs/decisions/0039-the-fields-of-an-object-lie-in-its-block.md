@@ -49,7 +49,22 @@ They are cig-native's, and the names of the old ones are gone, so that nobody ta
 
 ## What it gives
 
-FIGURES
+A warm turn of seven ports of Are We Fast Yet, compiled by CigCompile with this and without it, each with its own cig as the runtime. Both are plain builds, on an Intel Core Ultra 7 255H. The numbers are ratios of cycles, and of instructions in the last column.
+
+| | a slow core | a fast core | instructions |
+|---|---:|---:|---:|
+| Bounce | 0.77 | 0.79 | 0.83 |
+| Storage | 0.78 | 0.78 | 0.73 |
+| Json | 0.82 | 0.81 | 0.87 |
+| List | 0.84 | 0.83 | 0.94 |
+| Towers | 0.88 | 0.88 | 0.96 |
+| Permute | 0.91 | 0.95 | 0.98 |
+| Queens | 0.95 | 0.88 | 0.93 |
+| **mean** | **0.85** | **0.84** | **0.89** |
+
+Whole runs of all twelve ports, with their start and warming up, take 0.88 of the cycles on a slow core: Storage 0.80, Havlak 0.80, Bounce 0.83, and at the most Mandelbrot 1.01. The code is as long as it was or a little shorter.
+
+The two large ones hold less, too: at its peak Havlak has 0.85 of the 117 MB of its own that it had, CD 0.89 of 7 MB. The resident peak of all twelve is 0.99 in the mean.
 
 ## What was considered
 

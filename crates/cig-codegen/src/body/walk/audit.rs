@@ -181,6 +181,18 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether the field that `d` writes may have what `d` puts there already. For
+    /// `m.out = m.out + x` the runtime makes the text longer where it lies, if the field and
+    /// the sum's first operand are all that hold it, and gives the field the longer one at
+    /// once (cig-script's decision 0033, point 9). That's a text as before, and may lie
+    /// elsewhere.
+    pub(super) fn has_the_sum(&self, d: &DecodedInstr) -> bool {
+        let mut before = self.g.code[..d.pc as usize].iter().rev().flatten();
+        before.next().is_some_and(|sum| {
+            sum.pc + sum.width == d.pc && typed::grows_where_it_goes(sum, d, self.g.f)
+        })
+    }
+
     /// In a build that audits: the field still holds what it held, if it has a place.
     pub(super) fn audit_field(&mut self, b: &mut Builder, field: Field) {
         if !self.g.audits || !field.or_nowhere {
