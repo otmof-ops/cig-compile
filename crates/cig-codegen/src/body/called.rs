@@ -37,6 +37,7 @@
 use cig_native::block::{CAPTURED, ROW as BLOCK_ROW, SHARED, SHARED_VALUE};
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, CALLED, MARKS, REFUSED, RETURNED};
+use cigscript::cig_bytecode::Quiet;
 use std::ops::Range;
 
 use super::*;
@@ -172,11 +173,13 @@ pub(crate) struct Entered {
     loops: bool,
 }
 
-/// Whether a body can call `f` by itself: a frame of it is its registers alone,
-/// and the closure it runs. The runtime holds a function to the same before it
-/// opens its row, so what this gets wrong costs a look at a row.
-fn holds_registers_alone(f: &BcFunction) -> bool {
-    f.handlers.is_empty() && f.regions.is_empty() && f.region_rows.is_empty() && !f.requires_burn
+/// Whether a body can call `f` by itself, whose instructions are `code`: a frame of it is its
+/// registers alone, and the closure it runs. So it is with a `try` whose error is found by
+/// where it was raised ([`Quiet`]). The runtime holds a function to the same before it opens
+/// its row, so what this gets wrong costs a look at a row.
+fn holds_registers_alone(f: &BcFunction, code: &[Option<DecodedInstr>]) -> bool {
+    let has_records = !f.handlers.is_empty() && Quiet::of(f, code).is_none();
+    !has_records && f.regions.is_empty() && f.region_rows.is_empty() && !f.requires_burn
 }
 
 impl Entered {
@@ -190,11 +193,12 @@ impl Entered {
 
     /// What there is to know of function `func`, `f`, where it can be called so.
     pub(crate) fn of(func: u32, f: &BcFunction) -> Option<Entered> {
-        if func == 0 || !holds_registers_alone(f) || row(func, ROW_CALLS).is_none() {
+        if func == 0 || row(func, ROW_CALLS).is_none() {
             return None;
         }
         let (_, code) = decode_table(&f.instrs).ok()?;
-        if code.iter().flatten().any(|d| d.op == Op::CELLNEW) {
+        let has_a_cell = code.iter().flatten().any(|d| d.op == Op::CELLNEW);
+        if has_a_cell || !holds_registers_alone(f, &code) {
             return None;
         }
         Some(Entered {

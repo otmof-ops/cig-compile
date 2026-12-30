@@ -177,7 +177,7 @@ pub(super) fn apart(arity: u16, work: Vec<Instr>, (spare, result): (u8, u8)) -> 
 
 /// `main(x, y) { snuff f(x, y) }`: the arguments go to `R3` and `R4`, the
 /// result to `R2`, and the call is at pc 3.
-fn calls_once(f: Function) -> Module {
+pub(super) fn calls_once(f: Function) -> Module {
     let mut main = function(
         5,
         2,

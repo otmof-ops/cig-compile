@@ -2343,6 +2343,8 @@ mod runs {
         /// What `carry` was given, in order, and how many records there were
         /// above the body's own.
         carry_calls: Vec<(Stop, usize)>,
+        /// Every register as each of those found it.
+        carry_frames: Vec<Vec<String>>,
         /// What it returns, and what it writes first into the body's register:
         /// one a call, in order.
         carry_returns: Vec<(Stop, Option<(u32, Value)>)>,
@@ -2683,6 +2685,8 @@ mod runs {
             // SAFETY: both are records of the one run.
             let above = unsafe { ctx.top.offset_from(own) };
             self.carry_calls.push((stop, above as usize));
+            let found = self.regs().iter().map(Value::repr).collect();
+            self.carry_frames.push(found);
             // What runs on the way may change a list, and need more registers.
             self.move_list();
             self.move_registers(ctx);

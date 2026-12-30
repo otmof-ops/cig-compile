@@ -53,6 +53,12 @@ project follows semantic versioning.
   at the catch. So a loop that raises in each turn is the bytecode's after 64 errors, and
   takes 1.05 to 1.06 of the cycles it took. A `try` with a `finally` or with a burn inside is
   opened by the interpreter as before.
+- **Machine code calls a function that has a `try`** (otmof-ops/cig-script#388; decision
+  0038, amended). The interpreter made such calls, so a loop that calls one hardly ever got
+  machine code. Such a loop takes 0.09 to 0.22 of the cycles it took, and 0.11 with an error
+  in one call of fifty. With one in every second call it takes 0.90, and with one in every
+  call 1.05 to 1.15: then the function's machine code is given up, and the loop's asks the
+  runtime for each call. A function with a `finally` is called as before.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called

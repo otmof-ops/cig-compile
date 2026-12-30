@@ -72,7 +72,21 @@ One register is not among them: the one that gets the call's result, for a catch
 
 A `finally` goes on to whoever came into it, so what any of them reads counts as read at each instruction of the `try`. Such a register may lie in the window of a call in there. The window is the called function's, and nobody reads it behind the call.
 
-A function that has a `try` itself is never entered by another body, so its own arguments lie in its frame as before.
+**A function that has a `try` itself is called like any other** (amended on 30 December 2026), if the VM keeps no record of its tries (cig-script's decision 0038, section 5). It was the runtime's to call before, and a loop that calls one mostly got no machine code at all. Its arguments are lent to it like anybody's. What its catch reads goes to its frame on the way out, lent or not. It comes back with the stop of the error, and the caller has the runtime carry the call on. That finds the catch by where the error was raised, and the bytecode runs the function from there to its return.
+
+A loop that calls such a function in each turn, in builds as they ship, against the interpreter making the call. User mode on one core, the least of five runs:
+
+| what the function does | instructions | cycles |
+|---|---:|---:|
+| nothing is raised, and it writes a variable of the top level | 0.08 | 0.09 |
+| nothing is raised, and it returns out of the `try` | 0.11 | 0.22 |
+| an error in one call of fifty | 0.10 | 0.11 |
+| an error in every second call, and a loop of 50 turns behind the catch | 0.79 | 0.90 |
+| an error in every second call, and the catch raises another one | 0.89 | 0.91 |
+| an error in every call, out of a function that it calls | 1.06 | 1.05 |
+| an error in every call, its own | 1.16 | 1.15 |
+
+Where every call raises, this is a loss. The function's machine code is given up after 64 errors, as anybody's is that a loop raises in. The loop around it stays machine code and has the runtime make each call then, which takes 200 to 400 instructions more than a call that the interpreter makes for itself. 47 programs that call no such function take what they took, to 0.13%.
 
 ## What it gives
 

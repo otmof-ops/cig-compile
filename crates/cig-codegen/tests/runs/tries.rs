@@ -6,7 +6,7 @@
 //! the body begins there with nothing but what lies in it. Opening the `try` and closing it
 //! is nobody's to do where the function is quiet, and the interpreter's where it isn't.
 
-use super::called::{regs, sum, Bodies, Room, PLENTY};
+use super::called::{calls_once, regs, sum, Bodies, Room, PLENTY};
 use super::*;
 use cigscript::cig_bytecode::module::{HandlerEntry, RESERVED_U32};
 
@@ -17,6 +17,11 @@ const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
 /// guards up to `end`: 7 is its body whole. With 5 its last statement stands outside, which
 /// nobody writes, and the VM keeps a record of the `try`.
 fn divides(first: Instr, end: u32) -> Module {
+    module(divider(first, end))
+}
+
+/// That function itself.
+fn divider(first: Instr, end: u32) -> Function {
     let mut f = function(
         6,
         2,
@@ -45,7 +50,7 @@ fn divides(first: Instr, end: u32) -> Module {
         catch_reg: 4,
         finally_pc: RESERVED_U32,
     }];
-    module(f)
+    f
 }
 
 /// The frame of such a function when it was called with these two.
@@ -100,6 +105,50 @@ fn a_catch_finds_what_was_written_before_the_error_and_nothing_else() {
         let (stop, _) = enter(&code, &rows, 8, &mut frame, 100, &mut host);
         assert_eq!(stop, Stop::At(9), "{mode:?}");
         assert_eq!(frame[5].repr(), "[8, 2, \"by zero\"]", "{mode:?}");
+    }
+}
+
+/// A body calls such a function like any other, where nobody has to know that its `try` is
+/// open. An error in it comes back with its frame whole for its own catch. The runtime finds
+/// that by where the error was raised, and runs the function on from there.
+#[test]
+fn a_function_with_a_quiet_try_is_called_and_comes_back_with_what_its_catch_reads() {
+    for (mode, end, own) in ways() {
+        let said = format!("{mode:?}, guarded up to {end}");
+        let mut f = divider(Instr::abc(Op::ADDK, 2, 0, 0), end);
+        f.kind = FuncKind::Pull;
+        let m = calls_once(f);
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let mut its = regs(vec![Value::Int(7), Value::Int(2)]);
+        let mut host = Recording {
+            called_at: 3,
+            run_returns: vec![Stop::At(4)],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(came.stop, Stop::At(4), "{said}");
+        if own {
+            // Of this one the VM keeps a record, so it makes the call.
+            assert_eq!(came.calls, [0, 0], "{said}");
+            assert_eq!(host.run_calls, [(3, 4)], "{said}");
+            continue;
+        }
+        assert_eq!(came.calls, [0, 1], "{said}");
+        assert!(host.run_calls.is_empty(), "{said}");
+        assert_eq!(its[2].repr(), "[4, 5]", "{said}");
+        // The division raises: in the called function's own registers `x` is the new one and
+        // `y` the old one, for whoever looks.
+        let mut its = regs(vec![Value::Int(7), Value::Int(0)]);
+        let mut host = Recording {
+            called_at: 3,
+            carry_returns: vec![(Stop::At(4), Some((2, Value::str("caught"))))],
+            ..Recording::default()
+        };
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(came.stop, Stop::At(4), "{said}: the caller goes on");
+        assert_eq!(host.carry_calls, [(Stop::At(4), 1)], "{said}");
+        assert_eq!(host.carry_frames[0][2..4], ["8", "2"], "{said}");
+        assert_eq!(its[2].repr(), "\"caught\"", "{said}");
     }
 }
 
