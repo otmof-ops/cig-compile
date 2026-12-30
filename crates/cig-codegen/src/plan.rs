@@ -160,7 +160,15 @@
 //! **What only an error leads to** is in no ring. A handler runs in none of the
 //! turns that raise nothing, and in the others the interpreter unwinds to it: machine
 //! code there begins with a way in and ends with one out. So it is weighed by
-//! itself ([`settle_aside`]), and a handler that does little is the interpreter's.
+//! itself ([`settle_aside`]), and a handler that does little is the interpreter's. A
+//! loop inside a handler has a ring as any other does.
+//!
+//! **A loop that only an error leads round** is the interpreter's ([`settle`]). Each
+//! turn ends in a `throw`, or in a call of a function that only raises, and the next
+//! one begins behind a handler. As machine code it would be left and entered in each
+//! turn, which costs more than any form saves. (That a turn raises each time shows in
+//! the code only there. An index that is always past the end does so as well, and only
+//! a run can tell.)
 //!
 //! With [`Rule::Every`] nothing is weighed: every instruction that has
 //! an inline form is native, the rest are stretches, and every resume
@@ -216,6 +224,10 @@ pub(crate) enum Class {
     /// ([`crate::numbers`]). It moves nothing. The runtime is asked where the
     /// value is another one, and that is no guess that failed.
     Answer,
+    /// A builtin or a method that is given its arguments and nothing else ([`crate::alone`]):
+    /// machine code calls it with no frame. `moves` where it may add to the list or the map that
+    /// it's called on, or take from it.
+    Alone { moves: bool },
     /// An inline read or write of a map's field. It tests what it finds
     /// as a guess does (the number is how often it is taken to find a
     /// number in a map of the shape the site last saw), and it needs
@@ -237,6 +249,9 @@ pub(crate) enum Class {
     Repeated,
     /// No inline form: the interpreter's.
     Interp,
+    /// No instruction at all, whoever has the frame there: a `try` is opened or
+    /// closed that nobody keeps a record of ([`Flow::is_nothing`]).
+    Nothing,
     /// `call`: the VM's own instruction makes the frame, in the VM's
     /// loop with the body left, or under the body in a stretch.
     Call,
@@ -401,13 +416,18 @@ pub(crate) enum Told {
     /// the interpreter runs the instruction through `again`.
     StrEq,
     /// `<` or `<=` on two strings: one question to the runtime (`compares`),
-    /// which runs no instruction, so nothing is written home for it. A string
-    /// beside one of a single byte is a comparison of two numbers, and costs
-    /// next to nothing; the plan doesn't see that.
+    /// which runs no instruction, so nothing is written home for it.
     StrOrd,
+    /// The same beside a string of a single byte that stands in the program:
+    /// a comparison of two numbers, which nobody is asked.
+    StrByte,
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
     StrAdd,
+    /// `s = s + "text"`, a short one of the program's: a string is made longer where it
+    /// lies, but for the few times that its block has no room. Of any other sum nobody
+    /// knows how long it gets.
+    StrGrow,
     /// `+` on two lists: `quick` declines it, then `again`.
     ListAdd,
     /// A map read by a string, `m[k]`: the index form meets no list,
@@ -422,15 +442,33 @@ pub(crate) enum Told {
 impl Told {
     /// Every form, in the order of [`Costs::told`].
     #[cfg(test)]
-    pub(crate) const ALL: [Told; 7] = [
+    pub(crate) const ALL: [Told; 9] = [
         Told::StrEq,
         Told::StrOrd,
+        Told::StrByte,
         Told::StrAdd,
+        Told::StrGrow,
         Told::ListAdd,
         Told::KeyGet,
         Told::KeySet,
         Told::MapMethod,
     ];
+
+    /// What the sum `d` of a string and `text` is, which stands in the program.
+    pub(crate) fn sum(d: &DecodedInstr, text: &str) -> Told {
+        match d.a == d.b_u && text.len() < 16 {
+            true => Told::StrGrow,
+            false => Told::StrAdd,
+        }
+    }
+
+    /// What `<` and `<=` are beside `text`, which stands in the program.
+    pub(crate) fn order(text: &str) -> Told {
+        match text.len() {
+            1 => Told::StrByte,
+            _ => Told::StrOrd,
+        }
+    }
 
     /// The runtime may add to a list or a map or take from one when it
     /// runs the instruction, so nothing is in view after it.
@@ -511,6 +549,10 @@ pub(crate) struct Costs {
     /// interpreter's call of it.
     pub answer_native: u32,
     pub answer_interp: u32,
+    /// A builtin called with no frame, beyond what it does itself, and by the interpreter
+    /// ([`Class::Alone`]).
+    pub alone: u32,
+    pub alone_interp: u32,
     /// A map's field read or written as machine code (the shape
     /// compared, the value copied), and by the interpreter.
     pub field_native: u32,
@@ -588,7 +630,7 @@ pub(crate) struct Costs {
     /// What a site costs where a profile says its operands are ones no
     /// inline form covers, by [`Told`]'s order: left to the VM, and as
     /// machine code that asks the runtime at every turn.
-    pub told: [Site; 7],
+    pub told: [Site; 9],
     /// A call from the VM's loop into a typed entry, beyond what the
     /// call costs interpreted: the VM finds the entry's row, reads the
     /// arguments and writes the result ([`entry_pays`]).
@@ -660,6 +702,8 @@ pub(crate) const COSTS: Costs = Costs {
     push_interp: 117,
     answer_native: 5,
     answer_interp: 81,
+    alone: 25,
+    alone_interp: 75,
     field_native: 7,
     field_interp: 18,
     quick: 12,
@@ -694,7 +738,7 @@ pub(crate) const COSTS: Costs = Costs {
     leave: 330,
     held: 9_860,
     told: [
-        // StrEq, StrOrd, StrAdd, ListAdd, KeyGet, KeySet, MapMethod.
+        // StrEq, StrOrd, StrByte, StrAdd, StrGrow, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
             left: 25,
             native: 11,
@@ -704,8 +748,16 @@ pub(crate) const COSTS: Costs = Costs {
             native: 35,
         },
         Site {
+            left: 37,
+            native: 4,
+        },
+        Site {
             left: 86,
             native: 143,
+        },
+        Site {
+            left: 86,
+            native: 20,
         },
         Site {
             left: 258,
@@ -892,6 +944,25 @@ impl Plan {
             .min(cut.copied().unwrap_or(self.end))
     }
 
+    /// This plan with the instructions at `pcs` the interpreter's, one stretch or a part of
+    /// one each. The body is entered where it was.
+    pub(crate) fn less(
+        &self,
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        pcs: &BTreeSet<u32>,
+    ) -> Plan {
+        let mut how = self.how.clone();
+        let native = how.iter_mut().filter(|(_, how)| **how == How::Native);
+        for (_, how) in native.filter(|(pc, _)| pcs.contains(pc)) {
+            *how = How::Stretch;
+        }
+        let (resumes, cuts) = (self.resumes.clone(), self.cuts.clone());
+        let mut plan = Plan::of(flow, code, how, resumes, cuts, self.end);
+        plan.rings.clone_from(&self.rings);
+        plan
+    }
+
     /// The plan of a function whose instructions are of `how`, which the
     /// caller decided, with resume points `resumes`: `flow` and `code` are the
     /// function's, `end` its length, and `cuts` where no stretch runs over.
@@ -1005,10 +1076,12 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
         .map(|pc| {
             let how = match class.get(pc).copied().unwrap_or(Class::Interp) {
                 Class::Sure
+                | Class::Nothing
                 | Class::Guess(_)
                 | Class::Index(_)
                 | Class::Push
                 | Class::Answer
+                | Class::Alone { .. }
                 | Class::Field(_)
                 | Class::Told(_)
                 | Class::Small(_)
@@ -1158,7 +1231,9 @@ fn loops(
 ) -> (BTreeMap<u32, How>, Vec<Ring>) {
     let outer = loops_of(code);
     let carried = carried_nops(code);
-    let aside = by_an_error(flow);
+    let calls = code.iter().flatten().filter(|d| flow.never_returns(d));
+    let ends: BTreeSet<u32> = calls.map(|d| d.pc).collect();
+    let aside = by_an_error(flow, &ends, 0);
     let settled = |seconds: &BTreeSet<u32>| {
         let mut how: BTreeMap<u32, How> = flow.pcs.iter().map(|pc| (*pc, How::Leave)).collect();
         let seen = Seen {
@@ -1168,6 +1243,7 @@ fn loops(
             carried: &carried,
             seconds,
             aside: &aside,
+            ends: &ends,
         };
         let mut rings = Vec::new();
         let nests = outer.iter();
@@ -1213,14 +1289,17 @@ struct Seen<'a> {
     /// What only an error leads to ([`by_an_error`]): in no ring and no line, and
     /// weighed by itself ([`settle_aside`]).
     aside: &'a BTreeSet<u32>,
+    /// The calls that nothing comes back from ([`Flow::never_returns`]).
+    ends: &'a BTreeSet<u32>,
 }
 
-/// The pcs that only an error leads to: a `try`'s handler, and what follows it alone.
-fn by_an_error(flow: &Flow) -> BTreeSet<u32> {
+/// The pcs that only an error leads to from `start` on: a `try`'s handler, and what
+/// follows it alone. The calls `ends` lead to nothing else either.
+fn by_an_error(flow: &Flow, ends: &BTreeSet<u32>, start: u32) -> BTreeSet<u32> {
     let mut aside: BTreeSet<u32> = flow.pcs.iter().copied().collect();
-    let mut next = vec![0];
+    let mut next = vec![start];
     while let Some(pc) = next.pop() {
-        if aside.remove(&pc) {
+        if aside.remove(&pc) && !ends.contains(&pc) {
             next.extend(flow.succs.get(&pc).into_iter().flatten());
         }
     }
@@ -1291,10 +1370,12 @@ fn settle_aside(seen: &Seen, code: &[Option<DecodedInstr>], how: &mut BTreeMap<u
 impl Seen<'_> {
     /// The instruction at `pc` as an item, or `None` for a return: it
     /// ends the frame, weighs nothing and holds its neighbors to
-    /// nothing.
+    /// nothing. So does a call that nothing comes back from. The body is
+    /// left there, as it is at a `throw`.
     fn item(&self, pc: u32) -> Option<Item> {
         match self.class.get(&pc).copied().unwrap_or(Class::Interp) {
             Class::Exit => None,
+            _ if self.ends.contains(&pc) => None,
             _ if self.seconds.contains(&pc) => Some(Item::Second(pc)),
             c => Some(Item::Own(pc, c)),
         }
@@ -1400,9 +1481,11 @@ pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32
     out
 }
 
-/// The pcs from which every way through the function ends in a `throw`.
+/// The pcs from which every way through the function ends in a `throw`, or in a call of a
+/// function that only raises.
 fn ends_in_a_throw(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    let throws = code.iter().flatten().filter(|d| d.op == Op::THROW);
+    let throws = |d: &&DecodedInstr| flow.only_raises(d) || flow.never_returns(d);
+    let throws = code.iter().flatten().filter(throws);
     let mut found: BTreeSet<u32> = throws.map(|d| d.pc).collect();
     if found.is_empty() {
         return found;
@@ -1533,6 +1616,10 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Push), _) => c.push_interp,
         (Item::Own(_, Class::Answer), NATIVE | VIEWED) => c.answer_native,
         (Item::Own(_, Class::Answer), _) => c.answer_interp,
+        // What the builtin does is its own either way.
+        (Item::Own(_, Class::Alone { moves: true }), VIEWED) => NEVER,
+        (Item::Own(_, Class::Alone { .. }), NATIVE | VIEWED) => c.alone,
+        (Item::Own(_, Class::Alone { .. }), _) => c.alone_interp,
         (Item::Own(_, Class::Field(p)), VIEWED) => c.field_native + miss(*p),
         (Item::Own(_, Class::Field(_)), NATIVE) => NEVER,
         (Item::Own(_, Class::Field(_)), _) => c.field_interp,
@@ -1549,6 +1636,7 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Repeated), _) => c.repeated_interp,
         (Item::Own(_, Class::Interp), NATIVE | VIEWED) => NEVER,
         (Item::Own(_, Class::Interp), _) => 0,
+        (Item::Own(_, Class::Nothing), _) => 0,
         // What the profile says the site is: the runtime is asked at
         // every turn, and what it may move is in view no longer.
         (Item::Own(_, Class::Told(t)), VIEWED) if t.moves() => NEVER,
@@ -1879,6 +1967,9 @@ struct Settled {
 /// and its own ring's totals ([`Weighed`]). Each ring of the nest is added to
 /// `rings`, a loop inside before the loop around it; `outer` says no loop is
 /// around this one.
+///
+/// Where only an error leads back to its start, what the loop does itself is the
+/// interpreter's.
 fn settle(
     l: &Loop,
     seen: &Seen,
@@ -1886,6 +1977,10 @@ fn settle(
     rings: &mut Vec<Ring>,
     outer: bool,
 ) -> Settled {
+    // In a loop in a handler that is what an error leads to from the loop's start on.
+    let is_in_a_handler = seen.aside.contains(&l.start);
+    let own = is_in_a_handler.then(|| by_an_error(seen.flow, seen.ends, l.start));
+    let aside = own.as_ref().unwrap_or(seen.aside);
     let mut items = Vec::new();
     let mut inner = l.inside.iter().peekable();
     let mut skip_to = l.start;
@@ -1899,7 +1994,7 @@ fn settle(
         if pc < skip_to || seen.carried.contains(&pc) {
             continue;
         }
-        let is_aside = seen.aside.contains(&pc);
+        let is_aside = aside.contains(&pc);
         if let Some(i) = inner.peek().filter(|i| i.start == pc) {
             let inside = settle(i, seen, how, rings, false);
             if !is_aside {
@@ -1912,6 +2007,11 @@ fn settle(
         if !is_aside {
             items.extend(seen.item(pc));
         }
+    }
+    let within = seen.flow.succs.range(l.start..l.end);
+    let mut back = within.filter(|(_, to)| to.contains(&l.start));
+    if !back.any(|(pc, _)| !aside.contains(pc) && !seen.ends.contains(pc)) {
+        items.retain(|item| matches!(item, Item::Loop(..)));
     }
     let (states, compared) = cheapest_guarded(&items, &COSTS, seen.guards, &[]);
     let weighed = weighed(&items, &states, compared, &COSTS, &[]);
@@ -2303,6 +2403,21 @@ mod tests {
         );
     }
 
+    /// A builtin that may change what it's called on ends what is in view. Any other leaves it.
+    #[test]
+    fn an_index_after_a_builtin_that_changes_its_list_pays_for_its_view_each_turn() {
+        let of = |moves: bool| {
+            let mut classes = vec![Class::Sure; 20];
+            classes.extend([Class::Index(100), Class::Alone { moves }, Class::Index(100)]);
+            cheapest(&own(&classes), &COSTS)
+        };
+        let (stays, less) = of(false);
+        assert_eq!(stays, vec![VIEWED; 23]);
+        let (moves, more) = of(true);
+        assert_eq!((moves[20], moves[21], moves[22]), (VIEWED, NATIVE, VIEWED));
+        assert!(more > less, "{more} and {less}");
+    }
+
     #[test]
     fn an_index_after_a_stretch_pays_for_its_view_each_turn() {
         // One element read among instructions the interpreter runs
@@ -2390,13 +2505,15 @@ mod tests {
             assert_eq!(states, vec![state; 4], "{told:?}");
             assert_eq!(cost, left.min(native), "{told:?}");
         }
-        // Two texts are compared in machine code. The runtime does the rest,
+        // Two texts are compared in machine code, and so is the order of one and a
+        // single byte. A few bytes are put behind one there. The runtime does the rest,
         // for more than it costs on the bytecode.
         let costs = |told: Told| (COSTS.site(told).native, COSTS.site(told).left);
         let by_itself = Told::ALL
             .iter()
             .filter(|told| costs(**told).0 < costs(**told).1);
-        assert_eq!(by_itself.copied().collect::<Vec<_>>(), [Told::StrEq]);
+        let by_itself: Vec<Told> = by_itself.copied().collect();
+        assert_eq!(by_itself, [Told::StrEq, Told::StrByte, Told::StrGrow]);
         // Among enough proven work the loop is machine code around the
         // site, and the runtime is asked from it.
         let among = |told: Told| {
@@ -2586,6 +2703,7 @@ mod tests {
             carried: &carried_nops(&code),
             seconds: &seconds,
             aside: &BTreeSet::new(),
+            ends: &BTreeSet::new(),
         };
         let loops = loops_of(&code);
         assert_eq!(loops.len(), 1);
@@ -2794,6 +2912,215 @@ mod tests {
         assert_eq!(around, still, "{says}");
         let (little, _) = how(Class::Made(4), 1, Class::Sure, 0);
         assert_eq!(little, How::Stretch);
+    }
+
+    /// What a loop is planned as whose turn is a `try` of 40 additions and an instruction
+    /// `last`, with an addition in its handler, and what a turn weighs left to the
+    /// interpreter. `raises`: a call there is of a function that only raises.
+    fn of_a_loop_of_tries(last: Instr, class: Class, raises: bool) -> (Vec<How>, u32) {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let mut instrs = vec![steps_at(1), Instr::abx(Op::TRY_ENTER, 0, 0)];
+        instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 40]);
+        instrs.extend([last, Instr::abx(Op::TRY_LEAVE, 0, 0)]); // pc 42
+        instrs.push(Instr::asbx(Op::JMP, 0, 2));
+        instrs.push(Instr::abc(Op::ADD, 3, 3, 3)); // pc 45: the handler
+        instrs.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+        instrs.push(Instr::asbx(Op::LOOP, 0, -48));
+        let mut f = top_level(instrs);
+        f.handlers = vec![HandlerEntry {
+            pc_start: 2,
+            pc_end: 44,
+            handler_pc: 45,
+            catch_reg: RESERVED_U32,
+            finally_pc: RESERVED_U32,
+        }];
+        let mut flow = flow::flow(&f).expect("flows");
+        flow.raises = raises.then_some(0).into_iter().collect();
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let is = |d: &DecodedInstr| match d.op {
+            Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+            _ if d.pc == 42 => class,
+            _ => Class::Sure,
+        };
+        let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+        let asked = Asked {
+            straight: false,
+            carry: true,
+            by_vm: WHOLE,
+            bare: false,
+        };
+        let end = f.instrs.len() as u32;
+        let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+        let mut how: Vec<How> = code.iter().flatten().map(|d| plan.how(d.pc)).collect();
+        how.dedup();
+        (how, plan.rings[0].weighed.left)
+    }
+
+    /// Machine code would be left and entered in each turn of a loop that only an error
+    /// leads round, so such a loop is the interpreter's, however much its turn does.
+    #[test]
+    fn a_loop_that_only_an_error_leads_round_is_the_interpreters() {
+        let is_left = vec![How::Leave];
+        let call = Instr::abc(Op::CALLF, 4, 0, 0);
+        let called = Class::Called(By::Index);
+        let (how, left) = of_a_loop_of_tries(call, called, true);
+        assert_eq!((how, left), (is_left.clone(), 0));
+        let throw = Instr::abc(Op::THROW, 4, 0, 0);
+        assert_eq!(of_a_loop_of_tries(throw, Class::Exit, false).0, is_left);
+        // The same call, of a function that may come back.
+        let (how, left) = of_a_loop_of_tries(call, called, false);
+        assert!(how.contains(&How::Native) && left > 0);
+    }
+
+    /// A branch that ends in a call of a function that only raises is weighed as one that
+    /// ends in a `throw`: for nothing, and the body is left there.
+    #[test]
+    fn a_call_of_what_only_raises_is_weighed_as_a_throw() {
+        // `loop: steps; test, over the next; last; 8 x add; jump back`
+        let of = |last: Instr, class: Class, raises: bool| {
+            let mut instrs = vec![steps_at(1), Instr::asbx(Op::TEST, 2, 1), last];
+            instrs.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 8]);
+            instrs.push(Instr::asbx(Op::LOOP, 0, -12));
+            let f = top_level(instrs);
+            let mut flow = flow::flow(&f).expect("flows");
+            flow.raises = raises.then_some(0).into_iter().collect();
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |pc: u32| if pc == 2 { class } else { Class::Sure };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d.pc))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let how: Vec<How> = code.iter().flatten().map(|d| plan.how(d.pc)).collect();
+            (how, plan.rings[0].weighed)
+        };
+        let thrown = of(Instr::abc(Op::THROW, 3, 0, 0), Class::Exit, false);
+        assert_eq!(
+            thrown.0[..4],
+            [How::Native, How::Native, How::Leave, How::Native]
+        );
+        let call = Instr::abc(Op::CALLF, 3, 0, 0);
+        assert_eq!(of(call, Class::Called(By::Index), true), thrown);
+        assert_ne!(of(call, Class::Called(By::Index), false), thrown);
+    }
+
+    /// Only an error leads to a loop in a handler. Once there it turns as any other does,
+    /// and is weighed so.
+    #[test]
+    fn a_loop_in_a_handler_is_weighed_as_any_other_loop() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let turn = || {
+            let mut turn = vec![steps_at(1)];
+            turn.extend(vec![Instr::abc(Op::ADD, 2, 2, 2); 8]);
+            turn.push(Instr::asbx(Op::TEST, 2, -10));
+            turn
+        };
+        let planned = |instrs: Vec<Instr>, handlers| {
+            let mut f = top_level(instrs);
+            f.handlers = handlers;
+            let flow = flow::flow(&f).expect("flows");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+                Op::THROW | Op::RET => Class::Exit,
+                _ => Class::Sure,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let turns = code.iter().flatten().filter(|d| d.op == Op::ADD);
+            let mut how: Vec<How> = turns.map(|d| plan.how(d.pc)).collect();
+            how.dedup();
+            (how, plan.rings[0].weighed)
+        };
+        let mut alone = turn();
+        alone.push(Instr::abc(Op::RET, 2, 0, 0));
+        let mut in_a_handler = vec![
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::THROW, 2, 0, 0),
+        ];
+        in_a_handler.extend(turn());
+        in_a_handler.push(Instr::abx(Op::TRY_LEAVE, 0, 0));
+        in_a_handler.push(Instr::abc(Op::RET, 2, 0, 0));
+        let handler = HandlerEntry {
+            pc_start: 1,
+            pc_end: 2,
+            handler_pc: 2,
+            catch_reg: RESERVED_U32,
+            finally_pc: RESERVED_U32,
+        };
+        let (how, weighed) = planned(alone, Vec::new());
+        assert_eq!(how, [How::Native]);
+        assert_eq!(planned(in_a_handler, vec![handler]), (how, weighed));
+    }
+
+    /// A `try` that the VM keeps no record of weighs nothing, whoever has the frame there:
+    /// a loop with one in it is planned as the same loop without.
+    #[test]
+    fn a_try_that_needs_no_record_weighs_nothing() {
+        use cigscript::cig_bytecode::module::HandlerEntry;
+        let how = |with_a_try: bool, work: Class| {
+            let mut instrs = vec![steps_at(1)];
+            let the_try = |op: Op| with_a_try.then(|| Instr::abx(op, 0, 0));
+            instrs.extend(the_try(Op::TRY_ENTER));
+            instrs.push(Instr::abc(Op::ADD, 2, 2, 2));
+            instrs.extend(the_try(Op::TRY_LEAVE));
+            instrs.push(Instr::asbx(Op::JMP, 0, 1 + i16::from(with_a_try)));
+            instrs.push(Instr::abc(Op::MOV, 3, 2, 0));
+            instrs.extend(the_try(Op::TRY_LEAVE));
+            instrs.push(Instr::asbx(Op::LOOP, 0, -(instrs.len() as i16) - 1));
+            instrs.push(Instr::abc(Op::RET, 2, 0, 0));
+            let mut f = top_level(instrs);
+            if with_a_try {
+                f.handlers = vec![HandlerEntry {
+                    pc_start: 2,
+                    pc_end: 4,
+                    handler_pc: 5,
+                    catch_reg: RESERVED_U32,
+                    finally_pc: RESERVED_U32,
+                }];
+            }
+            let flow = flow::flow(&f).expect("flows");
+            assert_eq!(flow.quiet.is_some(), with_a_try);
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is = |d: &DecodedInstr| match d.op {
+                Op::TRY_ENTER | Op::TRY_LEAVE => Class::Nothing,
+                Op::ADD => work,
+                Op::RET => Class::Exit,
+                _ => Class::Sure,
+            };
+            let class = code.iter().flatten().map(|d| (d.pc, is(d))).collect();
+            let asked = Asked {
+                straight: false,
+                carry: true,
+                by_vm: WHOLE,
+                bare: false,
+            };
+            let end = f.instrs.len() as u32;
+            let plan = plan(Rule::Loops, &flow, &code, &class, &NO_GUARDS, end, asked);
+            let each = code.iter().flatten().filter(|d| !flow.is_nothing(d));
+            let each: Vec<How> = each.map(|d| plan.how(d.pc)).collect();
+            let tries = code.iter().flatten().filter(|d| flow.is_nothing(d));
+            let tries: Vec<How> = tries.map(|d| plan.how(d.pc)).collect();
+            (each, plan.rings[0].weighed, tries)
+        };
+        for (work, all) in [(Class::Sure, How::Native), (Class::Interp, How::Leave)] {
+            let (without, weighed, _) = how(false, work);
+            let (with, same, tries) = how(true, work);
+            assert_eq!((&with, same), (&without, weighed), "{work:?}");
+            assert_eq!(with[1], all, "{work:?}");
+            assert_eq!(tries, [all; 3], "{work:?}");
+        }
     }
 
     #[test]

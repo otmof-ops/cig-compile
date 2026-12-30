@@ -1,0 +1,186 @@
+# `m.out = m.out + x` makes the field's text longer where it lies, if nobody holds it but the
+# field and the sum: the runtime takes it out, and gives the field the longer one before the
+# store does. So machine code may find another text there than it put, or read, a moment ago.
+# From 2 KB on: a shorter text is copied.
+stick long = "0123456789".repeat(210)
+pull tail(t) { snuff "${t.len()}:${t.slice(-5)}" }
+
+# A field whose kind is known, by what was just put there or asked of it, and one of which
+# nothing is known.
+pull known(n) {
+  stick m = {out: long, n: 0}
+  for i in 0..n {
+    m.out = m.out + "ab"
+    m.n += m.out.len()
+    if m.out == "x" { m.out = "y" }
+    m.out = m.out + str(i)
+    m.out = "${m.out}${i},"
+  }
+  snuff [tail(m.out), m.n]
+}
+pull unknown(m, x, n) {
+  for i in 0..n {
+    m.out = m.out + x
+    m.out += x
+    m.n = m.n + i
+  }
+  snuff m
+}
+# The same code meets numbers, then texts, then lists.
+pull adds(m, x, n) {
+  for i in 0..n { m.v = m.v + x }
+  snuff m.v
+}
+
+# Somebody has it beside the field: before the loop, in it, now and then.
+pull seen(m, n) {
+  stick first = m.out
+  roll all = []
+  for i in 0..n {
+    m.out = m.out + "z"
+    if i % 3 == 0 { all.push(m.out) }
+    stick now = m.out
+    m.out = m.out + str(i % 10)
+    if now == m.out { exhale "the same" }
+  }
+  snuff [tail(first), all.map(tail), tail(m.out)]
+}
+# Two fields of one name, and one text in both.
+pull twins(a, b, n) {
+  for i in 0..n {
+    b.out = a.out
+    a.out = a.out + "1"
+    b.out = b.out + "22"
+  }
+  snuff [tail(a.out), tail(b.out)]
+}
+# What it's made longer by comes from the same field, or changes it.
+pull itself(m, n) {
+  for i in 0..n {
+    m.out = m.out + m.out.slice(-2)
+    m.out = m.out + grown(m)
+  }
+  snuff tail(m.out)
+}
+pull grown(m) {
+  m.out = m.out + "g"
+  snuff "."
+}
+
+# Items, keys and variables that functions share.
+pull items(xs, by, n) {
+  for i in 0..n {
+    stick at = i % xs.len()
+    xs[at] = xs[at] + "i"
+    xs[at] += str(at)
+    by["k${at}"] = by["k${at}"] + "k"
+  }
+  snuff [xs.map(tail), by.values().map(tail)]
+}
+roll shared = long
+pull add(x) { shared = shared + x }
+pull shares(n) {
+  for i in 0..n {
+    add("s")
+    if i == n - 2 { stick kept = shared
+      add("t")
+      exhale tail(kept), tail(shared) }
+  }
+  snuff tail(shared)
+}
+
+# Lists.
+pull lists(m, n) {
+  roll before = m.l
+  for i in 0..n {
+    m.l = m.l + [i]
+    if i == 3 { before = m.l }
+    m.l += [m.l.len(), m.l[0]]
+  }
+  snuff [before.len(), before, m.l.len(), m.l.sum()]
+}
+# An error between the two, and one that a `try` takes.
+pull fails(m, n) {
+  roll errors = 0
+  for i in 0..n {
+    try {
+      m.out = m.out + "e"
+      m.out = m.out + if_odd(i)
+    } ashtray e { errors += 1 }
+  }
+  snuff [errors, tail(m.out)]
+}
+pull if_odd(i) {
+  if i % 2 == 1 { cough "odd" }
+  snuff "o"
+}
+
+exhale known(40)
+stick m = unknown({out: long, n: 0}, "xy", 40)
+exhale tail(m.out), m.n
+exhale unknown({out: 1, n: 0}, 2, 9), unknown({out: 0.5, n: 0}, 2, 9)
+exhale adds({v: 1}, 2, 30), tail(adds({v: long}, "v", 30)), adds({v: [1]}, [2], 9), adds({v: 1.5}, 1, 9)
+stick s = {out: long}
+exhale seen(s, 20)
+exhale twins(s, {out: ""}, 20)
+exhale itself(s, 20)
+exhale items([long, long + "2", "short"], {k0: long, k1: long, k2: ""}, 30)
+exhale shares(30), tail(long)
+exhale lists({l: [7]}, 12)
+exhale fails({out: long}, 21)
+
+# Each object begins with what the one before it has, and one thing more. The one before it keeps its own: `o` is an
+# argument that `link` only reads, so a call in place has it where the caller has it, and the register that the bytecode
+# has it in may still have the object of an earlier turn.
+pull link(o, before, x) {
+  if o.odd { o.size = "${o}".len() }
+  roll t = before.out
+  t = t + x
+  o.out = t
+}
+pull link_lists(o, before, x) {
+  if o.odd { o.size = "${o}".len() }
+  roll t = before.out
+  t = t + [x]
+  o.out = t
+}
+pull each_from_the_last(n) {
+  roll wrong = 0
+  roll last = {odd: false, size: 0, out: "0123456789".repeat(300)}
+  roll row = {odd: false, size: 0, out: [0]}
+  for i in 0..n {
+    stick now = {odd: i % 2 == 1, size: 0, out: null}
+    stick had = last.out.len()
+    link(now, last, "x")
+    if last.out.len() != had { wrong += 1 }
+    if now.out.len() != had + 1 { wrong += 1000 }
+    last = now
+    stick next = {odd: i % 2 == 1, size: 0, out: null}
+    stick of = row.out.len()
+    link_lists(next, row, i)
+    if row.out.len() != of { wrong += 1000000 }
+    row = next
+  }
+  snuff [wrong, last.out.len(), row.out.len()]
+}
+exhale each_from_the_last(200)
+
+# The writer that everybody has: a small function that adds to a field. In place, `o` lies where the caller has it.
+pull emit(o, s) { o.out = o.out + s }
+stick w = {out: "", n: 0}
+for i in 0..40000 {
+  emit(w, "ab")
+  w.n += 1
+}
+exhale w.out.len(), w.n
+
+# Nobody knows what is added here: not the analysis, and no guess says text. So it's the way for numbers that has the
+# runtime add them, aside.
+stick of_texts = json.parse("[{\"v\": \"abcd\"}, {\"v\": \"efgh\"}, {\"v\": \"ijkl\"}]")
+stick of_lists = json.parse("[{\"v\": [1]}, {\"v\": [2, 3]}]")
+pull gather(rows, begin, n) {
+  stick acc = json.parse(begin)
+  for i in 0..n { acc.v = acc.v + rows[i % len(rows)].v }
+  snuff acc.v.len()
+}
+exhale gather(of_texts, "{\"v\": \"\"}", 20000), gather(of_lists, "{\"v\": []}", 4000)
