@@ -35,6 +35,8 @@ A function that returns leaves what it had in its registers, and whoever uses su
 
 A closure is held by the call that runs it, and goes when that returns, if it was the last to hold it. The runtime is told where it lies, and needs no frame for that ([0036](0036-machine-code-fills-what-the-runtime-makes.md)).
 
+**Amended 2026-12-30: a loop begins with empty places** (otmof-ops/cig-script#388). Whoever walks through a loop knows at its end what a turn leaves in the frame. At its head nobody does. So the head took each place that a turn writes to for one that may own memory, and every turn asked. The first walk believes now that a turn leaves nothing in a place that has no value of its own, and the ways into the loop empty it. Where a turn leaves something there after all, the function is walked once more with that known, and the loop has it as before: what a turn makes waits for the next one, since the runtime has room for that at hand then. What the next turn reads may lie in such a place, or be lent from there. Then there's no body before the second walk.
+
 ### 4. A way aside has a road of its own
 
 The back end keeps values in registers over a join when all ways but one are marked cold. So a check that fails leaves by an exit of its own, and an instruction has one way aside that comes back. cig Flint learned three things for this: cold ways may split and meet among themselves, a register that has a copy of a variable keeps it over a join, and what belongs behind a loop is not written in its turns.

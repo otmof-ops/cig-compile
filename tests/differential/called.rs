@@ -173,6 +173,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-a-place-lets-go-of"
     "walk/what-a-raise-takes-along"
     "walk/what-a-small-function-is-given"
+    "walk/what-a-turn-leaves"
     "walk/what-functions-share"
     "walk/what-goes-as-another-comes"
     "walk/what-grows-in-its-place"

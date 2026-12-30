@@ -5,6 +5,16 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What lies where nobody reads it is gone before a loop begins**
+  (otmof-ops/cig-script#388; decision 0030, amended). A variable's place in the frame may
+  have something from before the loop, and each turn asked again whether that owns memory,
+  as did each way out. A turn that leaves nothing in such a place asks no more. Machine code
+  of the ports of Are We Fast Yet is 0.96 as large, and that of 21 shorter programs 0.88. A
+  function whose turns do leave something there is walked twice, so building cig-orchestrator
+  takes a tenth more of the processor's time.
+- **A loop over a list looks once for where its items lie** (otmof-ops/cig-script#388;
+  decision 0040, amended), where nothing in it runs anybody else. It asked in each turn.
+  Bounce takes 0.97 of the instructions it took.
 - **`xs.pop()` is machine code's** (otmof-ops/cig-script#388; decision 0036, amended). It
   was a request of the runtime, with a frame made for it where the list was somebody's
   argument. Now the item goes from the list into the variable with the holder that it had

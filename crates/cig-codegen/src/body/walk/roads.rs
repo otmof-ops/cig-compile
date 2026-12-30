@@ -176,6 +176,13 @@ impl Walk<'_> {
         d.ok_or_else(|| format!("nothing at pc {pc}"))
     }
 
+    /// Whether `pc` is in a block that hardly any run comes to.
+    pub(super) fn is_seldom(&self, pc: u32) -> bool {
+        self.seldom
+            .iter()
+            .any(|(from, to)| (*from..*to).contains(&pc))
+    }
+
     /// Which steps each block takes ([`ahead`]).
     fn pays(&mut self, leaders: &[u32]) {
         let (flow, plan) = (self.g.flow, self.g.plan);
@@ -205,6 +212,9 @@ impl Walk<'_> {
                 is_spent: spent,
                 within: around.min_by_key(|(a, z)| z - a).copied(),
             };
+            if part.is_seldom {
+                self.seldom.push((*from, to));
+            }
             parts.insert(*from, part);
         }
         let all = ahead::ahead(&parts).into_iter();
@@ -297,7 +307,10 @@ impl Walk<'_> {
         let block = self.brings_steps(b, to, block);
         if let Some(head) = self.heads.remove(&to) {
             b.switch_to_block(block);
-            self.fit(b, to, &head)?;
+            match self.left_by_a_turn(b, to, &head) {
+                true => Self::ends(b, self.g.at(self.here).pc),
+                false => self.fit(b, to, &head)?,
+            }
             self.heads.insert(to, head);
         } else if to <= self.from && !(to == 0 && self.from == 0) {
             return Err(format!("a way back to {to}, which is no loop's"));
@@ -369,6 +382,7 @@ impl Walk<'_> {
             known: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
+            empty: BTreeSet::new(),
             nest: Nest {
                 is: None,
                 said: true,

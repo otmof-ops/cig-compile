@@ -536,6 +536,9 @@ pub(super) struct Head {
     /// The registers that nobody reads and that a turn makes something for. That waits in
     /// its place for the next one.
     pub(super) anew: BTreeSet<u32>,
+    /// The registers whose places the head takes for empty ones though a turn may leave
+    /// something there, each way in having emptied them.
+    pub(super) empty: BTreeSet<u32>,
     pub(super) nest: Nest,
     /// As [`Picture::called`].
     pub(super) called: bool,
