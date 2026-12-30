@@ -1,0 +1,226 @@
+# A function that is called gets its arguments lent, and the one that calls keeps what it has in the machine's registers
+# meanwhile. Nobody writes that to its frame unless the call goes wrong, and here it does, with a catch around it that
+# reads all of it. The functions called have a loop, so none of them is written in place where it isn't said.
+
+pull fails_at(v, at) {
+  roll n = v
+  while n > at { n = n - 1000 }
+  if v == at { cough "at ${v}" }
+  snuff n + v
+}
+
+# Numbers that lie nowhere but in the machine's registers, old and new, and one that the call would have given.
+pull numbers(n, at) {
+  roll x = 0
+  roll half = 0.5
+  roll got = 1
+  roll said = []
+  for i in 0..n {
+    stick a = i * 3
+    try {
+      x = a + 1
+      half = x / 2
+      got = fails_at(a, at)
+      x = -1
+    } ashtray e {
+      said.push([x, half, got, a, e.message])
+    }
+  }
+  snuff [x, half, got, said]
+}
+exhale numbers(9, 12)
+exhale numbers(9, 1)
+
+# What is lent by a field, an item and a variable of somebody else's, which the function called writes before it fails.
+pull writes_and_fails(box, list, fail) {
+  for i in 0..1 { box.held = [i, "new"] }
+  list[0] = {k: "new"}
+  if fail { cough "written" }
+  snuff box.held
+}
+pull lent(n) {
+  roll all = []
+  for i in 0..n {
+    stick box = {held: [i, "old"], n: i}
+    stick list = [{k: "old", n: i}, i]
+    roll of_a_field = null
+    roll of_an_item = null
+    roll got = "none"
+    try {
+      of_a_field = box.held
+      of_an_item = list[0]
+      got = writes_and_fails(box, list, i % 2 == 1)
+    } ashtray e {
+      all.push([e.message, of_a_field, of_an_item])
+    }
+    all.push([got, box, list, of_a_field, of_an_item])
+  }
+  snuff all
+}
+for row in lent(4) { exhale row }
+
+# The argument is all that holds the value, and the catch reads it, or nobody does.
+pull keeps_none(v, fail) {
+  roll last = null
+  for x in v { last = x }
+  v = null
+  if fail { cough last }
+  snuff last
+}
+pull arguments(n) {
+  roll all = []
+  for i in 0..n {
+    stick mine = [i, i + 1, "m${i}"]
+    try {
+      all.push(keeps_none(mine, i % 3 == 0))
+      all.push(keeps_none(["x", "t${i}"], i % 3 == 1))
+      all.push(keeps_none([mine, [mine]], i % 3 == 2))
+    } ashtray e {
+      all.push({failed: e.message, mine: mine})
+    }
+  }
+  snuff all
+}
+exhale arguments(7)
+
+# In place, and it calls one that is not: the registers of both are written for the catch around the first.
+pull between(a, at) {
+  stick b = a + 1
+  stick c = [a, b]
+  stick d = fails_at(b, at)
+  snuff [c, d]
+}
+pull in_place(n, at) {
+  roll all = []
+  roll kept = null
+  for i in 0..n {
+    stick z = i * i
+    try {
+      kept = between(z, at)
+      all.push(kept)
+    } ashtray e {
+      all.push([z, kept, e.message, e.line])
+    }
+  }
+  snuff all
+}
+exhale in_place(6, 10)
+
+# Through a value and as an object's function, and with a try in each of the functions on the way.
+pull through(f, o, n) {
+  roll all = []
+  for i in 0..n {
+    stick t = "t${i}"
+    try {
+      try {
+        all.push(f(i, 2))
+        all.push(o.does(i, t))
+      } ashtray e {
+        all.push([t, e.message, i])
+        if i > 3 { cough "again ${t}" }
+      }
+    } ashtray e {
+      all.push([e.message, len(all), t])
+    }
+  }
+  snuff all
+}
+exhale through(fails_at, {k: 3, does: pack(i, t) {
+  roll s = 0
+  while s < i { s = s + 1 }
+  if i == 4 { cough t }
+  snuff "${t} ${s}"
+}}, 6)
+
+pull down(n, fail) {
+  roll here = [n]
+  try {
+    if n == 0 {
+      if fail { cough "bottom" }
+      snuff [0]
+    }
+    here = down(n - 1, fail)
+  } ashtray e {
+    if n % 3 == 0 { snuff [n, here, e.message] }
+    cough "${e.message} ${n}"
+  }
+  here.push(n)
+  snuff here
+}
+exhale down(7, true), down(4, false)
+
+# Nobody catches it on the way down, and there are too many calls.
+pull deeper(n, l) {
+  if n == 0 { snuff l[0] }
+  stick m = [n, l]
+  snuff deeper(n - 1, m) + 1
+}
+pull too_deep(n) {
+  roll last = 0
+  roll all = []
+  for i in 0..3 {
+    stick mark = [i, n]
+    try {
+      last = deeper(n * i, mark)
+    } ashtray e {
+      all.push([mark, last, e.kind])
+    }
+  }
+  snuff [last, all]
+}
+exhale too_deep(2500)
+
+# Out of the try by a jump and by a return, with a finally behind both.
+pull ways_out(n, at) {
+  roll all = []
+  roll sum = 0
+  for i in 0..n {
+    stick a = i + 2
+    try {
+      sum = sum + fails_at(a, at)
+      if i == 1 { continue }
+      if i == 4 { snuff [sum, all] }
+    } ashtray e {
+      all.push([sum, a, e.message])
+    } finally {
+      all.push(sum)
+      sum = sum + 1
+    }
+  }
+  snuff [all, sum]
+}
+exhale ways_out(4, 5)
+exhale ways_out(9, 3)
+
+# A `finally` reads what any way out of its `try` left, so at a call in the `try` registers count for read that are the
+# called function's own by then.
+pull many(a, b, c, d, e, fail) {
+  roll s = 0
+  for x in [a, b, c, d, e] { s = s + len(str(x)) }
+  if fail { cough "many ${s}" }
+  snuff [s, a]
+}
+pull leaves(n, how) {
+  roll all = []
+  for i in 0..n {
+    stick text = "t${i}"
+    try {
+      stick first = many(i, text, [i], null, 2.5, how == i)
+      if i == 2 { continue }
+      if how == i + 10 { break }
+      stick second = many(first, [text], {k: first}, i, text, how == i + 20)
+      if how == i + 30 { snuff [text, first, second, all] }
+      all.push(second)
+    } finally {
+      all.push([text, many(1, 2, 3, 4, text, how == i + 40)])
+    }
+  }
+  snuff all
+}
+for how in [-1, 0, 2, 3, 11, 12, 21, 22, 23, 31, 33, 41, 42] {
+  try {
+    exhale how, leaves(4, how)
+  } ashtray e {
+    exhale how, e.message, e.line
+  }
+}
