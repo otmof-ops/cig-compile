@@ -338,7 +338,20 @@ pub(crate) fn written(
     flow: &Flow,
     code: &[Option<DecodedInstr>],
 ) -> BTreeMap<u32, Written> {
-    let is_text = |k: u32| matches!(f.constants.get(k as usize), Some(Constant::Str(_)));
+    let text = |k: u32| match f.constants.get(k as usize) {
+        Some(Constant::Str(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let is_text = |k: u32| text(k).is_some();
+    let order = |is: [Option<u32>; 2]| {
+        let told = is
+            .iter()
+            .flatten()
+            .filter_map(|k| text(*k))
+            .map(Told::order);
+        let mut a_byte = told.filter(|told| *told == Told::StrByte);
+        (a_byte.next().unwrap_or(Told::StrOrd), is)
+    };
     // Which registers hold which constant.
     let mut texts: BTreeMap<u32, u32> = BTreeMap::new();
     let mut out = BTreeMap::new();
@@ -351,8 +364,8 @@ pub(crate) fn written(
             Op::EQ => (Told::StrEq, [is(d.b_u), is(d.c)]),
             Op::EQK => (Told::StrEq, [None, Some(d.c).filter(|k| is_text(*k))]),
             Op::EQJ | Op::NEJ => (Told::StrEq, [is(d.a), is(d.b_u)]),
-            Op::LT | Op::LE => (Told::StrOrd, [is(d.b_u), is(d.c)]),
-            Op::LTJ | Op::LEJ => (Told::StrOrd, [is(d.a), is(d.b_u)]),
+            Op::LT | Op::LE => order([is(d.b_u), is(d.c)]),
+            Op::LTJ | Op::LEJ => order([is(d.a), is(d.b_u)]),
             Op::ADD => (Told::StrAdd, [is(d.b_u), is(d.c)]),
             Op::GETINDEX => (Told::KeyGet, [None, is(d.c)]),
             Op::SETINDEX => (Told::KeySet, [None, is(d.b_u)]),

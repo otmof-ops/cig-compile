@@ -13,7 +13,9 @@
 //!   the same, within a stated number of runs, and keep it;
 //! - **`--model all`** compiles everything. A script that is slower with a
 //!   body for every function has to be back on its bytecode within a
-//!   hundred runs, and stay there.
+//!   hundred runs, and stay there. So has one whose first run goes on for so
+//!   long that it takes that code itself, and that has no run on its bytecode
+//!   to be held to.
 //!
 //! And a script that changed, and a compiler that changed, start over.
 //!
@@ -736,4 +738,54 @@ fn native_code_the_model_wrongly_took_is_given_up_and_stays_so() {
     let again = starts_over(&home, &changed);
     eprintln!("learns: --model all: under another compiler it {again}");
     assert_eq!(home.tries(), 0, "{:?}", home.asked());
+}
+
+/// A loop that raises in every other turn, and catches it: machine code hands each error to the
+/// runtime and is entered again behind it. It takes 1.6 times as long as the bytecode.
+const RAISES: &str = r#"pull odd(x) {
+  if x % 2 == 0 { cough "even" }
+  snuff x
+}
+pull work(n) {
+  roll s = 0
+  for i in 0..n {
+    try { s += odd(i) } ashtray e { s += 1 }
+  }
+  snuff s
+}
+exhale work(1000000)
+"#;
+
+/// A script whose first run goes on long enough to take the native code itself has no run on
+/// its bytecode that the next ones could be held to. They are held to parts of themselves
+/// without that code (cig-script's decision 0012, section 1), and find out within a hundred
+/// runs that it is slower.
+#[test]
+fn slow_native_code_that_the_first_run_took_itself_is_given_up_too() {
+    let Some(cig) = cig() else {
+        return;
+    };
+    let home = Home::new(&cig, "all", "one");
+    let script = home.script("raises.cig", RAISES);
+    let first = home.run(&script);
+    let native = &first.tiers["native"];
+    assert_eq!(native["why"], "came", "{native}");
+    // Three checks, and what they were held to is said from the second on.
+    let checks: Vec<Ran> = (0..3).map(|_| home.run(&script)).collect();
+    let timing = &checks[2].tiers["timing"];
+    assert_eq!(timing["held_to"], "parts", "{timing}");
+    assert_ne!(timing["state"], "faster", "{timing}");
+    let GivenUp { runs, ratio } = until_given_up(&home, &script);
+    assert!(ratio > 1.1, "{ratio} of the bytecode's time");
+    for run in 0..5 {
+        let ran = home.run(&script);
+        assert_eq!(ran.out, first.out, "run {run}");
+        let timing = &ran.tiers["timing"];
+        assert_eq!(ran.timing(), ("slower", "bytecode"), "run {run}: {timing}");
+        assert!(ran.is_on_bytecode(), "run {run}: {}", ran.tiers);
+    }
+    eprintln!(
+        "learns: --model all: held to parts of its runs, back on its bytecode after {} runs; its native code took {ratio:.2} of the bytecode's time",
+        runs + 4
+    );
 }

@@ -4,6 +4,10 @@
 //! Arithmetic, and the functions of numbers.
 
 use super::*;
+use crate::ir::CheckedOp;
+
+/// So many sums are remembered at the most: what is reckoned again is soon.
+const SUMS: usize = 32;
 
 impl Walk<'_> {
     /// Whether `d` compares two numbers of which one is a float.
@@ -25,7 +29,22 @@ impl Walk<'_> {
         x: Of,
         y: Of,
     ) -> Made<()> {
+        if let Some(does) = self.rounds(d) {
+            if self.divides_and_rounds(b, d, (x, y), does)? {
+                return Ok(());
+            }
+        }
+        let text = Is::Another(value::STR);
         match (self.is_of(x)?, self.is_of(y)?) {
+            // Beside a text only another has a sum.
+            (p, q)
+                if [p, q].contains(&text)
+                    && [p, q].iter().all(|is| [text, Is::Nobody].contains(is))
+                    && x == Of::Reg(d.a)
+                    && matches!(d.op, Op::ADD | Op::ADDK) =>
+            {
+                self.grows(b, d, y)
+            }
             (Is::Another(_), _) | (_, Is::Another(_)) => self.by_the_runtime(b, d),
             (Is::Number(p), Is::Number(q)) => {
                 if (p, q) != (value::INT, value::INT) && matches!(d.op, Op::MOD | Op::MODK) {
@@ -41,6 +60,19 @@ impl Walk<'_> {
                 let (x, y) = (self.as_a_float(b, d.pc, x)?, self.as_a_float(b, d.pc, y)?);
                 self.reckon(b, d, What::Float(x), What::Float(y))
             }
+            // Numbers of which nobody knows whether they are ints are floats.
+            (p, q)
+                if !self.is_aside
+                    && self.g.seen.is_some()
+                    && [p, q].contains(&Is::Either)
+                    && [p, q]
+                        .iter()
+                        .all(|is| matches!(is, Is::Either | Is::Number(_)))
+                    && !matches!(d.op, Op::MOD | Op::MODK) =>
+            {
+                let (x, y) = self.takes_floats(b, d.pc, x, y)?;
+                self.reckon(b, d, What::Float(x), What::Float(y))
+            }
             // Where the program is seen to have both, both are done here.
             (p, q)
                 if ![p, q].contains(&Is::Either)
@@ -52,6 +84,133 @@ impl Walk<'_> {
             }
             _ => self.mixed(b, d, x, y),
         }
+    }
+
+    /// The function that rounds the quotient `d` makes, right behind it, if nobody else reads
+    /// that.
+    fn rounds(&self, d: &DecodedInstr) -> Option<Number> {
+        let next = d.pc + d.width;
+        let is_one = matches!(d.op, Op::DIV | Op::DIVK) && !self.is_aside;
+        if !is_one || self.g.plan.leaders.binary_search(&next).is_ok() {
+            return None;
+        }
+        let next = self.g.code.get(next as usize).copied().flatten()?;
+        let (does, args) = crate::numbers::call_of(self.g.f, &next)?;
+        let its = args.iter().all(|arg| *arg == Operand::Reg(d.a as u16));
+        let is_last = next.a == d.a || !self.is_live(next.pc + next.width, d.a);
+        let goes = matches!(does, Number::Floor | Number::Int) && its && is_last;
+        goes.then_some(does)
+    }
+
+    /// `x / y` of two ints, rounded as the function behind it does: that finds an int, and so has
+    /// nothing to do. False where they are none, as far as anybody knows.
+    ///
+    /// The program's quotient is a float where `y` leaves a rest. Of an `x` of up to 52 bits it
+    /// lies between the same two ints as the exact one, which is at least `1 / y` away from
+    /// either. With any other `x`, and with a `y` that isn't above zero, the code goes on aside
+    /// and makes the quotient itself.
+    fn divides_and_rounds(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        (x, y): (Of, Of),
+        does: Number,
+    ) -> Made<bool> {
+        const MOST: i64 = 1 << 52;
+        let either = [self.is_of(x)?, self.is_of(y)?].contains(&Is::Either);
+        if either || !self.goes_on_with(b, d.pc, &[(x, value::INT), (y, value::INT)])? {
+            return Ok(false);
+        }
+        let (What::Int(x), What::Int(y)) = (
+            self.get(b, d.pc, x, value::INT)?,
+            self.get(b, d.pc, y, value::INT)?,
+        ) else {
+            return Err("two ints that are none".to_string());
+        };
+        let known = self.constants.get(&y.index()).copied();
+        if known.is_some_and(|y| y <= 0) {
+            return Ok(false);
+        }
+        // From zero on, where a shift to the right is a division.
+        let up = b.ins().iadd_imm_s(x, MOST);
+        let high = b.ins().ushr_imm_u(up, 53);
+        let mut fine = b.ins().icmp_imm_s(IntCC::Equal, high, 0);
+        if known.is_none() {
+            let above = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
+            fine = b.ins().band(fine, above);
+        }
+        self.or_aside(b, fine, d.pc);
+        let shift = known.filter(|y| y.count_ones() == 1 && *y < MOST);
+        let v = if let Some(y) = shift {
+            let up = match does {
+                // To zero is up, for what lies below it.
+                Number::Int => {
+                    let below = b.ins().ushr_imm_u(x, 63);
+                    let more = b.ins().imul_imm_s(below, y - 1);
+                    b.ins().iadd(up, more)
+                }
+                _ => up,
+            };
+            let down = b.ins().ushr_imm_u(up, i64::from(y.trailing_zeros()));
+            b.ins().iadd_imm_s(down, -(MOST / y))
+        } else {
+            let v = b.ins().sdiv(x, y);
+            match does {
+                Number::Int => v,
+                _ => {
+                    // It's no more than `x`.
+                    let (whole, _) = b.ins().smul_overflow(v, y);
+                    let left = b.ins().isub(x, whole);
+                    let below = b.ins().ushr_imm_u(left, 63);
+                    b.ins().isub(v, below)
+                }
+            }
+        };
+        self.set(b, d.pc + d.width, d.a, What::Int(v), Kinds::INT);
+        Ok(true)
+    }
+
+    /// Two numbers that may be ints or floats are taken for floats, where one of them is a float:
+    /// what comes of them is one then, and nobody has to ask it. Two ints go on aside, with the
+    /// instruction at `pc`, and stay aside until the loop ends that this is in.
+    fn takes_floats(&mut self, b: &mut Builder, pc: u32, x: Of, y: Of) -> Made<(Value, Value)> {
+        let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(&pc));
+        if let Some((first, end)) = around.min_by_key(|(a, z)| z - a) {
+            // One with loops inside turns seldom beside those.
+            let is_inside = |(a, z): &(u32, u32)| first < a && z <= end;
+            if !self.loops.iter().any(is_inside) {
+                self.seen.bets.insert(*first);
+            }
+        }
+        let (one, other) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let ((tx, bx), (ty, _)) = (self.parts(b, one), self.parts(b, other));
+        let gives = b.declare_var(types::F64);
+        let [float, another, on] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(another);
+        if b.is_cold() {
+            b.set_cold_block(float);
+            b.set_cold_block(on);
+        }
+        let is = |b: &mut Builder, tag: Value, of: u8| {
+            b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(of))
+        };
+        let is_float = is(b, tx, value::FLOAT);
+        b.ins().brif(is_float, float, another);
+        b.switch_to_block(float);
+        let v = b.ins().bitcast(types::F64, bx);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(another);
+        let (int, beside) = (is(b, tx, value::INT), is(b, ty, value::FLOAT));
+        let fine = b.ins().band(int, beside);
+        self.or_aside(b, fine, pc);
+        let v = b.ins().fcvt_from_sint(bx);
+        b.def_var(gives, v);
+        b.ins().jump(on, &[]);
+        b.switch_to_block(on);
+        self.picture.is_number(tx);
+        let p = b.use_var(gives);
+        Ok((p, self.as_a_float(b, pc, y)?))
     }
 
     /// The operand as a float, which another number becomes beside one: the body
@@ -80,6 +239,7 @@ impl Walk<'_> {
         b.def_var(gives, v);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
+        self.picture.is_number(tag);
         Ok(b.use_var(gives))
     }
 
@@ -87,7 +247,14 @@ impl Walk<'_> {
     /// as ints, other numbers as floats, and anything else is the runtime's.
     fn mixed(&mut self, b: &mut Builder, d: &DecodedInstr, x: Of, y: Of) -> Made<()> {
         let pc = d.pc;
+        let is_number = |is: Is| matches!(is, Is::Either | Is::Number(_));
+        let are_numbers = is_number(self.is_of(x)?) && is_number(self.is_of(y)?);
+        let only_numbers = self.is_aside && are_numbers && !matches!(d.op, Op::MOD | Op::MODK);
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
+        let is_one = [x, y].iter().any(|what| {
+            let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
+            is || self.picture.is_a_number(*what)
+        });
         let ((tx, bx), (ty, by)) = (self.parts(b, x), self.parts(b, y));
         let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
         // Ints are the likelier ones where nobody knows. With all other ways aside,
@@ -177,7 +344,11 @@ impl Walk<'_> {
 
         b.switch_to_block(miss);
         let next = self.g.code.get((pc + d.width) as usize).copied().flatten();
-        if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
+        if only_numbers {
+            // Everybody says that these are numbers. So whatever comes of them is one, and nobody
+            // has to ask whether it owns memory.
+            self.guessed_wrong(b, pc);
+        } else if next.is_some_and(|next| typed::grows_where_it_goes(d, &next, self.g.f)) {
             // A long text that grows where it goes is the interpreter's, who sees that place.
             // That's no failed guess. Behind it the second version takes whatever comes.
             let was = self.picture.clone();
@@ -191,6 +362,19 @@ impl Walk<'_> {
         }
         b.switch_to_block(on);
         let what = What::Any(b.use_var(gives.0), b.use_var(gives.1));
+        // Only numbers have a difference, a quotient or a remainder, and a sum with one of
+        // them.
+        let of_numbers = match d.op {
+            Op::SUB | Op::SUBK | Op::DIV | Op::DIVK | Op::MOD | Op::MODK => true,
+            Op::ADD | Op::ADDK => is_one || only_numbers,
+            _ => only_numbers,
+        };
+        if of_numbers {
+            let (gives, _) = self.parts(b, what);
+            for tag in [tx, ty, gives] {
+                self.picture.is_number(tag);
+            }
+        }
         self.gives(b, d, what);
         Ok(())
     }
@@ -308,10 +492,10 @@ impl Walk<'_> {
     fn reckon(&mut self, b: &mut Builder, d: &DecodedInstr, x: What, y: What) -> Made<()> {
         let pc = d.pc;
         if let (What::Int(x), What::Int(y)) = (x, y) {
-            let (v, over) = match d.op {
-                Op::ADD | Op::ADDK => b.ins().sadd_overflow(x, y),
-                Op::SUB | Op::SUBK => b.ins().ssub_overflow(x, y),
-                Op::MUL | Op::MULK => b.ins().smul_overflow(x, y),
+            let op = match d.op {
+                Op::ADD | Op::ADDK => CheckedOp::Add,
+                Op::SUB | Op::SUBK => CheckedOp::Sub,
+                Op::MUL | Op::MULK => CheckedOp::Mul,
                 Op::MOD | Op::MODK => {
                     let v = self.remainder(b, pc, x, y);
                     self.gives(b, d, What::Int(v));
@@ -354,7 +538,29 @@ impl Walk<'_> {
                     return Ok(());
                 }
             };
+            // The same of the same two is asked once.
+            let is = |sum: &&Sum| {
+                let of = [(sum.of.0, x), (sum.of.1, y)];
+                sum.op == op && of.iter().all(|(a, b)| self.is_same(*a, *b))
+            };
+            if let Some(sum) = self.picture.sums.iter().find(is) {
+                self.gives(b, d, What::Int(sum.is));
+                return Ok(());
+            }
+            let (v, over) = match op {
+                CheckedOp::Add => b.ins().sadd_overflow(x, y),
+                CheckedOp::Sub => b.ins().ssub_overflow(x, y),
+                CheckedOp::Mul => b.ins().smul_overflow(x, y),
+            };
             self.leave_if(b, over, pc, false);
+            if self.picture.sums.len() == SUMS {
+                self.picture.sums.remove(0);
+            }
+            self.picture.sums.push(Sum {
+                op,
+                of: (x, y),
+                is: v,
+            });
             self.gives(b, d, What::Int(v));
             return Ok(());
         }
@@ -419,7 +625,7 @@ impl Walk<'_> {
         let all: Vec<(Of, u8)> = of.iter().map(|arg| (*arg, first[0])).collect();
         let is_known = tags.iter().all(Option::is_some);
         let what = match &of[..] {
-            _ if others => return self.by_the_runtime(b, d),
+            _ if others => return self.asks(b, d),
             _ if !is_known && self.goes_on_with(b, d.pc, &all)? => {
                 let mut values = Vec::new();
                 for (arg, tag) in all {
@@ -434,7 +640,7 @@ impl Walk<'_> {
             _ => {
                 let mixed = tags.iter().any(|tag| *tag != tags[0]);
                 if mixed && matches!(does, Number::Min | Number::Max) {
-                    return self.by_the_runtime(b, d);
+                    return self.asks(b, d);
                 }
                 let mut values = Vec::new();
                 for (arg, tag) in of.iter().zip(&tags) {

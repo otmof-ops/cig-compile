@@ -1,0 +1,91 @@
+# `s = s + more`, where only the variable holds the text: it's made longer where it lies, a few bytes at a time, and moves
+# where its block ends. Whoever got it before that keeps what it was.
+stick LONG = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+stick OTHER = "äöü€日本 éß"
+pull from_to(first, more, turns) {
+  roll s = LONG.slice(0, first)
+  for i in 0..turns { s += more }
+  snuff s
+}
+pull each_length() {
+  roll wrong = 0
+  roll all = 0
+  for first in 0..40 {
+    for len in 0..20 {
+      stick more = LONG.slice(20, 20 + len)
+      stick made = from_to(first, more, 3)
+      if made != LONG.slice(0, first) + more + more + more or made.len() != first + 3 * len { wrong += 1 }
+      all += made.len()
+    }
+  }
+  snuff [wrong, all]
+}
+for turn in 0..3 { each_length() }
+exhale each_length()
+# Characters that take more than a byte, in front, behind and between.
+pull mixes(turns) {
+  roll s = ""
+  roll t = OTHER
+  for i in 0..turns {
+    s += OTHER[i % 9]
+    s += "x"
+    t += LONG[i % 60]
+    if i % 5 == 0 { t += "é" }
+  }
+  snuff [s, s.len(), s[3], s[-1], t, t.len(), t[2], t[-1]]
+}
+for turn in 0..5 { mixes(30) }
+exhale mixes(70)
+# Somebody else has it: a variable, a list, a field, a function, the text itself.
+pull is_kept(n) {
+  roll s = "a"
+  stick kept = []
+  stick o = {at: null, then: null}
+  roll before = s
+  for i in 0..n {
+    if i % 4 == 0 { before = s }
+    if i % 5 == 0 { kept.push(s) }
+    if i % 7 == 0 { o.at = s; o.then = before }
+    if i % 9 == 0 { s += s }
+    s += "bc"
+    if s.len() > 50 { s = "d" + str(i) }
+    if i % 11 == 0 { s += before }
+  }
+  snuff [s, before, kept, o]
+}
+for turn in 0..5 { is_kept(20) }
+exhale is_kept(60)
+# The words of a text, as they are read character by character: each begins with a text of the program that is nobody's
+# to change.
+pull words_of(text) {
+  stick words = []
+  roll word = ""
+  for i in 0..text.len() {
+    stick c = text[i]
+    if c == " " { words.push(word); word = "" } else { word += c }
+  }
+  words.push(word)
+  snuff words
+}
+stick line = "a line of some words, one of which is averylongwordthatgoesontofillmorethanablock ééé end"
+for turn in 0..20 { words_of(line) }
+exhale words_of(line), words_of(""), words_of(" ")
+# A sum that nobody reads.
+pull in_vain(line, n) {
+  roll s = ""
+  for i in 0..n { s += line; s = line; s += "x" }
+  snuff s
+}
+for turn in 0..70 { in_vain("ab", 3) }
+exhale in_vain("ab", 9), in_vain("", 9)
+# What isn't a text beside one is an error, and the text is what it was.
+pull stops(more) {
+  roll s = "text"
+  try { for i in 0..5 { s += "!"; if i == 3 { s += more } } } ashtray e { snuff [e.message, s] }
+  snuff s
+}
+for more in ["?", 1, null, [2], ""] { exhale stops(more) }
+roll shared = "s"
+pull adds(c) { shared += c; snuff shared.len() }
+for i in 0..60 { adds(LONG[i]) }
+exhale shared
