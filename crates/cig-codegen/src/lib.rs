@@ -120,6 +120,7 @@ mod together;
 mod tries;
 pub mod types;
 mod unstored;
+mod walked;
 
 pub use backend::{BackEnd, For};
 pub use body::{

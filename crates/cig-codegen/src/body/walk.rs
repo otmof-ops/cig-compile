@@ -49,6 +49,7 @@ mod making;
 pub(super) use making::made_here;
 mod objects;
 mod picture;
+pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
 mod values;
@@ -59,26 +60,31 @@ use super::called::Door;
 use super::texts;
 use super::*;
 use crate::loaded::{self, Loaded};
-use crate::methods;
 use crate::numbers::Number;
 use crate::reach::Kinds;
+use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_in, kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null,
-    tag_of, tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map,
-    Nest, Of, Picture, Reg, Up, Way, What,
+    kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
+    tag_of_type, type_of, Asked, By, Exit, Field, Head, Holds, Is, Kept, Known, List, Map, Nest,
+    Of, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
 const COUNT: i32 = block::COUNT as i32;
 const BUSY: i32 = block::BUSY as i32;
-const ITEMS: i32 = block::ITEMS as i32;
-const LEN: i32 = block::LEN as i32;
+const LIST_ITEMS: i32 = block::LIST_ITEMS as i32;
+const LIST_LEN: i32 = block::LIST_LEN as i32;
+const LIST_ROOM: i32 = block::LIST_ROOM as i32;
 const SHAPE: i32 = block::SHAPE as i32;
-const ROOM: i32 = block::ROOM as i32;
+const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
+const ELSEWHERE: i64 = block::ELSEWHERE as i64;
+const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
+const MAP_LEN: i32 = block::MAP_LEN as i32;
+const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
@@ -194,7 +200,7 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered.
+    /// How the body was entered ([`called::entered_as`]).
     at: Value,
     frame: Variable,
     steps: Variable,
@@ -215,7 +221,6 @@ struct Walk<'a> {
     compares_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
-    body_sig: Sig,
     picture: Picture,
     /// The first pc of the block that is filled, and the one that is made.
     from: u32,
@@ -223,6 +228,11 @@ struct Walk<'a> {
     ways: BTreeMap<u32, Vec<Way>>,
     heads: BTreeMap<u32, Head>,
     exits: Vec<Exit>,
+    /// The registers that something waits in on some way out; how the ways out end that let
+    /// go of what these have; and what they come back with ([`Walk::leaves_with`]).
+    waiting: BTreeSet<u32>,
+    tails: BTreeMap<Vec<u32>, Block>,
+    stop: Variable,
     /// The block that is filled has its end.
     filled: bool,
     /// The roads are made that leave the body.
@@ -271,6 +281,9 @@ struct Walk<'a> {
     due: BTreeSet<(u32, u32)>,
     /// What went wrong where nobody could say so.
     broken: Option<String>,
+    /// For each register that carries a cell and is read or written here: where the cell's
+    /// value lies, or 0 as long as nobody has asked ([`Walk::ask_cell`]).
+    own_cells: BTreeMap<u32, Variable>,
     /// The function has loops.
     nests: bool,
 }
@@ -314,14 +327,13 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
-    let body_sig = b.import_signature(called::body_signature());
     let closure = b.declare_var(ADDRESS);
     // A method lies above the function's own registers, with what it is given.
     let methods = g
         .code
         .iter()
         .flatten()
-        .filter_map(|d| methods::call_of(g.f, d));
+        .filter_map(|d| g.flow.method(g.f, d));
     let above = methods.map(|(_, args)| args.len() + 1).max().unwrap_or(0);
     let count = g.flow.reg_count as usize + above;
     let mut ever = vec![Kinds::default(); count];
@@ -341,10 +353,11 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
             *all = Kinds::ANY;
         }
     }
+    let at = called::entered_as(b, params[1]);
     let mut w = Walk {
         g,
         ctx,
-        at: params[1],
+        at,
         frame,
         steps,
         cells,
@@ -359,7 +372,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         repeated_sig,
         compares_sig,
         goes_sig,
-        body_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
             maps: Vec::new(),
@@ -372,19 +384,23 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
                 said: true,
             },
             is_over: false,
+            called: false,
         },
         from: 0,
         here: 0,
         ways: BTreeMap::new(),
         heads: BTreeMap::new(),
         exits: Vec::new(),
+        waiting: BTreeSet::new(),
+        tails: BTreeMap::new(),
+        stop: b.declare_var(types::I64),
         filled: false,
         leaves: false,
         unseen: false,
         asides: BTreeMap::new(),
         seconds: BTreeMap::new(),
         is_aside: false,
-        lost: flow::lost(g.code, &g.plan.leaders, &g.flow.succs),
+        lost: flow::lost(g.code, &g.plan.leaders, g.flow),
         everywhere: BTreeMap::new(),
         constants: BTreeMap::new(),
         others: BTreeMap::new(),
@@ -402,12 +418,14 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>) -> Made<()>
         shapes: BTreeMap::new(),
         due: due(g),
         broken: None,
+        own_cells: BTreeMap::new(),
         nests: flow::has_loops(g.code),
     };
     let writes = g.code.iter().flatten().filter(|d| d.op == Op::SETFIELD);
     let written: BTreeSet<u32> = writes.map(|d| w.name(d.b_u)).collect();
     w.written = written;
     w.make_constants(b);
+    w.begin_with_no_cell(b);
     w.read_shapes(b)?;
     w.read_texts(b)?;
     w.enter(b, params, rows)?;
@@ -427,21 +445,9 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
         all.extend(lent().map(|lent| (d.pc, lent.from)));
         // Whoever runs the instruction instead reads them.
         all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
-        let mut within = one.at(d.pc).within;
-        while let Some(call) = within
-            .checked_sub(1)
-            .and_then(|n| one.calls.get(n as usize))
-        {
-            let below = one
-                .first(within as usize - 1)
-                .and_then(|first| first.checked_sub(1));
-            if let Some(r) = below.filter(|_| (g.captures)(call.placed.func) != 0) {
-                if lent().all(|lent| lent.to != r) {
-                    all.insert((d.pc, r));
-                }
-            }
-            within = call.placed.within;
-        }
+        let functions = one.functions_around(d.pc);
+        let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
+        all.extend(there.map(|r| (d.pc, r)));
     }
     // Each has to be there from where it is written on.
     let mut from: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

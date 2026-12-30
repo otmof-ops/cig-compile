@@ -688,18 +688,18 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for interface 15: the code is what it was, and the section's
+    // Updated for interface 17: the code is what it was, and the section's
     // footer says for which interface it was made.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 11_331_984_269_525_507_166),
-        (x86_64, BackEnd::Flint, 2928, 15_768_749_887_267_531_859),
+        (x86_64, BackEnd::Cranelift, 3384, 693_059_893_438_761_708),
+        (x86_64, BackEnd::Flint, 2928, 10_887_125_580_217_594_633),
         (
             aarch64,
             BackEnd::Cranelift,
             3216,
-            13_996_994_453_912_489_373,
+            17_414_165_892_396_068_871,
         ),
-        (aarch64, BackEnd::Flint, 3296, 290_613_011_593_953_497),
+        (aarch64, BackEnd::Flint, 3296, 17_157_265_414_901_425_467),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -738,6 +738,23 @@ fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, S
         .find(|b| b.func == at)
         .expect("an outcome");
     (of.compiled, of.why.clone())
+}
+
+/// A function that writes a variable of the script's has captured it, so it's called through a
+/// value. The program says which function comes there, where no profile does, and the loop at
+/// the top has it in place. Where two may come it says nothing, and the call is made.
+#[test]
+fn a_function_that_writes_a_variable_of_the_scripts_is_in_place_without_a_profile() {
+    let source = |more: &str| {
+        let functions = "pull f(x) {\n  n += x\n}\npull g(x) {\n  n -= x\n}\n";
+        format!("roll n = 0\n{functions}roll h = f\n{more}for i in 0..99 {{\n  h(i)\n}}\nexhale n, g(1)\n")
+    };
+    let (one, two) = (source(""), source("if n == 1 { h = g }\n"));
+    for (source, are) in [(&one, 1), (&two, 0)] {
+        let made = section(source, cig_codegen::Rule::Loops);
+        let top = made.section.bodies.iter().find(|body| body.func == 0);
+        assert_eq!(top.expect("a body").calls.len(), are, "{source}");
+    }
 }
 
 /// A loop that looks into a list which the loop before it asked about, and that one may
