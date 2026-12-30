@@ -15,18 +15,31 @@ impl Walk<'_> {
             }
             b.switch_to_block(exit.block);
             self.picture = exit.picture;
+            // Whoever would leave here has left in front of this, and the picture went on
+            // without knowing what lies where.
+            if self.picture.is_over {
+                Self::ends(b, self.g.at(exit.pc).pc);
+                continue;
+            }
             self.whole(b, exit.pc);
-            if exit.guessed {
-                let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
-                self.says(b, bit);
+            if exit.counts {
+                self.counts(b);
             }
             self.stops(b, Stop::At, exit.pc);
         }
     }
 
+    /// The runtime counts this way out.
+    pub(super) fn counts(&mut self, b: &mut Builder) {
+        let bit = b.ins().iconst(types::I32, LEFT_ON_A_GUESS);
+        self.says(b, bit);
+    }
+
     /// The context has this flag too. [`LEFT_ON_A_GUESS`] is what the runtime counts:
     /// a body that leaves so after a few steps, again and again, is given up. So
-    /// whatever may happen in every turn of a loop says it, and an error doesn't.
+    /// whatever may happen in every turn of a loop says it. An error does where a `try`
+    /// of the function takes it, and the body is entered again at the catch. One that
+    /// none takes ends the function.
     fn says(&mut self, b: &mut Builder, flag: Value) {
         let ctx = b.use_var(self.ctx);
         let flags = b.ins().load(types::I32, ctx, CTX_FLAGS);

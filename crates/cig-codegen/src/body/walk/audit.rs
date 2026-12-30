@@ -17,7 +17,7 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        b.ins().return_(&[bits]);
+        called::comes_back(b, bits);
         b.switch_to_block(on);
     }
 
@@ -39,6 +39,23 @@ impl Walk<'_> {
             let is = b.ins().uload32(block, SHAPE);
             let none = b.ins().icmp_imm_s(IntCC::Equal, is, 0);
             self.is_so(b, none);
+        }
+    }
+
+    /// The runtime promises that a character of one byte is its own text for that one
+    /// ([`cig_native::Context::letters`]), so nobody has to hold it. In a build that audits
+    /// the text at `text`, whose byte is `byte`, is held to it.
+    pub(super) fn is_the_kept_one(&mut self, b: &mut Builder, text: Value, byte: Value) {
+        if self.g.audits {
+            let ctx = b.use_var(self.ctx);
+            let row = b.ins().load(ADDRESS, ctx, CTX_LETTERS);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, row, 0);
+            self.is_so(b, none);
+            let far = b.ins().imul_imm_s(byte, 8);
+            let at = b.ins().iadd(row, far);
+            let kept = b.ins().load(types::I64, at, 0);
+            let other = b.ins().icmp(IntCC::NotEqual, kept, text);
+            self.is_so(b, other);
         }
     }
 
@@ -73,8 +90,8 @@ impl Walk<'_> {
     }
 
     /// In a build that audits: the place of each register that is read from `pc` on has
-    /// the value that the picture says, and no place owns anything that it doesn't
-    /// know of.
+    /// the value that the picture says, what it is lent has a holder, and no place owns
+    /// anything that it doesn't know of.
     pub(super) fn audit(&mut self, b: &mut Builder, pc: u32) {
         if !self.g.audits {
             return;
@@ -95,13 +112,52 @@ impl Walk<'_> {
                 says(b, owns);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && self.is_live(pc, r) {
+            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
+            }
+            let at = match reg.what {
+                // On its way out a body may have the last one: nothing goes before it is
+                // counted.
+                _ if self.leaves || !reg.is_lent() || !self.is_live(pc, r) => None,
+                What::Any(tag, bits) => {
+                    let owns = Self::owns(b, tag);
+                    Some(self.owned_or_nothing(b, owns, bits))
+                }
+                what => what.at(),
+            };
+            if let Some(at) = at {
+                // Memory that was freed has none, or more than there can be.
+                let holders = b.ins().load(types::I64, at, COUNT);
+                let others = b.ins().iadd_imm_s(holders, -1);
+                let most = b.ins().ushr_imm_u(others, 32);
+                let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
+                says(b, none);
             }
         }
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
+        }
+    }
+
+    /// In a build that audits: no register's place owns anything, which is what a
+    /// function that returns leaves.
+    pub(super) fn audit_nothing_left(&mut self, b: &mut Builder) {
+        if !self.g.audits {
+            return;
+        }
+        let frame = b.use_var(self.frame);
+        let mut all: Option<Value> = None;
+        for r in 0..self.g.flow.reg_count {
+            let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+            all = Some(match all {
+                None => tag,
+                Some(so_far) => b.ins().bor(so_far, tag),
+            });
+        }
+        if let Some(all) = all {
+            let owns = Self::owns(b, all);
+            self.is_so(b, owns);
         }
     }
 

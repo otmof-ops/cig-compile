@@ -1,0 +1,132 @@
+# A call that raises leaves what it was given and what it made in its registers, among them some of
+# its caller's. The caller catches the error, and calls the next function there.
+pull next(a, b) {
+  stick p = a + b
+  stick q = [p]
+  stick r = {v: q}
+  snuff r.v[0]
+}
+
+pull early(l, m, n) {
+  stick first = 12 / (n % 3)
+  stick own = [l, m]
+  snuff len(own) + first
+}
+
+pull late(l, m, n) {
+  stick own = [l, {of: m}]
+  stick more = {k: own, t: "t${n}"}
+  stick x = more.k[n % 3]
+  snuff len(more.t) + len(l) + len(x)
+}
+
+pull deep(x, n) {
+  stick own = [x, n]
+  if n == 0 {
+    cough "deep ${len(x)}"
+  }
+  snuff deep([own], n - 1) + 1
+}
+
+# Nothing comes back from a call of these two.
+pull refuse(what, why) {
+  stick said = "${why}: ${what.name}"
+  cough {code: 7, message: said, of: [what]}
+}
+
+pull never(n) {
+  while true {
+    n -= 1
+    if n < 0 {
+      refuse({name: "n${n}"}, "never")
+    }
+  }
+}
+
+pull catches(l, n) {
+  try {
+    snuff late(l, {a: n}, n)
+  } ashtray e {
+    stick kept = [e.message, l]
+    if n % 4 == 1 {
+      refuse({name: "r${n}"}, kept[0])
+    }
+    snuff len(kept) + next(n, len(l))
+  }
+}
+
+pull work(n) {
+  roll t = 0
+  roll last = null
+  for i in 0..n {
+    try {
+      t += early([i], {k: [i]}, i)
+    } ashtray e {
+      t += next(t, e.line)
+    }
+    try {
+      t += late([i, i], {k: "k${i}"}, i)
+      t += len([t, "s${t}"])
+    } ashtray e {
+      t += next(1, 2)
+      last = [last == null, e.message]
+    }
+    try {
+      t += deep({d: i}, i % 5)
+    } ashtray e {
+      t += next(len(e.message), t)
+    }
+    try {
+      t += catches([i], i)
+    } ashtray e {
+      last = {e: e.message, l: last}
+      if i % 3 == 0 {
+        last = null
+      }
+    }
+    t = t % 1000003
+  }
+  snuff [t, last]
+}
+
+# Each turn ends by an error, and the next one begins behind a catch.
+pull only_errors(n) {
+  roll t = 0
+  roll seen = []
+  for i in 0..n {
+    try {
+      stick given = {name: "g${i}"}
+      if i % 2 == 0 {
+        never(i % 3)
+      } else {
+        refuse(given, "odd")
+      }
+    } ashtray e {
+      t += e.code
+      seen = [e.message, len(seen)]
+    }
+  }
+  snuff [t, seen]
+}
+
+# A loop in a catch turns as any other does, one with a `try` of its own as well.
+pull in_a_catch(n) {
+  roll t = 0
+  try {
+    refuse({name: "in"}, "a loop")
+  } ashtray e {
+    for i in 0..n {
+      t += len(e.message) + i % 7
+      try {
+        t += early("x", [t], i)
+      } ashtray f {
+        t -= f.line
+      }
+    }
+  }
+  snuff t
+}
+
+exhale work(400)
+exhale only_errors(300)
+exhale in_a_catch(400)
