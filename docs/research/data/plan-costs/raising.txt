@@ -1,0 +1,86 @@
+# Loops that raise, in each turn or in some: what an error costs machine code that it leaves. An error ends the machine code
+# that it is raised in, and that of whoever called it, and the catch is where machine code begins again. choices.py runs
+# them; tests/loops.txt says how such a file is read.
+
+nothing raised: ints
+  before roll z = 2
+    try {
+      s += i / z
+    } ashtray {
+      s += 1
+    }
+
+raised in the loop: ints
+  before roll z = 0
+    try {
+      s += i / z
+    } ashtray {
+      s += 1
+    }
+
+raised in one turn of ten: ints
+    try {
+      s += i / (i % 10)
+    } ashtray {
+      s += 1
+    }
+
+coughed in the loop: ints
+    try {
+      cough i
+    } ashtray {
+      s += 1
+    }
+
+coughed behind a test: ints
+    try {
+      if i >= 0 {
+        cough i
+      }
+      s += 1
+    } ashtray {
+      s += 1
+    }
+
+raised by the runtime: ints
+    try {
+      s += i * 3 + i % 7
+      s += int("no")
+    } ashtray {
+      s += 1
+    }
+
+raised by who is called: ints
+  before roll z = 0
+    try {
+      s += over(i, z)
+    } ashtray {
+      s += 1
+    }
+
+raised by who is called, in one turn of ten: ints
+    try {
+      s += over(i, i % 10)
+    } ashtray {
+      s += 1
+    }
+
+coughed by who is called: ints
+    try {
+      refuse(i)
+    } ashtray {
+      s += 1
+    }
+
+caught by who is called: ints
+  before roll z = 0
+    s += tried(i, z)
+
+a loop in a catch: ints
+    try {
+      cough i
+    } ashtray {
+      for k in 0..20 {
+        s += k
+      }
+    }

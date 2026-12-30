@@ -1,0 +1,92 @@
+# What was asked of a list's item is known until somebody may have changed it: under another index that is the same one,
+# under another name of the list, by a list that gets longer or shorter, or by whoever else runs in between.
+pull swaps(xs, i, j) {
+  stick kept = xs[i]
+  xs[i] = xs[j]
+  xs[j] = kept
+  snuff [xs[i], xs[j], kept]
+}
+pull adds(xs, ys, i, j) {
+  xs[i] += 1
+  ys[j] = [xs[i]]
+  xs[i] = ys[j]
+  snuff [xs[i], ys[j]]
+}
+pull by_name(xs, ys, i, j) {
+  stick a = xs[i]
+  ys[j] = "another"
+  stick b = xs[i]
+  ys[j] = 7
+  snuff [a, b, xs[i], ys[j]]
+}
+pull shorter(xs, ys, i) {
+  stick a = xs[i]
+  ys.pop()
+  try { snuff [a, xs[i]] } ashtray e { snuff [a, e.message] }
+}
+pull longer(xs, ys, i) {
+  stick a = xs[i]
+  for k in 0..40 { ys.push([k]) }
+  stick b = xs[i]
+  ys[i] = null
+  snuff [a, b, xs[i], xs.len()]
+}
+# The last one of three is the third one too.
+pull from_behind(xs) {
+  stick a = xs[2]
+  xs[-1] = 7
+  stick b = xs[2]
+  xs[0] = "first"
+  xs[-3] += "!"
+  snuff [a, b, xs[0], xs[-1]]
+}
+pull asked(xs, f, i) {
+  stick a = xs[i]
+  f(xs)
+  stick b = xs[i]
+  xs[i] = [b]
+  snuff [a, b, xs[i][0] == b]
+}
+pull rows(m, i, j) {
+  stick row = m[i]
+  row[j] += 1
+  m[i][j] *= 2
+  m[j] = row
+  m[i] = [0, 0, 0]
+  snuff [row, m[i][j], m[j][j]]
+}
+pull three() { snuff [[1], "two", 3.5] }
+pull grid() { snuff [[1, 2, 3], [4.5, 5, 6], [7, 8, 9.5]] }
+for turn in 0..70 { from_behind(three()); stick t = three(); swaps(t, 0, 1); by_name(t, t, turn % 3, 1); rows(grid(), turn % 3, 1); adds([1, 2.5], [1, 2.5], turn % 2, 0) }
+for i in 0..3 {
+  for j in -1..3 {
+    stick t = three()
+    stick u = three()
+    exhale swaps(t, i, j)
+    exhale t
+    exhale by_name(t, t, i, j)
+    exhale by_name(t, u, i, j)
+    exhale t, u
+    stick g = grid()
+    exhale rows(g, i, j % 3)
+    exhale g
+  }
+  exhale from_behind(three())
+  stick t = three()
+  exhale shorter(t, t, i)
+  exhale longer(t, t, 0), asked(three(), pack(xs) { xs[i] = {k: xs[i]} }, i), asked(three(), pack(xs) => xs.remove(0), 0)
+}
+stick n = [1, 2.5, 3]
+exhale adds(n, n, 0, 1)
+exhale adds(n, n, 2, 2)
+exhale n
+# In a loop, by indexes that meet now and then.
+pull sorted(xs) {
+  for i in 0..xs.len() {
+    for j in 0..(xs.len() - 1 - i) {
+      if xs[j] > xs[j + 1] { stick t = xs[j]; xs[j] = xs[j + 1]; xs[j + 1] = t }
+    }
+  }
+  snuff xs
+}
+exhale sorted([5, 2.5, 9, -1, 0, 7, 7.0, 3]), sorted(["b", "a", "c", "ab"])
