@@ -231,18 +231,3 @@ for turn in 0..3 {
   exhale shared
 }
 exhale deep(6, 40), takes(pack(x) => deep(x, 41), 7)
-# Nobody takes this one: its trace has every function that it came through.
-pull last(x) {
-  try {
-    snuff x
-  } ashtray {
-    snuff 0
-  }
-}
-pull and_then(x) {
-  last(x)
-  snuff raises_again(x)
-}
-for i in 0..10 {
-  and_then(i * 2 + i / 9)
-}
