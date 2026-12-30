@@ -74,7 +74,10 @@ impl Walk<'_> {
         // the value itself, if that owns memory and is `read` as this says, nor does the way have
         // to put it there, and nothing that is read was lent it. Then the head has it for empty,
         // if no turn is known to leave anything there, and no turn has to ask.
-        let seen = self.g.left.filter(|_| turns);
+        //
+        // The general version of a loop has none: no walk before this one has seen its turns.
+        let seen = self.g.seen.filter(|_| turns && !self.is_general);
+        let seen = seen.map(|seen| &seen.left);
         let can_be_empty = |w: &Self, r: u32, read: Option<Reg>| {
             let is_needed = |way: &Way| {
                 let reg = way.picture.regs[r as usize];
@@ -204,10 +207,22 @@ impl Walk<'_> {
                 _ => owns,
             };
             // What some were lent for good, others have in its own place, as those have.
+            let comes_in = {
+                let own = pc..self.loop_end(pc);
+                self.g.plan.resumes.iter().any(|at| own.contains(at))
+            };
+            let for_good = |way: &Way| {
+                let reg = &way.picture.regs[r as usize];
+                reg.is_lent() && reg.by == By::Always
+            };
             let own_place = |reg: Reg| reg.stored || [By::Always, By::Place(r)].contains(&reg.by);
             let by = match !is_written {
                 true if all().all(|reg| reg.by == first.by) => match first.by {
-                    By::Always if is_there => By::Place(r),
+                    // One that another way brings may be in its own place alone. So is all that
+                    // the runtime brings, if it comes in further down in the loop.
+                    By::Always if is_there && (comes_in || !ways.iter().all(for_good)) => {
+                        By::Place(r)
+                    }
                     by => by,
                 },
                 true if all().all(own_place) => By::Place(r),
@@ -530,12 +545,16 @@ impl Walk<'_> {
             // body would leave there. So nothing more is known of it than where its values
             // lie, which every way back says anew.
             let grows = like.is_some_and(|at| self.may_grow(pc, at));
+            let (first, other) = match is {
+                value::LIST => self.variables_of_a_list(b, own, what),
+                _ => (b.declare_var(ADDRESS), b.declare_var(types::I64)),
+            };
             head.asked.push(Asked {
                 r,
                 is,
                 like: like.filter(|_| !grows),
-                first: b.declare_var(ADDRESS),
-                other: b.declare_var(types::I64),
+                first,
+                other,
             });
             if grows {
                 continue;
@@ -634,6 +653,25 @@ impl Walk<'_> {
         }
     }
 
+    /// The variables that say where the items of a list lie and how many there are, all through a
+    /// loop: those that have it already, if all ways know it from them.
+    fn variables_of_a_list(
+        &self,
+        b: &mut Builder,
+        own: &[&Way],
+        what: What,
+    ) -> (Variable, Variable) {
+        let known = |way: &&Way| {
+            let mut lists = way.picture.lists.iter();
+            let list = lists.find(|list| what == What::Block(value::LIST, list.block))?;
+            let of = |v: Value| self.vars.get(&v.index()).copied();
+            Some((of(list.items)?, of(list.len)?))
+        };
+        let first = own.first().and_then(known);
+        let same = first.filter(|_| own.iter().all(|way| known(way) == first));
+        same.unwrap_or_else(|| (b.declare_var(ADDRESS), b.declare_var(types::I64)))
+    }
+
     /// Whether something in the loop at `pc` may give a map of the literal at `at` a key
     /// that it hasn't got.
     fn may_grow(&self, pc: u32, at: (u32, u32)) -> bool {
@@ -682,7 +720,7 @@ impl Walk<'_> {
             left.extend(lent);
         }
         if is_needed || turns && !b.is_cold() {
-            self.left.extend(left.into_iter().map(|r| (pc, r)));
+            self.seen.left.extend(left.into_iter().map(|r| (pc, r)));
         }
         if is_needed {
             self.broken = Some(LEFT_BEHIND.to_string());

@@ -36,6 +36,7 @@ compute/strbuild	20000	0
 compute/strings	120000	0
 compute/trees	2708854	0
 compute/words	201996	0
+walk/a-bet-on-floats	14149	0
 walk/a-builtin-is-a-value	12351	0
 walk/a-called-function-with-a-try	20678	0
 walk/a-character-from-two-ways	20152	0
@@ -98,7 +99,7 @@ walk/ways-out-of-a-try	4443	0
 walk/what-a-call-in-place-was-lent	1413	0
 walk/what-a-call-is-given	321498	0
 walk/what-a-call-leaves	30715	1
-walk/what-a-call-that-raises-leaves	21621	3
+walk/what-a-call-that-raises-leaves	21621	4
 walk/what-a-called-function-raises	22225	1
 walk/what-a-catch-finds	12090	0
 walk/what-a-literal-made	486	0
