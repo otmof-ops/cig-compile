@@ -11,6 +11,8 @@
 //! `DIFF_FILTER=<text>` runs only the cases whose name holds it, and
 //! `DIFF_WITHOUT=<text>` leaves those out: another job has them. A run that
 //! compares nothing fails, whatever left it nothing to compare.
+//! `DIFF_HALF=even` and `DIFF_HALF=odd` each run every second case of those
+//! that are left, and together all of them.
 //! Without `CIGSCRIPT_SRC` the suite says so and passes: CI always sets it.
 //! `DIFF_AS=cigar` builds each script as a mild `.cigar` file (the same text,
 //! named `.cigar`, cigar-script#7) and holds the program to the same
@@ -1097,6 +1099,20 @@ fn suite() {
             }
         }
     }
+    // Which half goes by a case's place in the list, so that each kind is in both.
+    let half = std::env::var("DIFF_HALF").ok().map(|half| match &*half {
+        "even" => 0,
+        "odd" => 1,
+        _ => panic!("DIFF_HALF names `{half}`: even or odd"),
+    });
+    if let Some(half) = half {
+        let mut places = 0..;
+        jobs.retain(|_| places.next().is_some_and(|place: usize| place % 2 == half));
+        println!("differential: every second case, {} of them", jobs.len());
+    }
+    // The floors below are for a run that nothing was left out of. (What `DIFF_WITHOUT` leaves to
+    // another job is not so much that one of them would miss it.)
+    let has_all = filter.is_empty() && half.is_none();
     let started = Instant::now();
     let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
     // A command stopped at the limit differs from everything it is
@@ -1171,15 +1187,14 @@ fn suite() {
     // what the filter left, and the budget sweep alone (DIFF_BUDGETS=only)
     // makes no run without a budget: neither has a floor.
     let floors = manifest().warmed;
-    let floored = !matches!(warmed, WarmedWay::Out | WarmedWay::SelfOnly)
-        && filter.is_empty()
-        && !only_budgets;
+    let floored =
+        !matches!(warmed, WarmedWay::Out | WarmedWay::SelfOnly) && has_all && !only_budgets;
     // The scripts left to warm themselves: every run of each was held to
     // the tree-walker, and the two counts have floors, for the reason the
     // warmed way's have: a script that never had itself compiled passes
     // every row on its bytecode.
     let self_floors = manifest().self_warmed;
-    let self_floored = alone && filter.is_empty() && !only_budgets;
+    let self_floored = alone && has_all && !only_budgets;
     let (left, made) = (tally.left_alone, tally.left_alone_made);
     for left in [left, made] {
         if left.compared != left.scripts * SELF_RUNS {
@@ -1298,10 +1313,8 @@ fn suite() {
     // floor for each build that was asked for, counted as the warmed
     // way's are.
     let profile_floors = manifest().profiled;
-    let profiles_floored = !from_profiles.is_empty()
-        && filter.is_empty()
-        && !only_budgets
-        && warmed != WarmedWay::SelfOnly;
+    let profiles_floored =
+        !from_profiles.is_empty() && has_all && !only_budgets && warmed != WarmedWay::SelfOnly;
     // The runs of a program say what it closed: under `DIFF_WARMED=only` the
     // programs are built and none is run.
     let closing_floor = match warmed {
@@ -1582,7 +1595,7 @@ fn suite() {
     // The budget sweep alone (DIFF_BUDGETS=only) is one row a script, and
     // only for scripts with a one-step real run.
     let floor = if only_budgets { 20 } else { 40 };
-    if filter.is_empty() && warmed != WarmedWay::SelfOnly {
+    if has_all && warmed != WarmedWay::SelfOnly {
         assert!(
             tally.passed >= floor,
             "only {} cases ran: did a glob come back empty?",
