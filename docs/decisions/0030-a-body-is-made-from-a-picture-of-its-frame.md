@@ -61,6 +61,14 @@ At its start a block takes all its steps, if there are so many. If not, the body
 
 **Amended 2026-12-30: a straight way is one block** (otmof-ops/cig-script#388, idea I138). The blocks were the plan's. The plan also cuts behind each read of an item and where a call in place begins and ends, for passes of its own, and at every cut the code asked for steps again: thirteen times for one move in Towers. A block of the walk begins now only where something jumps to, where the runtime enters, and where the interpreter's instructions begin or end. Queens and Sieve take 0.93 of the instructions they took, Towers 0.94 and Permute 0.95. Over 65 programs it is 0.991, and machine code is 0.974 as large.
 
+**Amended 2026-12-30: a block takes what is sure to run behind it, too** (otmof-ops/cig-script#388). By single steps 5% of machine code's instructions asked for steps, in Bounce 14%: behind each `if` a block begins. How many steps are *ahead* where a block begins is one number for each block now, and every way to it brings that many (`walk/ahead.rs`).
+
+- **It's the steps of what each way from there runs,** up to a loop's beginning, a return or a call. Where the ways differ it's the fewest, and an `if` whose condition holds asks for its own. Where each way has something to do and nobody else leads there it's the most, and the others give back what they don't need, which takes no question.
+- **A way with more gives back, and one with fewer asks.** So any choice is right, and it's about the price alone. The way out of a loop gives back what the next turn would have taken.
+- **A loop's beginning has nothing ahead,** since the VM may come in there. So a loop asks once a turn. A call that takes steps of its own ends what is ahead: behind it somebody has to ask in any case.
+
+Bounce takes 0.87 of the instructions it took and 0.88 of the cycles, Mandelbrot 0.95 of the instructions, Towers 0.96, List 0.97 of both; ten ports together 0.967 and 0.98. It's held by random functions of `if`s, loops and returns, each entered with every number of steps up to what it needs: the bytecode goes on from where the body leaves, and ends as if it had run alone (`runs/budgets.rs`).
+
 ### 8. An error is caught in the frame
 
 (Since 2026-12-30.) What is raised in a `try` is the interpreter's to raise. The body leaves at that instruction with the frame as the bytecode would have it, the interpreter finds the catch and puts the error into its register, and there the frame is entered again. So a function with a `try` differs in this from any other:

@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **One question about steps pays for whatever is sure to run behind it**
+  (otmof-ops/cig-script#388; decision 0030, amended). A block took its own steps, and one
+  begins wherever two ways come together. So the inner loop of Bounce asked seven times a
+  turn. Now it asks once, and once more where a ball comes to a wall: 0.88 of the cycles.
+  Ten ports of Are We Fast Yet take 0.967 of the instructions they took and 0.98 of the
+  cycles, and machine code is 0.98 as large.
 - **What a text comes before is machine code's to say beside one of the program's**
   (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was
   the interpreter's, 170 instructions for each half, where `if c >= "0"` was not. And
