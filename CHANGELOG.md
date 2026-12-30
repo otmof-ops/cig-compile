@@ -67,6 +67,10 @@ project follows semantic versioning.
   turn. Now it asks once, and once more where a ball comes to a wall: 0.88 of the cycles.
   Ten ports of Are We Fast Yet take 0.967 of the instructions they took and 0.98 of the
   cycles, and machine code is 0.98 as large.
+- **What a map has under a text is looked for once** (otmof-ops/cig-script#388; decision
+  0028, amended). `if m.has(k) { m[k] += 1 }` looked for the key three times, and had a
+  frame stand for each. Now the runtime says where the value lies, and machine code reads
+  and writes it there, `m.get(k)` and `m.inc(k)` as well. @KEYS@
 - **A builtin that looks at nothing but its arguments needs no frame**
   (otmof-ops/cig-script#388; decision 0028, amended). `t.slice(0, 3)`, `m.has(k)`,
   `counts.inc(w)`, `str(x)`: machine code had the interpreter run each such call, and

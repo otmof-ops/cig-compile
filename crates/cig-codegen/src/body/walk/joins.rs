@@ -300,6 +300,7 @@ impl Walk<'_> {
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             asked: Vec::new(),
@@ -325,6 +326,7 @@ impl Walk<'_> {
         head.lists = first.lists.clone();
         head.items = first.items.clone();
         head.fields = first.fields.clone();
+        head.keys = first.keys.clone();
         head.ups = first.ups.clone();
         head.numbers = first.numbers.clone();
         for way in &own[1..] {
@@ -367,6 +369,15 @@ impl Walk<'_> {
                 field.holds = self.by_both(field.holds, same.holds);
                 field.or_nowhere |= same.or_nowhere;
                 field.or_none |= same.or_none;
+                true
+            });
+            head.keys.retain_mut(|known| {
+                let is = |x: &&Keyed| (x.block, x.key, x.at) == (known.block, known.key, known.at);
+                let Some(same) = other.keys.iter().find(is) else {
+                    return false;
+                };
+                known.holds = self.by_both(known.holds, same.holds);
+                known.is_there &= same.is_there;
                 true
             });
         }
@@ -1105,6 +1116,7 @@ impl Walk<'_> {
         self.picture.lists = head.lists.clone();
         self.picture.items = head.items.clone();
         self.picture.fields = head.fields.clone();
+        self.picture.keys = head.keys.clone();
         self.picture.ups = head.ups.clone();
         self.picture.numbers = head.numbers.clone();
         for asked in &head.asked {
@@ -1220,6 +1232,11 @@ impl Walk<'_> {
                 all(b, what);
             }
         }
+        for known in &mut self.picture.keys {
+            if let Holds::This(what) = &mut known.holds {
+                all(b, what);
+            }
+        }
         for up in &mut self.picture.ups {
             if let Holds::This(what) = &mut up.holds {
                 all(b, what);
@@ -1252,6 +1269,11 @@ impl Walk<'_> {
         }
         for item in &mut self.picture.items {
             for v in [&mut item.block, &mut item.index, &mut item.at] {
+                anew(b, v);
+            }
+        }
+        for known in &mut self.picture.keys {
+            for v in [&mut known.block, &mut known.key, &mut known.at] {
                 anew(b, v);
             }
         }

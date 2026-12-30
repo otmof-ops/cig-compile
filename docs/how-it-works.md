@@ -332,6 +332,13 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **keyed random mode** (`DIFF_KEYED_RANDOM=<seed>:<count>`) makes programs that look
+into maps by texts. Machine code asks once where the value under a key lies, and reads and
+writes it there until some map may have got a key or lost one. So the loops here ask, read
+and write the same few maps by keys and by the fields' names. Two variables may have one
+map, and two texts the same letters. In between keys come and go, in functions that the
+loop calls too, and some maps grow into tables.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's

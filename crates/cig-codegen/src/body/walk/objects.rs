@@ -59,6 +59,9 @@ impl Walk<'_> {
     /// This is known of a field now. Any other map may be the same one, if somebody
     /// wrote it.
     pub(super) fn now_holds(&mut self, now: Field, is_written: bool) {
+        if is_written {
+            self.nobody_knows_what_is_under_a_key();
+        }
         for field in &mut self.picture.fields {
             if is_written && field.name == now.name && field.block != now.block {
                 field.holds = Holds::Nobody;
@@ -1241,6 +1244,9 @@ impl Walk<'_> {
         if self.is_letter(d)? {
             return self.letter(b, d);
         }
+        if self.is_by_key(Of::Reg(d.b_u), Of::Reg(d.c))? {
+            return self.item_by_key(b, d);
+        }
         let likely = self.g.leaves(d.pc);
         let of = [(Of::Reg(d.b_u), value::LIST), (Of::Reg(d.c), value::INT)];
         if self.is_item(d.b_u, d.c)? || self.goes_on_with(b, d.pc, &of)? {
@@ -1310,6 +1316,9 @@ impl Walk<'_> {
     }
 
     pub(super) fn setindex(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        if self.is_by_key(Of::Reg(d.a), Of::Reg(d.b_u))? {
+            return self.set_by_key(b, d);
+        }
         let of = [(Of::Reg(d.a), value::LIST), (Of::Reg(d.b_u), value::INT)];
         let is_one = self.is_item(d.a, d.b_u)? || self.goes_on_with(b, d.pc, &of)?;
         if !is_one {

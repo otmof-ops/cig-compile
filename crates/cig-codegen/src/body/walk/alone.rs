@@ -12,7 +12,7 @@ impl Walk<'_> {
     /// The runtime does `d`: with no frame where that is a builtin which needs none, and else
     /// where the frame stands.
     pub(super) fn asks(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        match self.asks_alone(b, d)? {
+        match self.method_by_key(b, d)? || self.asks_alone(b, d)? {
             true => Ok(()),
             false => self.by_the_runtime(b, d),
         }
@@ -153,7 +153,7 @@ impl Walk<'_> {
     }
 
     /// The tag that an operand is known to have.
-    fn tag_of_operand(&self, of: Of) -> Made<Option<u8>> {
+    pub(super) fn tag_of_operand(&self, of: Of) -> Made<Option<u8>> {
         Ok(match of {
             Of::Reg(r) => self.what(r)?.tag(),
             Of::Const(k) => match self.g.f.constants.get(k as usize) {

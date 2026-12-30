@@ -367,6 +367,18 @@ pub(super) struct Field {
     pub(super) holds: Holds,
 }
 
+/// What the map `block` has under the text `key`: where it lies, and what it holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Keyed {
+    pub(super) block: Value,
+    pub(super) key: Value,
+    /// Zero where the map has no such key.
+    pub(super) at: Value,
+    /// Somebody has seen that it isn't.
+    pub(super) is_there: bool,
+    pub(super) holds: Holds,
+}
+
 /// A variable that the function captured: where it lies, and what it holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Up {
@@ -382,6 +394,7 @@ pub(super) struct Picture {
     pub(super) lists: Vec<List>,
     pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
+    pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
     /// The tags of values that are ints or floats, whichever: something was reckoned with
     /// them that nothing else can do, and the way goes on. They own no memory.
@@ -442,6 +455,7 @@ impl Picture {
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             ahead: self.ahead,
@@ -462,6 +476,7 @@ impl Picture {
         self.maps.clear();
         self.forget_lists();
         self.fields.clear();
+        self.keys.clear();
         for up in &mut self.ups {
             if is_shared(up.up) {
                 up.holds = Holds::Nobody;
@@ -559,6 +574,7 @@ pub(super) struct Head {
     pub(super) lists: Vec<List>,
     pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
+    pub(super) keys: Vec<Keyed>,
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,

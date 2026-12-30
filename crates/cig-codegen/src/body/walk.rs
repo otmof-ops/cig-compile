@@ -47,6 +47,7 @@ mod exits;
 mod holders;
 mod instructions;
 mod joins;
+mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
@@ -71,8 +72,8 @@ use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Known, List,
-    Map, Of, Older, Picture, Reg, Up, Way, What,
+    tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Keyed, Known,
+    List, Map, Of, Older, Picture, Reg, Up, Way, What,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -244,6 +245,7 @@ struct Walk<'a> {
     compares_sig: Sig,
     /// Of who calls a builtin: which one, the tags, and the words of up to three values.
     builtin_sig: Sig,
+    at_key_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -372,6 +374,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
+    let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
@@ -422,6 +425,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         repeated_sig,
         compares_sig,
         builtin_sig,
+        at_key_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -429,6 +433,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             ahead: 0,

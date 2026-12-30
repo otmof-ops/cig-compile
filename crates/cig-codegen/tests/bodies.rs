@@ -2303,7 +2303,9 @@ mod runs {
     use super::*;
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
-    use cig_native::{Came, Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
+    use cig_native::{
+        ByKey, Came, Compare, Context, Host, Item, Lies, Mapped, Section, Stop, Tables,
+    };
     use cigscript::value::Value;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, LinkedList};
@@ -2316,6 +2318,7 @@ mod runs {
     mod entry_calls;
     mod growing;
     mod items;
+    mod keyed;
     mod left;
     mod lengths;
     mod letters;
@@ -2434,11 +2437,12 @@ mod runs {
         /// `look` answers with an address that is not the value's from this
         /// call on (counted from zero), as if what lies there had moved.
         moves_at: Option<usize>,
-        /// A value to look at whenever `clear` or `quick` is asked for: how many held
-        /// it then, once a call.
+        /// A value to look at whenever `clear`, `quick` or a builtin is asked for: how
+        /// many held it then, once a call.
         watched: Option<Value>,
         held_at_clear: Vec<usize>,
         held_at_quick: Vec<usize>,
+        held_at_builtin: Vec<usize>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2788,6 +2792,8 @@ mod runs {
                 _ => None,
             });
             self.builtin_holders = lists.collect();
+            self.held_at_builtin
+                .extend(self.watched.iter().map(holders));
             self.move_list();
             match self.builtin_returns.is_empty() {
                 true => Came::AnotherWay,
@@ -3042,6 +3048,28 @@ mod runs {
             *value = Value::list(items.into_iter().cycle().take(all).collect());
             true
         }
+        fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
+            wreck_registers();
+            LOOKED_FOR.with_borrow_mut(|all| all.push((how, key.repr())));
+            let (Value::Map(map), Value::Str(key)) = (map, key) else {
+                panic!("{} of {}", key.repr(), map.repr());
+            };
+            if ANOTHER_WAY.get() {
+                return Lies::AnotherWay;
+            }
+            let first = match how {
+                ByKey::Item | ByKey::Has | ByKey::Get => None,
+                ByKey::Inc => Some(Value::Int(0)),
+                ByKey::Set => Some(Value::Null),
+            };
+            let mut map = map.borrow_mut();
+            let at = match (map.get_index_of(key), first) {
+                (Some(at), _) => at,
+                (None, None) => return Lies::Nowhere,
+                (None, Some(first)) => map.insert_full(key.clone(), first).0,
+            };
+            Lies::At(std::ptr::from_ref(map.value_at(at).expect("a value")))
+        }
         fn compares(how: Compare, x: &Value, y: &Value) -> Option<bool> {
             wreck_registers();
             COMPARED.set(COMPARED.get() + 1);
@@ -3062,6 +3090,10 @@ mod runs {
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The keys that bodies asked for, in order, and what for.
+        static LOOKED_FOR: RefCell<Vec<(ByKey, String)>> = const { RefCell::new(Vec::new()) };
+        /// The runtime says of no key where its value lies.
+        static ANOTHER_WAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// `m`'s bodies under `rule` and `mode`, mapped and armed, with

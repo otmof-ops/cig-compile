@@ -457,6 +457,7 @@ impl Walk<'_> {
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             asked: Vec::new(),

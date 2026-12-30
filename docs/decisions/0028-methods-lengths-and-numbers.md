@@ -61,6 +61,19 @@ It has to be the same number. The float of a quotient lies between the same two 
 - **An error waits with the runtime.** The body returns with the pc of the call, and the VM finds the place by that.
 - **So a call has one way out.** At first it had three: for an error, for what is done another way, and for a result of a kind that nobody expected. The last two went on in the second version of the block, which had to be made for that. cig-orchestrator's script had 12.5 MB of machine code with it for 7.8, and a start reads all of it: 34.0 million cycles for 24.6. The kind of the result is asked for by whoever reads it.
 
+### 6. What a map has under a text is looked for once
+
+(Since 30 December 2026.) `if m.has(k) { m[k] += 1 } else { m[k] = 1 }` looked for the key three times, and each time a frame stood for it. Now the runtime says where the value lies (`at_key`, cig-script's decision 0048), and the picture remembers it: the map's block, the key's, and the address. `m[k]` reads there, `m[k] = v` writes there, `m.has(k)` asks whether there is one, and so do `m.get(k)` and `m.inc(k)`, where an int is counted up in place.
+
+- **It's known until some map may have got a key or lost one.** A write by a key that isn't there makes it, so behind any write that asked nothing is known of maps but this one place.
+- **A key is known by its block.** Two texts of the same letters are two keys to the picture, and the runtime finds the same place for both. So what is written under one key ends what is known to lie under any other, and in any field, and what is written to a field ends it for every key. Where they lie stays known.
+- **A freed text's block may come back as another text.** That is no danger: a register that names the key holds the text, and a text that grows where it lies is another value from then on.
+- **Nobody is lent what lies under a key.** Whoever writes a field has to hold what others were lent from one of that name first, and here nobody knows the name. So a register gets a holder of its own. Mostly it's a number.
+- **A map may have a function of its own** under `has`, `get` or `inc`. The runtime looks for it, and the body leaves there. Where the program puts a function under such a name in some map, the call goes the way it went.
+- **No such key is an error,** and the bytecode's to raise.
+
+@KEYS@
+
 ## What it gives
 
 User cycles of the twelve programs of [Are We Fast Yet](https://github.com/smarr/are-we-fast-yet), in CigScript, built by default, on one performance core of an Intel Core Ultra 7. The numbers have [0029](0029-the-plan-follows-functions.md) and cig-script's 0030 in them: a method's call pays where the plan knows whom it reaches.
