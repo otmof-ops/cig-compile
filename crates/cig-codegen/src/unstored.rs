@@ -208,6 +208,8 @@ mod tests {
             ends_a_cell: false,
             handlers: false,
             handler_entries: Vec::new(),
+            quiet: None,
+            raises: BTreeSet::new(),
             resumes: vec![0],
             pcs: ways.iter().map(|(pc, _)| *pc).collect(),
             reg_count,
