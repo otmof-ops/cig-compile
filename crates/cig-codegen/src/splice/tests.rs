@@ -10,7 +10,7 @@ use super::*;
 use cigscript::burn::{Kernel, Mode};
 use cigscript::cig_bytecode::instr::decode;
 use cigscript::cig_bytecode::module::{Constant, FuncKind, HandlerEntry, Module};
-use cigscript::cig_bytecode::{parse_module, verify_module};
+use cigscript::cig_bytecode::{parse_module, verify_module, Quiet};
 use cigscript::interp::Interp;
 use std::cell::RefCell;
 use std::io::Write;
@@ -142,6 +142,7 @@ fn same_in_place(source: &str) -> usize {
         };
         count += one.calls.len();
         says_where_it_is_from(&module, func, &one);
+        catches_what_it_does_alone(&module, func, &one);
         let (mut changed, mut numbers) = (module.clone(), first.clone());
         put(&mut changed, &mut numbers, func, &one);
         assert_eq!(run(&changed), want, "fn{func} of {source}");
@@ -149,6 +150,37 @@ fn same_in_place(source: &str) -> usize {
     }
     assert_eq!(run(&all), want, "{source}");
     count
+}
+
+/// The VM asks the function alone whether it has to keep a record of its tries, and which
+/// one takes an error. Machine code is made of the function with its calls in place and asks
+/// that one, so both have to say the same: for what is raised in a call in place, what the
+/// function says of the call.
+fn catches_what_it_does_alone(module: &Module, func: u32, one: &Spliced) {
+    let quiet = |f: &BcFunction| {
+        let (_, code) = decode_table(&f.instrs).expect("it decodes");
+        Quiet::of(f, &code)
+    };
+    let alone = quiet(functions(module)[func as usize]);
+    let together = quiet(&one.f);
+    assert_eq!(together.is_some(), alone.is_some(), "fn{func}");
+    let (Some(alone), Some(together)) = (alone, together) else {
+        return;
+    };
+    let takes = |quiet: &Quiet, pc: u32| quiet.at(pc as usize).map(|takes| takes.handler);
+    for pc in crate::flow::flow(&one.f).expect("it flows").pcs {
+        let at = one.at(pc);
+        let (mut within, mut own) = (at.within, at.pc);
+        while within != 0 {
+            let call = &one.calls[within as usize - 1].placed;
+            (within, own) = (call.within, call.pc);
+        }
+        assert_eq!(
+            takes(&together, pc),
+            takes(&alone, own),
+            "fn{func}, pc {pc}"
+        );
+    }
 }
 
 /// Each instruction of the one function that is not added is the one its place

@@ -1,0 +1,165 @@
+# A map of up to 32 fields has its values behind its own head, if it was made with room for them. One that got more than
+# that has them elsewhere, and there they stay, also when it has fewer again. So here the same functions get maps of both
+# kinds by turns, all with the same fields: made whole, one field after the other, from data, and grown and shrunk again.
+# What is read has to be what was written, wherever that is, also where a map moves while a loop has it in hand.
+pull whole(n, next) {
+  snuff {n: n, next: next, w: n * 2}
+}
+pull one_by_one(n, next) {
+  roll m = {}
+  m.n = n
+  m.next = next
+  m.w = n * 2
+  snuff m
+}
+pull two_more(n, next) {
+  roll m = {n: n}
+  m.next = next
+  m.w = n * 2
+  snuff m
+}
+pull shrunk(n, next) {
+  roll m = {n: n, next: next, w: n * 2}
+  m.x = [n]
+  m.y = "${n}"
+  m.z = n
+  m.remove("x")
+  m.remove("y")
+  m.remove("z")
+  snuff m
+}
+pull from_data(n, next) {
+  roll m = json.parse("{\"n\": 0, \"next\": null, \"w\": 0.5}")
+  m.n = n
+  m.next = next
+  m.w = n * 2
+  snuff m
+}
+stick ways = [whole, one_by_one, two_more, shrunk, from_data]
+
+# A chain whose links are made in `k` ways by turns, and what goes along it: reads, writes, and both.
+pull linked(n, k) {
+  roll first = null
+  for i in 0..n {
+    stick make = ways[i % k]
+    first = make(i, first)
+  }
+  snuff first
+}
+pull along(first) {
+  roll s = 0
+  roll at = first
+  while at != null {
+    s += at.n * 3 + at.w
+    at = at.next
+  }
+  snuff s
+}
+pull changed_along(first) {
+  roll at = first
+  roll before = null
+  while at != null {
+    at.w = at.w + at.n
+    if before != null { before.w = before.w - at.w }
+    before = at
+    at = at.next
+  }
+  snuff along(first)
+}
+# The other way round: each link is made to point to the one before it.
+pull turned(first) {
+  roll at = first
+  roll before = null
+  while at != null {
+    stick next = at.next
+    at.next = before
+    before = at
+    at = next
+  }
+  snuff before
+}
+for k in 1..6 {
+  stick first = linked(400, k)
+  exhale k, along(first), changed_along(first), along(turned(first))
+}
+
+# A map that moves between two looks at it: by its own name, by another one, and in a function that is called.
+pull more(m, i) {
+  m.p = i
+  m.q = [i]
+  snuff len(m)
+}
+pull while_it_moves(n) {
+  roll s = 0
+  for i in 0..n {
+    stick m = {a: i, b: 1}
+    stick same = m
+    s += m.a + same.b
+    m.c = 1
+    s += m.a + same.b + m.c
+    m.a = 2
+    s += same.a
+    s += more(same, i)
+    m.b = i
+    s += m.a + same.b + same.p + len(m.q)
+    same.a = 5
+    s += m.a
+  }
+  snuff s
+}
+exhale while_it_moves(600)
+
+# From none to more than a head has places for, and past that to a table. Each field is asked for at each size.
+stick names = (0..40).map(pack(i) => "k${i}")
+pull sum_of(m) {
+  roll s = 0
+  for name in names { s += m.get(name, 0) }
+  snuff s
+}
+pull grown_to(n) {
+  roll m = {}
+  roll sums = 0
+  for i in 0..n {
+    m[names[i]] = i + 1
+    sums += sum_of(m) + m.k0 + (m?.k4 ?? 0) + (m?.k31 ?? 0)
+  }
+  snuff [sums, len(m), m.k0, m?.k33]
+}
+for n in [1, 4, 5, 8, 9, 31, 32, 33, 40] {
+  exhale n, grown_to(n)
+}
+
+# Lists too: of what is written, with one more, with more than a head has places for, and what is left when most is gone.
+pull ends(list) {
+  roll s = 0
+  for i in 0..len(list) {
+    list[i] = list[i] + 1
+    s += list[i] * (i + 1)
+  }
+  snuff s
+}
+pull lists(n) {
+  roll s = 0
+  for i in 0..n {
+    stick a = [i, 2]
+    stick b = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+    s += ends(a) + ends(b)
+    a.push(i)
+    b.push(i)
+    s += ends(a) + ends(b) + len(b)
+    b.pop()
+    b.pop()
+    a.push(3)
+    s += ends(b) + ends(a)
+  }
+  snuff s
+}
+exhale lists(200)
+
+# Data has no shape until somebody asks for it, and an instruction that has met no map knows none either. That isn't the
+# same thing: each function here runs once, and its first map has the field in the second place.
+pull x_of(m) { snuff m.x }
+pull x_of_one_that_grew(m) { snuff m.x }
+pull x_or_none(m) { snuff m?.x }
+stick grew = json.parse("{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4, \"e\": 5, \"f\": 6, \"x\": 7}")
+exhale x_of(json.parse("{\"y\": 1, \"x\": 2}")), x_of_one_that_grew(grew), x_or_none(json.parse("{\"y\": 1}"))
