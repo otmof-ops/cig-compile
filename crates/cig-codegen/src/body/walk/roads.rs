@@ -6,8 +6,25 @@
 use super::*;
 
 impl Walk<'_> {
+    /// Where a block begins: the plan's blocks, but for those that only the one before
+    /// goes on to and nobody enters. The steps of such a one are taken with the first's,
+    /// so that a straight way asks for its steps once.
+    fn leaders(&self) -> Vec<u32> {
+        let (flow, plan) = (&self.g.flow, &self.g.plan);
+        let is_native = |pc: u32| matches!(plan.how(pc), How::Native);
+        let begins = |pc: &u32| {
+            let before = flow.pcs.partition_point(|x| x < pc).checked_sub(1);
+            let before = before.and_then(|at| flow.pcs.get(at));
+            flow.leaders.binary_search(pc).is_ok()
+                || plan.resumes.contains(pc)
+                || !is_native(*pc)
+                || before.is_none_or(|before| !is_native(*before))
+        };
+        plan.leaders.iter().copied().filter(begins).collect()
+    }
+
     pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
-        let leaders = self.g.plan.leaders.clone();
+        let leaders = self.leaders();
         for (i, from) in leaders.iter().enumerate() {
             if self.is_too_long(b) {
                 return Err(TOO_LONG.to_string());
@@ -80,6 +97,9 @@ impl Walk<'_> {
             }
             if self.filled || Some(pc) == to {
                 break;
+            }
+            if pc != self.from && self.g.plan.leaders.binary_search(&pc).is_ok() {
+                self.audit(b, pc);
             }
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;

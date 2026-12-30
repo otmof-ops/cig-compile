@@ -59,6 +59,8 @@ Expectations are of registers, and two registers can hold one value. A value is 
 
 At its start a block takes all its steps, if there are so many. If not, the body leaves there, and the bytecode stops at the exact step. A way aside gives back what was taken for the instructions it didn't come to.
 
+**Amended 2026-12-30: a straight way is one block** (otmof-ops/cig-script#388, idea I138). The blocks were the plan's. The plan also cuts behind each read of an item and where a call in place begins and ends, for passes of its own, and at every cut the code asked for steps again: thirteen times for one move in Towers. A block of the walk begins now only where something jumps to, where the runtime enters, and where the interpreter's instructions begin or end. Queens and Sieve take 0.93 of the instructions they took, Towers 0.94 and Permute 0.95. Over 65 programs it is 0.991, and machine code is 0.974 as large.
+
 ### 8. An error is caught in the frame
 
 (Since 2026-12-30.) What is raised in a `try` is the interpreter's to raise. The body leaves at that instruction with the frame as the bytecode would have it, the interpreter finds the catch and puts the error into its register, and there the frame is entered again. So a function with a `try` differs in this from any other:
