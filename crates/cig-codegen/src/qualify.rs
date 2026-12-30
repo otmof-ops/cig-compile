@@ -394,7 +394,9 @@ impl Walk<'_> {
             Kind::CallValue { .. } | Kind::CallMethod { .. } => Err(say("an indirect call".into())),
             Kind::Exhale(_) => Err(say("`exhale`".into())),
             Kind::MakeChain { .. } | Kind::PackDecl(_) => Err(say("a chain or a pack".into())),
-            Kind::Burn(_) | Kind::Try { .. } => Err(say("a burn or a try".into())),
+            Kind::Burn(_) | Kind::Try { .. } | Kind::LeaveTry { .. } => {
+                Err(say("a burn or a try".into()))
+            }
             Kind::Throw(_) => Err(say("`cough`".into())),
         }
     }
