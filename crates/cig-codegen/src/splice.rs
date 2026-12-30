@@ -1369,7 +1369,8 @@ impl Splicer<'_, '_> {
         Some(framed)
     }
 
-    /// The lent arguments item `i` reads: of the function it is of.
+    /// The lent arguments item `i` reads: of the function it is of. Where the VM may make a
+    /// sum in the place into which the next instruction puts it, it reads that one's, too.
     fn read(&self, i: usize) -> Option<Vec<Lent>> {
         let at = self.items[i].at;
         if at.within == 0 || at.added {
@@ -1378,7 +1379,15 @@ impl Splicer<'_, '_> {
         let (bare, loans) = self.called(at.within)?;
         let func = self.calls.get(at.within as usize - 1)?.placed.func;
         let d = bare.code.get(at.pc as usize)?.as_ref()?;
-        let reads = typed::reads(d, self.bares.function(func)?);
+        let f = self.bares.function(func)?;
+        let mut reads = typed::reads(d, f);
+        let next = bare
+            .code
+            .get((at.pc + d.width) as usize)
+            .and_then(Option::as_ref);
+        if let Some(next) = next.filter(|next| typed::grows_where_it_goes(d, next, f)) {
+            reads.extend(typed::reads(next, f));
+        }
         let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p));
         let of_it = loans.each.iter().filter(of_it);
         Some(of_it.map(|loan| loan.lent).collect())
