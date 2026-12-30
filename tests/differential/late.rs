@@ -24,6 +24,10 @@
 //!   comes at each of the first [`EACH`] steps, and then as it does without: a
 //!   step is where a statement or a loop's turn begins, so that is at every
 //!   turn of every loop there is in them. `DIFF_LATE=0` leaves it out.
+//! - **And another build comes later,** as a run gets one that knows more of the
+//!   script: in one more run the code comes at the stop before each of these, and
+//!   once more at this one, as a build of its own. By then the frames are in the
+//!   first, in calls and in callbacks of builtins, and go on in the second.
 //! - **And a step budget ends where it ends on the tree-walker:** each of
 //!   those steps is also the budget of a run whose code came at the one before
 //!   it.
@@ -76,6 +80,9 @@ pub struct Late {
     pub inside: usize,
     /// The scripts with one of those.
     pub entered: usize,
+    /// The runs that a second build came to as well, and the scripts with one.
+    pub twice: usize,
+    pub had_two: usize,
     /// The runs that gave a function up, and the scripts with one.
     pub given_up: usize,
     pub gave_up: usize,
@@ -87,6 +94,8 @@ impl Late {
         self.came += later.came;
         self.inside += later.inside;
         self.entered += later.entered;
+        self.twice += later.twice;
+        self.had_two += later.had_two;
         self.given_up += later.given_up;
         self.gave_up += later.gave_up;
     }
@@ -375,15 +384,15 @@ pub fn native_code_comes_at_any_step(
         run_it(c, None);
         let by_bytecode = alive();
         assert_eq!(by_bytecode.is_some(), cfg!(feature = "count-values"));
-        // A run whose code comes at step `at`, with these variables set too, and
+        // A run whose code comes as `at` says it, with these variables set too, and
         // what it said of that.
-        let late = |at: u64, budget: Option<u64>, with: Option<(&str, String)>| {
+        let comes = |at: String, budget: Option<u64>, with: Option<(&str, String)>| {
             (sandbox.lay_out)();
             copy_tree(&kept, &home).expect("the warmed home put back");
             let _ = std::fs::remove_file(&stats);
             let mut c = cig();
             as_a_user_runs_it(&mut c, case);
-            c.env("CIG_INTERNAL_NATIVE_AT", format!("1:{at}"))
+            c.env("CIG_INTERNAL_NATIVE_AT", at)
                 .env("CIG_INTERNAL_NATIVE_STATS", &stats)
                 .env("CIG_INTERNAL_LIVE", &left)
                 .env_remove("CIG_NATIVE")
@@ -405,12 +414,14 @@ pub fn native_code_comes_at_any_step(
             };
             (got, line, wrong)
         };
+        // One whose code comes at step `at`.
+        let late = |at: u64, budget, with| comes(format!("1:{at}"), budget, with);
         let differs = |want: &Came, got: &Came| {
             (got != want).then(|| {
                 format!("it does not end as the tree-walker does:\ntree-walker: {want:#?}\nit: {got:#?}")
             })
         };
-        let (mut came, mut inside, mut given_up) = (0, 0, 0);
+        let (mut came, mut inside, mut twice, mut given_up) = (0, 0, 0, 0);
         let mut wrong: Option<String> = None;
         let (mut before, mut stop) = (1, 1);
         while wrong.is_none() {
@@ -429,6 +440,13 @@ pub fn native_code_comes_at_any_step(
                 wrong = differs(&want, &got).or(odd);
                 wrong = wrong
                     .map(|why| format!("a budget of {stop}, native code from {before} on: {why}"));
+            }
+            if wrong.is_none() && stop > 1 {
+                let (got, line, odd) = comes(format!("{before}:1:{}", stop - before), None, None);
+                twice += usize::from(line.is_some_and(|line| line.builds > 1));
+                wrong = differs(&want, &got).or(odd);
+                wrong =
+                    wrong.map(|why| format!("a build at {before} and another at {stop}: {why}"));
             }
             for (name, value, what) in [
                 ("CIG_INTERNAL_SLICE", format!("{stop}"), "given out"),
@@ -457,11 +475,12 @@ pub fn native_code_comes_at_any_step(
         }
         counts.came += came;
         counts.inside += inside;
+        counts.twice += twice;
         counts.given_up += given_up;
         report(
             tally,
             &format!(
-                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it, {given_up} gave a function up)",
+                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it, {twice} got a second build, {given_up} gave a function up)",
                 case.script
             ),
             wrong.is_none(),
@@ -470,6 +489,7 @@ pub fn native_code_comes_at_any_step(
     }
     counts.scripts = 1;
     counts.entered = usize::from(counts.inside > 0);
+    counts.had_two = usize::from(counts.twice > 0);
     counts.gave_up = usize::from(counts.given_up > 0);
     tally.late.add(counts);
     if !generated(case) {

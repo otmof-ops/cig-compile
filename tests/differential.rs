@@ -265,6 +265,7 @@ struct Manifest {
 #[derive(Deserialize, Clone, Copy)]
 struct LateFloors {
     entered: usize,
+    twice: usize,
     gave_up: usize,
 }
 
@@ -1236,6 +1237,11 @@ fn suite() {
                 "had a run that went on in it",
             ),
             (
+                tally.late_own.had_two,
+                late_floors.twice,
+                "had a run that a second build came to",
+            ),
+            (
                 tally.late_own.gave_up,
                 // A run tries its functions by the clock, and gives one up,
                 // where cig times its runs on this system: which came, on
@@ -1391,13 +1397,16 @@ fn suite() {
             false => String::new(),
         };
         println!(
-            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, and {} runs gave a function up; of the suite's own scripts {} went on in it{} and {} gave one up{}",
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, and {} gave a function up; of the suite's own scripts {} went on in it{}, {} got two builds{} and {} gave one up{}",
             tally.late.scripts,
             tally.late.came,
             tally.late.inside,
+            tally.late.twice,
             tally.late.given_up,
             tally.late_own.entered,
             floor_of(late_floors.entered),
+            tally.late_own.had_two,
+            floor_of(late_floors.twice),
             tally.late_own.gave_up,
             floor_of(late_floors.gave_up),
         );
@@ -4164,6 +4173,9 @@ struct NativeLine {
     unit: Unit,
     /// The functions the run's trials gave up.
     given_up: u64,
+    /// The builds that came while it ran, where that's more than one, which it says
+    /// then alone; else 0.
+    builds: u64,
 }
 
 /// `unit` in a stats line.
@@ -4183,7 +4195,7 @@ enum Unit {
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
     let (mut refused, mut entries, mut unit) = (None, None, None);
-    let mut given_up = 0;
+    let (mut given_up, mut builds) = (0, 0);
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -4200,6 +4212,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
             "refused" => refused = Some(value.parse::<u64>().ok()?),
             "entries" => entries = Some(value.parse::<u64>().ok()?),
             "given_up" => given_up = value.parse::<u64>().ok()?,
+            "builds" => builds = value.parse::<u64>().ok()?,
             "unit" => {
                 unit = Some(match value {
                     "yes" => Unit::Ran,
@@ -4220,6 +4233,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
         refused: refused?,
         unit: unit?,
         given_up,
+        builds,
     })
 }
 
@@ -5506,11 +5520,12 @@ fn knows_what_warm_says() {
             refused: 0,
             unit: Unit::NotAsked,
             given_up: 0,
+            builds: 0,
         })
     );
     assert_eq!(
         native_line(
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3"
         ),
         Some(NativeLine {
             attached: 1,
@@ -5519,6 +5534,7 @@ fn knows_what_warm_says() {
             refused: 0,
             unit: Unit::Ran,
             given_up: 2,
+            builds: 3,
         })
     );
     assert_eq!(
@@ -5530,6 +5546,7 @@ fn knows_what_warm_says() {
             refused: 3,
             unit: Unit::Refused,
             given_up: 0,
+            builds: 0,
         })
     );
     for line in [

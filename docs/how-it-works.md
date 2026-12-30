@@ -621,6 +621,9 @@ with a body for every function that comes at a step of the suite's choosing: 1,
 2, 3, 5, 8 and so on, until the run is over before it. It does so once with a
 body made from no profile and once from the script's own, whose guesses every
 way in checks first; and once more with a step budget that ends right after.
+In one more run a second build comes at each of those steps, to frames that are
+in the first since the step before it: in calls, and in functions that a builtin
+calls back.
 Machine code also leaves and is gone back to (cig-script's decision 0017): the
 same numbers are how many steps a body is given at a time, and how long the
 turns are in which a run tries its functions with and without their code, or
