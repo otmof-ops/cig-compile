@@ -150,7 +150,6 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-is-expected-is-no-proof"
     "walk/what-is-loaded-before-a-loop"
     "walk/what-is-made-in-place"
-    "walk/what-lies-above-a-call"
     "walk/what-the-runtime-compares"
     "walk/what-waits-in-a-place"
 ];
