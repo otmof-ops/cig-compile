@@ -327,7 +327,7 @@ fn machine_code_counts_the_steps_it_did() {
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the
 /// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
 /// ends in an error.
-const LEFT: [&str; 15] = [
+const LEFT: [&str; 14] = [
     "concat, texts",
     "filter, ints",
     "first and last, ints",
@@ -340,7 +340,6 @@ const LEFT: [&str; 15] = [
     "method sum, ints",
     "reduce, ints",
     "sorted, ints",
-    "try and finally, ints",
     "try that calls what only raises, ints",
     "upper, words",
 ];

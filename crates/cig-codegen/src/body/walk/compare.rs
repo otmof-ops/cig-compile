@@ -29,8 +29,8 @@ impl Walk<'_> {
             // Two texts, by all that is known.
             (Is::Another(value::STR), Is::Another(value::STR) | Is::Nobody)
             | (Is::Nobody, Is::Another(value::STR)) => {
-                let x = self.get(b, pc, x, value::STR)?;
-                let y = self.get(b, pc, y, value::STR)?;
+                let x = self.a_text_or_an_error(b, pc, x)?;
+                let y = self.a_text_or_an_error(b, pc, y)?;
                 let how = match or_equal {
                     true => IntCC::UnsignedLessThanOrEqual,
                     false => IntCC::UnsignedLessThan,
@@ -99,6 +99,23 @@ impl Walk<'_> {
                 Ok(Some(b.use_var(holds)))
             }
         }
+    }
+
+    /// The text that `of` is, which is held against another or put behind one. Nothing else has
+    /// an order or a sum with a text. So where it's something else the script has an error, for
+    /// which the body leaves: that is no guess that failed.
+    pub(super) fn a_text_or_an_error(&mut self, b: &mut Builder, pc: u32, of: Of) -> Made<What> {
+        if let Of::Reg(r) = of {
+            if self.what(r)?.tag().is_none() {
+                let (is, text) = self.look(b, r)?;
+                let other = b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, is, i64::from(value::STR));
+                self.leave_if(b, other, pc, false);
+                self.is_seen_as(r, What::of(value::STR, text));
+            }
+        }
+        self.get(b, pc, of, value::STR)
     }
 
     /// What the runtime says of two values, each a tag and a word: whether they are as `how`
@@ -396,9 +413,22 @@ impl Walk<'_> {
         (x, y): (Value, Value),
         texts: impl FnOnce(&mut Self, &mut Builder) -> Made<Value>,
     ) -> Made<Value> {
-        let (Some((p, is_one)), Some((q, is_other))) = (self.byte_of(b, x), self.byte_of(b, y))
-        else {
-            return texts(self, b);
+        let (p, is_one, q, is_other) = match (self.byte_of(b, x), self.byte_of(b, y)) {
+            (Some((p, is_one)), Some((q, is_other))) => (p, is_one, q, is_other),
+            // One for certain, and whatever the other text says, in an order.
+            (None, Some((q, true))) if how != IntCC::Equal => {
+                return Ok(Self::beside_a_byte(
+                    b,
+                    x,
+                    q,
+                    how == IntCC::UnsignedLessThanOrEqual,
+                ));
+            }
+            (Some((p, true)), None) if how != IntCC::Equal => {
+                let is = Self::beside_a_byte(b, y, p, how == IntCC::UnsignedLessThan);
+                return Ok(b.ins().bxor_imm_s(is, 1));
+            }
+            _ => return texts(self, b),
         };
         let is = b.ins().icmp(how, p, q);
         if is_one || is_other {
@@ -421,6 +451,32 @@ impl Walk<'_> {
         b.switch_to_block(on);
         self.read_anew(b);
         Ok(b.use_var(holds))
+    }
+
+    /// Whether the text at `text` comes before the one that is the byte `byte`, or is that
+    /// one too where `or_equal` says so. Its first byte says it, or that it has none, and how
+    /// long it is where that byte is the same.
+    fn beside_a_byte(b: &mut Builder, text: Value, byte: Value, or_equal: bool) -> Value {
+        let said = b.ins().load(types::I64, text, texts::SAID);
+        let first = b.ins().load(types::I8, text, texts::BYTES);
+        let first = b.ins().uextend(types::I64, first);
+        let len = |n: i64| n << 1;
+        let none = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, said, len(1));
+        let before = match or_equal {
+            false => b.ins().icmp(IntCC::UnsignedLessThan, first, byte),
+            // Twice the byte, and one more where there's another behind it.
+            true => {
+                let more = b
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, said, len(2));
+                let more = b.ins().uextend(types::I64, more);
+                let first = b.ins().iadd(first, first);
+                let first = b.ins().bor(first, more);
+                let byte = b.ins().iadd(byte, byte);
+                b.ins().icmp(IntCC::UnsignedLessThanOrEqual, first, byte)
+            }
+        };
+        b.ins().bor(none, before)
     }
 
     /// Whether `other` is the text at `x`.

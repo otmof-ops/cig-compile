@@ -219,6 +219,7 @@ impl Walk<'_> {
     /// One holder more of `what`.
     pub(super) fn count(&mut self, b: &mut Builder, what: What) {
         let at = match what {
+            what if self.picture.is_a_number(what) => return,
             What::Block(_, at) => at,
             What::Any(tag, bits) => {
                 let owns = Self::owns(b, tag);

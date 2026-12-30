@@ -29,6 +29,11 @@ impl Walk<'_> {
                     field.holds = Holds::This(what);
                 }
             }
+            for item in &mut self.picture.items {
+                if item.holds == Holds::This(was) {
+                    item.holds = Holds::This(what);
+                }
+            }
         }
         for (n, reg) in self.picture.regs.iter_mut().enumerate() {
             let same = n == r as usize || reg.what == was && was != What::Unseen;
@@ -360,9 +365,12 @@ impl Walk<'_> {
                 && exit.picture.nest == self.picture.nest
                 && exit.picture.ahead == self.picture.ahead
         };
-        let last = self.exits.iter().rev().take(8).find(same);
-        if let Some(out) = last.map(|exit| exit.block) {
-            b.ins().brif(no, out, on);
+        let mut last = self.exits.iter().enumerate().rev().take(8);
+        if let Some(n) = last.find(|(_, exit)| same(exit)).map(|(n, _)| n) {
+            // It takes for a number what both ways to it do.
+            let (numbers, out) = (&self.picture.numbers, &mut self.exits[n]);
+            out.picture.numbers.retain(|tag| numbers.contains(tag));
+            b.ins().brif(no, out.block, on);
             b.switch_to_block(on);
             return;
         }

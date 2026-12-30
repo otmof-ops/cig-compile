@@ -10,7 +10,10 @@
 //!
 //! - **Runs of statements stand in a `try`.** Most have a statement among them that raises
 //!   now and then, in one of eleven ways. The catch shows some of the variables as it finds
-//!   them. One `try` may lie in another, and some have a `finally`.
+//!   them. One `try` may lie in another.
+//! - **Some have a `finally`,** and some of those no catch. It counts and shows, and some
+//!   write a variable, raise an error, leave by a way of their own, or have a `try` or a loop
+//!   in them. Such a `try` is left by a `break`, a `continue` and a `snuff` now and then, too.
 //! - **Variables are shared.** Behind a declaration stand functions that read the variable
 //!   and write it, and calls of them stand here and there. Some of the functions are kept
 //!   somewhere, and are called again when the one that made them is long over.
@@ -73,7 +76,7 @@ pub fn program(seed: u64) -> Vec<String> {
     }
     if changes != 1 {
         wraps.functions(&mut stmts);
-        wraps.wrap(&mut stmts, 0, &[]);
+        wraps.wrap(&mut stmts, 0, &Inside::default());
     }
     let first = FIRST.iter().map(|stmt| stmt.to_string());
     let changed = stmts.iter().map(|stmt| {
@@ -186,6 +189,18 @@ struct Shared {
     is_written: bool,
 }
 
+/// What the statements stand in.
+#[derive(Clone, Default)]
+struct Inside {
+    function: bool,
+    /// The ways out of the turn of a loop. A `continue` in a `while` could go past what counts
+    /// its turns.
+    turns: &'static [&'static str],
+    /// The variables there are, and those of them that may be written.
+    names: Vec<String>,
+    rolls: Vec<String>,
+}
+
 struct Wraps {
     rng: Rng,
     /// How many names were given so far.
@@ -217,30 +232,43 @@ impl Wraps {
                         .filter(|name| !name.is_empty())
                         .map(str::to_string)
                         .collect();
-                    self.wrap(body, 1, &takes);
+                    let inside = Inside {
+                        function: true,
+                        turns: &[],
+                        rolls: takes.clone(),
+                        names: takes,
+                    };
+                    self.wrap(body, 1, &inside);
                 }
             }
         }
     }
 
-    /// Some runs of `stmts` go into a `try`, and some of what is in their blocks. `names` are
-    /// the variables there are.
-    fn wrap(&mut self, stmts: &mut Vec<Stmt>, deep: u32, names: &[String]) {
-        let mut names = names.to_vec();
+    /// Some runs of `stmts` go into a `try`, and some of what is in their blocks.
+    fn wrap(&mut self, stmts: &mut Vec<Stmt>, deep: u32, inside: &Inside) {
+        let mut inside = inside.clone();
         let mut i = 0;
         while i < stmts.len() {
-            let kinds = ["roll", "stick"];
-            names.extend(kinds.iter().find_map(|kind| stmts[i].variable(kind)));
+            inside.names.extend(stmts[i].variable("stick"));
+            let roll = stmts[i].variable("roll");
+            inside.names.extend(roll.clone());
+            inside.rolls.extend(roll);
             let is_other = !stmts[i].starts("pull") && !stmts[i].starts("try");
+            let turns: &[&str] = match () {
+                () if stmts[i].starts("for") => &["break", "continue"],
+                () if stmts[i].starts("while") => &["break"],
+                () => inside.turns,
+            };
             if let (true, Stmt::Block { head, body, more }) = (is_other, &mut stmts[i]) {
-                let mut inner = names.clone();
+                let mut within = inside.clone();
+                within.turns = turns;
                 let counts = head
                     .strip_prefix("for ")
                     .and_then(|of| of.split(' ').next());
-                inner.extend(counts.map(str::to_string));
-                self.wrap(body, deep + 1, &inner);
+                within.names.extend(counts.map(str::to_string));
+                self.wrap(body, deep + 1, &within);
                 for (_, body) in more {
-                    self.wrap(body, deep + 1, &names);
+                    self.wrap(body, deep + 1, &inside);
                 }
             }
             let often = if deep > 0 { 16 } else { 10 };
@@ -249,24 +277,116 @@ impl Wraps {
                 let run = stmts[i..].iter().take(most);
                 let run = run.take_while(|stmt| !stmt.declares()).count();
                 let body = stmts.splice(i..i + run, []).collect();
-                let tried = self.tried(body, &names);
+                let tried = self.tried(body, &inside);
                 stmts.insert(i, tried);
             }
             i += 1;
         }
     }
 
+    /// `what` in some turns, by a number that goes up in each.
+    fn now_and_then(&mut self, what: impl Into<String>) -> [Stmt; 2] {
+        let every = *self.one_of(&[&2, &3, &5, &7, &11]);
+        let which = self.rng.below(2);
+        let now = format!("if z_.n % {every} == {which} {{");
+        let what = Stmt::block(now, vec![Stmt::line(what)]);
+        [Stmt::line("z_.n += 1"), what]
+    }
+
+    /// The same somewhere among these.
+    fn put(&mut self, what: impl Into<String>, among: &mut Vec<Stmt>) {
+        let at = self.rng.below(among.len() as u64 + 1) as usize;
+        let what = self.now_and_then(what);
+        among.splice(at..at, what);
+    }
+
+    fn name(&mut self, of: &[String]) -> Option<String> {
+        of.get(self.rng.below(of.len() as u64) as usize).cloned()
+    }
+
+    /// A way out of where these statements stand, if there is any.
+    fn way_out(&mut self, inside: &Inside) -> Option<String> {
+        let name = self.name(&inside.names);
+        let gives = name.unwrap_or_else(|| "z_.n".to_string());
+        let mut ways: Vec<String> = inside.turns.iter().map(|way| way.to_string()).collect();
+        if inside.function {
+            ways.push(format!("snuff {gives}"));
+        }
+        let which = self.rng.below(ways.len().max(1) as u64) as usize;
+        ways.into_iter().nth(which)
+    }
+
+    /// The statements of a `finally`.
+    fn last(&mut self, number: u32, inside: &Inside) -> Vec<Stmt> {
+        let mut last = vec![Stmt::line("z_.n += 2")];
+        if self.rng.chance(60) {
+            let name = self.name(&inside.names);
+            last.extend(
+                name.map(|name| Stmt::Line(format!("exhale \"f{number}\", show_({name})"))),
+            );
+        }
+        for _ in 0..self.rng.below(3) {
+            match self.rng.below(8) {
+                0 | 1 => {
+                    let gives = ["z_.n", "[z_.n, 7]", "\"last\"", "z_.one"];
+                    let gives = self.one_of(&gives);
+                    let name = self.name(&inside.rolls);
+                    if let Some(name) = name {
+                        self.put(format!("{name} = {gives}"), &mut last);
+                    }
+                }
+                2 => {
+                    let raises = self.one_of(&RAISES);
+                    self.put(raises, &mut last);
+                }
+                3 | 4 => {
+                    if let Some(way) = self.way_out(inside) {
+                        self.put(way, &mut last);
+                    }
+                }
+                5 => {
+                    // A `try` of its own, whose error waits beside the one that came here.
+                    let raises = self.one_of(&RAISES);
+                    let body = self.now_and_then(raises).into_iter().collect();
+                    let mut more = Vec::new();
+                    let has_a_catch = self.rng.chance(70);
+                    if has_a_catch {
+                        let says = Stmt::Line(format!("exhale \"i{number}\", i{number}_.kind"));
+                        more.push((format!("}} ashtray i{number}_ {{"), vec![says]));
+                    }
+                    if !has_a_catch || self.rng.chance(30) {
+                        more.push(("} finally {".to_string(), vec![Stmt::line("z_.n += 1")]));
+                    }
+                    let head = "try {".to_string();
+                    last.push(Stmt::Block { head, body, more });
+                }
+                6 => {
+                    // A loop, whose ways out are its own.
+                    let turns = format!("for q{number}_ in 0..4 {{");
+                    let own = format!("if q{number}_ == z_.n % 4 {{");
+                    let way = self.one_of(&["break", "continue"]);
+                    let body = vec![
+                        Stmt::block(own, vec![Stmt::line(way)]),
+                        Stmt::line("z_.one = z_.n"),
+                    ];
+                    last.push(Stmt::block(turns, body));
+                }
+                _ => {
+                    let what = ["raise_(z_.n % 5)", "z_.one = [z_.n].map(pack(v_) => v_)[0]"];
+                    let what = self.one_of(&what);
+                    last.push(Stmt::line(what));
+                }
+            }
+        }
+        last
+    }
+
     /// `body` in a `try`, with what may raise among its statements.
-    fn tried(&mut self, mut body: Vec<Stmt>, names: &[String]) -> Stmt {
+    fn tried(&mut self, mut body: Vec<Stmt>, inside: &Inside) -> Stmt {
         let number = self.number();
         for _ in 0..*self.one_of(&[&0, &1, &1, &1, &2]) {
-            let at = self.rng.below(body.len() as u64 + 1) as usize;
-            let every = *self.one_of(&[&2, &3, &5, &7, &11]);
-            let which = self.rng.below(2);
             let raises = self.one_of(&RAISES);
-            let now_and_then = format!("if z_.n % {every} == {which} {{");
-            let raises = Stmt::block(now_and_then, vec![Stmt::line(raises)]);
-            body.splice(at..at, [Stmt::line("z_.n += 1"), raises]);
+            self.put(raises, &mut body);
         }
         if body.len() > 1 && self.rng.chance(20) {
             let from = self.rng.below(body.len() as u64) as usize;
@@ -292,20 +412,32 @@ impl Wraps {
         }
         let mut says = format!("exhale \"c{number}\", e{number}_.kind");
         for _ in 0..self.rng.below(4) {
-            let name = names.get(self.rng.below(names.len() as u64) as usize);
+            let name = self.name(&inside.names);
             says.extend(name.map(|name| format!(", show_({name})")));
         }
         let mut caught = vec![Stmt::Line(says)];
         if self.rng.chance(30) {
             caught.push(Stmt::line("z_.n += 1"));
         }
-        let mut more = vec![(format!("}} ashtray e{number}_ {{"), caught)];
-        if self.rng.chance(15) {
-            let mut last = vec![Stmt::line("z_.n += 2")];
-            let name = names.get(self.rng.below(names.len() as u64) as usize);
-            if let Some(name) = name.filter(|_| self.rng.chance(60)) {
-                last.push(Stmt::Line(format!("exhale \"f{number}\", show_({name})")));
+        let has_a_finally = self.rng.chance(40);
+        let mut more = Vec::new();
+        if has_a_finally {
+            if self.rng.chance(50) {
+                if let Some(way) = self.way_out(inside) {
+                    self.put(way, &mut body);
+                }
             }
+            if self.rng.chance(25) {
+                if let Some(way) = self.way_out(inside) {
+                    self.put(way, &mut caught);
+                }
+            }
+        }
+        if !has_a_finally || self.rng.chance(60) {
+            more.push((format!("}} ashtray e{number}_ {{"), caught));
+        }
+        if has_a_finally {
+            let last = self.last(number, inside);
             more.push(("} finally {".to_string(), last));
         }
         let head = "try {".to_string();

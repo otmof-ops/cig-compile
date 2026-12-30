@@ -33,6 +33,8 @@ Its quick door runs `iterprep` as it runs a builtin's call: the instruction jump
 
 The list that the runtime made for a walk stays in its place until the next one, which fills it again. So a loop leaves it there at the end of a turn, like anything else that each turn makes anew.
 
+**At the loop's head the list is known** (amended 2026-12-30): where its items lie and how many there are, as of a list that the loop looks into by an index. So a turn compares two numbers and loads the item. It holds where nothing in the loop runs anybody else, since whoever runs in between might change what is known of any list.
+
 ## What it gives
 
 The runtime walks lists themselves on both sides here. One walk, in a loop of walks:
