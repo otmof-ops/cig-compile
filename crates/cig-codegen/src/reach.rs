@@ -64,7 +64,8 @@ std::thread_local! {
 /// three kinds are others, and most field instructions look into a map of a literal
 /// that made something else. What comes of that is slower and has to do the same,
 /// since nothing may rest on a guess. For the differential suite, which has profiles
-/// that lie besides; nothing a user can reach calls it.
+/// that lie besides, and for a script's own runs (`tests/steps.rs`), which have to come
+/// to rest all the same. Nothing that a user does calls it.
 #[doc(hidden)]
 pub fn misled<T>(seed: u64, make: impl FnOnce() -> T) -> T {
     let was = MISLED.replace(Some(seed));
@@ -384,6 +385,8 @@ impl Reach {
     /// the instructions.) A map whose field is asked is another thing. The body may have left since
     /// it came from somewhere else, and would leave at the next field again. So from there on it
     /// may be any map of the program, and its fields have what anybody puts under their names.
+    ///
+    /// A function that lost a way in is in doubt as a whole ([`Reach::doubts`]).
     pub(crate) fn of(parts: &[Part<'_>], left: &Left) -> Reach {
         let mut roads = Roads::between(parts, left);
         for func in 0..parts.len() as u32 {
@@ -469,7 +472,55 @@ impl Reach {
             let names = roads.objects.iter().map(|(at, _, name)| (*at, *name));
             reach.mislead(Wrong(seed), names);
         }
+        for func in left.lost() {
+            reach.doubts(func, &roads);
+        }
         reach
+    }
+
+    /// Machine code of `func` has lost a way in, and nobody can say which of the things was wrong
+    /// that somebody had taken for granted. So nothing that the text says of this function's code
+    /// counts by itself any more. What a value is there may be what the text says and what the runs
+    /// have met where it's read next, one as well as the other: either may have missed a kind. And
+    /// it may be anything where no record says.
+    fn doubts(&mut self, func: u32, roads: &Roads<'_>) {
+        let Some(part) = roads.parts.get(func as usize) else {
+            return;
+        };
+        let may_be = |text: Kinds, pc: u32, r: u32| match roads.met_next(func, pc, r) {
+            Some(met) if !text.is_none() => text.or(Kinds::of(met)),
+            _ => Kinds::ANY,
+        };
+        for d in part.code.iter().flatten() {
+            let gives = if d.op == Op::ITERNEXT { d.a + 3 } else { d.a };
+            if typed::writes(d).regs.iter().any(|(r, _)| *r == gives) {
+                let kinds = may_be(self.leaves(func, d.pc), d.pc + d.width, gives);
+                self.leaves.insert((func, d.pc), kinds);
+            }
+            if matches!(d.op, Op::GETFIELD | Op::SETFIELD) {
+                self.without_a_place.insert((func, d.pc));
+            }
+        }
+        for ((_, block, r), kinds) in self
+            .starts
+            .range_mut((func, 0, 0)..=(func, u32::MAX, u32::MAX))
+        {
+            *kinds = may_be(*kinds, *block, *r);
+        }
+        let parameters = self.parameters.get_mut(func as usize);
+        for (n, kinds) in (0u32..).zip(parameters.into_iter().flatten()) {
+            *kinds = may_be(*kinds, 0, n);
+        }
+        let own = (func, 0)..=(func, u32::MAX);
+        let held = self.ups.range_mut(own.clone()).map(|(_, (kinds, _))| kinds);
+        let on = self.own.range_mut(own.clone()).map(|(_, kinds)| kinds);
+        held.chain(on)
+            .chain(self.results.get_mut(func as usize))
+            .for_each(|kinds| *kinds = Kinds::ANY);
+        self.puts
+            .range_mut(own.clone())
+            .for_each(|(_, puts)| puts.any = true);
+        self.records.retain(|at, _| !own.contains(at));
     }
 
     /// What was found out is made wrong ([`misled`]). `names` has what each field
@@ -1339,7 +1390,12 @@ impl<'f> Roads<'f> {
         }
         let elsewhere = (func, 0)..=(func, u32::MAX);
         let elsewhere = self.written.range(elsewhere).map(|(_, r)| *r);
-        let elsewhere: BTreeSet<u32> = elsewhere.collect();
+        // Nor does the code say where a `finally` goes on that is one block for all who come into
+        // it. So a register has whatever anybody has put there, all through such a function.
+        let elsewhere: BTreeSet<u32> = match flow::goes_on_unseen(f, part.code) {
+            true => (0..f.reg_count).collect(),
+            false => elsewhere.collect(),
+        };
         let mut ways = Ways::of(part);
         // What each register holds that was written since the block began, and the
         // text it holds.
@@ -1747,14 +1803,6 @@ impl<'f> Roads<'f> {
     fn lead_together(&mut self, func: u32, ways: &mut Ways) {
         while let Some((block, r)) = ways.left.pop() {
             let to = self.at_the_start_of(block, r, ways);
-            // (What nobody has a record of here is as it was: some instruction that gave it has a
-            // mark of its own, if it was that.)
-            let met = self.left.is_at(func, block);
-            let met = met.then(|| self.met_next(func, block, r)).flatten();
-            if met.is_some() {
-                let place = self.met(met);
-                self.road(place, to);
-            }
             let from = ways.come_from.get(&block).cloned().unwrap_or_default();
             if block == 0 {
                 let parameter = self.parameter(func, r as usize);
@@ -2473,6 +2521,18 @@ mod tests {
         out
     }
 
+    /// A `break` leads through the `finally` around it, and what that has written comes back.
+    #[test]
+    fn a_function_gives_what_a_finally_has_written() {
+        let source = |more: &str| {
+            format!("pull f(n) {{\n  roll x = 0\n  while true {{\n    x = 1\n    try {{\n      if n >= 0 {{ break }}\n    }} finally {{\n      x = \"boom\"\n{more}    }}\n    cough \"never\"\n  }}\n  snuff x\n}}\nexhale f(1)\n")
+        };
+        // Written out for each way, and one block for all, since a function is made in it.
+        for more in ["", "      [1].map(pack(y) => y)\n"] {
+            assert_eq!(gives(&source(more)), "it", "{more}");
+        }
+    }
+
     /// A map may have a function under the name of a method that texts, lists and maps have.
     /// Where the program puts one there, and nothing but a map comes to a call of the name,
     /// that is whom it goes to.
@@ -2895,6 +2955,79 @@ mod tests {
         // begins says that anything may come in.
         assert_eq!(says(&[(g, 60_000)], None), "i i i i i i i");
         assert_eq!(says(&[(g, 0)], None), "i ? ? ? ? ? ?");
+    }
+
+    /// A function that lost a way into its machine code is in doubt as a whole, wherever in it machine
+    /// code left: a loop asks for the kinds of all its registers at once, and a sum that is only given
+    /// back at the end has no record that would say which one it was. A record adds to what the text
+    /// says. What the text says of another function stays, and so it is where nothing was lost.
+    #[test]
+    fn a_function_that_lost_a_way_in_is_in_doubt_as_a_whole() {
+        let src = "pull f(x) {\n  roll m = {n: 0}\n  roll s = 0\n  for i in 0..x {\n    s += m.n\n  }\n  \
+                   snuff s\n}\npull g(x) {\n  roll m = {n: 0}\n  snuff m.n + x\n}\nf(3)\ng(4)\n";
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let named = |name: &str| functions.iter().position(|f| f.name == name);
+        let (f, g) = (named("f").expect("an f"), named("g").expect("a g"));
+        let one = |func: usize, op: Op| {
+            let (_, code) = decode_table(&functions[func].instrs).expect("decodes");
+            let mut all = code.into_iter().flatten().filter(|d| d.op == op);
+            all.next().expect("there is one")
+        };
+        let (reads, adds, reads_too) =
+            (one(f, Op::GETFIELD), one(f, Op::ADD), one(g, Op::GETFIELD));
+        // What each function is given and gives, what its field has, whether anybody says which
+        // literal made the map, and of `f` what the sum is where its loop begins a turn.
+        let says = |lost: u8, closed: Vec<u32>, met: Option<TagSet>| {
+            let mut of = profile::Function::new(f as u32, profile::Bucket::Reached);
+            (of.lost, of.closed) = (lost, closed);
+            of.sites.extend(met.map(|left| profile::Site {
+                pc: adds.pc,
+                seen: Seen::Operands {
+                    left,
+                    right: TagSet::INT,
+                },
+            }));
+            let profile = Profile {
+                functions: vec![of],
+                ..Profile::new([0; 32], 0, 0, 0)
+            };
+            let functions = crate::body::functions(&module).after(Some(&profile));
+            let reach = functions.reach();
+            let of = |func: usize, d: &DecodedInstr| {
+                let func = func as u32;
+                let known = reach.record(func, d.pc).is_some();
+                [
+                    said(reach.parameter(func, 0)),
+                    said(reach.result(func)),
+                    said(reach.leaves(func, d.pc)),
+                    known.to_string(),
+                ]
+                .join(" ")
+            };
+            // (The block that the read is in, which is the loop's.)
+            let before = reach.starts.range(..=(f as u32, reads.pc, u32::MAX));
+            let mut before = before.rev().filter(|((_, _, r), _)| *r == adds.a);
+            let turn = before
+                .next()
+                .map_or(String::new(), |(_, kinds)| said(*kinds));
+            let is_there = !reach.may_have_no_place(f as u32, reads.pc);
+            [of(f, &reads), turn, is_there.to_string(), of(g, &reads_too)].join(" | ")
+        };
+        let other = "i i i true";
+        assert_eq!(
+            says(0, vec![], None),
+            format!("i i i true | i | true | {other}")
+        );
+        for (lost, closed) in [(1, vec![]), (0, vec![reads.pc]), (2, vec![reads.pc])] {
+            let now = says(lost, closed.clone(), None);
+            assert_eq!(now, format!("? ? ? false | ? | false | {other}"));
+            // The sum has a record, and the field is what goes into it.
+            let now = says(lost, closed, Some(TagSet::INT.join(TagSet::FLOAT)));
+            assert_eq!(now, format!("? ? i false | if | false | {other}"));
+        }
     }
 
     /// Runs have met a list where machine code left. Then it is the one that the text says: what

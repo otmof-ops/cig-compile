@@ -250,6 +250,36 @@ mod tests {
         }
     }
 
+    /// The flow knows of each way into a `finally`: from the end of the `try` and from the end of
+    /// its catch, and from whatever leaves either of them. One that is written out has none.
+    #[test]
+    fn a_catch_leads_into_the_finally_as_its_try_does() {
+        let one = "try { exhale x } ashtray e { exhale e } finally { LAST }";
+        let out = "try { if x == 1 { snuff x } } ashtray e { if x == 2 { snuff e }; exhale e } finally { LAST }";
+        let within = "try { exhale x } ashtray e { try { exhale e } ashtray e { exhale 1 } finally { LAST } } finally { LAST }";
+        for (body, ways) in [
+            (one.to_string(), 2),
+            (format!("{out}\nsnuff 3"), 4),
+            (within.to_string(), 4),
+            (format!("{one}\n{}", one.replace("LAST", "exhale 2")), 2),
+        ] {
+            let f = lowered(&body);
+            let flow = crate::flow::flow(&f).expect("flows");
+            let all = of(&f).expect("the lowering's tries");
+            for (pc, (which, behind)) in &all.into {
+                assert_eq!(flow.succs[pc], [*behind, all.all[*which]], "{body}: {pc}");
+            }
+            assert_eq!(all.into.len(), ways, "{body}");
+            let leads = |(pc, to): (&u32, &Vec<u32>)| {
+                to.iter().any(|to| flow.begins_a_finally(*to)) && !all.into.contains_key(pc)
+            };
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let is_leave = |pc: u32| code[pc as usize].is_some_and(|d| d.op == Op::TRY_LEAVE);
+            let mut others = flow.succs.iter().filter(|way| leads(*way));
+            assert!(others.all(|(pc, _)| !is_leave(*pc)), "{body}");
+        }
+    }
+
     #[test]
     fn an_error_comes_to_every_finally_around_it() {
         let f = lowered(

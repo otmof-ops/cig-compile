@@ -1,0 +1,194 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A loop's beginning asks once for what every turn reads. Here some turns find it gone, or another
+# thing in its place, and manage: they ask first, or never read it. So the beginning has to manage
+# as well. None of these loops may lose its machine code.
+
+stick N = 400
+
+# A key that goes, that goes and comes, and that comes under a name that is worked out.
+pull a_key_goes(o, n) {
+  roll s = o.a
+  for i in 0..n {
+    if i == 5 { o.remove("a") }
+    if i < 5 { s += o.a }
+    s += i
+  }
+  snuff s
+}
+pull a_key_goes_and_comes(o, n) {
+  roll s = o.a
+  for i in 0..n {
+    if i % 3 == 0 { o.remove("a") } else { o.a = i }
+    if i % 3 != 0 { s += o.a }
+  }
+  snuff s
+}
+pull a_key_comes(o, n) {
+  roll s = 0
+  for i in 0..n {
+    if i % 90 == 5 { o["z${i}"] = 1 }
+    s += o.a
+  }
+  snuff s
+}
+exhale a_key_goes({a: 1, b: 2}, N), a_key_goes_and_comes({a: 1, b: 2}, N), a_key_comes({a: 1, b: 2}, N)
+
+# A field that holds another kind of thing from some turn on, and one that holds null.
+pull another_kind(o, n) {
+  roll s = 0
+  for i in 0..n {
+    if i == 5 { o.a = "text" }
+    if i < 5 { s += o.a }
+    s += i
+  }
+  snuff s
+}
+pull null_in_a_field(o, n) {
+  roll s = 0
+  for i in 0..n {
+    if o.l != null {
+      s += o.l[0]
+      if i == 50 { o.l = null }
+    }
+    if o.m != null and o.m.x > i { s += o.m.x }
+    s += 1
+  }
+  snuff s
+}
+exhale another_kind({a: 1, b: 2}, N), null_in_a_field({l: [1], m: {x: 7}}, N), null_in_a_field({l: [2], m: null}, N)
+
+# A variable that holds null, or a map of another shape now and then.
+pull null_in_a_variable(list, n) {
+  roll s = 0
+  roll x = list
+  for i in 0..n {
+    if x != null {
+      s += x[0]
+      if i == 50 { x = null }
+    }
+    s += 1
+  }
+  snuff s
+}
+pull never_there(list, map, n) {
+  roll s = 0
+  for i in 0..n {
+    if list != null { s += list[0] }
+    if map != null { s += map.a }
+    s += i
+  }
+  snuff s
+}
+pull another_map(o, p, n) {
+  roll s = 0
+  roll x = o
+  for i in 0..n {
+    s += x.a
+    if i % 100 == 0 { x = p } else { x = o }
+  }
+  snuff s
+}
+exhale null_in_a_variable([1, 2], N), never_there(null, null, N), never_there([5], {a: 6}, N)
+exhale another_map({a: 1}, {b: 1, a: 2}, N)
+
+# With a question mark, or with something to fall back on.
+pull asks_with_care(o, n) {
+  roll s = 0
+  for i in 0..n { s += o?.a ?? 3 }
+  snuff s
+}
+pull falls_back(o, n) {
+  roll s = 0
+  for i in 0..n { s += o.get("a", 3) }
+  snuff s
+}
+exhale asks_with_care({a: 1}, N), asks_with_care(null, N), asks_with_care({b: 1}, N)
+exhale falls_back({a: 1}, N), falls_back({b: 1}, N)
+
+# An item that some list hasn't got, or that is null, and a list that gets shorter.
+pull if_there(list, k, n) {
+  roll s = 0
+  for i in 0..n {
+    s += i
+    if k < list.len() { s += list[k] }
+  }
+  snuff s
+}
+pull a_row_or_null(rows, k, n) {
+  roll s = 0
+  for i in 0..n {
+    stick row = rows[k]
+    if row != null { s += row[0] } else { s += 2 }
+  }
+  snuff s
+}
+pull an_empty_row(rows, k, n) {
+  roll s = 0
+  for i in 0..n { if rows[k].len() > 0 { s += rows[k][0] } else { s += 1 } }
+  snuff s
+}
+pull gets_empty(list, n) {
+  roll s = 0
+  for i in 0..n {
+    if list.len() > 0 {
+      s += list[0] + list[-1]
+      list.pop()
+    }
+    s += 1
+  }
+  snuff s
+}
+exhale if_there([1, 2, 3], 7, N), if_there([1, 2, 3], 2, N), if_there([], 0, N)
+for k in [0, 1, -1, -2] { exhale a_row_or_null([[1], null], k, N), an_empty_row([[], [3]], k, N) }
+exhale gets_empty([1, 2, 3], N), gets_empty([], N)
+
+# A counter that would go past the end, if the loop didn't stop before.
+pull stops_in_time(list, n) {
+  roll s = 0
+  for i in 0..n {
+    if i == list.len() { snuff s }
+    s += list[i]
+  }
+  snuff s
+}
+pull finds(list, x) {
+  roll i = 0
+  while true {
+    if i >= list.len() { snuff -1 }
+    if list[i] == x { snuff i }
+    i += 1
+  }
+}
+roll all = 0
+for j in 0..N { all += stops_in_time([1, 2, 3], 5) + finds([1, 2, 3, 4, 5, 6], j % 9) }
+exhale all
+
+# One loop for lists and maps, and one for texts.
+pull under(of, k, n) {
+  roll s = 0
+  for i in 0..n { s += of[k] }
+  snuff s
+}
+pull letters(text, k, n) {
+  roll s = 0
+  for i in 0..n { if text[k] == "c" { s += 1 } }
+  snuff s
+}
+exhale under({a: 1, b: 2}, "b", N), under([4, 5, 6], 1, N), under([4, 5, 6], -1, N)
+exhale letters("abc", 2, N), letters("abc", -1, N), letters("abc", -2, N)
+
+# A chain that ends.
+pull along(first, n) {
+  roll s = 0
+  for i in 0..n {
+    roll at = first
+    while at != null {
+      s += at.v
+      at = at.next
+    }
+  }
+  snuff s
+}
+exhale along({v: 1, next: {v: 2, next: {v: 3, next: null}}}, N), along(null, N)

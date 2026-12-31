@@ -67,7 +67,7 @@ pub fn assemble(
             let callee = compiled[piece].1.callees.get(n as usize)?;
             bodies.get(callee).copied()
         }
-        (None, Callee::Keeper | Callee::Finder) => None,
+        (None, Callee::Keeper | Callee::Finder | Callee::Auditor) => None,
     };
     let all = compiled.iter().map(|(_, out)| &out.made).chain(&wrappers);
     let pieces = all.map(|made| (&made.code[..], &made.calls[..]));
