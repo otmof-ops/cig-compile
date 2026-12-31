@@ -1,0 +1,112 @@
+# Who has just been told the answer goes on where that leads, and which character a value is, is looked up once.
+pull is_blank(c) { snuff c == " " or c == "\t" or "\n" == c or c == "\r" }
+pull is_blank_there(o) { snuff o.c == " " or "\t" == o.c or o.c == "\n" or "\r" == o.c }
+# Values of all kinds are held against characters, and none that isn't a text of one is one of them.
+stick values = [" ", "\t", "\n", "\r", "", "  ", " x", "x", "é", "日", "\0", null, true, 32, 32.0, [" "], {c: " "}, "\t\t\t\t\t\t\t\t\t"]
+pull kinds(values) {
+  roll said = ""
+  for v in values {
+    if is_blank(v) { said = said + "b" } else { said = said + "." }
+    if v == "x" or v == "" or v == "é" { said = said + "x" }
+    if not (v == "x" or v == null) and v != "\0" { said = said + "n" }
+  }
+  snuff said
+}
+# The field is written between two looks, by the script and by a function that it calls.
+pull next(o) {
+  o.at += 1
+  if o.at < len(o.text) { o.c = o.text[o.at] } else { o.c = null }
+  snuff o.c
+}
+pull skip(o) {
+  roll n = 0
+  while is_blank_there(o) { next(o); n += 1 }
+  snuff n
+}
+pull words(text) {
+  stick o = {text: text, at: -1, c: null}
+  stick all = []
+  next(o)
+  while o.c != null {
+    skip(o)
+    roll word = ""
+    while o.c != null and not is_blank_there(o) {
+      word = word + o.c
+      if o.c == "." or o.c == "," { word = word + "|" }
+      next(o)
+    }
+    if word != "" { all.push(word) }
+  }
+  snuff all
+}
+# Each side of a question knows more than the other one, and what is behind it finds neither.
+pull ands(a, b, c) {
+  roll n = 0
+  if a and b { n += 1 }
+  if a or b { n += 10 }
+  if not (a and b) or c { n += 100 }
+  if (a or b) and (b or c) { n += 1000 }
+  stick both = a and b
+  if both or c { n += 10000 }
+  if both { n += 100000 }
+  snuff [n, both, a or c, not a and not b]
+}
+# A question whose answer is a value and no bool, and one that is asked of what a function in place gives.
+pull or_else(x, y) { snuff x or y }
+pull between(x, low, high) { snuff x >= low and x < high }
+pull counts(l) {
+  roll n = 0
+  roll m = 0
+  for x in l {
+    if between(x, 2, 5) or between(x, 7, 9) { n += 1 } else { m += x }
+    while between(m, 10, 20) { m -= 7 }
+  }
+  snuff [n, m]
+}
+# Only one of the ways has looked which character it is, and the next question is for all of them.
+pull asked_on_one_way(c, is) {
+  roll n = 0
+  if is or c == "a" { n += 1 }
+  if c == "b" { n += 10 }
+  if is and c == "a" { n += 100 }
+  if c == "" or c == "a" { n += 1000 }
+  snuff n
+}
+# Two variables have one value on one of the ways, and on the other one each has its own.
+pull one_on_one_way(is, x) {
+  roll a = 0
+  roll b = 0
+  if is { a = x + 1; b = a } else { a = x; b = x + 5 }
+  roll c = null
+  roll d = null
+  if a > 3 { c = [a]; d = c } else { c = [b]; d = [a] }
+  d.push(9)
+  snuff [a, b, c, d]
+}
+# What is called is known to be nothing on one way, and that's no answer to the question which function it is.
+pull twice(x) { snuff x * 2 }
+pull calls_one(which, x) {
+  roll f = null
+  if which > 0 { f = twice }
+  if which > 2 { f = false }
+  snuff f(x)
+}
+pull caught_call(which, x) { try { snuff calls_one(which, x) } ashtray e { snuff e.message } }
+# The steps run out on such a way, and it raises behind one.
+pull raises(l, i) {
+  roll n = 0
+  for x in l {
+    if x == "a" or x == "b" { n += 1 }
+    if x == null or n > 3 and x == "c" { n += l[i] }
+  }
+  snuff n
+}
+pull caught(l, i) { try { snuff raises(l, i) } ashtray e { snuff e.message } }
+exhale kinds(values)
+exhale words("  two  words,\tand\r\n more. \n"), words(""), words(" \t"), words("é日 x ")
+for a in [true, false] { for b in [true, false] { for c in [true, false] { exhale ands(a, b, c) } } }
+exhale or_else(null, "y"), or_else("x", "y"), or_else(false, null), or_else(0, 1), or_else("", [])
+exhale counts([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), counts([2.5, 4.99, 5.0, -1])
+for is in [true, false] { for c in ["a", "b", "", "é", null, 1] { exhale asked_on_one_way(c, is), one_on_one_way(is, len(str(c))) } }
+for k in 0..12 { exhale caught_call(k % 4, k) }
+exhale caught(["a", "b", "x", "a", "b", "c"], 0), caught(["a", null, "b"], 9), caught(["b", "c", null], 2), caught([5, null, "a"], 0)

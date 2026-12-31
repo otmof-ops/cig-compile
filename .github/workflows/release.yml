@@ -189,10 +189,19 @@ jobs:
         run: |
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$GITHUB_WORKSPACE/ci/static-pie.sh" >> "$GITHUB_ENV"
           echo "CIG_STATIC_PIE_CC=cc" >> "$GITHUB_ENV"
-      - run: ${{ matrix.tool }} build --release --bin cigcompile --target ${{ matrix.target }}
+      # Built once to count what it runs, trained on the repository's scripts, built again from the
+      # counts, and held to a compiler without them: the same machine code for every script
+      # (docs/decisions/0051). cig-cherry comes out of it as well.
+      - name: build it from a profile of what it runs
+        if: matrix.tool == 'cargo'
+        shell: bash
+        run: '"$(command -v python3 || command -v python)" ci/build-release.py ${{ matrix.target }}'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+      - name: build it with no profile (this runner cannot run the target)
+        if: matrix.tool == 'cross'
+        run: cross build --release --bin cigcompile --target ${{ matrix.target }}
       - name: a Linux build is loaded at another address each time
         if: contains(matrix.target, 'linux')
         run: python3 ci/check-static-pie.py "target/${{ matrix.target }}/release/cigcompile"
@@ -225,10 +234,6 @@ jobs:
           matrix.asset == 'windows-x86_64'
         shell: bash
         run: |
-          case "${{ matrix.target }}" in
-            *-linux-musl) export CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc ;;
-          esac
-          cargo build --release --bin cig-cherry --target ${{ matrix.target }}
           case "${{ matrix.target }}" in
             *-linux-musl) python3 ci/check-static-pie.py "target/${{ matrix.target }}/release/cig-cherry" ;;
           esac

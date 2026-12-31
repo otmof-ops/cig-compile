@@ -89,12 +89,12 @@ jobs:
           else
             test_oses='["ubuntu-latest"]'
           fi
-          # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
-          # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), and on the Linux ones `checks`, `cigar` and four in two halves each
-          # (`scripts`, `walk`, `placed`, `objects`), `counted` in two halves and `fenced` on
-          # ubuntu-latest alone, and one (`all`) on macos-latest, so that a run starts five macOS
-          # jobs and no more.
+          # The legs of `test`: two a system (`checks`, `scripts`), three more on Windows and
+          # both Linux systems (`generated`, `typed`, `calls`), two more on Windows alone
+          # (`warmed`, `warmed-random`), on the Linux ones `cigar` and `placed` besides, and three
+          # in two halves each (`scripts`, `walk`, `objects`), `counted` in two halves and `fenced`
+          # on ubuntu-latest alone, and one (`all`) on macos-latest, so that a run starts five
+          # macOS jobs and no more. macos-15-intel's `generated` is main's, after the merge.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -102,14 +102,14 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("generated", "typed", "calls", "cigar")}),
-                   ({os: ., part: ("scripts", "walk", "placed", "objects"), half: ("even", "odd")}),
+                   ({os: ., part: ("generated", "typed", "calls", "placed", "cigar")}),
+                   ({os: ., part: ("scripts", "walk", "objects"), half: ("even", "odd")}),
                    (select(. == "ubuntu-latest") | ({os: ., part: "counted", half: ("even", "odd")}), {os: ., part: "fenced"})
                  elif startswith("windows") then
-                   {os: ., part: "scripts", lints: true},
-                   ({os: ., part: ("generated", "typed", "calls", "warmed", "warmed-random")})
+                   {os: ., part: "checks", lints: true},
+                   ({os: ., part: ("scripts", "generated", "typed", "calls", "warmed", "warmed-random")})
                  else
-                   {os: ., part: "scripts", lints: true}, {os: ., part: "generated"}
+                   {os: ., part: "checks", lints: true}, {os: ., part: "scripts"}
                  end]')
           else
             test_legs='[{"os":"ubuntu-latest","part":"checks","lints":true}]'
@@ -130,22 +130,22 @@ jobs:
   # differential suite, `build` (below) the release build and what needs only that. The suite
   # compares its cases side by side on its own (DIFF_JOBS; unset, one a core). Its 200 generated
   # programs are four fifths of its comparing, so they have a leg of their own:
-  #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
-  #              CigScript carries and on this repository's corpora: no generated program;
+  #   scripts    the suite on every script CigScript carries and on this repository's corpora:
+  #              no generated program;
   #   walk       on both Linux systems the scripts of `corpus/walk`, which `scripts` leaves out
   #              there (`DIFF_WITHOUT`): its seventy made what machine code reads and holds hard
   #              to get right, many of them walk large lists, and with them `scripts` took 55
   #              minutes and then ran into its limit of 60;
-  #   checks     on both Linux systems what `scripts` does ahead of the suite elsewhere (together
-  #              they took one runner past its limit of 40 minutes), and on ubuntu-latest what
-  #              holds the suite itself;
+  #   checks     on every system but macos-latest fmt, clippy and `cargo test --workspace` (with
+  #              the scripts they took a runner past its limit: of 40 minutes on Linux, and of 60
+  #              on Windows, 2026-12-31), and on ubuntu-latest what holds the suite itself;
   #   generated  the suite on the generated programs alone (100 random, 100 typed, 60 that nest,
   #              60 that call functions on numbers), the way differential-random.yml runs a
   #              night's;
   #   typed      on both Linux systems and on Windows the typed ones, which their `generated`
-  #              leaves out: on Linux every native build is made by two back ends, and one leg with
-  #              both kinds took 33 minutes on one runner and ran into its limit of 40 on the next;
-  #              on Windows all four kinds together took the suite alone 22 minutes;
+  #              leaves out: one leg with both kinds took 33 minutes on one runner and ran into its
+  #              limit of 40 on the next; on Windows all four kinds together took the suite alone
+  #              22 minutes;
   #   calls      and the ones that nest and that call, for the same reason;
   #   placed     on both Linux systems the ones that call functions on lists and maps, and through
   #              values, the ones in which one object goes by many names, and the ones with values
@@ -176,10 +176,10 @@ jobs:
   #              typed ones, the ones that nest and the ones that call;
   #   all        the whole suite in one leg, on macos-latest. The account runs five macOS jobs
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
-  #              so it has the three), two on macos-latest, whose fmt, clippy and
-  #              `cargo test --workspace` are in its `build` job.
-  # **In halves** (`matrix.half`, the suite's `DIFF_HALF`): Linux's `scripts`, `walk`, `placed`,
-  # `objects` and `counted` each took 50 minutes or were ended at 60 on ubuntu-latest, whose four
+  #              so it has the three: `checks`, `scripts` and its `build`), two on macos-latest,
+  #              whose fmt, clippy and `cargo test --workspace` are in its `build` job.
+  # **In halves** (`matrix.half`, the suite's `DIFF_HALF`): Linux's `scripts`, `walk`, `objects`
+  # and `counted` each took 50 minutes or were ended at 60 on ubuntu-latest, whose four
   # processors are two with two threads each. Every second case is in the one leg and the others
   # are in the other. A half has its share of the suite's floors.
   # The two Linux systems compare the most by far: native code loads there, so each stage c
@@ -200,8 +200,9 @@ jobs:
   #   code that comes in a run  yes     yes, with both of those    no               no
   #   (`DIFF_LATE`)
   #   left to warm itself       yes     when cig does              when cig does    when cig does
-  #   from a profile, and by    yes     no                         no               no
-  #   two back ends
+  #   from a profile            yes     no                         no               no
+  #   by two back ends          every   no                         no               no
+  #                             script
   #
   # Why a row is left out where it is:
   #   - A Mac has to show that its system loads and runs what is, byte for byte, the machine code
@@ -209,8 +210,10 @@ jobs:
   #     through the tin's loader, which a program's own section does not. The generated programs
   #     warmed, and code that comes while a script runs, try the code and the runtime around it,
   #     which Linux's legs and Windows' do; they are left out on the Macs for their time. The
-  #     account runs five macOS jobs at once for everything it owns, so no job is added there:
-  #     macos-15-intel's `generated` took 47 minutes before there was a warmed row. On a pull
+  #     account runs five macOS jobs at once for everything it owns, so no job is added there.
+  #     macos-15-intel's `generated` takes 45 minutes, and its `scripts` took 75 with the tests
+  #     ahead of it, where everything else was through in 55. So a pull request has the tests in
+  #     that place, and the generated programs of that system come in main's run. On a pull
   #     request each of their legs runs every second case (`DIFF_HALF`), by its number the even
   #     ones or the odd ones: they took 66 and 75 minutes, and everything else was through in 55.
   #     The run on main after the merge has them all.
@@ -225,6 +228,10 @@ jobs:
   #     the rows come with the pinned cig that brings them, and no leg has to change for it.
   #   - Builds from a profile (`DIFF_PROFILE`) and a second back end (`DIFF_BACKENDS`) multiply
   #     every native build. They hold the compiler's choices, which do not differ by system.
+  #   - Cranelift makes the scripts' code beside cig Flint, and every CigarScript program's. The
+  #     generated programs are Flint's alone here, since it's what a build takes: with both, one
+  #     half of `objects` took 56 minutes. Every night differential-random.yml makes its programs
+  #     by both, of all these kinds.
   #
   # A leg that is to run warmed rows fails where none ran (`warmed`, in the suite's step).
   test:
@@ -365,7 +372,7 @@ jobs:
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_MIXED_RANDOM=1:25 ;;
-            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 DIFF_GAINING_RANDOM=1:30 DIFF_KEYED_RANDOM=1:30 DIFF_SOUGHT_RANDOM=1:30 ;;
+            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 DIFF_GAINING_RANDOM=1:30 DIFF_RINGS_RANDOM=1:30 DIFF_KEYED_RANDOM=1:30 DIFF_SOUGHT_RANDOM=1:30 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -374,7 +381,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_TREES_RANDOM=1:40 DIFF_TURNING_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40 DIFF_GAINING_RANDOM=1:40 DIFF_KEYED_RANDOM=1:40 DIFF_SOUGHT_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_MOVED_RANDOM=1:40 DIFF_TOLD_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_TREES_RANDOM=1:40 DIFF_TURNING_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40 DIFF_GAINING_RANDOM=1:40 DIFF_RINGS_RANDOM=1:40 DIFF_KEYED_RANDOM=1:40 DIFF_SOUGHT_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -400,11 +407,13 @@ jobs:
           # checkout's bench/compute five times with nothing asked of it but `cig run`, and holds
           # each run to the tree-walker (a script left to warm itself; `DIFF_WARMED=self` runs
           # those rows alone).
-          # Each of those builds and each warmed script is there twice, by cig Flint
+          # Each of those builds of a script, and each script warmed, is there twice, by cig Flint
           # (decision 0011) and by Cranelift. Every one is held to the tree-walker, and the two to
-          # each other, for as long as there are two (#144).
+          # each other, for as long as there are two (#144). The generated programs are Flint's
+          # alone: the nightly makes its own by both.
           if [ "$RUNNER_OS" = Linux ]; then
-            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint,cranelift
+            export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint
+            case "$PART" in scripts | walk) export DIFF_BACKENDS=flint,cranelift ;; esac
           fi
           # On macOS one more build of each stage c program and not two: the machine code is
           # byte for byte what Linux's is (cig-script's decision 0024), so what is asked there is
@@ -492,8 +501,12 @@ jobs:
           cargo test --release --features fence-heap --test differential --no-run
           if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
           DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
-          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 DIFF_GAINING_RANDOM=1:120 \
+          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 DIFF_GAINING_RANDOM=1:120 DIFF_RINGS_RANDOM=1:120 \
             cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
+          # And with a runtime that looks for what nobody can ask for any more at each function
+          # that a program makes, and at all of it: what goes too early is read here.
+          DIFF_FILTER=random/ DIFF_RINGS_RANDOM=1:60 DIFF_SHARED_RANDOM=1:40 DIFF_WRAPPED_RANDOM=1:40 CIG_LOOKS=always \
+            cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-looks.log
           # A filter that matched nothing would pass: count the programs that were compared.
           compared() { # LOG LEAST
             local n
@@ -503,6 +516,7 @@ jobs:
           }
           compared fenced-corpus.log 180
           compared fenced-random.log 440
+          compared fenced-looks.log 120
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.

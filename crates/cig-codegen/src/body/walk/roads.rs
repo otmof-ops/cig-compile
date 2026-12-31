@@ -289,7 +289,7 @@ impl Walk<'_> {
     }
 
     /// The steps that the block at `from` takes, if there are so many.
-    fn take_steps(&mut self, b: &mut Builder, from: u32) {
+    pub(super) fn take_steps(&mut self, b: &mut Builder, from: u32) {
         let n = self.paid.get(&from).map_or(0, |(_, takes)| *takes);
         if n != 0 {
             self.takes(b, n, from);
@@ -353,7 +353,9 @@ impl Walk<'_> {
             }
         }
         b.ins().brif(c, then, other);
+        self.was_told(c, false);
         self.comes_to(b, no, other)?;
+        self.was_told(c, true);
         self.said_yes(c);
         self.comes_to(b, yes, then)?;
         self.filled = true;
@@ -382,6 +384,11 @@ impl Walk<'_> {
             }
         };
         let block = self.brings_steps(b, to, block);
+        if let Some((question, leads)) = self.leads_past(to) {
+            self.goes_past(b, (to, question, leads), block)?;
+            self.picture = was;
+            return Ok(());
+        }
         // Whoever has gone aside in a loop with a second version goes on in that one.
         let again = match self.is_aside {
             true => self.again_heads.remove(&to),
@@ -488,12 +495,19 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            inside: Vec::new(),
+            stops: None,
+            most: None,
             asked: Vec::new(),
             known: Vec::new(),
             ahead: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
+            shared: Vec::new(),
+            unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             called: false,
         };
         b.switch_to_block(head.block);

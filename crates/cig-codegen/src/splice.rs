@@ -940,6 +940,8 @@ pub(crate) struct Call {
     turns: bool,
     /// Where the lists of its function begin among those of the whole.
     lists: u32,
+    /// And where the functions in it begin among those in the whole.
+    children: u32,
 }
 
 /// The walk of a builtin that is in place.
@@ -1225,6 +1227,14 @@ impl Spliced {
         let call = self.at(pc).within.checked_sub(1);
         let call = call.and_then(|call| self.calls.get(call as usize));
         list - call.map_or(0, |call| call.lists)
+    }
+
+    /// The number that the child `child`, which the `closure` at `pc` names, has in the function
+    /// that is of.
+    pub(crate) fn own_child(&self, pc: u32, child: u32) -> u32 {
+        let call = self.at(pc).within.checked_sub(1);
+        let call = call.and_then(|call| self.calls.get(call as usize));
+        child - call.map_or(0, |call| call.children)
     }
 
     /// Whether what is at `pc` is in another function than what is before it,
@@ -2245,6 +2255,7 @@ impl Splicer<'_, '_> {
             walk,
             turns: bare.turns,
             lists: inner.lists,
+            children: inner.children,
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;

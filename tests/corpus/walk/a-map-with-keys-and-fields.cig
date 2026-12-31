@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# One map has keys that the script computes, and fields that it names. With each new key it has another shape, and
+# behind that somebody reads a field of it and writes it.
+
+# Letters go into maps in maps, and each says how many words went through it.
+pull learn(root, word) {
+  roll at = root
+  for letter in word {
+    if not at.has(letter) { at[letter] = {count: 0} }
+    at = at[letter]
+    at.count += 1
+  }
+  root.count += 1
+  snuff at.count
+}
+# A cache that knows its size, and begins anew when it is full. Then it has lost keys.
+pull cached(c, k) {
+  if c.has(k) {
+    c.hits += 1
+    snuff c[k]
+  }
+  if c.size >= c.most {
+    for old in c.keys() {
+      if old.starts_with("k") { c.remove(old) }
+    }
+    c.size = 0
+  }
+  c[k] = "${k}!"
+  c.size += 1
+  snuff c[k]
+}
+# In the end it has more keys than any map that has a shape.
+pull tally(t, k) {
+  t[k] = t.total
+  t.total += 1
+  t.last = k
+  snuff [t.total, t.last, t[k]]
+}
+# The fields hold a list and a text, which somebody else may hold too.
+pull noted(m, k) {
+  roll before = m.l
+  m[k] = [k]
+  m.l = m.l + [k]
+  m[k + "'"] = k
+  m.t = m.t + k
+  m.l.push(k)
+  snuff [before.len(), m.l.len(), m.t, before]
+}
+# What is read takes the place of the map that it is read from.
+pull along(head, k) {
+  roll at = head
+  roll n = 0
+  while at != null {
+    at[k] = n
+    at.n += 1
+    n += at.n
+    at = at.next
+  }
+  snuff n
+}
+# A field of another kind than it had, a field that isn't there, and one that is made.
+pull other(m, k, v) {
+  m[k] = v
+  m.n = v
+  stick had = m.n
+  m[k + k] = k
+  if m?.none == null { m.none = k }
+  m[k] = m.none
+  if v == null { snuff m.gone }
+  snuff [had, m.n, m.none, m[k]]
+}
+stick words = ["to", "tea", "ten", "i", "in", "inn", "a"]
+stick root = {count: 0}
+stick cache = {size: 0, most: 5, hits: 0}
+stick all = {total: 0, last: null}
+for i in 0..90 {
+  stick k = "k${i % 8}"
+  roll said = [learn(root, words[i % 7]), cached(cache, k), cached(cache, k), tally(all, "t${i % 50}")]
+  said.push(noted({l: [i], t: "${i % 3}"}, "a${i % 4}"))
+  stick links = {n: i, next: {n: 1, next: {n: 2, next: null}}}
+  said.push(along(links, "c${i % 2}"))
+  said.push(along(links.next, "n"))
+  for v in [i, "x", [i]] { said.push(other({n: 0}, "k", v)) }
+  if i % 3 == 0 {
+    try { said.push(other({n: 0}, "k", null)) } ashtray e { said.push(e.message) }
+  }
+  if i % 9 == 0 { exhale said, links }
+}
+exhale root
+exhale cache
+exhale all.total, all.last, all.len(), all
