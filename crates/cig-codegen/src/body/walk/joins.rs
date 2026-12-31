@@ -478,8 +478,14 @@ impl Walk<'_> {
             let same = |way: &&Way| way.picture.regs[r as usize].what == what;
             what.at().filter(|_| own.iter().all(same))
         };
+        // Where an error is caught the registers are whatever lies in their places, and a head that
+        // was made of such a way doesn't say that this one has a map or a list.
+        let is_one = |head: &Head, r: u32, is: u8| matches!(head.regs[r as usize].0.what, What::Block(tag, _) if tag == is);
         for asked in &want.asked {
             let r = asked.r;
+            if !is_one(head, r, asked.is) {
+                continue;
+            }
             let map = |at: Option<Value>, maps: &[Map]| {
                 let is = |map: &Map| Some(map.block) == at && map.like == asked.like;
                 maps.iter().any(is)
@@ -512,6 +518,9 @@ impl Walk<'_> {
             let Whose::Reg(r) = known.of else {
                 continue;
             };
+            if !is_one(head, r, value::MAP) {
+                continue;
+            }
             let has = |at: Option<Value>, fields: &[Field], lists: &[List]| {
                 let is = |x: &&Field| (Some(x.block), x.name) == (at, known.name);
                 let Some(field) = fields.iter().find(is) else {

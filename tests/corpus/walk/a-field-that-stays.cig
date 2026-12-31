@@ -135,6 +135,22 @@ pull caught(o, n) {
   }
   snuff seen
 }
+# Behind an error that was caught the variables are whatever lies in their places.
+pull says(e) { snuff "${e.kind}: ${e.message}" }
+pull caught_in_a_turn(all0, n) {
+  roll all = all0
+  roll sum = 0
+  roll said = []
+  for i in 0..n {
+    roll j = i % 3
+    try {
+      sum = sum + (all[j]?.by ?? 1) + all[j].of[i]
+    } ashtray e {
+      said.push(says(e))
+    }
+  }
+  snuff [sum, said]
+}
 pull called(f) {
   try {
     snuff f()
@@ -175,3 +191,4 @@ exhale called(pack() => another_record([record([1]), {by: 2, of: ["a"]}], 5))
 exhale called(pack() => of_any({of: [1, 2], by: 2, half: 1, name: "", more: 1}, 2)), called(pack() => of_any(record([1, 2]), 2))
 exhale called(pack() => sum(record(null), 2)), called(pack() => kinds({it: "abc", much: 3}, 2, 5, "")), called(pack() => of_any(null, 1))
 exhale caught(record([1, 2, 3]), 8), caught(record(null), 6)
+exhale caught_in_a_turn([record([1, 2, 3]), record([4]), {by: 7}], 6), caught_in_a_turn([record(ten), null, record(ten)], 8)

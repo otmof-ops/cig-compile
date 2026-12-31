@@ -2956,13 +2956,16 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             return exit::USAGE;
         }
     }
-    let set: Vec<Loaded> = all
-        .into_iter()
-        .filter(|b| match o.only.is_empty() {
+    let (mut set, others): (Vec<Loaded>, Vec<Loaded>) =
+        all.into_iter().partition(|b| match o.only.is_empty() {
             true => !NO_COMPUTE.contains(&b.name.as_str()),
             false => o.only.contains(&b.name),
-        })
-        .collect();
+        });
+    // The smallest script is timed in every run, for `cig run`'s later start,
+    // behind the programs that were asked for if it isn't one of them.
+    let starts = others.into_iter().find(|b| b.name == autogate::START);
+    let is_extra = starts.is_some();
+    set.extend(starts);
 
     let root = std::env::temp_dir().join(format!("cigcompile-bench-auto-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -3394,6 +3397,10 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         }
     }
 
+    let start = rows.iter().find(|r| r.name == autogate::START);
+    let start = start.map(AutoRow::decided);
+    let extra = if is_extra { rows.pop() } else { None };
+
     // A script run once: the shortest programs of the run, each sample the
     // first run ever in an empty home, on `auto` and with `--engine vm`.
     let mut shortest: Vec<(&Loaded, f64)> = set
@@ -3454,6 +3461,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         version: cig_version.clone(),
         whole: o.only.is_empty(),
         programs: rows.iter().map(AutoRow::decided).collect(),
+        start,
         first: once.iter().map(AutoRow::decided).collect(),
         before,
     };
@@ -3588,6 +3596,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
                 "known_gaps": known_from,
                 "against": o.against.map(|p| p.to_string_lossy().into_owned()),
                 "programs": rows.iter().map(AutoRow::json).collect::<Vec<_>>(),
+                "start": extra.as_ref().map(AutoRow::json),
                 "first": once.iter().map(AutoRow::json).collect::<Vec<_>>(),
                 "gate": report.json(&run, &gaps),
             })
@@ -3597,7 +3606,7 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
         println!("{text}");
     }
     let mut wrong = false;
-    for r in rows.iter().chain(&once) {
+    for r in rows.iter().chain(&extra).chain(&once) {
         for (side, s) in &r.sides {
             if let Side::Wrong(why) = s {
                 eprintln!("bench: {} ({side}) is WRONG: {why}", r.name);

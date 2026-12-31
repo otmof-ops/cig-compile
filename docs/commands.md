@@ -330,7 +330,7 @@ way a user gets without asking is the fastest way cig has. It is about
 ways to run a script, not about two builds of cig, so every side runs
 on one cig. For each program of the set that computes something
 (`hello` and the three `startup-*` programs time a start and are left
-out unless `--only` names them) it runs five sides, each from a home of
+out unless `--only` names them, but for `hello`'s part below) it runs five sides, each from a home of
 its own. A round runs every side once, the order turned by one each
 round and backwards every other round, so that no side always follows
 the same one; the first round is thrown away. `--runs` is the most
@@ -446,12 +446,24 @@ not make a run the VM's on every cig: on cig 1.25.0 and older a plain
   cig's own records, and a `run` side whose timed runs were not all on
   one engine says so.
 
+**`cig run` starts later than a compiled program.** It finds the
+script's module and its native code in cig's home, which takes a few
+tenths of a millisecond for any script, and a program that carries both
+doesn't. Beside a program of five milliseconds that's more than the gate is
+about. So `hello` is timed in every run, with the same sides, and what its
+`run` takes longer than its compiled program is taken off a `run` that is
+held to `compiled` (the other paths are `cig run` too, and start as late).
+The ratio a verdict goes by is without it, the table's cells are with it,
+and the report says how much it was. The start itself is held on `hello`'s
+own line, by a row of the known gaps like any other, so it can't grow
+unseen.
+
 **What decides.** The best path of a program is the lowest median of
 its paths.
 
 | a user side is | when |
 |---|---|
-| `held` | its median is at most 1.05 of the best's |
+| `held` | its median, less `cig run`'s later start where that applies, is at most 1.05 of the best's |
 | `not significant` | its median is over, and a one-sided Mann-Whitney test at 5% does not find its samples slower than the best's times 1.05. Said, and not a failure |
 | `known` | the test finds it slower (a gap), and a row of `bench/auto.toml` covers it within its `most` |
 | `OVER` | a gap past its row's `most`, by the same test. Exit `1` |
