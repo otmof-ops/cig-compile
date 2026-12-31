@@ -5,6 +5,72 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
+  In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
+  hangs on the tree alone. If the next function was made just when cig looked for what holds nothing
+  but itself, the tree went, and `p` with it, and the program read freed memory. A script written
+  for it shows that on a heap that fences what is freed, with such a look at every function. None
+  did at the pace at which cig looks by itself. Now a body holds what may hang on nothing else while
+  the runtime makes a function.
+- **What a `finally` has written is known behind it, wherever it goes on.** One that is more than 256
+  expressions, or has a function in it, is one block for all who come into it. The generator knew
+  that a `try` leads into it, and not that its catch does. Where the interpreter ran a catch and a
+  `finally` in one go, the machine code behind them went by what the catch had left. Only a build
+  from a profile in which the function has lost its machine code twice does that, and a random
+  program found it. And two passes had the variables as they were in front of the `finally` where a
+  `break` goes on behind it. No program is known that went wrong by either.
+- **The bench gate counts allocations, and looks at memory in eight layouts.** It gave `--alloc` a
+  path from where it stood, and a benchmark runs in a folder of its own, so nothing was found there.
+  The cell has said `-` on every pull request since there is a gate, and nobody noticed. The path is
+  a whole one now, and a `bench --alloc` that counts nothing at all fails. It counts the compiled
+  programs too, and the most bytes that a program has at one time: an exact number, which the gate
+  holds to 10% over `main`'s. What a program holds of its own is another matter. Where its blocks
+  come to lie hangs on lengths as small as that of its own path: `json` held 12.9 MiB in folders of
+  some lengths and 14.7 in others, on one and the same build. So the gate's rounds are eight, each
+  in a folder of another length, and a difference has to show in all of them. (Internal.)
+- **Each kind of a night's random programs has its turn** (`DIFF_MINUTES`). There are twenty-five
+  kinds by now, and a program is built some forty ways. On 29 December nine of the twelve parts on
+  Linux ran into their limit of 80 minutes, and on the 31st none of the six on x86-64 got past the
+  first seven kinds. Now the suite takes one of each kind after the other, begins no new one after 55
+  minutes, and says how many each kind had. One that had none is an error. (Internal.)
+- **A loop that empties what it has gathered keeps its `map` in place** (decision 0044). With
+  `word += c`, then `word = none` and `xs.map(pack(x) => …)` in one turn, what the register had before
+  was still waiting in its place when the walk began. Nobody can leave a walk between two calls, and
+  letting go of something may need that. So the generator made the function the older way: right,
+  but with a call of the runtime for `map`. Now what waits goes in front of the walk.
+- **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes into
+  a loop, what lies in several registers that nobody reads any more goes with one question. The way
+  out behind it still took those places for full. Nobody read them, and no build that ships was
+  wrong. A night's random programs found it. And where two ways out share a block, that one looked
+  at a bool that only the first of them had been told. Such a function got no body in an audited
+  build. Only a profile that says where guesses have failed leads there, and the nights had no
+  builds from such a one. Now they have. And an audit has one small function look
+  through all the registers that own nothing, where it had asked for each of them on the spot:
+  `cig-orchestrator`'s audited build had come to more than the 64 MiB that a program may have, on
+  aarch64. On x86-64 it takes 39 where it took 60. (Internal.)
+- **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
+  `if a and b`, and a small function that says yes or no, put their answer into a register, and all
+  ways came together where that is asked. Machine code goes on where its answer leads now, and what
+  only one of the ways had found out isn't lost. Which character a value is, is looked up once,
+  however many it's held against. Json of Are We Fast Yet takes 0.95 of its cycles, and Queens 0.92,
+  since a loop's registers go to what most of its blocks ask for.
+- **A loop that reads an item from the end keeps its machine code** (otmof-ops/cig-script#388;
+  decision 0041, section 2). An item that every turn reads is read in front of the loop, and if its
+  index counted from the end, the body left there: `for i in 0..n { s += xs[-1] }` ran as bytecode
+  from its 64th call on, or from its 64th turn. A script had it back with its third run, and a
+  program that is compiled once never did. Now such an index is worked out in front of the loop. And
+  a list that has no such item is an error of whoever asked for it: it's no longer counted as a
+  guess that failed, unless a `try` in the loop takes it and the next turn asks again.
+- **A value that moves takes its holder along** (otmof-ops/cig-script#388; decision 0054). A list,
+  a map and a text say how many places hold them, so one that went from a place to another was
+  counted up for the one and down for the other. Where machine code sees both, nobody counts: two
+  items of a list that change places, the first record of a chain that goes in front of another
+  one, and what one function gives and the next one puts away. Towers of Are We Fast Yet, whose
+  disks are such chains, takes 0.62 of its cycles.
+- **The interface is 20** (otmof-ops/cig-script#388, cig-script's decision 0036). How much room a
+  list has lies in four bytes, twelve bytes further on. In front of it there's a length each for
+  whole numbers, floats and bools that lie in a list by themselves. No list has any yet, and machine
+  code is the same but for the place where it reads the room.
 - **A function that a script makes on the way costs much less** (otmof-ops/cig-script#388;
   decision 0036, section 10), like the one in `rows.filter(pack(r) => r.id == wanted.id)`, and
   each function of an object that is made with its own. The runtime looked for what such a
@@ -27,7 +93,9 @@ project follows semantic versioning.
   4,000 words did 18% of its steps in machine code from its second run on, and does all of them
   now, for 0.86 of the cycles. Found by loops that ask one such thing in each turn, run four
   times in one home. The tests hold what a script's fourth run does in machine code now, for all
-  the programs that they count the steps of (`tests/runs.tsv`).
+  the programs that they count the steps of (`tests/runs.tsv`). And where a function has lost its
+  machine code once, the next build doubts whatever the compiler reads in the program's text, so
+  that a wrong reading of it costs one build and not the function.
 - **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
   that every turn reads is read in front of the loop, with its kind and the shape of its record,
   where the loop writes no field of that name. If it holds a list, so are the place of the items

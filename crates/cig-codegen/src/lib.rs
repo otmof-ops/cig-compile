@@ -87,6 +87,7 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 use entries::Entries;
 
 mod alone;
+mod auditor;
 pub mod backend;
 mod behind;
 mod body;

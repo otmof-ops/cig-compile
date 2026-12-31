@@ -354,7 +354,7 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
         match to {
             Callee::Unit(n) => Some(wrapper + 1 + n as usize),
             Callee::Keeper => (piece == starts[unit] && before > 0).then_some(wrapper),
-            Callee::Finder => None,
+            Callee::Finder | Callee::Auditor => None,
         }
     };
     let arch = back_end.arch();
