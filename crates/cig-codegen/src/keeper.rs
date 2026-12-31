@@ -32,13 +32,10 @@
 //! put it there, and leaves nothing in it. An address that a helper takes
 //! after the number goes the same way.
 //!
-//! Each body has a keeper of its own, behind its code: `cig` maps the bodies
-//! of a script one by one, so a body reaches nothing outside its own bytes.
+//! Each body has a keeper of its own, behind its code ([`crate::behind`]).
 
 use cig_native::layout::{CONTEXT_HELPERS, CONTEXT_LEFT};
-use cig_native::Arch;
 
-use crate::backend::{self, Backend, Made};
 use crate::ir::{types, Builder, Callee, Func, Function, Signature, Value, ADDRESS};
 
 /// `keeper(ctx, what)`: calls the helper that `what` names ([`what`]) with
@@ -60,7 +57,7 @@ pub(crate) fn import(b: &mut Builder) -> Func {
 }
 
 /// The keeper itself.
-fn function() -> Function {
+pub(crate) fn function() -> Function {
     let mut b = Builder::new(signature());
     // By either system's convention a function looks at no more of a
     // register than its parameter has, and at no argument it does not
@@ -82,33 +79,6 @@ fn function() -> Function {
     b.ins().store(got, ctx, left);
     b.ins().return_(&[]);
     b.finish()
-}
-
-/// The keeper, compiled for one machine.
-pub(crate) struct Keeper(Made);
-
-impl Keeper {
-    pub fn new(back_end: &dyn Backend) -> Result<Keeper, String> {
-        let made = back_end.compile_to_keep(&function())?;
-        if !made.calls.is_empty() || !made.stray.is_empty() || !made.faults.is_empty() {
-            return Err("the keeper calls the runtime alone, and cannot fault".to_string());
-        }
-        Ok(Keeper(made))
-    }
-
-    /// A body, with the keeper behind it where it calls one.
-    pub fn behind(&self, arch: Arch, mut body: Made) -> Result<Made, String> {
-        if body.calls.is_empty() {
-            return Ok(body);
-        }
-        let pieces = [(&body.code[..], &body.calls[..]), (&self.0.code[..], &[])];
-        let keeper = |_, to| (to == Callee::Keeper).then_some(1);
-        let (code, _) = backend::join(arch, arch.code_align() as usize, pieces, keeper)?;
-        body.code = code;
-        body.calls.clear();
-        body.frame_bytes += self.0.frame_bytes;
-        Ok(body)
-    }
 }
 
 /// For each loop of `spans`, by the pcs it runs from and to, whether a turn
@@ -133,50 +103,9 @@ pub(crate) fn quiet(spans: &[(u32, u32)], pcs: impl Iterator<Item = u32>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::behind::Behind;
     use crate::cranelift::Cranelift;
-
-    /// A body of nothing but a call of the function `callee`.
-    fn calling(back_end: &dyn Backend, callee: Callee) -> Made {
-        let mut b = Builder::new(Signature::new(&[ADDRESS], &[]));
-        let signature = b.import_signature(signature());
-        let keeper = b.import_function(callee, signature);
-        let entry = b.create_block();
-        let ctx = b.take_params(entry)[0];
-        b.switch_to_block(entry);
-        let what = what(&mut b, 16, 7);
-        b.ins().call(keeper, &[ctx, what]);
-        b.ins().return_(&[]);
-        back_end.compile(&b.finish()).expect("compiles")
-    }
-
-    #[test]
-    fn a_body_calls_the_keeper_that_lies_behind_it() {
-        for arch in [Arch::X86_64, Arch::Aarch64] {
-            let back_end = Cranelift::new(arch, true).expect("a target");
-            let keeper = Keeper::new(&back_end).expect("a keeper");
-            let body = calling(&back_end, Callee::Keeper);
-            assert_eq!(body.calls.len(), 1, "{arch:?}");
-            // A body has no other function to call.
-            let other = calling(&back_end, Callee::Unit(0));
-            assert!(keeper.behind(arch, other).is_err(), "{arch:?}");
-            let (len, at) = (body.code.len(), body.calls[0].offset as usize);
-            let code = keeper.behind(arch, body).expect("joined").code;
-            assert_eq!(code.len(), len + keeper.0.code.len(), "{arch:?}");
-            assert!(code.ends_with(&keeper.0.code), "{arch:?}");
-            // Where the call goes, as the machine reads it.
-            let word = i32::from_le_bytes(code[at..at + 4].try_into().unwrap());
-            let to = match arch {
-                // From the end of the four bytes that say how far.
-                Arch::X86_64 => at as i64 + 4 + i64::from(word),
-                // `bl`, 26 bits of words from the instruction itself.
-                Arch::Aarch64 => {
-                    assert_eq!(word as u32 >> 26, 0b10_0101);
-                    at as i64 + i64::from(word << 6 >> 6) * 4
-                }
-            };
-            assert_eq!(to, len as i64, "{arch:?}");
-        }
-    }
+    use cig_native::Arch;
 
     #[test]
     fn the_keeper_has_room_for_every_register_the_runtime_may_use() {
@@ -187,7 +116,8 @@ mod tests {
             (Arch::Aarch64, 32 * 16 + 18 * 8),
         ] {
             let back_end = Cranelift::new(arch, true).expect("a target");
-            let frame = Keeper::new(&back_end).expect("a keeper").0.frame_bytes;
+            let behind = Behind::new(&back_end).expect("a keeper");
+            let frame = behind.one(Callee::Keeper).frame_bytes;
             assert!(frame >= least, "{arch:?}: {frame}");
             assert!(frame < cig_native::MAX_FRAME, "{arch:?}");
         }

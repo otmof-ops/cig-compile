@@ -846,6 +846,10 @@ pub fn stage_of(
     declared: &[cigarscript::prepare::TypeRow],
 ) -> Result<Staged, i32> {
     let bodies = Bodies::made_by(opts.backend);
+    // The compiler's own tests want to hear of a function that was made the older way.
+    if std::env::var("CIGCOMPILE_REFUSED").is_ok_and(|v| v == "error") {
+        cig_codegen::refusals_are_errors();
+    }
     // What a `.cigar` file declares, as guesses for the native code.
     let guesses = match bodies.declared && !declared.is_empty() {
         true => Guesses::Declared(declared),
