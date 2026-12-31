@@ -4,8 +4,8 @@
 # look at the function that grew, which the test names, and at what it buys.
 program	steps	closed	bytes	largest functions
 awfy/bounce	13364207	0	48928	benchmark:10784 vector_has_some:5536 dict_id_entry_match:4800 inner_benchmark_loop:3648 harness_run:3392 dict_entry_match:3360 pack/25:2656 ball_new:2112
-awfy/cd	2680840	0	893440	motion_find_intersection:139392 simulator_simulate:82592 recurse:73664 red_black_tree_remove_fixup:62496 is_in_voxel:53280 pack/116:51520 red_black_tree_put:47648 red_black_tree_tree_insert:26720
-awfy/havlak	74398953	0	1593152	finder_find_loops:290080 app_main:104256 finder_do_dfs:91520 pack/75:68960 lsg_create_new_loop:62656 app_construct_cfg:60288 dictionary_at_put:55584 pack/107:51008
+awfy/cd	2680840	0	893696	motion_find_intersection:139392 simulator_simulate:82592 recurse:73664 red_black_tree_remove_fixup:62496 is_in_voxel:53280 pack/116:51520 red_black_tree_put:47648 red_black_tree_tree_insert:26720
+awfy/havlak	74398953	0	1586816	finder_find_loops:282496 app_main:104384 finder_do_dfs:91520 pack/75:69120 lsg_create_new_loop:62656 app_construct_cfg:60288 dictionary_at_put:55584 pack/107:51008
 awfy/json	1578272	0	682784	verify_result:94880 parser_read_object:85792 parser_read_value:48928 json_object_add:41312 parser_read_array:38912 parser_read_string_internal:36064 parser_read_false:35136 parser_read_number:30368
 awfy/list	9341265	0	68416	tak:35232 benchmark:16576 inner_benchmark_loop:3648 harness_run:3392 make_list:2656 element_sum:2176 element_length:1824 is_shorter_than:1504
 awfy/mandelbrot	605431	0	12256	mandelbrot:4800 harness_run:3392 mandelbrot_inner_benchmark_loop:2048 verify_result:2016
@@ -43,20 +43,21 @@ compute/words	201996	0	7264	the-top-level:7264
 walk/a-bet-on-floats	14368	0	106656	the-top-level:57376 nested:17568 halves:11456 sums:5920 most:5248 table:4064 tried:3008 steps:2016
 walk/a-builtin-is-a-value	12351	0	39936	either:18656 fails:5120 by_turns:4512 given:4224 in_a_variable:3424 by:1696 kept:1408 own:896
 walk/a-builtin-walks-in-place	6654	0	23744	work:11552 the-top-level:3264 most:2400 pack/4:1984 pack/2:1664 pack/3:1024 pack/8:1024 pack/5:832
-walk/a-builtin-walks-what-is-no-list	856	0	24672	the-top-level:14304 some:2880 double:2592 pack/6:2176 pack/5:1696 pack/4:1024
+walk/a-builtin-walks-what-is-no-list	856	0	24896	the-top-level:14528 some:2880 double:2592 pack/6:2176 pack/5:1696 pack/4:1024
 walk/a-called-function-with-a-try	20722	1	133408	the-top-level:76448 loops:11296 uses:9408 reads_them:5632 nested:5184 behind_it:3904 deep:3136 top_level:2816
 walk/a-caller-that-shares-a-variable	900	0	52992	the-top-level:33696 counts:5984 gives:1856 held:1344 with:1280 may:1120 tries:1120 first:1024
+walk/a-catch-and-its-finally	187	0	18656	by_a_loop:10368 and_out:5696 three_times:2144 shown:448
 walk/a-character-from-two-ways	20155	0	108736	the-top-level:57760 meets:28288 nor_there:6304 another_there:6240 not_there:5920 a_number_there:4224
 walk/a-closure-in-place	1530	0	27744	run:9344 in_place_twice:4608 the-top-level:3456 pack/7:2368 pack/8:1984 with_one:1600 and_fails:1600 pack/2:1472
-walk/a-field-that-stays	65315	0	309312	the-top-level:49344 now_and_then:44832 kinds:26656 of_any:18656 changes:15136 by_whom:14496 another_record:14496 goes_deeper:12768
-walk/a-finally-for-errors-beside-one-for-all	2834	1	18880	inside:9216 the-top-level:5664 outside:4000
-walk/a-finally-on-every-way-out	25116	1	107392	the-top-level:40384 shares:16064 turns:15456 tries_there:7424 once:7232 raises_there:5216 leaves_there:5088 walked:4480
-walk/a-finally-that-a-snuff-comes-through	4490	0	40896	one_gives_back:15520 in_a_loop:9984 the-top-level:7648 all_give_back:6880 mark:864
+walk/a-field-that-stays	65315	0	310176	the-top-level:49440 now_and_then:45600 kinds:26656 of_any:18656 changes:15136 by_whom:14496 another_record:14496 goes_deeper:12768
+walk/a-finally-for-errors-beside-one-for-all	2838	1	21760	inside:10880 the-top-level:5664 outside:5216
+walk/a-finally-on-every-way-out	25035	1	112672	the-top-level:37344 shares:19424 turns:15456 raises_there:8000 once:7712 tries_there:7424 leaves_there:5088 walked:4480
+walk/a-finally-that-a-snuff-comes-through	4490	0	41600	one_gives_back:14368 in_a_loop:10656 the-top-level:7456 all_give_back:7424 mark:1696
 walk/a-function-by-its-own-name	497	0	56384	the-top-level:35264 counts:7776 made:3904 names:3488 step:2176 odd:2112 even:1664
-walk/a-function-in-a-walk-stops	7317	0	98176	the-top-level:62720 fields:13952 divided:10912 pack/4:5184 pack/8:2016 pack/7:1824 pack/3:1568
-walk/a-function-walks-by-its-name	15960	0	53344	the-top-level:31808 all:9376 with:2688 changes:2592 quote:1696 counts:1152 even:960 keeps:960
+walk/a-function-in-a-walk-stops	7317	0	99264	the-top-level:63456 fields:13952 divided:11264 pack/4:5184 pack/8:2016 pack/7:1824 pack/3:1568
+walk/a-function-walks-by-its-name	15960	0	53440	the-top-level:31904 all:9376 with:2688 changes:2592 quote:1696 counts:1152 even:960 keeps:960
 walk/a-function-with-a-loop-in-place	1918	0	49984	the-top-level:27008 total:4768 spell:4480 pack/10:3232 sum:2240 pairs:1760 last:1536 apply:1408
-walk/a-function-with-a-loop-walks	56482	0	104256	the-top-level:48864 of_rows:17440 pack/2:5376 pack/13:5024 halves:4480 shares:3104 behind:3104 pack/10:2720
+walk/a-function-with-a-loop-walks	56482	0	104832	the-top-level:49312 of_rows:17440 pack/2:5376 pack/13:5152 halves:4480 shares:3104 behind:3104 pack/10:2720
 walk/a-key-for-whose-map	27039	0	37280	reads:33280 the-top-level:2176 gives:1824
 walk/a-key-is-known-where-ways-meet	41461	0	159584	the-top-level:57536 three:22624 grows:22144 itself:16320 grouped:13824 turns:9056 owned:6624 sure:4128
 walk/a-key-more-and-a-loop	458148	0	42816	beside_it:10400 under_another_name:9472 in_the_loop:9248 in_an_outer_turn:5472 on_one_of_two_ways:4768 in_front:3456
@@ -66,10 +67,10 @@ walk/a-list-ends-before-its-loop	36693	0	153152	the-top-level:79232 some:10688 p
 walk/a-list-from-data-with-two-holders	36	0	4736	turns:4352 data:384
 walk/a-list-or-a-map	391	0	24800	the-top-level:13760 all:3648 tried:2976 set:2368 by:2048
 walk/a-list-that-begins-further-on	308968	0	54944	whole:14048 by_another:7712 steps_to:6784 a_queue:6112 under_other_names:5568 walked:5056 at_both_ends:4480 more_than_it_loses:4224
-walk/a-list-that-gets-shorter	53391	1	99680	the-top-level:22304 in_a_row:10208 by_a_function:7712 by_whom:5536 another_one:3008 written_again:2976 by_an_inner_loop:2912 pack/23:2848
+walk/a-list-that-gets-shorter	53391	1	101536	the-top-level:24160 in_a_row:10208 by_a_function:7712 by_whom:5536 another_one:3008 written_again:2976 by_an_inner_loop:2912 pack/23:2848
 walk/a-list-that-is-walked	56215	5	136832	ends_in_an_error:23072 written_to:17696 its_field_goes:17088 added_to:15712 the-top-level:13440 nobody_had_it:12672 odd_ones:7680 or_an_error:5440
 walk/a-loop-and-a-try-in-place	20970	0	73920	the-top-level:30848 ways:7424 keeps_the_last:5984 nested:4544 grows:4480 drops:3840 goes_on:3008 each_turn:2720
-walk/a-loop-that-counts	17660	1	47904	the-top-level:19168 caught:7968 makes:5632 shares:3168 ends_early:2208 kept:1600 pack/9:1568 written:1184
+walk/a-loop-that-counts	17660	1	48032	the-top-level:19296 caught:7968 makes:5632 shares:3168 ends_early:2208 kept:1600 pack/9:1568 written:1184
 walk/a-loop-that-writes-elsewhere	25560	0	69888	the-top-level:18368 among:9760 ways_out:4480 sets:3584 table:3104 captured:2528 its_own:2464 by_two:2400
 walk/a-map-gains-a-key	15538	1	221216	all_of:115104 the-top-level:14880 by_two_names:10656 after_a_lost_bet:10336 out_of_a_list:10048 many:8384 through_a_call:7872 with_a_method:7808
 walk/a-map-has-its-own-len	52863	0	93888	the-top-level:46368 in_a_loop:10976 known:5792 writes_behind:5184 makes_it_longer:5024 twice:4416 unknown:4352 puts_another:3424
@@ -94,7 +95,7 @@ walk/a-value-too-large-is-an-error	293570	0	56864	the-top-level:25824 in_a_field
 walk/a-way-aside-gives-it-back	1397	0	24896	work:15040 the-top-level:3584 sorted:3296 adds:1472 under:800 first:704
 walk/a-way-that-knows-the-answer	1272	0	58688	the-top-level:19392 words:9120 counts:5120 raises:3520 skip:3008 kinds:2848 caught_call:2528 told_by_itself:2464
 walk/an-item-from-the-end	42657	5	63584	the-top-level:31136 corners:6016 along:3328 shows:3040 by_two_names:2848 ends:2720 past_an_error:2528 at:2496
-walk/an-item-is-known	3318	0	117472	the-top-level:86624 rows:5536 asked:4320 adds:3776 longer:2848 sorted:2816 by_name:2624 from_behind:2016
+walk/an-item-is-known	3318	0	117888	the-top-level:87040 rows:5536 asked:4320 adds:3776 longer:2848 sorted:2816 by_name:2624 from_behind:2016
 walk/an-item-read-ahead	3545	0	93184	the-top-level:32992 times:13632 puts:8960 writes:8672 both:6144 popped:5760 calls:4800 of_one:4576
 walk/asked-on-one-way	218076	0	65376	the-top-level:29024 on_each_way_another:8768 in_a_call:6400 a_map:4512 a_list:4480 a_float:4480 an_int:3712 nothing:3552
 walk/asked-with-a-question-mark	4178	0	121984	all_ways:70496 the-top-level:6464 learned_again:5344 behind_either:4128 none_in_a_loop:3744 only_asked:3168 in_a_loop:3136 none_behind_a_way:2720
@@ -133,11 +134,12 @@ walk/ways-out-of-a-try	4457	0	96832	at_last:19744 deeper:15488 onward:12192 foun
 walk/what-a-call-in-place-leaves-behind	166852	1	65984	the-top-level:26752 walks:16512 apply:6656 f0:5824 pack/3:2464 pack/4:1920 pack/5:1792 pack/7:1696
 walk/what-a-call-in-place-was-lent	1415	0	37120	the-top-level:9792 two_deep:7808 in_a_loop:4928 goes_inside:2752 named:2016 goes:1920 pack/8:1856 pack/11:1728
 walk/what-a-call-is-given	321721	0	138624	called_back:11488 reads_after:9120 from_places:7808 many:7584 errors:6592 by_the_result:6336 two_ways:5696 made_for_it:5664
-walk/what-a-call-leaves	30683	1	176832	the-top-level:58656 wide:21696 pack/19:15136 catches:9184 called_once:7424 between:7040 finds:5824 pack/20:5344
+walk/what-a-call-leaves	30683	1	177344	the-top-level:58784 wide:21696 pack/19:15392 catches:9184 called_once:7552 between:7040 finds:5824 pack/20:5344
 walk/what-a-call-that-raises-leaves	22310	5	106112	work:69312 catches:8800 in_a_catch:8640 only_errors:5472 late:3712 deep:3296 next:2144 refuse:1664
 walk/what-a-called-function-raises	22264	1	70784	leaves:15424 lent:7616 through:6592 arguments:5536 too_deep:4896 ways_out:4768 in_place:4608 numbers:4096
 walk/what-a-captured-variable-gets	2042	0	60128	the-top-level:47584 notes:2400 linked:1792 goes:1664 next:1472 boxed:1472 was:1376 itself:1248
 walk/what-a-catch-finds	12090	0	157984	named:11616 nothing_to_take:8384 no_such_name:7456 a_method_that_raises:6720 a_name_of_nothing:6400 no_such_method:6400 taken_from:5824 no_map_to_write:5664
+walk/what-a-finally-for-all-has-changed	15375	0	19776	work:11296 the-top-level:2944 other_keys:2720 the_same_map:1824 text_for_a_number:992
 walk/what-a-head-asks-again	306857	1	13216	work:7808 once:4288 sum:1120
 walk/what-a-literal-made	564	0	124672	the-top-level:45888 by_turns:15296 changed:11936 behind_one_way:7872 many:7136 moves:5280 both:4704 behind_the_other:4352
 walk/what-a-map-has-under-a-text	46106	3	87008	the-top-level:19680 both:15520 grows:12704 counted:11840 tried:8224 itself:5280 groups:5248 asks:3488
@@ -155,6 +157,7 @@ walk/what-goes-as-another-comes	305	0	55040	the-top-level:24544 two_at_once:5152
 walk/what-goes-in-front-of-a-loop	96	0	51584	the-top-level:33024 below:6496 missed:6144 around:5920
 walk/what-goes-in-front-of-a-walk	715	0	60000	the-top-level:24352 into_a_field:9568 words:9056 emptied:6944 emptied_unread:5408 pack/8:3872 pack/2:800
 walk/what-grows-in-its-place	213610	0	63136	each_from_the_last:8960 shares:8608 gather:5152 items:4224 adds:3808 seen:3584 known:3232 unknown:2912
+walk/what-hangs-on-what-holds-itself	11649	0	95712	ties:26112 walks:25376 along:16000 grown:12224 tied:7488 part:4768 holds_itself:1664 pack/2:1248
 walk/what-is-expected-is-no-proof	3647	0	55168	the-top-level:32064 same:6624 total:2976 most:2816 other_texts:2720 same_lists:2656 same_texts:2656 crossed:2656
 walk/what-is-loaded-before-a-loop	1995	0	27040	the-top-level:20992 once:3392 empty:2656
 walk/what-is-looked-for-in-a-text	19440	2	100256	the-top-level:68192 apart:6880 edges:6112 shared:3040 pack/21:2528 escape:1504 where:1472 has:1280
