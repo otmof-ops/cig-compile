@@ -130,6 +130,8 @@
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};

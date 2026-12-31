@@ -66,6 +66,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   a file offset that is a multiple of 65,536, and cig maps its code from
   the program's own file, read and execute and never writable, and
   enters it from the VM ([decisions 0006 and 0007](decisions/0006-native-code-in-a-program.md)).
+  Beside it lies a section `pieces` with the hash of each 16 KiB of that
+  code, which cig's own `append2` makes: so on Linux a function's code is
+  read, checked and mapped when the function is first called (cig-script's
+  decision 0051).
   The same input gives the same bytes, which is what lets
   `cigcompile verify` hold a program's native code to its script.
 - **Stage `a`** programs carry `source` alone, and the tree-walker runs
@@ -794,7 +798,10 @@ as `[[bin]]` targets of the same crate, so `cargo build --release`
 produces both. `cig-runtime` is `cig` of the pinned version, linked
 the way cargo links it on this machine; a build that wants to ship
 cig-runtime beside cigcompile as a static Linux runtime builds it
-for the musl target, as the README says.
+for the musl target, as the README says. Such a one is what cig's own
+release is: it begins with cig's instructions (cig-script's decision
+0026), has its heap, its copies and its comparisons, and ends as cig
+does. What a program takes to start is the same with either.
 
 `cig-cherry` is a third `[[bin]]`, and it is not part of building a
 program: it is the code generator behind a command line, for cig to
