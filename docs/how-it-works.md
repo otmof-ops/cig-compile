@@ -438,7 +438,11 @@ at a read behind a block's end as well.
 `CIG_LOOKS=always` in the environment has the runtime of such a build, and of one with
 `--features count-values`, look for what nobody can ask for any more at every function that a
 program makes, and at all that it remembers for that. What this lets go of too early is read
-soon.
+soon. In a build that counts, every other program of objects that hold themselves
+(`DIFF_RINGS_RANDOM`) runs that way whatever the environment says. Nothing waits for a look
+then, so what machine code has more at a time is something that it keeps. The others run at the
+runtime's own pace, and may have as much more as may wait (cig-script's decision 0027). The
+suite says how many went each way.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

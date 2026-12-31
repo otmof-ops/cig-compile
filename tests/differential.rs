@@ -862,6 +862,7 @@ fn suite() {
     let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
     alive::knows_a_value_that_goes_too_late();
+    alive::knows_a_look_at_each_function(&tools.cig);
     alone::knows_a_call_that_is_made_again();
     // Whether scripts are left to warm themselves: where the warmed way
     // runs and this cig starts a compiler by itself on this system.
@@ -1495,8 +1496,9 @@ fn suite() {
         }
     }
     let on_the_fence = fenced::in_all(tally.passed + tally.failed.len());
-    if let Some((_, Some(wrong))) = &on_the_fence {
-        tally.failed.push(wrong.clone());
+    let counted = alive::summary();
+    for (_, wrong) in on_the_fence.iter().chain(&counted) {
+        tally.failed.extend(wrong.clone());
     }
     let cherry = if warmed == WarmedWay::Out {
         String::new()
@@ -1519,8 +1521,8 @@ fn suite() {
     if let Some((said, _)) = on_the_fence {
         println!("{said}");
     }
-    if let Some(line) = alive::summary() {
-        println!("{line}");
+    if let Some((said, _)) = counted {
+        println!("{said}");
     }
     if left.scripts > 0 {
         println!(
@@ -2745,6 +2747,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     }));
     // How many values a run had and left, in a build that counts them.
     let counts = alive::Counts::under(sb.path());
+    let pace = alive::Pace::of(&case.script);
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -2784,7 +2787,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                     c.arg("--").args(&step.args);
-                    counts.ask(&mut c);
+                    counts.ask(&mut c, pace);
                     outs.push(match other {
                         Some(Way::Warmed { by, start, .. }) => start(*by, &mut c),
                         Some(Way::Program(at)) if asked(at) => run_asked(&mut c, at),
@@ -2882,7 +2885,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 let of_the_bytecode = by_bytecode.iter().flatten().filter(|_| want == "vm");
                 let each = alive.iter().zip(of_the_bytecode);
                 let kept: Vec<String> = each
-                    .filter_map(|(its, bytecode)| alive::wrong(*its, *bytecode))
+                    .filter_map(|(its, bytecode)| alive::wrong(*its, *bytecode, pace))
                     .collect();
                 same &= kept.is_empty();
                 // The .out files are written with Unix paths (CigScript's own
