@@ -275,6 +275,7 @@ const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
 const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
 const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
+const HLP_NEW_FUNCTION: i32 = cig_native::layout::HELPERS_NEW_FUNCTION as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -320,6 +321,7 @@ const _: () = {
     assert!(HLP_BUILTIN == 176);
     assert!(HLP_AT_KEY == 184);
     assert!(HLP_MAKE_ROOM == 192);
+    assert!(HLP_NEW_FUNCTION == 200);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -1661,6 +1663,8 @@ struct Callees<'m> {
     own: BTreeSet<(u32, u32)>,
     /// How many variables each function captures.
     captures: Vec<u32>,
+    /// The functions that each one's `closure`s make values of.
+    children: Vec<Vec<u32>>,
     /// Which functions only raise ([`only_raises`]).
     raise: Vec<bool>,
     /// Which loops of each may walk a list itself.
@@ -1724,6 +1728,7 @@ impl<'m> Callees<'m> {
             reach: reach.clone(),
             own: BTreeSet::new(),
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
+            children: crate::often::children_of(functions),
             raise: functions.iter().map(|f| only_raises(f)).collect(),
             walks: crate::walked::Walks::of(functions),
             known: BTreeMap::new(),
@@ -2981,6 +2986,17 @@ fn compile_one(
             reach: &callees.reach,
             one: one.as_ref(),
             captures: &|func| callees.captures.get(func as usize).copied().unwrap_or(0),
+            child: &|pc, child| {
+                let (of, own) = match &one {
+                    Some(one) => (one.function_at(pc, func), one.own_child(pc, child)),
+                    None => (func, child),
+                };
+                callees
+                    .children
+                    .get(of as usize)?
+                    .get(own as usize)
+                    .copied()
+            },
             left_out: &checks_left_out(flow, &plan),
             types: &types,
             sites,
@@ -7906,8 +7922,10 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// that a register carries, and loads a body that has calls in place beside one. From
 /// interface 18 on a script's run leaves a body at any step, and counts on a way in at each
 /// loop that is machine code ([`Frames::is_left`]). And a builtin that looks at nothing but
-/// its arguments needs no frame ([`crate::alone`]).
-const _: () = assert!(cig_native::INTERFACE == 18);
+/// its arguments needs no frame ([`crate::alone`]). From interface 19 on the runtime makes a
+/// function out of what a body says that it captures, with no frame either
+/// ([`walk::captured_here`]).
+const _: () = assert!(cig_native::INTERFACE == 19);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -8305,6 +8323,10 @@ fn class_of_others(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr)
             if alone::call_where(f, d, |r| tag_of(ty(r)).is_some()).is_some() =>
         {
             quick(false, true)
+        }
+        // A function made with no frame, out of what it captures.
+        Op::CLOSURE if walk::captured_here(f, d, |r| flow.cells.contains(&r)).is_some() => {
+            Class::Alone { moves: false }
         }
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),

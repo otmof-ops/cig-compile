@@ -2304,7 +2304,8 @@ mod runs {
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
     use cig_native::{
-        ByKey, Came, Compare, Context, Host, Item, Lies, Mapped, Section, Stop, Tables,
+        ByKey, Came, Compare, Context, Host, Item, Laid, LaidDown, Lies, Mapped, Section, Stop,
+        Tables,
     };
     use cigscript::value::Value;
     use std::cell::RefCell;
@@ -2319,6 +2320,7 @@ mod runs {
     mod counted;
     mod entry_calls;
     mod finding;
+    mod functions;
     mod gaining;
     mod growing;
     mod items;
@@ -2460,6 +2462,10 @@ mod runs {
         held_at_clear: Vec<usize>,
         held_at_quick: Vec<usize>,
         held_at_builtin: Vec<usize>,
+        /// The functions it was asked to make, by their numbers, each with what the body laid
+        /// down for it, and what it gives, one a call. None when none is left.
+        function_calls: Vec<(u32, Vec<(u8, u64)>)>,
+        function_returns: Vec<Option<Value>>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2688,6 +2694,38 @@ mod runs {
         }
     }
 
+    /// The two words of a value, as they lie in a register's place.
+    fn laid_as(value: &Value) -> (u8, u64) {
+        use cig_native::value::{NULL, PAYLOAD, TAG};
+        let at = std::ptr::from_ref(value).cast::<u8>();
+        // SAFETY: a value is sixteen bytes. Its kind is the first. What it is lies in the last
+        // eight, and all of those are written for each kind that isn't null or a bool, which the
+        // tests here don't ask about.
+        unsafe {
+            match at.add(TAG).read() {
+                NULL => (NULL, 0),
+                kind => (kind, at.add(PAYLOAD).cast::<u64>().read()),
+            }
+        }
+    }
+
+    /// A function, as the runtime has them. (It's one of the tree-walker's, which needs no
+    /// program.)
+    fn a_function() -> Value {
+        use cigscript::interp::env::Scope;
+        use cigscript::syntax::{ast, span::Span};
+        use cigscript::value::{FnCode, Function};
+        let nothing = ast::Block {
+            stmts: Vec::new(),
+            span: Span::default(),
+            pending: ast::Pending::default(),
+        };
+        let code = FnCode::Block(std::rc::Rc::new(nothing));
+        let params = std::rc::Rc::from([]);
+        let it = Function::walked(None, &params, code, &Scope::root());
+        Value::Func(std::rc::Rc::new(it))
+    }
+
     impl Host for Recording {
         type Value = Value;
         fn stand(&mut self, ctx: &mut Context) {
@@ -2811,6 +2849,26 @@ mod runs {
             }
             *text = self.grown.remove(0);
             true
+        }
+        fn new_function(&mut self, which: u32, laid: LaidDown<'_, Value>) -> Option<Value> {
+            wreck_registers();
+            let laid = laid.each().map(|it| match it {
+                Laid::Value(value) => laid_as(value),
+                // The register's number, of the frame that the body runs on.
+                Laid::Shared(at) => {
+                    let (frame, _) = self.frame.expect("a frame");
+                    let from = at - frame as usize as u64;
+                    let r = from / cig_native::value::SIZE as u64;
+                    (cig_native::block::SHARED, r)
+                }
+            });
+            self.function_calls.push((which, laid.collect()));
+            self.held_at_builtin
+                .extend(self.watched.iter().map(holders));
+            match self.function_returns.is_empty() {
+                true => None,
+                false => self.function_returns.remove(0),
+            }
         }
         fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
             wreck_registers();

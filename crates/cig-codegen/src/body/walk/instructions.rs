@@ -378,6 +378,7 @@ impl Walk<'_> {
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
+            Op::CLOSURE => self.closure(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {

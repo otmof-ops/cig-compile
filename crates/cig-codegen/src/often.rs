@@ -481,7 +481,7 @@ fn names_given_out(f: &BcFunction, code: &[Option<DecodedInstr>]) -> Range<u32> 
 /// The children of each function of a module, by their numbers: the functions
 /// lie in the order the VM numbers them, each followed by its children and
 /// theirs.
-fn children_of(functions: &[&BcFunction]) -> Vec<Vec<u32>> {
+pub(crate) fn children_of(functions: &[&BcFunction]) -> Vec<Vec<u32>> {
     /// The number after the last function in `f`, which is number `func`.
     fn number(f: &BcFunction, func: u32, out: &mut Vec<Vec<u32>>) -> u32 {
         let at = func as usize;

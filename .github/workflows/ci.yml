@@ -494,6 +494,10 @@ jobs:
           DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
           DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 DIFF_GAINING_RANDOM=1:120 DIFF_RINGS_RANDOM=1:120 \
             cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
+          # And with a runtime that looks for what nobody can ask for any more at each function
+          # that a program makes, and at all of it: what goes too early is read here.
+          DIFF_FILTER=random/ DIFF_RINGS_RANDOM=1:60 DIFF_SHARED_RANDOM=1:40 DIFF_WRAPPED_RANDOM=1:40 CIG_LOOKS=always \
+            cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-looks.log
           # A filter that matched nothing would pass: count the programs that were compared.
           compared() { # LOG LEAST
             local n
@@ -503,6 +507,7 @@ jobs:
           }
           compared fenced-corpus.log 180
           compared fenced-random.log 440
+          compared fenced-looks.log 120
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.

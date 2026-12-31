@@ -45,6 +45,8 @@ mod compare;
 mod entries;
 mod exits;
 mod finding;
+mod functions;
+pub(super) use functions::captured_here;
 mod holders;
 mod instructions;
 mod joins;
@@ -147,6 +149,9 @@ pub(super) struct Given<'a> {
     pub(super) one: Option<&'a Spliced>,
     /// How many variables a function captures.
     pub(super) captures: &'a dyn Fn(u32) -> u32,
+    /// The function that the `closure` at a pc makes a value of, by its number among the
+    /// module's. It says it by a number of its own.
+    pub(super) child: &'a dyn Fn(u32, u32) -> Option<u32>,
     /// The instructions in front of a check's comparison that are left out.
     pub(super) left_out: &'a BTreeSet<u32>,
     /// What the type pass says, with what a profile or a declaration does.
@@ -312,6 +317,7 @@ struct Walk<'a> {
     compares_sig: Sig,
     /// Of who calls a builtin: which one, the tags, and the words of up to three values.
     builtin_sig: Sig,
+    function_sig: Sig,
     at_key_sig: Sig,
     room_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
@@ -459,6 +465,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
+    let takes = [ADDRESS, types::I32, types::I32, ADDRESS];
+    let function_sig = b.import_signature(Signature::new(&takes, &[ADDRESS]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
     let closure = b.declare_var(ADDRESS);
@@ -509,6 +517,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         repeated_sig,
         compares_sig,
         builtin_sig,
+        function_sig,
         at_key_sig,
         room_sig,
         goes_sig,

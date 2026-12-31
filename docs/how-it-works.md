@@ -435,6 +435,10 @@ program at the first touch of anything that was freed, so a turn that reads what
 let go of differs, and not only where the memory holds something else by then. Each block
 there ends where its last page does, and the page behind it is nobody's. So the program ends
 at a read behind a block's end as well.
+`CIG_LOOKS=always` in the environment has the runtime of such a build, and of one with
+`--features count-values`, look for what nobody can ask for any more at every function that a
+program makes, and at all that it remembers for that. What this lets go of too early is read
+soon.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 

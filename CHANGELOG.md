@@ -5,6 +5,14 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A function that a script makes on the way costs much less** (otmof-ops/cig-script#388;
+  decision 0036, section 10), like the one in `rows.filter(pack(r) => r.id == wanted.id)`, and
+  each function of an object that is made with its own. The runtime looked for what such a
+  function captures in a frame, and first stood up every call that machine code had made since
+  somebody last looked. Now machine code hands over what is captured, and no frame stands for it.
+  An object with two functions, made, used and let go of, takes 0.61 of the cycles, a function
+  over a map that one call gets 0.79, and Havlak of Are We Fast Yet 0.77. This needs a runtime of
+  `cig-native`'s interface 19.
 - **Records that are written one below the other are known by their keys** (decision 0032). Where
   the maps of more than four literals came together, a field was looked for in each place of the
   code by itself. Literals with the same keys count as one now, up to sixteen of them. `nbody` of
