@@ -182,8 +182,11 @@ pub(crate) struct Reach {
     /// The kinds of what each function returns.
     results: Vec<Kinds>,
     /// The literal that made the map which a field instruction looks into, by the
-    /// function it is in and its pc: where only one can have.
-    records: BTreeMap<(u32, u32), (u32, u32)>,
+    /// function it is in and its pc: where only one can have, or several with the same
+    /// keys, for all of which the first one stands.
+    records: Records,
+    /// For each literal that stands for others with the same keys: those.
+    alike: Alike,
     /// The keys of each literal in their order, by the function it is in and its pc.
     keys: BTreeMap<(u32, u32), Vec<String>>,
     /// The instructions that put a value into a map, by the function each is in and its
@@ -207,9 +210,23 @@ struct Puts {
 
 impl Reach {
     /// The literal that made the map which the field instruction at `pc` of `func`
-    /// looks into, as far as anybody can say, and nobody gives it a key more.
+    /// looks into, as far as anybody can say, and nobody gives it a key more. It may have
+    /// been another one with the same keys ([`Reach::alike`]).
     pub(crate) fn record(&self, func: u32, pc: u32) -> Option<(u32, u32)> {
         self.records.get(&(func, pc)).copied()
+    }
+
+    /// The other literals that the one at `at` stands for. Their maps have the same shape,
+    /// since that is made of the keys in their order.
+    pub(crate) fn alike(&self, at: (u32, u32)) -> &[(u32, u32)] {
+        self.alike.get(&at).map_or(&[], Vec::as_slice)
+    }
+
+    /// The literal that stands for the one at `at`: itself, mostly.
+    pub(crate) fn stands_for(&self, at: (u32, u32)) -> (u32, u32) {
+        let mut all = self.alike.iter();
+        all.find(|(_, others)| others.contains(&at))
+            .map_or(at, |(first, _)| *first)
     }
 
     /// Which of the values of the literal at `at` is under `name`.
@@ -288,6 +305,11 @@ impl Reach {
     /// known, or too many are.
     pub(crate) fn at(&self, func: u32, pc: u32) -> &[u32] {
         self.calls.get(&(func, pc)).map_or(&[], Vec::as_slice)
+    }
+
+    /// All that [`Reach::at`] says.
+    pub(crate) fn callees(&self) -> impl Iterator<Item = ((u32, u32), &[u32])> + '_ {
+        self.calls.iter().map(|(place, to)| (*place, to.as_slice()))
     }
 
     /// The calls by a name that the runtime has a method under, and that go to a function which
@@ -377,7 +399,7 @@ impl Reach {
             let each = (0..roads.arity(func)).map(|n| kinds(roads.parameter(func, n)));
             reach.parameters.push(each.collect());
         }
-        reach.records = roads.records();
+        (reach.records, reach.alike) = roads.records();
         let into = |(by, place, name): &((u32, u32), Place, Option<&str>)| {
             let held = roads.held.get(*place);
             let literal = |n: &u32| Some(roads.literals.get(*n as usize)?.0);
@@ -437,6 +459,11 @@ type Variable = (u32, u32);
 /// A map literal: the function and the pc of it, its keys in their order, and the place
 /// that its maps are in from the beginning.
 type Literal = ((u32, u32), Vec<String>, Place);
+
+/// The literal that each field instruction goes by ([`Reach::record`]).
+type Records = BTreeMap<(u32, u32), (u32, u32)>;
+/// The literals that one stands for ([`Reach::alike`]).
+type Alike = BTreeMap<(u32, u32), Vec<(u32, u32)>>;
 
 /// The place that nothing is ever in: what an instruction leaves that makes no
 /// function.
@@ -679,24 +706,41 @@ struct Roads<'f> {
 }
 
 impl<'f> Roads<'f> {
-    /// The one literal that made what each field instruction looks into. One whose maps
-    /// somebody gives a key that it hasn't got, or takes one from, is none: they have
+    /// The one literal that made what each field instruction looks into, or the first of
+    /// several with the same keys, and for each such first one the others. A literal whose
+    /// maps somebody gives a key that it hasn't got, or takes one from, is none: they have
     /// other shapes later.
-    fn records(&self) -> BTreeMap<(u32, u32), (u32, u32)> {
-        let has = |n: u32, name: &str| {
-            let literal = self.literals.get(n as usize);
-            literal.is_some_and(|(_, keys, _)| keys.iter().any(|key| key == name))
-        };
+    fn records(&self) -> (Records, Alike) {
         let grown = self.grown();
+        let mut same: BTreeMap<&[String], Vec<u32>> = BTreeMap::new();
+        for (n, (_, keys, _)) in (0u32..).zip(&self.literals) {
+            if !grown.contains(&n) {
+                same.entry(keys).or_default().push(n);
+            }
+        }
+        // Of too many each stands for itself.
+        let stands_for = |n: u32| {
+            let (_, keys, _) = self.literals.get(n as usize)?;
+            let all = same.get(keys.as_slice())?;
+            Some(if all.len() > MOST { n } else { *all.first()? })
+        };
         let one = |place: Place, name: &str| {
             let held = self.held.get(place).filter(|held| !held.any_map)?;
-            let [n] = held.records[..] else { return None };
-            let literal = self.literals.get(n as usize)?;
-            (!grown.contains(&n) && has(n, name)).then_some(literal.0)
+            let first = stands_for(*held.records.first()?)?;
+            let is_same = |n: &u32| !grown.contains(n) && stands_for(*n) == Some(first);
+            let (at, keys, _) = self.literals.get(first as usize)?;
+            let has = keys.iter().any(|key| key == name);
+            (has && held.records.iter().all(is_same)).then_some(*at)
         };
+        let at = |n: &u32| self.literals.get(*n as usize).map(|(at, ..)| *at);
+        let alike = same.values().filter(|all| (2..=MOST).contains(&all.len()));
+        let alike = alike.filter_map(|all| {
+            let (first, others) = all.split_first()?;
+            Some((at(first)?, others.iter().filter_map(at).collect()))
+        });
         let all = self.objects.iter();
-        all.filter_map(|(at, place, name)| Some((*at, one(*place, name)?)))
-            .collect()
+        let all = all.filter_map(|(at, place, name)| Some((*at, one(*place, name)?)));
+        (all.collect(), alike.collect())
     }
 
     /// The literals whose maps somebody gives a key that they haven't got, or takes one
@@ -1140,6 +1184,8 @@ impl<'f> Roads<'f> {
         // text it holds.
         let mut now: BTreeMap<u32, Place> = BTreeMap::new();
         let mut texts: BTreeMap<u32, &'f str> = BTreeMap::new();
+        // The `try`s that the code is in, and how many it has come to.
+        let (mut open, mut begun): (Vec<usize>, usize) = (Vec::new(), 0);
         // The registers that a function made so far has captured. Before that
         // they held other things, which it never sees.
         let mut shared: BTreeSet<u32> = BTreeSet::new();
@@ -1158,6 +1204,12 @@ impl<'f> Roads<'f> {
                 ways.ends.insert(block, std::mem::take(&mut now));
                 texts.clear();
                 block = d.pc;
+            }
+            open.retain(|at| ways.tries.get(*at).is_some_and(|tried| tried.to > d.pc));
+            while let Some(tried) = ways.tries.get_mut(begun).filter(|tried| tried.from <= d.pc) {
+                tried.begins = (block, now.clone());
+                open.push(begun);
+                begun += 1;
             }
             // What it reads that the block has not written lies where the ways to
             // the block come together.
@@ -1463,6 +1515,11 @@ impl<'f> Roads<'f> {
                 }
                 now.insert(r, place);
                 texts.remove(&r);
+                for at in &open {
+                    if let Some(tried) = ways.tries.get_mut(*at) {
+                        tried.writes.entry(r).or_default().push(place);
+                    }
+                }
             }
             if let (Op::LOADK, Some(Constant::Str(name))) = (d.op, f.constants.get(d.b_u as usize))
             {
@@ -1505,9 +1562,23 @@ impl<'f> Roads<'f> {
             for from in from {
                 let place = match from {
                     // Whatever somebody has coughed, or a map of the interpreter's.
-                    From::Error(caught) if caught == r => self.of_kind(Kinds::ANY),
-                    // An error may come from anywhere in what it handles.
-                    From::Error(_) => self.register(func, r),
+                    From::Try(_, caught) if caught == r => self.of_kind(Kinds::ANY),
+                    // An error may come from anywhere in what it handles: it finds what was
+                    // there where that begins, or was written since.
+                    From::Try(at, _) => {
+                        let Some(tried) = ways.tries.get_mut(at) else {
+                            continue;
+                        };
+                        let (block, held) = (tried.begins.0, tried.begins.1.get(&r).copied());
+                        for place in tried.writes.remove(&r).unwrap_or_default() {
+                            self.road(place, to);
+                        }
+                        match held {
+                            Some(place) => place,
+                            None => self.at_the_start_of(block, r, ways),
+                        }
+                    }
+                    From::Finally => self.register(func, r),
                     From::Block(block) => {
                         let written = ways.ends.get(&block).and_then(|now| now.get(&r));
                         match written.copied() {
@@ -1886,8 +1957,22 @@ fn named<'f>(f: &'f BcFunction, d: &DecodedInstr) -> &'f str {
 enum From {
     /// The end of the block that begins at this pc.
     Block(u32),
-    /// Somewhere inside a `try`: an error, which the interpreter puts into this register.
-    Error(u32),
+    /// Somewhere inside the `try` that is so many in [`Ways::tries`]: an error, which the
+    /// interpreter puts into this register.
+    Try(usize, u32),
+    /// Somewhere inside a `try` or its catch: whoever comes into its `finally`.
+    Finally,
+}
+
+/// What an error finds in the registers that was raised in a `try`.
+struct Tried {
+    /// The pcs that the `try` is from and to.
+    from: u32,
+    to: u32,
+    /// What was written since the block began that it begins in, and where that block is.
+    begins: (u32, BTreeMap<u32, Place>),
+    /// What it writes into each register.
+    writes: BTreeMap<u32, Vec<Place>>,
 }
 
 /// The ways through a function's code, and what the registers hold on them.
@@ -1902,11 +1987,15 @@ struct Ways {
     starts: BTreeMap<(u32, u32), Place>,
     /// The ones of those that no road leads to yet.
     left: Vec<(u32, u32)>,
+    /// Each `try` that has a catch, in the order that they begin in.
+    tries: Vec<Tried>,
 }
 
 impl Ways {
     fn of(part: Part<'_>) -> Ways {
-        let handlers: Vec<HandlerFlow> = part.f.handlers.iter().map(HandlerFlow::of).collect();
+        let handlers = part.f.handlers.iter().map(HandlerFlow::of);
+        let mut handlers: Vec<HandlerFlow> = handlers.collect();
+        handlers.sort_by_key(|h| (h.pc_start, std::cmp::Reverse(h.pc_end)));
         let code = part.code.iter().flatten();
         let code = code.map(|d| (d.pc, d.pc + d.width, flow::successors(d, &handlers)));
         let code: Vec<(u32, u32, Vec<u32>)> = code.collect();
@@ -1918,10 +2007,23 @@ impl Ways {
                 come_from.entry(*pc).or_default();
             }
         }
+        let mut tries = Vec::new();
         for h in &handlers {
-            let entries = [(h.handler_pc, h.catch_reg), (h.finally_pc, RESERVED_U32)];
-            for (pc, caught) in entries.into_iter().filter(|(pc, _)| *pc != RESERVED_U32) {
-                come_from.entry(pc).or_default().push(From::Error(caught));
+            if h.finally_pc != RESERVED_U32 {
+                come_from
+                    .entry(h.finally_pc)
+                    .or_default()
+                    .push(From::Finally);
+            }
+            if h.handler_pc != h.finally_pc {
+                let from = From::Try(tries.len(), h.catch_reg);
+                come_from.entry(h.handler_pc).or_default().push(from);
+                tries.push(Tried {
+                    from: h.pc_start,
+                    to: h.pc_end,
+                    begins: (0, BTreeMap::new()),
+                    writes: BTreeMap::new(),
+                });
             }
         }
         let mut block = 0;
@@ -1937,6 +2039,7 @@ impl Ways {
         }
         Ways {
             come_from,
+            tries,
             ..Ways::default()
         }
     }
@@ -2150,6 +2253,40 @@ mod tests {
     }
 
     #[test]
+    fn an_error_finds_what_was_there_where_its_try_began_and_what_that_wrote() {
+        // The place of `y` had a text and a list before.
+        let of = |inside: &str, behind: &str| {
+            format!(
+                "for i in 0..2 {{ stick a = \"a\"\n stick b = [a]\n x = b.len() }}\n  \
+                 roll y = 7\n  try {{ {inside} }} ashtray e {{ {behind} }}\n  snuff y"
+            )
+        };
+        for (inside, behind, kinds) in [
+            ("cough y", "x = 1", "i"),
+            ("y = null\n cough y", "x = 1", "ni"),
+            // In a `try` around it, and in one of its own.
+            (
+                "try { y = 1.5\n cough y } ashtray e { y = true\n cough y }",
+                "x = 1",
+                "bif",
+            ),
+            (
+                "try { y = 1.5\n cough y } ashtray e { x = 2 }\n cough y",
+                "x = 1",
+                "if",
+            ),
+            // In a loop, whose head it comes to again.
+            (
+                "for i in 0..3 { y = x < i\n if y { cough y } }",
+                "y = 1.5",
+                "bif",
+            ),
+        ] {
+            each_gives(&[(&of(inside, behind), "f(0)", kinds)]);
+        }
+    }
+
+    #[test]
     fn a_map_may_get_a_key_where_a_name_is_put_that_its_literal_has_not() {
         let own = "f({a: 1, b: 2})";
         let two = "f({a: 1})\nstick o = {b: 2}";
@@ -2187,6 +2324,12 @@ mod tests {
             ("snuff x.b", "f({a: 1, b: 2})", &["b: a b"]),
             ("x.b = 2", "f({a: 1, b: 2})", &["b: a b"]),
             ("snuff x.up(1)", "f({up: pack(n) => n + 1})", &["up: up"]),
+            // Of two literals with the same keys the first one stands for both.
+            (
+                "snuff x.b",
+                "f({a: 1, b: 2})\nf({a: 3, b: \"c\"})",
+                &["b: a b"],
+            ),
             // Out of a list, through another map, a variable and a result.
             ("snuff x[0].b", "f([{a: 1, b: 2}])", &["b: a b"]),
             ("snuff x.o.b", "f({o: {b: 2}})", &["o: o", "b: b"]),
@@ -2209,6 +2352,13 @@ mod tests {
         let none: &[&str] = &["b: ?"];
         each_looks_into(&[
             ("snuff x.b", "f({a: 1, b: 2})\nf({b: 2})", none),
+            // The same keys in another order, and one of two that gets a key more.
+            ("snuff x.b", "f({a: 1, b: 2})\nf({b: 2, a: 1})", none),
+            (
+                "snuff x.b",
+                "f({b: 1})\nroll o = {b: 2}\no.c = 3\nf(o)",
+                none,
+            ),
             ("snuff x.b", "f(json.parse(\"{}\"))", none),
             ("snuff x.b", "f({a: 1})", none),
             // Somebody gives it a key more, or takes one away.

@@ -70,6 +70,12 @@ impl Often {
         }
     }
 
+    /// Whom each call through a value may reach in the module of these functions.
+    /// Nothing is known where one does not decode.
+    pub(crate) fn reach_of(functions: &[&BcFunction]) -> Reach {
+        Read::reach(&Read::all(functions).unwrap_or_default())
+    }
+
     /// The functions that the call through a value at `pc` of function `func` may
     /// reach, as far as the program says. A profile says which it did.
     pub(crate) fn may_reach(&self, func: u32, pc: u32) -> &[u32] {
