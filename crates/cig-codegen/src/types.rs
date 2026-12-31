@@ -1760,7 +1760,7 @@ mod tests {
             let mut returned = 0;
             for value in &given {
                 let args = [value.clone()];
-                let Ok(got) = (builtin.func)(&mut interp, &args, Span::default()) else {
+                let Ok(got) = builtin.run(&mut interp, &args, Span::default()) else {
                     continue;
                 };
                 let is = match got {
