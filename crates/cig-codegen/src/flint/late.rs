@@ -28,6 +28,8 @@ use std::ops::Range;
 use super::early::early;
 use super::fold::{Constant, Folded};
 use super::live::Live;
+use super::one::one;
+use super::turns::at_their_ends;
 use super::ways::Ways;
 use crate::ir::{value, Block, End, Function, IntOp, Op, Said, Step, Type, Value};
 
@@ -54,6 +56,11 @@ struct Late<'a> {
     types: Vec<Type>,
     constants: Vec<Option<Constant>>,
     steps: Vec<Vec<Said>>,
+    /// What the step in hand needs ([`Late::find_needs`]).
+    needs: Vec<Value>,
+    /// What is still to be made: a value, the block it's needed in, and whether all that it
+    /// needs is made.
+    open: Vec<(Value, Block, bool)>,
 }
 
 /// Whether the step may be done anywhere behind what it uses.
@@ -65,6 +72,7 @@ fn moves(step: &Step) -> bool {
                 Op::Load(..)
                     | Op::Load16(..)
                     | Op::Load32(..)
+                    | Op::LoadBy(..)
                     | Op::SlotLoad(..)
                     | Op::IntOp(IntOp::Div | IntOp::Rem, ..)
             );
@@ -77,9 +85,11 @@ fn moves(step: &Step) -> bool {
 /// `idle` has the steps that are to be left out.
 pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
     let Folded {
-        mut f, constants, ..
+        mut f,
+        constants,
+        ways,
+        ..
     } = folded;
-    let ways = Ways::of(&f);
     let mut from = vec![(NONE, ways.order[0]); f.values()];
     for block in &ways.order {
         for at in f.steps_of(*block) {
@@ -101,6 +111,8 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         constants,
         steps: vec![Vec::new(); f.blocks()],
         ways,
+        needs: Vec::new(),
+        open: Vec::new(),
     };
     this.want_all();
     for n in 0..this.ways.order.len() {
@@ -113,36 +125,63 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         ways,
         ..
     } = this;
+    let there =
+        |block: &Block| ways.passes(ways.order[0], *block) && !steps[block.index()].is_empty();
+    let mut filled: Vec<Block> = f.filled().filter(there).collect();
+    // What a block takes is a variable's. The steps are numbered anew by this, so from here on
+    // what a block does is asked of `steps` alone.
+    let taken = super::taken::taken(&mut f, &ways, &mut steps);
+    let turned = at_their_ends(&mut f, &ways, &mut steps, &mut types, &mut filled);
+    let ways = match turned {
+        0 => ways,
+        _ => Ways::from(steps.len(), ways.order[0], |block, way| {
+            if let Some((Step::End(end), _)) = steps[block.index()].last() {
+                end.each_way(way);
+            }
+        }),
+    };
     let after: Vec<Block> = ways.order.iter().rev().copied().collect();
     // Of the steps that are left: one that is left out asks for nothing, and
     // writes nothing either.
-    let live = Live::of(
-        &f,
-        &after,
-        |block, way| f.each_way(block, way),
-        |block, step| steps[block.index()].iter().rev().for_each(|s| step(&s.0)),
-    );
-    let early = early(&f, &ways, live, &mut steps, &mut types);
+    let live_in = |f: &Function, steps: &[Vec<Said>]| {
+        let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
+            if let Some((Step::End(end), _)) = steps[block.index()].last() {
+                end.each_way(way);
+            }
+        };
+        Live::of(f, &after, each_way, |block, step| {
+            steps[block.index()].iter().rev().for_each(|s| step(&s.0));
+        })
+    };
+    let mut live = live_in(&f, &steps);
+    let is_cold = |block: Block| f.is_cold(block);
+    let copies = one(&ways, is_cold, f.variables(), &live, &mut steps);
+    if copies > 0 {
+        live = live_in(&f, &steps);
+    }
+    let had = steps.len();
+    let early = early(&f, &ways, &constants, live, &mut steps, &mut types);
+    filled.extend((f.blocks()..steps.len()).map(|_| f.add_block(true)));
     constants.resize(types.len(), None);
-    let filled: Vec<Block> = f.filled().collect();
     for ty in &types[f.values()..] {
         f.add_value(*ty);
     }
-    let there =
-        |block: &Block| ways.passes(ways.order[0], *block) && !steps[block.index()].is_empty();
-    let filled: Vec<Block> = filled.into_iter().filter(there).collect();
-    // Last, since it numbers the steps anew: what a block takes is a
-    // variable's.
-    let taken = super::taken::taken(&mut f, &ways, &mut steps);
     let blocks = filled
         .into_iter()
         .map(|block| (block, std::mem::take(&mut steps[block.index()])));
     f.fill_anew(blocks.collect());
+    let ways = match f.blocks() == had {
+        true => ways,
+        false => Ways::of(&f),
+    };
     Folded {
         f,
         constants,
+        ways,
         early,
         taken,
+        copies,
+        turned,
     }
 }
 
@@ -174,33 +213,41 @@ impl Late<'_> {
 
     /// The values a step needs before it: what it uses, and for a comparison
     /// that is made for it what that one does.
-    fn needs(&self, step: &Step) -> Vec<Value> {
-        let mut all = Vec::new();
+    fn each_need(&self, step: &Step, mut need: impl FnMut(Value)) {
         let asked = self.asked(step);
         match (step, asked) {
-            (Step::Op(Op::Select(_, x, y)), Some(_)) => all.extend([*x, *y]),
+            (Step::Op(Op::Select(_, x, y)), Some(_)) => [*x, *y].into_iter().for_each(&mut need),
             (_, Some(_)) => {}
-            _ => step.each_use(|v| all.push(v)),
+            _ => step.each_use(&mut need),
         }
         if let Some(question) = asked.and_then(|c| self.step(c)) {
-            question.each_use(|v| all.push(v));
+            question.each_use(need);
         }
-        all
+    }
+
+    /// The same, one after another in `needs`.
+    fn find_needs(&mut self, step: &Step) {
+        let mut needs = std::mem::take(&mut self.needs);
+        needs.clear();
+        self.each_need(step, |v| needs.push(v));
+        self.needs = needs;
     }
 
     // ----- where each is wanted ----------------------------------------------------
 
     /// From the last step to the first: each comes after all that use it.
     fn want_all(&mut self) {
+        let f = self.f;
         for n in (0..self.ways.order.len()).rev() {
             let block = self.ways.order[n];
-            for at in self.f.steps_of(block).rev() {
-                let (step, makes) = self.f.step(at);
+            for at in f.steps_of(block).rev() {
+                let (step, makes) = f.step(at);
                 let unused = makes.clone().all(|v| !self.used[v as usize]);
                 if self.idle[at] || (unused && step.only_makes()) {
                     continue;
                 }
-                for v in self.needs(step) {
+                self.find_needs(step);
+                for v in &self.needs {
                     self.used[v.index()] = true;
                 }
                 let place = match moves(step) {
@@ -209,9 +256,7 @@ impl Late<'_> {
                     true => self.wanted_in(block, makes),
                 };
                 if let Some(place) = place {
-                    self.needs(step)
-                        .into_iter()
-                        .for_each(|v| self.want(v, place));
+                    (0..self.needs.len()).for_each(|n| self.want(self.needs[n], place));
                 }
             }
         }
@@ -244,8 +289,10 @@ impl Late<'_> {
     // ----- making them ---------------------------------------------------------------
 
     fn block(&mut self, block: Block) {
-        for at in self.f.steps_of(block) {
-            let (step, makes) = self.f.step(at);
+        let (f, own) = (self.f, self.f.steps_of(block));
+        self.steps[block.index()].reserve(own.len());
+        for at in own {
+            let (step, makes) = f.step(at);
             if moves(step) {
                 if self.wanted[makes.start as usize] == Some(block) {
                     self.need(value(makes.start), block);
@@ -259,8 +306,9 @@ impl Late<'_> {
             {
                 continue;
             }
-            for v in self.needs(step) {
-                self.need(v, block);
+            self.find_needs(step);
+            for n in 0..self.needs.len() {
+                self.need(self.needs[n], block);
             }
             let step = self.over(step, block);
             self.steps[block.index()].push((step, makes));
@@ -287,7 +335,11 @@ impl Late<'_> {
     /// See to it that `v` is made on every way to the end of a block's steps
     /// so far.
     fn need(&mut self, v: Value, block: Block) {
-        let mut open = vec![(v, block, false)];
+        if !self.moves(v) {
+            return;
+        }
+        let mut open = std::mem::take(&mut self.open);
+        open.push((v, block, false));
         while let Some((v, block, ready)) = open.pop() {
             if !self.moves(v) || self.there(v, block).is_some() {
                 continue;
@@ -305,9 +357,9 @@ impl Late<'_> {
                 continue;
             }
             open.push((v, block, true));
-            let needs = self.needs(step).into_iter();
-            open.extend(needs.map(|v| (v, place, false)));
+            self.each_need(step, |v| open.push((v, place, false)));
         }
+        self.open = open;
     }
 
     /// Make the step that makes `v`, whose needs are met, in a block. A value

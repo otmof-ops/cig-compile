@@ -182,8 +182,11 @@ pub(crate) struct Reach {
     /// The kinds of what each function returns.
     results: Vec<Kinds>,
     /// The literal that made the map which a field instruction looks into, by the
-    /// function it is in and its pc: where only one can have.
-    records: BTreeMap<(u32, u32), (u32, u32)>,
+    /// function it is in and its pc: where only one can have, or several with the same
+    /// keys, for all of which the first one stands.
+    records: Records,
+    /// For each literal that stands for others with the same keys: those.
+    alike: Alike,
     /// The keys of each literal in their order, by the function it is in and its pc.
     keys: BTreeMap<(u32, u32), Vec<String>>,
     /// The instructions that put a value into a map, by the function each is in and its
@@ -207,9 +210,23 @@ struct Puts {
 
 impl Reach {
     /// The literal that made the map which the field instruction at `pc` of `func`
-    /// looks into, as far as anybody can say, and nobody gives it a key more.
+    /// looks into, as far as anybody can say, and nobody gives it a key more. It may have
+    /// been another one with the same keys ([`Reach::alike`]).
     pub(crate) fn record(&self, func: u32, pc: u32) -> Option<(u32, u32)> {
         self.records.get(&(func, pc)).copied()
+    }
+
+    /// The other literals that the one at `at` stands for. Their maps have the same shape,
+    /// since that is made of the keys in their order.
+    pub(crate) fn alike(&self, at: (u32, u32)) -> &[(u32, u32)] {
+        self.alike.get(&at).map_or(&[], Vec::as_slice)
+    }
+
+    /// The literal that stands for the one at `at`: itself, mostly.
+    pub(crate) fn stands_for(&self, at: (u32, u32)) -> (u32, u32) {
+        let mut all = self.alike.iter();
+        all.find(|(_, others)| others.contains(&at))
+            .map_or(at, |(first, _)| *first)
     }
 
     /// Which of the values of the literal at `at` is under `name`.
@@ -288,6 +305,11 @@ impl Reach {
     /// known, or too many are.
     pub(crate) fn at(&self, func: u32, pc: u32) -> &[u32] {
         self.calls.get(&(func, pc)).map_or(&[], Vec::as_slice)
+    }
+
+    /// All that [`Reach::at`] says.
+    pub(crate) fn callees(&self) -> impl Iterator<Item = ((u32, u32), &[u32])> + '_ {
+        self.calls.iter().map(|(place, to)| (*place, to.as_slice()))
     }
 
     /// The calls by a name that the runtime has a method under, and that go to a function which
@@ -377,7 +399,7 @@ impl Reach {
             let each = (0..roads.arity(func)).map(|n| kinds(roads.parameter(func, n)));
             reach.parameters.push(each.collect());
         }
-        reach.records = roads.records();
+        (reach.records, reach.alike) = roads.records();
         let into = |(by, place, name): &((u32, u32), Place, Option<&str>)| {
             let held = roads.held.get(*place);
             let literal = |n: &u32| Some(roads.literals.get(*n as usize)?.0);
@@ -437,6 +459,11 @@ type Variable = (u32, u32);
 /// A map literal: the function and the pc of it, its keys in their order, and the place
 /// that its maps are in from the beginning.
 type Literal = ((u32, u32), Vec<String>, Place);
+
+/// The literal that each field instruction goes by ([`Reach::record`]).
+type Records = BTreeMap<(u32, u32), (u32, u32)>;
+/// The literals that one stands for ([`Reach::alike`]).
+type Alike = BTreeMap<(u32, u32), Vec<(u32, u32)>>;
 
 /// The place that nothing is ever in: what an instruction leaves that makes no
 /// function.
@@ -609,6 +636,8 @@ struct Method<'f> {
     args: Vec<Place>,
     /// Where the result of a function goes that a map has under the name.
     result: Place,
+    /// The road of what the runtime's own method gives. It's laid where that may be called.
+    gives: (Place, Place),
 }
 
 struct Roads<'f> {
@@ -676,27 +705,47 @@ struct Roads<'f> {
     looks: BTreeMap<Place, Vec<Look<'f>>>,
     /// The calls of the runtime's methods.
     methods: Vec<Method<'f>>,
+    /// Those of them that may mean a function of a map's, or the method that maps have under the
+    /// name: what each is called on, the name, and the road of what the method gives.
+    or_the_method: Vec<(Place, &'f str, (Place, Place))>,
 }
 
 impl<'f> Roads<'f> {
-    /// The one literal that made what each field instruction looks into. One whose maps
-    /// somebody gives a key that it hasn't got, or takes one from, is none: they have
+    /// The one literal that made what each field instruction looks into, or the first of
+    /// several with the same keys, and for each such first one the others. A literal whose
+    /// maps somebody gives a key that it hasn't got, or takes one from, is none: they have
     /// other shapes later.
-    fn records(&self) -> BTreeMap<(u32, u32), (u32, u32)> {
-        let has = |n: u32, name: &str| {
-            let literal = self.literals.get(n as usize);
-            literal.is_some_and(|(_, keys, _)| keys.iter().any(|key| key == name))
-        };
+    fn records(&self) -> (Records, Alike) {
         let grown = self.grown();
+        let mut same: BTreeMap<&[String], Vec<u32>> = BTreeMap::new();
+        for (n, (_, keys, _)) in (0u32..).zip(&self.literals) {
+            if !grown.contains(&n) {
+                same.entry(keys).or_default().push(n);
+            }
+        }
+        // Of too many each stands for itself.
+        let stands_for = |n: u32| {
+            let (_, keys, _) = self.literals.get(n as usize)?;
+            let all = same.get(keys.as_slice())?;
+            Some(if all.len() > MOST { n } else { *all.first()? })
+        };
         let one = |place: Place, name: &str| {
             let held = self.held.get(place).filter(|held| !held.any_map)?;
-            let [n] = held.records[..] else { return None };
-            let literal = self.literals.get(n as usize)?;
-            (!grown.contains(&n) && has(n, name)).then_some(literal.0)
+            let first = stands_for(*held.records.first()?)?;
+            let is_same = |n: &u32| !grown.contains(n) && stands_for(*n) == Some(first);
+            let (at, keys, _) = self.literals.get(first as usize)?;
+            let has = keys.iter().any(|key| key == name);
+            (has && held.records.iter().all(is_same)).then_some(*at)
         };
+        let at = |n: &u32| self.literals.get(*n as usize).map(|(at, ..)| *at);
+        let alike = same.values().filter(|all| (2..=MOST).contains(&all.len()));
+        let alike = alike.filter_map(|all| {
+            let (first, others) = all.split_first()?;
+            Some((at(first)?, others.iter().filter_map(at).collect()))
+        });
         let all = self.objects.iter();
-        all.filter_map(|(at, place, name)| Some((*at, one(*place, name)?)))
-            .collect()
+        let all = all.filter_map(|(at, place, name)| Some((*at, one(*place, name)?)));
+        (all.collect(), alike.collect())
     }
 
     /// The literals whose maps somebody gives a key that they haven't got, or takes one
@@ -911,6 +960,7 @@ impl<'f> Roads<'f> {
             lists: Vec::new(),
             looks: BTreeMap::new(),
             methods: Vec::new(),
+            or_the_method: Vec::new(),
         };
         roads.road(items, out_of_one);
         roads.road(any_name, out_of_one);
@@ -1393,15 +1443,16 @@ impl<'f> Roads<'f> {
                     };
                     if is_method && !of.is_empty() {
                         of.remove(0);
-                        // Or a function's that a map has under the name.
-                        let result = self.from(&[]);
-                        gives = self.from(&[gives, result]);
+                        // The method's, or a function's that a map has under the name.
+                        let (of_the_method, result) = (gives, self.from(&[]));
+                        gives = self.from(&[result]);
                         self.methods.push(Method {
                             at: (func, d.pc),
                             name,
                             on,
                             args: of.clone(),
                             result,
+                            gives: (of_the_method, gives),
                         });
                         if ["remove", "clear", "set", "insert", "inc"].contains(&name) {
                             self.other_keys.push((on, None));
@@ -1632,13 +1683,32 @@ impl<'f> Roads<'f> {
     /// of too, a call of that method may be one of what is there: a function's, as any call of
     /// what is in a place. Each such call, with where that is that it's on, and where what it
     /// calls is.
+    ///
+    /// What the runtime's method gives comes back from such a call only if it may be meant:
+    /// where something else than a map comes to it, or a map that has no function there while maps
+    /// have such a method ([`Roads::maps_without_a_function`]). Else `p.sum()` of an object would
+    /// be a number of whatever kind, as a list's is, and a number is taken for a float. (Null has
+    /// no methods. It's there for the result of any function that may end without giving one.)
     fn names_of_both(&mut self) -> Vec<((u32, u32), Place, Place)> {
         let methods = std::mem::take(&mut self.methods);
         let keys = self.literals.iter().flat_map(|(_, keys, _)| keys);
         let put = self.puts.iter().filter_map(|(.., name)| *name);
         let put: BTreeSet<String> = put.map(str::to_string).chain(keys.cloned()).collect();
         let mut all = Vec::new();
-        for of in methods.into_iter().filter(|of| put.contains(of.name)) {
+        for of in methods {
+            if !put.contains(of.name) {
+                self.road(of.gives.0, of.gives.1);
+                continue;
+            }
+            if methods::a_map_has(of.name, of.args.len()) {
+                self.or_the_method.push((of.on, of.name, of.gives));
+            }
+            let hangs = self.hangs.entry(of.on).or_default();
+            hangs.push(Where {
+                is: Kinds::ANY.without(Kinds::MAP.or(Kinds::NULL)),
+                from: of.gives.0,
+                to: of.gives.1,
+            });
             let callee = self.field_of(of.on, of.name);
             self.objects.push((of.at, of.on, of.name));
             let (func, pc) = of.at;
@@ -1653,6 +1723,25 @@ impl<'f> Roads<'f> {
             all.push((of.at, of.on, callee));
         }
         all
+    }
+
+    /// The roads of what the runtime's methods give, for the calls of [`Roads::names_of_both`]
+    /// that a map comes to with no function under the name, or one that nobody knows the
+    /// literal of.
+    fn maps_without_a_function(&mut self) -> Vec<(Place, Place)> {
+        let is_there = |place: &Place| {
+            let held = self.held.get(*place);
+            held.is_some_and(|held| held.many || !held.few.is_empty())
+        };
+        let has_none = |(on, name, _): &(Place, &'f str, _)| {
+            let Some(on) = self.held.get(*on) else {
+                return true;
+            };
+            let mut fields = on.records.iter().map(|n| self.fields.get(&(*n, *name)));
+            on.any_map || !fields.all(|field| field.is_some_and(is_there))
+        };
+        let calls = self.or_the_method.iter().filter(|call| has_none(call));
+        calls.map(|(.., gives)| *gives).collect()
     }
 
     /// Let every function, and every kind, go where the roads lead.
@@ -1693,6 +1782,9 @@ impl<'f> Roads<'f> {
         }
         self.follow(on_their_way);
         let mut on_their_way = Vec::new();
+        for (from, to) in self.maps_without_a_function() {
+            self.road_now(from, to, &mut on_their_way);
+        }
         for (from, to) in self.unnamed_writes() {
             self.road_now(from, to, &mut on_their_way);
         }
@@ -2187,13 +2279,54 @@ mod tests {
         each(asks, "f([o])", None, &["contains: -"]);
         // With two arguments it's no method of the runtime's, whatever comes.
         each("snuff x.contains(1, 2)", "f(json.parse(\"1\"))", None, &[]);
-        // What comes back is the function's, or the method's where a text comes too.
-        let gives = |calls: &str| {
-            let two = "pull two(x) {\n  snuff 2\n}\nstick o = {contains: two}\n";
-            gives(&format!("{two}pull f(x) {{\n  {asks}\n}}\n{calls}\n"))
+    }
+
+    /// What comes back from such a call is what the function gives. The runtime's method has a
+    /// say only where it may be the one that is called: something else than a map comes, or a map
+    /// that may have no function there while maps have such a method.
+    #[test]
+    fn a_function_of_a_maps_says_alone_what_a_call_of_it_gives() {
+        let of = |asks: &str, calls: &str| {
+            let two = "pull two(x) {\n  snuff 2\n}\nstick o = {has: two, contains: two}\n";
+            gives(&format!("{two}pull f(x) {{\n  snuff {asks}\n}}\n{calls}\n"))
         };
-        assert_eq!(gives("f(o)"), "bi");
-        assert_eq!(gives("f(\"a\")"), "b");
+        // Both give a bool where the runtime has them. Texts and lists have the first one, and
+        // maps the second.
+        let (contains, has) = ("x.contains(1)", "x.has(1)");
+        assert_eq!(of(contains, "f(o)"), "i");
+        assert_eq!(of(contains, "f(\"a\")"), "b");
+        assert_eq!(of(contains, "f([1])"), "b");
+        assert_eq!(of(contains, "f(o)\nf(\"a\")"), "bi");
+        assert_eq!(of(contains, "f(o)\nf({a: 1})"), "i");
+        assert_eq!(of(has, "f(o)"), "i");
+        assert_eq!(of(has, "f({a: 1})"), "b");
+        assert_eq!(of(has, "f(o)\nf({a: 1})"), "bi");
+        // Null has no methods, so nobody means the runtime's.
+        assert_eq!(of(has, "f(o)\nf(null)"), "i");
+        // Nobody knows what this is.
+        for asks in [contains, has] {
+            let any = of(asks, "f(json.parse(\"1\"))");
+            assert!(any.contains(['?', 'b']), "{asks}: {any}");
+        }
+        // What is made from `{}` is a map from anywhere here: it may have none under the name.
+        let made = |name: &str| {
+            let new = format!("roll o = {{}}\n  o.{name} = pack() => 0.5\n  snuff o");
+            let asks = format!("pull f(x) {{\n  snuff x.{name}()\n}}");
+            gives(&format!("pull new() {{\n  {new}\n}}\n{asks}\nf(new())\n"))
+        };
+        assert_eq!(made("len"), "if");
+        assert_eq!(made("sum"), "f");
+        assert_eq!(made("max"), "f");
+        // An object's sum is what its function makes of its fields, and a list's a number.
+        let object = |x: &str| {
+            let sum = "self.sum = pack() => self.x + self.y";
+            let new = format!("roll self = {{}}\n  self.x = {x}\n  self.y = 2\n  {sum}");
+            let new = format!("pull new() {{\n  {new}\n  snuff self\n}}\n");
+            gives(&format!("{new}pull f() {{\n  snuff new().sum()\n}}\nf()\n"))
+        };
+        assert_eq!(object("1"), "i");
+        assert_eq!(object("0.5"), "f");
+        assert_eq!(of("x.sum()", "f([1])"), "if");
     }
 
     #[test]
@@ -2280,6 +2413,12 @@ mod tests {
             ("snuff x.b", "f({a: 1, b: 2})", &["b: a b"]),
             ("x.b = 2", "f({a: 1, b: 2})", &["b: a b"]),
             ("snuff x.up(1)", "f({up: pack(n) => n + 1})", &["up: up"]),
+            // Of two literals with the same keys the first one stands for both.
+            (
+                "snuff x.b",
+                "f({a: 1, b: 2})\nf({a: 3, b: \"c\"})",
+                &["b: a b"],
+            ),
             // Out of a list, through another map, a variable and a result.
             ("snuff x[0].b", "f([{a: 1, b: 2}])", &["b: a b"]),
             ("snuff x.o.b", "f({o: {b: 2}})", &["o: o", "b: b"]),
@@ -2302,6 +2441,13 @@ mod tests {
         let none: &[&str] = &["b: ?"];
         each_looks_into(&[
             ("snuff x.b", "f({a: 1, b: 2})\nf({b: 2})", none),
+            // The same keys in another order, and one of two that gets a key more.
+            ("snuff x.b", "f({a: 1, b: 2})\nf({b: 2, a: 1})", none),
+            (
+                "snuff x.b",
+                "f({b: 1})\nroll o = {b: 2}\no.c = 3\nf(o)",
+                none,
+            ),
             ("snuff x.b", "f(json.parse(\"{}\"))", none),
             ("snuff x.b", "f({a: 1})", none),
             // Somebody gives it a key more, or takes one away.
