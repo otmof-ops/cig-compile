@@ -136,7 +136,9 @@ fn is_left_alone<'a>(turn: impl Iterator<Item = &'a DecodedInstr>, a: u32) -> bo
 /// call may be.
 fn forget(has: &mut Known, d: &DecodedInstr) {
     let its = types::writes(d);
-    has.retain(|r, _| its.above.is_none_or(|above| *r < above));
+    if let Some(above) = its.above {
+        has.retain(|r, _| *r < above);
+    }
     for (r, _) in its.regs {
         has.remove(&r);
     }

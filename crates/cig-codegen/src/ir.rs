@@ -585,16 +585,27 @@ impl Function {
         more.sort_by_key(|(at, _)| *at);
         let room = self.steps.len() + more.len() - gone.len();
         let old = std::mem::replace(&mut self.steps, Vec::with_capacity(room));
+        let (mut old, mut at) = (old.into_iter(), 0);
         let (mut gone, mut more) = (gone.into_iter().peekable(), more.into_iter().peekable());
-        for (at, said) in old.into_iter().enumerate() {
+        // From one change to the next all go over as they are.
+        loop {
+            let next = match (more.peek(), gone.peek()) {
+                (Some((to, _)), Some(out)) => *to.min(out),
+                (Some((to, _)), None) => *to,
+                (None, Some(out)) => *out,
+                (None, None) => break,
+            };
+            self.steps.extend(old.by_ref().take(next - at));
+            at = next;
             while let Some((_, said)) = more.next_if(|(to, _)| *to == at) {
                 self.steps.push(said);
             }
-            if gone.next_if_eq(&at).is_none() {
-                self.steps.push(said);
+            if gone.next_if_eq(&at).is_some() {
+                old.next();
+                at += 1;
             }
         }
-        self.steps.extend(more.map(|(_, said)| said));
+        self.steps.extend(old);
         self.blocks.iter_mut().for_each(|block| block.steps = 0..0);
         let mut filling = None;
         for (at, (step, _)) in self.steps.iter().enumerate() {
@@ -772,9 +783,18 @@ impl Builder {
         self.f
     }
 
+    /// There will be about so many steps. Room that nobody comes to costs nothing.
+    pub fn expects(&mut self, steps: usize) {
+        self.f.steps.reserve(steps);
+        self.f.values.reserve(steps);
+    }
+
     fn say(&mut self, step: Step, makes: &[Type]) -> u32 {
         let first = self.f.values.len() as u32;
-        self.f.values.extend(makes);
+        // Most make one or none, for which a copy of a slice is much.
+        for ty in makes {
+            self.f.values.push(*ty);
+        }
         let makes = first..self.f.values.len() as u32;
         self.f.steps.push((step, makes));
         first

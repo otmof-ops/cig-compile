@@ -52,16 +52,21 @@ So six at a time take about what one took. cigcompile, which a person waits for,
 - **What the next reader of a register has seen in it.** Wherever ways meet, the code was looked through from there on, for each register. That takes more the longer a function is: a third of the instructions in one everyday script. A table of a function's readers says it now (`walk::Next`).
 - **The ways out of a first walk** ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), "a loop begins with empty places"). Where a turn leaves something in its frame after all, the function is walked again. So the first walk ends before its ways out then, which are a third of the steps.
 
-And the passes over liveness, types and definitions ask for a row of memory once, and not at each instruction.
+- **What registers hold in front of loops, and what a call in place has to find in the frame:** once for each walk of a function.
+- **What only the other way of making a body needs,** which functions that are walked don't take: its liveness, and what it has no form for.
 
-The machine code is the same, byte for byte. Both sides as quick builds, one function at a time:
+**What was asked for in many pieces comes in one.** The passes over liveness, types and definitions ask for a row of memory once, and not at each instruction. The back end had a `Vec` for the ways into each block, one for what each block needs of the ones before it, and one for the uses of each value. Most of these hold one thing or two. To ask for them, let them grow and give them back took longer than what was done with them. Now all of a kind lie in one piece of memory (`flint/lists.rs`). Steps that are put in or taken out let the others move in whole stretches. And whose lives meet, which decides who may share a register in a loop, is worked out for the variables that a loop wants registers for, and no more for all of them.
 
-| | instructions | cycles |
-|---|---:|---:|
-| what 13 everyday scripts ask for in their first run, the mean | 0.80 | 0.88 |
-| the least and the most of them | 0.62, 0.92 | 0.78, 0.95 |
-| the same of five of Are We Fast Yet: Json, CD, Havlak, Towers, NBody | 0.84 | 0.88 |
-| `orchestrate.cig`, with six | 0.72 | 0.84 |
+The machine code is the same, byte for byte. Both sides as they ship, but not trained ([0051](0051-a-release-of-the-compiler-is-built-from-a-profile-of-its-work.md)), beside the commit before all of this. The later side also has the pass of [0050](0050-a-question-that-only-chooses-is-no-jump.md), which is work of its own. Instructions and cycles are those of one thread, the cycles with the kernel's; the clock is with the threads that a run asks for:
+
+| | instructions | cycles | clock |
+|---|---:|---:|---:|
+| what 13 everyday scripts ask for in their first run, the mean | 0.75 | 0.85 | 0.88 |
+| the least and the most of them | 0.58, 0.83 | 0.74, 0.93 | 0.79, 1.08 |
+| the same of five of Are We Fast Yet: Json, CD, Havlak, Towers, NBody | 0.78 | 0.85 | 0.85 |
+| `orchestrate.cig` with six threads, 1.70 to 1.39 s | 0.68 | 0.80 | 0.82 |
+
+The machine had other work, and the clock of one question moves by a tenth there. (An Intel Core Ultra 7 255H, medians of nine runs, five for the ports and the large script.)
 
 ## What it gives
 

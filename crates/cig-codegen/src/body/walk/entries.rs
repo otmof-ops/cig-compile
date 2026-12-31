@@ -329,7 +329,7 @@ impl Walk<'_> {
     /// Whether anybody reads register `r` from `pc` on, before it is written. One that may
     /// carry a cell is always read ([`Walk::is_shared`]).
     pub(super) fn is_live(&self, pc: u32, r: u32) -> bool {
-        let is_read = self.g.live.before(pc, r) || self.due.contains(&(pc, r));
+        let is_read = self.g.live.before(pc, r) || self.due.has(pc, r);
         r < self.g.flow.reg_count && (is_read || self.is_shared(r))
     }
 

@@ -42,6 +42,7 @@ mod fold;
 mod known;
 mod late;
 mod later;
+mod lists;
 mod live;
 mod loops;
 mod one;
@@ -245,7 +246,7 @@ pub(crate) fn shown(f: &Function, arch: Arch) -> String {
         Arch::Aarch64 => &a64::emit::MACHINE,
     };
     let regions = loops::Regions::of(&folded.f, &known, machine);
-    let lives = known.lives(&folded.f);
+    let lives = known.lives(&folded.f, |_| true);
     let mut out = String::new();
     for block in &known.order {
         let cold = if folded.f.is_cold(*block) {

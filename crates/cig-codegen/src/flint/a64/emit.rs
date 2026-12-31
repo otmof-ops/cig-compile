@@ -1230,7 +1230,7 @@ impl Making<'_> {
     /// a one comes to a register, or, where there is none left, to a home that
     /// nothing else has.
     fn settle(&mut self, to: Block) -> Result<State, Defect> {
-        let needs = self.known.needs[to.index()].clone();
+        let needs = self.known.needs[to.index()].to_vec();
         let mut state = State {
             free: self.state.free.clone(),
             ..State::default()

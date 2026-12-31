@@ -59,6 +59,7 @@ mod runtime;
 mod values;
 mod walks;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::called::Door;
@@ -154,6 +155,10 @@ pub(super) struct Given<'a> {
     pub(super) sites: &'a Sites,
     /// The same, by whoever reads a register next.
     pub(super) next: &'a Next,
+    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]), and what
+    /// a call in place has to find ([`Due`]): worked out by the first walk that asks.
+    pub(super) loaded: &'a OnceCell<BTreeMap<u32, loaded::Known>>,
+    pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
 }
@@ -340,8 +345,6 @@ struct Walk<'a> {
     /// The texts of the program that are read where the function begins, by their numbers
     /// among its constants ([`Walk::read_texts`]).
     read: BTreeMap<u32, Value>,
-    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]).
-    loaded: Option<BTreeMap<u32, loaded::Known>>,
     /// The byte that a text of one character is, by the number of the text's value: of each
     /// that was read out of another by its place, and whether it's a byte for certain.
     /// [`NO_BYTE`] of one that takes more.
@@ -376,7 +379,7 @@ struct Walk<'a> {
     shapes: BTreeMap<(u32, u32), Variable>,
     /// The registers whose values a call in place was lent, and that its frame has to
     /// have where the bytecode goes on at a pc: read there, though no instruction does.
-    due: BTreeSet<(u32, u32)>,
+    due: &'a Due,
     /// What went wrong where nobody could say so.
     broken: Option<String>,
     /// For each register that carries a cell and is read or written here: where the cell's
@@ -545,7 +548,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         others: BTreeMap::new(),
         texts: BTreeMap::new(),
         read: BTreeMap::new(),
-        loaded: None,
         letters: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
@@ -557,7 +559,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         ever,
         written: BTreeSet::new(),
         shapes: BTreeMap::new(),
-        due: due(g),
+        due: g.due.get_or_init(|| due(g)),
         broken: None,
         own_cells: BTreeMap::new(),
         growing: growing(g, &loops),
@@ -614,21 +616,57 @@ fn about_to_be_called(g: &Given<'_>, one: &Spliced, d: &DecodedInstr) -> Option<
 /// The registers that a frame of a call in place wants something of, though no
 /// instruction reads it, each with the pcs where that is: what the call was lent, and
 /// the function itself that is called, in the register below its first.
-fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
-    let mut all = BTreeSet::new();
-    let Some(one) = g.one else { return all };
+#[derive(Default)]
+pub(super) struct Due {
+    /// How many words a pc has: a bit for each register.
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Due {
+    fn at(&self, pc: u32, r: u32) -> usize {
+        pc as usize * self.words + r as usize / 64
+    }
+
+    fn has(&self, pc: u32, r: u32) -> bool {
+        let word = self.bits.get(self.at(pc, r));
+        (r as usize) < self.words * 64 && word.is_some_and(|word| word >> (r % 64) & 1 != 0)
+    }
+
+    /// Whether it wasn't there.
+    fn put(&mut self, pc: u32, r: u32) -> bool {
+        let is_new = !self.has(pc, r);
+        let at = self.at(pc, r);
+        self.bits[at] |= 1 << (r % 64);
+        is_new
+    }
+}
+
+/// What is due in the function that is walked.
+fn due(g: &Given<'_>) -> Due {
+    let Some(one) = g.one else {
+        return Due::default();
+    };
+    let mut open: Vec<(u32, u32)> = Vec::new();
     for d in g.code.iter().flatten() {
         let lent = || one.due(d.pc).iter().chain(one.framed(d.pc));
-        all.extend(lent().map(|lent| (d.pc, lent.from)));
+        open.extend(lent().map(|lent| (d.pc, lent.from)));
         // What a builtin reads that has the rest of a walk.
-        all.extend(one.wants(d.pc).iter().map(|r| (d.pc, *r)));
+        open.extend(one.wants(d.pc).iter().map(|r| (d.pc, *r)));
         // Whoever runs the instruction instead reads them.
-        all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
+        open.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
         let functions = one.functions_around(d.pc);
         let functions = functions.chain(about_to_be_called(g, one, d));
         let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
-        all.extend(there.map(|r| (d.pc, r)));
+        open.extend(there.map(|r| (d.pc, r)));
     }
+    let most = open.iter().map(|(_, r)| *r).max().unwrap_or(0);
+    let words = most as usize / 64 + 1;
+    let mut all = Due {
+        words,
+        bits: vec![0; words * g.code.len()],
+    };
+    open.retain(|(pc, r)| all.put(*pc, *r));
     // Each has to be there from where it is written on.
     let mut from: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (pc, ways) in &g.flow.succs {
@@ -636,7 +674,6 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
             from.entry(*to).or_default().push(*pc);
         }
     }
-    let mut open: Vec<(u32, u32)> = all.iter().copied().collect();
     while let Some((pc, r)) = open.pop() {
         for before in from.get(&pc).into_iter().flatten() {
             let Some(d) = g.code.get(*before as usize).and_then(Option::as_ref) else {
@@ -645,7 +682,7 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
             let its = typed::writes(d);
             let is_written =
                 its.regs.iter().any(|(w, _)| *w == r) || its.above.is_some_and(|above| r >= above);
-            if !is_written && !g.live.before(*before, r) && all.insert((*before, r)) {
+            if !is_written && !g.live.before(*before, r) && all.put(*before, r) {
                 open.push((*before, r));
             }
         }

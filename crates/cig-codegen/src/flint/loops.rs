@@ -30,7 +30,10 @@
 //! **Which registers there are** is each machine's to say ([`Machine`]), and
 //! nothing else here is any machine's.
 
-use super::known::Known;
+use std::ops::Range;
+
+use super::known::{Known, Meets};
+use super::lists::Lists;
 use crate::ir::{Block, Function, Op, Step, Type, Variable};
 
 /// A register of either kind by one number, which is its back end's: the
@@ -132,6 +135,8 @@ pub(super) struct Regions {
 /// asked for at one place.
 struct Shared {
     all: Vec<Variable>,
+    /// Whom they meet.
+    meets: Meets,
     /// What they weigh together.
     weight: u32,
     float: bool,
@@ -139,6 +144,27 @@ struct Shared {
     over_a_call: bool,
     /// The one of it shares with nobody.
     alone: bool,
+}
+
+/// How often the steps of each block read and write each variable.
+struct Touches {
+    of: Vec<Range<usize>>,
+    all: Vec<(Variable, u32)>,
+}
+
+impl Touches {
+    fn of(&self, block: Block) -> &[(Variable, u32)] {
+        &self.all[self.of[block.index()].clone()]
+    }
+}
+
+/// What a loop wants registers for.
+struct Wants {
+    /// The variables, each with how much it's used, the most used first.
+    wanted: Vec<(Variable, u32)>,
+    /// Whether a call is made in every turn, and whether one is made now and then.
+    in_every_turn: bool,
+    now_and_then: bool,
 }
 
 /// A loop: the region its own blocks are.
@@ -184,9 +210,10 @@ impl Regions {
             depth: 0,
             blocks: Vec::new(),
         }];
+        let mut circles = Circles::of(known);
         let mut open = vec![(known.order.clone(), 0)];
         while let Some((blocks, around)) = open.pop() {
-            for one in circles(f, known, &blocks) {
+            for one in circles.among(&blocks) {
                 let region = loops.len();
                 one.iter().for_each(|block| of[block.index()] = region);
                 // Without the block that is laid out first none of its own
@@ -238,21 +265,21 @@ impl Regions {
         machine: &Machine,
         shared: bool,
     ) {
-        // Whose lives meet is asked where a loop is, and reckoned for those
-        // functions alone.
-        let lives = (loops.len() > 1).then(|| known.lives(f));
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
-        let mut touches: Vec<Vec<(Variable, u32)>> = vec![Vec::new(); f.blocks()];
+        let mut touches = Touches {
+            of: vec![0..0; f.blocks()],
+            all: Vec::new(),
+        };
         let mut calls = vec![false; f.blocks()];
         for block in &known.order {
-            let own = &mut touches[block.index()];
+            let from = touches.all.len();
             for at in f.steps_of(*block).filter(|at| !known.idle[*at]) {
                 match f.step(at).0 {
                     Step::Read(var) | Step::Write(var, _) => {
-                        match own.iter_mut().find(|(x, _)| x == var) {
+                        match touches.all[from..].iter_mut().find(|(x, _)| x == var) {
                             Some((_, n)) => *n += 1,
-                            None => own.push((*var, 1)),
+                            None => touches.all.push((*var, 1)),
                         }
                     }
                     Step::Op(Op::CallAt(sig, ..)) => {
@@ -265,13 +292,16 @@ impl Regions {
                     _ => {}
                 }
             }
+            touches.of[block.index()] = from..touches.all.len();
         }
 
         let mut order: Vec<usize> = (1..loops.len()).collect();
         order.sort_by_key(|n| std::cmp::Reverse(loops[*n].depth));
+        let mut wants: Vec<Wants> = Vec::with_capacity(order.len());
+        let mut asked = vec![false; f.variables().len()];
         let mut weight = vec![0u32; f.variables().len()];
-        for region in order {
-            let own = &loops[region];
+        for region in &order {
+            let own = &loops[*region];
             weight.fill(0);
             let (mut in_every_turn, mut now_and_then) = (false, false);
             for block in &own.blocks {
@@ -283,16 +313,32 @@ impl Regions {
                 in_every_turn |= calls[n];
                 let deeper = loops[self.of[n]].depth - own.depth;
                 let turns = TURNS.pow(deeper.min(4));
-                for (var, count) in &touches[n] {
+                for (var, count) in touches.of(*block) {
                     weight[var.index()] += count * turns;
                 }
             }
-            let mut wanted: Vec<Variable> = (0..weight.len() as u32)
-                .map(crate::ir::variable)
-                .filter(|var| weight[var.index()] > 1)
+            let all = (0u32..).map(crate::ir::variable).zip(&weight);
+            let mut wanted: Vec<(Variable, u32)> = all
+                .map(|(var, weight)| (var, *weight))
+                .filter(|(_, weight)| *weight > 1)
                 .collect();
-            wanted.sort_by_key(|var| std::cmp::Reverse(weight[var.index()]));
+            wanted.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+            wanted.iter().for_each(|(var, _)| asked[var.index()] = true);
+            wants.push(Wants {
+                wanted,
+                in_every_turn,
+                now_and_then,
+            });
+        }
 
+        // Whose lives meet is asked of those alone, and where a loop is.
+        let lives = (loops.len() > 1).then(|| known.lives(f, |var| asked[var.index()]));
+        for (region, wants) in order.into_iter().zip(wants) {
+            let Wants {
+                wanted,
+                in_every_turn,
+                now_and_then,
+            } = wants;
             // Variables whose lives never meet share a register: each joins
             // the first set whose members it meets none of, the most used
             // first, and a set weighs what its members do together. One that
@@ -300,7 +346,7 @@ impl Regions {
             // everywhere, and shares with none.
             let lives = lives.as_ref().expect("reckoned where a loop is");
             let mut sets: Vec<Shared> = Vec::new();
-            for var in wanted {
+            for (var, weight) in wanted {
                 let float = f.variables()[var.index()] == Type::F64;
                 let over_a_call = lives.over_a_call(var);
                 let alone = known.steady[var.index()];
@@ -314,21 +360,25 @@ impl Regions {
                         && !set.alone
                         && set.float == float
                         && set.over_a_call == over_a_call
-                        && set.all.iter().all(|other| !lives.meet(*other, var))
+                        && !set.meets.any(lives, var)
                 };
-                match sets.iter_mut().find(|set| fits(set)) {
-                    Some(set) => {
-                        set.all.push(var);
-                        set.weight += weight[var.index()];
+                let set = match sets.iter().position(fits) {
+                    Some(set) => &mut sets[set],
+                    None => {
+                        sets.push(Shared {
+                            all: Vec::new(),
+                            meets: Meets::default(),
+                            weight: 0,
+                            float,
+                            over_a_call,
+                            alone,
+                        });
+                        sets.last_mut().expect("just put there")
                     }
-                    None => sets.push(Shared {
-                        all: vec![var],
-                        weight: weight[var.index()],
-                        float,
-                        over_a_call,
-                        alone,
-                    }),
-                }
+                };
+                set.all.push(var);
+                set.meets.add(lives, var);
+                set.weight += weight;
             }
             sets.sort_by_key(|set| std::cmp::Reverse(set.weight));
 
@@ -421,7 +471,7 @@ impl Regions {
         known: &Known,
         loops: &[Loop],
         machine: &Machine,
-        touches: &[Vec<(Variable, u32)>],
+        touches: &Touches,
     ) {
         let Some(first) = known.order.first() else {
             return;
@@ -435,7 +485,7 @@ impl Regions {
             .iter()
             .filter(|block| self.of[block.index()] == 0);
         for block in own.filter(|block| !f.is_cold(**block)) {
-            for (var, _) in &touches[block.index()] {
+            for (var, _) in touches.of(*block) {
                 blocks[var.index()] += 1;
             }
         }
@@ -554,70 +604,103 @@ impl Regions {
     }
 }
 
-/// The sets of these blocks that all reach each other by ways among these
-/// blocks, one block alone only where it goes on in itself (Tarjan).
-fn circles(f: &Function, known: &Known, blocks: &[Block]) -> Vec<Vec<Block>> {
+/// Finds the sets of blocks that all reach each other by ways among them, one block alone only
+/// where it goes on in itself (Tarjan).
+struct Circles<'a> {
+    /// Where each block goes on.
+    ways: &'a Lists<Block>,
+    /// For each block in which order it was come to, or `NEW`, and the least of those that it leads
+    /// back to.
+    number: Vec<u32>,
+    low: Vec<u32>,
+    /// Whether it's one of the blocks that are asked about, and whether its set isn't whole yet.
+    inside: Vec<bool>,
+    waits: Vec<bool>,
+}
+
+impl Circles<'_> {
     const NEW: u32 = u32::MAX;
-    let mut number = vec![0; f.blocks()];
-    let mut inside = vec![false; f.blocks()];
-    for block in blocks {
-        number[block.index()] = NEW;
-        inside[block.index()] = true;
-    }
-    let ways = |block: Block| {
-        let mut to = Vec::new();
-        known.each_way(f, block, |way| to.push(way));
-        to
-    };
-    let (mut next, mut low, mut found) = (0, vec![0; f.blocks()], Vec::new());
-    let (mut stack, mut waits) = (Vec::new(), vec![false; f.blocks()]);
-    for start in blocks {
-        if number[start.index()] != NEW {
-            continue;
+
+    fn of(known: &Known) -> Circles<'_> {
+        let blocks = known.ways.len();
+        Circles {
+            ways: &known.ways,
+            number: vec![0; blocks],
+            low: vec![0; blocks],
+            inside: vec![false; blocks],
+            waits: vec![false; blocks],
         }
-        let mut open: Vec<(Block, Vec<Block>)> = Vec::new();
-        let mut enter = Some(*start);
-        loop {
-            if let Some(block) = enter.take() {
-                number[block.index()] = next;
-                low[block.index()] = next;
-                next += 1;
-                stack.push(block);
-                waits[block.index()] = true;
-                open.push((block, ways(block)));
-            }
-            let Some((block, left)) = open.last_mut() else {
-                break;
-            };
-            let n = block.index();
-            if let Some(to) = left.pop() {
-                let t = to.index();
-                if !inside[t] {
-                    continue;
-                }
-                if number[t] == NEW {
-                    enter = Some(to);
-                } else if waits[t] {
-                    low[n] = low[n].min(number[t]);
-                }
+    }
+
+    /// Those among these blocks.
+    fn among(&mut self, blocks: &[Block]) -> Vec<Vec<Block>> {
+        let Circles {
+            ways,
+            number,
+            low,
+            inside,
+            waits,
+        } = self;
+        for block in blocks {
+            number[block.index()] = Self::NEW;
+            inside[block.index()] = true;
+        }
+        let (mut next, mut found, mut stack) = (0, Vec::new(), Vec::new());
+        // Each with the ways of it that nobody went yet: the last one is the next.
+        let mut open: Vec<(Block, usize)> = Vec::new();
+        for start in blocks {
+            if number[start.index()] != Self::NEW {
                 continue;
             }
-            let block = *block;
-            open.pop();
-            if let Some((around, _)) = open.last() {
-                low[around.index()] = low[around.index()].min(low[n]);
-            }
-            if low[n] == number[n] {
-                let from = stack.iter().rposition(|b| *b == block).expect("it waits");
-                let one = stack.split_off(from);
-                one.iter().for_each(|b| waits[b.index()] = false);
-                if one.len() > 1 || ways(block).contains(&block) {
-                    found.push(one);
+            let mut enter = Some(*start);
+            loop {
+                if let Some(block) = enter.take() {
+                    number[block.index()] = next;
+                    low[block.index()] = next;
+                    next += 1;
+                    stack.push(block);
+                    waits[block.index()] = true;
+                    open.push((block, ways[block.index()].len()));
+                }
+                let Some((block, left)) = open.last_mut() else {
+                    break;
+                };
+                let n = block.index();
+                if *left > 0 {
+                    *left -= 1;
+                    let to = ways[n][*left];
+                    let t = to.index();
+                    if !inside[t] {
+                        continue;
+                    }
+                    if number[t] == Self::NEW {
+                        enter = Some(to);
+                    } else if waits[t] {
+                        low[n] = low[n].min(number[t]);
+                    }
+                    continue;
+                }
+                let block = *block;
+                open.pop();
+                if let Some((around, _)) = open.last() {
+                    low[around.index()] = low[around.index()].min(low[n]);
+                }
+                if low[n] == number[n] {
+                    let from = stack.iter().rposition(|b| *b == block).expect("it waits");
+                    let one = &stack[from..];
+                    one.iter().for_each(|b: &Block| waits[b.index()] = false);
+                    if one.len() > 1 || ways[n].contains(&block) {
+                        found.push(one.to_vec());
+                    }
+                    stack.truncate(from);
                 }
             }
         }
+        for block in blocks {
+            inside[block.index()] = false;
+        }
+        found
     }
-    found
 }
 
 #[cfg(test)]
@@ -705,7 +788,7 @@ pub(super) mod tests {
                     let f = crate::flint::fold::folded(&f).f;
                     let known = known(&f);
                     let regions = Regions::of(&f, &known, machine);
-                    let lives = known.lives(&f);
+                    let lives = known.lives(&f, |_| true);
                     all += 1;
                     let mut any = false;
                     for region in regions.all.iter().skip(1) {
@@ -792,7 +875,7 @@ pub(super) mod tests {
         let f = b.finish();
         assert_eq!(f.check(), Ok(()));
         let known = known(&f);
-        let lives = known.lives(&f);
+        let lives = known.lives(&f, |_| true);
         assert!(
             !lives.meet(a, c),
             "one is read for the last time where the other is written"
@@ -984,7 +1067,7 @@ pub(super) mod tests {
         // Each register once, but for variables whose lives never meet: the
         // outer loop's two are such, one is read for the last time where the
         // other is written.
-        let lives = known.lives(f);
+        let lives = known.lives(f, |_| true);
         for (n, (var, r)) in within.kept.iter().enumerate() {
             for (other, s) in &within.kept[..n] {
                 assert!(

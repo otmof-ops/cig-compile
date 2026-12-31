@@ -129,7 +129,7 @@ impl Walk<'_> {
         let due = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
             let may_go = reg.is_lent() && *r != d.a && !self.is_lent_for(d, reg, below);
-            let is_read = self.is_live(next, *r) || self.due.contains(&(pc, *r));
+            let is_read = self.is_live(next, *r) || self.due.has(pc, *r);
             there.contains(r) || may_go && is_read
         };
         let due: Vec<u32> = (0..below.saturating_add(1).min(self.g.flow.reg_count))
@@ -746,7 +746,7 @@ impl Walk<'_> {
     /// `finally` reads what any way out of its `try` left for whoever it goes on to.
     fn read_behind(&self, d: &DecodedInstr) -> Vec<u32> {
         let (pc, next) = (d.pc, d.pc + d.width);
-        let is_read = |r: &u32| self.is_live(next, *r) || self.due.contains(&(pc, *r));
+        let is_read = |r: &u32| self.is_live(next, *r) || self.due.has(pc, *r);
         let end = match d.op {
             Op::CALL | Op::CALLF => d.a,
             _ => self.g.flow.reg_count,

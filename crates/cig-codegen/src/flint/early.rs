@@ -22,6 +22,7 @@
 //! What is written behind a loop stays behind it.
 
 use super::fold::Constant;
+use super::lists::Chains;
 use super::live::Live;
 use super::ways::Ways;
 use crate::ir::{
@@ -49,7 +50,7 @@ pub(super) struct Early<'a> {
     made: Vec<Option<Block>>,
     /// For each value a variable holds somewhere the blocks that use it, one
     /// as often as it does.
-    uses: Vec<Vec<Block>>,
+    uses: Chains<Block>,
     /// For each variable the blocks that write it, one as often as it does.
     writes: Vec<Vec<Block>>,
     /// The blocks that put something back between a question's block and one that others lead to
@@ -72,7 +73,7 @@ pub(super) fn early(
 ) -> usize {
     let mut made = vec![None; types.len()];
     let mut held = vec![false; types.len()];
-    let mut uses = vec![Vec::new(); types.len()];
+    let mut uses = Chains::new(types.len());
     let mut writes = vec![Vec::new(); f.variables().len()];
     for block in &ways.order {
         for (step, makes) in &steps[block.index()] {
@@ -91,7 +92,7 @@ pub(super) fn early(
         for (step, _) in &steps[block.index()] {
             step.each_use(|v| {
                 if held[v.index()] {
-                    uses[v.index()].push(*block);
+                    uses.put(v.index(), *block);
                 }
             });
         }
@@ -206,9 +207,8 @@ impl Early<'_> {
                 is_asked |= makes.contains(&(v.index() as u32));
                 step.each_use(|x| is_asked |= Some(x) == old);
             }
-            let uses = old.map_or(&[][..], |old| &self.uses[old.index()]);
-            let behind = |b: &Block| ![before, own].contains(b) && self.ways.passes(before, *b);
-            if is_asked || uses.iter().any(behind) {
+            let behind = |b: Block| ![before, own].contains(&b) && self.ways.passes(before, b);
+            if is_asked || self.is_used(old, behind) {
                 return;
             }
         }
@@ -300,15 +300,14 @@ impl Early<'_> {
             return None;
         }
         let below = |off: Block, b: Block| self.ways.passes(off, b);
-        let uses = old.map_or(&[][..], |old| &self.uses[old.index()]);
         // Whoever asks for the old one behind the step would have it moved out of the way first.
-        let is_behind = |b: &Block| *b != maker && below(maker, *b);
-        let is_aside = |b: &Block| off.is_some_and(|off| below(off, *b));
-        if uses.iter().any(|b| is_behind(b) && !is_aside(b)) {
+        let is_behind = |b: Block| b != maker && below(maker, b);
+        let is_aside = |b: Block| off.is_some_and(|off| below(off, b));
+        if self.is_used(old, |b| is_behind(b) && !is_aside(b)) {
             return None;
         }
         if let Some(off) = off {
-            if self.live.is(off, var) || uses.iter().any(|b| below(off, *b)) {
+            if self.live.is(off, var) || self.is_used(old, |b| below(off, b)) {
                 let step = &self.steps[own.index()][to - 1].0;
                 let (back, (_, from)) = (back(old?, v, step)?, word?);
                 let alone = self.ways.into[off.index()][..] == [maker];
@@ -393,6 +392,11 @@ impl Early<'_> {
         })
     }
 
+    /// Whether a block that `is` says yes to uses the value, if there is one.
+    fn is_used(&self, v: Option<Value>, is: impl Fn(Block) -> bool) -> bool {
+        v.is_some_and(|v| self.uses.each(v.index()).any(is))
+    }
+
     /// Whether the variable holds what it had at the end of `from` wherever somebody comes to `off`
     /// who doesn't come from `own`. Then it has to hold that on all those ways from here on.
     fn others_have_it(&mut self, var: Variable, from: Block, (own, off): (Block, Block)) -> bool {
@@ -400,7 +404,7 @@ impl Early<'_> {
             return false;
         }
         let ways = &self.ways.into;
-        let mut open = ways[off.index()].clone();
+        let mut open = ways[off.index()].to_vec();
         open.retain(|way| *way != own);
         let mut seen: Vec<Block> = Vec::new();
         while let Some(way) = open.pop() {
@@ -422,7 +426,7 @@ impl Early<'_> {
     fn another(&mut self, like: Value) -> Value {
         self.types.push(self.types[like.index()]);
         self.made.push(None);
-        self.uses.push(Vec::new());
+        self.uses.another();
         value(self.types.len() as u32 - 1)
     }
 
@@ -438,10 +442,12 @@ impl Early<'_> {
             true => again,
             false => self.another(back.old),
         };
-        let uses = std::mem::take(&mut self.uses[back.old.index()]);
+        let uses = self.uses.take(back.old.index());
         let (below, others): (Vec<Block>, Vec<Block>) =
             (uses.into_iter()).partition(|b| self.ways.passes(off, *b));
-        self.uses[back.old.index()] = others;
+        for (v, uses) in [(back.old, &others), (is, &below)] {
+            uses.iter().for_each(|b| self.uses.put(v.index(), *b));
+        }
         for b in &below {
             for (step, _) in &mut self.steps[b.index()] {
                 step.each_use_mut(|v| {
@@ -452,14 +458,12 @@ impl Early<'_> {
             }
         }
         if alone {
-            self.uses[is.index()] = below;
             self.steps[off.index()].splice(0..0, [made, written]);
             self.writes[var.index()].push(off);
             return;
         }
         if !below.is_empty() {
             self.steps[off.index()].insert(0, (Step::Read(var), one(is)));
-            self.uses[is.index()] = below;
         }
         self.live.asks(off, var);
         // One for all that this question's way aside puts back.

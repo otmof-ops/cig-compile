@@ -194,6 +194,7 @@
 //! every host. The emitted code is a function of the module, the rule,
 //! the mode, the target and the profile, and of nothing else.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -2475,35 +2476,36 @@ fn compile_one(
     } = laid;
     let sites = &narrowed.sites;
     let end = f.instrs.len() as u32;
-    // In a function with others in it the exact side: a register the bytecode
-    // left undefined after a call is one a function in that call's place wrote.
-    // Taken for one that is read again, it would be looked for in the frame
-    // where a body is entered, and the bytecode has nothing there.
-    let live = match &one {
-        None => live::live(f, flow),
-        Some(_) => live::live_by_way(f, flow),
-    };
-    // One instruction at a time there is no form for a variable that is shared: the `mov`s
-    // that read and write one are the interpreter's. And there is none for an order beside a
-    // text of the program, nor for a sum.
-    let ordered = code.iter().flatten().filter(|d| {
-        matches!(d.op, Op::LTK | Op::LEK | Op::ADDK) && texts::known_text(f, Some(d.c)).is_some()
-    });
-    let formless: BTreeSet<u32> = ordered.map(|d| d.pc).chain(flow.shares.clone()).collect();
-    let shares_none = (!formless.is_empty()).then(|| {
-        let without = Flow {
-            shares: BTreeSet::new(),
-            ..flow.clone()
-        };
-        let mut alone = alone.clone();
-        alone.retain(|pc| !formless.contains(pc));
-        let plan = plan.less(&without, &code, &formless);
-        (without, plan, alone)
-    });
     let one_by_one = || -> Result<crate::ir::Function, String> {
         if one.as_ref().is_some_and(Spliced::has_walks) {
             return Err(splice::NO_WALK.to_string());
         }
+        // In a function with others in it the exact side: a register the bytecode
+        // left undefined after a call is one a function in that call's place wrote.
+        // Taken for one that is read again, it would be looked for in the frame
+        // where a body is entered, and the bytecode has nothing there.
+        let live = match &one {
+            None => live::live(f, flow),
+            Some(_) => live::live_by_way(f, flow),
+        };
+        // One instruction at a time there is no form for a variable that is shared: the `mov`s
+        // that read and write one are the interpreter's. And there is none for an order beside a
+        // text of the program, nor for a sum.
+        let ordered = code.iter().flatten().filter(|d| {
+            matches!(d.op, Op::LTK | Op::LEK | Op::ADDK)
+                && texts::known_text(f, Some(d.c)).is_some()
+        });
+        let formless: BTreeSet<u32> = ordered.map(|d| d.pc).chain(flow.shares.clone()).collect();
+        let shares_none = (!formless.is_empty()).then(|| {
+            let without = Flow {
+                shares: BTreeSet::new(),
+                ..flow.clone()
+            };
+            let mut alone = alone.clone();
+            alone.retain(|pc| !formless.contains(pc));
+            let plan = plan.less(&without, &code, &formless);
+            (without, plan, alone)
+        });
         let (flow, plan, alone) = match &shares_none {
             None => (flow, &plan, &alone),
             Some((flow, plan, alone)) => (flow, plan, alone),
@@ -2978,6 +2980,8 @@ fn compile_one(
             types: &types,
             sites,
             next: &walk::Next::of(f, &code, sites),
+            loaded: &OnceCell::new(),
+            due: &OnceCell::new(),
             audits,
         });
         match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {
@@ -3082,9 +3086,12 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// places that have no value of their own. If one does, another walk knows where. So does it
 /// of the loops in which a number was taken for a float, which have two versions then.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
+    /// How many steps there are for a word of bytecode, at the most in the scripts looked at.
+    const STEPS: usize = 32;
     let arguments = usize::from(given.f.arity);
     let through = |known: Option<&walk::Seen>, seen: &mut walk::Seen| {
         let mut b = Builder::new(called::body_signature(arguments));
+        b.expects(given.code.len() * STEPS);
         let entry = b.create_block();
         let params = b.take_params(entry);
         b.switch_to_block(entry);

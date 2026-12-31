@@ -171,9 +171,9 @@ impl Walk<'_> {
     }
 
     /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
-    pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
+    pub(super) fn loaded_before(&self, head: u32) -> loaded::Known {
         let all = || loaded::loaded(self.g.code, self.g.flow, &self.g.f.constants);
-        let all = self.loaded.get_or_insert_with(all);
+        let all = self.g.loaded.get_or_init(all);
         all.get(&head).cloned().unwrap_or_default()
     }
 
