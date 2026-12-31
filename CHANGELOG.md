@@ -30,9 +30,10 @@ project follows semantic versioning.
   wrong. A night's random programs found it. And where two ways out share a block, that one looked
   at a bool that only the first of them had been told. Such a function got no body in an audited
   build. Only a profile that says where guesses have failed leads there, and the nights had no
-  builds from such a one. Now they have. And an audit asks once for all the registers that own
-  nothing, where it had asked for each: `cig-orchestrator`'s audited build had come to more than the
-  64 MiB that a program may have, on aarch64. (Internal.)
+  builds from such a one. Now they have. And an audit has one small function look
+  through all the registers that own nothing, where it had asked for each of them on the spot:
+  `cig-orchestrator`'s audited build had come to more than the 64 MiB that a program may have, on
+  aarch64. On x86-64 it takes 39 where it took 60. (Internal.)
 - **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
   `if a and b`, and a small function that says yes or no, put their answer into a register, and all
   ways came together where that is asked. Machine code goes on where its answer leads now, and what

@@ -2314,6 +2314,7 @@ mod runs {
 
     mod alike;
     mod alone;
+    mod audited;
     mod bets;
     mod budgets;
     mod called;

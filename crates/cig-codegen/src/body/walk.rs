@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::auditor;
 use crate::few::Few;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
@@ -310,6 +311,8 @@ struct Walk<'a> {
     closure: Variable,
     keeper: crate::ir::Func,
     finder: crate::ir::Func,
+    /// Of a build that audits itself.
+    auditor: Option<crate::ir::Func>,
     run_sig: Sig,
     one_sig: Sig,
     two_sig: Sig,
@@ -441,6 +444,7 @@ const LEFT_BEHIND: &str = "a turn left what the next one reads";
 pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut Seen) -> Made<()> {
     let keeper = keeper::import(b);
     let finder = crate::finder::import(b);
+    let auditor = g.audits.then(|| auditor::import(b));
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
         b.def_var(var, v);
@@ -512,6 +516,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         closure,
         keeper,
         finder,
+        auditor,
         run_sig,
         one_sig,
         two_sig,

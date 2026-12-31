@@ -146,6 +146,8 @@ pub enum Callee {
     Keeper,
     /// The body's own finder ([`crate::finder`]).
     Finder,
+    /// The body's own auditor ([`crate::auditor`]).
+    Auditor,
 }
 
 /// How two ints are compared.

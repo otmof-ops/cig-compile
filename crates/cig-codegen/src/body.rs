@@ -777,7 +777,7 @@ fn bodies_knowing(
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
-    let behind = Behind::new(&*back_end).map_err(Error::Keeper)?;
+    let behind = Behind::new(&*back_end, mode == Mode::WalkedAudited).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
         behind: &behind,
