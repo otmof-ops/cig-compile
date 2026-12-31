@@ -3,7 +3,7 @@
 
 //! What lies where nobody reads it when a loop begins, and what its turns leave there.
 
-use super::called::{regs, Bodies, PLENTY};
+use super::called::{regs, too_long, Bodies, PLENTY};
 use super::*;
 
 const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
@@ -122,6 +122,7 @@ fn what_a_loop_reads_stays_where_its_lender_goes() {
     f.instrs.insert(end, Instr::abc(Op::LISTOF, 2, 0, 0));
     f.lists = vec![vec![Operand::Reg(7), Operand::Reg(1)]];
     f.kind = FuncKind::Pull;
+    let f = too_long(f);
     let mut main = function(
         9,
         0,
@@ -306,17 +307,17 @@ fn what_a_register_is_lent_stays_where_a_way_puts_something_else_in_its_lenders_
             if let Value::Str(text) = &text {
                 let _ = cig_native::text::Text::is_one_byte(text);
             }
-            (1, Some((1, text)))
+            text
         };
         let mut host = Recording {
             called_at: 7,
-            quick_returns: vec![made(), made()],
+            grown: vec![made(), made()],
             ..Recording::default()
         };
         let came = bodies.enter(4, &mut its, PLENTY, &mut host);
         assert_eq!(
             (came.stop, came.calls),
-            (Stop::At(10), vec![0, 2]),
+            (Stop::At(10), vec![0, 0]),
             "{mode:?}"
         );
         let Value::List(list) = &its[5] else {
