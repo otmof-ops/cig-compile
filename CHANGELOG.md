@@ -5,6 +5,51 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Functions call each other for less** (otmof-ops/cig-script#388; decision 0056). What every
+  function needs, where its registers are, how many steps are left and the record of its call, has
+  the same registers of the processor in all machine code now, on x86-64 and on ARM, and nobody
+  saves them. A call hands them on by leaving them where they are. A return and a way out write
+  nothing for the runtime that it can find out by itself. Of Are We Fast Yet, List takes 0.87 of
+  its cycles, Permute 0.88 and Towers 0.84, and machine code is 0.95 as long. This needs a
+  runtime of `cig-native`'s interface 21.
+- **Loops jump less** (otmof-ops/cig-script#388; decision 0056, section 6). Machine code lay in the
+  order it was made in, and a loop whose question stands at its end jumped over what lay between in
+  each turn. A block lies behind the one that goes on in it now. A turn takes just the steps that it
+  needs, also where a `snuff` in the middle of it would take more.
+- **A loop that counts some of what it goes over waits for less** (otmof-ops/cig-script#388; decision
+  0050, section 4). In `for b in xs { if b { n += 1 } }` the answer chose between two sums, and the
+  next turn waited for the choice. Now the answer is the number that is added.
+- **A function that is made a plainer way says so.** Where the back end finds no register for some
+  instruction of a function it gives it up, and the function is made the older way: right, and
+  slower wherever it goes, and nobody heard of it. Its line in `cig-cherry bodies --report` says that
+  now, and why, as it does where a function is longer than a body may be. In the test suite one that
+  is given up is an error, on x86-64 and on ARM, as it has been where the generator itself refuses
+  one. And the three that are too long are named in a list.
+- **A walk in a function that was handed to another gives each frame its own function.** In
+  `fold(xs, [], pack(a, x) => a + [x].map(pack(y) => some(y)))` the walk goes in place, and the
+  function around it does too. Where `some` had to stop in the middle, for a text where a number was or
+  for an error, each call around it got a frame. The one around the walk calls nobody itself, so
+  nobody had kept its function, and the frame had another one: a wrong result, or `call depth
+  exceeded 4000`. It was so on `main` since decision 0044, and in no release. Of 153 small programs of
+  this shape 77 went wrong, and none does now.
+- **What a register had goes when it gets something else, also where that's seldom.** In
+  `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
+  came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
+  for the next one that does. So a program that cuts a long list now and then had it twice. Now only
+  what every turn writes waits for the next turn. What it costs is 1.0002 of the instructions, in
+  the mean of twelve programs.
+- **`[0].repeat(n)` makes one list, whatever `n` is** (otmof-ops/cig-script#388). Machine code asks for
+  the literal's list with room for all that it's to have, and did so where the number stood right
+  behind it. A count that is worked out came after the list, which had room for one, and was made a
+  second time for the others. cig works such a count out first now, where the one item is a
+  constant, and machine code takes the count from wherever it is. A loop that makes rows of a
+  computed length takes 0.77 of its cycles, and Storage of Are We Fast Yet 0.94.
+- **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
+  decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
+  a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was
+  started, by its length and times, and where that's the one that answers it says `image started`
+  and reads nothing. The first run of a script on a machine waited for that hash, while `cig` took
+  the same one beside it.
 - **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
   In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
   hangs on the tree alone. If the next function was made just when cig looked for what holds nothing
