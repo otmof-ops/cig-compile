@@ -381,7 +381,7 @@ mod tests {
         let module = module(text);
         let functions = crate::body::functions(&module);
         let mut out = BTreeMap::new();
-        for f in functions {
+        for f in functions.iter() {
             let (_, code) = decode_table(&f.instrs).expect("it decodes");
             let flow = flow::flow(f).expect("it flows");
             let found = flow.names.all().map(|named| {

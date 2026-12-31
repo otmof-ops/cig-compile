@@ -42,18 +42,29 @@ fn run(
     given: (&Value, Value),
     quick: Option<(u32, Option<(u32, Value)>)>,
 ) -> (Vec<Value>, Stop, Vec<u32>) {
-    let (code, rows) = load(m, Rule::Every, mode);
-    let mut frame = vec![Value::Null; 8];
-    (frame[0], frame[1]) = (given.0.clone(), given.1);
-    let mut host = Recording {
+    let host = Recording {
         quick_returns: quick.into_iter().collect(),
         ..Recording::default()
     };
+    let (frame, stop, host) = run_on(m, mode, given, host);
+    (frame, stop, host.quick_calls)
+}
+
+/// The same on this host.
+fn run_on(
+    m: &Module,
+    mode: Mode,
+    given: (&Value, Value),
+    mut host: Recording,
+) -> (Vec<Value>, Stop, Recording) {
+    let (code, rows) = load(m, Rule::Every, mode);
+    let mut frame = vec![Value::Null; 8];
+    (frame[0], frame[1]) = (given.0.clone(), given.1);
     ROOMS.with_borrow_mut(Vec::clear);
     let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
     assert!(host.stood.is_empty() && host.clear_calls.is_empty());
     assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
-    (frame, stop, host.quick_calls)
+    (frame, stop, host)
 }
 
 /// `fn(x, n) { l = [x].repeat(n); return l }`.
@@ -107,7 +118,9 @@ fn what_cannot_be_done_there_is_the_runtimes_to_do() {
 
 /// `a = [x]; b = a.repeat(n); return [a, b]` keeps the list of one, and so do
 /// `a = [x]; m = [a]; a = a.repeat(n); return [m, a]` and
-/// `a = [x]; b = a; a = a.repeat(n); return [b, a]`, where nobody has counted `b` before.
+/// `a = [x]; b = a; a = a.repeat(n); return [b, a]`, where nobody has counted `b` before. The
+/// runtime makes the other one: with no frame for a list that the register is lent, and where
+/// the frame stands when the list turns out to be somebody else's as well.
 #[test]
 fn a_list_that_somebody_else_has_stays_as_it_is() {
     let ret = |r| Instr::abc(Op::RET, r, 0, 0);
@@ -137,19 +150,22 @@ fn a_list_that_somebody_else_has_stays_as_it_is() {
     ];
     let lists: &[&[u8]] = &[&[0], &[2, 4], &[2], &[4, 2]];
     for mode in MODES {
-        for (instrs, r, want) in [
-            (&named, 4, "[[7], [8, 8]]"),
-            (&inside, 2, "[[[7]], [8, 8]]"),
-            (&lent, 2, "[[7], [8, 8]]"),
+        for (instrs, r, asked, want) in [
+            (&named, 4, (1, 0), "[[7], [8, 8]]"),
+            (&inside, 2, (0, 1), "[[[7]], [8, 8]]"),
+            (&lent, 2, (0, 1), "[[7], [8, 8]]"),
         ] {
-            let gives = Some((1, Some((r, list_of(ints(&[8, 8]))))));
+            let gives = list_of(ints(&[8, 8]));
+            let host = Recording {
+                builtin_returns: vec![Came::Back(gives.clone())],
+                quick_returns: vec![(1, Some((r, gives)))],
+                ..Recording::default()
+            };
             let given = (&Value::Int(7), Value::Int(2));
-            let (frame, stop, asked) = run(&of(instrs.clone(), lists), mode, given, gives);
-            assert_eq!(
-                (stop, &asked[..]),
-                (Stop::At(5), &[3][..]),
-                "{mode:?} {want}"
-            );
+            let (frame, stop, host) = run_on(&of(instrs.clone(), lists), mode, given, host);
+            assert_eq!(stop, Stop::At(5), "{mode:?} {want}");
+            let calls = (host.builtin_calls.len(), host.quick_calls.len());
+            assert_eq!(calls, asked, "{mode:?} {want}");
             assert_eq!(frame[6].repr(), want, "{mode:?}");
         }
     }

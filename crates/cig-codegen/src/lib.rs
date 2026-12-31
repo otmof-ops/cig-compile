@@ -86,12 +86,16 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 
 use entries::Entries;
 
+mod alone;
 pub mod backend;
+mod behind;
 mod body;
 mod calls;
 pub mod cranelift;
 mod entries;
+mod few;
 mod finally;
+mod finder;
 pub mod flint;
 pub mod flow;
 mod guess;
@@ -125,7 +129,8 @@ mod walked;
 pub use backend::{BackEnd, For};
 pub use body::{
     bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_as,
-    body_section_from, built_from, Bodies, BodyOutcome, BodySection, Built, HeldValue, Mode,
+    body_section_from, built_from, refusals_are_errors, Bodies, BodyOutcome, BodySection, Built,
+    HeldValue, Mode,
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;
@@ -630,8 +635,11 @@ fn section_from(
         running: &none_runs,
         typed: &typed,
         declared,
+        is_left: !declared,
     };
-    let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, frames)?;
+    let functions = body::functions(&parsed).after(profile);
+    let of = body::Source::of(&parsed, &functions, profile);
+    let mut bodied = body::bodies_but(of, rule, to, mode, frames)?;
     let bodies = std::mem::take(&mut bodied.report);
     let mut section = made.section;
     bodied.join(&mut section)?;
@@ -894,8 +902,12 @@ fn script_section_kept(
     let given = |func: u32| tries::given(asked.model, &faster, func);
     let cir = &lowered.cir;
     let runs = body::runs(&parsed);
-    let functions = body::functions(&parsed);
+    let functions = body::functions(&parsed).after(Some(profile));
     let volumes = pays::Volumes::of(&functions, profile);
+    let of = body::Source {
+        volumes: Some(&volumes),
+        ..body::Source::of(&parsed, &functions, Some(profile))
+    };
     // The entries and the bodies the plan gives, as with no rule; a
     // body that saves nothing by the volume is not compiled to be
     // weighed.
@@ -915,8 +927,9 @@ fn script_section_kept(
             running,
             typed: &Entries::of(&made.section.entries),
             declared: false,
+            is_left: true,
         };
-        body::bodies_worth(&parsed, to, mode, profile, frames, &worth)
+        body::bodies_worth(of, to, mode, frames, &worth)
     };
     // The bodies that did not pay, and that others were planned around.
     let mut out: BTreeSet<u32> = BTreeSet::new();
@@ -1012,8 +1025,8 @@ fn script_section_kept(
         true => Entries::of(&made.section.entries),
         false => Entries::NONE,
     };
-    let mut unasked = tries::Unasked::of(&parsed, (to, mode), profile, typed);
-    let all = 0..u32::try_from(body::functions(&parsed).len()).unwrap_or(u32::MAX);
+    let mut unasked = tries::Unasked::of(of, (to, mode), typed);
+    let all = 0..u32::try_from(functions.len()).unwrap_or(u32::MAX);
     let wanted = all.filter(|func| match asked.model {
         Model::All => true,
         _ => faster.contains(func),
@@ -1121,17 +1134,22 @@ pub fn body_section_asked(
     }
     let faster = tries::found_faster(profile);
     let given = |func: u32| tries::given(asked.model, &faster, func);
-    let functions = body::functions(module.module());
+    let functions = body::functions(module.module()).after(Some(profile));
     let volumes = pays::Volumes::of(&functions, profile);
+    let of = body::Source {
+        volumes: Some(&volumes),
+        ..body::Source::of(module.module(), &functions, Some(profile))
+    };
     let worth = |func: u32, rings: &[plan::Ring]| match given(func) {
         Some(stays) => stays,
         None => pays::Rule::worth_weighing(&volumes, func, rings),
     };
     let frames = body::Frames {
         running,
+        is_left: true,
         ..body::Frames::NONE
     };
-    let bodied = body::bodies_worth(module.module(), to, Mode::SHIPS, profile, frames, &worth)?;
+    let bodied = body::bodies_worth(of, to, Mode::SHIPS, frames, &worth)?;
     let rule = pays::Rule::new(&volumes, &bodied.rings, &bodied.calls);
     let mut parts: BTreeMap<u32, pays::Parts> = BTreeMap::new();
     for o in bodied.report.iter().filter(|o| o.compiled) {
@@ -1146,7 +1164,7 @@ pub fn body_section_asked(
     let kept = pays::kept(&judged);
     let mut bodied = bodied.only(&kept, |func| left_out(&judged, func));
     let (how, none) = ((to, Mode::SHIPS), Entries::NONE);
-    let mut unasked = tries::Unasked::of(module.module(), how, profile, none);
+    let mut unasked = tries::Unasked::of(of, how, none);
     let all = 0..u32::try_from(functions.len()).unwrap_or(u32::MAX);
     let wanted = all.filter(|func| match asked.model {
         Model::All => true,

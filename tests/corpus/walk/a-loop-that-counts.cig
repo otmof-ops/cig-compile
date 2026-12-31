@@ -1,0 +1,79 @@
+# A loop over a range counts in one register, for its index and its variable, where no turn writes the variable. What a turn
+# leaves is written in front of the question whether there's another one.
+pull sums(from, to) {
+  roll s = 0
+  roll last = null
+  for i in from..to { s += i % 7; last = i }
+  snuff [s, last]
+}
+# The variable is the turn's own: writing it moves no index.
+pull written(from, to) {
+  stick out = []
+  for i in from..to { i = i + 2; out.push(i); if i % 2 == 0 { i = "even" }; out.push(i) }
+  snuff out
+}
+pull written_now_and_then(n) {
+  roll s = 0
+  for i in 0..n { if i % 3 == 1 { i = i * 10 }; s += i }
+  snuff s
+}
+# Turns that end early, and loops that do.
+pull ends_early(n, at) {
+  roll s = 0
+  roll seen = 0
+  for i in 0..n {
+    if i % 4 == 2 { continue }
+    if i == at { break }
+    for j in i..n { if j - i > 3 { break }; if (i + j) % 2 == 1 { continue }; s += i * 10 + j; seen = j }
+  }
+  snuff [s, seen]
+}
+# What the turn had is read behind the loop, and behind an error.
+pull kept(xs, n) {
+  roll before = null
+  roll now = null
+  roll at = -1
+  try {
+    for i in 0..n { before = now; now = xs[i]; at = i }
+  } ashtray e {
+    snuff [before, now, at, e.message]
+  }
+  snuff [before, now, at]
+}
+pull caught(xs, n) {
+  roll s = 0
+  roll bad = []
+  for i in 0..n {
+    try { s += xs[i] * i } ashtray e { bad.push(i) }
+  }
+  snuff [s, bad]
+}
+# A function that is made in the loop has the variable for itself.
+pull makes(n) {
+  stick all = []
+  for i in 0..n { stick j = i * i; all.push(pack(k) => i * 100 + j + k) }
+  snuff all.map(pack(f) => f(7))
+}
+pull shares(n) {
+  roll s = 0
+  stick add = pack(k) { s += k; snuff s }
+  for i in 0..n { add(i); s -= 1 }
+  snuff s
+}
+pull floats(xs) {
+  roll s = 0.5
+  for i in 0..xs.len() { s += xs[i] }
+  snuff s
+}
+stick most = 9223372036854775807
+for turn in 0..70 { sums(0, turn); written_now_and_then(turn % 9); ends_early(turn % 9, 5); caught([1, "x", 2.5], 4); makes(turn % 3); shares(3); floats([1, 2.5, turn]) }
+exhale sums(0, 10), sums(-3, 4), sums(5, 5), sums(5, 1), sums(most - 3, most), sums(-most - 1, -most + 2)
+exhale written(0, 4), written(-2, 1), written(3, 3), written_now_and_then(10), written(most - 5, most - 3)
+for at in [0, 1, 2, 5, 9, 100] { exhale ends_early(12, at) }
+exhale kept([1, "two", 3.5], 3), kept([1, "two", 3.5], 5), kept([], 0), kept([], 1), kept([[1], [2]], 3)
+exhale caught([1, 2, "x", null, 2.5], 7), makes(4), shares(10), floats([1, 2, 3]), floats([0.5, 1, 2.5]), floats([])
+# A limit that nobody can count to is no loop that machine code runs.
+pull first_of(n) {
+  try { for i in 0..n { if i == 3 { snuff i * i } }; snuff "none" } ashtray e { snuff e.message }
+}
+exhale first_of(most), first_of(3), first_of(4), first_of(2.5)

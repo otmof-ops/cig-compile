@@ -1,0 +1,28 @@
+# A loop reads a list in every turn, and an error may be caught in each. Behind that the variables are whatever lies in
+# their places, and nobody says that one of them has a list. So the end of such a turn asks for none.
+pull notes(v) {
+}
+roll tables = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+roll rows = [{a: 1, b: 2, l: [1, 2, 3]}, {a: 3, b: 4.5, l: [4, 5, 6]}, {a: 5, b: 6, l: [7, 8, 9]}]
+roll all = {rows: rows, n: 3}
+pull work(rows0, n) {
+  roll own = rows0
+  roll t = 0
+  roll s = ""
+  roll r = own[0]
+  for i in 0..n {
+    roll j = i % 3
+    try {
+      t += own[j]?.c ?? 1
+    } ashtray e {
+      exhale "caught", e.kind, notes(s)
+    }
+  }
+  snuff [t, r.a]
+}
+exhale work(rows, 8)
+pull others() {
+  rows = all.rows
+  snuff rows.len()
+}
+exhale others(), work(rows, 8)
