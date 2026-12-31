@@ -1,0 +1,69 @@
+# An item that every turn of a loop reads, by an index that the loop leaves alone, is read in front of the loop. What no
+# turn would have read, or another turn would find changed, has to come out as if it hadn't been.
+pull times(a, b, n) {
+  stick out = []
+  for i in 0..n {
+    stick row = []
+    for j in 0..n {
+      roll total = 0
+      for k in 0..n { total += a[i][k] * b[k][j] }
+      row.push(total)
+    }
+    out.push(row)
+  }
+  snuff out
+}
+pull of_one(a, i, n) {
+  roll total = 0
+  for k in 0..n { total += a[i][k] }
+  snuff total
+}
+# The loop writes into the row, or puts another in its place, or somebody whom it calls does.
+pull writes(a, i, n) {
+  roll total = 0
+  for k in 0..n { total += a[i][k]; a[i][k] = total }
+  snuff [total, a[i]]
+}
+pull puts(a, i, n) {
+  roll total = 0
+  for k in 0..n { total += a[i][0]; a[k % a.len()] = [k, 1, 2] }
+  snuff [total, a]
+}
+pull calls(a, i, n, f) {
+  roll total = 0
+  for k in 0..n { total += a[i][0]; f(a, k) }
+  snuff [total, a]
+}
+# What a list had at its end lies behind that still, where nobody may look.
+pull popped(a, m, n) {
+  stick last = a.pop()
+  roll total = 0
+  for i in 0..m { for k in 0..n { total += a[i][k] } }
+  snuff [total, last]
+}
+# No turn at all, an index that isn't there, one from behind, and things that are no lists.
+pull tried(f, a, i, n) { try { snuff f(a, i, n) } ashtray e { snuff e.message } }
+pull fresh() { snuff [[1, 2.5, 3], [4, 5, 6.5], [7, 8, 9]] }
+for turn in 0..70 { of_one(fresh(), turn % 3, 3); writes(fresh(), turn % 3, 3); popped(fresh(), turn % 2, 3) }
+exhale times(fresh(), fresh(), 3), times([[1, 2], [3, 4]], [[0.5, 1], [2, 0]], 2), times([], [], 0)
+for f in [of_one, writes, puts, popped] {
+  for i in [0, 2, -1, 3, 7, 1.5, "a", null] { exhale tried(f, fresh(), i, 3), tried(f, fresh(), i, 0) }
+  exhale tried(f, [1, 2, 3], 1, 2), tried(f, ["text", "b"], 0, 2), tried(f, [null], 0, 0), tried(f, "text", 0, 1), tried(f, {a: 1}, "a", 1), tried(f, [[1, "x", 2]], 0, 3)
+}
+exhale calls(fresh(), 1, 5, pack(a, k) { if k == 2 { a[1] = [100] } }), calls(fresh(), 1, 5, pack(a, k) { a[1].push(k); a[1][0] += 1 })
+# Under two names, and with a row that is in the list twice.
+stick a = fresh()
+a[2] = a[0]
+pull both(a, b, i, j, n) {
+  roll total = 0
+  for k in 0..n { total += a[i][k] + b[j][k]; if k == 1 { b[j] = [10, 20, 30] } }
+  snuff [total, a, b]
+}
+exhale both(a, a, 0, 2, 3), both(a, a, 2, 2, 3), both(a, fresh(), 1, 1, 3)
+# While loops, whose first test reads the item.
+pull until(a, i, most) {
+  roll k = 0
+  while a[i][k] < most { k += 1; if k == a[i].len() { break } }
+  snuff k
+}
+exhale until(fresh(), 0, 3), until(fresh(), 1, 100), until(fresh(), 2, 0)
