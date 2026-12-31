@@ -420,8 +420,8 @@ impl Volumes {
     ///   builtins had of it the profile says ([`ran_at`]), and that is added to this. No
     ///   sample falls in it however often it is called.
     /// - **A short one that is called often** may have had none so far, and a run that asks
-    ///   for its machine code asks early. A sample falls at each step number `quantum`. So it
-    ///   counted about so many at the most, and was called no more often than that makes.
+    ///   for its machine code asks early. It counted about as many steps as may lie between two
+    ///   samples ([`UNSEEN`]) at the most, and was called no more often than that makes.
     ///   Only one that ran is meant, which the profile knows (`has_run`): a call that stands
     ///   behind a condition says nothing of how often that holds.
     ///
@@ -433,11 +433,12 @@ impl Volumes {
         has_run: impl Fn(u32) -> bool,
         quantum: u64,
     ) {
+        let unseen = quantum.saturating_mul(UNSEEN);
         let most = |func: u32, v: &Volume| match v.counts {
             _ if func == 0 || v.instrs == 0 => None,
             false => Some(u64::MAX),
             true if v.calls.is_some() => None,
-            true if has_run(func) => Some(quantum / counted_by_all(&v.steps, &v.every)),
+            true if has_run(func) => Some(unseen / counted_by_all(&v.steps, &v.every)),
             true => None,
         };
         let had: Vec<Option<u64>> = self.by_function.iter().map(|v| v.calls).collect();
@@ -636,7 +637,7 @@ impl Volume {
     fn called(&mut self, calls: Option<u64>, quantum: u64) {
         let is_unseen = !self.spans.iter().any(Span::is_sampled);
         for span in self.spans.iter_mut().filter(|_| is_unseen) {
-            let most = quantum / counted_by_all(&span.steps, &span.every);
+            let most = quantum.saturating_mul(UNSEEN) / counted_by_all(&span.steps, &span.every);
             let turns = calls.map(|calls| calls.saturating_mul(u64::from(COSTS.turns)).min(most));
             span.turns = turns;
         }
@@ -1209,7 +1210,11 @@ impl<'a> Rule<'a> {
     }
 }
 
-/// What happens so often in a run is hot ([`Volume::is_hot`]). A sample is 16,381 steps.
+/// So many quanta may lie between two samples of a run. The first few hundred of them are a
+/// quantum apart, and the others stand for eight (cig's `feedback::COUNTS`).
+const UNSEEN: u64 = 8;
+
+/// What happens so often in a run is hot ([`Volume::is_hot`]).
 const HOT: u64 = 1_000;
 
 /// The bytecode instructions that ride along at the least ([`Volumes::top_rides`]).
@@ -1274,7 +1279,7 @@ mod tests {
     const HOT: u32 = 1;
     const COLD: u32 = 2;
     const BOTH: u32 = 3;
-    /// The quantum of a `cig run`.
+    /// The quantum of the profiles here. (That of a `cig run` is an eighth of it.)
     const QUANTUM: u32 = 16_381;
 
     fn lowered() -> cigscript::lower::Lowered {
@@ -1602,7 +1607,7 @@ mod tests {
         let v = Volumes::of(&functions, &sampled(0, &[]));
         let of = &v.by_function[is_end as usize];
         let steps = counted_by_all(&of.steps, &of.every);
-        let most = u64::from(QUANTUM) / steps;
+        let most = UNSEEN * u64::from(QUANTUM) / steps;
         let (turns, is_called, is_not) = calls(7, &[is_end]);
         assert!(turns > most, "{turns} turns");
         assert_eq!((is_called, is_not), (Some(most), None));
@@ -1615,7 +1620,7 @@ mod tests {
         let ((start, end), _) = head(&module, sums, 0);
         let v = Volumes::of(&functions, &sampled(7, &[sums]));
         let span = &v.by_function[sums as usize].spans[0];
-        let most = u64::from(QUANTUM) / counted_by_all(&span.steps, &span.every);
+        let most = UNSEEN * u64::from(QUANTUM) / counted_by_all(&span.steps, &span.every);
         assert!(v.calls(sums).is_some_and(|calls| calls > most / 20));
         assert_eq!(v.turns(sums, start, end), Some(most));
         // So it is machine code like its caller, and what has never run is not.
