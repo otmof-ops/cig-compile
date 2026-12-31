@@ -224,6 +224,10 @@ pub(crate) enum Class {
     /// ([`crate::numbers`]). It moves nothing. The runtime is asked where the
     /// value is another one, and that is no guess that failed.
     Answer,
+    /// A builtin or a method that is given its arguments and nothing else ([`crate::alone`]):
+    /// machine code calls it with no frame. `moves` where it may add to the list or the map that
+    /// it's called on, or take from it.
+    Alone { moves: bool },
     /// An inline read or write of a map's field. It tests what it finds
     /// as a guess does (the number is how often it is taken to find a
     /// number in a map of the shape the site last saw), and it needs
@@ -383,6 +387,21 @@ impl Weight {
         all
     }
 
+    /// Of a builtin that calls a function of this weight for one item of a list after another.
+    /// Nobody knows how long the list is, and most are short: it's taken for one of four items.
+    /// The runtime takes some 500 for it before the first call and behind the last, and 25 for
+    /// each beside the function's own instructions; and here the list that is made takes most.
+    pub(crate) fn walked(self) -> Weight {
+        const ITEMS: u32 = 4;
+        let c = &COSTS;
+        let own = self.interp.saturating_sub(c.call);
+        Weight {
+            native: 150 + ITEMS * self.native.saturating_add(8),
+            interp: 500 + ITEMS * own.saturating_add(25),
+            quiet: false,
+        }
+    }
+
     /// Of a call that goes to one of several functions, `of` each: the mean,
     /// since nobody counted how often each is called, and a question in front
     /// of each. `None` of none.
@@ -412,13 +431,18 @@ pub(crate) enum Told {
     /// the interpreter runs the instruction through `again`.
     StrEq,
     /// `<` or `<=` on two strings: one question to the runtime (`compares`),
-    /// which runs no instruction, so nothing is written home for it. A string
-    /// beside one of a single byte is a comparison of two numbers, and costs
-    /// next to nothing; the plan doesn't see that.
+    /// which runs no instruction, so nothing is written home for it.
     StrOrd,
+    /// The same beside a string of a single byte that stands in the program:
+    /// a comparison of two numbers, which nobody is asked.
+    StrByte,
     /// `+` on two strings: the runtime runs it where the frame stands
     /// (`quick`).
     StrAdd,
+    /// `s = s + "text"`, a short one of the program's: a string is made longer where it
+    /// lies, but for the few times that its block has no room. Of any other sum nobody
+    /// knows how long it gets.
+    StrGrow,
     /// `+` on two lists: `quick` declines it, then `again`.
     ListAdd,
     /// A map read by a string, `m[k]`: the index form meets no list,
@@ -433,15 +457,33 @@ pub(crate) enum Told {
 impl Told {
     /// Every form, in the order of [`Costs::told`].
     #[cfg(test)]
-    pub(crate) const ALL: [Told; 7] = [
+    pub(crate) const ALL: [Told; 9] = [
         Told::StrEq,
         Told::StrOrd,
+        Told::StrByte,
         Told::StrAdd,
+        Told::StrGrow,
         Told::ListAdd,
         Told::KeyGet,
         Told::KeySet,
         Told::MapMethod,
     ];
+
+    /// What the sum `d` of a string and `text` is, which stands in the program.
+    pub(crate) fn sum(d: &DecodedInstr, text: &str) -> Told {
+        match d.a == d.b_u && text.len() < 16 {
+            true => Told::StrGrow,
+            false => Told::StrAdd,
+        }
+    }
+
+    /// What `<` and `<=` are beside `text`, which stands in the program.
+    pub(crate) fn order(text: &str) -> Told {
+        match text.len() {
+            1 => Told::StrByte,
+            _ => Told::StrOrd,
+        }
+    }
 
     /// The runtime may add to a list or a map or take from one when it
     /// runs the instruction, so nothing is in view after it.
@@ -522,6 +564,10 @@ pub(crate) struct Costs {
     /// interpreter's call of it.
     pub answer_native: u32,
     pub answer_interp: u32,
+    /// A builtin called with no frame, beyond what it does itself, and by the interpreter
+    /// ([`Class::Alone`]).
+    pub alone: u32,
+    pub alone_interp: u32,
     /// A map's field read or written as machine code (the shape
     /// compared, the value copied), and by the interpreter.
     pub field_native: u32,
@@ -599,7 +645,7 @@ pub(crate) struct Costs {
     /// What a site costs where a profile says its operands are ones no
     /// inline form covers, by [`Told`]'s order: left to the VM, and as
     /// machine code that asks the runtime at every turn.
-    pub told: [Site; 7],
+    pub told: [Site; 9],
     /// A call from the VM's loop into a typed entry, beyond what the
     /// call costs interpreted: the VM finds the entry's row, reads the
     /// arguments and writes the result ([`entry_pays`]).
@@ -671,6 +717,8 @@ pub(crate) const COSTS: Costs = Costs {
     push_interp: 117,
     answer_native: 5,
     answer_interp: 81,
+    alone: 25,
+    alone_interp: 75,
     field_native: 7,
     field_interp: 18,
     quick: 12,
@@ -705,7 +753,7 @@ pub(crate) const COSTS: Costs = Costs {
     leave: 330,
     held: 9_860,
     told: [
-        // StrEq, StrOrd, StrAdd, ListAdd, KeyGet, KeySet, MapMethod.
+        // StrEq, StrOrd, StrByte, StrAdd, StrGrow, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
             left: 25,
             native: 11,
@@ -715,8 +763,16 @@ pub(crate) const COSTS: Costs = Costs {
             native: 35,
         },
         Site {
+            left: 37,
+            native: 4,
+        },
+        Site {
             left: 86,
             native: 143,
+        },
+        Site {
+            left: 86,
+            native: 20,
         },
         Site {
             left: 258,
@@ -866,10 +922,13 @@ impl Plan {
     ///
     /// The plan's answers are not weighed again: a turn that stays
     /// native does not pass through the landing.
-    pub(crate) fn with_loop_resumes(mut self, flow: &Flow) -> Plan {
+    ///
+    /// Of the loops that are the function's `own`: the VM enters nobody in the middle of
+    /// a call in place.
+    pub(crate) fn with_loop_resumes(mut self, flow: &Flow, own: impl Fn(u32) -> bool) -> Plan {
         let mut resumes: BTreeSet<u32> = self.resumes.iter().copied().collect();
         let mut leaders: BTreeSet<u32> = self.leaders.iter().copied().collect();
-        for head in &flow.loop_heads {
+        for head in flow.loop_heads.iter().filter(|head| own(**head)) {
             if self.how(*head) == How::Native {
                 resumes.insert(*head);
                 leaders.insert(*head);
@@ -901,6 +960,25 @@ impl Plan {
             .find(|(_, how)| **how != How::Stretch)
             .map_or(self.end, |(at, _)| *at)
             .min(cut.copied().unwrap_or(self.end))
+    }
+
+    /// This plan with the instructions at `pcs` the interpreter's, one stretch or a part of
+    /// one each. The body is entered where it was.
+    pub(crate) fn less(
+        &self,
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        pcs: &BTreeSet<u32>,
+    ) -> Plan {
+        let mut how = self.how.clone();
+        let native = how.iter_mut().filter(|(_, how)| **how == How::Native);
+        for (_, how) in native.filter(|(pc, _)| pcs.contains(pc)) {
+            *how = How::Stretch;
+        }
+        let (resumes, cuts) = (self.resumes.clone(), self.cuts.clone());
+        let mut plan = Plan::of(flow, code, how, resumes, cuts, self.end);
+        plan.rings.clone_from(&self.rings);
+        plan
     }
 
     /// The plan of a function whose instructions are of `how`, which the
@@ -1021,6 +1099,7 @@ fn every(flow: &Flow, class: &BTreeMap<u32, Class>, carry: bool) -> BTreeMap<u32
                 | Class::Index(_)
                 | Class::Push
                 | Class::Answer
+                | Class::Alone { .. }
                 | Class::Field(_)
                 | Class::Told(_)
                 | Class::Small(_)
@@ -1423,7 +1502,7 @@ pub(crate) fn shares(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeMap<u32
 /// The pcs from which every way through the function ends in a `throw`, or in a call of a
 /// function that only raises.
 fn ends_in_a_throw(flow: &Flow, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    let throws = |d: &&DecodedInstr| d.op == Op::THROW || flow.never_returns(d);
+    let throws = |d: &&DecodedInstr| flow.only_raises(d) || flow.never_returns(d);
     let throws = code.iter().flatten().filter(throws);
     let mut found: BTreeSet<u32> = throws.map(|d| d.pc).collect();
     if found.is_empty() {
@@ -1555,6 +1634,10 @@ fn item_cost(item: &Item, state: usize, c: &Costs) -> u32 {
         (Item::Own(_, Class::Push), _) => c.push_interp,
         (Item::Own(_, Class::Answer), NATIVE | VIEWED) => c.answer_native,
         (Item::Own(_, Class::Answer), _) => c.answer_interp,
+        // What the builtin does is its own either way.
+        (Item::Own(_, Class::Alone { moves: true }), VIEWED) => NEVER,
+        (Item::Own(_, Class::Alone { .. }), NATIVE | VIEWED) => c.alone,
+        (Item::Own(_, Class::Alone { .. }), _) => c.alone_interp,
         (Item::Own(_, Class::Field(p)), VIEWED) => c.field_native + miss(*p),
         (Item::Own(_, Class::Field(_)), NATIVE) => NEVER,
         (Item::Own(_, Class::Field(_)), _) => c.field_interp,
@@ -2338,6 +2421,21 @@ mod tests {
         );
     }
 
+    /// A builtin that may change what it's called on ends what is in view. Any other leaves it.
+    #[test]
+    fn an_index_after_a_builtin_that_changes_its_list_pays_for_its_view_each_turn() {
+        let of = |moves: bool| {
+            let mut classes = vec![Class::Sure; 20];
+            classes.extend([Class::Index(100), Class::Alone { moves }, Class::Index(100)]);
+            cheapest(&own(&classes), &COSTS)
+        };
+        let (stays, less) = of(false);
+        assert_eq!(stays, vec![VIEWED; 23]);
+        let (moves, more) = of(true);
+        assert_eq!((moves[20], moves[21], moves[22]), (VIEWED, NATIVE, VIEWED));
+        assert!(more > less, "{more} and {less}");
+    }
+
     #[test]
     fn an_index_after_a_stretch_pays_for_its_view_each_turn() {
         // One element read among instructions the interpreter runs
@@ -2425,13 +2523,15 @@ mod tests {
             assert_eq!(states, vec![state; 4], "{told:?}");
             assert_eq!(cost, left.min(native), "{told:?}");
         }
-        // Two texts are compared in machine code. The runtime does the rest,
+        // Two texts are compared in machine code, and so is the order of one and a
+        // single byte. A few bytes are put behind one there. The runtime does the rest,
         // for more than it costs on the bytecode.
         let costs = |told: Told| (COSTS.site(told).native, COSTS.site(told).left);
         let by_itself = Told::ALL
             .iter()
             .filter(|told| costs(**told).0 < costs(**told).1);
-        assert_eq!(by_itself.copied().collect::<Vec<_>>(), [Told::StrEq]);
+        let by_itself: Vec<Told> = by_itself.copied().collect();
+        assert_eq!(by_itself, [Told::StrEq, Told::StrByte, Told::StrGrow]);
         // Among enough proven work the loop is machine code around the
         // site, and the runtime is asked from it.
         let among = |told: Told| {

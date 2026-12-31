@@ -1,0 +1,27 @@
+# `map` and `filter` with a function that is written in the call: machine code has the walk
+# and the function in place. Variables of the function around live in registers before and
+# behind the call's own, and stay what they are.
+pull work(xs, k) {
+  roll y = 1
+  stick both = [xs.map(pack(x) => x * 2 + k), xs.filter(pack(x) => x > k)]
+  stick more = xs.map(pack(x) { if x == null { snuff "none" }; roll z = x + y; snuff [z, x, k] })
+  y = 5
+  stick texts = xs.filter(pack(x) => x != y).map(pack(x) => "<${x}|${y}>")
+  snuff [both, more, texts, y, k]
+}
+
+roll last = null
+for i in 0..300 { last = work([3, 10, 6, i, 9], i % 7) }
+exhale last
+exhale work([], 1), work([4], 4)
+# Another kind than the machine code was made for, in the middle and at the end.
+for xs in [[1, 2, 2.5, 4], [1.5, 2.5], [7, 8, 9, true], ["a", 1], [2, null]] {
+  try { exhale work(xs, 2) } ashtray e { exhale e.message }
+}
+
+# More of them stay than the list has room for in its own block.
+pull most(xs, from) { snuff xs.filter(pack(x) => x >= from) }
+stick many = (0..100).map(pack(i) => i)
+roll all = 0
+for from in 0..100 { all += most(many, from).len() }
+exhale all, most(many, 60).len(), most(many, 67), most(many, 68).len()

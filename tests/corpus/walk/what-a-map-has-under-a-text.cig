@@ -1,0 +1,147 @@
+# What a map has under a text is looked for once, and read, asked about and written where it lies, until some map may
+# have got a key or lost one. Whatever is known of it has to hold: under another name, in another map that is the same
+# one, for a key of the same letters, and when the map grows into a table.
+
+pull either(c, a, b) {
+  if c { snuff a }
+  snuff b
+}
+
+# Counts, in every way a script writes them.
+pull counted(words) {
+  roll by_has = {}
+  roll by_get = {}
+  roll by_inc = {}
+  roll by_two = {}
+  for w in words {
+    if by_has.has(w) { by_has[w] += 1 } else { by_has[w] = 1 }
+    by_get[w] = by_get.get(w, 0) + 1
+    by_inc.inc(w)
+    by_two.inc(w, 2)
+    if by_get[w] != by_inc[w] or by_has[w] * 2 != by_two[w] { exhale "wrong at ${w}" }
+  }
+  snuff [by_has, by_get, by_inc, by_two]
+}
+roll words = []
+for i in 0..400 { words.push("w${i * i % 23}") }
+exhale counted(words)
+roll many = []
+for i in 0..3000 { many.push("key number ${i * 7 % 611}") }
+stick counts = counted(many)
+exhale counts[0].len(), counts[1]["key number 7"], counts[2] == counts[0], counts[3].values().sum()
+
+# A field by its name, and the same one by a text; and one map under two names.
+pull both(m, o, k) {
+  roll t = 0
+  for i in 0..100 {
+    m.a = i
+    t += m[k]
+    m[k] = i * 2
+    t += m.a + o.a
+    o[k] = i * 3
+    t += m[k] + m.a
+    o.a = i * 5
+    t += m[k] + o[k]
+    m["b"] = i
+    t += m.b + o.get("b", -1)
+  }
+  snuff [t, m, o]
+}
+stick same = {a: 0, b: 0}
+exhale both(same, same, "a"), both({a: 1, b: 0}, {a: 2, b: 0}, "a"), both({a: 1, b: 2}, {b: 3, a: 4}, "b")
+
+# A key that the map hasn't got yet, and one that goes: what lay behind them moves.
+pull grows(n) {
+  stick m = {first: 1}
+  roll seen = 0
+  for i in 0..n {
+    stick k = "k${i}"
+    seen += m["first"]
+    m[k] = i
+    m["first"] = m["first"] + 1
+    seen += m[k] + m.first
+    if i % 3 == 2 {
+      m.remove("k${i - 1}")
+      seen += either(m.has("k${i - 1}"), 1000, 1)
+      seen += m[k]
+    }
+    if m.has("k${i - 2}") { seen += m["k${i - 2}"] }
+  }
+  snuff [seen, m.len(), m.first, m.keys().slice(0, 4)]
+}
+exhale grows(5), grows(30), grows(500)
+
+# Lists and maps under a key: whoever has one keeps it when another comes in its place.
+pull groups(words) {
+  stick by = {}
+  for w in words {
+    stick k = w.slice(0, 2)
+    if not by.has(k) { by[k] = [] }
+    by[k].push(w)
+    stick had = by[k]
+    if had.len() > 3 {
+      by[k] = [w]
+      if had.len() != 4 or by[k].len() != 1 { exhale "wrong at ${w}" }
+    }
+  }
+  snuff by
+}
+exhale groups(words.slice(0, 60))
+
+# The value is the map itself, or was the last one to hold something.
+pull itself(n) {
+  roll out = []
+  for i in 0..n {
+    stick m = {name: "m${i}"}
+    m["me"] = m
+    m["me"]["me"]["n"] = i
+    stick was = m["name"]
+    m["name"] = [was, i]
+    out.push(m.me.n + m["name"][1])
+    m["me"] = null
+  }
+  snuff out.sum()
+}
+exhale itself(120)
+
+# A map with functions of its own under the names of the methods, and one without, at one place in the code.
+stick own = {n: 0, has: pack(k) => "has ${k}", get: pack(k) => "get ${k}", inc: pack(k) => "inc ${k}"}
+pull asks(m, k) { snuff [m.has(k), m.get(k), m.inc(k)] }
+for i in 0..70 {
+  stick a = asks(own, "n")
+  stick b = asks({n: i}, "n")
+  if i % 23 == 0 { exhale a, b }
+}
+
+# Errors: no such key, an entry that is no number, a sum that is no int, a key that is no text.
+pull tried(m, k, by) {
+  roll said = []
+  try { said.push(m[k]) } ashtray e { said.push(e.message) }
+  try { said.push(m.inc(k, by)) } ashtray e { said.push(e.message) }
+  try { m[k] += 1; said.push(m[k]) } ashtray e { said.push(e.message) }
+  snuff said
+}
+for i in 0..70 {
+  stick all = [
+    tried({a: 1}, "a", 1), tried({a: 1}, "b", 2), tried({a: "t"}, "a", 1), tried({a: 9223372036854775807}, "a", 1),
+    tried({a: 1.5}, "a", 1), tried({a: 1}, "a", 0.5), tried({a: 1}, 3, 1), tried([1, 2], 1, 1), tried([1], "a", 1)
+  ]
+  if i % 23 == 0 { exhale all }
+}
+
+# The same letters in another text, a text that grows, and keys that aren't ASCII.
+pull letters(n) {
+  stick m = {}
+  roll k = ""
+  for i in 0..n {
+    k += either(i % 7 == 6, "é", "x")
+    m[k] = i
+    stick again = "" + k
+    if m[again] != i or m[k + ""] != i { exhale "wrong at ${i}" }
+    m[again] = i + 1
+    if m[k] != i + 1 { exhale "wrong behind ${i}" }
+    if k.len() > 12 { k = "" }
+  }
+  snuff m
+}
+exhale letters(90)

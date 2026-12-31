@@ -87,9 +87,14 @@ use crate::plan::Told;
 use crate::splice::Place;
 use crate::types::{self as typed, Seeds, Ty};
 
-/// A profile's function records, by the function's index in the
-/// module.
-pub(crate) struct Records<'a>(BTreeMap<u32, &'a Function>);
+/// A profile's function records.
+pub(crate) struct Records<'a> {
+    /// By the function's index in the module.
+    by_index: BTreeMap<u32, &'a Function>,
+    /// By the function's index: the pcs of the sites that a body takes at their word
+    /// ([`Records::of_runs`]).
+    sure: BTreeMap<u32, BTreeSet<u32>>,
+}
 
 impl<'a> Records<'a> {
     /// The records of `profile`; none without one. Of two records of
@@ -100,13 +105,71 @@ impl<'a> Records<'a> {
         for function in profile.into_iter().flat_map(|p| &p.functions) {
             by_index.entry(function.index).or_insert(function);
         }
-        Records(by_index)
+        Records {
+            by_index,
+            sure: BTreeMap::new(),
+        }
+    }
+
+    /// The same, where runs of `functions` made the profile. A body takes at its word a site that
+    /// met one kind of thing: it goes on with that, and leaves with any other, where it would
+    /// have a second version of what follows otherwise ([`Sites::is_sure`]).
+    ///
+    /// - **One kind** is one on each side of an operation, one for the receiver of a method, and
+    ///   for a field maps of one shape that have it. A write that adds the field does so in every
+    ///   turn.
+    /// - **A guess that left says where:** at the instruction, or behind it with what that gave.
+    ///   The next build takes whatever comes there, and what the runs met elsewhere.
+    /// - **A function that lost a way into its machine code** has none any more. Its next build
+    ///   takes whatever comes everywhere, for as long as the profile has that mark.
+    ///
+    /// A profile of declared types says nothing of what a run met.
+    pub(crate) fn of_runs(mut self, functions: &[&BcFunction]) -> Records<'a> {
+        let is_one = |set: &TagSet| set.len() == 1;
+        for (index, function) in &self.by_index {
+            let Some(f) = functions.get(*index as usize) else {
+                continue;
+            };
+            let marks = Marks::of(function);
+            if marks.lost != 0 || !marks.closed.is_empty() {
+                continue;
+            }
+            let at = |pc: u32| cigscript::cig_bytecode::decode(&f.instrs, pc).ok();
+            let left = |pc: u32| {
+                let next = at(pc).map(|d| d.pc + d.width);
+                marks.left.contains(&pc) || next.is_some_and(|next| marks.left.contains(&next))
+            };
+            let has = |pc: u32, keys: &[String]| {
+                let Some(d) = at(pc) else {
+                    return false;
+                };
+                let name = match d.op {
+                    Op::GETFIELD => d.c,
+                    Op::SETFIELD => d.b_u,
+                    _ => return false,
+                };
+                let name = f.constants.get(name as usize);
+                matches!(name, Some(Constant::Str(name)) if keys.contains(name))
+            };
+            let sure = function.sites.iter().filter(|site| match &site.seen {
+                // The other operand is a constant where only one was looked at.
+                Seen::Operands { left, right } => left.len() <= 1 && right.len() <= 1,
+                Seen::Method { receiver } => is_one(receiver),
+                Seen::Field { shapes, more } => {
+                    matches!(&shapes[..], [keys] if !more && has(site.pc, keys))
+                }
+                Seen::Call { .. } => false,
+            });
+            let sure = sure.map(|site| site.pc).filter(|pc| !left(*pc));
+            self.sure.insert(*index, sure.collect());
+        }
+        self
     }
 
     /// What the profile says the native code of earlier builds of
     /// function `func` lost ([`Marks`]); nothing with no record.
     pub(crate) fn marks(&self, func: u32) -> Marks {
-        self.0
+        self.by_index
             .get(&func)
             .map_or_else(Marks::default, |f| Marks::of(f))
     }
@@ -115,7 +178,7 @@ impl<'a> Records<'a> {
     /// its function and its pc there. One that called more functions than a
     /// record holds is not among them: any of those may be the next.
     pub(crate) fn callees(&self) -> impl Iterator<Item = (Place, Vec<u32>)> + '_ {
-        let sites = self.0.iter().flat_map(|(func, f)| {
+        let sites = self.by_index.iter().flat_map(|(func, f)| {
             let sites = f.sites.iter();
             sites.map(move |site| ((*func, site.pc), &site.seen))
         });
@@ -131,8 +194,12 @@ impl<'a> Records<'a> {
     /// The operand sites of function `func`, and what its other
     /// records say of the value each reads.
     pub(crate) fn sites(&self, func: u32) -> Sites {
-        let mut sites = Sites::default();
-        for site in self.0.get(&func).into_iter().flat_map(|f| &f.sites) {
+        let mut sites = Sites {
+            sure: self.sure.get(&func).cloned().unwrap_or_default(),
+            ..Sites::default()
+        };
+        let own = self.by_index.get(&func).into_iter();
+        for site in own.flat_map(|f| &f.sites) {
             match &site.seen {
                 Seen::Operands { left, right } => {
                     sites.operands.entry(site.pc).or_insert((*left, *right));
@@ -171,6 +238,8 @@ pub(crate) struct Sites {
     /// By the pc of a field instruction: whether its maps had more than one
     /// shape.
     fields: BTreeMap<u32, bool>,
+    /// The pcs of those that a body takes at their word ([`Records::of_runs`]).
+    sure: BTreeSet<u32>,
 }
 
 impl Sites {
@@ -192,6 +261,18 @@ impl Sites {
         self.fields.get(&pc).copied()
     }
 
+    /// Whether runs met one kind of thing at `pc`, so that a body leaves with any other.
+    pub(crate) fn is_sure(&self, pc: u32) -> bool {
+        self.sure.contains(&pc)
+    }
+
+    /// Whether a run recorded an operation, a method or a field in the pcs `from..to`.
+    pub(crate) fn has_any(&self, from: u32, to: u32) -> bool {
+        self.operands.range(from..to).next().is_some()
+            || self.objects.range(from..to).next().is_some()
+            || self.fields.range(from..to).next().is_some()
+    }
+
     /// No record of any kind.
     pub(crate) fn is_empty(&self) -> bool {
         self.operands.is_empty() && self.objects.is_empty()
@@ -209,14 +290,19 @@ impl Sites {
         if let Some(several) = of.fields.get(&from) {
             self.fields.insert(pc, *several);
         }
+        if of.is_sure(from) {
+            self.sure.insert(pc);
+        }
     }
 
     /// The same records, less the operand record of every pc `barred`
-    /// says: no operand guess is compiled there. A method's, a field's
-    /// and a call's record give none anyway, and stay.
+    /// says: no operand guess is compiled there, and nothing is taken at
+    /// its word, whichever function it's of. A method's, a field's and a
+    /// call's record give no guess anyway, and stay.
     pub(crate) fn without(&self, barred: impl Fn(u32) -> bool) -> Sites {
         let mut sites = self.clone();
         sites.operands.retain(|pc, _| !barred(*pc));
+        sites.sure.retain(|pc| !barred(*pc));
         sites
     }
 }
@@ -338,7 +424,20 @@ pub(crate) fn written(
     flow: &Flow,
     code: &[Option<DecodedInstr>],
 ) -> BTreeMap<u32, Written> {
-    let is_text = |k: u32| matches!(f.constants.get(k as usize), Some(Constant::Str(_)));
+    let text = |k: u32| match f.constants.get(k as usize) {
+        Some(Constant::Str(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let is_text = |k: u32| text(k).is_some();
+    let order = |is: [Option<u32>; 2]| {
+        let told = is
+            .iter()
+            .flatten()
+            .filter_map(|k| text(*k))
+            .map(Told::order);
+        let mut a_byte = told.filter(|told| *told == Told::StrByte);
+        (a_byte.next().unwrap_or(Told::StrOrd), is)
+    };
     // Which registers hold which constant.
     let mut texts: BTreeMap<u32, u32> = BTreeMap::new();
     let mut out = BTreeMap::new();
@@ -351,8 +450,8 @@ pub(crate) fn written(
             Op::EQ => (Told::StrEq, [is(d.b_u), is(d.c)]),
             Op::EQK => (Told::StrEq, [None, Some(d.c).filter(|k| is_text(*k))]),
             Op::EQJ | Op::NEJ => (Told::StrEq, [is(d.a), is(d.b_u)]),
-            Op::LT | Op::LE => (Told::StrOrd, [is(d.b_u), is(d.c)]),
-            Op::LTJ | Op::LEJ => (Told::StrOrd, [is(d.a), is(d.b_u)]),
+            Op::LT | Op::LE => order([is(d.b_u), is(d.c)]),
+            Op::LTJ | Op::LEJ => order([is(d.a), is(d.b_u)]),
             Op::ADD => (Told::StrAdd, [is(d.b_u), is(d.c)]),
             Op::GETINDEX => (Told::KeyGet, [None, is(d.c)]),
             Op::SETINDEX => (Told::KeySet, [None, is(d.b_u)]),
@@ -1191,7 +1290,7 @@ pub fn held_guesses(module: &BcModule, profile: &Profile) -> Vec<HeldGuess> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cig_native::profile::{Bucket, Site};
+    use cig_native::profile::{Bucket, Left, Site};
 
     const INT: TagSet = TagSet::INT;
     const FLOAT: TagSet = TagSet::FLOAT;
@@ -1450,6 +1549,106 @@ mod tests {
         Site {
             pc,
             seen: Seen::Operands { left, right },
+        }
+    }
+
+    /// A site is taken at its word where every run met one kind of thing there: one on each side
+    /// of an operation, one of receiver, and maps of one shape that have the field. No longer if
+    /// a guess left there, and nowhere in a function that lost a way into its machine code.
+    #[test]
+    fn a_site_that_met_one_kind_of_thing_is_sure_until_it_loses() {
+        let field = |op: Op, shapes: &[&[&str]], more: bool| {
+            let of = |keys: &&[&str]| keys.iter().map(|key| key.to_string()).collect();
+            let shapes = shapes.iter().map(of).collect();
+            (op, Seen::Field { shapes, more })
+        };
+        let operands = |op: Op, left: TagSet, right: TagSet| (op, Seen::Operands { left, right });
+        let method = |receiver: TagSet| (Op::CALLM, Seen::Method { receiver });
+        let call = Seen::Call {
+            callees: vec![1],
+            more: false,
+        };
+        let plain = seen(0, INT, INT);
+        let (get, set) = (Op::GETFIELD, Op::SETFIELD);
+        let each = [
+            (operands(Op::ADD, INT, INT), true),
+            (operands(Op::ADD, INT, FLOAT), true),
+            (operands(Op::NEG, INT, NONE), true),
+            (operands(Op::ADD, both(), INT), false),
+            (operands(Op::ADD, INT, both()), false),
+            (method(TagSet::MAP), true),
+            (method(TagSet::MAP.join(TagSet::LIST)), false),
+            (method(NONE), false),
+            (field(get, &[&["b", "name"]], false), true),
+            (field(set, &[&["b", "name"]], false), true),
+            // It gives null, or an error, and a write adds it: in every turn.
+            (field(get, &[&["b"]], false), false),
+            (field(set, &[&["b"]], false), false),
+            (field(get, &[&["b", "name"], &["name"]], false), false),
+            (field(get, &[&["b", "name"]], true), false),
+            (field(get, &[], true), false),
+            ((Op::CALL, call), false),
+        ];
+        for ((op, seen), is_sure) in each {
+            // `R0.name`, `R0.name = R1`: which operand has the name is the instruction's.
+            let instr = match op {
+                Op::GETFIELD => Instr::abc(op, 2, 0, 2),
+                Op::SETFIELD => Instr::abc(op, 0, 2, 1),
+                _ => Instr::abc(op, 2, 0, 1),
+            };
+            let mut f = code_of(3, vec![Instr::abc(Op::ADD, 2, 0, 1), instr]);
+            f.constants = ["b", "other", "name"]
+                .map(|s| Constant::Str(s.into()))
+                .into();
+            let said = format!("{op:?} {seen:?}");
+            let sites = vec![plain.clone(), Site { pc: 1, seen }];
+            let of = |p: &Profile| {
+                let sites = Records::of(Some(p)).of_runs(&[&f]).sites(0);
+                (sites.is_sure(0), sites.is_sure(1), sites.is_sure(2))
+            };
+            let whole = profile(vec![function(0, sites)]);
+            assert_eq!(of(&whole), (true, is_sure, false), "{said}");
+            // A guess that left says where: at the instruction, or behind it.
+            let left = |pc: u32| {
+                let mut p = whole.clone();
+                p.functions[0].left = vec![Left { pc, count: 1 }];
+                of(&p)
+            };
+            assert_eq!(left(0), (false, is_sure, false), "{said}");
+            assert_eq!(left(1), (false, false, false), "{said}: behind the first");
+            assert_eq!(left(2), (true, false, false), "{said}: behind the second");
+            assert_eq!(left(7), (true, is_sure, false), "{said}: elsewhere");
+            // A way in that was closed doesn't, nor does a build that lost.
+            let (mut closed, mut lost) = (whole.clone(), whole.clone());
+            closed.functions[0].closed = vec![7];
+            lost.functions[0].lost = 1;
+            for lost in [closed, lost] {
+                assert_eq!(of(&lost), (false, false, false), "{said}");
+            }
+            // Of declared types nobody asks it.
+            assert!(!Records::of(Some(&whole)).sites(0).is_sure(0), "{said}");
+        }
+    }
+
+    /// A call in place goes by the records and the marks of the function that it is of.
+    #[test]
+    fn what_is_in_place_is_as_sure_as_where_it_is_from() {
+        let f = || code_of(3, vec![Instr::abc(Op::ADD, 2, 0, 1)]);
+        let (caller, callee) = (f(), f());
+        let mut p = profile(vec![
+            function(0, vec![seen(0, INT, INT)]),
+            function(1, vec![seen(0, FLOAT, FLOAT)]),
+        ]);
+        for lost in [0, 1] {
+            p.functions[0].lost = lost;
+            let records = Records::of(Some(&p)).of_runs(&[&caller, &callee]);
+            let mut sites = records.sites(0);
+            sites.take(5, &records.sites(1), 0);
+            assert_eq!((sites.is_sure(0), sites.is_sure(5)), (lost == 0, true));
+            assert_eq!(sites.at(5), Some((FLOAT, FLOAT)));
+            // In the region of a closed point nothing is, whichever function it's of.
+            let sites = sites.without(|pc| pc >= 5);
+            assert_eq!((sites.is_sure(0), sites.is_sure(5)), (lost == 0, false));
         }
     }
 

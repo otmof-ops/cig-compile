@@ -7,7 +7,7 @@
 //! read takes it from there. Whether it may depends on who asked before: `m?.a` gives
 //! null where a map has no such name, and `m.a` is an error there. It depends on what
 //! has happened since, too. So a program here has a few makers with one literal or two,
-//! over five names in any order: the same names in another order, one name more or one
+//! over five names in any order: the same names, or in another order, one name more or one
 //! less. Their maps go through variables, lists, fields, parameters, results and
 //! variables that functions capture. Small functions read and write them: behind one of
 //! two ways, in a loop, after another map was put in their place, and behind a call that
@@ -38,6 +38,8 @@ pub fn program(seed: u64) -> Vec<String> {
         changers: 0,
         readers: 0,
         plain: false,
+        lists: Vec::new(),
+        picks: 0,
     };
     g.plain = g.rng.chance(70);
     let mut out = Vec::new();
@@ -86,6 +88,10 @@ struct Gen {
     readers: u64,
     /// The maps hold numbers only, and no list holds anything but maps.
     plain: bool,
+    /// The names of each literal so far, in its order.
+    lists: Vec<Vec<&'static str>>,
+    /// How many functions picked one of two.
+    picks: u64,
 }
 
 impl Gen {
@@ -113,6 +119,11 @@ impl Gen {
             }
         }
         names.truncate(3 + self.rng.below(3) as usize);
+        // Two literals with the same names in the same order make maps of one shape.
+        if !self.lists.is_empty() && self.rng.chance(40) {
+            names = self.lists[self.rng.below(self.lists.len() as u64) as usize].clone();
+        }
+        self.lists.push(names.clone());
         let fields: Vec<String> = names
             .into_iter()
             .map(|name| {
@@ -209,6 +220,18 @@ impl Gen {
             14 => format!("q = {}", self.made("x")),
             15 if self.readers > 0 => {
                 format!("t = read{}(q, p, x - 1)", self.rng.below(self.readers))
+            }
+            // The one of two that has less of something, by its name or by its place in a list.
+            16 => {
+                let (by, name) = (self.name(), self.name());
+                format!("if q.{by} < p.{by} {{\np = q\n}}\nt += p.{by} - p.{name}")
+            }
+            19 => {
+                self.picks += 1;
+                let (by, name) = (self.name(), self.name());
+                let (two, at) = (format!("two_{}", self.picks), format!("at_{}", self.picks));
+                let also = self.one_of(&["", "", "x > 1 and "]);
+                format!("stick {two} = [p, q]\nroll {at} = 0\nif {also}{two}[1].{by} < {two}[{at}].{by} {{\n{at} = 1\n}}\nt += {two}[{at}].{by} - {two}[{at}].{name}")
             }
             _ => format!("t += {v}"),
         }
