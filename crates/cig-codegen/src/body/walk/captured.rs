@@ -7,6 +7,9 @@
 use super::*;
 use cig_native::layout::OWN_CELL;
 
+/// What may lead back to the variable that holds it: a list, a map and a function.
+const LEADS: std::ops::RangeInclusive<u8> = value::LIST..=value::FUNC;
+
 impl Walk<'_> {
     /// Where the captured variable `up` lies: found once, in the closure that the
     /// function was called through, or by the runtime where the VM entered the
@@ -72,16 +75,6 @@ impl Walk<'_> {
             holds: Holds::Nobody,
         });
         Ok(at)
-    }
-
-    /// The function and the number in it that the captured variable `n` is of,
-    /// which the instruction at `pc` names.
-    fn up_of(&self, pc: u32, n: u32) -> (u32, u32) {
-        let of = self.g.flow.captured(n);
-        match of.closure {
-            None => (self.g.func, of.up),
-            Some(_) => (self.g.function_at(pc), of.up),
-        }
     }
 
     pub(super) fn getup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
@@ -237,56 +230,64 @@ impl Walk<'_> {
         }
     }
 
-    /// A captured variable gets a value. The runtime remembers one that gets its
-    /// first list, map or function, which may lead back to it (cig-script's decision
-    /// 0027).
+    /// A captured variable gets a value, and what it held goes, as with a field of a map.
+    ///
+    /// The runtime remembers a variable that gets its first list, map or function, which may
+    /// lead back to it (cig-script's decision 0027). So that one it writes itself. Where one of
+    /// the three lay there already it knows of the variable, and a text leads nowhere.
     pub(super) fn setup(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let (func, up) = self.up_of(d.pc, d.a);
-        let (gets, likely) = (self.kinds_of(Of::Reg(d.b_u))?, self.g.reach.up(func, up));
-        let numbers = Kinds::INT.or(Kinds::FLOAT);
-        if may_own(likely) && !likely.may_be(numbers) || !gets.may_be(numbers.or(Kinds::BOOL)) {
-            self.by_the_runtime(b, d)?;
-            self.up_holds(d.a, Holds::Nobody);
-            return Ok(());
-        }
         self.look_if_unseen(b, d.b_u)?;
         let what = self.what(d.b_u)?;
         let at = self.ask_up(b, d.pc, d.a)?;
-        if !what.is_plain() {
-            self.gets_any(b, d, at, what);
-            self.up_holds(d.a, Holds::Nobody);
-            return Ok(());
-        }
         let known = self.picture.ups.iter().find(|known| known.up == d.a);
         let had = known.map_or(Older::Unknown, |known| self.older(known.holds));
-        self.replaces(b, d, (at, had), what, (None, None));
+        let leads = |tag: u8| LEADS.contains(&tag);
+        let had_one = matches!(had, Older::Is(tag) if leads(tag));
+        let is_none = what.tag().is_some_and(|tag| !leads(tag)) || self.picture.is_a_number(what);
+        if had_one || is_none {
+            self.replaces(b, d, (at, had), what, (None, None));
+        } else {
+            self.may_get_its_first(b, d, at, what);
+        }
         self.up_holds(d.a, Holds::This(what));
         Ok(())
     }
 
-    /// The variable at `at` gets `what`, which may be of any kind. The runtime writes
-    /// it where that owns memory, or what lies there does.
-    fn gets_any(&mut self, b: &mut Builder, d: &DecodedInstr, at: Value, what: What) {
-        let (tag, bits) = self.parts(b, what);
+    /// The variable at `at` gets `what`, which may be a list, a map or a function. If it is one
+    /// and the variable has none of these now, the runtime does the instruction.
+    fn may_get_its_first(&mut self, b: &mut Builder, d: &DecodedInstr, at: Value, what: What) {
+        let is_one = |b: &mut Builder, tag: Value| {
+            let past = b.ins().iadd_imm_s(tag, -i64::from(*LEADS.start()));
+            let most = i64::from(LEADS.end() - LEADS.start());
+            b.ins()
+                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, past, most)
+        };
         let had = b.ins().load(types::I8, at, TAG);
-        let either = b.ins().bor(tag, had);
-        let owns = Self::owns(b, either);
-        let [aside, plain, done] = [(); 3].map(|()| b.create_block());
-        b.set_cold_block(aside);
+        let has_one = is_one(b, had);
+        let mut is_first = b.ins().bxor_imm_s(has_one, 1);
+        if let What::Any(tag, _) = what {
+            let gets_one = is_one(b, tag);
+            is_first = b.ins().band(gets_one, is_first);
+        }
+        let [first, another, done] = [(); 3].map(|()| b.create_block());
+        b.set_cold_block(first);
         if b.is_cold() {
-            b.set_cold_block(plain);
+            b.set_cold_block(another);
             b.set_cold_block(done);
         }
-        b.ins().brif(owns, aside, plain);
-        b.switch_to_block(aside);
+        b.ins().brif(is_first, first, another);
+        b.switch_to_block(first);
         let (was, next) = (self.picture.clone(), d.pc + d.width);
-        self.done_aside(b, d);
+        match self.g.at(d.pc).within {
+            0 => self.done_aside(b, d),
+            // What a function in place has captured the runtime knows of a frame alone.
+            _ => self.run_aside(b, d),
+        }
         self.lend_again(b, next, &was);
         b.ins().jump(done, &[]);
         self.picture = was;
-        b.switch_to_block(plain);
-        b.ins().store(tag, at, TAG);
-        b.ins().store(bits, at, PAYLOAD);
+        b.switch_to_block(another);
+        self.replaces(b, d, (at, Older::Unknown), what, (None, None));
         b.ins().jump(done, &[]);
         b.switch_to_block(done);
     }
