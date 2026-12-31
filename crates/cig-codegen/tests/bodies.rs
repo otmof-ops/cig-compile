@@ -11946,7 +11946,6 @@ fn told_loop(site: Vec<Instr>) -> Module {
 /// pc of the instruction the record is of, and the record that tells
 /// it.
 fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
-    let nop = || Instr::abc(Op::NOP, 0, 0, 0);
     let strings = || operands(TagSet::STR, TagSet::STR);
     vec![
         (
@@ -11961,23 +11960,36 @@ fn told_forms() -> Vec<(&'static str, Vec<Instr>, u32, Seen)> {
             6,
             operands(TagSet::LIST, TagSet::LIST),
         ),
-        (
-            "a map read by a string",
-            vec![Instr::abc(Op::GETINDEX, 7, 0, 1), nop()],
-            6,
-            operands(TagSet::MAP, TagSet::STR),
-        ),
     ]
+}
+
+/// A loop that reads a map by a string has a body with a record that says so,
+/// as it has with none: it runs in less time than its bytecode.
+#[test]
+fn a_loop_that_reads_a_map_by_a_string_has_a_body_with_such_a_record_too() {
+    let m = told_loop(vec![
+        Instr::abc(Op::GETINDEX, 7, 0, 1),
+        Instr::abc(Op::NOP, 0, 0, 0),
+    ]);
+    let told = profile_of(0, vec![(6, operands(TagSet::MAP, TagSet::STR))]);
+    for record in [None, Some(&told)] {
+        let made =
+            bodies_from(&m, Rule::Loops, Arch::X86_64, Mode::Promoted, record).expect("bodies");
+        let (is_told, why) = (record.is_some(), &made.report[0].why);
+        assert_eq!(made.bodies.len(), 1, "with a record: {is_told}: {why}");
+        assert!(made.report[0].native.contains(&6), "{is_told}");
+    }
 }
 
 /// With no profile the plan takes a loop's inline forms on an estimate
 /// of how often they cover their operands. A profile that says a site's
 /// operands are ones its form never covers (two strings that are joined, two
-/// lists that are, a map by a string) gives the site its own figures, and a
-/// loop that would run slower than its bytecode is left: cig-compile #139's
-/// loops get no body in the first build made with their profile. A loop that
-/// puts two strings in order isn't one of them any more: the runtime is asked
-/// with the two values alone.
+/// lists that are) gives the site its own figures, and a loop that would run
+/// slower than its bytecode is left: cig-compile #139's loops get no body in
+/// the first build made with their profile. A loop that puts two strings in
+/// order isn't one of them any more, for the runtime is asked with the two
+/// values alone, and neither is one that reads a map by a string, since
+/// machine code looks for keys by itself.
 #[test]
 fn a_loop_whose_site_the_profile_says_no_form_covers_is_left_to_the_vm() {
     for (name, site, at, seen) in told_forms() {
