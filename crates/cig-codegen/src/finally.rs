@@ -10,6 +10,10 @@
 //!
 //! The lowering opens and closes tries like brackets, so going through the code with the
 //! open ones in hand says for each `try.leave` whose it is.
+//!
+//! Most `finally`s are written out: each way out of the `try` closes it (`try.leave 1`) and has
+//! a copy of its own behind that. Then only an error comes into the `finally`, and nobody goes
+//! on behind it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,7 +140,10 @@ mod tests {
     use cigscript::cig_bytecode::module::Function;
     use cigscript::cig_bytecode::parse_module;
 
+    /// `f(x)` with this body. `LAST` stands for a statement with a function in it: a `finally`
+    /// that has one isn't written out.
     fn lowered(body: &str) -> Function {
+        let body = body.replace("LAST", "exhale [1].map(pack(y) => y)");
         let source = format!("pull f(x) {{\n{body}\n}}\nexhale f(1)\n");
         let program = cigscript::syntax::parse(&source).expect("parses");
         let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("lowers");
@@ -172,20 +179,20 @@ mod tests {
 
     #[test]
     fn a_finally_goes_on_behind_whoever_came_into_it() {
-        let one = goes_on("try { exhale x } finally { exhale 1 }\nsnuff x");
+        let one = goes_on("try { exhale x } finally { LAST }\nsnuff x");
         assert_eq!(one.len(), 2, "{one:?}");
         assert!(one[0].starts_with("steps"), "into it: {one:?}");
         assert_eq!(one[1], "jmp", "behind the `try`: {one:?}");
         // Out of the loop, into its next turn, out of the function, and on behind the `try`
         // and behind its catch.
-        let ways = "for i in 0..3 {\n  try {\n    if x == 1 { break }\n    if x == 2 { continue }\n    if x == 3 { snuff i }\n    exhale x\n  } ashtray e { exhale e } finally { exhale 1 }\n}\nsnuff x";
+        let ways = "for i in 0..3 {\n  try {\n    if x == 1 { break }\n    if x == 2 { continue }\n    if x == 3 { snuff i }\n    exhale x\n  } ashtray e { exhale e } finally { LAST }\n}\nsnuff x";
         let all = goes_on(ways);
         assert_eq!(all.len(), 6, "{all:?}");
         assert!(all[..5].iter().all(|to| *to == all[0]), "into it: {all:?}");
         assert_eq!(all[5], "jmp, jmp, ret, jmp, jmp", "{all:?}");
         // One in another, and a `snuff` in the inner one comes through both. No way leads to
         // the end of the outer one's body.
-        let two = "try {\n  try { snuff x } finally { exhale 1 }\n} finally { exhale 2 }";
+        let two = "try {\n  try { snuff x } finally { LAST }\n} finally { LAST }";
         let two = goes_on(two);
         assert_eq!(two.len(), 5, "{two:?}");
         assert!(two[..2].iter().all(|to| to.starts_with("steps")), "{two:?}");
@@ -195,15 +202,58 @@ mod tests {
             goes_on("try { exhale x } ashtray e { exhale e }"),
             ["on", "on"]
         );
-        let own = "for i in 0..3 { try { exhale x } finally { if x == 1 { break } } }";
+        let own = "for i in 0..3 { try { exhale x } finally { if x == 1 { break }; LAST } }";
         let own = goes_on(own);
         assert_eq!((own.len(), own[1].as_str()), (3, "on"), "{own:?}");
     }
 
     #[test]
+    fn nobody_goes_on_behind_a_finally_that_is_written_out() {
+        // The body's end closes the `try`, and so does its `snuff`. The third one is at the end
+        // of the errors' own.
+        let one = goes_on("try { if x == 1 { snuff x } } finally { exhale 1 }\nsnuff 2");
+        assert_eq!(one, ["on", "on", ""]);
+        // One that is, in one that isn't: each way out of the inner one is behind it when it
+        // comes into the outer one's.
+        let two = "try {\n  try { snuff x } finally { exhale 1 }\n} finally { LAST }";
+        let two = goes_on(two);
+        assert_eq!([&two[0], &two[2]], ["on", ""], "{two:?}");
+        assert!(two[1].starts_with("steps") && two[4] == "ret", "{two:?}");
+    }
+
+    /// A function keeps records for one `finally` that isn't written out. Behind another one
+    /// that is, still nobody goes on: its end raises the error again. The flow had a way from
+    /// there to whatever stands behind it, and what that reads nobody had there.
+    #[test]
+    fn nobody_goes_on_behind_one_for_errors_beside_one_for_all() {
+        let one = "try { exhale 1 } finally { exhale 2 }";
+        let all = "try { exhale 3 } finally { exhale x; LAST }";
+        for (body, for_errors) in [
+            (format!("{one}\n{all}"), 1),
+            (format!("{all}\n{one}\n{one}"), 2),
+            (format!("try {{ {one} }} finally {{ exhale x; LAST }}"), 1),
+            (all.to_string(), 0),
+        ] {
+            let f = lowered(&body);
+            let flow = crate::flow::flow(&f).expect("flows");
+            assert!(flow.goes_on_unseen(), "{body}");
+            let (_, code) = decode_table(&f.instrs).expect("decodes");
+            let ends = of(&f).expect("the lowering's tries").ends;
+            let mut raises = 0;
+            for (pc, (_, behind)) in &ends {
+                let d = code[*pc as usize].expect("an instruction");
+                assert_eq!(flow.only_raises(&d), behind.is_empty(), "{body}: {pc}");
+                assert_eq!(flow.succs[pc].is_empty(), behind.is_empty(), "{body}: {pc}");
+                raises += usize::from(behind.is_empty());
+            }
+            assert_eq!((raises, ends.len()), (for_errors, for_errors + 1), "{body}");
+        }
+    }
+
+    #[test]
     fn an_error_comes_to_every_finally_around_it() {
         let f = lowered(
-            "try {\n  try { exhale x } ashtray e { exhale 2 }\n} finally { exhale 3 }\nsnuff x",
+            "try {\n  try { exhale x } ashtray e { exhale 2 }\n} finally { LAST }\nsnuff x",
         );
         let all = of(&f).expect("the lowering's tries");
         let (_, code) = decode_table(&f.instrs).expect("decodes");
@@ -213,7 +263,14 @@ mod tests {
         // From the inner `try` and from its catch, and not from the `finally` itself.
         assert_eq!(said, [true, true, false]);
         assert!(all.by_error.values().all(|to| *to == [0]));
-        let within = "try { exhale 1 } ashtray e { exhale 2 } finally { exhale 3 }";
+        // One that is written out: each copy is behind the `try`.
+        let f = lowered("try { exhale x } ashtray e { exhale 2 } finally { exhale 3 }");
+        let to = of(&f).expect("the lowering's tries").by_error;
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let said = code.iter().flatten().filter(|d| d.op == Op::EXHALE);
+        let said: Vec<bool> = said.map(|d| to.contains_key(&d.pc)).collect();
+        assert_eq!(said, [true, false, true, false, false]);
+        let within = "try { exhale 1 } ashtray e { exhale 2 } finally { LAST }";
         let f = lowered(within);
         let to = of(&f).expect("the lowering's tries").by_error;
         assert!(
@@ -225,7 +282,7 @@ mod tests {
 
     #[test]
     fn tries_that_are_no_brackets_are_not_understood() {
-        let mut f = lowered("try { exhale x } finally { exhale 1 }");
+        let mut f = lowered("try { exhale x } finally { LAST }");
         let at = f.instrs.iter().position(|i| i.op() == Some(Op::TRY_LEAVE));
         f.instrs[at.expect("a `try.leave`")] = Instr::abc(Op::NOP, 0, 0, 0);
         assert_eq!(of(&f), None);

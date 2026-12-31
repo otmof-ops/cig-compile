@@ -1,0 +1,142 @@
+# Where two ways come together each may have looked at an item, or into a map, that the code behind them reads again: by another
+# index on each way, out of another list, or by another name. And a sum that was asked is the same one until it isn't.
+pull push(heap, entry) {
+  heap.push(entry)
+  roll i = heap.len() - 1
+  while i > 0 {
+    stick parent = math.floor((i - 1) / 2)
+    if heap[parent].n <= entry.n { break }
+    heap[i] = heap[parent]
+    i = parent
+  }
+  heap[i] = entry
+}
+pull pop(heap) {
+  stick top = heap[0]
+  stick last = heap.pop()
+  if heap.len() == 0 { snuff top }
+  roll i = 0
+  while true {
+    roll child = 2 * i + 1
+    if child >= heap.len() { break }
+    if child + 1 < heap.len() and heap[child + 1].n < heap[child].n { child += 1 }
+    if heap[child].n >= last.n { break }
+    heap[i] = heap[child]
+    i = child
+  }
+  heap[i] = last
+  snuff top
+}
+pull sorted(all) {
+  stick heap = []
+  for n in all { push(heap, {n: n, of: "n${n}"}) }
+  stick out = []
+  while heap.len() > 0 { stick it = pop(heap); out.push(it.n); if it.of != "n${it.n}" { out.push(it) } }
+  snuff out
+}
+exhale sorted([5, 3, 9, 1, 7, 3, 8, 2, 2, 6]), sorted([1]), sorted([2.5, 1, 3, 0.5, 2]), sorted([])
+exhale sorted([9007199254740993, 9007199254740992.0, 9007199254740991, -1])
+pull mixed(all) { try { snuff sorted(all) } ashtray e { snuff e.message } }
+exhale mixed([3, "two", 1]), mixed([null, 1]), mixed(["b", "a", "c"])
+
+# The one of two items that is wanted, of whatever kind they are.
+pull pick(xs, i, j, c) {
+  stick a = xs[i]
+  stick b = xs[j]
+  if c { i = j }
+  stick it = xs[i]
+  snuff [a, b, it]
+}
+stick things = [1, 2.5, "text", [1, 2], {a: 1}, null, false, -7]
+pull all_of_them() {
+  roll n = 0
+  for i in 0..things.len() { for j in 0..things.len() {
+    stick was = pick(things, i, j, i % 2 == 0)
+    roll at = i
+    if i % 2 == 0 { at = j }
+    if was[2] != things[at] { n += 1 }
+  } }
+  snuff n
+}
+exhale all_of_them(), pick(things, -1, 0, false), pick(things, -1, 0, true), pick(things, 0, -2, true)
+
+# One way hasn't looked, and there may be nothing.
+pull or_not(xs, i, j, looks) {
+  if looks and xs[j] < xs[i] { i = j }
+  snuff xs[i]
+}
+pull asks(xs, i, j, looks) { try { snuff or_not(xs, i, j, looks) } ashtray e { snuff e.message } }
+exhale asks([3, 1], 0, 1, true), asks([3, 1], 0, 1, false), asks([1, 3], 0, 1, true), asks([1, 3], 5, 1, false), asks([1, 3], 5, 1, true)
+exhale asks([3, 1], -1, 0, false), asks([3, 1], -1, 0, true), asks([3, 1], -3, 0, false), asks([1, 3], -1, 0, true)
+exhale asks(["b", "a"], 0, 1, true), asks([[1], 2], 0, 1, false), asks([1, "a"], 0, 1, true), asks("text", 1, 0, false), asks(null, 1, 0, false)
+
+# Another list on each way, with rows of their own.
+pull longest(xs, ys, i) {
+  stick a = xs[i]
+  stick b = ys[i]
+  if b.len() > a.len() { xs = ys }
+  stick row = xs[i]
+  roll s = 0
+  for k in 0..row.len() { s += row[k] }
+  xs[i] = [s]
+  snuff [s, a, b]
+}
+stick left = [[1, 2], [3]]; stick right = [[4], [5, 6, 7]]
+exhale longest(left, right, 0), longest(left, right, 1), left, right, longest(left, left, 1)
+
+# Another map on each way: of one literal, of two with the same keys, of others, and none at all.
+pull smaller(a, b) {
+  roll it = a
+  if b.n < a.n { it = b }
+  snuff [it.n, it.of]
+}
+pull tries(a, b) { try { snuff smaller(a, b) } ashtray e { snuff e.message } }
+pull made(n) { snuff {n: n, of: "made"} }
+exhale tries(made(1), made(2)), tries(made(2), made(1)), tries({n: 0, of: "here"}, made(1)), tries(made(1.5), {n: 1, of: [1]})
+exhale tries({of: "turned", n: 0}, made(1)), tries(made(1), {n: 0}), tries({n: 0, of: 1, more: 2}, made(3)), tries(made(1), null), tries(made("a"), made("b"))
+pull either(c, n) {
+  stick a = {n: n, of: "a"}
+  stick b = {n: n + 1, of: "b"}
+  a.n += 1; b.of = [n]
+  roll it = b
+  if c { it = a }
+  it.n += 10
+  snuff [it.n, it.of, a, b]
+}
+for turn in 0..70 { either(turn % 2 == 0, turn); smaller(made(turn), made(35)); or_not([turn, 5], 0, 1, turn % 3 > 0) }
+exhale either(true, 1), either(false, 1)
+
+pull first_or_second(xs, looks) {
+  roll i = 0
+  if looks and xs[1].n < xs[0].n { i = 1 }
+  snuff [xs[i].n, i]
+}
+pull one_of(xs, looks) { try { snuff first_or_second(xs, looks) } ashtray e { snuff e.message } }
+exhale one_of([made(3), made(2)], true), one_of([made(3), made(2)], false), one_of([made(1), made(2)], true), one_of([], false)
+exhale one_of([null, made(1)], false), one_of([5, made(1)], false), one_of([made("x"), made(1)], false), one_of([{of: 1}, made(1)], false)
+for turn in 0..70 { first_or_second([made(turn), made(35)], turn % 4 > 0) }
+pull first_or_none(xs, looks) {
+  roll i = 0
+  if looks and xs[1].n < xs[0].n { i = 1 }
+  snuff [xs[i].n, i]
+}
+pull none_of(xs, looks) { try { snuff first_or_none(xs, looks) } ashtray e { snuff e.message } }
+exhale none_of([made(3), made(2)], true), none_of([null, made(1)], false), none_of([null, made(1)], true), none_of([made(1), null], true)
+
+# Sums that are asked again, of what has changed, or behind a way that hasn't asked.
+pull sums(a, b, c) {
+  stick x = a + b
+  stick y = a - b
+  stick z = a * b
+  if c { a += b }
+  snuff [x, y, z, a + b, a - b, a * b, b + a, a + 1, a + 2, a + 1, 1 + a]
+}
+pull or_error(a, b, c) { try { snuff sums(a, b, c) } ashtray e { snuff e.message } }
+exhale sums(7, 3, false), sums(7, 3, true), sums(2.5, 2, true)
+exhale or_error(9223372036854775806, 1, false), or_error(9223372036854775806, 1, true), or_error(-9223372036854775807, 2, false), or_error("a", "b", false)
+pull late(a, c) {
+  stick twice = a * 2
+  if c { stick x = a + 1; if x > 5 { snuff x } }
+  snuff [a + 1, twice]
+}
+exhale late(1, true), late(1, false), late(5, true), late(5, false)
