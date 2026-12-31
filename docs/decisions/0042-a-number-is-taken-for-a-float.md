@@ -21,6 +21,8 @@ Then what comes of them is a float, whatever the other one is, and nobody has to
 
 The remainder of a division isn't bet on. It's asked of ints nearly always.
 
+**Who says that something is a number.** Nearly always it's the arithmetic. The runtime's methods do so too: `xs.sum()` is a number, and nobody knows of which kind. But in `p.sum()` that may be a function of an object's own. The estimate ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), section 6) used to take both words together, whatever `p` was. So a loop that made an object, moved it and added its sum up lost its bet over ints, and took 1,507 cycles a turn. With the same function under the name `total` it took 802. Now the runtime's method has a say only where it may be the one that is called: where something else than a map may come, or a map that may have no function under a name that maps have a method under. They have a `len` and a `get`, but no `sum`, no `max` and no `join`. The loop takes 803 cycles under either name.
+
 ### 2. An innermost loop with a bet in it has a general version of its own
 
 The code aside is made for what seldom runs: its values lie in the frame, and it's far away. A loop over ints would go there in every turn, and took twice its instructions.
@@ -59,6 +61,7 @@ Outside of innermost loops a bet that is lost is lost again in each turn. A loop
 ## How it's held
 
 - `runs/bets.rs`: sums of floats, of ints and of both, each as what it is, with the steps taken in either version of the loop.
+- `reach.rs`, `a_function_of_a_maps_says_alone_what_a_call_of_it_gives`: what an object's own function gives, what the runtime's method gives, and both where either may be called.
 - `tests/corpus/walk/a-bet-on-floats.cig`: lists of each kind of number against each other, a loop in a loop, ints that no float can say, a sum that is too large for an int, and things that are no numbers.
 - Random programs over tables of numbers of both kinds (`DIFF_GRIDS_RANDOM`, [0041](0041-what-was-asked-of-an-item-is-known.md)).
 - **Planted mistakes:** five. Two ints that pass for two floats, the bits of an int taken for a float's, a head that says of a value that it's lent for good though one way brings one of its own, and the same though the runtime comes in further down: a test or a script of the corpus sees each. The fifth is a sum in the code aside that isn't said to be a number. It only takes longer, so no output shows it.
