@@ -421,6 +421,12 @@ keys. They make objects field by field, from `{}`, from a literal, or from what 
 one from it, and somebody who asks for its keys in between. Machine code puts a new field behind
 the last one by itself, and from there on the map has another shape under each of its names.
 
+A **rings random mode** (`DIFF_RINGS_RANDOM=<seed>:<count>`) makes programs whose objects have
+functions that hold them. The functions are called on an object that nobody else has, kept when
+it's gone, replaced, taken out, and captured by other functions, and some let go of the variable
+that they were called through and go on. The runtime lets go of an object as soon as nobody but
+its own functions holds it, so somebody has to hold it as long as one of them runs.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out

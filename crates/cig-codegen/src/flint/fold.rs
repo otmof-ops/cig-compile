@@ -300,6 +300,20 @@ impl Folding {
         }
     }
 
+    /// Twice a number is the number and itself. Both run over for the same ones, and a processor
+    /// takes one cycle for a sum and three for a product.
+    fn by_a_sum(&self, op: &mut Op) {
+        let Op::Checked(CheckedOp::Mul, x, y) = op else {
+            return;
+        };
+        let once = match (self.int(*x), self.int(*y)) {
+            (None, Some(2)) => *x,
+            (Some(2), None) => *y,
+            _ => return,
+        };
+        *op = Op::Checked(CheckedOp::Add, once, once);
+    }
+
     /// The value a step makes that was made before, by what is still so.
     fn again(&mut self, step: &Step, makes: Value) -> Option<Value> {
         let seen = &mut self.seen;
@@ -416,6 +430,7 @@ impl Folding {
             step.each_use_mut(|v| *v = self.is[v.index()]);
             if let Step::Op(op) = &mut step {
                 self.by_its_base(op);
+                self.by_a_sum(op);
             }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
@@ -569,6 +584,36 @@ mod tests {
     use super::*;
     use crate::ir::types::I64;
     use crate::ir::{random, Builder, Signature};
+
+    /// A number times two is a sum, whichever of the two is which, and times three it is none.
+    #[test]
+    fn twice_a_number_is_a_sum() {
+        let made = |by: i64, first: bool| {
+            let mut b = Builder::new(Signature::new(&[I64], &[I64, I64]));
+            let block = b.create_block();
+            let x = b.take_params(block)[0];
+            b.switch_to_block(block);
+            let by = b.ins().iconst(I64, by);
+            let (twice, over) = match first {
+                true => b.ins().smul_overflow(x, by),
+                false => b.ins().smul_overflow(by, x),
+            };
+            let over = b.ins().uextend(I64, over);
+            b.ins().return_(&[twice, over]);
+            let f = folded(&b.finish()).f;
+            assert_eq!(f.check(), Ok(()));
+            let checked = |at| match f.step(at).0 {
+                Step::Op(Op::Checked(op, a, b)) => Some((*op, *a == x, *b == x)),
+                _ => None,
+            };
+            (0..f.len()).find_map(checked)
+        };
+        for first in [true, false] {
+            assert_eq!(made(2, first), Some((CheckedOp::Add, true, true)));
+            assert_eq!(made(3, first), Some((CheckedOp::Mul, first, !first)));
+            assert_eq!(made(-2, first), Some((CheckedOp::Mul, first, !first)));
+        }
+    }
 
     /// A place is said by the address that its sums began with. So a store to one word of a
     /// block leaves what is known of another, and nobody makes the sums.

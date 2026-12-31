@@ -5,6 +5,14 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A register goes where it saves a read** (otmof-ops/cig-script#388; decision 0052). A processor
+  reads three words a cycle, and a loop over lists does little else. In a loop that has none inside,
+  what a turn reads of the frame gets a register that is left, an address and a word that was just
+  written first; what only a way out asks for gets none. A matrix product takes 0.91 of its cycles
+  compiled and 0.84 from a profile, NBody 0.96.
+- **Twice a number is a sum** (decision 0052). It runs over for the same numbers as the product, in
+  a third of the time. The way down a heap goes by it, and a script that finds its ways through a
+  graph takes 0.97 of its cycles.
 - **A question that only chooses is no jump** (otmof-ops/cig-script#388; decision 0050).
   `if heap[child + 1].n < heap[child].n { child += 1 }` is a coin toss, and a processor that
   guessed wrong starts again some twenty cycles later. Where the order of two words that this turn

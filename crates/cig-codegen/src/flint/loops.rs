@@ -17,6 +17,14 @@
 //! between the two. A register nobody asked for inside carries what the loop
 //! around has in it.
 //!
+//! **In a loop that has none inside, a use is what a register saves in a
+//! turn** (decision 0052). A processor reads three words a cycle, and a loop
+//! over lists does little else, so a word of the frame that is read once a
+//! turn is worth a register that is left. One that says where something lies
+//! is waited for by whoever reads there, and so is one that was just
+//! written: those are worth more. One that only a way that hardly ever runs
+//! asks for is worth nothing, since it's read there.
+//!
 //! **The code in no loop comes last.** It runs once each time the function is
 //! entered, and from the place it is entered at. So a register has to be worth
 //! its store and its load there ([`WORTH`]), and it is one that no loop has
@@ -96,6 +104,13 @@ const WORTH: u32 = 8;
 /// loaded already.
 const WORTH_KEEPING: u32 = 2;
 
+/// What a register for a variable saves where a loop that has none inside
+/// reads it for a step that runs, where that reads or writes memory there,
+/// and where the loop writes the variable.
+const ASKED: u32 = 1;
+const ADDRESS: u32 = 2;
+const WRITTEN: u32 = 2;
+
 #[derive(Clone, Default, Debug)]
 pub(super) struct Region {
     /// The variables that have a register here.
@@ -146,15 +161,31 @@ struct Shared {
     alone: bool,
 }
 
-/// How often the steps of each block read and write each variable.
+/// How often the steps of each block read and write each variable, or what a register for it
+/// saves there.
 struct Touches {
     of: Vec<Range<usize>>,
     all: Vec<(Variable, u32)>,
 }
 
 impl Touches {
+    fn none(blocks: usize) -> Touches {
+        Touches {
+            of: vec![0..0; blocks],
+            all: Vec::new(),
+        }
+    }
+
     fn of(&self, block: Block) -> &[(Variable, u32)] {
         &self.all[self.of[block.index()].clone()]
+    }
+
+    /// So much more in the block whose own begin at `from`, which is the last one so far.
+    fn add(&mut self, from: usize, var: Variable, more: u32) {
+        match self.all[from..].iter_mut().find(|(x, _)| *x == var) {
+            Some((_, n)) => *n += more,
+            None => self.all.push((var, more)),
+        }
     }
 }
 
@@ -267,21 +298,13 @@ impl Regions {
     ) {
         // How often each block's steps read and write each variable, and
         // whether a call in it leaves few registers as they were.
-        let mut touches = Touches {
-            of: vec![0..0; f.blocks()],
-            all: Vec::new(),
-        };
+        let mut touches = Touches::none(f.blocks());
         let mut calls = vec![false; f.blocks()];
         for block in &known.order {
             let from = touches.all.len();
             for at in f.steps_of(*block).filter(|at| !known.idle[*at]) {
                 match f.step(at).0 {
-                    Step::Read(var) | Step::Write(var, _) => {
-                        match touches.all[from..].iter_mut().find(|(x, _)| x == var) {
-                            Some((_, n)) => *n += 1,
-                            None => touches.all.push((*var, 1)),
-                        }
-                    }
+                    Step::Read(var) | Step::Write(var, _) => touches.add(from, *var, 1),
                     Step::Op(Op::CallAt(sig, ..)) => {
                         calls[block.index()] |= !f.signatures()[sig.index()].keeps_registers;
                     }
@@ -295,6 +318,12 @@ impl Regions {
             touches.of[block.index()] = from..touches.all.len();
         }
 
+        let mut has_loops = vec![false; loops.len()];
+        for one in &loops[1..] {
+            has_loops[one.around] = true;
+        }
+        let saves = self.saves(f, known, &has_loops);
+
         let mut order: Vec<usize> = (1..loops.len()).collect();
         order.sort_by_key(|n| std::cmp::Reverse(loops[*n].depth));
         let mut wants: Vec<Wants> = Vec::with_capacity(order.len());
@@ -303,6 +332,12 @@ impl Regions {
         for region in &order {
             let own = &loops[*region];
             weight.fill(0);
+            // One use costs a loop around others a load now and then. A register for it costs that
+            // as well.
+            let (uses, least) = match has_loops[*region] {
+                true => (&touches, 2),
+                false => (&saves, 1),
+            };
             let (mut in_every_turn, mut now_and_then) = (false, false);
             for block in &own.blocks {
                 let n = block.index();
@@ -313,14 +348,14 @@ impl Regions {
                 in_every_turn |= calls[n];
                 let deeper = loops[self.of[n]].depth - own.depth;
                 let turns = TURNS.pow(deeper.min(4));
-                for (var, count) in touches.of(*block) {
+                for (var, count) in uses.of(*block) {
                     weight[var.index()] += count * turns;
                 }
             }
             let all = (0u32..).map(crate::ir::variable).zip(&weight);
             let mut wanted: Vec<(Variable, u32)> = all
                 .map(|(var, weight)| (var, *weight))
-                .filter(|(_, weight)| *weight > 1)
+                .filter(|(_, weight)| *weight >= least)
                 .collect();
             wanted.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
             wanted.iter().for_each(|(var, _)| asked[var.index()] = true);
@@ -437,6 +472,51 @@ impl Regions {
             self.give(region, given, loops, inside);
         }
         self.give_the_rest(f, known, loops, machine, &touches);
+    }
+
+    /// What a register for each variable saves in each block that runs of the loops that have none
+    /// inside.
+    fn saves(&self, f: &Function, known: &Known, has_loops: &[bool]) -> Touches {
+        let mut saves = Touches::none(f.blocks());
+        let is_own = |block: &&Block| {
+            let region = self.of[block.index()];
+            region != 0 && !has_loops[region] && !f.is_cold(**block)
+        };
+        let own: Vec<Block> = known.order.iter().filter(is_own).copied().collect();
+        let steps = |block: &Block| f.steps_of(*block).filter(|at| !known.idle[*at]);
+        // Who asks for each value there.
+        let mut asked = vec![0; f.values()];
+        for at in own.iter().flat_map(steps) {
+            let step = f.step(at).0;
+            step.each_use(|v| asked[v.index()] = asked[v.index()].max(ASKED));
+            let places = match step {
+                Step::Op(Op::LoadBy(_, at, by, _)) => [Some(*at), Some(*by)],
+                Step::Op(
+                    Op::Load(_, at, _)
+                    | Op::Load16(at, _)
+                    | Op::Load32(at, _)
+                    | Op::Store(_, at, _)
+                    | Op::AddTo(at, ..)
+                    | Op::AddToCmp(_, at, ..),
+                ) => [Some(*at), None],
+                _ => [None; 2],
+            };
+            let places = places.into_iter().flatten();
+            places.for_each(|at| asked[at.index()] = ADDRESS);
+        }
+        for block in own {
+            let from = saves.all.len();
+            for at in steps(&block) {
+                let (var, more) = match f.step(at) {
+                    (Step::Read(var), makes) => (*var, asked[makes.start as usize]),
+                    (Step::Write(var, _), _) => (*var, WRITTEN),
+                    _ => continue,
+                };
+                saves.add(from, var, more);
+            }
+            saves.of[block.index()] = from..saves.all.len();
+        }
+        saves
     }
 
     /// The registers of `region`, and of the loops `inside` it: what one of
@@ -900,6 +980,67 @@ pub(super) mod tests {
                     "{var:?}: {own:?}"
                 );
             }
+        }
+    }
+
+    /// In a loop that has none inside, a word that is written every turn has a register first, then
+    /// one that says where something lies, by itself or as an index, and then one that is read once
+    /// a turn. One that only a cold block asks for wants none.
+    #[test]
+    fn a_register_goes_where_it_saves_most() {
+        use crate::ir::types::I64;
+        let mut b = Builder::new(Signature::new(&[I64, I64], &[I64]));
+        let first = b.create_block();
+        let [at, n] = b.take_params(first)[..] else {
+            panic!("two of them");
+        };
+        let vars = [(); 4].map(|()| b.declare_var(I64));
+        let [seldom, limit, place, count] = vars;
+        let [turn, on, cold, done] = [(); 4].map(|()| b.create_block());
+        b.set_cold_block(cold);
+        b.switch_to_block(first);
+        for (var, v) in vars.into_iter().zip([n, n, at, n]) {
+            b.def_var(var, v);
+        }
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let left = b.use_var(seldom);
+        let [i, at] = [count, place].map(|var| b.use_var(var));
+        let word = b.ins().load(I64, at, 8);
+        let i = b.ins().isub(i, word);
+        b.def_var(count, i);
+        let most = b.use_var(limit);
+        let is_less = b.ins().icmp(IntCC::SignedLessThan, i, most);
+        b.ins().brif(is_less, on, cold);
+        b.switch_to_block(on);
+        b.ins().brif(i, turn, done);
+        b.switch_to_block(cold);
+        b.ins().return_(&[left]);
+        b.switch_to_block(done);
+        b.ins().return_(&[i]);
+        let f = b.finish();
+        let is_read = |at: &usize| matches!(f.step(*at).0, Step::Op(Op::Load(..)));
+        let read = (0..f.len()).find(is_read).expect("a step reads");
+        let mut by_index = f.clone();
+        by_index.put_step(read, Step::Op(Op::LoadBy(I64, n, at, 8)));
+        for f in [f, by_index] {
+            assert_eq!(f.check(), Ok(()));
+            let known = known(&f);
+            let have = |kept: &'static [Any]| {
+                let machine = Machine {
+                    kept,
+                    lost: &[],
+                    float_kept: &[],
+                    float_lost: &[],
+                };
+                let regions = Regions::of(&f, &known, &machine);
+                let own = &regions.all[regions.of[turn.index()]];
+                vars.map(|var| own.register(var).is_some())
+            };
+            assert_eq!(have(&[1]), [false, false, false, true]);
+            assert_eq!(have(&[1, 2]), [false, false, true, true]);
+            assert_eq!(have(&[1, 2, 3]), [false, true, true, true]);
+            assert_eq!(have(&[1, 2, 3, 4]), [false, true, true, true]);
         }
     }
 
