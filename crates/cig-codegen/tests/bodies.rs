@@ -2304,7 +2304,8 @@ mod runs {
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
     use cig_native::{
-        ByKey, Came, Compare, Context, Host, Item, Lies, Mapped, Section, Stop, Tables,
+        ByKey, Came, Compare, Context, Host, Item, Laid, LaidDown, Lies, Mapped, Section, Stop,
+        Tables,
     };
     use cigscript::value::Value;
     use std::cell::RefCell;
@@ -2319,6 +2320,7 @@ mod runs {
     mod counted;
     mod entry_calls;
     mod finding;
+    mod functions;
     mod gaining;
     mod growing;
     mod items;
@@ -2327,12 +2329,15 @@ mod runs {
     mod left;
     mod lengths;
     mod letters;
+    mod limits;
     mod methods;
+    mod moved;
     mod numbers;
     mod orders;
     mod quiet;
     mod repeats;
     mod shared;
+    mod stays;
     mod texts;
     mod tries;
     mod truth;
@@ -2354,12 +2359,11 @@ mod runs {
         stood: Vec<Vec<u32>>,
         /// How many steps were left when each of those calls was made.
         stood_steps: Vec<i64>,
-        /// The next `again` puts every register elsewhere, as the runtime does
-        /// when it needs more of them: into these, with null where they were.
-        moves_to: Vec<Value>,
         /// What `carry` was given, in order, and how many records there were
         /// above the body's own.
         carry_calls: Vec<(Stop, usize)>,
+        /// And how many steps were left then.
+        carry_steps: Vec<i64>,
         /// Every register as each of those found it.
         carry_frames: Vec<Vec<String>>,
         /// What it returns, and what it writes first into the body's register:
@@ -2426,6 +2430,8 @@ mod runs {
         builtin_holders: Vec<usize>,
         /// What each of them gives, in order. When none is left there is another way.
         builtin_returns: Vec<Came<Value>>,
+        /// A list that every builtin takes the last item off.
+        builtin_shortens: Option<Value>,
         /// The texts that a body handed over to be made longer: by what, what each was, and
         /// what is put behind it.
         grow_calls: Vec<(u32, Vec<String>)>,
@@ -2456,6 +2462,10 @@ mod runs {
         held_at_clear: Vec<usize>,
         held_at_quick: Vec<usize>,
         held_at_builtin: Vec<usize>,
+        /// The functions it was asked to make, by their numbers, each with what the body laid
+        /// down for it, and what it gives, one a call. None when none is left.
+        function_calls: Vec<(u32, Vec<(u8, u64)>)>,
+        function_returns: Vec<Option<Value>>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2565,33 +2575,6 @@ mod runs {
             items.put(others);
             self.moved.push(old);
         }
-
-        /// What `moves_to` says.
-        fn move_registers(&mut self, ctx: &mut Context) {
-            if self.moves_to.is_empty() {
-                return;
-            }
-            let (record, frame) = self.own.expect("a body's own record");
-            let (first, len) = self.frame.expect("a frame");
-            // SAFETY: both are of the one run's registers, and so is all that is
-            // between the first and the end of the second, which nobody else
-            // touches while a helper runs.
-            let (up, all) = unsafe {
-                let up = first.offset_from(frame.cast::<Value>()) as usize;
-                let all = std::slice::from_raw_parts_mut(frame.cast::<Value>(), up + len);
-                (up, all)
-            };
-            assert!(self.moves_to.len() >= all.len());
-            for (to, from) in self.moves_to.iter_mut().zip(all) {
-                *to = std::mem::replace(from, Value::Null);
-            }
-            let there = self.moves_to.as_mut_ptr_range();
-            self.own = Some((record, there.start.cast()));
-            // SAFETY: as far up in the new ones.
-            let first = unsafe { there.start.add(up) };
-            self.frame = Some((first, len));
-            (ctx.frame, ctx.regs_end) = (first.cast(), there.end.cast_const().cast());
-        }
     }
 
     /// Leaves rubbish in every machine register a function may use by the
@@ -2684,6 +2667,38 @@ mod runs {
         }
     }
 
+    /// The two words of a value, as they lie in a register's place.
+    fn laid_as(value: &Value) -> (u8, u64) {
+        use cig_native::value::{NULL, PAYLOAD, TAG};
+        let at = std::ptr::from_ref(value).cast::<u8>();
+        // SAFETY: a value is sixteen bytes. Its kind is the first. What it is lies in the last
+        // eight, and all of those are written for each kind that isn't null or a bool, which the
+        // tests here don't ask about.
+        unsafe {
+            match at.add(TAG).read() {
+                NULL => (NULL, 0),
+                kind => (kind, at.add(PAYLOAD).cast::<u64>().read()),
+            }
+        }
+    }
+
+    /// A function, as the runtime has them. (It's one of the tree-walker's, which needs no
+    /// program.)
+    fn a_function() -> Value {
+        use cigscript::interp::env::Scope;
+        use cigscript::syntax::{ast, span::Span};
+        use cigscript::value::{FnCode, Function};
+        let nothing = ast::Block {
+            stmts: Vec::new(),
+            span: Span::default(),
+            pending: ast::Pending::default(),
+        };
+        let code = FnCode::Block(std::rc::Rc::new(nothing));
+        let params = std::rc::Rc::from([]);
+        let it = Function::walked(None, &params, code, &Scope::root());
+        Value::Func(std::rc::Rc::new(it))
+    }
+
     impl Host for Recording {
         type Value = Value;
         fn stand(&mut self, ctx: &mut Context) {
@@ -2727,12 +2742,11 @@ mod runs {
             // SAFETY: both are records of the one run.
             let above = unsafe { ctx.top.offset_from(own) };
             self.carry_calls.push((stop, above as usize));
+            self.carry_steps.push(ctx.steps_left);
             let found = self.regs().iter().map(Value::repr).collect();
             self.carry_frames.push(found);
-            // What runs on the way may change a list, and need more registers.
+            // What runs on the way may change a list.
             self.move_list();
-            self.move_registers(ctx);
-            let frame = self.own.map_or(frame, |(_, frame)| frame);
             (ctx.top, ctx.frame) = (own, frame);
             self.stand(ctx);
             assert!(
@@ -2808,6 +2822,26 @@ mod runs {
             *text = self.grown.remove(0);
             true
         }
+        fn new_function(&mut self, which: u32, laid: LaidDown<'_, Value>) -> Option<Value> {
+            wreck_registers();
+            let laid = laid.each().map(|it| match it {
+                Laid::Value(value) => laid_as(value),
+                // The register's number, of the frame that the body runs on.
+                Laid::Shared(at) => {
+                    let (frame, _) = self.frame.expect("a frame");
+                    let from = at - frame as usize as u64;
+                    let r = from / cig_native::value::SIZE as u64;
+                    (cig_native::block::SHARED, r)
+                }
+            });
+            self.function_calls.push((which, laid.collect()));
+            self.held_at_builtin
+                .extend(self.watched.iter().map(holders));
+            match self.function_returns.is_empty() {
+                true => None,
+                false => self.function_returns.remove(0),
+            }
+        }
         fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
             wreck_registers();
             let given = args.iter().map(Value::repr).collect();
@@ -2820,6 +2854,9 @@ mod runs {
             self.held_at_builtin
                 .extend(self.watched.iter().map(holders));
             self.move_list();
+            if let Some(Value::List(list)) = &self.builtin_shortens {
+                list.borrow_mut().pop();
+            }
             match self.builtin_returns.is_empty() {
                 true => Came::AnotherWay,
                 false => self.builtin_returns.remove(0),
@@ -2844,12 +2881,11 @@ mod runs {
             ctx.right = elements.len() as u64;
             true
         }
-        fn again(&mut self, ctx: &mut Context, pc: u32) -> Stop {
+        fn again(&mut self, _ctx: &mut Context, pc: u32) -> Stop {
             wreck_registers();
             self.again_calls.push(pc);
             assert!(!self.again_returns.is_empty(), "again was not expected");
             self.move_list();
-            self.move_registers(ctx);
             if !self.again_writes.is_empty() {
                 let (reg, value) = self.again_writes.remove(0);
                 self.regs()[reg as usize] = value;
@@ -3247,9 +3283,24 @@ mod runs {
         rows: &[cig_native::Body],
         pc: u32,
         frame: &mut [Value],
-        (steps, depth): (i64, i64),
+        room: (i64, i64),
         host: &mut Recording,
     ) -> (Stop, Context) {
+        let (stop, gave, ctx) = comes_back(code, rows, pc, frame, room, host);
+        let stop = stop.unwrap_or_else(|| panic!("no stop, but {}", gave.repr()));
+        (stop, ctx)
+    }
+
+    /// [`enter_with`], of a function that another body can call too: no stop where it gets to its
+    /// return, and what it gives.
+    fn comes_back(
+        code: &cig_native::Code,
+        rows: &[cig_native::Body],
+        pc: u32,
+        frame: &mut [Value],
+        (steps, depth): (i64, i64),
+        host: &mut Recording,
+    ) -> (Option<Stop>, Value, Context) {
         let at = rows[0]
             .resumes
             .iter()
@@ -3285,19 +3336,23 @@ mod runs {
             functions.know(func, cells.as_ptr(), constants(func));
         }
         ctx.functions = functions.first();
-        // The body's own record, and room for so many calls.
-        let mut records = vec![cig_native::Frame::default(); 1 + depth.max(0) as usize];
+        // The body's own record, room for so many calls, and the record of the call that is
+        // one too many: that one is written before anybody looks.
+        let mut records = vec![cig_native::Frame::default(); 2 + depth.max(0) as usize];
         records[0].marks = HERE;
-        let records = records.as_mut_ptr_range();
-        (ctx.top, ctx.top_end) = (records.start, records.end);
-        ctx.regs_end = stack[..own].as_ptr_range().end.cast();
-        let stop = code
-            .enter(0, at as u32, &mut ctx, host)
+        ctx.top = records.as_mut_ptr();
+        ctx.top_end = &raw const records[records.len() - 1];
+        let mut gave = Value::Null;
+        let bits = code
+            .enter_frame(0, at as u32, &mut gave, &mut ctx, host)
             .expect("a body and a resume point it has");
         for (reg, value) in frame.iter_mut().zip(stack) {
             *reg = value;
         }
-        (stop, ctx)
+        let stop = Stop::from_bits(bits);
+        let is_over = cig_native::layout::returned(bits).is_some();
+        assert!(stop.is_some() != is_over, "{bits:#x}");
+        (stop, gave, ctx)
     }
 
     /// The frame of [`loop_that_calls`] at the loop's start, turn `i` with
@@ -10765,9 +10820,9 @@ mod runs {
             Value::Null,
         ];
         let mut host = Recording::default();
-        let (stop, ctx) = enter(&code, &rows, 45, &mut frame, 1_000, &mut host);
-        assert_eq!(stop, Stop::At(49));
-        assert!(matches!(frame[2], Value::Int(13)), "{}", frame[2].repr());
+        let (stop, gave, ctx) = comes_back(&code, &rows, 45, &mut frame, (1_000, 10), &mut host);
+        assert_eq!(stop, None, "it gets to its return");
+        assert!(matches!(gave, Value::Int(13)), "{}", gave.repr());
         assert!(!marked(&ctx));
         // And with another type in the argument it leaves there.
         frame[1] = text("k");
@@ -11463,36 +11518,44 @@ fn a_closed_point_with_a_guess_in_its_region_is_compiled_without_it() {
     assert_eq!(before.closed, [3, 4, 5, 6, 7, 8, 9, 10]);
 }
 
-/// A `closed` resume point whose region has records and no guess: the
-/// body that lost there may have been lean, so the region is compiled
-/// once more, for whatever comes. The second loss takes it.
+/// A `closed` resume point with no guess in its region: the body that lost
+/// there may have been lean, or have believed the program's text, whatever is
+/// recorded there. So the region is compiled once more, for whatever comes.
+/// The second loss takes it.
 #[test]
-fn a_closed_point_with_records_in_its_region_is_compiled_for_whatever_comes() {
+fn a_closed_point_with_no_guess_in_its_region_is_compiled_for_whatever_comes() {
     // The product met ints and floats, which is no guess: neither a
     // register nor an operand is held to a kind.
     let numbers = || TagSet::INT.join(TagSet::FLOAT);
-    let seen = || profile_of(0, vec![(8, operands(numbers(), numbers()))]);
-    let open = scale_built(&seen());
-    assert_eq!((&open.held[..], &open.guessed[..]), (&[][..], &[][..]));
-    for lost in [0, 1] {
-        let closed = scale_built(&marked(seen(), &[], &[5], lost));
-        assert_eq!(closed.interp, Vec::<u32>::new(), "{lost}");
-        assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10], "{lost}");
-        assert_eq!(
-            (&closed.native, &closed.resumes),
-            (&open.native, &open.resumes)
-        );
+    let product = || profile_of(0, vec![(8, operands(numbers(), numbers()))]);
+    // A guess the records give elsewhere is no guess in the region: the
+    // sites of pc 0 to 4 are none of the loop's.
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let elsewhere = || profile_of(0, vec![(2, ints())]);
+    let nothing = || profile_of(0, Vec::new());
+    for seen in [&product as &dyn Fn() -> Profile, &elsewhere, &nothing] {
+        let open = scale_built(&seen());
+        assert_eq!((&open.held[..], &open.guessed[..]), (&[][..], &[][..]));
+        for lost in [0, 1] {
+            let closed = scale_built(&marked(seen(), &[], &[5], lost));
+            assert_eq!(closed.interp, Vec::<u32>::new(), "{lost}");
+            assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10], "{lost}");
+            assert_eq!(
+                (&closed.native, &closed.resumes),
+                (&open.native, &open.resumes)
+            );
+        }
+        let twice = scale_built(&marked(seen(), &[], &[5], 2));
+        assert_eq!(twice.interp, [5, 6, 7, 8, 9, 10]);
+        assert_eq!((twice.native, twice.resumes), (vec![], vec![]));
     }
-    let twice = scale_built(&marked(seen(), &[], &[5], 2));
-    assert_eq!(twice.interp, [5, 6, 7, 8, 9, 10]);
-    assert_eq!((twice.native, twice.resumes), (vec![], vec![]));
 }
 
-/// A `closed` resume point with no guess in its region, and no record:
-/// the region is the interpreter's, with no machine code and no resume
-/// point, and where nothing else pays the plan's own rule gives no body.
+/// The region of a `closed` resume point is the interpreter's once two builds
+/// have lost, with no machine code and no resume point, and where nothing else
+/// pays the plan's own rule gives no body.
 #[test]
-fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
+fn a_closed_point_is_the_interpreters_once_two_builds_have_lost() {
     let nothing_seen = || profile_of(0, Vec::new());
     // The control: with no mark the loop is machine code.
     let open = scale_built(&nothing_seen());
@@ -11500,7 +11563,7 @@ fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
         (open.native, open.resumes),
         (vec![5, 6, 7, 8, 9, 10], vec![5])
     );
-    let p = marked(nothing_seen(), &[], &[5], 0);
+    let p = marked(nothing_seen(), &[], &[5], 2);
     let closed = scale_built(&p);
     assert_eq!(closed.interp, [5, 6, 7, 8, 9, 10]);
     assert_eq!((closed.native, closed.resumes), (vec![], vec![]));
@@ -11520,15 +11583,6 @@ fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
     assert_eq!(made.bodies.len(), 1);
     assert_eq!(made.bodies[0].resumes, [0]);
     assert_eq!(made.report[0].native, [0, 1, 2, 3, 4]);
-    // A guess the records give elsewhere is no guess in the region:
-    // the sites of pc 0 to 4 are none of the loop's.
-    let elsewhere = marked(
-        profile_of(0, vec![(2, operands(TagSet::INT, TagSet::INT))]),
-        &[],
-        &[5],
-        0,
-    );
-    assert_eq!(scale_built(&elsewhere).interp, [5, 6, 7, 8, 9, 10]);
 }
 
 /// A call written in place is a guess as an operand's is, whatever its
@@ -11883,15 +11937,11 @@ fn what_a_mark_took_is_said_with_the_mark_and_its_pc() {
         said(&marked(records, &[], &[5], 1)),
         ["pcs 5 to 10 are compiled for whatever comes: the resume point at pc 5 was closed"]
     );
+    // Or have believed the program's text, where nobody has seen anything.
     let nothing_seen = marked(profile_of(0, Vec::new()), &[], &[5], 0);
-    let made = scale_from(Rule::Loops, Some(&nothing_seen));
     assert_eq!(
-        (made.report[0].why.as_str(), &made.report[0].narrowed[..]),
-        (
-            "none of its loops would run faster as machine code",
-            &["pcs 5 to 10 are the interpreter's: the resume point at pc 5 was closed with no guess to drop"
-                .to_string()][..]
-        )
+        said(&nothing_seen),
+        ["pcs 5 to 10 are compiled for whatever comes: the resume point at pc 5 was closed"]
     );
     assert_eq!(
         said(&scale_marked(&[8], &[5], 2)),

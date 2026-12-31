@@ -58,7 +58,7 @@ pub(super) fn is_read_by(read: &Op, v: Value, step: &Step) -> bool {
         Op::IntOp(IntOp::Add | IntOp::And | IntOp::Or, x, y) => is_word && is_one(x, y),
         Op::IntOp(IntOp::Sub, x, y) => is_word && is_second(x, y),
         Op::Checked(CheckedOp::Add | CheckedOp::Mul, x, y) => is_one(x, y),
-        Op::Checked(CheckedOp::Sub, x, y) => is_second(x, y),
+        Op::Checked(CheckedOp::Sub | CheckedOp::Take, x, y) => is_second(x, y),
         Op::FloatOp(FloatOp::Add | FloatOp::Mul, x, y) => is_one(x, y),
         Op::FloatOp(FloatOp::Sub | FloatOp::Div, x, y) => is_second(x, y),
         Op::Sqrt(x) | Op::ToFloat(x) | Op::Widen(_, x) => *x == v,
@@ -260,7 +260,7 @@ impl Reads<'_> {
         if self.writes_between(at + 1, self.f.steps_of(from).end) {
             return false;
         }
-        let mut ways: Vec<Block> = self.ways.into[block.index()].clone();
+        let mut ways: Vec<Block> = self.ways.into[block.index()].to_vec();
         let mut n = 0;
         while let Some(way) = ways.get(n).copied() {
             n += 1;

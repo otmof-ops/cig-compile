@@ -1,0 +1,25 @@
+# A function that is called in place gets its arguments where another one had its own a moment ago, and what
+# that one left there goes first. The body leaves in the second function where the map is null. Two ways lead
+# there. One comes from a division with no rest, and nothing lies in that place any more. The other comes from
+# one with a rest, which goes on aside, and there the list still lies. Both ways out were one, and it was made
+# for the first: each error left two lists behind.
+pull rate(n, xs) { snuff n / 4 }
+pull sets(o, n) { o.rate = 1 }
+pull made(n, o) {
+  stick done = sets(o, rate(n, [n, [n, n]]))
+  snuff pack() { n = n + 1; snuff n }
+}
+stick here = {rate: 0}
+roll sum = 0
+roll said = {}
+for i in 0..90 {
+  try {
+    roll o = here
+    if i % 3 == 0 { o = null }
+    stick more = made(i, o)
+    sum += more() + more()
+  } ashtray e {
+    said.inc(e.message)
+  }
+}
+exhale sum, said, here

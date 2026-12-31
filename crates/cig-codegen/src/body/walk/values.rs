@@ -39,10 +39,20 @@ impl Walk<'_> {
                     known.holds = Holds::This(what);
                 }
             }
+            for unheld in &mut self.picture.unheld {
+                if *unheld == was {
+                    *unheld = what;
+                }
+            }
         }
         for (n, reg) in self.picture.regs.iter_mut().enumerate() {
             let same = n == r as usize || reg.what == was && was != What::Unseen;
             if same {
+                reg.null_of = match (what, reg.what) {
+                    (What::Null, What::Null) => reg.null_of,
+                    (What::Null, was) => Some(was),
+                    _ => None,
+                };
                 reg.what = what;
                 if reg.stored {
                     reg.owns = what.may_own();
@@ -171,9 +181,9 @@ impl Walk<'_> {
     }
 
     /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
-    pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
-        let all = || loaded::loaded(self.g.code, self.g.flow);
-        let all = self.loaded.get_or_insert_with(all);
+    pub(super) fn loaded_before(&self, head: u32) -> loaded::Known {
+        let all = || loaded::loaded(self.g.code, self.g.flow, &self.g.f.constants);
+        let all = self.g.loaded.get_or_init(all);
         all.get(&head).cloned().unwrap_or_default()
     }
 
@@ -183,6 +193,7 @@ impl Walk<'_> {
         let number = |w: &Self, tag: u8, bits: u64| w.everywhere.get(&(tag, bits)).copied();
         let constant = match loaded {
             Loaded::Null => return Some(What::Null),
+            Loaded::Natural => return None,
             Loaded::Bool(is) => Constant::Bool(is),
             Loaded::Int(n) => Constant::Int(n),
             Loaded::Constant(k) => match self.g.f.constants.get(k as usize)? {
@@ -397,20 +408,26 @@ impl Walk<'_> {
             b.set_cold_block(on);
         }
         // Another way out of the same instruction with the same registers is this one. One
-        // that nobody reads again is nothing to it, but for a build that audits itself: that
-        // looks into every place.
+        // that nobody reads again is nothing to it, unless its value is written home on the way out,
+        // and but for a build that audits itself: that looks into every place.
+        let in_hand = &self.picture.unwritten;
         let leaves_alike = |exit: &&Exit| {
             let (one, other) = (&exit.picture.regs, &self.picture.regs);
             let mut regs = (0u32..).zip(one.iter().zip(other));
             one.len() == other.len()
                 && regs.all(|(r, (one, other))| {
                     let is_told = one.counted || other.counted || self.is_live(pc, r);
+                    let is_told = is_told || in_hand.contains(&r);
                     !(is_told || self.g.audits) || one.leaves_as(other)
                 })
         };
         let same = |exit: &&Exit| {
             (exit.pc, exit.counts) == (pc, counts)
                 && leaves_alike(exit)
+                // (Two that differ in this alone are there where a way aside finds a last holder
+                // gone, and nothing that may stand between two halves takes one.)
+                && exit.picture.unheld == self.picture.unheld
+                && exit.picture.unwritten == self.picture.unwritten
                 && exit.picture.ahead == self.picture.ahead
         };
         let mut last = self.exits.iter().enumerate().rev().take(8);
@@ -418,6 +435,18 @@ impl Walk<'_> {
             // It takes for a number what both ways to it do.
             let (numbers, out) = (&self.picture.numbers, &mut self.exits[n]);
             out.picture.numbers.retain(|tag| numbers.contains(tag));
+            // What a call in place was lent is put where the call has it, and what lies there goes
+            // first ([`Walk::give`]). If one of the ways has left something there, the exit looks.
+            for lent in self.g.one.map_or(&[][..], |one| one.due(pc)) {
+                let r = lent.to as usize;
+                let reg = &mut out.picture.regs[r];
+                if self.picture.regs[r].owns && !reg.owns {
+                    *reg = Reg {
+                        likely: Kinds::ANY,
+                        ..Reg::LEFT
+                    };
+                }
+            }
             b.ins().brif(no, out.block, on);
             b.switch_to_block(on);
             return;

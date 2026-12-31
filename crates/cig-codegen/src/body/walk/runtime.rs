@@ -8,6 +8,7 @@ use super::*;
 impl Walk<'_> {
     /// Call a helper that takes a number, where the call is seldom made.
     pub(super) fn seldom(&mut self, b: &mut Builder, at: i32, n: u32, gives: Type) -> Value {
+        self.is_innermost(b);
         let what = keeper::what(b, at as usize, n);
         let ctx = b.use_var(self.ctx);
         b.ins().call(self.keeper, &[ctx, what]);
@@ -16,15 +17,53 @@ impl Walk<'_> {
 
     /// There is no body: a run that came here would go wrong. Where none does, that is no
     /// reason ([`Picture::is_over`]).
-    fn refuses(&mut self, why: String) {
+    pub(super) fn refuses(&mut self, why: String) {
         if !self.picture.is_over {
             self.broken = Some(why);
         }
     }
 
+    /// The context says that the body's record is the innermost, for the helper that is asked
+    /// next. Nobody moves it where a function is called or returns, so it says so once for each
+    /// block.
+    fn is_innermost(&mut self, b: &mut Builder) {
+        let here = b.current_block();
+        if self.innermost != here {
+            let (ctx, own) = (b.use_var(self.ctx), b.use_var(self.record));
+            b.ins().store(own, ctx, called::CTX_TOP);
+            self.innermost = here;
+        }
+    }
+
     /// Everything the runtime may look at is as the bytecode would have it at
-    /// `pc`: the registers that are read again, and the steps.
+    /// `pc`: the registers that are read again, and in the context how many steps are left and
+    /// whose record is the innermost.
     pub(super) fn whole(&mut self, b: &mut Builder, pc: u32) {
+        self.registers_whole(b, pc);
+        let (ctx, left) = (b.use_var(self.ctx), self.left_from_here(b));
+        b.ins().store(left, ctx, CTX_STEPS_LEFT);
+        self.is_innermost(b);
+    }
+
+    /// The same where the body leaves at `pc`. It gives back how many steps are left.
+    pub(super) fn leaves_whole(&mut self, b: &mut Builder, pc: u32) {
+        self.registers_whole(b, pc);
+        let left = self.left_from_here(b);
+        b.def_var(self.steps, left);
+    }
+
+    /// The steps that are left, with those that were taken for what is still to come.
+    fn left_from_here(&mut self, b: &mut Builder) -> Value {
+        let left = b.use_var(self.steps);
+        match self.picture.ahead {
+            0 => left,
+            n => b.ins().iadd_imm_s(left, n),
+        }
+    }
+
+    /// The registers that are read again have in their places what the bytecode would have there
+    /// at `pc`.
+    fn registers_whole(&mut self, b: &mut Builder, pc: u32) {
         // Between two calls that a builtin makes there is nothing that the runtime could go on
         // with. No body has a way out there: a function where one were is made without a walk.
         if self.g.is_sealed(pc) {
@@ -33,6 +72,8 @@ impl Walk<'_> {
             ));
         }
         self.audit(b, pc);
+        self.count_the_unheld(b);
+        self.write_the_unwritten(b, &[]);
         if b.is_cold() {
             self.settle(b, pc);
         }
@@ -46,19 +87,12 @@ impl Walk<'_> {
             self.refuses(format!("R{r} is read from {pc} on, and nowhere"));
         }
         self.store_all(b, pc, read);
-        let ctx = b.use_var(self.ctx);
-        let left = b.use_var(self.steps);
-        let left = match self.picture.ahead {
-            0 => left,
-            n => b.ins().iadd_imm_s(left, n),
-        };
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
     }
 
     /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
     /// like any other: where it's caught, the runtime counts it.
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
-        self.whole(b, pc);
+        self.leaves_whole(b, pc);
         let d = self.g.code.get(pc as usize).copied().flatten();
         if d.is_some_and(|d| self.g.flow.only_raises(&d)) && self.g.flow.catches(pc) {
             self.counts(b);
@@ -79,7 +113,7 @@ impl Walk<'_> {
         let bits = b.ins().iconst(types::I64, stop(own).bits() as i64);
         match stop(pc) == Stop::At(pc) {
             true => self.leaves_with(b, pc, bits),
-            false => called::comes_back(b, bits),
+            false => self.comes_back(b, bits),
         }
     }
 
@@ -182,7 +216,11 @@ impl Walk<'_> {
             let from = b.ins().iconst(types::I32, i64::from(lent.from));
             self.helper(b, HLP_COPY, self.two_sig, &[to, from]);
         }
-        called::comes_back(b, stop);
+        // The runtime has counted, and said there how many steps are left.
+        let ctx = b.use_var(self.ctx);
+        let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
+        b.def_var(self.steps, left);
+        self.comes_back(b, stop);
     }
 
     /// Nobody reads them any more, and what each was given lies in its place still.
@@ -192,15 +230,8 @@ impl Walk<'_> {
         }
     }
 
-    /// The frame and the steps are where the context says. The steps of what is
+    /// The steps that are left are what the context says. Those of what is
     /// still to come in the block are taken again, or the body leaves at `next`.
-    fn take_the_frame(&mut self, b: &mut Builder, next: u32) {
-        let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        b.def_var(self.frame, frame);
-        self.take_the_steps(b, next);
-    }
-
     fn take_the_steps(&mut self, b: &mut Builder, next: u32) {
         let ctx = b.use_var(self.ctx);
         let mut left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
@@ -214,11 +245,26 @@ impl Walk<'_> {
 
     /// A function of the runtime's, at `at` in its table.
     pub(super) fn helper(&mut self, b: &mut Builder, at: i32, sig: Sig, args: &[Value]) -> Value {
+        self.is_innermost(b);
+        let gave = self.asks_on(b, at, sig, args)[0];
+        self.is_innermost_still(b);
+        gave
+    }
+
+    /// The same where another record is the innermost: that of a call which didn't get to its
+    /// return.
+    pub(super) fn asks_on(
+        &mut self,
+        b: &mut Builder,
+        at: i32,
+        sig: Sig,
+        args: &[Value],
+    ) -> Vec<Value> {
         let ctx = b.use_var(self.ctx);
         let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
         let f = b.ins().load(ADDRESS, helpers, at);
         let all = [&[ctx], args].concat();
-        b.ins().call_indirect(sig, f, &all)[0]
+        b.ins().call_indirect(sig, f, &all)
     }
 
     /// The same of one that gives two words.
@@ -229,11 +275,9 @@ impl Walk<'_> {
         sig: Sig,
         args: &[Value],
     ) -> (Value, Value) {
-        let ctx = b.use_var(self.ctx);
-        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
-        let f = b.ins().load(ADDRESS, helpers, at);
-        let all = [&[ctx], args].concat();
-        let gave = b.ins().call_indirect(sig, f, &all);
+        self.is_innermost(b);
+        let gave = self.asks_on(b, at, sig, args);
+        self.is_innermost_still(b);
         (gave[0], gave[1])
     }
 
@@ -383,7 +427,7 @@ impl Walk<'_> {
             self.picture = was.clone();
             self.was_run(&inside, at);
             self.cells_were_run(b, &inside);
-            self.take_the_frame(b, at);
+            self.take_the_steps(b, at);
             self.go(b, at)?;
             b.switch_to_block(miss);
         }
@@ -468,7 +512,7 @@ impl Walk<'_> {
         }
     }
 
-    /// Where `stop` says that the bytecode goes on at `next`, the frame is taken
+    /// Where `stop` says that the bytecode goes on at `next`, the steps are taken
     /// again and it is on in `on`, once `then` is done. Any other stop is the body's own,
     /// behind `no_way`. A call in place was `given` its own of what it was lent.
     pub(super) fn goes_on(
@@ -497,8 +541,6 @@ impl Walk<'_> {
         self.stops_there(b, pc, given, stop);
         b.switch_to_block(here);
         let ctx = b.use_var(self.ctx);
-        let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
-        b.def_var(self.frame, frame);
         let left = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
         let left = match self.picture.ahead {
             0 => left,

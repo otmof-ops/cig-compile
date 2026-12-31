@@ -130,6 +130,8 @@
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -284,6 +286,9 @@ fn main() -> ExitCode {
         let what = info.payload_as_str().unwrap_or("no message");
         say(&format!("a panic{at}: {what}"));
     }));
+    if std::env::var("CIGCOMPILE_REFUSED").is_ok_and(|v| v == "error") {
+        cig_codegen::refusals_are_errors();
+    }
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)
@@ -297,7 +302,12 @@ fn main() -> ExitCode {
         Ok(Ask::Versions) => answer(versions().as_bytes()),
         Ok(Ask::Bodies(ask)) => {
             cig_codegen::use_threads(ask.threads);
-            bodies(&ask)
+            // For the suite: what is read in the program's text is wrong.
+            let seed = std::env::var("CIGCOMPILE_MISLED").ok();
+            match seed.and_then(|seed| seed.parse().ok()) {
+                Some(seed) => cig_codegen::misled(seed, || bodies(&ask)),
+                None => bodies(&ask),
+            }
         }
         Ok(Ask::Entries(ask)) => {
             cig_codegen::use_threads(ask.threads);

@@ -215,8 +215,9 @@ impl Emit<'_> {
         let quiet = b.ins().icmp_imm_s(IntCC::Equal, busy, 0);
         self.only_if(b, quiet, fb);
         let len = b.ins().load(types::I64, at, LIST_LEN);
-        let room = b.ins().load(types::I64, at, LIST_ROOM);
-        let fits = b.ins().icmp(IntCC::UnsignedLessThan, len, room);
+        let room = b.ins().load(types::I32, at, LIST_ROOM);
+        let short = b.ins().ireduce(types::I32, len);
+        let fits = b.ins().icmp(IntCC::UnsignedLessThan, short, room);
         self.only_if(b, fits, fb);
         let items = b.ins().load(ADDRESS, at, LIST_ITEMS);
         let far = b.ins().imul_imm_s(len, value::SIZE as i64);

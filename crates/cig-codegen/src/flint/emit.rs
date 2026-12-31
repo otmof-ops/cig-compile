@@ -59,6 +59,14 @@
 //! Over a call things live in borrowed registers and at home. The others are
 //! ones a call may use too. (A function that keeps every register saves them
 //! all first, and borrows none but for its loops.)
+//!
+//! **Bodies** call each other by a convention of their own ([`BODIES`]). What all of them have in
+//! common lies in the same four registers in each: the context in `R15`, the frame in `R14`, the
+//! steps in `RBX` and the record in `R13`. So nobody saves those or brings them back, and where
+//! one body calls another it adds to them what the function has further on
+//! ([`Signature::further`]), and takes that away again behind the call. The
+//! runtime knows nothing of it. It comes in by a [`door`] that lies in front of the body, and is by
+//! the system's convention.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -68,14 +76,14 @@ use super::counts::in_memory;
 use super::fold::folded_by_index;
 use super::known::{Known, Same};
 use super::later::{Later, NEVER};
-use super::loops::{together, Any, Machine, Region, Regions};
+use super::loops::{together, Any, Bodies, Machine, Region, Regions};
 use super::reads::{beside, is_read_by};
 use super::tight::{laid, Loose, May};
 use super::x64::{Alu, Asm, Cc, Mem, Reg, Size, Sse, Xmm};
 use crate::backend::{Call, Fault, Made};
 use crate::ir::{
     value, Block, Callee, CheckedOp, End, FloatCC, FloatOp, Function, IntCC, IntImmOp, IntOp, Op,
-    Signature, Slot, Step, Type, Value, Variable,
+    Signature, Slot, Step, Type, Value, Variable, COMMON, COMMON_STEPS, CONTEXT_STEPS,
 };
 
 /// The general registers values live in, but for those a region gave to
@@ -115,7 +123,60 @@ pub(super) const MACHINE: Machine = Machine {
     lost: &[10, 9, 8],
     float_kept: &[],
     float_lost: &[21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+    bodies: Some(&BODIES),
 };
+
+/// What one body hands to another.
+const BODIES: Bodies = Bodies {
+    // The context, the frame, the steps and the record.
+    common: [15, 14, 3, 13],
+    words: &[7, 6, 2, 1],
+};
+
+/// How many bytes the [`door`] of a body takes: machine code goes into a body behind it
+/// ([`cig_native::layout::DOOR`]).
+const DOOR: usize = cig_native::layout::DOOR;
+
+/// How the runtime comes into a body, and out of it again: a function by the system's convention
+/// that calls what lies behind it as another body does.
+///
+/// It is given the context, where the function's registers are (or a resume index), the steps
+/// that are left, the call's record, and four words, of which two lie on the stack. The steps
+/// that the body leaves go into the context.
+fn door() -> Vec<u8> {
+    let mut asm = Asm::default();
+    asm.push(Reg::RBP);
+    asm.mov(Reg::RBP, Reg::RSP);
+    for r in BODIES.common {
+        asm.push(Reg(r));
+    }
+    for (to, from) in BODIES
+        .common
+        .into_iter()
+        .chain(BODIES.words.iter().copied())
+        .zip(ARGUMENTS)
+    {
+        asm.mov(Reg(to), from);
+    }
+    // The return address and `RBP` lie below what came on the stack.
+    for (n, to) in (0..).zip(&BODIES.words[ARGUMENTS.len() - COMMON..]) {
+        asm.load(Size::Q, Reg(*to), Mem::at(Reg::RBP, 16 + 8 * n));
+    }
+    let call = asm.call(0);
+    let context = Mem::at(Reg(BODIES.common[0]), CONTEXT_STEPS);
+    asm.store(Size::Q, context, Reg(BODIES.common[COMMON_STEPS]));
+    for r in BODIES.common.into_iter().rev() {
+        asm.pop(Reg(r));
+    }
+    asm.pop(Reg::RBP);
+    asm.ret();
+    let mut code = asm.code;
+    let away = (DOOR - call - 4) as i32;
+    code[call..call + 4].copy_from_slice(&away.to_le_bytes());
+    // Nobody comes to what is left.
+    code.resize(DOOR.max(code.len()), 0xcc);
+    code
+}
 
 /// The least a stack has behind its end that nothing may touch.
 const PAGE: i32 = 4096;
@@ -331,6 +392,7 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         asm: Asm::default(),
         state: State::default(),
         asked: None,
+        kept: None,
         unread: None,
         told: None,
         held: 0,
@@ -368,12 +430,25 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
     }
     #[cfg(test)]
     tests::BELOW.set(making.below);
+    // The return address and `RBP` lie above the frame, and what a run
+    // goes back to below it.
+    let frame = making.frame() + 16 + making.below;
+    let (mut code, mut calls) = (making.asm.code, making.calls);
+    let mut frame_bytes = frame;
+    if f.signature.is_a_body {
+        let mut all = door();
+        if all.len() != DOOR {
+            return Err("a door that is too long".to_string());
+        }
+        all.append(&mut code);
+        code = all;
+        calls.iter_mut().for_each(|call| call.offset += DOOR as u32);
+        frame_bytes += 8 * (2 + COMMON);
+    }
     Ok(Made {
-        // The return address and `RBP` lie above the frame, and what a run
-        // goes back to below it.
-        frame_bytes: making.frame() + 16 + making.below,
-        code: making.asm.code,
-        calls: making.calls,
+        frame_bytes,
+        code,
+        calls,
         stray: Vec::new(),
         faults: making.faults,
         second: None,
@@ -386,6 +461,9 @@ struct Lent {
     /// has for its variables, from the function's beginning on, then those that
     /// a loop has.
     order: [Any; MACHINE.kept.len()],
+    /// How many there are of them: the last ones are nobody's, in a body, where all have
+    /// what they have in common.
+    count: usize,
     /// The first so many of them for each number, a bit each.
     sets: [u32; MACHINE.kept.len() + 1],
     /// For each region how many have to be for what its variables have.
@@ -402,15 +480,21 @@ impl Lent {
     /// registers its variables have.
     fn of(f: &Function, known: &Known, of: &[usize], own_of: &[u32]) -> Lent {
         let some = own_of.iter().fold(0, |all, own| all | own);
+        let common = MACHINE.common(f);
+        let is_common = |r: &Any| common.iter().any(|(_, x)| x == r);
+        let count = MACHINE.kept.len() - common.len();
         let mut order = [0; MACHINE.kept.len()];
         order.copy_from_slice(MACHINE.kept);
-        order.sort_by_key(|r| (own_of[0] >> r & 1 == 0, some >> r & 1 == 0));
+        order.sort_by_key(|r| {
+            let (first, any) = (own_of[0] >> r & 1 == 0, some >> r & 1 == 0);
+            (is_common(r), first, any)
+        });
         let mut sets = [0; MACHINE.kept.len() + 1];
         for (n, r) in order.iter().enumerate() {
             sets[n + 1] = sets[n] | 1 << r;
         }
         let need = |own: &u32| {
-            let last = order.iter().rposition(|r| own >> r & 1 != 0);
+            let last = order[..count].iter().rposition(|r| own >> r & 1 != 0);
             last.map_or(0, |n| n + 1)
         };
         let needs: Vec<usize> = own_of.iter().map(need).collect();
@@ -427,6 +511,7 @@ impl Lent {
         }
         Lent {
             order,
+            count,
             sets,
             needs,
             levels,
@@ -468,6 +553,9 @@ struct Making<'a> {
     back: Vec<(State, usize, Block)>,
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
+    /// The last question that was asked, what the flags say to it, and up to where in the code
+    /// they do.
+    kept: Option<(Asked, Flags, usize)>,
     /// What the next step reads by itself. The registers of its address are held until then.
     unread: Option<Unread>,
     /// The register whose word the flags tell of, all eight bytes, and how
@@ -653,6 +741,9 @@ impl Making<'_> {
         }
         self.borrow_to(self.lent.needs[0]);
         for var in self.known.zero.clone() {
+            if self.f.common().is_some_and(|all| all.contains(&var)) {
+                return Err(format!("{var:?} has nothing of what bodies have in common"));
+            }
             let at = self.home_of_variable(var);
             self.asm.store_i(Size::Q, at, 0);
             // Where the code in no loop has a register for it, it has that from
@@ -712,8 +803,26 @@ impl Making<'_> {
     /// What the function is given, where the caller put it.
     fn arguments(&mut self) {
         let first = self.known.order[0];
+        let mut given = self.f.takes(first).to_vec();
+        if self.f.signature.is_a_body {
+            // What all bodies have in common is what its variables hold already.
+            let own = given.split_off(COMMON.min(given.len()));
+            for (v, (var, r)) in given.into_iter().zip(MACHINE.common(self.f)) {
+                if self.known.far[v.index()] && self.known.uses[v.index()] > 0 {
+                    let at = self.home_of(v);
+                    self.store_any(home(at), r);
+                }
+                if self.left(v) > 0 {
+                    self.state.values.push(Entry::new(v, At::Variable(var)));
+                }
+            }
+            for (v, r) in own.into_iter().zip(BODIES.words) {
+                self.make(v, *r);
+            }
+            return;
+        }
         let (mut ints, mut floats, mut above) = (ARGUMENTS.iter(), 0..FLOAT_ARGUMENTS, 16);
-        for v in self.f.takes(first).to_vec() {
+        for v in given {
             let register = match self.f.type_of(v) {
                 Type::F64 => floats.next().map(|n| any(Xmm(n))),
                 _ => ints.next().map(|r| r.0),
@@ -1197,7 +1306,7 @@ impl Making<'_> {
         let costs_both = store >> r & 1 != 0 && next[r] != NEVER;
         #[cfg(test)]
         let costs_both = costs_both || tests::AT_ONCE.get();
-        let borrows = costs_both && self.borrows && r < 16 && borrowed < self.lent.order.len();
+        let borrows = costs_both && self.borrows && r < 16 && borrowed < self.lent.count;
         #[cfg(test)]
         if self.borrows && r < 16 {
             let (full, more) = tests::RAN_OUT.get();
@@ -1553,6 +1662,7 @@ impl Making<'_> {
         self.freed.clear();
         // Whoever comes here by another way has other flags.
         self.told = None;
+        self.kept = None;
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
@@ -1812,21 +1922,25 @@ impl Making<'_> {
         self.forget(to);
         #[cfg(test)]
         self.can_meet(to);
-        let late = |word: &Word| word.behind && self.known.is_live(to, word.var);
-        let is_there = match self.known.rejoined[to.index()] {
-            true => self.is_met(to),
-            false => {
-                let level = self.lent.levels[to.index()];
-                self.state.borrowed == level && !self.state.words.iter().any(late)
-            }
-        };
-        if !is_there {
+        if !self.is_there(to) {
             self.back.push((self.state.clone(), self.region, to));
             return To::Back(self.back.len() - 1);
         }
         match self.regions.of[to.index()] == self.region {
             true => To::Block(to),
             false => To::Across(self.region, to),
+        }
+    }
+
+    /// Whether a block that others lead to as well finds everything where it is now.
+    fn is_there(&self, to: Block) -> bool {
+        let late = |word: &Word| word.behind && self.known.is_live(to, word.var);
+        match self.known.rejoined[to.index()] {
+            true => self.is_met(to),
+            false => {
+                let level = self.lent.levels[to.index()];
+                self.state.borrowed == level && !self.state.words.iter().any(late)
+            }
         }
     }
 
@@ -1920,7 +2034,7 @@ impl Making<'_> {
     /// a one comes to a register, or, where there is none left, to a home that
     /// nothing else has.
     fn settle(&mut self, to: Block) -> Result<State, Defect> {
-        let needs = self.known.needs[to.index()].clone();
+        let needs = self.known.needs[to.index()].to_vec();
         let mut state = State {
             free: self.state.free.clone(),
             borrowed: self.state.borrowed,
@@ -2271,6 +2385,9 @@ impl Making<'_> {
 
     /// Jumps where the flags say so; the block that is left, which is gone on
     /// in from here.
+    ///
+    /// Where neither lies next, the way back of a loop is the one that the question jumps, if
+    /// there is nothing to be done on it: a jump less for each turn.
     fn branch(
         &mut self,
         flags: Flags,
@@ -2292,7 +2409,11 @@ impl Making<'_> {
                 (Cc::Ne, Cc::E)
             }
         };
-        if Some(then) == next {
+        let turns = |to: Block| {
+            let is_one = self.known.goes_back(self.f, block, to);
+            is_one && self.regions.of[to.index()] == self.region && self.is_there(to)
+        };
+        if Some(then) == next || Some(other) != next && turns(other) && !turns(then) {
             let to = self.way(block, other);
             self.jump_if(no, to);
             return Some(then);
@@ -2390,12 +2511,16 @@ impl Making<'_> {
 
     fn leave(&mut self, with: &[Value]) -> Result<(), Defect> {
         let mut moves = Vec::new();
-        let mut ints = [Reg::RAX, Reg::RDX].into_iter();
+        let common = match self.f.signature.is_a_body {
+            true => &BODIES.common[..],
+            false => &[],
+        };
+        let mut ints = [Reg::RAX.0, Reg::RDX.0].iter().chain(common);
         let mut floats = [Xmm(0), Xmm(1)].into_iter();
         for v in with {
             let to = match self.f.type_of(*v) {
                 Type::F64 => floats.next().map(any),
-                _ => ints.next().map(|r| r.0),
+                _ => ints.next().copied(),
             };
             moves.push((to.ok_or("more results than two")?, self.place(*v)?));
         }
@@ -2650,7 +2775,40 @@ impl Making<'_> {
         }
     }
 
+    /// The flags have the answer to `asked`. They have it still if it was asked just before, with
+    /// nothing but choices since.
     fn ask(&mut self, asked: Asked) -> Result<Flags, Defect> {
+        let kept = self.kept.filter(|(was, ..)| *was == asked);
+        if let Some((.., flags, _)) = kept.filter(|_| self.has_its_flags()) {
+            match asked {
+                Asked::Ints(_, x, y) | Asked::Floats(_, x, y) => {
+                    self.used(x);
+                    self.used(y);
+                }
+                Asked::IntAndConstant(_, x, _) => self.used(x),
+                Asked::Answered(_) => {}
+            }
+            return Ok(flags);
+        }
+        let flags = self.ask_anew(asked)?;
+        self.kept = Some((asked, flags, self.asm.code.len()));
+        Ok(flags)
+    }
+
+    /// Whether the flags are those of the last question still.
+    fn has_its_flags(&self) -> bool {
+        self.kept
+            .is_some_and(|(.., end)| end == self.asm.code.len())
+    }
+
+    /// Whatever was put into the code since `had` said so moves something, and no flag.
+    fn keep_flags(&mut self, had: bool) {
+        if let Some((.., end)) = self.kept.as_mut().filter(|_| had) {
+            *end = self.asm.code.len();
+        }
+    }
+
+    fn ask_anew(&mut self, asked: Asked) -> Result<Flags, Defect> {
         match asked {
             Asked::Answered(cc) => Ok(Flags::One(cc)),
             Asked::IntAndConstant(how, x, n) => self.compare(how, x, n),
@@ -2892,8 +3050,8 @@ impl Making<'_> {
             }
             Op::Checked(op, x, y) => {
                 let (x, y) = match op {
-                    CheckedOp::Sub => (*x, *y),
-                    _ => self.in_order(*x, *y),
+                    CheckedOp::Sub | CheckedOp::Take => (*x, *y),
+                    CheckedOp::Add | CheckedOp::Mul => self.in_order(*x, *y),
                 };
                 let with = self.operand(y)?;
                 let to = match (op, with) {
@@ -2937,7 +3095,12 @@ impl Making<'_> {
                         let mut left = (at..end).filter(|at| !self.known.idle[*at]);
                         left.find(|at| !matches!(self.f.step(*at).0, Step::Write(..)))
                     });
-                    self.question(over, Asked::Answered(Cc::O), next)?;
+                    // The sign and an overflow say together what the comparison would.
+                    let over_is = match op {
+                        CheckedOp::Take => Cc::L,
+                        CheckedOp::Add | CheckedOp::Sub | CheckedOp::Mul => Cc::O,
+                    };
+                    self.question(over, Asked::Answered(over_is), next)?;
                 }
             }
             Op::FloatOp(op, x, y) => {
@@ -3107,6 +3270,11 @@ impl Making<'_> {
                 self.put(to, size(self.f.type_of(*x)), from)?;
                 self.used(*x);
                 self.used(*at);
+            }
+            Op::HandBack(steps, ctx) => {
+                // They are in their register, and stay there.
+                self.used(*steps);
+                self.used(*ctx);
             }
             Op::AddTo(at, on, n) | Op::AddToCmp(_, at, on, n) => {
                 let to = Mem::at(self.reg(*at)?, *on);
@@ -3293,12 +3461,22 @@ impl Making<'_> {
                 _ => {
                     // One below zero is moved up first, so that what is cut
                     // off is towards zero.
-                    self.asm.mov(to, from);
-                    self.asm.sar(to, 63);
-                    self.asm.shr(to, 64 - power);
-                    self.asm.alu(Alu::Add, Size::Q, to, from);
+                    self.asm.mov(SPARE, from);
+                    self.asm.sar(SPARE, 63);
+                    self.asm.shr(SPARE, 64 - power);
+                    let index = Some((SPARE, 0));
+                    let sum = Mem {
+                        index,
+                        ..Mem::at(from, 0)
+                    };
+                    self.asm.lea(to, sum);
+                    let mask = i32::try_from(size as i64 - 1);
                     if whole {
                         self.asm.sar(to, power);
+                    } else if let Ok(mask) = mask {
+                        // What is cut off, less what it was moved up by.
+                        self.asm.alu_i(Alu::And, Size::D, to, mask);
+                        self.asm.alu(Alu::Sub, Size::Q, to, SPARE);
                     } else {
                         let mask = (size as i64).wrapping_neg();
                         self.alu_constant(Alu::And, to, mask);
@@ -3446,6 +3624,7 @@ impl Making<'_> {
             self.make(v, any(to));
             return Ok(());
         }
+        let had = self.has_its_flags();
         let from = match self.operand(over)? {
             Place::Int(n) => {
                 let r = self.free_reg()?;
@@ -3461,10 +3640,12 @@ impl Making<'_> {
             from => from,
         };
         let to = self.take(under)?;
+        self.keep_flags(had);
         let ccs: &[Cc] = match self.flags(c)? {
             Flags::One(cc) => &[cc],
             Flags::Equal | Flags::NotEqual => &[Cc::Ne, Cc::P],
         };
+        let had = self.has_its_flags();
         for cc in ccs {
             match from {
                 Place::Reg(r) => self.asm.cmov(*cc, to, r),
@@ -3472,6 +3653,7 @@ impl Making<'_> {
                 _ => return Err("an int or a float".to_string()),
             }
         }
+        self.keep_flags(had);
         self.used(over);
         self.make(v, to.0);
         Ok(())
@@ -3542,12 +3724,27 @@ impl Making<'_> {
         (block, after): (Block, Option<usize>),
     ) -> Result<(), Defect> {
         // Where each argument goes: a register, or a word of the stack.
-        let (mut ints, mut floats, mut above) = (ARGUMENTS.iter(), 0..FLOAT_ARGUMENTS, 0);
+        let ints = match sig.is_a_body {
+            true => [&BODIES.common[..], BODIES.words].concat(),
+            false => ARGUMENTS.map(|r| r.0).to_vec(),
+        };
+        let (mut ints, mut floats, mut above) = (ints.into_iter(), 0..FLOAT_ARGUMENTS, 0);
         let (mut moves, mut pushed) = (Vec::new(), Vec::new());
+        // Of the registers of what bodies have in common, those that another word is in behind the
+        // call than now: the steps' always is, and one of the others where the call is given
+        // something else than what lies there.
+        let mut others = 0;
+        if sig.is_a_body {
+            for (n, r) in BODIES.common.into_iter().enumerate() {
+                if n == COMMON_STEPS || self.place(with[n])? != register(r) {
+                    others |= 1 << r;
+                }
+            }
+        }
         for v in with {
             let register = match self.f.type_of(*v) {
                 Type::F64 => floats.next().map(|n| any(Xmm(n))),
-                _ => ints.next().map(|r| r.0),
+                _ => ints.next(),
             };
             let from = self.place(*v)?;
             match register {
@@ -3558,8 +3755,16 @@ impl Making<'_> {
                 }
             }
         }
+        // What is called by its address is called where that lies, if no argument comes there.
+        let mut its = Reg::RAX;
         if let Target::At(at) = target {
-            moves.push((Reg::RAX.0, self.place(at)?));
+            match self.place(at)? {
+                Place::Reg(r) if moves.iter().all(|(to, _)| *to != r.0) => {
+                    self.hold(r.0);
+                    its = r;
+                }
+                from => moves.push((its.0, from)),
+            }
         }
         // What is said by the stack's top is said where the call is.
         let by_top = !pushed.is_empty();
@@ -3601,12 +3806,15 @@ impl Making<'_> {
                 }
             }
         }
+        if sig.is_a_body {
+            self.older_steps_go_home();
+        }
         // A variable whose register the call may use goes home for it.
         let mut back = Vec::new();
         if !sig.keeps_registers {
             let region = &self.regions.all[self.region];
             for (var, r) in region.kept.clone() {
-                if MACHINE.kept.contains(&r) {
+                if MACHINE.kept.contains(&r) && others >> r & 1 == 0 {
                     continue;
                 }
                 if !self.needed_after(after, block, var) {
@@ -3622,26 +3830,103 @@ impl Making<'_> {
             }
         }
         self.moves(moves)?;
+        if sig.is_a_body {
+            self.further_on(sig.further);
+        }
         self.cut(if by_top { May::Stay } else { May::Call });
         match target {
-            Target::At(_) => self.asm.call_to(Reg::RAX),
             Target::Function(to) => {
-                let offset = self.asm.call(0) as u32;
+                // A body is gone into behind its door. That's the address that a function's row
+                // has, too.
+                let on = if sig.is_a_body { DOOR as i32 } else { 0 };
+                let offset = self.asm.call(on) as u32;
                 self.calls.push(Call { offset, to });
             }
+            Target::At(_) => self.asm.call_to(its),
         }
         self.cut(May::Run);
+        if sig.is_a_body {
+            // Not where another variable's word comes back to the register, and nobody asks for
+            // what is there.
+            let first = makes.end - COMMON as u32;
+            let mut less = sig.further.map(|n| -n);
+            for (n, r) in BODIES.common.into_iter().enumerate() {
+                let is_asked = self.left(value(first + n as u32)) > 0;
+                if n != COMMON_STEPS && others >> r & 1 != 0 && !is_asked {
+                    less[n] = 0;
+                }
+            }
+            self.further_on(less);
+            self.common_words(makes.clone(), after)?;
+        }
         for (r, from) in back {
             self.move_any(r, from)?;
         }
         let mut ints = [Reg::RAX, Reg::RDX].into_iter();
         let mut floats = [Xmm(0), Xmm(1)].into_iter();
-        for (n, ty) in makes.zip(&sig.returns) {
+        for (n, ty) in makes.zip(&sig.returns).take(2) {
             let r = match ty {
                 Type::F64 => floats.next().map(any),
                 _ => ints.next().map(|r| r.0),
             };
             self.make(value(n), r.ok_or("more results than two")?);
+        }
+        Ok(())
+    }
+
+    /// What bodies have in common is so much more from here on, each in its register.
+    fn further_on(&mut self, more: [i32; COMMON]) {
+        for (r, more) in BODIES.common.into_iter().zip(more) {
+            if more != 0 {
+                self.part();
+                self.asm.alu_i(Alu::Add, Size::Q, Reg(r), more);
+            }
+        }
+    }
+
+    /// What was read of the steps' variable goes home where somebody still asks for it behind the
+    /// call of a body: other steps are in the register then.
+    fn older_steps_go_home(&mut self) {
+        let steps = BODIES.common[COMMON_STEPS];
+        for n in 0..self.state.values.len() {
+            let entry = self.state.values[n];
+            let its = matches!(entry.at, At::Variable(var) if self.kept(var) == Some(steps));
+            if !its || self.left(entry.v) == 0 {
+                continue;
+            }
+            self.state.values[n].at = At::Home;
+            if !self.is_at_home(&entry) {
+                let at = self.room(1);
+                self.store_any(home(at), steps);
+                (self.state.values[n].home, self.state.values[n].fresh) = (at, true);
+                self.state.values[n].since = self.now;
+            }
+        }
+    }
+
+    /// What a body that was called gives back of what all of them have in common: those of the
+    /// values that somebody asks for. The variables' own registers are needed for the variables, so
+    /// each goes home, but the steps if they are written to theirs next.
+    fn common_words(&mut self, makes: Range<u32>, after: Option<usize>) -> Result<(), Defect> {
+        let first = makes.end - COMMON as u32;
+        for (n, r) in BODIES.common.into_iter().enumerate() {
+            let v = value(first + n as u32);
+            let is_next = |at: usize| match self.f.step(at).0 {
+                Step::Write(var, x) => *x == v && self.kept(*var) == Some(r),
+                _ => false,
+            };
+            if self.left(v) == 0 && !self.known.far[v.index()] {
+                continue;
+            }
+            if after.is_some_and(is_next) {
+                self.make(v, r);
+                continue;
+            }
+            let at = self.home_of(v);
+            self.store_any(home(at), r);
+            if self.left(v) > 0 {
+                self.state.values.push(Entry::new(v, At::Home));
+            }
         }
         Ok(())
     }

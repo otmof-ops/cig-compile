@@ -28,20 +28,21 @@ pub(super) struct Bodies {
     pub(super) functions: Functions,
 }
 
-/// Where a run starts from: how many steps are left, and how many calls and
-/// registers there is room for.
+/// Where a run starts from: how many steps are left, and how many calls there is
+/// room for.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
     pub(super) steps: i64,
     pub(super) calls: usize,
-    pub(super) regs: usize,
 }
 
 pub(super) const PLENTY: Room = Room {
     steps: 1_000,
     calls: 20,
-    regs: 60,
 };
+
+/// How many registers a run has: enough for all that a test calls.
+pub(super) const REGISTERS: usize = 60;
 
 impl Bodies {
     /// Those of `m`, whose functions take so many arguments each.
@@ -131,7 +132,6 @@ impl Bodies {
     ) -> (Context, Vec<Frame>) {
         let mut ctx = Context::new(room.steps, room.calls as i64);
         ctx.frame = regs.as_mut_ptr().cast();
-        ctx.regs_end = regs[..room.regs].as_ptr_range().end.cast();
         host.frame = Some((regs.as_mut_ptr(), regs.len()));
         host.sites.resize(256, 0);
         host.ways.resize(2 * WAYS, 0);
@@ -143,10 +143,12 @@ impl Bodies {
             self.functions.know(func, cells, constants);
         }
         ctx.functions = self.functions.first();
-        let mut records = vec![Frame::default(); 1 + room.calls];
+        // One behind the last: that of a call that is one too many is written before anybody
+        // looks.
+        let mut records = vec![Frame::default(); 2 + room.calls];
         records[0].marks = HERE;
         let all = records.as_mut_ptr_range();
-        (ctx.top, ctx.top_end) = (all.start, all.end);
+        (ctx.top, ctx.top_end) = (all.start, all.end.wrapping_sub(1));
         host.own = Some((ctx.top, ctx.frame));
         (ctx, records)
     }
@@ -212,7 +214,7 @@ pub(super) fn calls_once(f: Function) -> Module {
 /// The registers of a run: `own` first, and nobody has left anything in the others.
 pub(super) fn regs(own: Vec<Value>) -> Vec<Value> {
     let mut regs = own;
-    regs.resize(PLENTY.regs, Value::Null);
+    regs.resize(REGISTERS, Value::Null);
     regs
 }
 
@@ -685,23 +687,18 @@ fn who_lent_a_value_and_has_another_now_holds_it_for_no_call() {
 
 #[test]
 fn a_call_with_no_room_is_the_runtimes_to_make() {
-    // The caller has five registers and the function seven from the fourth on.
     let m = calls_once(sum());
     for mode in CALLING {
         let bodies = Bodies::of(&m, mode, &[0, 2]);
-        for (calls, regs_there, direct) in [(1, 10, 1), (0, 10, 0), (1, 9, 0), (5, 9, 0)] {
-            let said = format!("{calls} calls, {regs_there} registers, {mode:?}");
+        for (calls, direct) in [(1, 1), (0, 0)] {
+            let said = format!("{calls} calls, {mode:?}");
             let mut regs = regs(vec![Value::Int(40), Value::Int(2)]);
             let mut host = Recording::default();
             if direct == 0 {
                 host.run_returns = vec![Stop::At(4)];
                 host.run_writes = vec![vec![(2, Value::Int(42))]];
             }
-            let room = Room {
-                steps: 1_000,
-                calls,
-                regs: regs_there,
-            };
+            let room = Room { calls, ..PLENTY };
             let came = bodies.enter(0, &mut regs, room, &mut host);
             assert_eq!(
                 (came.stop, came.calls),
@@ -712,9 +709,6 @@ fn a_call_with_no_room_is_the_runtimes_to_make() {
             assert_eq!(host.run_calls.len() as u64, 1 - direct, "{said}");
             // Nothing was done where it did not begin.
             assert!(host.stood.is_empty(), "{said}");
-            // And nothing was written past the registers that there are.
-            let past = regs.iter().skip(regs_there);
-            assert!(past.clone().all(Value::is_null), "{said}");
         }
     }
 }
@@ -792,6 +786,46 @@ fn a_call_that_stops_part_way_is_carried_on_from_where_it_did() {
             assert_eq!(came.stop, ends, "{said}");
             assert_eq!(host.carry_calls, [(Stop::Raised(1), 1)], "{said}");
         }
+    }
+}
+
+/// What the caller took for the steps behind its call is spent on nothing yet where the function
+/// stops: the runtime goes on with it.
+#[test]
+fn a_call_that_is_carried_on_has_the_steps_that_its_caller_took_ahead() {
+    // `main(x, y) { r = sum(x, y); snuff r }`, with two steps behind the call.
+    let mut main = function(
+        5,
+        2,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::MOV, 3, 0, 0),
+            Instr::abc(Op::MOV, 4, 1, 0),
+            Instr::abc(Op::CALLF, 2, 2, 0),
+            steps(0, 2),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ],
+    );
+    main.children = vec![sum()];
+    main.callees = vec![1];
+    let m = module(main);
+    for mode in CALLING {
+        let said = format!("{mode:?}");
+        let bodies = Bodies::of(&m, mode, &[0, 2]);
+        let mut host = Recording {
+            called_at: 3,
+            again_returns: vec![Stop::Raised(1)],
+            quick_returns: vec![(2, None)],
+            carry_returns: vec![(Stop::At(4), Some((2, Value::Int(9))))],
+            ..Recording::default()
+        };
+        let mut its = regs(vec![Value::str("a"), Value::str("b"), Value::Null]);
+        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
+        assert_eq!(host.carry_calls, [(Stop::Raised(1), 1)], "{said}");
+        // One was the caller's and one the function's.
+        assert_eq!(host.carry_steps, [998], "{said}");
+        assert_eq!((came.stop, came.steps), (Stop::At(5), 996), "{said}");
+        assert_eq!(its[2].repr(), "9", "{said}");
     }
 }
 
@@ -1072,52 +1106,6 @@ fn a_list_is_looked_at_again_after_a_call() {
 
 /// The registers may lie elsewhere when a call comes back than when it was made:
 /// the caller goes on where they are now.
-#[test]
-fn a_caller_finds_its_registers_where_the_call_left_them() {
-    // `main(x, y, z) { t = f(x, y); snuff z + z }`: the runtime does the sum in
-    // `f`, and needs more registers for it than there are.
-    let mut main = function(
-        7,
-        3,
-        vec![
-            steps(0, 1),
-            Instr::abc(Op::MOV, 4, 0, 0),
-            Instr::abc(Op::MOV, 5, 1, 0),
-            Instr::abc(Op::CALLF, 3, 2, 0),
-            Instr::abc(Op::ADD, 6, 2, 2),
-            Instr::abc(Op::RET, 6, 0, 0),
-        ],
-    );
-    main.children = vec![sum()];
-    main.callees = vec![1];
-    let m = module(main);
-    for mode in CALLING {
-        let bodies = Bodies::of(&m, mode, &[0, 2]);
-        let own = vec![Value::str("a"), Value::str("b"), Value::Int(21)];
-        let mut its = regs(own);
-        // A body made from a picture has it do the sum in place, or stops there: the
-        // runtime carries the call on.
-        let mut host = Recording {
-            called_at: 4,
-            moves_to: vec![Value::Null; PLENTY.regs + 40],
-            again_returns: vec![Stop::At(2)],
-            again_writes: vec![(2, Value::str("ab"))],
-            carry_returns: vec![(Stop::At(4), Some((3, Value::str("ab"))))],
-            ..Recording::default()
-        };
-        let came = bodies.enter(0, &mut its, PLENTY, &mut host);
-        assert_eq!((came.stop, came.calls), (Stop::At(5), vec![0, 1]));
-        // A body made from a picture knows that nobody reads the result.
-        let result = if is_walked(mode) { "null" } else { "\"ab\"" };
-        let there = [2, 3, 6].map(|r: usize| host.moves_to[r].repr());
-        assert_eq!(there, ["21", result, "42"], "{mode:?}");
-        assert!(
-            its.iter().all(Value::is_null),
-            "{mode:?}: nobody wrote here"
-        );
-    }
-}
-
 /// `main(x, y) { t = f(x, y); t = f(y, x); snuff t }`: the second return lets go of
 /// what the first one gave. Where nobody else has it the runtime frees it, by where it
 /// lies.
@@ -1169,7 +1157,7 @@ fn a_return_lets_go_of_what_the_callers_register_held() {
 
 /// `f(x, y) { snuff y }`, as the runtime calls it: on the record that the runtime has, with
 /// the arguments in no register. They stay the runtime's, and what the function gives has a
-/// holder more. Where there is no room nothing is done.
+/// holder more.
 #[test]
 fn the_runtime_lends_a_body_what_it_calls_it_with() {
     let m = calls_once(apart(2, vec![Instr::abc(Op::NOP, 0, 0, 0)], (2, 1)));
@@ -1180,9 +1168,6 @@ fn the_runtime_lends_a_body_what_it_calls_it_with() {
         let args = [x.clone(), y.clone(), Value::Null, Value::Null];
         let mut host = Recording::default();
         let mut regs = regs(Vec::new());
-        let small = Room { regs: 3, ..PLENTY };
-        let (what, gave) = bodies.call((1, None), &args, (&mut regs, small), &mut host);
-        assert_eq!((what, gave.repr()), (REFUSED, "null".into()), "{said}");
         let (what, gave) = bodies.call((1, None), &args, (&mut regs, PLENTY), &mut host);
         assert_eq!(returned(what), Some(value::LIST), "{said}");
         assert_eq!(gave.repr(), "[2]", "{said}");

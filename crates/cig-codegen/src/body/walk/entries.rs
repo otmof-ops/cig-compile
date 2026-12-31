@@ -18,9 +18,9 @@ impl Walk<'_> {
             Some(_) => entered,
             None => called,
         });
-        // One comparison says that the function is called, and with what it expects.
+        // The record of a call says that it is one, and with what the function is called.
         let expected = self.expected_arguments(door.is_some());
-        let (mut asked, mut is) = (CALLED, CALLED);
+        let (mut asked, mut is) = (0, 0);
         for (at, tag) in (0..).step_by(8).zip(&expected) {
             if let Some(tag) = tag {
                 asked |= 0xFF << at;
@@ -29,31 +29,28 @@ impl Walk<'_> {
         }
         let refused = b.create_block();
         b.set_cold_block(refused);
-        if asked == CALLED {
-            let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, self.at, 0);
-            b.ins().brif(is_called, called, entered);
+        if asked == 0 {
+            b.ins().brif(params[called::RECORD], called, entered);
         } else {
+            let with_what = b.create_block();
+            b.ins().brif(params[called::RECORD], with_what, entered);
+            b.switch_to_block(with_what);
+            let record = b.use_var(self.record);
+            let tags = b.ins().load(types::I32, record, FRAME_HOW);
             // Of an argument that the function doesn't take nobody says anything but null.
-            let all = expected.iter().all(Option::is_some);
-            let its = match all {
-                true => self.at,
+            let its = match expected.iter().all(Option::is_some) {
+                true => tags,
                 false => {
                     let asked = b.ins().iconst(types::I32, i64::from(asked as i32));
-                    b.ins().band(self.at, asked)
+                    b.ins().band(tags, asked)
                 }
             };
-            let other = b.create_block();
-            b.set_cold_block(other);
+            // If something else came than was expected, the VM makes the call.
             let is_so = b.ins().icmp_imm_s(IntCC::Equal, its, i64::from(is as i32));
-            b.ins().brif(is_so, called, other);
-            // Something else came than was expected. The VM makes that call.
-            b.switch_to_block(other);
-            let is_called = b.ins().icmp_imm_s(IntCC::SignedLessThan, self.at, 0);
-            b.ins().brif(is_called, refused, entered);
+            b.ins().brif(is_so, called, refused);
         }
         b.switch_to_block(refused);
-        let bits = b.ins().iconst(types::I64, REFUSED as i64);
-        called::comes_back(b, bits);
+        called::refuses(b, [self.ctx, self.steps]);
 
         b.switch_to_block(entered);
         let defect = b.create_block();
@@ -65,10 +62,11 @@ impl Walk<'_> {
             .iter()
             .map(|_| b.create_block())
             .collect();
-        b.ins().br_table(self.at, defect, &landings);
+        let at = called::entered_at(b, self.frame);
+        b.ins().br_table(at, defect, &landings);
         b.switch_to_block(defect);
         let bits = b.ins().iconst(types::I64, Stop::Defect(0).bits() as i64);
-        called::comes_back(b, bits);
+        self.comes_back(b, bits);
         let own = match self.g.one {
             Some(one) => one.own_registers(),
             None => self.g.flow.reg_count,
@@ -84,9 +82,12 @@ impl Walk<'_> {
                 b.set_cold_block(*landing);
             }
             b.switch_to_block(*landing);
-            let frame = b.ins().load(ADDRESS, params[0], CTX_FRAME);
+            let ctx = b.use_var(self.ctx);
+            let frame = b.ins().load(ADDRESS, ctx, CTX_FRAME);
             b.def_var(self.frame, frame);
-            let steps = b.ins().load(types::I64, params[0], CTX_STEPS_LEFT);
+            let record = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+            b.def_var(self.record, record);
+            let steps = b.ins().load(types::I64, ctx, CTX_STEPS_LEFT);
             b.def_var(self.steps, steps);
             let none = b.ins().iconst(ADDRESS, 0);
             b.def_var(self.closure, none);
@@ -141,7 +142,8 @@ impl Walk<'_> {
     }
 
     /// Another body calls the function, with arguments of these tags as far as that is
-    /// known: a record, one call more, and its registers as it finds them. The first
+    /// known: the record is the innermost, it's one call more, and the function has its
+    /// registers as it finds them. The first
     /// arguments are lent it for as long as it runs, and are in no register's place.
     fn is_called(
         &mut self,
@@ -151,12 +153,11 @@ impl Walk<'_> {
         rows: Value,
         tags: &[Option<u8>],
     ) -> Made<()> {
-        let (how, r0) = (params[1], params[2]);
-        let steps = door.record(b, params[0], r0, how, rows, no)?;
-        b.def_var(self.frame, r0);
-        b.def_var(self.steps, steps);
+        self.is_given_in_common(b);
+        let [ctx, r0, record] = [self.ctx, self.frame, self.record].map(|var| b.use_var(var));
+        door.begins(b, ctx, record, rows, no)?;
         if (self.g.captures)(self.g.func) != 0 {
-            let closure = Door::closure(b, params[0], r0, how);
+            let closure = Door::closure(b, (ctx, r0, record));
             b.def_var(self.closure, closure);
         }
         let arity = u32::from(self.g.f.arity);
@@ -168,7 +169,7 @@ impl Walk<'_> {
                     let bits = params[called::WORDS + r as usize];
                     let what = match tag {
                         Some(tag) => What::of(*tag, narrowed(b, *tag, bits)),
-                        None => What::Any(called::tag_of_argument(b, how, r), bits),
+                        None => What::Any(called::tag_of_argument(b, record, r), bits),
                     };
                     Reg {
                         what,
@@ -185,7 +186,6 @@ impl Walk<'_> {
                 None => Reg::DEAD,
             };
         }
-        self.picture.called = true;
         self.go(b, 0)
     }
 
@@ -212,6 +212,7 @@ impl Walk<'_> {
         regs: &[u32],
         then: impl FnOnce(&mut Self, &mut Builder),
     ) {
+        regs.iter().for_each(|r| self.is_written_home(*r));
         let frame = b.use_var(self.frame);
         let mut all: Option<Value> = None;
         for r in regs {
@@ -246,6 +247,8 @@ impl Walk<'_> {
     /// that leaves the body is run once in a while, and there are very many of them: there
     /// the runtime is asked for that too, which is the least code.
     pub(super) fn let_lie_go(&mut self, b: &mut Builder, r: u32) {
+        self.all_are_held();
+        self.is_written_home(r);
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let owns = Self::owns(b, tag);
@@ -322,29 +325,14 @@ impl Walk<'_> {
         };
         match tag_of(kinds) {
             Some(_) => kinds,
-            None => narrower(kinds, self.read_next_as(pc, r)),
+            None => narrower(kinds, self.g.next.reader(pc, r)),
         }
-    }
-
-    /// What the next instruction behind `pc` that reads register `r` has seen in it,
-    /// as the code lies there. Nothing where another value is written first.
-    fn read_next_as(&self, pc: u32, r: u32) -> Kinds {
-        for d in self.g.code.iter().skip(pc as usize).flatten() {
-            let seen = self.g.seen(d).into_iter().find(|(of, _)| *of == r);
-            if let Some((_, kinds)) = seen {
-                return kinds;
-            }
-            if typed::writes(d).regs.iter().any(|(of, _)| *of == r) {
-                break;
-            }
-        }
-        Kinds::default()
     }
 
     /// Whether anybody reads register `r` from `pc` on, before it is written. One that may
     /// carry a cell is always read ([`Walk::is_shared`]).
     pub(super) fn is_live(&self, pc: u32, r: u32) -> bool {
-        let is_read = self.g.live.before(pc, r) || self.due.contains(&(pc, r));
+        let is_read = self.g.live.before(pc, r) || self.due.has(pc, r);
         r < self.g.flow.reg_count && (is_read || self.is_shared(r))
     }
 

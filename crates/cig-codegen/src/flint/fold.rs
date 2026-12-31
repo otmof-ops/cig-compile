@@ -36,7 +36,8 @@ use super::ways::Ways;
 use crate::ir::check::bytes;
 use crate::ir::interpret::{of_two_ints, whether, with_a_constant};
 use crate::ir::{
-    Block, CheckedOp, End, Function, IntCC, IntImmOp, IntOp, Op, Slot, Step, Type, Value, Variable,
+    Block, CheckedOp, End, FloatOp, Function, IntCC, IntImmOp, IntOp, Op, Slot, Step, Type, Value,
+    Variable,
 };
 
 /// A value that is known.
@@ -63,6 +64,9 @@ pub(super) struct Folded {
     /// How many copies of a variable went.
     #[allow(dead_code)] // asked by a test
     pub copies: usize,
+    /// How many questions choose and are no jump.
+    #[allow(dead_code)] // asked by a test
+    pub chosen: usize,
     /// How many loops ask at the end of a turn.
     #[allow(dead_code)] // asked by a test
     pub turned: usize,
@@ -201,6 +205,7 @@ fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
         early: 0,
         taken: 0,
         copies: 0,
+        chosen: 0,
         turned: 0,
     };
     (folded, this.idle, this.turned)
@@ -294,6 +299,39 @@ impl Folding {
             };
             (*at, *on) = (*x, far as i32);
         }
+    }
+
+    fn float(&self, v: Value) -> Option<u64> {
+        match self.constants[v.index()] {
+            Some(Constant::Float(bits)) => Some(bits),
+            _ => None,
+        }
+    }
+
+    /// Twice a number is the number and itself. Two ints run over for the same ones, and a
+    /// processor takes one cycle for the sum and three for the product. A float and itself is
+    /// exactly twice the float, whichever it is: the infinities, both zeros and what isn't a
+    /// number too. There it's three cycles or two for four.
+    fn by_a_sum(&self, op: &mut Op) {
+        let (x, y, is_two): (Value, Value, [Option<bool>; 2]) = match op {
+            Op::Checked(CheckedOp::Mul, x, y) => {
+                (*x, *y, [*x, *y].map(|v| self.int(v).map(|n| n == 2)))
+            }
+            Op::FloatOp(FloatOp::Mul, x, y) => {
+                let two = 2.0_f64.to_bits();
+                (*x, *y, [*x, *y].map(|v| self.float(v).map(|f| f == two)))
+            }
+            _ => return,
+        };
+        let once = match is_two {
+            [None, Some(true)] => x,
+            [Some(true), None] => y,
+            _ => return,
+        };
+        *op = match op {
+            Op::Checked(..) => Op::Checked(CheckedOp::Add, once, once),
+            _ => Op::FloatOp(FloatOp::Add, once, once),
+        };
     }
 
     /// The value a step makes that was made before, by what is still so.
@@ -412,6 +450,7 @@ impl Folding {
             step.each_use_mut(|v| *v = self.is[v.index()]);
             if let Step::Op(op) = &mut step {
                 self.by_its_base(op);
+                self.by_a_sum(op);
             }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
@@ -545,6 +584,7 @@ impl Folding {
                         CheckedOp::Add => x.overflowing_add(y),
                         CheckedOp::Sub => x.overflowing_sub(y),
                         CheckedOp::Mul => x.overflowing_mul(y),
+                        CheckedOp::Take => (x.wrapping_sub(y), x < y),
                     };
                     self.constants[v.index() + 1] = Some(Constant::Int(i64::from(over)));
                     own(n)
@@ -563,8 +603,74 @@ impl Folding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::types::I64;
+    use crate::ir::types::{F64, I64};
     use crate::ir::{random, Builder, Signature};
+
+    /// A number times two is a sum, whichever of the two is which, and times three it is none.
+    #[test]
+    fn twice_a_number_is_a_sum() {
+        let made = |by: i64, first: bool| {
+            let mut b = Builder::new(Signature::new(&[I64], &[I64, I64]));
+            let block = b.create_block();
+            let x = b.take_params(block)[0];
+            b.switch_to_block(block);
+            let by = b.ins().iconst(I64, by);
+            let (twice, over) = match first {
+                true => b.ins().smul_overflow(x, by),
+                false => b.ins().smul_overflow(by, x),
+            };
+            let over = b.ins().uextend(I64, over);
+            b.ins().return_(&[twice, over]);
+            let f = folded(&b.finish()).f;
+            assert_eq!(f.check(), Ok(()));
+            let checked = |at| match f.step(at).0 {
+                Step::Op(Op::Checked(op, a, b)) => Some((*op, *a == x, *b == x)),
+                _ => None,
+            };
+            (0..f.len()).find_map(checked)
+        };
+        for first in [true, false] {
+            assert_eq!(made(2, first), Some((CheckedOp::Add, true, true)));
+            assert_eq!(made(3, first), Some((CheckedOp::Mul, first, !first)));
+            assert_eq!(made(-2, first), Some((CheckedOp::Mul, first, !first)));
+        }
+    }
+
+    /// Twice a float as well, and what comes out has the very bits of the product.
+    #[test]
+    fn twice_a_float_is_a_sum() {
+        let made = |by: f64, first: bool| {
+            let mut b = Builder::new(Signature::new(&[F64], &[F64]));
+            let block = b.create_block();
+            let x = b.take_params(block)[0];
+            b.switch_to_block(block);
+            let by = b.ins().f64const(by);
+            let twice = match first {
+                true => b.ins().fmul(x, by),
+                false => b.ins().fmul(by, x),
+            };
+            b.ins().return_(&[twice]);
+            let f = folded(&b.finish()).f;
+            assert_eq!(f.check(), Ok(()));
+            let op = |at| match f.step(at).0 {
+                Step::Op(Op::FloatOp(op, a, b)) => Some((*op, *a == x, *b == x)),
+                _ => None,
+            };
+            (0..f.len()).find_map(op)
+        };
+        for first in [true, false] {
+            assert_eq!(made(2.0, first), Some((FloatOp::Add, true, true)));
+            for by in [-2.0, 0.5, 4.0, 2.000_000_000_000_000_4] {
+                assert_eq!(made(by, first), Some((FloatOp::Mul, first, !first)), "{by}");
+            }
+        }
+        let ends = [0.0, f64::MIN_POSITIVE, 5e-324, 1.7, f64::MAX, f64::INFINITY];
+        let odd = [f64::NAN, f64::from_bits(0x7ff8_0000_0000_beef)];
+        for x in ends.into_iter().chain(odd).flat_map(|x| [x, -x]) {
+            let (x, two) = std::hint::black_box((x, 2.0));
+            assert_eq!((x + x).to_bits(), (x * two).to_bits(), "{x}");
+        }
+    }
 
     /// A place is said by the address that its sums began with. So a store to one word of a
     /// block leaves what is known of another, and nobody makes the sums.
@@ -616,6 +722,7 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
+        let mut chosen = 0;
         let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
@@ -628,6 +735,7 @@ mod tests {
             early += folded.early;
             copies += folded.copies;
             turned += folded.turned;
+            chosen += folded.chosen;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -643,6 +751,7 @@ mod tests {
         }
         println!("{early} writes early, {copies} copies less, {parts} parts more");
         println!("{before} steps are {after}, {turned} loops ask at their end");
+        println!("{chosen} questions choose");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
@@ -651,6 +760,7 @@ mod tests {
         assert!(early > 120, "{early}");
         assert!(copies > 100, "{copies}");
         assert!(turned > 40, "{turned}");
+        assert!(chosen > 15, "{chosen}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

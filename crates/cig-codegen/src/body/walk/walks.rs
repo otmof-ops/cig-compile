@@ -184,10 +184,7 @@ impl Walk<'_> {
         let grown = match filters {
             false => None,
             true => {
-                let room = b.ins().load(types::I64, made, LIST_ROOM);
-                let full = b
-                    .ins()
-                    .icmp(IntCC::UnsignedGreaterThanOrEqual, list.len, room);
+                let full = super::objects::is_full(b, list);
                 let [grows, has_room, on] = [(); 3].map(|()| b.create_block());
                 b.set_cold_block(grows);
                 b.ins().brif(full, grows, has_room);

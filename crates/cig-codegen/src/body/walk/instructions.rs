@@ -90,6 +90,15 @@ impl Walk<'_> {
         }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        if !self.picture.unheld.is_empty() || !self.picture.unwritten.is_empty() {
+            let has = |r: u32| self.picture.regs[r as usize].what;
+            if !self.lets_nothing_go(d, &has) {
+                self.count_the_unheld(b);
+                if d.op != Op::RET {
+                    self.write_the_unwritten(b, &[]);
+                }
+            }
+        }
         if let Some(one) = self.g.one {
             // A way aside gives the call in place what it was lent, and comes back. What
             // is known to lie there goes before that.
@@ -158,6 +167,7 @@ impl Walk<'_> {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
                 self.set(b, next, d.a, of.what, of.likely);
+                self.picture.regs[d.a as usize].null_of = of.null_of;
                 self.is_lent(
                     d.a,
                     match of.stored {
@@ -166,6 +176,7 @@ impl Walk<'_> {
                     },
                     of.root(),
                 );
+                self.goes_along(next, d.b_u, d.a);
             }
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
                 self.arithmetic(b, d, Of::Reg(d.b_u), Of::Reg(d.c))?;
@@ -299,9 +310,26 @@ impl Walk<'_> {
                     self.leave_if(b, over, pc, false);
                     n
                 };
-                let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
-                let (again, out) = (b.create_block(), b.create_block());
+                // Where a list that every turn reads ends in front of the limit, this one does
+                // too, and the VM goes on with the turn that has no such item.
+                let head = target()?;
+                let most = self.picture.most.as_ref();
+                let most = most.filter(|least| least.pc == head).map(|least| least.is);
+                let stop = most.unwrap_or(limit);
+                let more = b.ins().icmp(IntCC::SignedLessThan, n, stop);
+                let (again, mut out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
+                if most.is_some() {
+                    b.switch_to_block(out);
+                    let left = b.ins().icmp(IntCC::SignedLessThan, n, limit);
+                    let was = self.picture.clone();
+                    self.set(b, head, d.a, What::Int(n), Kinds::INT);
+                    self.set(b, head, d.a + 3, What::Int(n), Kinds::INT);
+                    self.leave_if(b, left, head, false);
+                    self.picture = was;
+                    out = b.create_block();
+                    b.ins().jump(out, &[]);
+                }
                 self.comes_to(b, next, out)?;
                 b.switch_to_block(again);
                 let was = self.picture.clone();
@@ -351,6 +379,7 @@ impl Walk<'_> {
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
+            Op::CLOSURE => self.closure(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
@@ -584,29 +613,30 @@ impl Walk<'_> {
         })
     }
 
+    /// The function returns: whoever called it gets the result, and the call is over. Where no
+    /// body can call it, its frame is more than its registers, and the VM returns from it.
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let pc = d.pc;
+        if self.g.door.is_none() {
+            self.leave(b, d.pc);
+            return Ok(());
+        }
         self.look_if_unseen(b, d.a)?;
         let what = self.what(d.a)?;
-        if !self.picture.called {
-            let by_the_vm = IntCC::SignedGreaterThanOrEqual;
-            let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
-            self.hand_over_if(b, by_the_vm, pc);
-        }
-        // The result is counted for the caller, or moves out of its place here.
-        if self.picture.regs[d.a as usize].stored && what.may_own() {
-            self.is_empty_now(b, d.a);
-            self.picture.regs[d.a as usize] = Reg::DEAD;
-        } else {
-            self.count(b, what);
+        self.count_the_unheld(b);
+        // The result is counted for the caller, or moves out of the place that has it here. Nobody
+        // reads any register behind this.
+        match self.lender(d.a, what, |_| false) {
+            Some(r) => {
+                self.gives_it_away(b, r);
+                self.picture.regs[r as usize] = Reg::DEAD;
+            }
+            None => self.count(b, what),
         }
         self.leaves_nothing(b);
-        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
-        let left = b.use_var(self.steps);
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
         let (tag, bits) = self.parts(b, what);
         let tag = what.tag().map_or(Tag::Is(tag), Tag::Known);
-        Door::is_over(b, ctx, frame, (tag, bits));
+        let common = [self.ctx, self.steps].map(|var| b.use_var(var));
+        Door::is_over(b, common.into(), (tag, bits));
         self.filled = true;
         Ok(())
     }

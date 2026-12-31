@@ -4,6 +4,12 @@
 //! In a build that audits itself: what the picture says is held to what is there.
 
 use super::*;
+use crate::ir::{COMMON, COMMON_STEPS};
+
+/// Where a body says in the context, in a build that audits, where the registers of a function are
+/// that it calls: in the word that nobody has a use for. It's which place of sixteen bytes, as far
+/// as four bytes can say it, and zero where nobody has said anything.
+const SAID: i32 = cig_native::layout::CONTEXT_FREE as i32;
 
 impl Walk<'_> {
     /// In a build that audits: the body stops with a defect where `wrong`.
@@ -17,8 +23,102 @@ impl Walk<'_> {
         b.switch_to_block(defect);
         let pc = self.g.at(self.here).pc;
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        called::comes_back(b, bits);
+        self.comes_back(b, bits);
         b.switch_to_block(on);
+    }
+
+    /// In a build that audits, in front of the call of a body: what bodies have `common` lies in
+    /// the machine's own frame too from here on, whatever becomes of the registers for it. And
+    /// the context says where the function's registers are, which lie so many bytes further on.
+    pub(super) fn lends_in_common(
+        &mut self,
+        b: &mut Builder,
+        common: [Variable; COMMON],
+        registers: i64,
+    ) -> Option<Slot> {
+        self.g.audits.then(|| {
+            let slot = b.create_slot(8 * COMMON as u32);
+            for (at, var) in (0..).step_by(8).zip(common) {
+                let v = b.use_var(var);
+                b.ins().stack_store(v, slot, at);
+            }
+            let (ctx, r0) = (b.use_var(self.ctx), b.use_var(self.frame));
+            let theirs = b.ins().iadd_imm_s(r0, registers);
+            let place = Self::where_it_begins(b, theirs);
+            b.ins().store(place, ctx, SAID);
+            slot
+        })
+    }
+
+    /// Which place the registers at `r0` begin with ([`SAID`]).
+    fn where_it_begins(b: &mut Builder, r0: Value) -> Value {
+        let place = b.ins().ushr_imm_u(r0, value::SIZE.trailing_zeros().into());
+        b.ins().ireduce(types::I32, place)
+    }
+
+    /// Nobody has said anything of a call any more.
+    fn says_nothing(&mut self, b: &mut Builder) {
+        let ctx = b.use_var(self.ctx);
+        let nothing = b.ins().iconst(types::I32, 0);
+        b.ins().store(nothing, ctx, SAID);
+    }
+
+    /// Behind that call, which `gave` this: three of the four are what they were, and there are no
+    /// more steps left than before.
+    pub(super) fn has_all_in_common(
+        &mut self,
+        b: &mut Builder,
+        slot: Option<Slot>,
+        gave: &[Value],
+    ) {
+        let Some(slot) = slot else {
+            return;
+        };
+        self.says_nothing(b);
+        let theirs = &gave[gave.len() - COMMON..];
+        let mut wrong = b.ins().iconst(types::I8, 0);
+        for (n, v) in theirs.iter().enumerate() {
+            let was = b.ins().stack_load(slot, 8 * n as i32);
+            let is = match n {
+                COMMON_STEPS => b.ins().icmp(IntCC::SignedGreaterThan, *v, was),
+                _ => b.ins().icmp(IntCC::NotEqual, *v, was),
+            };
+            wrong = b.ins().bor(wrong, is);
+        }
+        self.is_so(b, wrong);
+    }
+
+    /// In a build that audits, behind a helper: the body's record is the innermost, as it was in
+    /// front of it, whatever ran meanwhile.
+    pub(super) fn is_innermost_still(&mut self, b: &mut Builder) {
+        if self.g.audits {
+            let (ctx, own) = (b.use_var(self.ctx), b.use_var(self.record));
+            let top = b.ins().load(ADDRESS, ctx, called::CTX_TOP);
+            let wrong = b.ins().icmp(IntCC::NotEqual, top, own);
+            self.is_so(b, wrong);
+        }
+    }
+
+    /// In a build that audits, where a function is called: whoever called it has written the steps
+    /// into the record, and a body has said where the function's registers are
+    /// ([`Walk::lends_in_common`]).
+    pub(super) fn is_given_in_common(&mut self, b: &mut Builder) {
+        if !self.g.audits {
+            return;
+        }
+        let common = [self.ctx, self.frame, self.steps, self.record];
+        let [ctx, r0, left, record] = common.map(|var| b.use_var(var));
+        let entered = b.ins().load(types::I64, record, FRAME_ENTERED);
+        let wrong = b.ins().icmp(IntCC::NotEqual, entered, left);
+        // (The runtime says nothing.)
+        let said = b.ins().load(types::I32, ctx, SAID);
+        let has_said = b.ins().icmp_imm_s(IntCC::NotEqual, said, 0);
+        let place = Self::where_it_begins(b, r0);
+        let elsewhere = b.ins().icmp(IntCC::NotEqual, said, place);
+        let elsewhere = b.ins().band(has_said, elsewhere);
+        let wrong = b.ins().bor(wrong, elsewhere);
+        self.says_nothing(b);
+        self.is_so(b, wrong);
     }
 
     /// The runtime promises that nobody borrows a list or a map while machine code runs
@@ -144,7 +244,12 @@ impl Walk<'_> {
                 says(b, owns);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
+            if self.picture.unwritten.contains(&r) {
+                // The value has a holder, and lies nowhere in the frame.
+                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+                let owns = Self::owns(b, tag);
+                says(b, owns);
+            } else if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
             }
@@ -166,6 +271,22 @@ impl Walk<'_> {
                 let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
                 says(b, none);
             }
+        }
+        // On its way out a body may have counted down the last one of these, too.
+        let unheld = match self.leaves {
+            true => Vec::new(),
+            false => self.picture.unheld.clone(),
+        };
+        for what in unheld {
+            let (tag, bits) = self.parts(b, what);
+            let owns = Self::owns(b, tag);
+            let at = self.owned_or_nothing(b, owns, bits);
+            let holders = b.ins().load(types::I64, at, COUNT);
+            let none = b.ins().icmp_imm_s(IntCC::SignedLessThan, holders, 1);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
         }
         for tag in self.picture.numbers.clone() {
             let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));

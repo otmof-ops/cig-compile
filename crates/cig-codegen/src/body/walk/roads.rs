@@ -154,7 +154,7 @@ impl Walk<'_> {
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
-                Self::ends(b, self.g.at(self.here).pc);
+                self.ends(b, self.g.at(self.here).pc);
                 self.filled = true;
             }
             pc += d.width;
@@ -166,9 +166,9 @@ impl Walk<'_> {
     }
 
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
-    pub(super) fn ends(b: &mut Builder, pc: u32) {
+    pub(super) fn ends(&mut self, b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        called::comes_back(b, bits);
+        self.comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -186,7 +186,7 @@ impl Walk<'_> {
     /// bytecode's block, which takes whatever comes.
     pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
         if self.picture.is_over {
-            return Self::ends(b, self.g.at(self.here).pc);
+            return self.ends(b, self.g.at(self.here).pc);
         }
         let block = b.create_block();
         b.set_cold_block(block);
@@ -299,8 +299,7 @@ impl Walk<'_> {
     /// `n` steps more are ahead, or the body leaves at `pc` where there aren't so many.
     fn takes(&mut self, b: &mut Builder, n: i64, pc: u32) {
         let left = b.use_var(self.steps);
-        let less = b.ins().iadd_imm_s(left, -n);
-        let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
+        let (less, short) = b.ins().take_away(left, n);
         self.hand_over_if(b, short, pc);
         b.def_var(self.steps, less);
         self.picture.ahead += n;
@@ -364,7 +363,7 @@ impl Walk<'_> {
     pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
         if self.picture.is_over {
             b.switch_to_block(block);
-            Self::ends(b, self.g.at(self.here).pc);
+            self.ends(b, self.g.at(self.here).pc);
             return Ok(());
         }
         let was = self.picture.clone();
@@ -488,13 +487,17 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            inside: Vec::new(),
+            stops: None,
+            most: None,
             asked: Vec::new(),
             known: Vec::new(),
             ahead: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
-            called: false,
+            shared: Vec::new(),
+            unwritten: Vec::new(),
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);

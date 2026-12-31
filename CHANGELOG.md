@@ -5,6 +5,87 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop that reads an item from the end keeps its machine code** (otmof-ops/cig-script#388;
+  decision 0041, section 2). An item that every turn reads is read in front of the loop, and if its
+  index counted from the end, the body left there: `for i in 0..n { s += xs[-1] }` ran as bytecode
+  from its 64th call on, or from its 64th turn. A script had it back with its third run, and a
+  program that is compiled once never did. Now such an index is worked out in front of the loop. And
+  a list that has no such item is an error of whoever asked for it: it's no longer counted as a
+  guess that failed, unless a `try` in the loop takes it and the next turn asks again.
+- **A value that moves takes its holder along** (otmof-ops/cig-script#388; decision 0054). A list,
+  a map and a text say how many places hold them, so one that went from a place to another was
+  counted up for the one and down for the other. Where machine code sees both, nobody counts: two
+  items of a list that change places, the first record of a chain that goes in front of another
+  one, and what one function gives and the next one puts away. Towers of Are We Fast Yet, whose
+  disks are such chains, takes 0.64 of its cycles, and a sort that changes neighbors 0.87.
+- **The interface is 20** (otmof-ops/cig-script#388, cig-script's decision 0036). How much room a
+  list has lies in four bytes, twelve bytes further on. In front of it there's a length each for
+  whole numbers, floats and bools that lie in a list by themselves. No list has any yet, and machine
+  code is the same but for the place where it reads the room.
+- **A function that a script makes on the way costs much less** (otmof-ops/cig-script#388;
+  decision 0036, section 10), like the one in `rows.filter(pack(r) => r.id == wanted.id)`, and
+  each function of an object that is made with its own. The runtime looked for what such a
+  function captures in a frame, and first stood up every call that machine code had made since
+  somebody last looked. Now machine code hands over what is captured, and no frame stands for it.
+  An object with two functions, made, used and let go of, takes 0.61 of the cycles, a function
+  over a map that one call gets 0.79, and Havlak of Are We Fast Yet 0.77. This needs a runtime of
+  `cig-native`'s interface 19.
+- **Records that are written one below the other are known by their keys** (decision 0032). Where
+  the maps of more than four literals came together, a field was looked for in each place of the
+  code by itself. Literals with the same keys count as one now, up to sixteen of them. `nbody` of
+  `bench/compute`, whose five bodies are five literals, takes 0.70 of its cycles.
+- **A function keeps its machine code when something comes that no build could foresee**
+  (otmof-ops/cig-script#388, decision 0047, section 3). Machine code leaves when a guess fails,
+  and the next build is made without that guess. But some ways out hung on no guess that could be
+  taken away. So the next build left as well, and after two that had lost the function had no
+  machine code any more. That hit a trie whose nodes count, a cache that knows its size (any map
+  with both computed keys and fields), a function that takes whatever has a length, and a loop
+  over records that are read from JSON one by one. What a script printed was right. A trie of
+  4,000 words did 18% of its steps in machine code from its second run on, and does all of them
+  now, for 0.86 of the cycles. Found by loops that ask one such thing in each turn, run four
+  times in one home. The tests hold what a script's fourth run does in machine code now, for all
+  the programs that they count the steps of (`tests/runs.tsv`). And where a function has lost its
+  machine code once, the next build doubts whatever the compiler reads in the program's text, so
+  that a wrong reading of it costs one build and not the function.
+- **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
+  that every turn reads is read in front of the loop, with its kind and the shape of its record,
+  where the loop writes no field of that name. If it holds a list, so are the place of the items
+  and how many there are, and the list has its say in where a loop that counts stops. A call that
+  only some turns make costs those turns: they ask anew where their ways come together, and the
+  others ask for nothing. NBody takes 0.86 of its cycles and Queens 0.91.
+- **A register goes where it saves a read** (otmof-ops/cig-script#388; decision 0052). A processor
+  reads three words a cycle, and a loop over lists does little else. In a loop that has none inside,
+  what a turn reads of the frame gets a register that is left, an address and a word that was just
+  written first; what only a way out asks for gets none. A matrix product takes 0.91 of its cycles
+  compiled and 0.84 from a profile, NBody 0.96.
+- **Twice a number is a sum** (decision 0052). It runs over for the same numbers as the product, in
+  a third of the time. The way down a heap goes by it, and a script that finds its ways through a
+  graph takes 0.97 of its cycles. Twice a float is one as well, bit for bit: Mandelbrot takes 0.90.
+- **A question that only chooses is no jump** (otmof-ops/cig-script#388; decision 0050).
+  `if heap[child + 1].n < heap[child].n { child += 1 }` is a coin toss, and a processor that
+  guessed wrong starts again some twenty cycles later. Where the order of two words that this turn
+  has read says what a few variables get, or a `true` or `false` does, both are made and the answer
+  takes one of them (`cmov`, `csel`). What a loop remembers stays a jump, as in
+  `if x > most { most = x }`: there each turn would wait for the last one. A script that finds its
+  ways through a graph takes 0.87 of its cycles, the sieve of `bench/compute` 0.92.
+- **A compile does less for the same machine code** (otmof-ops/cig-script#388; decision 0034).
+  What is known of a module's functions is worked out once and not in each round of planning, and
+  who reads a register next is looked up where the rest of the function was searched. The back
+  end has each kind of its lists in one piece of memory, and works out whose lives meet only for
+  the variables that a loop wants registers for. What an everyday script's first run waits for
+  takes 0.85 of the cycles, and the build of cig-orchestrator's script 1.39 seconds for 1.70.
+- **A loop that counts stops where its shortest list does** (otmof-ops/cig-script#388;
+  decision 0049). `for k in 0..n { total += a[i][k] * b[k][j] }` asked in each turn whether there
+  is such an item. The least of the limit and of the lists' lengths is worked out in front of the
+  loop, and the turn that has no item, if there is one, is the interpreter's. It holds where every
+  turn reads the list at the loop's index and nothing in the loop changes its length, and where
+  the loop begins with an int that's known not to be below zero: a number, another such loop's
+  index, or a sum or a product of those. Two tables that are multiplied take 0.95 of the cycles.
+- **A release of the compiler is built from a profile of its own work**
+  (otmof-ops/cig-script#388; decision 0051), as cig is. It's built with counters, compiles
+  every script of this repository, is built again from the counts, and has to give the same
+  machine code as before. A script's first run waits for `cig-cherry`, and that takes 0.94 of
+  the time.
 - **A script that sets keys gets machine code for that loop under `cig run` too**
   (otmof-ops/cig-script#388; decision 0008). What the plan reckons for a key and for the order
   of two texts, where a profile names them, was measured before machine code did those by
