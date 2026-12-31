@@ -1,0 +1,30 @@
+# A loop's head that a turn has left once wants no more of a map than where its values lie. Two things
+# go wrong here in different calls: one in three brings a text where the others bring a number, and
+# the next one a record whose names come in another order than those of the literals. If the head
+# still asked for their shape, it would lose its machine code again by the second, and for good.
+stick given = [1, "", 0]
+stick own = [{n: 1, t: "a"}, {n: 2, t: "b"}]
+stick rows = json.parse("[{\"n\": 1.5, \"t\": \"a\"}, {\"n\": 2, \"t\": \"c\"}, {\"t\": \"\", \"n\": -3.25}]")
+pull once(a, m) {
+  roll w = 0
+  stick v = [m.t, m.n]
+  for j in 0..1 {
+    w = m.n
+    if type_of(v) == "list" { w = len(v) }
+  }
+  snuff [v, w, a, m.n]
+}
+pull work(n) {
+  roll out = null
+  for i in 0..n { out = once(given[i % 3], rows[i % 3]) }
+  snuff out
+}
+
+# An item that every turn reads is read in front of the loop, if the list has one at that place. Here
+# it has none there: `k` counts from the end. A head that a turn has left doesn't look again.
+pull sum(l, k, n) {
+  roll s = 0
+  for i in 0..n { s += l[k] }
+  snuff s
+}
+exhale own, work(40000), sum([1, 2, 3], -1, 60000)

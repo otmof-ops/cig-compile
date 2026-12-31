@@ -236,8 +236,7 @@ impl Walk<'_> {
                 let may_come = self.is_safe(d) || self.g.reach.may_have_no_place(func, own);
                 let has_come = self.g.sites.is_left(next);
                 if may_come || has_come {
-                    let sure = self.is_sure(pc) && !has_come;
-                    self.or_away(b, known, next, sure);
+                    self.or_away(b, known, next, self.is_sure(pc));
                 } else {
                     let unknown = b.ins().bxor_imm_s(known, 1);
                     self.leave_if(b, unknown, next, true);
