@@ -215,6 +215,8 @@ mod called;
 mod fenced;
 #[path = "differential/fields.rs"]
 mod fields;
+#[path = "differential/gaining.rs"]
+mod gaining;
 #[path = "differential/gen.rs"]
 mod gen;
 #[path = "differential/grids.rs"]
@@ -1122,6 +1124,15 @@ fn suite() {
             jobs.push(Job::OutlivesRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs whose maps gain keys ([`gaining`]): DIFF_GAINING_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_GAINING_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
+        }
+    }
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_LOOPED_RANDOM").ok().and_then(|v| {
         let (a, b) = v.split_once(':')?;
@@ -1755,6 +1766,8 @@ enum Job {
     WrappedRandom(u64),
     /// `DIFF_OUTLIVES_RANDOM`'s program of this seed.
     OutlivesRandom(u64),
+    /// `DIFF_GAINING_RANDOM`'s program of this seed.
+    GainingRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -1883,6 +1896,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::GainingRandom(seed) => {
+            let family = (
+                "program of maps that gain keys",
+                gaining::random_case as MakeCase,
+            );
+            let stmts = gaining::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
@@ -4552,7 +4573,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4575,6 +4596,7 @@ fn generated(case: &Case) -> bool {
         "mixed-random/",
         "wrapped-random/",
         "outlives-random/",
+        "gaining-random/",
         "keyed-random/",
         "sought-random/",
         "looped-random/",

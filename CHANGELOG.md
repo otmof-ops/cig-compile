@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **An object gets its fields without the runtime** (otmof-ops/cig-script#388; decision
+  0039, section 7). `o.x = v` for a field that `o` hasn't got puts the value behind the last
+  one, where the place in the code has met such a map or the map was made in the same
+  function. A `{}` gets room for the fields that the code behind it writes. An object of eight
+  fields that are written one after the other takes a tenth of the cycles, one of three
+  0.16. This needs a runtime of `cig-native`'s interface 18.
 - **Machine code looks for one character in a text by itself** (otmof-ops/cig-script#388;
   decision 0046). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
   runtime no more, but to put a new text together, to count characters that take several

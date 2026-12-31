@@ -40,10 +40,12 @@ A body can stop inside the function, at any instruction: a guess was wrong, some
 
 So any function may be in there: one that raises, takes its own errors, calls others or prints.
 
-**Between two calls nobody leaves.** The bytecode has no instruction there that it could go on with. Such a pc is `sealed`, and a function whose body would have to leave at one is made without walks. That's a law and not a hope: the generator holds itself to it wherever a body leaves (`Walk::whole`). To keep to it, three things are otherwise there than in a loop of the script's own:
+**Between two calls nobody leaves.** The bytecode has no instruction there that it could go on with. Such a pc is `sealed`, and a function whose body would have to leave at one is made without walks. That's a law and not a hope: the generator holds itself to it wherever a body leaves (`Walk::whole`). To keep to it, five things are otherwise there than in a loop of the script's own:
 
 - An item is taken as it comes. What kind it is, the function asks.
-- What the head of the loop knows is what every way is sure to bring. It takes nothing on a guess.
+- What the head of the loop knows is what the way into it is sure of. It takes nothing on a guess.
+- A turn may come to its end less sure, or sure of something else: a guess in front of the walk said that `xs` is a text, and in the function `over(xs)` asked whether it's a list. So the function's last instruction asks for what the head wants, while the body can still leave.
+- Whoever lets go of something may have to leave, if a value is lent that hangs on it. That a turn leaves nothing in a place that nobody reads is a guess of the estimate's. If it does leave something, and the turn's end would have to leave for that, the function is walked once more, and the head knows that the place has something.
 - What an earlier walk left in these registers goes in front of the first question, since whoever lets go of something may be the last holder of something else, and leaves.
 
 Steps need no rule of their own: all of them are the function's, and where a loop begins none are ahead.
@@ -102,7 +104,7 @@ It's sixty for all. `pull line(row) { snuff row.map(quote).join(",") }` is what 
 - **Random programs made for this,** 1,600 of them with 5,370 walks: functions that raise, capture, write to what they walk, nest, and have loops and `try`s, and maps that have functions under those names. Each says and ends as the bytecode does, every tenth also at the last step that its budget needs and one before that.
 - **A heap where each block has pages of its own,** which go when it's freed: 410 scripts in 3,684 runs, also with bodies that audit themselves. Each leaves as many values as the bytecode does.
 - **Machine code that comes in the middle of a run, and a second build behind it:** 29,488 runs. 10,071 of them went on in it, and 4,541 got the second build. cig-compile's own suite has the six scripts with code that comes at each of their first 300 steps.
-- **An estimate that lies.** What kinds the items most likely have is `reach.rs`'s word, and that may be wrong. With two of three of its answers made wrong (`misled`) the scripts and random walks say and end as before.
+- **An estimate that lies.** What kinds the items most likely have is `reach.rs`'s word, and that may be wrong. With two of three of its answers made wrong (`misled`) the scripts and random walks say and end as before. At first some of these walks weren't made, since the body would have left between two calls: 6 bodies in 480 builds. The turn's end asks and remembers since then (above), and of 200 programs under eight lies each no body is refused. `generate.rs` has a walk in a walk under 26 lies.
 - **Thirty-six mistakes were planted,** one after the other: an item without a holder, a list with room for one less, a result that goes to a register. Each is seen. Four needed bytecode or a frame made by hand, since no script brings them about today. The law's guard is seen by a pair: a guess between two calls, under an estimate that lies, goes wrong without the guard. With it three of four such walks aren't made, and nothing differs.
 
 ## What was considered

@@ -22,6 +22,10 @@ use cigscript::stdlib::Alone;
 /// no more keys.
 const MOST: usize = 32;
 
+/// In so many instructions behind the one that makes a map its fields are looked for. A script can
+/// have thousands of literals with no jump between them, and each of them looks.
+const SOON: usize = 256;
+
 /// How many values lie in the list or the map that `d` makes, where a body makes it by
 /// itself: what the plan weighs it by.
 pub(in crate::body) fn made_here(f: &BcFunction, d: &DecodedInstr) -> Option<u8> {
@@ -253,7 +257,8 @@ impl Walk<'_> {
         let made = b.declare_var(ADDRESS);
 
         b.switch_to_block(makes);
-        let block = self.filled(b, next, (value::MAP, parts.len()), (&of, &parts));
+        let room = parts.len() + self.fields_to_come(d, &names);
+        let block = self.filled(b, next, (value::MAP, room.min(MOST)), (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
         b.ins().store(shape, block, SHAPE);
         b.def_var(made, block);
@@ -265,7 +270,7 @@ impl Walk<'_> {
         self.done_aside(b, d);
         let frame = b.use_var(self.frame);
         let block = b.ins().load(types::I64, frame, Self::slot(d.a) + PAYLOAD);
-        // The runtime made it with room for all, so its word is its shape and its values lie
+        // The runtime made it with room for these, so its word is its shape and its values lie
         // behind its head, as those of the maps that are made here. But where there are too
         // many shapes for this map to have any, its word says so, and nobody knows where its
         // fields are. It is so with each one that the literal makes, so the body is left
@@ -304,6 +309,8 @@ impl Walk<'_> {
     ) {
         // Its values lie behind its head, so its word is its shape.
         let first = b.ins().iadd_imm_s(block, i64::from(VALUES));
+        // (It may have room for more. The first one that a literal makes has none.)
+        let keys = self.all_keys(names, names.len(), self.g.at(pc).within);
         let map = Map {
             block,
             first,
@@ -313,6 +320,7 @@ impl Walk<'_> {
                     .reach
                     .stands_for((self.g.function_at(pc), self.g.at(pc).pc)),
             ),
+            keys: Some(keys),
         };
         self.picture.maps.push(map);
         self.made.insert(block);
@@ -437,7 +445,10 @@ impl Walk<'_> {
         // A map that is written with no field mostly gets some, and has room for a few of
         // them, as the runtime's own has.
         let (by, tag, kind, room) = match (d.op, d.b_u as usize) {
-            (Op::NEWMAP, 0) => (HLP_NEW_MAP, value::MAP, Kinds::MAP, cigscript::shape::FIRST),
+            (Op::NEWMAP, 0) => {
+                let room = self.fields_to_come(d, &[]).max(cigscript::shape::FIRST);
+                (HLP_NEW_MAP, value::MAP, Kinds::MAP, room)
+            }
             (Op::NEWMAP, room) => (HLP_NEW_MAP, value::MAP, Kinds::MAP, room),
             (_, room) => (HLP_NEW_LIST, value::LIST, Kinds::LIST, room),
         };
@@ -449,16 +460,48 @@ impl Walk<'_> {
         } else {
             let first = b.ins().iadd_imm_s(block, i64::from(VALUES));
             let word = self.word_of(b, block);
+            let keys = self.all_keys(&[], room, self.g.at(d.pc).within);
             self.picture.maps.push(Map {
                 block,
                 first,
                 word,
                 like: None,
+                keys: Some(keys),
             });
             self.made.insert(block);
             self.audit_filled(b, (tag, block), 0, first);
         }
         Ok(())
+    }
+
+    /// How many fields the map that `d` makes with these names gets before the next jump, as
+    /// far as they are written through a register that has it, and soon ([`SOON`]).
+    fn fields_to_come(&self, d: &DecodedInstr, has: &[u32]) -> usize {
+        let (mut has_it, mut names) = (BTreeSet::from([d.a]), BTreeSet::new());
+        let mut at = d.pc + d.width;
+        for _ in 0..SOON {
+            let Some(d) = self.g.code.get(at as usize).copied().flatten() else {
+                break;
+            };
+            let is_over = has_it.is_empty() || names.len() == MOST;
+            let is_head = self.loops.iter().any(|(head, _)| *head == at);
+            let next = d.pc + d.width;
+            if is_over || is_head || flow::successors(&d, &[]) != [next] {
+                break;
+            }
+            if d.op == Op::SETFIELD && has_it.contains(&d.a) && !has.contains(&self.name(d.b_u)) {
+                names.insert(self.name(d.b_u));
+            }
+            let is_another = d.op == Op::MOV && has_it.contains(&d.b_u);
+            for (r, _) in typed::writes(&d).regs {
+                has_it.remove(&r);
+            }
+            if is_another {
+                has_it.insert(d.a);
+            }
+            at = next;
+        }
+        names.len()
     }
 
     /// What each of these operands is, looked at where nobody has.

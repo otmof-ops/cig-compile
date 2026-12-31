@@ -76,7 +76,7 @@ use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
     tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Known, List, Map, Of, Older, Picture, Reg, Sum, Up, Way, What, Whose,
+    Item, Kept, Keyed, Keys, Known, List, Map, Of, Older, Picture, Reg, Sum, Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -90,6 +90,7 @@ const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
 const ELSEWHERE: i64 = block::ELSEWHERE as i64;
 const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
 const MAP_LEN: i32 = block::MAP_LEN as i32;
+const MAP_ROOM: i32 = block::MAP_ROOM as i32;
 const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
@@ -310,6 +311,11 @@ struct Walk<'a> {
     out_of: BTreeMap<usize, (Value, By)>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
+    /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
+    /// others, or none, and a name more.
+    keys_of: Vec<(Option<usize>, u32)>,
+    /// The same the other way round.
+    known_keys: BTreeMap<(Option<usize>, u32), usize>,
     /// Each loop: its first pc and the one behind it.
     loops: Vec<(u32, u32)>,
     /// The kinds that each register is of at some time.
@@ -491,6 +497,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         unasked: BTreeMap::new(),
         out_of: BTreeMap::new(),
         made: BTreeSet::new(),
+        keys_of: Vec::new(),
+        known_keys: BTreeMap::new(),
         ever,
         written: BTreeSet::new(),
         shapes: BTreeMap::new(),

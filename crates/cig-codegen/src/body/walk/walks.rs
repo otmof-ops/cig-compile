@@ -164,6 +164,18 @@ impl Walk<'_> {
         filters: bool,
     ) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
+        // Behind this the turn ends, and nobody can leave any more.
+        let turns = self.instr(next)?;
+        let to = flow::target_of(&turns).ok_or("a walk that doesn't turn")?;
+        if !self.g.is_sealed(pc) {
+            if let Some(head) = self.heads.remove(&to) {
+                self.asks_for_the_head(b, pc, &head)?;
+                self.heads.insert(to, head);
+            }
+            if self.picture.is_over {
+                return Ok(());
+            }
+        }
         let made = self.as_one(b, pc, d.a, value::LIST)?;
         self.look_if_unseen(b, d.b_u)?;
         let what = self.what(d.b_u)?;
