@@ -1,0 +1,31 @@
+# Functions written in `map` and `filter` that raise, that read what isn't there, and that find
+# other kinds and shapes than before: the machine code stops inside of the function, the
+# bytecode ends that call, and the builtin has the rest of the walk. What was done stays done.
+pull fields(ps, k) {
+  stick names = ps.map(pack(p) => p.name)
+  stick old = ps.filter(pack(p) => p.age >= k)
+  stick lines = ps.map(pack(p) { if p.age > 40 { snuff "${p.name}!" }; snuff {name: p.name, more: p.age + k} })
+  snuff [names, old.len(), lines]
+}
+pull divided(xs, by) {
+  roll said = "none"
+  try { said = xs.map(pack(x) => by / x) } ashtray e { said = [e.message, by] }
+  snuff [said, xs.filter(pack(x) => 10 / (x - by) > 1)]
+}
+
+stick people = (0..12).map(pack(i) => {name: "p${i}", age: i * 5})
+roll n = 0
+for i in 0..200 { n += fields(people, i % 50)[1] }
+exhale n, fields(people, 20)
+# Other shapes, one with the fields the other way round, and one that lacks one.
+stick others = [{name: "a", age: 41}, {age: 3, name: "b"}, {name: "c", age: 50.5, more: 1}]
+exhale fields(others, 3)
+for last in [{name: "d"}, 5, null, {name: "e", age: null}, {name: "f", age: "x"}] {
+  try { exhale fields(others + [last], 3) } ashtray e { exhale e.message }
+}
+for i in 0..200 { n += divided([1, 2, 4], 100 + i)[0].len() }
+exhale n
+for by in [2, 3, 7, 0] {
+  try { exhale divided([1, 2, 5, 0, 7], by) } ashtray e { exhale e.message }
+  try { exhale divided([1, 2, 5], by) } ashtray e { exhale e.message }
+}

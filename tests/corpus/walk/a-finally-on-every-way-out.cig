@@ -1,0 +1,247 @@
+# A `finally` stands in machine code once for every way out of its `try`, and errors have one of
+# their own that the interpreter comes to. What each way finds, what it writes, what is returned
+# past it, and what an error leaves have to be as if there had been one all along.
+
+roll open = 0
+
+pull half(x) {
+  if x % 7 == 3 {
+    cough "odd ${x}"
+  }
+  snuff x / 2
+}
+
+# The everyday one: something is counted up in front and down behind, whatever happens.
+pull counted(x) {
+  open += 1
+  try {
+    snuff half(x)
+  } finally {
+    open -= 1
+  }
+}
+
+# What is returned is what it was, though the block writes over it: a number, a text, a list that
+# a field lends, one that is dropped there.
+pull over(x, o) {
+  roll last = x * 3
+  roll text = "t${x}"
+  roll list = o.list
+  try {
+    if x % 4 == 0 {
+      snuff last
+    }
+    if x % 4 == 1 {
+      snuff text
+    }
+    if x % 4 == 2 {
+      snuff list
+    }
+    snuff [last, text]
+  } finally {
+    last = 0
+    text = null
+    list = null
+    o.list = [x]
+  }
+}
+
+# Every way out of a turn, with a catch and without. Numbers live in machine registers here.
+pull turns(n) {
+  roll s = 0
+  roll f = 0.5
+  for i in 0..n {
+    try {
+      if i % 5 == 1 {
+        continue
+      }
+      if i > 40 {
+        break
+      }
+      s += half(i)
+      f *= 1.25
+    } ashtray e {
+      s += len(e.message)
+      if i % 2 == 0 {
+        continue
+      }
+      f += 1.0
+    } finally {
+      s += 1
+      f -= 0.125
+    }
+    s *= 2
+    s = s % 100003
+  }
+  snuff [s, math.floor(f)]
+}
+
+# In a loop over a list that the block makes longer, and one in another.
+pull walked(xs) {
+  roll seen = []
+  for x in xs {
+    try {
+      for y in [x, x + 1, x + 2] {
+        try {
+          if y % 3 == 0 {
+            break
+          }
+          if y % 3 == 1 {
+            continue
+          }
+          seen.push(y)
+        } finally {
+          seen.push(0 - y)
+        }
+      }
+    } finally {
+      if len(xs) < 6 {
+        xs.push(x * 2)
+      }
+    }
+  }
+  snuff seen
+}
+
+# The block raises, leaves by a way of its own, and has a `try` in it.
+pull raises_there(i, d) {
+  try {
+    if i % 3 == 0 {
+      snuff "out"
+    }
+    if i % 3 == 1 {
+      cough "first ${i}"
+    }
+  } ashtray e {
+    snuff e.message
+  } finally {
+    open += 100 / d
+    open -= 100 / d
+  }
+  snuff "behind"
+}
+
+pull leaves_there(n) {
+  roll log = []
+  for i in 0..n {
+    try {
+      if i % 4 == 0 or i == 13 {
+        cough "at ${i}"
+      }
+      log.push(i)
+    } finally {
+      if i % 4 == 0 {
+        continue
+      }
+      if i == 11 and n % 2 == 0 {
+        snuff [log, "own"]
+      }
+      log.push("f")
+    }
+    log.push("b")
+  }
+  snuff log
+}
+
+pull tries_there(x) {
+  roll said = []
+  try {
+    try {
+      said.push(half(x))
+    } finally {
+      try {
+        said.push(half(x + 1))
+      } ashtray e {
+        said.push(e.message)
+      } finally {
+        said.push("in")
+      }
+      said.push("out")
+    }
+  } ashtray e {
+    said.push("caught ${e.message}")
+  }
+  snuff said
+}
+
+# What a function shares, and a block with a function in it: that one is there once.
+pull shares(x) {
+  roll n = x
+  stick add = pack(y) {
+    n += y
+    snuff n
+  }
+  try {
+    snuff add(half(x))
+  } finally {
+    n = add(1) + 1
+    open += n
+    open -= add(0)
+  }
+}
+
+pull once(x) {
+  roll n = [x]
+  try {
+    if x % 2 == 0 {
+      snuff n
+    }
+    n.push(half(x))
+  } finally {
+    n = n.map(pack(y) => y + 1)
+    open += n[0] - x - 1
+  }
+  snuff n
+}
+
+# At the top of a script, where every variable is anybody's.
+roll total = 0
+for turn in 0..60 {
+  try {
+    if turn % 9 == 4 {
+      continue
+    }
+    total += counted(turn)
+    if total > 700 {
+      break
+    }
+  } ashtray e {
+    total += len(e.message)
+  } finally {
+    total += open + 1
+  }
+}
+exhale "top", total, open
+
+for turn in 0..3 {
+  roll all = []
+  stick o = {list: [turn]}
+  for i in 0..60 {
+    try {
+      all.push(over(i, o))
+      all.push(shares(i))
+      all.push(once(i))
+    } ashtray e {
+      all.push(e.message)
+    }
+    if i % 10 == turn {
+      all.push(turns(i))
+      all.push(walked([i, 1]))
+      all.push(tries_there(i))
+    }
+    try {
+      all.push(leaves_there(i % 17))
+    } ashtray e {
+      all.push(e.message)
+    }
+    for d in [1, 0] {
+      try {
+        all.push(raises_there(i, d))
+      } ashtray e {
+        all.push("${e.message} at ${e.line}")
+      }
+    }
+  }
+  exhale len(all), open
+  exhale all
+}
