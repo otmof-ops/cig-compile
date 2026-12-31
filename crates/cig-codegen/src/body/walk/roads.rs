@@ -234,7 +234,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn instr(&self, pc: u32) -> Made<DecodedInstr> {
+    pub(super) fn instr(&self, pc: u32) -> Made<DecodedInstr> {
         let d = self.g.code.get(pc as usize).copied().flatten();
         d.ok_or_else(|| format!("nothing at pc {pc}"))
     }

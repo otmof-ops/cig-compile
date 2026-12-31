@@ -858,6 +858,25 @@ for turn in 0..70 {
 exhale sum
 "#;
 
+/// A walk in the function that another walk calls, over a parameter that a wrong guess in front of
+/// both took for something else. The outer walk's next turn wants what that guess said, and where
+/// it begins nobody can leave.
+const WALK_IN_A_WALK: &str = r#"
+pull over(l) { snuff l.map(pack(q) => [q]) }
+pull walk_in_a_walk(xs, k, ys) {
+  stick a = ys.map(pack(x) { stick z = over(xs).len(); if z <= 1 { snuff z }; snuff x + k })
+  stick b = ys.filter(pack(x) { snuff over(xs).len() > x + k })
+  roll r = 0
+  try { r = [k, 3].map(pack(x) { snuff 2 / x }) } ashtray e { r = e.message }
+  snuff [a, b, r]
+}
+roll all = []
+for i in 0..70 {
+  try { all.push(walk_in_a_walk([1, 2, i], i % 3, [i, 2])) } ashtray e { all.push(e.message) }
+}
+exhale all[3], all[69]
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
@@ -878,6 +897,7 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         ("lent_round", LENT_ROUND),
         ("counted_wrong", COUNTED_WRONG),
         ("kept_by_a_catch", KEPT_BY_A_CATCH),
+        ("walk_in_a_walk", WALK_IN_A_WALK),
     ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");

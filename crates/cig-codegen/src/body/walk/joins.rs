@@ -60,8 +60,16 @@ impl Walk<'_> {
         // the bytecode loaded in front of the loop.
         let unseen = |way: &&Way| way.picture.regs.iter().any(|reg| reg.what == What::Unseen);
         // Between two calls of a builtin's no body leaves. So nothing is guessed there: the head
-        // has what every way is sure to bring.
+        // has what the way into the loop is sure of, and the end of a turn asks for that while it
+        // still can ([`Walk::asks_for_the_head`]).
         let is_sealed = self.g.is_sealed(pc);
+        // Nor may the end of a turn have to leave there to let go of what lies in a place that nobody
+        // reads. That nothing does is a guess, and the walk before this one has seen whether it's
+        // right ([`Walk::fit`]).
+        let was_left = |r: u32| match self.g.seen {
+            Some(seen) => seen.left.contains(&(pc, r)),
+            None => true,
+        };
         let loaded = match turns && !is_sealed && own.iter().any(unseen) {
             true => self.loaded_before(pc),
             false => loaded::Known::new(),
@@ -123,6 +131,7 @@ impl Walk<'_> {
                     continue;
                 }
                 let later = is_written && (written == Kinds::default() || may_own(written));
+                let later = later || is_sealed && was_left(r);
                 if owns || later {
                     left.push((r, later, is_written));
                 }
@@ -1053,10 +1062,73 @@ impl Walk<'_> {
         }
     }
 
+    /// Register `r` has the very value `want`, which is one of the program's constants, or the
+    /// body leaves at `pc`.
+    fn is_that_one(&mut self, b: &mut Builder, pc: u32, r: u32, want: What) -> Made<()> {
+        let tag = want.tag().ok_or("ways that bring different values")?;
+        let v = self.as_one(b, pc, r, tag)?;
+        let (is, known) = match want {
+            What::Int(n) => (v, self.constants.get(&n.index()).copied()),
+            What::Bool(n) => (v, self.others.get(&n.index()).map(|bits| *bits as i64)),
+            What::Float(n) => (
+                b.ins().bitcast(types::I64, v),
+                self.others.get(&n.index()).map(|bits| *bits as i64),
+            ),
+            _ => (v, None),
+        };
+        let other = match want {
+            What::Null => None,
+            // One of the program's texts is always the same block.
+            What::Block(value::STR, text) => Some(b.ins().icmp(IntCC::NotEqual, v, text)),
+            _ => {
+                let known = known.ok_or("ways that bring different values")?;
+                Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
+            }
+        };
+        if let Some(other) = other {
+            self.leave_if(b, other, pc, true);
+        }
+        Ok(())
+    }
+
+    /// The end of a turn of a builtin's walk that comes to `head`. There nobody can leave
+    /// ([`Given::is_sealed`]), but in the function that is called he can: so what the head wants of
+    /// a register, and this way doesn't know, is asked for at `pc`, which is the function's last.
+    /// If this way knows it to be something else no run comes to its end.
+    pub(super) fn asks_for_the_head(&mut self, b: &mut Builder, pc: u32, head: &Head) -> Made<()> {
+        if b.is_cold() {
+            self.are_all(b, pc, head);
+        }
+        for (r, (want, kept)) in (0u32..).zip(&head.regs) {
+            let now = self.picture.regs[r as usize].what;
+            match (kept, want.what.tag()) {
+                (Kept::One(_), Some(tag)) => {
+                    self.as_one(b, pc, r, tag)?;
+                }
+                (Kept::Same, Some(_)) if now != want.what => {
+                    self.is_that_one(b, pc, r, want.what)?;
+                    self.is_seen_as(r, want.what);
+                }
+                _ => {}
+            }
+            if self.picture.is_over {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The end of a way to `head` at `pc`: the registers are made what its picture
     /// says, and the block is left for it. If it `turns` the way comes back to a loop.
     pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head, turns: bool) -> Made<()> {
         self.audit(b, pc);
+        // The function may say no to an item, and the next turn begins.
+        if turns && self.g.is_sealed(pc) && !self.g.is_sealed(self.here) {
+            self.asks_for_the_head(b, self.here, head)?;
+            if self.picture.is_over {
+                return Self::brings_nothing(b, head);
+            }
+        }
         // Asking for the kind of one register says it of others with the same value.
         let brought: Vec<What> = self.picture.regs.iter().map(|reg| reg.what).collect();
         if b.is_cold() {
@@ -1073,33 +1145,7 @@ impl Walk<'_> {
                     }
                 }
                 Kept::Same if [now.what, brought[r as usize]].contains(&want.what) => {}
-                Kept::Same => {
-                    let tag = want.what.tag().ok_or("ways that bring different values")?;
-                    let v = self.as_one(b, pc, r, tag)?;
-                    let (is, known) = match want.what {
-                        What::Int(n) => (v, self.constants.get(&n.index()).copied()),
-                        What::Bool(n) => (v, self.others.get(&n.index()).map(|bits| *bits as i64)),
-                        What::Float(n) => (
-                            b.ins().bitcast(types::I64, v),
-                            self.others.get(&n.index()).map(|bits| *bits as i64),
-                        ),
-                        _ => (v, None),
-                    };
-                    let other = match want.what {
-                        What::Null => None,
-                        // One of the program's texts is always the same block.
-                        What::Block(value::STR, text) => {
-                            Some(b.ins().icmp(IntCC::NotEqual, v, text))
-                        }
-                        _ => {
-                            let known = known.ok_or("ways that bring different values")?;
-                            Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
-                        }
-                    };
-                    if let Some(other) = other {
-                        self.leave_if(b, other, pc, true);
-                    }
-                }
+                Kept::Same => self.is_that_one(b, pc, r, want.what)?,
                 Kept::One(var) => {
                     let tag = want.what.tag().ok_or("one variable for what has two")?;
                     gives.push((*var, self.as_one(b, pc, r, tag)?));
@@ -1172,7 +1218,17 @@ impl Walk<'_> {
             // One question for all.
             self.clean(b, all);
         } else {
-            self.lie_empty(b, pc, all);
+            self.lie_empty(b, pc, all.clone());
+            // Whoever lets go of the last holder of something may have to leave, if a value is lent
+            // that hangs on it. Where a builtin's walk turns nobody can. So nothing goes there then,
+            // and the next walk knows that these places have something.
+            let would_leave = |w: &Self| w.exits.iter().any(|exit| exit.pc == pc);
+            if turns && self.g.is_sealed(pc) && would_leave(self) {
+                self.seen.left.extend(all.into_iter().map(|r| (pc, r)));
+                self.broken = Some(LEFT_BEHIND.to_string());
+                Self::ends(b, self.g.at(self.here).pc);
+                return Ok(());
+            }
             // Whoever got a holder by that has one that `head` knows nothing of.
             let more = owners(self);
             if self.leaves_behind(b, pc, head, &more, turns) {
