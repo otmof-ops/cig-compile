@@ -53,17 +53,15 @@
 //! rule leaves functions out, whole. Typed entries are linked to one
 //! another, so they are made again of the set that is kept.
 
-use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::profile::{Function, Profile};
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
-use cigscript::cig_bytecode::module::{Function as BcFunction, Module as BcModule};
+use cigscript::cig_bytecode::module::Module as BcModule;
 use cigscript::cig_bytecode::opcode::Op;
 
-use crate::often::{Often, Runs};
+use crate::often::{Functions, Often, Runs};
 use crate::plan::{self, Ring, COSTS};
-use crate::reach::Reach;
 use crate::splice;
 use crate::tries::{Model, Try};
 
@@ -325,7 +323,7 @@ fn ran_at(code: &[Option<DecodedInstr>], record: Option<&Function>) -> Vec<(u32,
 impl Volumes {
     /// The volumes of `functions` (a module's, in its own order) by
     /// `profile`. A function that does not decode has none.
-    pub(crate) fn of(functions: &[&BcFunction], profile: &Profile) -> Volumes {
+    pub(crate) fn of(functions: &Functions<'_>, profile: &Profile) -> Volumes {
         let mut records = BTreeMap::new();
         for function in &profile.functions {
             records.entry(function.index).or_insert(function);
@@ -347,10 +345,8 @@ impl Volumes {
             top_rides: false,
         };
         let has_run = |func: u32| func == 0 || records.contains_key(&func);
-        // Reading the program for this takes a while.
-        let reach = LazyCell::new(|| Often::reach_of(functions));
-        volumes.count_by_the_callers(&reach, has_run, quantum);
-        volumes.top_rides = volumes.top_rides(&reach, has_run);
+        volumes.count_by_the_callers(functions, has_run, quantum);
+        volumes.top_rides = volumes.top_rides(functions, has_run);
         volumes
     }
 
@@ -373,11 +369,7 @@ impl Volumes {
     /// Nobody believes a number here, and nothing of it is in the script's sum. Functions that
     /// call what is hot don't ride. In a large program that's half of them, and the first build
     /// of Havlak took five times as long with all of these.
-    fn top_rides<R: FnOnce() -> Reach>(
-        &self,
-        reach: &LazyCell<Reach, R>,
-        has_run: impl Fn(u32) -> bool,
-    ) -> bool {
+    fn top_rides(&self, functions: &Functions<'_>, has_run: impl Fn(u32) -> bool) -> bool {
         let Some(top) = self.by_function.first().filter(|top| !top.is_hot(0)) else {
             return false;
         };
@@ -402,7 +394,7 @@ impl Volumes {
         let mut asks = false;
         for (pc, mut to) in named.chain(through).filter(|(pc, _)| top.is_in_a_loop(*pc)) {
             if to.is_empty() {
-                to.extend(reach.at(0, pc));
+                to.extend(functions.reach().at(0, pc));
             }
             if to.is_empty() || to.iter().any(|callee| has_run(*callee) && !pays(*callee)) {
                 return false;
@@ -427,9 +419,9 @@ impl Volumes {
     ///
     /// Without this the callers became machine code and such a function didn't, and each call
     /// of it was one of the VM's: ten times what a call costs otherwise.
-    fn count_by_the_callers<R: FnOnce() -> Reach>(
+    fn count_by_the_callers(
         &mut self,
-        reach: &LazyCell<Reach, R>,
+        functions: &Functions<'_>,
         has_run: impl Fn(u32) -> bool,
         quantum: u64,
     ) {
@@ -462,7 +454,7 @@ impl Volumes {
                     goes(*callee, times.unwrap_or(0));
                 }
                 for (pc, times) in &volume.through {
-                    let to = reach.at(caller, *pc);
+                    let to = functions.reach().at(caller, *pc);
                     let part = times.unwrap_or(0) / to.len().max(1) as u64;
                     to.iter().for_each(|callee| goes(*callee, part));
                 }
@@ -492,7 +484,7 @@ impl Volumes {
     /// How often a run comes to each place, for whoever settles which
     /// functions of the module `functions` become machine code. What has no
     /// sample has none.
-    pub(crate) fn often(&self, functions: &[&BcFunction]) -> Often {
+    pub(crate) fn often(&self, functions: &Functions<'_>) -> Often {
         let runs = self.by_function.iter().map(|volume| {
             let loops = volume.spans.iter();
             Runs {
@@ -1709,15 +1701,10 @@ mod tests {
         assert_eq!(v.calls(HOT), Some(1), "the top level calls it once");
         let all = |_: u32, _: &[Ring]| true;
         let frames = crate::body::Frames::NONE;
-        let bodied = crate::body::bodies_worth(
-            &module,
-            Arch::X86_64.into(),
-            Mode::Promoted,
-            &p,
-            frames,
-            &all,
-        )
-        .expect("bodies");
+        let of = crate::body::Source::of(&module, &functions, Some(&p));
+        let bodied =
+            crate::body::bodies_worth(of, Arch::X86_64.into(), Mode::Promoted, frames, &all)
+                .expect("bodies");
         let ring = bodied.rings[&HOT]
             .iter()
             .find(|r| (r.start, r.end) == (start, end))

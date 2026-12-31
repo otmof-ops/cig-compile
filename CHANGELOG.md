@@ -5,6 +5,16 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A compile does less for the same machine code** (otmof-ops/cig-script#388; decision 0034).
+  What is known of a module's functions is worked out once and not in each round of planning, and
+  who reads a register next is looked up where the rest of the function was searched. What an
+  everyday script's first run waits for takes 0.92 of the cycles, and the build of
+  cig-orchestrator's script 2.35 seconds for 2.84.
+- **A compile does less for the same machine code** (otmof-ops/cig-script#388; decision 0034).
+  What is known of a module's functions is worked out once and not in each round of planning, and
+  who reads a register next is looked up where the rest of the function was searched. What an
+  everyday script's first run waits for takes 0.90 of the cycles, and the build of
+  cig-orchestrator's script 2.35 seconds for 2.84.
 - **A loop that counts stops where its shortest list does** (otmof-ops/cig-script#388;
   decision 0049). `for k in 0..n { total += a[i][k] * b[k][j] }` asked in each turn whether there
   is such an item. The least of the limit and of the lists' lengths is worked out in front of the

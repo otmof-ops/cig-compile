@@ -195,6 +195,7 @@
 //! the mode, the target and the profile, and of nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cig_native::profile::Profile;
 use cig_native::{value, Arch, Body, Placed, Rule, Stop};
@@ -220,7 +221,7 @@ use crate::many;
 use crate::marks::{self, Marks};
 use crate::names::{self, Named};
 use crate::numbers;
-use crate::often::{Called, Often};
+use crate::often::{Called, Functions, Often};
 use crate::ops::{self, Answer};
 use crate::paths::{self, Access, Loan, Path, Paths, Root};
 use crate::pays;
@@ -605,7 +606,9 @@ pub fn bodies_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
-    bodies_but(module, rule, arch.into(), mode, profile, Frames::NONE)
+    let functions = functions(module);
+    let of = Source::of(module, &functions, profile);
+    bodies_but(of, rule, arch.into(), mode, Frames::NONE)
 }
 
 /// What is known of the frames there will be, by their function's index in
@@ -652,17 +655,43 @@ impl Frames<'static> {
     };
 }
 
+/// What bodies are made of: a module, its functions, and a profile of its runs. Whoever plans
+/// them more than once has what is worked out of these once.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a, 'f> {
+    pub module: &'a BcModule,
+    pub functions: &'a Functions<'f>,
+    pub profile: Option<&'a Profile>,
+    /// How often everything runs by the profile, where somebody has asked for it already.
+    pub volumes: Option<&'a pays::Volumes>,
+}
+
+impl<'a, 'f> Source<'a, 'f> {
+    /// `functions` are those of `module`.
+    pub(crate) fn of(
+        module: &'a BcModule,
+        functions: &'a Functions<'f>,
+        profile: Option<&'a Profile>,
+    ) -> Source<'a, 'f> {
+        Source {
+            module,
+            functions,
+            profile,
+            volumes: None,
+        }
+    }
+}
+
 /// [`bodies_from`], with what is known of the `frames`: the outcome of a
 /// function that has no body for it says so.
 pub(crate) fn bodies_but(
-    module: &BcModule,
+    of: Source<'_, '_>,
     rule: Rule,
     to: For,
     mode: Mode,
-    profile: Option<&Profile>,
     frames: Frames<'_>,
 ) -> Result<Bodies, Error> {
-    bodies_knowing(module, rule, to, mode, profile, &ops::answer, frames, None)
+    bodies_knowing(of, rule, to, mode, &ops::answer, frames, None)
 }
 
 /// [`bodies_but`], compiling only the bodies `worth` says are worth
@@ -670,28 +699,19 @@ pub(crate) fn bodies_but(
 /// says so, and it is among [`Bodies::unweighed`] with what the plan
 /// weighed of it.
 pub(crate) fn bodies_worth(
-    module: &BcModule,
+    of: Source<'_, '_>,
     to: For,
     mode: Mode,
-    profile: &Profile,
     frames: Frames<'_>,
     worth: Worth<'_>,
 ) -> Result<Bodies, Error> {
-    bodies_knowing(
-        module,
-        Rule::Loops,
-        to,
-        mode,
-        Some(profile),
-        &ops::answer,
-        frames,
-        Some(worth),
-    )
+    let knows = &ops::answer;
+    bodies_knowing(of, Rule::Loops, to, mode, knows, frames, Some(worth))
 }
 
 /// The functions of `module` in the order the VM numbers them.
-pub(crate) fn functions(module: &BcModule) -> Vec<&BcFunction> {
-    enumerate_functions(module)
+pub(crate) fn functions(module: &BcModule) -> Functions<'_> {
+    Functions::of(enumerate_functions(module))
 }
 
 /// The instructions one call of each function of `module` runs
@@ -727,21 +747,20 @@ pub fn bodies_declining(
         true => Answer::Declined,
         false => ops::answer(op),
     };
-    let to = arch.into();
-    bodies_knowing(module, rule, to, mode, None, &knows, Frames::NONE, None)
+    let functions = functions(module);
+    let of = Source::of(module, &functions, None);
+    bodies_knowing(of, rule, arch.into(), mode, &knows, Frames::NONE, None)
 }
 
 /// [`bodies_from`], with `knows` as the list of opcodes the generator
 /// has an answer for ([`ops::answer`], but in a test of the decline),
 /// and with `worth` asked of every planned body where there is one
 /// ([`Worth`]).
-#[allow(clippy::too_many_arguments)]
 fn bodies_knowing(
-    module: &BcModule,
+    of: Source<'_, '_>,
     rule: Rule,
     to: For,
     mode: Mode,
-    profile: Option<&Profile>,
     knows: &dyn Fn(Op) -> Answer,
     frames: Frames<'_>,
     worth: Option<Worth<'_>>,
@@ -755,13 +774,13 @@ fn bodies_knowing(
         back_end: &*back_end,
         behind: &behind,
     };
-    let fns = enumerate_functions(module);
-    let records = Records::of(profile);
+    let fns = of.functions;
+    let records = Records::of(of.profile);
     let records = match frames.declared {
         true => records,
-        false => records.of_runs(&fns),
+        false => records.of_runs(fns),
     };
-    let captured_twice = captured_twice(module);
+    let captured_twice = captured_twice(of.module);
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
     let mut report = Vec::<BodyOutcome>::with_capacity(fns.len());
@@ -770,13 +789,13 @@ fn bodies_knowing(
 
     let worth_it = |func: u32, rings: &[plan::Ring]| worth.is_none_or(|worth| worth(func, rings));
     let of = Settling {
-        fns: &fns,
+        of,
+        fns,
         rule,
         mode,
         records: &records,
         knows,
         frames: &frames,
-        profile,
         captured_twice: &captured_twice,
         worth: &worth_it,
     };
@@ -936,47 +955,43 @@ fn bodies_knowing(
 }
 
 /// What the bodies of a module are settled from, all of them before one is made.
-struct Settling<'a> {
-    fns: &'a [&'a BcFunction],
+struct Settling<'a, 'f> {
+    of: Source<'a, 'f>,
+    fns: &'a Functions<'f>,
     rule: Rule,
     mode: Mode,
     records: &'a Records<'a>,
     knows: &'a dyn Fn(Op) -> Answer,
     frames: &'a Frames<'a>,
-    profile: Option<&'a Profile>,
     captured_twice: &'a BTreeSet<u32>,
     worth: &'a dyn Fn(u32, &[plan::Ring]) -> bool,
 }
 
-impl<'a> Settling<'a> {
+impl<'f> Settling<'_, 'f> {
     /// Each function with its flow, laid out by the plan it has among the
     /// others ([`plan_together`]), or why it gets no body whatever is planned.
     /// And what each is where another calls it, with the ones that begin in machine code.
     #[allow(clippy::type_complexity)]
-    fn laid_out(&self, typed: &Entries) -> (Callees<'a>, Vec<Result<(Flow, Laid), String>>) {
+    fn laid_out(&self, typed: &Entries) -> (Callees<'f>, Vec<Result<(Flow, Laid), String>>) {
         let often = self.often();
-        let guessed = often.is_none().then(|| Often::guessed(self.fns));
-        let reach = often
-            .as_ref()
-            .or(guessed.as_ref())
-            .map(|often| &often.reach);
+        let reach = self.fns.reach();
         let told = (reach, self.seen());
         let mut callees = Callees::of(self.fns, self.records, self.mode, typed, told);
         let is_unused = |func: u32| match &often {
             Some(often) => func != 0 && !self.seen() && often.called(func) == Called::Never,
             None => false,
         };
+        let mut known = std::mem::take(&mut callees.known);
         let may = |(func, f): (u32, &&BcFunction)| match is_unused(func) {
             true => Err("nothing in the program calls it".to_string()),
-            false => self.may_have_a_body(f, func, &callees),
+            false => self.may_have_a_body(f, func, &callees, known.remove(&func)),
         };
-        let each: Vec<Result<May, String>> = (0u32..).zip(self.fns).map(may).collect();
+        let each: Vec<Result<May, String>> = (0u32..).zip(self.fns.iter()).map(may).collect();
         let (mut plans, together) = match &often {
             Some(often) => self.plan_together(&each, &callees, often),
             None => (each_alone(self.rule, &each), None),
         };
         callees.together = together;
-        callees.reach = often.or(guessed).map(|often| often.reach);
         let laid = |(func, may): (u32, Result<May, String>)| {
             let May { flow, looked } = may?;
             let planned = plans.remove(&func).ok_or("nothing was planned for it")?;
@@ -989,15 +1004,16 @@ impl<'a> Settling<'a> {
     /// A profile of runs says where they came, whatever the program's shape
     /// says. One of declared types says nothing of that.
     fn seen(&self) -> bool {
-        self.profile.is_some() && !self.frames.declared
+        self.of.profile.is_some() && !self.frames.declared
     }
 
     /// How often a run comes to each place, for a rule that weighs.
     fn often(&self) -> Option<Often> {
-        let volumes = self.profile.filter(|profile| profile.quantum != 0);
-        (self.rule == Rule::Loops).then(|| match volumes {
-            Some(profile) => pays::Volumes::of(self.fns, profile).often(self.fns),
-            None => Often::guessed(self.fns),
+        let profile = self.of.profile.filter(|profile| profile.quantum != 0);
+        (self.rule == Rule::Loops).then(|| match (profile, self.of.volumes) {
+            (Some(_), Some(volumes)) => volumes.often(self.fns),
+            (Some(profile), None) => pays::Volumes::of(self.fns, profile).often(self.fns),
+            (None, _) => Often::guessed(self.fns),
         })
     }
 }
@@ -1008,10 +1024,17 @@ struct May {
     looked: Looked,
 }
 
-impl Settling<'_> {
+impl Settling<'_, '_> {
     /// Function `func`, `f`, as far as it is known before anything is planned, or
-    /// why it gets no body whatever the plan would be.
-    fn may_have_a_body(&self, f: &BcFunction, func: u32, callees: &Callees) -> Result<May, String> {
+    /// why it gets no body whatever the plan would be. `known` is what somebody has
+    /// found out of it already.
+    fn may_have_a_body(
+        &self,
+        f: &BcFunction,
+        func: u32,
+        callees: &Callees,
+        known: Option<Known>,
+    ) -> Result<May, String> {
         let (rule, mode, records) = (self.rule, self.mode, self.records);
         let frames = self.frames;
         let undecoded = |e: String| format!("the function does not decode: {e}");
@@ -1065,7 +1088,8 @@ impl Settling<'_> {
             seen,
             bare,
         };
-        let looked = Looked::at(f, &flow, mode, stands, &sites, &marks)?;
+        let known = known.unwrap_or_else(|| Known::of(f, &flow, &code, &sites, &marks, mode));
+        let looked = Looked::at(f, &flow, code, mode, stands, &sites, known);
         Ok(May { flow, looked })
     }
 }
@@ -1113,7 +1137,7 @@ fn each_alone(rule: Rule, each: &[Result<May, String>]) -> BTreeMap<u32, Chosen>
     chosen.collect()
 }
 
-impl Settling<'_> {
+impl Settling<'_, '_> {
     /// The plans of a module's functions, made for one another
     /// ([`crate::together`]).
     fn plan_together(
@@ -1144,7 +1168,7 @@ impl Settling<'_> {
         };
         let mut calls = Calls::default();
         let mut known: BTreeMap<u32, u64> = BTreeMap::new();
-        for (func, f) in (0u32..).zip(fns) {
+        for (func, f) in (0u32..).zip(fns.iter()) {
             let Ok((_, code)) = decode_table(&f.instrs) else {
                 continue;
             };
@@ -1314,23 +1338,23 @@ pub fn built_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Vec<Built> {
-    let fns = enumerate_functions(module);
+    let fns = functions(module);
     let records = Records::of(profile).of_runs(&fns);
     let captured_twice = captured_twice(module);
     let mut out = Vec::new();
     let of = Settling {
+        of: Source::of(module, &fns, profile),
         fns: &fns,
         rule,
         mode,
         records: &records,
         knows: &ops::answer,
         frames: &Frames::NONE,
-        profile,
         captured_twice: &captured_twice,
         worth: &|_, _| true,
     };
     let (callees, each) = of.laid_out(&Entries::NONE);
-    for ((func, f), laid) in (0u32..).zip(&fns).zip(each) {
+    for ((func, f), laid) in (0u32..).zip(fns.iter()).zip(each) {
         let mut built = Built {
             func,
             asked: false,
@@ -1467,7 +1491,9 @@ pub fn body_section_as(
         is_left: true,
         ..Frames::NONE
     };
-    let mut made = bodies_but(module.module(), rule, to, mode, profile, frames)?;
+    let functions = functions(module.module());
+    let of = Source::of(module.module(), &functions, profile);
+    let mut made = bodies_but(of, rule, to, mode, frames)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -1623,7 +1649,7 @@ struct Callees<'m> {
     /// Which of the ones a body can enter begin in it, once that is settled.
     together: Option<Together>,
     /// The kinds of value that are expected ([`crate::reach`]).
-    reach: Option<crate::reach::Reach>,
+    reach: Arc<crate::reach::Reach>,
     /// The calls that go to a function which a map has under a name of the runtime's, by
     /// the function each is in and its pc ([`Flow::own`]).
     own: BTreeSet<(u32, u32)>,
@@ -1633,6 +1659,9 @@ struct Callees<'m> {
     raise: Vec<bool>,
     /// Which loops of each may walk a list itself.
     walks: crate::walked::Walks,
+    /// What was found out of each of the second kind by itself. Whoever plans its own body
+    /// takes it from here ([`Settling::laid_out`]).
+    known: BTreeMap<u32, Known>,
 }
 
 /// Whether nothing comes back from a call of `f`: no `ret` is in it, nor a tail call. (A
@@ -1650,11 +1679,10 @@ fn only_raises(f: &BcFunction) -> bool {
 pub(crate) fn bares<'m>(
     functions: &[&'m BcFunction],
     records: &Records,
-    reach: Option<&crate::reach::Reach>,
+    reach: &crate::reach::Reach,
     is_seen: bool,
 ) -> Bares<'m> {
-    let told = reach.filter(|_| !is_seen).into_iter();
-    let told = told.flat_map(crate::reach::Reach::callees);
+    let told = reach.callees().filter(|_| !is_seen);
     let told = told.filter(|(_, to)| to.len() == 1);
     let mut all: BTreeMap<splice::Place, Vec<u32>> =
         told.map(|(place, to)| (place, to.to_vec())).collect();
@@ -1672,7 +1700,7 @@ impl<'m> Callees<'m> {
         records: &Records,
         mode: Mode,
         typed: &Entries,
-        (reach, is_seen): (Option<&crate::reach::Reach>, bool),
+        (reach, is_seen): (&Arc<crate::reach::Reach>, bool),
     ) -> Callees<'m> {
         let mut callees = Callees {
             // The walk makes as good code of a small function that is spliced in as
@@ -1687,11 +1715,12 @@ impl<'m> Callees<'m> {
             functions: functions.len() as u32,
             typed: Entries::NONE,
             together: None,
-            reach: None,
+            reach: reach.clone(),
             own: BTreeSet::new(),
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
             raise: functions.iter().map(|f| only_raises(f)).collect(),
             walks: crate::walked::Walks::of(functions),
+            known: BTreeMap::new(),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -1700,13 +1729,21 @@ impl<'m> Callees<'m> {
         }
         callees.typed = typed.clone();
         let seen = |func, pc| records.sites(func).receiver(pc).map(walk::kinds_in);
-        callees.own = reach.map_or(BTreeSet::new(), |reach| reach.own(seen));
+        callees.own = reach.own(seen);
         for (func, _) in &callees.own {
             callees.bares.is_known_to_call(*func);
         }
         let entered = (0u32..).zip(functions);
         let entered = entered.filter_map(|(func, f)| Some((func, Entered::of(func, f)?)));
         callees.entered = entered.collect();
+        // The records, the marks and the types ask for none of the weights, so once is enough.
+        let known = (0u32..).zip(functions).filter_map(|(func, f)| {
+            let code = &callees.bares.at(func)?.code;
+            let flow = callees.known_to(f, func, code, flow::flow(f).ok()?);
+            let (sites, marks) = (records.sites(func), records.marks(func));
+            Some((func, Known::of(f, &flow, code, &sites, &marks, mode)))
+        });
+        callees.known = known.collect();
         // Round by round: a function weighs what the ones it calls weigh, as
         // deep as calls are written in one another.
         for round in 0..splice::DEEP {
@@ -1811,15 +1848,12 @@ impl<'m> Callees<'m> {
         mode: Mode,
     ) -> Option<BTreeMap<u32, Class>> {
         let code = &self.bares.at(func)?.code;
+        let known = self.known.get(&func)?;
         let mut flow = self.known_to(f, func, code, flow::flow(f).ok()?);
         // One that calls itself goes in once, and is a call in there.
         flow.bare
             .retain(|k, _| f.callees.get(*k as usize) != Some(&func));
-        let sites = records.sites(func);
-        let narrowed = marks::narrowed(f, &flow, code, &sites, &records.marks(func), mode.holds());
-        let types = narrowed.types.clone();
-        let types = types.unwrap_or_else(|| typed::infer(f, &flow));
-        Some(classes(f, &flow, code, &types, &sites, &narrowed, mode))
+        Some(known.classes(f, &flow, code, &records.sites(func), mode))
     }
 
     /// What the instructions of `one`, which is function `func` with others in
@@ -1919,18 +1953,17 @@ struct Looked {
 }
 
 impl Looked {
-    /// At the function `f` with the flow `flow`.
+    /// At the function `f` with the flow `flow`, whose instructions are `code`.
     fn at(
         f: &BcFunction,
         flow: &Flow,
+        code: Vec<Option<DecodedInstr>>,
         mode: Mode,
         stands: Stands,
         sites: &Sites,
-        marks: &Marks,
-    ) -> Result<Looked, String> {
-        let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
-        let known = Known::of(f, flow, &code, sites, marks, mode);
-        let class = classes(f, flow, &code, &known.types, sites, &known.narrowed, mode);
+        known: Known,
+    ) -> Looked {
+        let class = known.classes(f, flow, &code, sites, mode);
         let spans = plan::loop_spans(&code);
         let in_a_loop = |pc: u32| spans.iter().any(|(from, to)| (*from..*to).contains(&pc));
         let apart = code.iter().flatten().filter(|d| {
@@ -1938,7 +1971,7 @@ impl Looked {
             let can_be_entered = d.op == Op::CALLF && flow.entered.contains_key(&d.c);
             is_written && can_be_entered && !in_a_loop(d.pc)
         });
-        Ok(Looked {
+        Looked {
             apart: apart.map(|d| d.pc).collect(),
             guards: known.guards(&code),
             code,
@@ -1947,7 +1980,7 @@ impl Looked {
             stands,
             mode,
             end: f.instrs.len() as u32,
-        })
+        }
     }
 
     /// The function's plan, with what it is `told` of the ones around it.
@@ -2031,7 +2064,9 @@ fn lay_out(
     sites: &Sites,
     marks: &Marks,
 ) -> Result<Laid, String> {
-    let looked = Looked::at(f, flow, mode, stands, sites, marks)?;
+    let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
+    let known = Known::of(f, flow, &code, sites, marks, mode);
+    let looked = Looked::at(f, flow, code, mode, stands, sites, known);
     let chosen = Chosen::alone(&looked, rule, flow);
     Ok(looked.laid(chosen))
 }
@@ -2061,7 +2096,7 @@ fn lay_out_in_place(
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
     let (sites, marks) = callees.sites_of(one, func, records);
     let known = Known::of(f, flow, &code, &sites, &marks, mode);
-    let class = classes(f, flow, &code, &known.types, &sites, &known.narrowed, mode);
+    let class = known.classes(f, flow, &code, &sites, mode);
     let how = class.iter().map(|(pc, class)| {
         let planned = match one.is_own(*pc) {
             true => own.plan.how(one.at(*pc).pc),
@@ -2138,6 +2173,18 @@ impl Known {
             types,
             guessing,
         }
+    }
+
+    /// What machine code can do with each instruction ([`classes`]).
+    fn classes(
+        &self,
+        f: &BcFunction,
+        flow: &Flow,
+        code: &[Option<DecodedInstr>],
+        sites: &Sites,
+        mode: Mode,
+    ) -> BTreeMap<u32, Class> {
+        classes(f, flow, code, &self.types, sites, &self.narrowed, mode)
     }
 
     /// What is held on a guess after each instruction, for the plan.
@@ -2924,12 +2971,13 @@ fn compile_one(
             plan: &plan,
             door,
             func,
-            reach: callees.reach.as_ref().ok_or("no kinds are expected")?,
+            reach: &callees.reach,
             one: one.as_ref(),
             captures: &|func| callees.captures.get(func as usize).copied().unwrap_or(0),
             left_out: &checks_left_out(flow, &plan),
             types: &types,
             sites,
+            next: &walk::Next::of(f, &code, sites),
             audits,
         });
         match made.map_err(NoBody::Refused)?.map(|func| made_of(&func)) {

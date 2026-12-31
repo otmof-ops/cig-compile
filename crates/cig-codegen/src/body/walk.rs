@@ -64,6 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::few::Few;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
 use crate::reach::Kinds;
@@ -151,8 +152,65 @@ pub(super) struct Given<'a> {
     pub(super) types: &'a Types,
     /// What a profile or a declaration says of the operands of each instruction.
     pub(super) sites: &'a Sites,
+    /// The same, by whoever reads a register next.
+    pub(super) next: &'a Next,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+}
+
+/// By register, where it's read by an instruction that has a record of it, with the kinds that
+/// were seen there, and where it's written: each time as the code lies there. Whoever makes a
+/// place where ways meet asks for every register what its next reader has seen.
+pub(super) struct Next(Vec<(u32, u32, Option<Kinds>)>);
+
+impl Next {
+    pub(super) fn of(f: &BcFunction, code: &[Option<DecodedInstr>], sites: &Sites) -> Next {
+        let mut all = Vec::new();
+        for d in code.iter().flatten() {
+            let seen = seen_by(f, sites, d);
+            for (i, (r, kinds)) in seen.iter().enumerate() {
+                if seen[..i].iter().all(|(of, _)| of != r) {
+                    all.push((*r, d.pc, Some(*kinds)));
+                }
+            }
+            for (r, _) in typed::writes(d).regs {
+                if seen.iter().all(|(of, _)| *of != r) {
+                    all.push((r, d.pc, None));
+                }
+            }
+        }
+        all.sort_unstable_by_key(|(r, pc, _)| (*r, *pc));
+        Next(all)
+    }
+
+    /// What the next instruction from `pc` on that reads register `r` has seen in it. Nothing
+    /// where another value is written first.
+    fn reader(&self, pc: u32, r: u32) -> Kinds {
+        let i = self.0.partition_point(|(of, at, _)| (*of, *at) < (r, pc));
+        let next = self.0.get(i).filter(|(of, ..)| *of == r);
+        next.and_then(|(.., kinds)| *kinds).unwrap_or_default()
+    }
+}
+
+/// The registers that `d` reads and has a record of, each with the kinds of the values that were
+/// seen there.
+fn seen_by(f: &BcFunction, sites: &Sites, d: &DecodedInstr) -> Few<(u32, Kinds)> {
+    if let Some((x, y)) = sites.at(d.pc) {
+        let (left, right) = crate::guess::operand_registers(d);
+        let left = left.map(|r| (r, kinds_in(x)));
+        let right = right.map(|r| (r, kinds_in(y)));
+        return left.into_iter().chain(right).collect();
+    }
+    let of = sites.receiver(d.pc).map(kinds_in);
+    let receiver = match d.op {
+        Op::CALLM => Some(d.a),
+        Op::CALLM_L => {
+            let list = f.lists.get(d.c as usize);
+            list.and_then(|of| of.first()?.reg())
+        }
+        _ => None,
+    };
+    receiver.zip(of).into_iter().collect()
 }
 
 impl Given<'_> {
@@ -183,24 +241,8 @@ impl Given<'_> {
 
     /// The registers that `d` reads and has a record of, each with the kinds of the
     /// values that were seen there.
-    fn seen(&self, d: &DecodedInstr) -> Vec<(u32, Kinds)> {
-        if let Some((x, y)) = self.sites.at(d.pc) {
-            let (left, right) = crate::guess::operand_registers(d);
-            let left = left.map(|r| (r, kinds_in(x)));
-            let right = right.map(|r| (r, kinds_in(y)));
-            return left.into_iter().chain(right).collect();
-        }
-        let of = self.sites.receiver(d.pc).map(kinds_in);
-        let receiver = match d.op {
-            Op::CALLM => Some(d.a),
-            Op::CALLM_L => self
-                .f
-                .lists
-                .get(d.c as usize)
-                .and_then(|of| of.first()?.reg()),
-            _ => None,
-        };
-        receiver.zip(of).into_iter().collect()
+    fn seen(&self, d: &DecodedInstr) -> Few<(u32, Kinds)> {
+        seen_by(self.f, self.sites, d)
     }
 
     /// The kinds of what the instruction at `pc` leaves.
@@ -628,5 +670,72 @@ fn written_by(g: &Given<'_>, d: &DecodedInstr, r: u32) -> Kinds {
         Op::ITERNEXT | Op::ITERPREP => Kinds::ANY,
         _ if r == d.a => g.leaves(d.pc),
         _ => Kinds::ANY,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
+
+    /// Whoever reads a register next is looked up. It's the one that a look through the code
+    /// finds, from each instruction on and for each register.
+    #[test]
+    fn who_reads_a_register_next_is_who_the_code_has_next() {
+        let script = "stick xs = [3, 1.5, 2]\nroll text = \"\"\nroll sum = 0\nfor i in 0..xs.len() {\n  stick x = xs[i]\n  if x > 2 { sum = sum + x * x } else { text = text + \"${x}\" }\n  xs.push(sum - i)\n  roll n = i\n  while n > 0 { n = n - 1 }\n}\nexhale sum, text, xs.pop()\n";
+        let program = cigscript::syntax::parse(script).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("a module");
+        let f = &module.main;
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        // Each operation and each method has a record, with other kinds from one to the next.
+        let kinds = [TagSet::INT, TagSet::FLOAT, TagSet::STR, TagSet::LIST];
+        let kind = |n: u32| kinds[n as usize % kinds.len()];
+        let sites = code.iter().flatten().filter_map(|d| {
+            let seen = match crate::guess::operand_registers(d) {
+                (None, None) if matches!(d.op, Op::CALLM | Op::CALLM_L) => Seen::Method {
+                    receiver: kind(d.pc),
+                },
+                (None, None) => return None,
+                _ => Seen::Operands {
+                    left: kind(d.pc),
+                    right: kind(d.pc / 2),
+                },
+            };
+            Some(Site { pc: d.pc, seen })
+        });
+        let profile = Profile {
+            functions: vec![Function {
+                sites: sites.collect(),
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([0; 32], 0, 0, 0)
+        };
+        let sites = crate::guess::Records::of(Some(&profile)).sites(0);
+        let next = Next::of(f, &code, &sites);
+        let by_the_code = |pc: u32, r: u32| {
+            for d in code.iter().skip(pc as usize).flatten() {
+                let seen = seen_by(f, &sites, d);
+                if let Some((_, kinds)) = seen.iter().find(|(of, _)| *of == r) {
+                    return *kinds;
+                }
+                if typed::writes(d).regs.iter().any(|(of, _)| *of == r) {
+                    break;
+                }
+            }
+            Kinds::default()
+        };
+        let (mut read, mut unread) = (0, 0);
+        for pc in 0..code.len() as u32 {
+            for r in 0..f.reg_count {
+                let kinds = by_the_code(pc, r);
+                assert_eq!(next.reader(pc, r), kinds, "R{r} from {pc}");
+                match kinds == Kinds::default() {
+                    true => unread += 1,
+                    false => read += 1,
+                }
+            }
+        }
+        assert!(read > 100 && unread > 100, "{read} and {unread}");
     }
 }

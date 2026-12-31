@@ -322,23 +322,8 @@ impl Walk<'_> {
         };
         match tag_of(kinds) {
             Some(_) => kinds,
-            None => narrower(kinds, self.read_next_as(pc, r)),
+            None => narrower(kinds, self.g.next.reader(pc, r)),
         }
-    }
-
-    /// What the next instruction behind `pc` that reads register `r` has seen in it,
-    /// as the code lies there. Nothing where another value is written first.
-    fn read_next_as(&self, pc: u32, r: u32) -> Kinds {
-        for d in self.g.code.iter().skip(pc as usize).flatten() {
-            let seen = self.g.seen(d).into_iter().find(|(of, _)| *of == r);
-            if let Some((_, kinds)) = seen {
-                return kinds;
-            }
-            if typed::writes(d).regs.iter().any(|(of, _)| *of == r) {
-                break;
-            }
-        }
-        Kinds::default()
     }
 
     /// Whether anybody reads register `r` from `pc` on, before it is written. One that may

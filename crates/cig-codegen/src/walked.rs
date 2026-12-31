@@ -143,7 +143,7 @@ mod tests {
         let functions = crate::body::functions(&module);
         let walks = Walks::of(&functions);
         let mut all = Vec::new();
-        for (func, f) in (0u32..).zip(&functions) {
+        for (func, f) in (0u32..).zip(functions.iter()) {
             let (_, code) = decode_table(&f.instrs).expect("decodes");
             for d in code.iter().flatten().filter(|d| d.op == Op::ITERPREP) {
                 let flags = |one: &Through| {

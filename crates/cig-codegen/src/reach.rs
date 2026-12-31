@@ -2120,7 +2120,7 @@ mod tests {
         let often = Often::guessed(&functions);
         let name = |func: u32| functions[func as usize].name.clone();
         let mut out = Vec::new();
-        for (func, f) in (0u32..).zip(&functions) {
+        for (func, f) in (0u32..).zip(functions.iter()) {
             let (_, code) = decode_table(&f.instrs).expect("decodes");
             for d in code.iter().flatten() {
                 if let Some(to) = of(&often, func, f, d) {
@@ -2226,7 +2226,7 @@ mod tests {
         let reach = Often::guessed(&functions).reach;
         let own = reach.own(|_, _| seen);
         let mut out = Vec::new();
-        for (func, f) in (0u32..).zip(&functions) {
+        for (func, f) in (0u32..).zip(functions.iter()) {
             let (_, code) = decode_table(&f.instrs).expect("decodes");
             for d in code.iter().flatten() {
                 if !matches!(d.op, Op::CALLM | Op::CALLM_L) || methods::call_of(f, d).is_some() {
