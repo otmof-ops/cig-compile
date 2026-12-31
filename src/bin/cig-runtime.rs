@@ -313,12 +313,25 @@ static COUNTING: counting::Counting = counting::Counting;
 #[global_allocator]
 static SPOILED: spoiled::Spoiled = spoiled::Spoiled;
 
-// The heap and the copies `cig`'s own static build has.
+// The heap, the copies and the comparisons `cig`'s own static build has, and its first
+// instructions.
 #[cfg(not(any(feature = "alloc-count", feature = "count-values")))]
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
+cigscript::begins_at_once!();
 
+/// The process ends as `cig`'s does, at once: with what it holds, which the system takes back
+/// in one go.
+#[cfg(not(any(feature = "alloc-count", feature = "count-values")))]
+fn main() {
+    cigscript::cli::process()
+}
+
+/// One that counts has something to do behind the script.
+#[cfg(any(feature = "alloc-count", feature = "count-values"))]
 fn main() {
     #[cfg(feature = "alloc-count")]
     counting::arm();
