@@ -102,6 +102,67 @@ pull halves(x) {
   snuff halves(x / 2) + halves(x / 3)
 }
 
+# The test asks for the order of two texts: a kept one and one that is made for the call.
+pull bracket(s, least) {
+  if s < "ab" { snuff "(${s})" }
+  snuff bracket(s.slice(1), s) + bracket("a" + s.slice(2), least)
+}
+
+pull before(names, at, than) {
+  if than <= "m" { snuff at }
+  if at + 1 >= len(names) { snuff -at }
+  snuff before(names, at + 1, names[at]) + before(names, at + 1, names[at + 1])
+}
+
+# Called where a `finally` is behind the call, and where the function that has it goes on after an error.
+roll open = 0
+pull guarded(n, l) {
+  open += 1
+  try { snuff falls(n, l) } finally { open -= 1; l.push(open) }
+}
+
+pull held(n, l) {
+  roll got = 0
+  for i in 0..n {
+    try {
+      stick t = tree(i % 3, "${i}")
+      if i % 4 == 3 { continue }
+      got += size(t) + falls(i % 2, t)
+    } ashtray e {
+      got += len(e.message)
+      if i > 6 { break }
+    } finally {
+      l.push(got)
+      got += 1
+    }
+  }
+  snuff got
+}
+
+# The variable that it writes on the short side is one that a function shares.
+roll leaves = 0
+roll last = []
+pull counts(n, l) {
+  if n < 1 {
+    leaves += 1
+    last = l
+    snuff leaves
+  }
+  stick a = counts(n - 1, [n, l])
+  stick b = counts(n - 2, last)
+  snuff a + b + len(last)
+}
+
+pull shares(n) {
+  roll ends = 0
+  roll kept = null
+  pull down(k, v) {
+    if k <= 0 { ends += 1; kept = v; snuff ends }
+    snuff down(k - 1, [k]) + down(k - 2, v) + len(kept)
+  }
+  snuff [down(n, []), ends, kept]
+}
+
 for n in 1..9 {
   discs(o, n, 0, 1)
   exhale o.moves, o.last
@@ -124,3 +185,15 @@ for n in 0..5 {
   try { exhale compares(n, 1) } ashtray e { exhale e.message }
 }
 exhale halves(100), halves(7.5), halves(0)
+for s in ["a", "ab", "abc", "zebra", "éa", ""] {
+  try { exhale bracket(s, "m") } ashtray e { exhale e.message }
+}
+for than in ["a", "m", "n", "zz", ""] {
+  try { exhale before(["x", "b", "q", "m", "z"], 0, than) } ashtray e { exhale e.message }
+}
+for n in 0..4 {
+  stick l = [n]
+  try { exhale guarded(n, l), l } ashtray e { exhale e.message, l, open, o.last }
+  exhale held(n * 3, l), l, open
+  exhale counts(n, l), leaves, last, shares(n)
+}

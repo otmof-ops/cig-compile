@@ -6,12 +6,17 @@
 //! Lists of numbers, and lists of such lists, under several names, so that two of them are one
 //! list now and then. An item is read and written by a constant, by a loop's variable or by what
 //! comes of some sum, and two indexes are one now and then as well. Items and rows change places,
-//! rows get longer and shorter, and one is put for another in the loop that reads it. The numbers
-//! are of both kinds, and so are their quotients, some of which are rounded. What raises is
-//! caught in between, or ends the function.
+//! rows get longer and shorter, and one is put for another in the loop that reads it. Of two items
+//! the smaller one is taken, by whichever index that has, or their order says what a number or two
+//! get, and so does an item that is true or false. A loop walks a row and writes to one, itself
+//! or by a function, and that may be its own. Another one counts, and reads one row or two by that,
+//! up to their end, past it, or not as far. The numbers are of both kinds, and so are
+//! their quotients, some of which are rounded. What raises is caught in between, or ends the
+//! function.
 //!
 //! What the programs look for is an item that machine code takes for what it was when it looked
-//! last, and a number that it takes for one of the other kind. Every table is printed at the end.
+//! last, or for one that is there, and a number that it takes for one of the other kind. Every table
+//! is printed at the end.
 //!
 //! `DIFF_GRIDS_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk like
 //! `DIFF_RANDOM`'s when one differs.
@@ -46,6 +51,9 @@ const PLAIN: [&str; 3] = ["x", "y", "z"];
 /// Whoever raises is over, and what it did to the tables is there.
 const TRIED: &str = "pull tried(a, b, given, n) {\ntry { snuff work(a, b, given, n) } ashtray e { snuff [e.message, a, b, given] }\n}";
 
+/// Two that write to the list they are given, and one that has another one do it. No row gets long.
+const WRITERS: &str = "pull puts(l, v) {\nif l.len() < 7 { l.push(v) }\n}\npull sets(l, i, v) {\nif l.len() > 0 { l[i % l.len()] = v }\n}\npull both(v, l) {\nputs(l, v)\nsets(l, 1, v)\nsnuff l.len()\n}";
+
 /// The statements of program `seed`: dropping any of the last ones leaves a program.
 pub fn program(seed: u64) -> Vec<String> {
     let mut g = Gen {
@@ -53,7 +61,7 @@ pub fn program(seed: u64) -> Vec<String> {
         counters: Vec::new(),
         kept: 0,
     };
-    let mut out = vec![g.work(), TRIED.to_string()];
+    let mut out = vec![WRITERS.to_string(), g.work(), TRIED.to_string()];
     for k in 0..2 + g.rng.below(2) {
         out.push(format!("stick t{k} = {}", g.table()));
         let other = match g.rng.chance(50) {
@@ -188,7 +196,7 @@ impl Gen {
 
     /// One statement, or a few that belong together.
     fn step(&mut self, deep: u64) -> String {
-        match self.rng.below(24) {
+        match self.rng.below(38) {
             0..=4 => {
                 let to = self.one(&PLAIN);
                 self.write(to)
@@ -255,11 +263,147 @@ impl Gen {
                 let steps = self.steps(2, deep + 1);
                 format!("try {{\n{steps}\n}} ashtray e {{ x = len(e.message) }}")
             }
+            24..=26 => self.pick(),
+            27..=29 => self.walk(),
+            30..=33 if deep < 3 && self.counters.len() < 3 => self.count(deep),
+            34..=37 => self.choose(),
             _ => {
                 let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
                 format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
             }
         }
+    }
+
+    /// The smaller one of two items is taken, or so: whichever that is, somebody has just looked at
+    /// it. But not where a question before that ends it, or where somebody writes in between.
+    fn pick(&mut self) -> String {
+        self.kept += 1;
+        let at = format!("at_{}", self.kept);
+        let (mine, other) = (self.index(), self.index());
+        let behind = match self.rng.chance(50) {
+            true => format!("[{}]", self.index()),
+            false => String::new(),
+        };
+        let of = match behind.is_empty() {
+            true => self.one(&ROWS),
+            false => self.one(&TABLES),
+        };
+        let is = self.one(&["<", "<=", ">", "!="]);
+        let also = match self.rng.below(3) {
+            0 => format!("{} and ", self.test()),
+            _ => String::new(),
+        };
+        let writes = match self.rng.below(4) {
+            0 => format!("{of}[{other}]{behind} = {}\n", self.number(2)),
+            _ => String::new(),
+        };
+        let to = self.one(&PLAIN);
+        format!("roll {at} = {mine}\nif {also}{of}[{other}]{behind} {is} {of}[{at}]{behind} {{\n{writes}{at} = {other}\n}}\n{to} += {of}[{at}]{behind}")
+    }
+
+    /// The order of two items, or an item that is true or false, says what a number gets, or two
+    /// do, and nothing else.
+    fn choose(&mut self) -> String {
+        let of = [(); 2].map(|()| match self.rng.chance(75) {
+            true => self.one(&ROWS).to_string(),
+            false => self.row_of_one(),
+        });
+        let [x, y] = of.map(|of| format!("{of}[{}]", self.index()));
+        let [to, other] = [(); 2].map(|()| self.one(&PLAIN));
+        let mut before = String::new();
+        let test = match self.rng.chance(20) {
+            true => {
+                self.kept += 1;
+                let is = format!("is_{}", self.kept);
+                let all = [(); 3].map(|()| self.one(&["true", "false", "x > 1", "z < y"]));
+                before = format!("stick {is} = [{}]\n", all.join(", "));
+                format!("{is}[{}]", self.index())
+            }
+            false => format!("{x} {} {y}", self.one(&["<", "<=", ">", ">=", "<"])),
+        };
+        let gets = [(); 2].map(|()| match self.rng.below(8) {
+            0..=2 => format!("{to} += 1"),
+            3 => format!("{to} = {x}"),
+            4 => format!("{to} = {y}"),
+            5 => format!("{to} = {}\n{other} += 1", self.one(&PLAIN)),
+            6 => format!("{to} = {}", self.one(&NUMBERS)),
+            _ => format!("{other} -= 1\n{to} = {other} + 2"),
+        });
+        let [then, otherwise] = gets;
+        match self.rng.chance(60) {
+            true => format!("{before}if {test} {{\n{then}\n}}"),
+            false => format!("{before}if {test} {{\n{then}\n}} else {{\n{otherwise}\n}}"),
+        }
+    }
+
+    /// A loop over a row or a table that writes to a row meanwhile. It sees its list as that was
+    /// when it began.
+    fn walk(&mut self) -> String {
+        let to = self.one(&ROWS);
+        let of = match self.rng.below(4) {
+            0 => self.row_of_one(),
+            _ => self.one(&ROWS).to_string(),
+        };
+        let sum = self.one(&PLAIN);
+        let turn = match self.rng.below(8) {
+            0 | 1 => format!("if {to}.len() < 7 {{ {to}.push(v) }}"),
+            2 => format!("puts({to}, v)"),
+            3 => format!("{sum} += both(v, {to})"),
+            4 => format!("sets({to}, {}, v + 1)", self.one(&["0", "1", "2"])),
+            5 => format!("{to}[0] = v"),
+            6 => format!("if {to}.len() > 1 {{ {to}.pop() }}"),
+            _ => {
+                let other = self.one(&ROWS);
+                format!("puts({to}, v)\nif v == 1 {{ {to} = {other} }}")
+            }
+        };
+        format!("for v in {of} {{\n{turn}\n{sum} += v\n}}")
+    }
+
+    /// A loop whose every turn reads a row at its index, and often a second one. It begins at the
+    /// row's first item or further on, or below zero, which counts from the end. Some end where
+    /// the row does, and some know nothing of that. What else a turn does may change the row.
+    fn count(&mut self, deep: u64) -> String {
+        let counter = ["i", "j"][self.counters.len() - 1];
+        let row = match self.rng.chance(60) {
+            true => self.one(&ROWS).to_string(),
+            false => self.row_of_one(),
+        };
+        let first = match self.rng.below(10) {
+            0..=4 => "0".to_string(),
+            5 => "1".to_string(),
+            6 => self.one(&["-1", "-2", "-3"]).to_string(),
+            7 => format!("{} % 3", self.one(&PLAIN)),
+            _ => format!("({}) + 1", self.counters[self.counters.len() - 1]),
+        };
+        let end = match self.rng.below(6) {
+            0 | 1 => format!("{row}.len()"),
+            2 => format!("{row}.len() + 1"),
+            _ => self.one(&["2", "3", "3", "4"]).to_string(),
+        };
+        let sum = self.one(&PLAIN);
+        let reads = match self.rng.below(5) {
+            0 => format!("{sum} += {}[{counter}] * {row}[{counter}]", self.one(&ROWS)),
+            1 => format!("{row}[{counter}] = {row}[{counter}] % 100 + 1"),
+            2 => format!(
+                "{row}[{counter}] = {sum} % 100\n{sum} += {}[{counter}]",
+                self.one(&ROWS)
+            ),
+            _ => format!("{sum} += {row}[{counter}]"),
+        };
+        self.counters.push(counter);
+        let more = match self.rng.below(6) {
+            0 | 1 => String::new(),
+            2 => format!("\nif {} {{ break }}", self.test()),
+            3 => format!(
+                "\nif {} {{ {} }}",
+                self.test(),
+                self.one(&["p.pop()", "q.pop()", "p.push(1)", "q.push(2.5)"])
+            ),
+            _ => format!("\n{}", self.steps(2, deep + 1)),
+        };
+        self.counters.pop();
+        format!("for {counter} in {first}..{end} {{\n{reads}{more}\n}}")
     }
 
     fn steps(&mut self, most: u64, deep: u64) -> String {

@@ -36,6 +36,7 @@
 //! back where a loop begins, which has one version.
 
 mod ahead;
+mod alone;
 mod arithmetic;
 mod audit;
 mod calls;
@@ -43,9 +44,11 @@ mod captured;
 mod compare;
 mod entries;
 mod exits;
+mod finding;
 mod holders;
 mod instructions;
 mod joins;
+mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
@@ -54,24 +57,29 @@ pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
 mod values;
+mod walks;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::few::Few;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
 use crate::reach::Kinds;
+use crate::splice::Part;
 use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Known, List,
-    Map, Nest, Of, Older, Picture, Reg, Up, Way, What,
+    kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
+    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
+    Item, Kept, Keyed, Keys, Known, List, Map, Most, Of, Older, Picture, Reg, Sum, Up, Way, What,
+    Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -85,11 +93,11 @@ const SHAPE_BITS: i64 = block::SHAPE_BITS as i64;
 const ELSEWHERE: i64 = block::ELSEWHERE as i64;
 const MAP_ITEMS: i32 = block::MAP_ITEMS as i32;
 const MAP_LEN: i32 = block::MAP_LEN as i32;
+const MAP_ROOM: i32 = block::MAP_ROOM as i32;
 const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
-const FRAME_NEST: i32 = cig_native::layout::FRAME_NEST as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
@@ -145,8 +153,72 @@ pub(super) struct Given<'a> {
     pub(super) types: &'a Types,
     /// What a profile or a declaration says of the operands of each instruction.
     pub(super) sites: &'a Sites,
+    /// The same, by whoever reads a register next.
+    pub(super) next: &'a Next,
+    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]), and what
+    /// a call in place has to find ([`Due`]): worked out by the first walk that asks.
+    pub(super) loaded: &'a OnceCell<BTreeMap<u32, loaded::Known>>,
+    pub(super) due: &'a OnceCell<Due>,
     /// What the picture says is looked at ([`Mode::WalkedAudited`]).
     pub(super) audits: bool,
+}
+
+/// By register, where it's read by an instruction that has a record of it, with the kinds that
+/// were seen there, and where it's written: each time as the code lies there. Whoever makes a
+/// place where ways meet asks for every register what its next reader has seen.
+pub(super) struct Next(Vec<(u32, u32, Option<Kinds>)>);
+
+impl Next {
+    pub(super) fn of(f: &BcFunction, code: &[Option<DecodedInstr>], sites: &Sites) -> Next {
+        let mut all = Vec::new();
+        if sites.is_empty() {
+            return Next(all);
+        }
+        for d in code.iter().flatten() {
+            let seen = seen_by(f, sites, d);
+            for (i, (r, kinds)) in seen.iter().enumerate() {
+                if seen[..i].iter().all(|(of, _)| of != r) {
+                    all.push((*r, d.pc, Some(*kinds)));
+                }
+            }
+            for (r, _) in typed::writes(d).regs {
+                if seen.iter().all(|(of, _)| *of != r) {
+                    all.push((r, d.pc, None));
+                }
+            }
+        }
+        all.sort_unstable_by_key(|(r, pc, _)| (*r, *pc));
+        Next(all)
+    }
+
+    /// What the next instruction from `pc` on that reads register `r` has seen in it. Nothing
+    /// where another value is written first.
+    fn reader(&self, pc: u32, r: u32) -> Kinds {
+        let i = self.0.partition_point(|(of, at, _)| (*of, *at) < (r, pc));
+        let next = self.0.get(i).filter(|(of, ..)| *of == r);
+        next.and_then(|(.., kinds)| *kinds).unwrap_or_default()
+    }
+}
+
+/// The registers that `d` reads and has a record of, each with the kinds of the values that were
+/// seen there.
+fn seen_by(f: &BcFunction, sites: &Sites, d: &DecodedInstr) -> Few<(u32, Kinds)> {
+    if let Some((x, y)) = sites.at(d.pc) {
+        let (left, right) = crate::guess::operand_registers(d);
+        let left = left.map(|r| (r, kinds_in(x)));
+        let right = right.map(|r| (r, kinds_in(y)));
+        return left.into_iter().chain(right).collect();
+    }
+    let of = sites.receiver(d.pc).map(kinds_in);
+    let receiver = match d.op {
+        Op::CALLM => Some(d.a),
+        Op::CALLM_L => {
+            let list = f.lists.get(d.c as usize);
+            list.and_then(|of| of.first()?.reg())
+        }
+        _ => None,
+    };
+    receiver.zip(of).into_iter().collect()
 }
 
 impl Given<'_> {
@@ -164,6 +236,11 @@ impl Given<'_> {
         }
     }
 
+    /// Whether `pc` lies between two calls that a builtin makes, where no body can leave.
+    fn is_sealed(&self, pc: u32) -> bool {
+        self.one.is_some_and(|one| one.is_sealed(pc))
+    }
+
     /// The function that the instruction at `pc` is of.
     fn function_at(&self, pc: u32) -> u32 {
         self.one
@@ -172,28 +249,17 @@ impl Given<'_> {
 
     /// The registers that `d` reads and has a record of, each with the kinds of the
     /// values that were seen there.
-    fn seen(&self, d: &DecodedInstr) -> Vec<(u32, Kinds)> {
-        if let Some((x, y)) = self.sites.at(d.pc) {
-            let (left, right) = crate::guess::operand_registers(d);
-            let left = left.map(|r| (r, kinds_in(x)));
-            let right = right.map(|r| (r, kinds_in(y)));
-            return left.into_iter().chain(right).collect();
-        }
-        let of = self.sites.receiver(d.pc).map(kinds_in);
-        let receiver = match d.op {
-            Op::CALLM => Some(d.a),
-            Op::CALLM_L => self
-                .f
-                .lists
-                .get(d.c as usize)
-                .and_then(|of| of.first()?.reg()),
-            _ => None,
-        };
-        receiver.zip(of).into_iter().collect()
+    fn seen(&self, d: &DecodedInstr) -> Few<(u32, Kinds)> {
+        seen_by(self.f, self.sites, d)
     }
 
     /// The kinds of what the instruction at `pc` leaves.
     fn leaves(&self, pc: u32) -> Kinds {
+        match self.one.and_then(|one| one.part(pc)) {
+            Some(Part::Next { func }) => return self.reach.parameter(func, 0),
+            Some(Part::Makes { .. } | Part::Made) => return Kinds::LIST,
+            _ => {}
+        }
         let to = self.code.get(pc as usize).and_then(Option::as_ref);
         if let Some(kinds) = to.and_then(|d| kinds_of_type(self.types.after(pc, d.a))) {
             return kinds;
@@ -234,14 +300,20 @@ struct Walk<'a> {
     /// it; zero where the VM entered.
     closure: Variable,
     keeper: crate::ir::Func,
+    finder: crate::ir::Func,
     run_sig: Sig,
     one_sig: Sig,
     two_sig: Sig,
+    push_sig: Sig,
     carry_sig: Sig,
     /// Of who makes a block: how much room it is to have, and its address.
     made_sig: Sig,
     repeated_sig: Sig,
     compares_sig: Sig,
+    /// Of who calls a builtin: which one, the tags, and the words of up to three values.
+    builtin_sig: Sig,
+    at_key_sig: Sig,
+    room_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -273,8 +345,6 @@ struct Walk<'a> {
     /// The texts of the program that are read where the function begins, by their numbers
     /// among its constants ([`Walk::read_texts`]).
     read: BTreeMap<u32, Value>,
-    /// The constants that registers hold where each loop begins ([`Walk::loaded_before`]).
-    loaded: Option<BTreeMap<u32, loaded::Known>>,
     /// The byte that a text of one character is, by the number of the text's value: of each
     /// that was read out of another by its place, and whether it's a byte for certain.
     /// [`NO_BYTE`] of one that takes more.
@@ -285,11 +355,19 @@ struct Walk<'a> {
     vars: BTreeMap<usize, Variable>,
     /// By its payload, each value that somebody asked for its kind: as it was before that.
     unasked: BTreeMap<usize, What>,
+    /// The answers of `m.has(k)`, by their numbers: the map, the key and the place that was
+    /// asked about ([`Keyed`]).
+    answers: BTreeMap<usize, (Value, Value, Value)>,
     /// By its payload, what each value was read out of: which list or map, and by which
     /// field or as an item.
     out_of: BTreeMap<usize, (Value, By)>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
+    /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
+    /// others, or none, and a name more.
+    keys_of: Vec<(Option<usize>, u32)>,
+    /// The same the other way round.
+    known_keys: BTreeMap<(Option<usize>, u32), usize>,
     /// Each loop: its first pc and the one behind it.
     loops: Vec<(u32, u32)>,
     /// The kinds that each register is of at some time.
@@ -301,7 +379,7 @@ struct Walk<'a> {
     shapes: BTreeMap<(u32, u32), Variable>,
     /// The registers whose values a call in place was lent, and that its frame has to
     /// have where the bytecode goes on at a pc: read there, though no instruction does.
-    due: BTreeSet<(u32, u32)>,
+    due: &'a Due,
     /// What went wrong where nobody could say so.
     broken: Option<String>,
     /// For each register that carries a cell and is read or written here: where the cell's
@@ -322,8 +400,8 @@ struct Walk<'a> {
     /// the ways to its blocks.
     turning: Option<(u32, u32)>,
     again_ways: BTreeMap<u32, Vec<Way>>,
-    /// The function has loops.
-    nests: bool,
+    /// The instruction right behind the one that was made last, if that did its work as well.
+    passed: Option<u32>,
     /// How many steps are ahead where each block begins, and how many it takes there.
     paid: BTreeMap<u32, (i64, i64)>,
     /// The blocks that hardly any run comes to, from where to where.
@@ -341,6 +419,9 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
+/// Why the first walk of a function made nothing: it saw what the next one has to know ([`Seen`]).
+const ANOTHER_WALK: &str = "it saw what another walk has to know";
+
 /// Why there is no body: a turn of a loop left what the next one reads, or something from inside
 /// of it, in a place that was taken for an empty one. The next walk knows that.
 const LEFT_BEHIND: &str = "a turn left what the next one reads";
@@ -349,6 +430,7 @@ const LEFT_BEHIND: &str = "a turn left what the next one reads";
 /// another one goes there, whether it made a body or not.
 pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut Seen) -> Made<()> {
     let keeper = keeper::import(b);
+    let finder = crate::finder::import(b);
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
         b.def_var(var, v);
@@ -367,11 +449,16 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let run_sig = sig(&[ADDRESS, types::I32, types::I32], types::I64);
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
     let two_sig = sig(&[ADDRESS, types::I32, types::I32], types::I32);
+    let push_sig = sig(&[ADDRESS, types::I32, types::I32, types::I32], types::I32);
     let carry_sig = sig(&[ADDRESS, types::I64], types::I64);
     let made_sig = sig(&[ADDRESS, types::I32], types::I64);
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
+    let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
+    let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
+    let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
+    let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
     let closure = b.declare_var(ADDRESS);
@@ -412,13 +499,18 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         rows: rows_of,
         closure,
         keeper,
+        finder,
         run_sig,
         one_sig,
         two_sig,
+        push_sig,
         carry_sig,
         made_sig,
         repeated_sig,
         compares_sig,
+        builtin_sig,
+        at_key_sig,
+        room_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -426,13 +518,13 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            sums: Vec::new(),
+            inside: Vec::new(),
+            most: None,
             ahead: 0,
-            nest: Nest {
-                is: None,
-                said: true,
-            },
             is_over: false,
             called: false,
         },
@@ -456,19 +548,22 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         others: BTreeMap::new(),
         texts: BTreeMap::new(),
         read: BTreeMap::new(),
-        loaded: None,
         letters: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
+        answers: BTreeMap::new(),
         out_of: BTreeMap::new(),
         made: BTreeSet::new(),
+        keys_of: Vec::new(),
+        known_keys: BTreeMap::new(),
         ever,
         written: BTreeSet::new(),
         shapes: BTreeMap::new(),
-        due: due(g),
+        due: g.due.get_or_init(|| due(g)),
         broken: None,
         own_cells: BTreeMap::new(),
         growing: growing(g, &loops),
+        passed: None,
         loops,
         seen: Seen::default(),
         again_heads: BTreeMap::new(),
@@ -476,7 +571,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         is_general: false,
         turning: None,
         again_ways: BTreeMap::new(),
-        nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
         seldom: Vec::new(),
     };
@@ -497,26 +591,82 @@ impl Walk<'_> {
         self.read_texts(b)?;
         self.enter(b, params, rows)?;
         self.blocks(b)?;
+        // The first walk has seen something, so there's another one. Nobody needs the ways out
+        // of this one then.
+        let is_first = self.g.seen.is_some_and(Seen::is_nothing);
+        if is_first && !self.seen.is_nothing() {
+            return Err(ANOTHER_WALK.to_string());
+        }
         self.leave_at_last(b);
         self.broken.take().map_or(Ok(()), Err)
     }
 }
 
+/// The register with the function that is about to run in the place of its call, where `d` only
+/// makes a register null for it. A way out from there leads back to the call, and the bytecode
+/// finds the function in that register. Nobody in place needs it any more: the question in front
+/// was the last to read it.
+fn about_to_be_called(g: &Given<'_>, one: &Spliced, d: &DecodedInstr) -> Option<u32> {
+    let makes_null = |d: &&DecodedInstr| d.op == Op::LOADNULL && one.at(d.pc).added;
+    let before = g.code.get(..d.pc as usize).filter(|_| makes_null(&d))?;
+    let asks = before.iter().rev().flatten().find(|d| !makes_null(d))?;
+    one.asks_for(asks.pc).map(|_| asks.a)
+}
+
 /// The registers that a frame of a call in place wants something of, though no
 /// instruction reads it, each with the pcs where that is: what the call was lent, and
 /// the function itself that is called, in the register below its first.
-fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
-    let mut all = BTreeSet::new();
-    let Some(one) = g.one else { return all };
+#[derive(Default)]
+pub(super) struct Due {
+    /// How many words a pc has: a bit for each register.
+    words: usize,
+    bits: Vec<u64>,
+}
+
+impl Due {
+    fn at(&self, pc: u32, r: u32) -> usize {
+        pc as usize * self.words + r as usize / 64
+    }
+
+    fn has(&self, pc: u32, r: u32) -> bool {
+        let word = self.bits.get(self.at(pc, r));
+        (r as usize) < self.words * 64 && word.is_some_and(|word| word >> (r % 64) & 1 != 0)
+    }
+
+    /// Whether it wasn't there.
+    fn put(&mut self, pc: u32, r: u32) -> bool {
+        let is_new = !self.has(pc, r);
+        let at = self.at(pc, r);
+        self.bits[at] |= 1 << (r % 64);
+        is_new
+    }
+}
+
+/// What is due in the function that is walked.
+fn due(g: &Given<'_>) -> Due {
+    let Some(one) = g.one else {
+        return Due::default();
+    };
+    let mut open: Vec<(u32, u32)> = Vec::new();
     for d in g.code.iter().flatten() {
         let lent = || one.due(d.pc).iter().chain(one.framed(d.pc));
-        all.extend(lent().map(|lent| (d.pc, lent.from)));
+        open.extend(lent().map(|lent| (d.pc, lent.from)));
+        // What a builtin reads that has the rest of a walk.
+        open.extend(one.wants(d.pc).iter().map(|r| (d.pc, *r)));
         // Whoever runs the instruction instead reads them.
-        all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
+        open.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
         let functions = one.functions_around(d.pc);
+        let functions = functions.chain(about_to_be_called(g, one, d));
         let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
-        all.extend(there.map(|r| (d.pc, r)));
+        open.extend(there.map(|r| (d.pc, r)));
     }
+    let most = open.iter().map(|(_, r)| *r).max().unwrap_or(0);
+    let words = most as usize / 64 + 1;
+    let mut all = Due {
+        words,
+        bits: vec![0; words * g.code.len()],
+    };
+    open.retain(|(pc, r)| all.put(*pc, *r));
     // Each has to be there from where it is written on.
     let mut from: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (pc, ways) in &g.flow.succs {
@@ -524,7 +674,6 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
             from.entry(*to).or_default().push(*pc);
         }
     }
-    let mut open: Vec<(u32, u32)> = all.iter().copied().collect();
     while let Some((pc, r)) = open.pop() {
         for before in from.get(&pc).into_iter().flatten() {
             let Some(d) = g.code.get(*before as usize).and_then(Option::as_ref) else {
@@ -533,7 +682,7 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
             let its = typed::writes(d);
             let is_written =
                 its.regs.iter().any(|(w, _)| *w == r) || its.above.is_some_and(|above| r >= above);
-            if !is_written && !g.live.before(*before, r) && all.insert((*before, r)) {
+            if !is_written && !g.live.before(*before, r) && all.put(*before, r) {
                 open.push((*before, r));
             }
         }
@@ -562,11 +711,80 @@ fn growing(g: &Given<'_>, loops: &[(u32, u32)]) -> Vec<(u32, (u32, u32))> {
 fn written_by(g: &Given<'_>, d: &DecodedInstr, r: u32) -> Kinds {
     match d.op {
         Op::FORPREP | Op::FORLOOP => Kinds::INT,
+        // What a builtin hands its function is taken as it comes.
+        Op::ITERNEXT if r == d.a + 3 && g.is_sealed(d.pc) => Kinds::ANY,
         Op::ITERNEXT if r == d.a + 3 => g.leaves(d.pc),
         Op::ITERPREP if r == d.a + 1 => Kinds::LIST,
         Op::ITERPREP | Op::ITERNEXT if r == d.a + 2 => Kinds::INT,
         Op::ITERNEXT | Op::ITERPREP => Kinds::ANY,
         _ if r == d.a => g.leaves(d.pc),
         _ => Kinds::ANY,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
+
+    /// Whoever reads a register next is looked up. It's the one that a look through the code
+    /// finds, from each instruction on and for each register.
+    #[test]
+    fn who_reads_a_register_next_is_who_the_code_has_next() {
+        let script = "stick xs = [3, 1.5, 2]\nroll text = \"\"\nroll sum = 0\nfor i in 0..xs.len() {\n  stick x = xs[i]\n  if x > 2 { sum = sum + x * x } else { text = text + \"${x}\" }\n  xs.push(sum - i)\n  roll n = i\n  while n > 0 { n = n - 1 }\n}\nexhale sum, text, xs.pop()\n";
+        let program = cigscript::syntax::parse(script).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("a module");
+        let f = &module.main;
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        // Each operation and each method has a record, with other kinds from one to the next.
+        let kinds = [TagSet::INT, TagSet::FLOAT, TagSet::STR, TagSet::LIST];
+        let kind = |n: u32| kinds[n as usize % kinds.len()];
+        let sites = code.iter().flatten().filter_map(|d| {
+            let seen = match crate::guess::operand_registers(d) {
+                (None, None) if matches!(d.op, Op::CALLM | Op::CALLM_L) => Seen::Method {
+                    receiver: kind(d.pc),
+                },
+                (None, None) => return None,
+                _ => Seen::Operands {
+                    left: kind(d.pc),
+                    right: kind(d.pc / 2),
+                },
+            };
+            Some(Site { pc: d.pc, seen })
+        });
+        let profile = Profile {
+            functions: vec![Function {
+                sites: sites.collect(),
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([0; 32], 0, 0, 0)
+        };
+        let sites = crate::guess::Records::of(Some(&profile)).sites(0);
+        let next = Next::of(f, &code, &sites);
+        let by_the_code = |pc: u32, r: u32| {
+            for d in code.iter().skip(pc as usize).flatten() {
+                let seen = seen_by(f, &sites, d);
+                if let Some((_, kinds)) = seen.iter().find(|(of, _)| *of == r) {
+                    return *kinds;
+                }
+                if typed::writes(d).regs.iter().any(|(of, _)| *of == r) {
+                    break;
+                }
+            }
+            Kinds::default()
+        };
+        let (mut read, mut unread) = (0, 0);
+        for pc in 0..code.len() as u32 {
+            for r in 0..f.reg_count {
+                let kinds = by_the_code(pc, r);
+                assert_eq!(next.reader(pc, r), kinds, "R{r} from {pc}");
+                match kinds == Kinds::default() {
+                    true => unread += 1,
+                    false => read += 1,
+                }
+            }
+        }
+        assert!(read > 100 && unread > 100, "{read} and {unread}");
     }
 }
