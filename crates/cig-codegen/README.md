@@ -583,9 +583,9 @@ and hold its native code to the result, byte for byte.
   a call; what a catch reads alive all through its `try`, and what is
   read behind a `finally` in it (`src/finally.rs`); each
   operator's rule, with and without a proven operand.
-- `src/loaded.rs` (the constants a loop begins with): by one way and by
-  two, what a turn writes, what a catch, a call and an instruction that
-  writes on one of its ways leave.
+- `src/loaded.rs` (the constants a loop begins with, and whether it counts
+  from no less than zero): by one way and by two, what a turn writes, what
+  a catch, a call and an instruction that writes on one of its ways leave.
 - `src/body.rs` (a loop's scratch registers): the one found, the one
   the loop reads first, the one a sum of two unknowns is written to,
   two loops one inside the other, a call in the loop, a handler.

@@ -323,6 +323,7 @@ pub fn native_code_comes_at_any_step(
     let stats = root.join("late-stats");
     let recorded = root.join("late.cigprof");
     let values = alive::Counts::under(root);
+    let pace = alive::Pace::of(&case.script);
     let launcher = every(tools, &root.join("late-cherry"));
     // `cig` in this case's sandbox, as a user runs it.
     let cig = || {
@@ -399,7 +400,7 @@ pub fn native_code_comes_at_any_step(
         // of what a call has left behind (cig-script's decision 0037, section 4): nor does a
         // run here before its code comes.
         c.env("CIG_NATIVE", "0").env("CIG_PROFILE", "off");
-        values.ask(&mut c);
+        values.ask(&mut c, pace);
         run_it(c, None);
         let by_bytecode = values.said();
         assert_eq!(by_bytecode.is_some(), cfg!(feature = "count-values"));
@@ -415,7 +416,7 @@ pub fn native_code_comes_at_any_step(
                 .env("CIG_INTERNAL_NATIVE_STATS", &stats)
                 .env_remove("CIG_NATIVE")
                 .envs(with);
-            values.ask(&mut c);
+            values.ask(&mut c, pace);
             let (got, engines) = run_it(c, budget);
             let lines = std::fs::read_to_string(&stats).unwrap_or_default();
             let line = match lines.lines().collect::<Vec<_>>()[..] {
@@ -424,7 +425,7 @@ pub fn native_code_comes_at_any_step(
             };
             // A budget ends a run wherever it is.
             let kept = match budget {
-                None => alive::wrong(values.said(), by_bytecode),
+                None => alive::wrong(values.said(), by_bytecode, pace),
                 Some(_) => None,
             };
             let wrong = match (&engines[..], line) {

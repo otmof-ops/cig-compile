@@ -31,6 +31,8 @@ It lies in a register or in the body's own frame from there on. If the literal h
 
 **Amended 2026-12-31: literals with the same keys are one to a field** (otmof-ops/cig-script#388). A program often makes its records in more places than one: `push(heap, {place: 0, distance: 0})` in front of a loop, and `push(heap, {place: to, distance: n})` in it. What came out of `heap` was of either, so each field asked its own place in the code for a shape and a distance, five times in a turn of the heap's loop. But a shape is the keys in their order, and both have the same one. So the first of such literals stands for all of them, as long as nobody gives any of their maps another key, and there are no more than 16.
 
+They count as one, too. A place in the analysis knows the maps of four shapes at the most, and behind that it says "any map". It used to count literals, and the five bodies of `nbody` in `bench/compute` are five literals, one below the other. That script takes 0.60 of the instructions and 0.70 of the cycles, and half of the machine code.
+
 The first one may be the one that never ran. Then the body looks at the others' places where it's entered, and puts what it finds into the first one's, as if that had run. And the first map that a body makes of a literal itself says its shape to the fields behind it: before, a body that is entered once and runs long left at the first of them. A script that finds its ways through a graph with a heap takes 0.94 of the instructions and 0.91 of the cycles.
 
 ### 3. A map is asked once, and its fields lie at known distances
