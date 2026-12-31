@@ -550,8 +550,10 @@ fn a_try_is_asked_only_of_runs_that_are_eligible() {
 /// called once. Each takes a list, so none has a typed entry, and the plan
 /// gives none of them machine code. With a body for each, a run reads,
 /// checks and maps one more piece of code for every function it calls, to
-/// run three instructions of it: it takes two to three times as long. It is
+/// run three instructions of it: with 360 of them it takes twice as long. It is
 /// what a script with many commands is to a compiler that takes everything.
+///
+/// (120 were enough once. With so few it takes no longer than the bytecode now.)
 fn many(functions: u32, turns: u32) -> String {
     let mut text = String::from(
         "pull hot(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i % 7\n  }\n  snuff t + xs[0]\n}\n",
@@ -700,7 +702,7 @@ fn native_code_the_model_wrongly_took_is_given_up_and_stays_so() {
     // A run of this script is short, so its module is made after its
     // first run: each run waits for that, as it waits for the compiler.
     home.set("auto_lower", "wait");
-    let script = home.script("slower.cig", &many(120, 60_000));
+    let script = home.script("slower.cig", &many(360, 60_000));
     let plain = home.run_with(&script, &[("CIG_NATIVE", "0"), ("CIG_WARM", "off")]);
     let want = plain.out.clone();
 
@@ -738,7 +740,7 @@ fn native_code_the_model_wrongly_took_is_given_up_and_stays_so() {
     // first run still goes by the verdict on the old compiler's code, on
     // its bytecode: the new one is asked at that run's end all the same,
     // and the next run has its build.
-    let changed = home.script("slower.cig", &many(120, 60_001));
+    let changed = home.script("slower.cig", &many(360, 60_001));
     let again = starts_over(&home, &changed);
     eprintln!("learns: --model all: a changed script {again}");
     home.compiler("all", "two");
@@ -777,11 +779,21 @@ fn slow_native_code_that_the_first_run_took_itself_is_given_up_too() {
     let first = home.run(&script);
     let native = &first.tiers["native"];
     assert_eq!(native["why"], "came", "{native}");
-    // Three checks, and what they were held to is said from the second on.
-    let checks: Vec<Ran> = (0..3).map(|_| home.run(&script)).collect();
-    let timing = &checks[2].tiers["timing"];
-    assert_eq!(timing["held_to"], "parts", "{timing}");
-    assert_ne!(timing["state"], "faster", "{timing}");
+    // The first check is held to how the run before it began, and those behind it to parts of
+    // themselves. A run that meets something new asks for another build, and then the checks
+    // begin again.
+    let mut seen = Vec::new();
+    for run in 0..12 {
+        let ran = home.run(&script);
+        let timing = &ran.tiers["timing"];
+        assert_ne!(timing["state"], "faster", "run {run}: {timing}");
+        seen.push(timing["held_to"].as_str().unwrap_or("nothing").to_string());
+        if timing["held_to"] == "parts" {
+            break;
+        }
+    }
+    let held_to = seen.last().map(String::as_str);
+    assert_eq!(held_to, Some("parts"), "{seen:?}, asked {:?}", home.asked());
     let GivenUp { runs, ratio } = until_given_up(&home, &script);
     assert!(ratio > 1.1, "{ratio} of the bytecode's time");
     for run in 0..5 {
@@ -792,8 +804,10 @@ fn slow_native_code_that_the_first_run_took_itself_is_given_up_too() {
         assert!(ran.is_on_bytecode(), "run {run}: {}", ran.tiers);
     }
     eprintln!(
-        "learns: --model all: held to parts of its runs, back on its bytecode after {} runs; its native code took {ratio:.2} of the bytecode's time",
-        runs + 4
+        "learns: --model all: held to parts of its runs, back on its bytecode after {} runs; its native code took {ratio:.2} of the bytecode's time (checks held to {}, {} questions)",
+        runs + seen.len() + 1,
+        seen.join(", "),
+        home.asked().len()
     );
 }
 
