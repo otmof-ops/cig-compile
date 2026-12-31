@@ -57,23 +57,23 @@
 # lists, loop, mandel, nbody, regex-ish, richards, sieve, strings, words), and
 # for five a compiler was asked and nothing paid.
 #
-# What is left of `cig run`'s gaps is its start, which programs of one
-# millisecond show: it is 0.12 to 0.15 ms longer than a compiled program's.
-# `loop` and `fib` are at 1.04 to 1.10 for it, and no run called that
-# significant. On 2026-12-30 one did: on the newest of GitHub's x86-64
-# runners (AMD EPYC 9V45) both programs take 1.5 ms, and the start is
-# 0.2 ms longer there. A pair of the compiler and of cig from before that
-# change differs by as much.
+# WHAT THE START IS. `cig run` starts a few tenths of a millisecond later than a
+# compiled program: 0.1 to 0.2 ms on GitHub's x86-64 runners, 0.2 to 0.3 on
+# arm64's, for whichever script has machine code. For a while each short
+# program had a row for it, ten of them, and every program that got faster
+# asked for another. Since 2026-12-31 the gate measures it on `loop` in every
+# run and takes it off, and the rows below are what's left then. They are of
+# that day, two runs of the whole set and four of the short one on each of the
+# two machines (an AMD EPYC 9V45 and a Neoverse N2).
 #
-# WHAT WENT. `richards`' build on aarch64: the runtime's share and free of
-# each record was its cause. `orchestrate`'s run on aarch64: cig hashed the
-# script in software, and twice; it has the processor's instructions there and
-# does it once since otmof-ops/cig-script#373. If something else is left of
-# either, the nightly says so with no row to hide it. `strbuild`'s row stays
-# against the rule's letter: three runs had it at 1.05, 1.07 and 1.10 and each
-# called it not significant (p 0.106), and its cause is there to be read. The
-# rows of `cig run` are the main leg's (`cig = "main"`): cig's release ran no
-# native code of its own.
+# WHAT WENT. The builds of `fannkuch`, `closures` and `spectral` were up to 1.6
+# times slower than with a profile, until machine code knew more of what it
+# proves. `richards`' build on aarch64: the runtime's share and free of each
+# record was its cause. `orchestrate`'s run on aarch64: cig hashed the script in
+# software, and twice; it has the processor's instructions there and does it
+# once since otmof-ops/cig-script#373. If something else is left of any of them,
+# the nightly says so with no row to hide it. The rows of `cig run` are the main
+# leg's (`cig = "main"`): cig's release ran no native code of its own.
 
 [[gap]]
 side = "run"
@@ -84,147 +84,73 @@ cause = "no function of it takes four samples in a run (58,591 steps, 3.6 sample
 
 [[gap]]
 side = "run"
+program = "json"
+cig = "main"
+most = 1.5  # measured 1.17 and 1.14
+cause = "no function of it takes four samples in a run (40,000 steps, but dear ones: maps, texts and JSON), so its runs keep no profile and no compiler is asked, as with `deltablue`. After `cig cherry warm` it's held: 6.6 ms against 6.4"
+
+[[gap]]
+side = "run"
 program = "loop"
 arch = "x86_64"
 cig = "main"
-most = 1.5  # measured 1.14, on GitHub's x86-64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.5, both on native code. `warmed` is where `run` is (1.7 ms)"
-
-[[gap]]
-side = "run"
-program = "fib"
-arch = "x86_64"
-cig = "main"
-most = 1.4  # measured 1.10, on GitHub's x86-64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 1.7 ms and 1.6, both on native code. `warmed` is where `run` is (1.7 ms)"
-
-[[gap]]
-side = "run"
-program = "fib"
-arch = "aarch64"
-cig = "main"
-most = 1.5  # measured 1.19, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 2.8 ms and 2.3, both on native code. `warmed` is where `run` is (2.8 ms)"
-
-[[gap]]
-side = "run"
-program = "strings"
-arch = "x86_64"
-cig = "main"
-most = 1.4  # measured 1.09 and 1.07, on GitHub's x86-64 runner in two of five runs
-cause = "the start of `cig run` against a compiled program's: 4.8 ms and 4.4, both on native code. `warmed` is where `run` is (4.7 ms)"
-
-[[gap]]
-side = "run"
-program = "strings"
-arch = "aarch64"
-cig = "main"
-most = 1.35  # measured 1.08, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 7.7 ms and 7.2, both on native code. `warmed` is where `run` is (7.9 ms)"
-
-[[gap]]
-side = "run"
-program = "lists"
-arch = "x86_64"
-cig = "main"
-most = 1.4  # measured 1.08, on GitHub's x86-64 runner in one of five runs, and called noisy in three at up to 1.17
-cause = "the start of `cig run` against a compiled program's: 4.4 ms and 4.1, both on native code. `warmed` is where `run` is (4.4 ms)"
-
-[[gap]]
-side = "run"
-program = "lists"
-arch = "aarch64"
-cig = "main"
-most = 1.4  # measured 1.11, on GitHub's arm64 runner in two of three runs
-cause = "the start of `cig run` against a compiled program's: 5.0 ms and 4.5. `warmed` is where `run` is (4.9 ms). Both have the same machine code, one loop of 1,056 bytes, and both run the functions that `filter` and `map` are given on the bytecode"
+most = 1.5  # measured 1.14: 0.1 to 0.2 ms on x86-64
+cause = "the start of `cig run` against a compiled program's: it finds the script's module and its native code in cig's home and loads both, where a program carries them. This row is that start; it's taken off every other `run` that is held to a compiled program"
 
 [[gap]]
 side = "run"
 program = "loop"
 arch = "aarch64"
 cig = "main"
-most = 1.4  # measured 1.13, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 3.2 ms and 2.8, both on native code. `warmed` is where `run` is (3.0 ms)"
+most = 1.5  # measured 1.14: 0.2 to 0.3 ms on aarch64
+cause = "the start of `cig run` against a compiled program's: it finds the script's module and its native code in cig's home and loads both, where a program carries them. This row is that start; it's taken off every other `run` that is held to a compiled program"
+
+[[gap]]
+side = "run"
+program = "lists"
+cig = "main"
+most = 1.4  # measured 1.06, beside the start, on both machines
+cause = "0.2 ms that the start doesn't explain, and nobody has found yet. Both have the same machine code, one loop of 1,056 bytes, and both run the functions that `filter` and `map` are given on the bytecode. `warmed` is where `run` is"
+
+[[gap]]
+side = "run"
+program = "words"
+arch = "x86_64"
+cig = "main"
+most = 1.5  # measured 1.17 and 1.11, beside the start
+cause = "under `cig run` it takes 4% more instructions and 10% more cycles than its compiled program (counted on another x86-64 machine), with machine code for its top level on both. In which part isn't known yet"
 
 [[gap]]
 side = "run"
 program = "mandel"
 arch = "aarch64"
 cig = "main"
-most = 1.4  # measured 1.12, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 4.2 ms and 3.8, both on native code. `warmed` is where `run` is (4.2 ms). Counted on x86-64, the two differ by 0.7 M instructions, 0.6 M of them in the kernel, and 49 page faults, and so do `loop`'s and `fib`'s two sides"
+most = 1.4  # measured 1.10 and 1.07, beside the start
+cause = "0.3 ms that the start doesn't explain, on aarch64 alone: on x86-64 the two take the same. Both run the same loops as machine code"
 
 [[gap]]
-side = "run"
-program = "regex-ish"
-arch = "aarch64"
+side = "build"
+program = "orchestrate"
 cig = "main"
-most = 1.4  # measured 1.06, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 11.7 ms and 11.0, both on native code. `warmed` is where `run` is (11.7 ms)"
-
-[[gap]]
-side = "run"
-program = "richards"
-cig = "main"
-most = 1.5  # measured 1.13
-cause = "the start of `cig run` against a compiled program's, about 0.15 ms and most of it in the kernel (60 system calls and 55 page faults more: version pins, the keys of the module and of its native code, the runs' history). `warmed` is where `run` is. Both run native code, in 1.1 ms and 1.0; the program was over 2 ms until decision 0013, and the start did not show"
-
-[[gap]]
-side = "run"
-program = "strbuild"
-cig = "main"
-most = 1.4  # measured 1.10
-cause = "the start of `cig run` against a compiled program's: 1.07 ms and 0.98 on a script that runs for 1.0, with nothing in it to compile"
+most = 2.4  # measured 1.91 on aarch64 and 1.88 on x86-64
+cause = "the program carries 6.4 MB of machine code for 598 functions, and each start reads all of it, hashes it and copies it into a sealed memory file, whatever it then does. `help` enters some twenty of them. The bytecode has none to load. What's being done about it: each part is checked when it's first wanted (otmof-ops/cig-script#388)"
 
 [[gap]]
 side = "build"
 program = "nbody"
 stage = "c"
 cig = "main"
-most = 2.0  # measured 1.54
-cause = "a build has no profile: with the one its runs kept (`--profile`) its loop is compiled for what it saw (12 ms), and without it from what can be proven (19 ms). Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-script#339): its program would then depend on the machine's history"
-
-[[gap]]
-side = "build"
-program = "fannkuch"
-stage = "c"
-cig = "main"
-most = 1.4  # measured 1.12; 1.07 on GitHub's arm64 runner
-cause = "a build has no profile, as `nbody`'s has none: 6.6 ms, and 6.0 with the one its runs kept"
-
-[[gap]]
-side = "build"
-program = "closures"
-stage = "c"
-cig = "main"
-most = 2.1  # measured 1.61, and 1.56 on GitHub's arm64 runner
-cause = "a build has no profile, as `nbody`'s has none, and what `closures` calls in its loop is a value, which only a run sees. With the profile its runs kept, the function that makes it and the one it makes are both written into the loop: 26 M cycles, and 43 without (decision 0018, section 7)"
+most = 1.4  # measured 1.08; 1.54 before what a loop reads of its records was read once
+cause = "a build has no profile. With the one its runs kept (`--profile`) its loop is compiled for what it saw, and without it from what can be proven. Whether a plain build takes the profile a script's own runs kept is open (otmof-ops/cig-compile#171): its program would then depend on the machine's history"
 
 [[gap]]
 side = "build"
 program = "dispatch"
-stage = "b"
-cig = "main"
-most = 2.3  # measured 1.77, and 1.72 on GitHub's arm64 runner
-cause = "a build has no profile, as `nbody`'s has none, and every call in `dispatch`'s loop is through a value out of a list. Without having seen which functions those are, machine code gains nothing over the bytecode, and the build says so and stays at stage b: 41 M cycles, and 26 with the profile its runs kept"
-
-[[gap]]
-side = "build"
-program = "spectral"
 arch = "aarch64"
 stage = "c"
 cig = "main"
-most = 2.0  # measured 1.55
-cause = "a build has no profile, as `nbody`'s has none: 20 M cycles, and 15 with the one its runs kept (counted on x86-64)"
-
-[[gap]]
-side = "build"
-program = "spectral"
-arch = "x86_64"
-stage = "c"
-cig = "main"
-most = 1.6  # measured 1.23, and called noisy there; its cause is the row's above
-cause = "a build has no profile, as `nbody`'s has none: 20 M cycles, and 15 with the one its runs kept"
+most = 1.4  # measured 1.11 and 1.08
+cause = "a build has no profile, as `nbody`'s has none, and every call in `dispatch`'s loop is through a value out of a list. It asks each time which function that is, among all that it may be"
 
 # THE RELEASED LEG'S. cig 1.26.0 is the cig before a short script's first run
 # went to the VM. The figures are 2026-12-22's, three runs on the machine

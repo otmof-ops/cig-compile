@@ -71,6 +71,41 @@ The record of an operation is a guess in every body, lean or not: a product of t
 
 **It takes the records of whoever reads the same value too,** and of what is worked out of it (`guess::in_doubt`). `a * 2 + a * 3` met ints until a float came. The first product left. Without this the next build would leave at the second one, and the one after that at the sum: a run and a build for each. A value is told by its way through the registers. Two reads of a field of one name are taken to be alike, and so are two items of one list. Where a value was fetched, from a list, a field or a call, it may have been that one's kind that left. So the product of two items is in doubt with the first of them, and not a build later with the second.
 
+**It takes away what the program's text says, too** (since 2026-12-31). Not every guess comes from a record. `reach.rs` reads in the text which kinds of value lie where, and where that is one kind a body asks for it and leaves with any other. It can't see everything: a value goes under a name that the script works out (`m[k] = "x"`, and `k` is `n`), and the text still says that `m.n` is an int. The body left there. The mark took away a record that wasn't what the body had gone by, the next build read the same text, and after the second one the function had lost for good. Now the text is read with the marks at hand (`marks::Left`, `Reach::of`). What the instruction at a mark reads and gives gets the kinds that the runs have met there by then, and so does all that comes of either, wherever it goes: to another function, into a field, out of a list. Where no record says what came, it may be anything. A function is given up after two builds that lost. So one mark has to be enough for all that follows from it.
+
+The records are asked since the text may have been right all along. The everyday program that multiplies two tables has a mark where it reads a number out of a row: the runs had met floats, and an int came. That was the record's word. The text had said "a number". And which list is read there stays as the text says, since it wasn't in doubt: with any list of the program in the row's place its items could be of any kind. With either of the two left out each product asks what its factors are, and the settled program takes 1.77 times the instructions.
+
+A map whose field was asked at a mark may be any map of the program from there on, wherever it goes. The body may have left since it came from somewhere else than one literal, and would leave at the next field again. What its fields hold is what anybody puts under their names.
+
+**A loop that was left at its head** doesn't want there any more what a turn may fail to find again, which is where the fields of a map lie. A closed point's region is compiled once more if a mark lies in it, records or not, since the next build knows what to take there.
+
+**Some ways out hung on no guess at all.** No record and no text said the thing, so no mark could take it away, and the next build left in the same turn. Each cost a function its machine code from the script's second run on, and what it printed was right:
+
+| the body left for | where it comes in every turn | now |
+|---|---|---|
+| a field that the function reads and writes, of a map whose place for it nobody knew: it had got a key by `m[k] = v` and has no shape any more | a trie whose nodes count, a cache that knows its size, a dictionary with a total | where the text says that such a map may come (`Reach::may_have_no_place`), and with a mark: aside, where the runtime writes the field |
+| `x.len()` of a map, where nobody knew what `x` is | a function that takes whatever has a length | with a mark: aside, where the runtime does it |
+| `if m`, of a map whose block doesn't say how many keys it has | a dictionary of more than 32 keys, a map that has lost its last one | with a mark: the runtime counts them |
+| a literal's first map that got no shape, since there are too many | a program that has made 65,536 shapes | with a mark: the runtime makes that literal's maps |
+| a field of a map that was read as data and that nobody had asked for its shape | records that are read from JSON one by one | the runtime gives it its shape there and then (`otmof-ops/cig-script`'s decision 0031, section 2) |
+
+Code for these is made where somebody has said that it's needed, and not everywhere. Most places never meet such a thing. The first form went aside behind every read of a field that's written, and Havlak's code was 109 KB larger for it (6.7%), CD's 49 KB (5.0%), for maps that never came. With the second and the third row everywhere Havlak would have had 57 KB more. Now neither has 1 KB more.
+
+A program that's compiled once has no next build, and nobody reads a mark. For the first row its text says enough: `o?.name` says that the key may be missing, and `m[k] = v` that the map gets one which its literal hasn't got. Where such a map may go from there is known, too. A leave for the second and the third doesn't count as a guess that failed there: the loop keeps its machine code for all that isn't a map.
+
+**These ways out are left.** No record is behind their questions either, so a build from the next profile has them again. A loop that came to one in every turn would lose its machine code for good. We tried to write such a loop and found none. If one in `tests/runs.tsv` or `tests/loops.txt` ever stays on the bytecode without a reason, look here first:
+
+| the body leaves since | asked in |
+|---|---|
+| the last holder went of something that a register was lent | `holders.rs`: `lend_again`, `give_back` |
+| a variable is shared after all, or a register that should carry a cell has none | `captured.rs`: `gets_variable`, `ask_cell` |
+| a way comes into a loop's head with other kinds than it has, or with another list or map | `joins.rs`: `are_all`, `is_that_one`, `fit` |
+| another function comes than the one that is in place, or what is walked isn't a list | `walks.rs`: `asks_for_its_function`, `asks_for_a_walk` |
+| a map has a function of its own under a method's name, put there under a name that was worked out | `keyed.rs`: `looks_for` |
+| a field that only `?.` had read isn't there, and now somebody asks for it without that (an error follows) | `objects.rs`: `with_a_place`, `with_its_key` |
+
+A trie of 4,000 words, learned six times (`learn` is five lines, and each node says how many words went through it), did 149,180 steps of 807,000 in machine code in each run. Now it does all of them, for 0.80 of the instructions and 0.86 of the cycles, in quick builds of both.
+
 ### 4. What seldom comes is cheaper as a leave
 
 A mark costs a build, and the next body asks in every turn what this one takes for granted. So a run makes a mark of a place only where its leaves cost something: 64 of them, and one for each 10,000 steps of the run (`costs_something` in `otmof-ops/cig-script`'s `src/vm/feedback.rs`; its decision 0008, section 7). The two numbers belong together:
@@ -122,4 +157,6 @@ Without a profile nothing changes: 270 programs that both compilers made are the
 - **What a site says, and until when** (`guess.rs`): each kind of record, each kind of mark, and what is in doubt with what left.
 - **Five kinds of sites that go to and fro between two things** (`tests/steps.rs`): one build loses, the next takes both, and three more runs lose nothing. The marks and the build stay as they are.
 - **The differential suite** lies about fields and methods as well as about operations (`DIFF_PROFILE=lies`), so that a lean body is wrong at every site. And the runs whose machine code comes and goes at any step have it, for every other script, from the record of its first 60 steps alone: what comes later is new.
+- **What a script's own runs come to** (`tests/steps.rs`, since 2026-12-31): the table of steps has only compiled programs, which are made once, and each of them was as fast as ever while records from JSON lost their loop. So every program of that table runs four times in one home, with the compiler asked behind each run, and `tests/runs.tsv` has what the fourth does in machine code. It may do more, and not less. And each of some 300 loops that do one thing (`tests/loops.txt`) has to come to machine code by itself, but for three that raise in every turn and three that the plan leaves. Seventeen of them didn't, before this.
+- **What a mark takes from the text** (`reach.rs`): what is read at the mark and what comes of it, in this function and in the ones it's handed to, and nothing else.
 - **No build is less careful than the last** (`tests/marks.rs`), as before.

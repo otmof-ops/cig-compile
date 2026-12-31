@@ -16,7 +16,7 @@
 //! |---|---|
 //! | a `left` at a pc | no register is held on a guess across that pc, and nothing the runs met there is a guess, nor where the same value is read again ([`guess::in_doubt`]) |
 //! | a `closed` pc, and its records give a guess in that point's region | the region with no guess |
-//! | the same, and no guess there, but records | the region as it is, which takes whatever comes now ("Lean first") |
+//! | the same, and no guess there, but records or a `left` | the region as it is, which takes whatever comes now ("Lean first") |
 //! | the same, and no records either | the region is the interpreter's: no machine code and no resume point there |
 //! | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 //! | `lost` is 3 | no body |
@@ -93,16 +93,88 @@
 //! does: a mark only ever takes a guess or machine code away, and the
 //! interpreter is always right.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use cig_native::profile::{Function, LOST_MOST};
+use cig_native::profile::{Function, Profile, Seen, LOST_MOST};
+use cig_native::tagset::TagSet;
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::Function as BcFunction;
+use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::Flow;
 use crate::guess::{self, Deny, Sites, Web};
 use crate::plan;
 use crate::types::{self as typed, Types};
+
+/// Where machine code has left, in every function of a program, each place by its function and pc,
+/// and what the runs have met at the operations of those functions by now. Somebody had taken
+/// something for granted at such a place, and it wasn't so.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Left {
+    at: BTreeSet<(u32, u32)>,
+    /// An operation's two sets, and a method's receiver as the first.
+    met: BTreeMap<(u32, u32), Met>,
+}
+
+/// The sets of what the runs met on both sides of an operation. Of a method there's the receiver
+/// alone.
+pub(crate) type Met = (TagSet, TagSet);
+
+impl Left {
+    pub(crate) fn of(profile: Option<&Profile>) -> Left {
+        let mut all = Left::default();
+        for of in profile.into_iter().flat_map(|profile| &profile.functions) {
+            if of.left.is_empty() {
+                continue;
+            }
+            let at = of.left.iter().map(|left| (of.index, left.pc));
+            all.at.extend(at);
+            let met = of.sites.iter().filter_map(|site| {
+                let met = met_at(&site.seen)?;
+                Some(((of.index, site.pc), met))
+            });
+            all.met.extend(met);
+        }
+        all
+    }
+
+    pub(crate) fn is_at(&self, func: u32, pc: u32) -> bool {
+        self.at.contains(&(func, pc))
+    }
+
+    /// What the runs met in register `r` where `d` reads it, an instruction of `func`, whose code
+    /// `f` has. `None` where no record says.
+    pub(crate) fn met(
+        &self,
+        func: u32,
+        f: &BcFunction,
+        d: &DecodedInstr,
+        r: u32,
+    ) -> Option<TagSet> {
+        met_in(f, d, *self.met.get(&(func, d.pc))?, r)
+    }
+}
+
+/// What a record says of the kinds of what was there, if it says any.
+pub(crate) fn met_at(seen: &Seen) -> Option<Met> {
+    match seen {
+        Seen::Operands { left, right } => Some((*left, *right)),
+        Seen::Method { receiver } => Some((*receiver, TagSet::NONE)),
+        _ => None,
+    }
+}
+
+/// What `met`, the record of the instruction `d`, says of its register `r`.
+pub(crate) fn met_in(f: &BcFunction, d: &DecodedInstr, met: Met, r: u32) -> Option<TagSet> {
+    let (left, right) = match d.op {
+        Op::CALLM | Op::CALLM_L => (guess::object_register(d, f), None),
+        _ => guess::operand_registers(d),
+    };
+    let its = [(left, met.0), (right, met.1)];
+    let its = its.into_iter().filter(|(of, _)| *of == Some(r));
+    let met = its.fold(TagSet::NONE, |all, (_, met)| all.join(met));
+    Some(met).filter(|met| *met != TagSet::NONE)
+}
 
 /// The losing builds after which a function is compiled with no guess,
 /// and every closed region of it is the interpreter's.
@@ -338,8 +410,10 @@ pub(crate) fn narrowed(
                     .iter()
                     .flatten()
                     .any(|d| (from..to).contains(&d.pc) && guessed_at(d));
-            // The body that lost there may have been lean. The records were narrower then.
-            let lean = !bare && sites.has_any(from, to);
+            // The body that lost there may have been lean. The records were narrower then. And
+            // where it left somewhere in there, this one knows what it has to take there.
+            let is_told = marks.left.range(from..to).next().is_some();
+            let lean = !bare && (is_told || sites.has_any(from, to));
             let interp = !guess && !lean;
             let run = pcs(flow, from, to);
             said.push(match (interp, bare) {
