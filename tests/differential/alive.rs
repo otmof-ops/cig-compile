@@ -48,6 +48,7 @@ pub(super) const LONGER: i64 = 16;
 /// So every other one of these programs runs with a look at all of them at each function that is
 /// made (`CIG_LOOKS`, which a build that counts knows). Nothing waits then, and [`LONGER`] is what
 /// there may be, as for any other script. The rest run as they ship, and [`Pace::waits`] is.
+/// The script of the corpus that's about a look at the wrong moment has one at each function, too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pace {
     /// Any other script.
@@ -60,6 +61,9 @@ pub(super) enum Pace {
 
 impl Pace {
     pub(super) fn of(script: &str) -> Pace {
+        if script.ends_with("walk/what-hangs-on-what-holds-itself.cig") {
+            return Pace::Always;
+        }
         let seed = script.strip_prefix("rings-random/");
         match seed.map(|seed| seed.ends_with(['0', '2', '4', '6', '8'])) {
             None => Pace::Any,

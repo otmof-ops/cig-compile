@@ -121,6 +121,8 @@ pub(super) enum By {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Reg {
     pub(super) what: What,
+    /// The value as it was before somebody saw that it's null.
+    pub(super) null_of: Option<What>,
     /// Its place in the frame has this value, and holds it if it owns memory.
     /// Where it has not, the value is lent.
     pub(super) stored: bool,
@@ -143,6 +145,11 @@ pub(super) struct Reg {
     /// reads it. If this isn't so the place may own something all the same: a run may have
     /// come in from the bytecode, which left it there.
     pub(super) waits: bool,
+    /// It was written over on the way here, and what it had is still in its place, as far as
+    /// anybody can say. Where that way comes to one on which it wasn't, it goes: nobody knows when
+    /// the place will be used again. (Of a loop's head: every turn writes it, and what one has put
+    /// there waits for the next.)
+    pub(super) is_late: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
@@ -237,6 +244,7 @@ impl Reg {
                     false => Kinds::ANY,
                 },
                 waits: self.has_older(),
+                is_late: false,
                 ..Reg::LEFT
             },
             false => Reg::DEAD,
@@ -261,6 +269,7 @@ impl Reg {
     pub(super) const fn found(likely: Kinds) -> Reg {
         Reg {
             what: What::Unseen,
+            null_of: None,
             stored: true,
             owns: true,
             likely,
@@ -268,6 +277,7 @@ impl Reg {
             from: None,
             older: None,
             waits: false,
+            is_late: false,
             counted: false,
             is_new: false,
         }
@@ -275,6 +285,7 @@ impl Reg {
 
     pub(super) const NULL: Reg = Reg {
         what: What::Null,
+        null_of: None,
         stored: false,
         owns: false,
         likely: Kinds::NULL,
@@ -282,6 +293,7 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
@@ -290,6 +302,7 @@ impl Reg {
     /// each such register where a block begins, and with all above a call that is made.
     pub(super) const DEAD: Reg = Reg {
         what: What::Dead,
+        null_of: None,
         stored: true,
         owns: false,
         likely: Kinds::ANY,
@@ -297,6 +310,7 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
@@ -432,6 +446,18 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// What was reckoned of ints since ways came together.
     pub(super) sums: Vec<Sum>,
+    /// Values that lie in one place more than they have holders for: one was stored somewhere, and
+    /// the place where it lay gets something else in a moment. That one's holder is the new one's
+    /// then ([`Walk::moves_in`]).
+    pub(super) unheld: Vec<What>,
+    /// The registers that have a holder of their value in their own place, as far as anybody is
+    /// told, though it isn't written there yet: nothing that owns memory lies there.
+    pub(super) unwritten: Vec<u32>,
+    /// Bools that were asked on the way here, each with the answer.
+    pub(super) truths: Vec<(Value, bool)>,
+    /// Values that were held against a character of the program's, each with the byte that it is
+    /// itself, or [`NO_BYTE`] where it is no text of one byte.
+    pub(super) bytes: Vec<(What, Value)>,
     /// Indexes that name an item for certain, each with how many of them there are.
     pub(super) inside: Vec<(Value, Value)>,
     /// In a loop that counts: where its index stops ([`Most`]).
@@ -443,9 +469,10 @@ pub(super) struct Picture {
     /// contradicts whoever took it so. The way ends behind the instruction, and nothing
     /// that is made elsewhere rests on it.
     pub(super) is_over: bool,
-    /// Another body called the function, on every way here. So nobody has to ask who
-    /// entered it where it returns.
-    pub(super) called: bool,
+    /// The context says that the body's record is the innermost ([`Walk::is_innermost`]),
+    /// whichever way one came here. A head knows that, and so does the runtime's way in. What
+    /// one way has said in a block of its own is no reason: another way may lead past that.
+    pub(super) innermost: bool,
 }
 
 impl Picture {
@@ -483,8 +510,13 @@ impl Picture {
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
+        // Several ways may leave by one.
+        let innermost = false;
         if audits {
-            return self.clone();
+            return Picture {
+                innermost,
+                ..self.clone()
+            };
         }
         Picture {
             regs: self.regs.clone(),
@@ -496,11 +528,15 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
+            unheld: self.unheld.clone(),
+            unwritten: self.unwritten.clone(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
             most: None,
             ahead: self.ahead,
             is_over: self.is_over,
-            called: self.called,
+            innermost,
         }
     }
 
@@ -623,6 +659,8 @@ pub(super) struct Ahead {
     /// Where the list has no such item the second version goes on: the item is read right behind
     /// the head, whoever comes there, and no run says that it's always one of the list's.
     pub(super) or_second: bool,
+    /// Where the list has no such item the body leaves, and the runtime counts that.
+    pub(super) counts: bool,
 }
 
 /// Where a loop that counts stops: at its limit, or at the length of a list that every turn reads
@@ -686,8 +724,17 @@ pub(super) struct Head {
     /// The registers whose places the head takes for empty ones though a turn may leave
     /// something there, each way in having emptied them.
     pub(super) empty: BTreeSet<u32>,
-    /// As [`Picture::called`].
-    pub(super) called: bool,
+    /// Values that a register has on every way, though not each way asked what it is, and the
+    /// register. Where a field or an item is known to hold one of them, it holds what the
+    /// register's variable has.
+    pub(super) shared: Vec<(What, u32)>,
+    /// As [`Picture::unwritten`], if it's so on every way.
+    pub(super) unwritten: Vec<u32>,
+    /// As [`Picture::truths`] and [`Picture::bytes`], if all of them say so.
+    pub(super) truths: Vec<(Value, bool)>,
+    pub(super) bytes: Vec<(What, Value)>,
+    /// Whoever comes here has seen to it that the context says so ([`Picture::innermost`]).
+    pub(super) innermost: bool,
 }
 
 /// A place where the body leaves.

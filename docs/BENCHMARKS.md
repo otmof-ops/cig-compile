@@ -65,7 +65,7 @@ Every report names the references it ran: each of Python, Node and Rust with its
 
 ### Allocation counts: `--alloc`
 
-`cargo build --release --bin cig-runtime --features alloc-count` makes a bench-only runtime whose global allocator counts every allocation and the bytes asked for (a `realloc` counts as one allocation of its new size), and writes the two numbers to `CIG_ALLOC_FILE` as the process exits. `cigcompile bench --alloc <that runtime>` runs each benchmark once interpreted under it, checks the output is still right, and adds an `allocs` column and an `allocs` object (`count`, `bytes`) to `--json`. The count does not vary from run to run, so one run is enough, and it is the number the memory gate trusts. A release build of the runtime has no counter.
+`cargo build --release --bin cig-runtime --features alloc-count` makes a bench-only runtime whose global allocator counts every allocation, the bytes asked for (a `realloc` counts as one allocation of its new size), and the most of those that were in use at one time, and writes the three numbers to `CIG_ALLOC_FILE` as the process exits. `cigcompile bench --alloc <that runtime>` runs each benchmark once interpreted and once compiled under it, checks the output is still right, and adds an `allocs` column (the interpreted one's count) and, for each side, an `allocs` object (`count`, `bytes`, `most`) to `--json`. The counts do not vary from run to run, so one run is enough, and they are the numbers the memory gate trusts. Where no benchmark leaves a count, `bench` says so and exits `1`: a column of dashes looks like one that was looked at. A release build of the runtime has no counter.
 
 ### The 1x and 5x pass: compute time apart from start-up
 

@@ -1,0 +1,67 @@
+# A guess that fails in one turn of eight. Machine code goes on in the others, so no way into it is
+# lost, and each failure costs a way out and one back in. The next build has to know what comes at
+# that place, or it fails there in every run. All of it goes under a name that the script works out,
+# so the text doesn't say that it may come.
+stick m = {n: 1, l: [1, 2, 3], o: {n: 1, a: 2}}
+stick names = ["n", "l", "o"]
+
+# A field that is an int as far as the text says is a text.
+pull of_a_field(n) {
+  roll s = 0
+  for i in 0..n {
+    if i % 8 == 7 { m[names[0]] = "x" }
+    stick v = m.n
+    if v == "x" { m.n = 1 } else { s += v }
+  }
+  snuff s
+}
+
+# An item of a list that only ints are put into, as far as the text says.
+pull of_a_list(n) {
+  roll s = 0
+  for i in 0..n {
+    if i % 8 == 7 { m[names[1]] = [1, "x", 3] }
+    for x in m.l { if x == "x" { s += 1 } else { s += x } }
+    if i % 8 == 7 { m.l = [1, 2, 3] }
+  }
+  snuff s
+}
+
+# A map that is another literal's, where ways come together and one of them knows its field.
+pull of_a_map(n) {
+  roll s = 0
+  for i in 0..n {
+    if i % 8 == 7 { m[names[2]] = {a: 2, n: 1} }
+    stick x = m.o
+    if i % 2 == 0 { s += x.n }
+    s += x.n + x.a
+    if i % 8 == 7 { m.o = {n: 1, a: 2} }
+  }
+  snuff s
+}
+
+# The same inside of a function that goes in place of its call: what failed there is known here.
+pull all_of(x, even) {
+  roll s = 0
+  if even { s += x.n }
+  snuff s + x.n + x.a
+}
+pull of_a_function(n) {
+  roll s = 0
+  for i in 0..n {
+    if i % 8 == 7 { m[names[2]] = {a: 2, n: 1} }
+    s += all_of(m.o, i % 2 == 0)
+    if i % 8 == 7 { m.o = {n: 1, a: 2} }
+  }
+  snuff s
+}
+# A length: of a text or a list, and now and then of a map. That's not what a guess was wrong about, but the
+# function around has to say it all the same, or the next build leaves there again.
+stick kinds = ["ab", [1, 2, 3], "c", [4], "de", [5, 6], "f", {a: 1, b: 2}]
+pull how_long(x) { snuff x.len() }
+pull of_a_length(n) {
+  roll s = 0
+  for i in 0..n { s += how_long(kinds[i % 8]) }
+  snuff s
+}
+exhale of_a_field(40000), of_a_list(12000), of_a_map(30000), of_a_function(30000), of_a_length(40000)

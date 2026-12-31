@@ -90,6 +90,15 @@ impl Walk<'_> {
         }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        if !self.picture.unheld.is_empty() || !self.picture.unwritten.is_empty() {
+            let has = |r: u32| self.picture.regs[r as usize].what;
+            if !self.lets_nothing_go(d, &has) {
+                self.count_the_unheld(b);
+                if d.op != Op::RET {
+                    self.write_the_unwritten(b, &[]);
+                }
+            }
+        }
         if let Some(one) = self.g.one {
             // A way aside gives the call in place what it was lent, and comes back. What
             // is known to lie there goes before that.
@@ -115,16 +124,6 @@ impl Walk<'_> {
         for (r, seen) in self.g.seen(d) {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
-        }
-        // Machine code left here: one of these wasn't what somebody had taken it for. It may be
-        // what the runs have met here by now, or anything where no record says.
-        if self.g.sites.is_left(pc) {
-            let met = self.g.sites.met_where_left(pc);
-            for r in typed::reads(d, self.g.f) {
-                let met = met.and_then(|met| crate::marks::met_in(self.g.f, d, met, r));
-                let reg = &mut self.picture.regs[r as usize];
-                reg.likely = met.map_or(Kinds::ANY, |met| reg.likely.or(kinds_in(met)));
-            }
         }
         if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
             self.makes_way_in_place(b, pc, to);
@@ -168,6 +167,7 @@ impl Walk<'_> {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
                 self.set(b, next, d.a, of.what, of.likely);
+                self.picture.regs[d.a as usize].null_of = of.null_of;
                 self.is_lent(
                     d.a,
                     match of.stored {
@@ -176,6 +176,7 @@ impl Walk<'_> {
                     },
                     of.root(),
                 );
+                self.goes_along(next, d.b_u, d.a);
             }
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
                 self.arithmetic(b, d, Of::Reg(d.b_u), Of::Reg(d.c))?;
@@ -257,6 +258,10 @@ impl Walk<'_> {
             }
             Op::TEST if self.g.one.is_some_and(|one| one.asks_for(pc).is_some()) => {
                 self.ask(b, d)?;
+            }
+            Op::TEST | Op::TESTN if self.is_told(d.a).is_some() => {
+                let jumps = self.is_told(d.a) == Some(d.op == Op::TEST);
+                self.go(b, if jumps { target()? } else { next })?;
             }
             Op::TEST | Op::TESTN => match self.truth(b, pc, d.a)? {
                 Some(yes) => match d.op {
@@ -612,29 +617,30 @@ impl Walk<'_> {
         })
     }
 
+    /// The function returns: whoever called it gets the result, and the call is over. Where no
+    /// body can call it, its frame is more than its registers, and the VM returns from it.
     pub(super) fn returns(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        let pc = d.pc;
+        if self.g.door.is_none() {
+            self.leave(b, d.pc);
+            return Ok(());
+        }
         self.look_if_unseen(b, d.a)?;
         let what = self.what(d.a)?;
-        if !self.picture.called {
-            let by_the_vm = IntCC::SignedGreaterThanOrEqual;
-            let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
-            self.hand_over_if(b, by_the_vm, pc);
-        }
-        // The result is counted for the caller, or moves out of its place here.
-        if self.picture.regs[d.a as usize].stored && what.may_own() {
-            self.is_empty_now(b, d.a);
-            self.picture.regs[d.a as usize] = Reg::DEAD;
-        } else {
-            self.count(b, what);
+        self.count_the_unheld(b);
+        // The result is counted for the caller, or moves out of the place that has it here. Nobody
+        // reads any register behind this.
+        match self.lender(d.a, what, |_| false) {
+            Some(r) => {
+                self.gives_it_away(b, r);
+                self.picture.regs[r as usize] = Reg::DEAD;
+            }
+            None => self.count(b, what),
         }
         self.leaves_nothing(b);
-        let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));
-        let left = b.use_var(self.steps);
-        b.ins().store(left, ctx, CTX_STEPS_LEFT);
         let (tag, bits) = self.parts(b, what);
         let tag = what.tag().map_or(Tag::Is(tag), Tag::Known);
-        Door::is_over(b, ctx, frame, (tag, bits));
+        let common = [self.ctx, self.steps].map(|var| b.use_var(var));
+        Door::is_over(b, common.into(), (tag, bits));
         self.filled = true;
         Ok(())
     }

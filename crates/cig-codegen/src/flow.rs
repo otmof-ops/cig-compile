@@ -19,8 +19,8 @@
 //! - `jmp`, `loop`: the jump target only.
 //! - `test`, `testn`, `testset`, `eqj`, `nej`, `ltj`, `lej`, `forprep`,
 //!   `forloop`, `iternext`: fall-through and the jump target.
-//! - `try.leave 0`: fall-through, and the `finally_pc` of every open handler
-//!   whose body range contains the instruction, over-approximating a
+//! - `try.leave 0`: fall-through, and the `finally_pc` it leads into, from its
+//!   `try` or from the catch of that, over-approximating a
 //!   pending finally's resumption (see "Handlers" below). Nothing at the end of a
 //!   `finally` that only errors come into, which raises its error again
 //!   ([`Flow::only_raises`]). In a function that is quiet: that, or fall-through alone.
@@ -87,7 +87,7 @@ use cigscript::cig_bytecode::Quiet;
 use crate::body::Entered;
 use crate::calls::Small;
 use crate::entries::Entry;
-use crate::finally::finallys;
+use crate::finally::{finallys, Finallys};
 use crate::names::{self, Names};
 use crate::plan::Weight;
 use crate::splice::Captured;
@@ -445,11 +445,19 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         captured: Vec::new(),
         names: Names::default(),
     };
-    // An error that waits at the end of a `finally` goes on from there, and if nobody else
-    // comes into it, nobody goes on behind it.
     if flow.goes_on_unseen() {
-        let ends = finallys(&code, &flow).map(|all| all.ends);
-        for (pc, (_, behind)) in ends.into_iter().flatten() {
+        let all = finallys(&code, &flow);
+        // A catch leads into the `finally` as its `try` does, and stands outside of what the
+        // handler guards, which is all that [`successors`] sees.
+        for (from, to) in into_finallys(&code, &flow, all.as_ref()) {
+            let ways = flow.succs.entry(from).or_default();
+            if !ways.contains(&to) {
+                ways.push(to);
+            }
+        }
+        // An error that waits at the end of a `finally` goes on from there, and if nobody else
+        // comes into it, nobody goes on behind it.
+        for (pc, (_, behind)) in all.into_iter().flat_map(|all| all.ends) {
             if behind.is_empty() {
                 flow.raised_again.insert(pc);
                 flow.succs.insert(pc, Vec::new());
@@ -460,6 +468,27 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
     // again in it.
     flow.names = names::names(f, &code, &flow);
     Ok(flow)
+}
+
+/// Each `try.leave` that leads into a `finally`, with where that begins. Where nobody can say which
+/// `try` one belongs to (the lowering writes no such function), it may be any.
+fn into_finallys(
+    code: &[Option<DecodedInstr>],
+    flow: &Flow,
+    all: Option<&Finallys>,
+) -> Vec<(u32, u32)> {
+    if let Some(all) = all {
+        let into = all.into.iter();
+        return into
+            .map(|(pc, (which, _))| (*pc, all.all[*which]))
+            .collect();
+    }
+    let begins = flow.handler_entries.iter().map(|h| h.finally_pc);
+    let begins: Vec<u32> = begins.filter(|pc| *pc != RESERVED_U32).collect();
+    let leaves = code.iter().flatten();
+    let leaves = leaves.filter(|d| d.op == Op::TRY_LEAVE && d.a == 0);
+    let each = leaves.flat_map(|d| begins.iter().map(|to| (d.pc, *to)));
+    each.collect()
 }
 
 /// [`Flow::only_raises`], in a function that is as `quiet` says.
@@ -517,6 +546,13 @@ fn shares(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
         }
     }
     shares
+}
+
+/// Whether function `f`, whose instructions are `code`, has a `finally` that goes on where none of
+/// [`Flow::succs`] says ([`Flow::goes_on_unseen`]): for whoever has no flow of it.
+pub(crate) fn goes_on_unseen(f: &Function, code: &[Option<DecodedInstr>]) -> bool {
+    let has_a_finally = f.handlers.iter().any(|h| h.finally_pc != RESERVED_U32);
+    has_a_finally && Quiet::of(f, code).is_none()
 }
 
 /// The pcs an instruction can go on to.

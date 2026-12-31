@@ -1,0 +1,45 @@
+# A map that has a function under a builtin's name, by a key that nobody can read from the text. It
+# keeps the function it's given, and that shares a variable. Machine code has such a variable without
+# its cell where only lists have a `map` in the program (cig-compile's decision 0058, point 5).
+stick kept = []
+pull own(f) {
+  kept.push(f)
+  snuff f(1)
+}
+pull named(k, n) {
+  stick o = {n: n}
+  o[k] = own
+  snuff o
+}
+pull work(o, times) {
+  roll n = 0
+  roll seen = []
+  for i in 0..times {
+    stick r = o.map(pack(x) {
+      n += x
+      snuff n
+    })
+    seen.push(r)
+    n += 10
+  }
+  # Each function that was kept has the variable as it is now
+  for f in kept { seen.push(f(100)) }
+  snuff [n, seen]
+}
+stick lists = work([1, 2, 3], 3)
+exhale lists
+stick key = "m" + str(args.len()).replace("0", "ap")
+exhale key
+stick o = named(key, 1)
+exhale work(o, 3)
+exhale kept.len()
+while kept.len() > 0 { kept.pop() }
+stick p = json.parse("{\"map\": 1, \"n\": 2}")
+p["map"] = own
+exhale work(p, 2)
+while kept.len() > 0 { kept.pop() }
+for t in 0..300 {
+  work([1, 2, t], 3)
+}
+stick q = named(key, 2)
+exhale work(q, 4)
