@@ -48,10 +48,12 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `results/seldom-calls-2026-12-24.tsv` | 43 programs and statements before and after a body's seldom calls kept the machine's registers (decision 0014), in millions |
 | `results/micro-2026-12-27-before.tsv`, `micro-2026-12-27.tsv`, `micro-as-built-2026-12-27.tsv` | the micro programs before machine code called machine code and with it, every instruction that has machine code as machine code, and as a build makes them |
 | `results/compute-2026-12-27-before.tsv`, `compute-2026-12-27-after.tsv`, `awfy-2026-12-27.tsv`, `systems-2026-12-27.tsv` | the 25 compute programs, twelve of Are We Fast Yet in CigScript (cig-script's `bench/field`) and the seventeen of cigar-script's `bench/systems`, before and after, in millions of instructions and cycles |
+| `results/micro-every-2026-12-31.tsv` | the statements that a profile tells the plan of, on interface 18, whose machine code compares texts and looks for keys by itself |
 | `choices.py` | does the plan choose right? Each loop of a file such as `tests/loops.txt` with the machine code the plan gives it, with all of it and with none, in cycles and instructions a turn |
 | `making.txt`, `results/making-2026-12-29.tsv` | loops that make a list or a map of so many values in each turn, and their rows |
 | `raising.txt`, `results/raising-2026-12-30.tsv` | loops that raise in each turn, in one of ten or in none, and their rows |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
+| `results/first-builds-2026-12-30.tsv` | what a script's first build costs and what the next run gains, before and after a function without a sample was counted by its callers' samples: 38 programs, stopped after 600,000 and after 2,560,000 steps; user instructions, bodies and bytes |
 
 ## Run it
 
@@ -842,3 +844,25 @@ A `try` weighs nothing since cig-script's decision 0038, so a loop with one in i
 - **The margin was set by the two programs that save twice what is predicted.** It is there for savings that do not come. Of 15 programs that save 3% of their run nine in ten are predicted at 1.187 times the count or less: `E` is 0.19.
 - **What that changes:** `richards` pays from 14 runs, where it was 18, and is compiled. Nothing else in the set moves. cigo's two hook commands, which are predicted to save 7 and 11 million and lose 10 and 19 (11% of their run, with the access forms too), pay from 1,010 and 617 runs and stay refused by what their compile costs.
 - **A bucket read at its middle was tried and not taken.** A bucket holds a power of two of samples, and its lower edge is 0.70 of the exact count at the median over 28 loops; its middle, `(3 x 2^k - 1) / 2`, is 0.95, with 0.24 for the error's 90th percentile where the edge has 0.36. But the saving a turn is as much too high as the edge is too low: read at the middle, the predictions go from 0.88 of the count to 1.23 (geometric mean) and the 90th percentile of their error from 0.45 to 0.59. `richards` does not move at all: its loops take one sample each. Both have to be set right together.
+
+## Measured on 2026-12-31: what a profile tells of a site
+
+`told` in the plan says what an instruction costs whose operands a profile names and no inline form covers: left to the VM, and as machine code. Its figures were those of 27 December. Since then machine code puts two texts in order by itself, and for a key it asks the runtime once where the value lies (cig-script's interface 18). So a loop that sets a key had a figure of 76 against 73 and was left to the bytecode, where a program built without a profile has it as machine code. `maps` of `bench/compute` ran 56% of its steps in machine code under `cig run`, whatever its runs had recorded, and a compiled program took 0.88 of the time on GitHub's x86-64 machine.
+
+The same kit, on the runtime and the compiler as they ship at interface 18, 5 runs, one performance core. A unit is a fifteenth of a plain instruction in the interpreter, which takes 37.6 machine instructions; as machine code it takes 2.7.
+
+| figure | left, native before | machine instructions a turn, both ways | left, native now | from |
+|---|---:|---:|---:|---|
+| told StrEq | 25, 11 | 119.0, 8.0 | 32, 2 | str-eq |
+| told StrOrd | 25, 35 | 102.1, 7.1 | 26, 2 | str-lt |
+| told StrAdd | 86, 143 | 332.1, 556.1 | 117, 221 | str-add |
+| told ListAdd | 258, 329 | 615.8, 854.9 | 231, 340 | list-add |
+| told KeyGet | 44, 90 | 175.0, 131.1 | 55, 51 | map-get |
+| told KeySet | 73, 76 | 393.1, 135.1 | 142, 53 | map-set |
+| told MapMethod | 129, 143 | 516.1, 235.1 | 110, 90 | has, less constant and move |
+
+`StrByte` and `StrGrow` stay: they were measured with the code that they have now.
+
+**What it changes.** Of 48 programs (21 of `bench/compute`, twelve of Are We Fast Yet, ten everyday ones and the five of cig-script's first runs) 46 get the same machine code for the same question, byte for byte. `maps` has its first loop as machine code as well, and runs all of its steps there. `page` takes 0.98 of the cycles.
+
+**And one figure for cig:** the interpreter takes 393 instructions to set a key that a small map has, where it took 231 on 27 December. That's the interpreter's own loss, and not the plan's.

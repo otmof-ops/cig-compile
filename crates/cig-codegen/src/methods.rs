@@ -67,26 +67,39 @@ type Takes = (usize, Option<usize>);
 
 /// Whether a text, a list or a map has a method under this name that takes so many arguments.
 fn is_the_runtimes(name: &str, args: usize) -> bool {
-    static NAMES: OnceLock<BTreeMap<&'static str, Vec<Takes>>> = OnceLock::new();
+    takes_so_many(name, args).next().is_some()
+}
+
+/// [`is_the_runtimes`] of a map alone: it has a `len` and a `get`, but no `sum` and no `join`.
+pub(crate) fn a_map_has(name: &str, args: usize) -> bool {
+    takes_so_many(name, args).any(|of_a_map| of_a_map)
+}
+
+/// The runtime's methods under this name that take so many arguments: whether each is a map's.
+fn takes_so_many(name: &str, args: usize) -> impl Iterator<Item = bool> {
+    static NAMES: OnceLock<BTreeMap<&'static str, Vec<(bool, Takes)>>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let each = [
             Value::str(""),
             Value::list(Vec::new()),
             Value::map(Default::default()),
         ];
-        let mut all: BTreeMap<&'static str, Vec<Takes>> = BTreeMap::new();
+        let mut all: BTreeMap<&'static str, Vec<(bool, Takes)>> = BTreeMap::new();
         for of in &each {
+            let of_a_map = matches!(of, Value::Map(_));
             for name in cigscript::stdlib::method_names(of) {
                 let method = cigscript::stdlib::method(of, name);
-                let takes = method.map(|method| (method.min_args, method.max_args));
+                let takes = method.map(|method| (of_a_map, (method.min_args, method.max_args)));
                 all.entry(name).or_default().extend(takes);
             }
         }
         all
     });
+    let takes = move |(_, (least, most)): &&(bool, Takes)| {
+        args + 1 >= *least && most.is_none_or(|most| args < most)
+    };
     let all = names.get(name).into_iter().flatten();
-    all.copied()
-        .any(|(least, most)| args + 1 >= least && most.is_none_or(|most| args < most))
+    all.filter(takes).map(|(of_a_map, _)| *of_a_map)
 }
 
 #[cfg(test)]
@@ -118,6 +131,24 @@ mod tests {
                     "{name} {args}"
                 );
             }
+        }
+    }
+
+    /// Which of them a map has: under another name, or with another number of arguments, only
+    /// a function of its own can be meant.
+    #[test]
+    fn a_map_has_some_of_them() {
+        for (name, args) in [("len", 0), ("get", 1), ("get", 2), ("has", 1), ("keys", 0)] {
+            assert!(a_map_has(name, args), "{name} {args}");
+        }
+        for (name, args) in [
+            ("sum", 0),
+            ("join", 1),
+            ("max", 0),
+            ("upper", 0),
+            ("len", 1),
+        ] {
+            assert!(!a_map_has(name, args), "{name} {args}");
         }
     }
 }

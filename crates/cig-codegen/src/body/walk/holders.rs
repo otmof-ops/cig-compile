@@ -123,6 +123,25 @@ impl Walk<'_> {
         }
     }
 
+    /// The runtime is about to change a list or a map, and may let go of whatever lies in one,
+    /// and of what hangs on that. Whoever is lent something from there holds it from here on, if
+    /// it's read from `next` on or is one of `given`, which the runtime has meanwhile. The
+    /// bytecode goes on at `at` if the body has to leave.
+    pub(super) fn hold_what_may_go(
+        &mut self,
+        b: &mut Builder,
+        (at, next): (u32, u32),
+        given: impl Iterator<Item = u32>,
+    ) {
+        let mut due = self.all_lent(next);
+        let is_lent = |r: &u32| !self.picture.regs[*r as usize].counted;
+        due.extend(given.filter(is_lent));
+        due.sort_unstable();
+        due.dedup();
+        due.retain(|r| self.picture.regs[*r as usize].may_lose_it());
+        self.hold(b, at, due);
+    }
+
     /// Whether what register `r` is lent may go with what lies in a place like `by`, of
     /// whatever list or map: the way to it leads through such a one, or nobody knows all of
     /// that way. What a register's place has, or what is lent for good, goes with nothing.
@@ -160,23 +179,6 @@ impl Walk<'_> {
             _ => false,
         };
         hangs || reg.by == by || reg.by == By::Nobody
-    }
-
-    /// The runtime may run the instruction that goes on at `next`, and then nothing lies in
-    /// the places from `above` on any more. What a function in place left there for its
-    /// caller has another holder from here on.
-    pub(super) fn hold_what_lies_above(
-        &mut self,
-        b: &mut Builder,
-        (at, next): (u32, u32),
-        above: u32,
-    ) {
-        let lies = |r: &u32| {
-            let by = self.picture.regs[*r as usize].by;
-            matches!(by, By::Place(of) if of >= above)
-        };
-        let due = self.all_lent(next).into_iter().filter(lies).collect();
-        self.hold(b, at, due);
     }
 
     /// The registers that are lent what they have, and are read from `next` on. One that is
@@ -227,7 +229,6 @@ impl Walk<'_> {
                     self.owned_or_nothing(b, owns, bits)
                 } else {
                     let (aside, on) = (b.create_block(), b.create_block());
-                    b.set_cold_block(aside);
                     b.ins().brif(owns, aside, on);
                     b.switch_to_block(aside);
                     one_more(b, bits);
@@ -547,8 +548,6 @@ impl Walk<'_> {
                     _ => b.ins().load(types::I8, frame, Self::slot(r) + TAG),
                 };
                 let owns = Self::owns(b, tag);
-                b.set_cold_block(has);
-                b.set_cold_block(others);
                 b.ins().brif(owns, has, on);
                 b.switch_to_block(has);
                 match known {
@@ -583,6 +582,25 @@ impl Walk<'_> {
     /// own what a run left there seldom does, and asking each at each call takes time.
     pub(super) fn makes_way(&mut self, b: &mut Builder, d: &DecodedInstr, below: u32) {
         let reads_it = typed::reads(d, self.g.f).contains(&d.a);
+        self.makes_way_at(b, d.pc, (Some(d), d.a, reads_it), below);
+    }
+
+    /// The same where a function with a loop begins in the place of its call, whose result goes
+    /// into `R(below)`: it may make something as large, too.
+    pub(super) fn makes_way_in_place(&mut self, b: &mut Builder, pc: u32, below: u32) {
+        let reads_it = self.is_live(pc, below);
+        self.makes_way_at(b, pc, (None, below, reads_it), below);
+    }
+
+    /// In front of `pc`, where the call `d` is, if it's one. The result goes to `a`, which the
+    /// call reads or not.
+    fn makes_way_at(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (d, a, reads_it): (Option<&DecodedInstr>, u32, bool),
+        below: u32,
+    ) {
         for r in 0..below.saturating_add(1).min(self.g.flow.reg_count) {
             let reg = self.picture.regs[r as usize];
             if reg.counted || !reg.has_something() {
@@ -590,16 +608,17 @@ impl Walk<'_> {
             }
             // What a register had that nobody has written over is there for the bytecode too.
             let is_older = reg.has_older();
-            if r == d.a && !reads_it || is_older && !self.is_live(d.pc, r) {
-                self.goes_from(b, d.pc, r, self.is_made(r));
+            let is_lent = |w: &Self| d.is_some_and(|d| w.is_lent_for(d, &reg, below));
+            if r == a && !reads_it || is_older && !self.is_live(pc, r) {
+                self.goes_from(b, pc, r, self.is_made(r));
                 self.picture.regs[r as usize] = Reg::DEAD;
-            } else if is_older && reg.by != By::Place(r) && self.is_lent_for(d, &reg, below) {
-                self.goes_from(b, d.pc, r, false);
+            } else if is_older && reg.by != By::Place(r) && is_lent(self) {
+                self.goes_from(b, pc, r, false);
                 self.picture.regs[r as usize].older = None;
             } else if is_older {
                 // What lies there may as well be the register's own value, and nobody else
                 // have it, whoever was said to lend it.
-                self.store(b, d.pc, r);
+                self.store(b, pc, r);
             }
         }
     }
