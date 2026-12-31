@@ -1,0 +1,205 @@
+# `if not m.has(k) { m[k] = [] }`, and behind it `m[k]` again: the place of `k` is known on both ways, from the question
+# on the one and from the writing on the other. That has to hold for the same map and the same key alone. The key may be
+# a field of the very map that is written, the map may be another one by then, or the key gone.
+
+pull either(c, a, b) {
+  if c { snuff a }
+  snuff b
+}
+
+# By a name, by a field, and by a field of a field.
+pull grouped(all, top) {
+  stick by_name = {}
+  stick by_field = {}
+  top.of = {}
+  for x in all {
+    stick who = x.who
+    if not by_name.has(who) { by_name[who] = [] }
+    by_name[who].push(x.n)
+    if not by_field.has(x.who) { by_field[x.who] = [] }
+    by_field[x.who].push(x.n)
+    if not top.of.has(x.who) { top.of[x.who] = [] }
+    top.of[x.who].push(x.n)
+  }
+  if by_name != by_field or by_name != top.of { exhale "not the same" }
+  snuff by_name
+}
+stick all = []
+for i in 0..400 { all.push({who: "w${i * i % 37}", n: i}) }
+stick groups = grouped(all, {of: null})
+exhale groups.len(), groups["w1"].slice(0, 6), groups["w0"].sum()
+# Every key is new, and the map grows from its block to a table.
+stick new = []
+for i in 0..300 { new.push({who: "key ${i}", n: i}) }
+exhale grouped(new, {of: 1}).len()
+
+# The map that is written has the field that says the key: under that key may be the field itself.
+pull itself(m, o, v) {
+  roll said = []
+  for i in 0..3 {
+    m[o.k] = v
+    said.push(o.k)
+    if m.has(o.k) { said.push(m[o.k]) } else { m[o.k] = i }
+    said.push(m[o.k])
+    o.n = o.n + 1
+    said.push(o.n)
+  }
+  snuff [said, m.len(), o]
+}
+for i in 0..40 {
+  stick one = {k: "k", n: 0}
+  stick two = {k: "n", n: 0}
+  stick three = {k: "new", n: 0}
+  stick four = {k: "k", n: 0}
+  roll said = []
+  try { said.push(itself(one, one, "other")) } ashtray e { said.push(e.message) }
+  try { said.push(itself(two, two, 5)) } ashtray e { said.push(e.message) }
+  try { said.push(itself(three, three, "n")) } ashtray e { said.push(e.message) }
+  try { said.push(itself({a: 1}, four, "x")) } ashtray e { said.push(e.message) }
+  if i % 13 == 0 { exhale said }
+}
+
+# It gets a key in every turn, so what lies in it moves: written, read and asked for behind that.
+pull grows(m, o, n) {
+  roll t = 0
+  for i in 0..n {
+    o.k = "k${i}"
+    if not m.has(o.k) { m[o.k] = i }
+    m[o.k] += o.step
+    t += m[o.k] + o.step
+    o.step = o.step + 1
+    t += o.step
+  }
+  snuff [t, m.len(), o.step]
+}
+for i in 0..30 {
+  stick same = {k: "", step: 1}
+  stick said = [grows(same, same, 5), grows({}, {k: "", step: 1}, 5), grows(same, same, 40), grows({}, {k: "", step: 1}, 40)]
+  if i % 14 == 0 { exhale said }
+}
+
+# Three maps that say something, and any of them may be the one that is written.
+pull three(m, a, b, c) {
+  roll said = []
+  for i in 0..2 {
+    said.push([a.x, b.x, c.x])
+    m["x"] = "written ${i}"
+    said.push([a.x, b.x, c.x])
+    m.inc("y")
+    said.push([a.y, b.y, c.y])
+  }
+  snuff said
+}
+for i in 0..40 {
+  stick maps = [{x: "a", y: 1}, {x: "b", y: 2}, {x: "c", y: 3}, {x: "d", y: 4}]
+  stick said = three(maps[i % 4], maps[0], maps[1], maps[2])
+  if i > 35 { exhale said }
+}
+
+# One way alone has the key, or made another map of it; and the answer is older than what was done to the key since.
+pull sure(m, k, how) {
+  stick is = m.has(k)
+  if how == 1 { m[k] = "made" }
+  if how == 2 { m.remove(k) }
+  if how == 3 { m = {} }
+  if how == 4 { k = k + "!" }
+  if how == 5 { m["" + k] = "again" }
+  if is { snuff m[k] }
+  snuff m.get(k, "none")
+}
+for i in 0..48 {
+  roll said = []
+  for m in [{a: "there"}, {b: 1}] {
+    try { said.push(sure(m, "a", i % 6)) } ashtray e { said.push(e.message) }
+  }
+  if i > 41 { exhale said }
+}
+
+# An answer from before the key went, and another question since: the old answer says nothing of the place that the new
+# one found.
+pull older(m, k, goes) {
+  stick before = m.has(k)
+  if goes { m.remove(k) }
+  stick now = m.has(k)
+  if before { snuff [now, m[k]] }
+  if now { snuff [m[k], before] }
+  snuff "neither"
+}
+pull at_once(m, k) {
+  stick before = m.has(k)
+  m.remove(k)
+  stick now = m.has(k)
+  if before { snuff m[k] }
+  snuff now
+}
+# Two keys are asked for, and the answer for the one says nothing of the other.
+pull another(m, k, j) {
+  stick first = m.has(k)
+  stick second = m.has(j)
+  if first { snuff m[j] }
+  if second { snuff [m[j], first] }
+  snuff m.get(j, "neither")
+}
+for i in 0..60 {
+  roll said = []
+  for m in [{a: "there"}, {b: 1}] {
+    try { said.push(another(m, "a", "b")) } ashtray e { said.push(e.message) }
+    try { said.push(older(m, "a", i % 2 == 1)) } ashtray e { said.push(e.message) }
+    try { said.push(at_once(m, "a")) } ashtray e { said.push(e.message) }
+  }
+  if i > 57 { exhale said }
+}
+
+# What is under the key owns memory, and each way has another one there.
+pull owned(words) {
+  stick m = {}
+  roll last = null
+  for w in words {
+    stick k = w.slice(0, 1)
+    if m.has(k) {
+      last = m[k]
+      if last.len() > 2 { m[k] = [w] }
+    } else {
+      m[k] = [w, w]
+    }
+    stick now = m[k]
+    now.push(w)
+    if last != null and last.len() > 9 { exhale "wrong at ${w}" }
+  }
+  snuff [m, last]
+}
+exhale owned(["ab", "ac", "b", "ad", "ae", "bc", "bd", "a", "be", "c"])
+
+# Asked in a loop's condition, in a loop inside, and left by a `break` and a `continue`.
+pull turns(m, keys) {
+  roll t = 0
+  for k in keys {
+    if not m.has(k) { m[k] = 0 }
+    while m[k] < 3 {
+      m[k] += 1
+      if m.has(k) and m[k] == 2 { continue }
+      t += m[k]
+    }
+    for again in 0..4 {
+      if not m.has(k) { m[k] = 7 }
+      if m[k] > 5 { break }
+      if again == 1 { m.remove(k) }
+    }
+    t += m[k]
+  }
+  snuff [t, m]
+}
+exhale turns({}, ["a", "b", "a"]), turns({a: 1, b: 9}, ["a", "b", "c", "a"])
+
+# The bytecode raises where a key isn't there, whatever another way knows.
+pull raises(m, o, c) {
+  if c { m[o.k] = 1 } else { if m.has(o.k) { snuff "there" } }
+  snuff m[o.k]
+}
+for i in 0..60 {
+  roll said = []
+  for c in [true, false] {
+    try { said.push(raises({a: 1}, {k: either(i % 2 == 0, "b", "a")}, c)) } ashtray e { said.push(e.message) }
+  }
+  if i > 57 { exhale said }
+}
