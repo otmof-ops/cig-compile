@@ -66,11 +66,16 @@ impl Walk<'_> {
         let at = b.ins().iadd_imm_s(ctx, i64::from(SLOTS));
         let which = b.ins().iconst(types::I32, i64::from(which as i32));
         let n = b.ins().iconst(types::I32, row.len() as i64);
-        let function = self.helper(b, HLP_NEW_FUNCTION, self.function_sig, &[which, n, at]);
+        let (function, lost) = self.while_it_looks(b, (next, Some(d.a)), |w, b| {
+            w.helper(b, HLP_NEW_FUNCTION, w.function_sig, &[which, n, at])
+        });
         let none = b.ins().icmp_imm_s(IntCC::Equal, function, 0);
         self.leave_if(b, none, pc, false);
         let made = What::Block(value::FUNC, function);
         self.gets(b, next, d.a, made, Kinds::FUNCTION);
+        if let Some(lost) = lost {
+            self.leave_if(b, lost, next, true);
+        }
         // Most go in the loop's next turn.
         self.made.insert(function);
         Ok(())

@@ -25,6 +25,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cig_native::format::Section;
@@ -34,6 +35,11 @@ use cig_native::value;
 use cigscript::cig_bytecode as bc;
 use cigscript::program;
 use wait_timeout::ChildExt;
+
+/// The most bytes of machine code that a program from a profile has had. One that audits
+/// itself is some five times as large as it ships, and a reader takes no more than
+/// [`program::MAX_PAYLOAD2`] of a program.
+pub static LARGEST: AtomicUsize = AtomicUsize::new(0);
 
 /// One build from a profile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1015,6 +1021,7 @@ pub fn program_with(from: &Path, module: &[u8], native: &[u8], to: &Path) -> Res
             bytes,
         });
     }
+    LARGEST.fetch_max(native.len(), Ordering::Relaxed);
     build.sections.push(program::Section {
         id: program::NATIVE_SECTION.to_string(),
         version: cig_native::VERSION as u16,

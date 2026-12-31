@@ -123,13 +123,13 @@ impl Walk<'_> {
 
     /// In a build that audits: the place of each register that is read from `pc` on has
     /// the value that the picture says, what it is lent has a holder, and no place owns
-    /// anything that it doesn't know of.
+    /// anything that it doesn't know of. What was answered on the way is still so.
     pub(super) fn audit(&mut self, b: &mut Builder, pc: u32) {
         if !self.g.audits {
             return;
         }
         let frame = b.use_var(self.frame);
-        let mut wrong: Option<Value> = None;
+        let mut wrong = self.owns_unsaid(b, frame);
         for r in 0..self.g.flow.reg_count {
             let reg = self.picture.regs[r as usize];
             let mut says = |b: &mut Builder, not_so: Value| {
@@ -138,13 +138,9 @@ impl Walk<'_> {
                     Some(so_far) => b.ins().bor(so_far, not_so),
                 });
             };
-            if !reg.owns {
-                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
-                let owns = Self::owns(b, tag);
-                says(b, owns);
-            }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
+            let is_unwritten = self.picture.unwritten.contains(&r);
+            if !is_unwritten && reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
             }
@@ -167,6 +163,28 @@ impl Walk<'_> {
                 says(b, none);
             }
         }
+        // On its way out a body may have counted down the last one of these, too.
+        let unheld = match self.leaves {
+            true => Vec::new(),
+            false => self.picture.unheld.clone(),
+        };
+        for what in unheld {
+            let (tag, bits) = self.parts(b, what);
+            let owns = Self::owns(b, tag);
+            let at = self.owned_or_nothing(b, owns, bits);
+            let holders = b.ins().load(types::I64, at, COUNT);
+            let none = b.ins().icmp_imm_s(IntCC::SignedLessThan, holders, 1);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
+        }
+        for not_so in self.answered_otherwise(b, pc) {
+            wrong = Some(match wrong {
+                None => not_so,
+                Some(so_far) => b.ins().bor(so_far, not_so),
+            });
+        }
         for tag in self.picture.numbers.clone() {
             let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));
             let none = b
@@ -180,6 +198,73 @@ impl Walk<'_> {
         if let Some(wrong) = wrong {
             self.is_so(b, wrong);
         }
+    }
+
+    /// Whether something owns memory in a place of which the picture says that nothing does, or that
+    /// what the register has isn't written there. A function has many such places, and is asked at
+    /// each block: a question for each of them was most of what an audited build is
+    /// ([`auditor`]).
+    fn owns_unsaid(&mut self, b: &mut Builder, frame: Value) -> Option<Value> {
+        // So few are a load each. A call and what it's given takes as much.
+        const FEW: usize = 3;
+        let regs = (0u32..).zip(&self.picture.regs[..self.g.flow.reg_count as usize]);
+        let is_nobodys = |(r, reg): &(u32, &Reg)| !reg.owns || self.picture.unwritten.contains(r);
+        let all: Vec<u32> = regs.filter(is_nobodys).map(|(r, _)| r).collect();
+        let place = |r: u32| i64::from(Self::slot(r));
+        let tags = match all[..] {
+            [] => return None,
+            _ if all.len() <= FEW => {
+                let tag = |r: &u32| b.ins().load(types::I8, frame, Self::slot(*r) + TAG);
+                let tags: Vec<Value> = all.iter().map(tag).collect();
+                tags.into_iter().reduce(|x, y| b.ins().bor(x, y))?
+            }
+            // (The rest of an audit puts something there of its own, so this is asked first.)
+            _ => {
+                let (auditor, ctx) = (self.auditor?, b.use_var(self.ctx));
+                let none = b.ins().iconst(types::I64, 0);
+                b.ins().store(none, ctx, CTX_LEFT);
+                let mut rest = &all[..];
+                while let [first, ..] = rest {
+                    let (its, others) =
+                        rest.split_at(rest.partition_point(|r| r - first < auditor::AT_ONCE));
+                    let which = its.iter().fold(0_u64, |which, r| which | 1 << (r - first));
+                    let from = b.ins().iadd_imm_s(frame, place(*first));
+                    let which = b.ins().iconst(types::I64, which as i64);
+                    b.ins().call(auditor, &[ctx, from, which]);
+                    rest = others;
+                }
+                b.ins().load(types::I64, ctx, CTX_LEFT)
+            }
+        };
+        Some(Self::owns(b, tags))
+    }
+
+    /// For each answer that the picture has whether it's another one by now: of a bool that was
+    /// asked, and which character a value is. Nobody may look at a text that no register has any
+    /// more, nor on the way out, where the last holder may have gone.
+    fn answered_otherwise(&mut self, b: &mut Builder, pc: u32) -> Vec<Value> {
+        let mut all = Vec::new();
+        for (answer, is) in self.picture.truths.clone() {
+            let other = match is {
+                true => IntCC::Equal,
+                false => IntCC::NotEqual,
+            };
+            all.push(b.ins().icmp_imm_s(other, answer, 0));
+        }
+        for (what, byte) in self.picture.bytes.clone() {
+            let has = |(r, reg): (u32, &Reg)| reg.what == what && self.is_live(pc, r);
+            if self.leaves || !(0u32..).zip(&self.picture.regs).any(has) {
+                continue;
+            }
+            let (tag, bits) = self.parts(b, what);
+            let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+            let text = self.owned_or_nothing(b, is_text, bits);
+            let only = Self::only_byte(b, text);
+            let none = b.ins().iconst(types::I64, NO_BYTE);
+            let now = b.ins().select(is_text, only, none);
+            all.push(b.ins().icmp(IntCC::NotEqual, now, byte));
+        }
+        all
     }
 
     /// In a build that audits: no register's place owns anything, which is what a
