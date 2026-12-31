@@ -166,6 +166,9 @@ pub(super) struct Next(Vec<(u32, u32, Option<Kinds>)>);
 impl Next {
     pub(super) fn of(f: &BcFunction, code: &[Option<DecodedInstr>], sites: &Sites) -> Next {
         let mut all = Vec::new();
+        if sites.is_empty() {
+            return Next(all);
+        }
         for d in code.iter().flatten() {
             let seen = seen_by(f, sites, d);
             for (i, (r, kinds)) in seen.iter().enumerate() {
@@ -413,6 +416,9 @@ const MOST: usize = 250_000;
 /// What the walk says of such a one.
 pub(super) const TOO_LONG: &str = "it takes too many steps";
 
+/// Why the first walk of a function made nothing: it saw what the next one has to know ([`Seen`]).
+const ANOTHER_WALK: &str = "it saw what another walk has to know";
+
 /// Why there is no body: a turn of a loop left what the next one reads, or something from inside
 /// of it, in a place that was taken for an empty one. The next walk knows that.
 const LEFT_BEHIND: &str = "a turn left what the next one reads";
@@ -583,6 +589,12 @@ impl Walk<'_> {
         self.read_texts(b)?;
         self.enter(b, params, rows)?;
         self.blocks(b)?;
+        // The first walk has seen something, so there's another one. Nobody needs the ways out
+        // of this one then.
+        let is_first = self.g.seen.is_some_and(Seen::is_nothing);
+        if is_first && !self.seen.is_nothing() {
+            return Err(ANOTHER_WALK.to_string());
+        }
         self.leave_at_last(b);
         self.broken.take().map_or(Ok(()), Err)
     }

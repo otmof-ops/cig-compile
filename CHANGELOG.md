@@ -5,10 +5,17 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A question that only chooses is no jump** (otmof-ops/cig-script#388; decision 0050).
+  `if heap[child + 1].n < heap[child].n { child += 1 }` is a coin toss, and a processor that
+  guessed wrong starts again some twenty cycles later. Where the order of two words that this turn
+  has read says what a few variables get, or a `true` or `false` does, both are made and the answer
+  takes one of them (`cmov`, `csel`). What a loop remembers stays a jump, as in
+  `if x > most { most = x }`: there each turn would wait for the last one. A script that finds its
+  ways through a graph takes 0.87 of its cycles, the sieve of `bench/compute` 0.92.
 - **A compile does less for the same machine code** (otmof-ops/cig-script#388; decision 0034).
   What is known of a module's functions is worked out once and not in each round of planning, and
   who reads a register next is looked up where the rest of the function was searched. What an
-  everyday script's first run waits for takes 0.92 of the cycles, and the build of
+  everyday script's first run waits for takes 0.88 of the cycles, and the build of
   cig-orchestrator's script 2.35 seconds for 2.84.
 - **A compile does less for the same machine code** (otmof-ops/cig-script#388; decision 0034).
   What is known of a module's functions is worked out once and not in each round of planning, and

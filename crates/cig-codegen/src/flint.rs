@@ -9,6 +9,9 @@
 //! - `parts` asks a question that has parts part by part;
 //! - `fold` says in a function what is known before it runs;
 //! - `late` makes what only one way needs on that way;
+//! - `chosen` makes a choice of a question that only says what some variables get;
+//! - `turns` has a loop ask at the end of a turn whether there is another one;
+//! - `one` makes one variable of two with a copy between them;
 //! - `early` writes a variable before the question that decides on it;
 //! - `taken` makes a variable of what a block takes;
 //! - `known` is what is looked up of it then;
@@ -31,6 +34,7 @@
 pub mod a64;
 mod at_once;
 mod blank;
+mod chosen;
 mod counts;
 mod early;
 mod emit;
@@ -150,6 +154,12 @@ pub(crate) fn copies(f: &Function) -> usize {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn early_writes(f: &Function) -> usize {
     fold::folded(f).early
+}
+
+/// How many of its questions choose and are no jump.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn chosen(f: &Function) -> usize {
+    fold::folded(f).chosen
 }
 
 /// How many of its loops ask at the end of a turn whether there is another one.

@@ -50,6 +50,7 @@ So six at a time take about what one took. cigcompile, which a person waits for,
 - **What the records, the marks and the types say of a function that is written in others' place:** once for each depth of calls, and once more for its own body.
 - **What holds with no guess taken:** each time it was asked which guesses hold.
 - **What the next reader of a register has seen in it.** Wherever ways meet, the code was looked through from there on, for each register. That takes more the longer a function is: a third of the instructions in one everyday script. A table of a function's readers says it now (`walk::Next`).
+- **The ways out of a first walk** ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md), "a loop begins with empty places"). Where a turn leaves something in its frame after all, the function is walked again. So the first walk ends before its ways out then, which are a third of the steps.
 
 And the passes over liveness, types and definitions ask for a row of memory once, and not at each instruction.
 
@@ -57,9 +58,9 @@ The machine code is the same, byte for byte. Both sides as quick builds, one fun
 
 | | instructions | cycles |
 |---|---:|---:|
-| what 13 everyday scripts ask for in their first run, the mean | 0.82 | 0.92 |
-| the least and the most of them | 0.65, 0.95 | 0.81, 1.01 |
-| the same of five of Are We Fast Yet: Json, CD, Havlak, Towers, NBody | 0.84 | 0.90 |
+| what 13 everyday scripts ask for in their first run, the mean | 0.80 | 0.88 |
+| the least and the most of them | 0.62, 0.92 | 0.78, 0.95 |
+| the same of five of Are We Fast Yet: Json, CD, Havlak, Towers, NBody | 0.84 | 0.88 |
 | `orchestrate.cig`, with six | 0.72 | 0.84 |
 
 ## What it gives

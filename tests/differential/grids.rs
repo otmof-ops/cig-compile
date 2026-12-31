@@ -7,7 +7,8 @@
 //! list now and then. An item is read and written by a constant, by a loop's variable or by what
 //! comes of some sum, and two indexes are one now and then as well. Items and rows change places,
 //! rows get longer and shorter, and one is put for another in the loop that reads it. Of two items
-//! the smaller one is taken, by whichever index that has. A loop walks a row and writes to one, itself
+//! the smaller one is taken, by whichever index that has, or their order says what a number or two
+//! get, and so does an item that is true or false. A loop walks a row and writes to one, itself
 //! or by a function, and that may be its own. Another one counts, and reads one row or two by that,
 //! up to their end, past it, or not as far. The numbers are of both kinds, and so are
 //! their quotients, some of which are rounded. What raises is caught in between, or ends the
@@ -195,7 +196,7 @@ impl Gen {
 
     /// One statement, or a few that belong together.
     fn step(&mut self, deep: u64) -> String {
-        match self.rng.below(34) {
+        match self.rng.below(38) {
             0..=4 => {
                 let to = self.one(&PLAIN);
                 self.write(to)
@@ -265,6 +266,7 @@ impl Gen {
             24..=26 => self.pick(),
             27..=29 => self.walk(),
             30..=33 if deep < 3 && self.counters.len() < 3 => self.count(deep),
+            34..=37 => self.choose(),
             _ => {
                 let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
                 format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
@@ -297,6 +299,41 @@ impl Gen {
         };
         let to = self.one(&PLAIN);
         format!("roll {at} = {mine}\nif {also}{of}[{other}]{behind} {is} {of}[{at}]{behind} {{\n{writes}{at} = {other}\n}}\n{to} += {of}[{at}]{behind}")
+    }
+
+    /// The order of two items, or an item that is true or false, says what a number gets, or two
+    /// do, and nothing else.
+    fn choose(&mut self) -> String {
+        let of = [(); 2].map(|()| match self.rng.chance(75) {
+            true => self.one(&ROWS).to_string(),
+            false => self.row_of_one(),
+        });
+        let [x, y] = of.map(|of| format!("{of}[{}]", self.index()));
+        let [to, other] = [(); 2].map(|()| self.one(&PLAIN));
+        let mut before = String::new();
+        let test = match self.rng.chance(20) {
+            true => {
+                self.kept += 1;
+                let is = format!("is_{}", self.kept);
+                let all = [(); 3].map(|()| self.one(&["true", "false", "x > 1", "z < y"]));
+                before = format!("stick {is} = [{}]\n", all.join(", "));
+                format!("{is}[{}]", self.index())
+            }
+            false => format!("{x} {} {y}", self.one(&["<", "<=", ">", ">=", "<"])),
+        };
+        let gets = [(); 2].map(|()| match self.rng.below(8) {
+            0..=2 => format!("{to} += 1"),
+            3 => format!("{to} = {x}"),
+            4 => format!("{to} = {y}"),
+            5 => format!("{to} = {}\n{other} += 1", self.one(&PLAIN)),
+            6 => format!("{to} = {}", self.one(&NUMBERS)),
+            _ => format!("{other} -= 1\n{to} = {other} + 2"),
+        });
+        let [then, otherwise] = gets;
+        match self.rng.chance(60) {
+            true => format!("{before}if {test} {{\n{then}\n}}"),
+            false => format!("{before}if {test} {{\n{then}\n}} else {{\n{otherwise}\n}}"),
+        }
     }
 
     /// A loop over a row or a table that writes to a row meanwhile. It sees its list as that was

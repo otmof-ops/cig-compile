@@ -63,6 +63,9 @@ pub(super) struct Folded {
     /// How many copies of a variable went.
     #[allow(dead_code)] // asked by a test
     pub copies: usize,
+    /// How many questions choose and are no jump.
+    #[allow(dead_code)] // asked by a test
+    pub chosen: usize,
     /// How many loops ask at the end of a turn.
     #[allow(dead_code)] // asked by a test
     pub turned: usize,
@@ -201,6 +204,7 @@ fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
         early: 0,
         taken: 0,
         copies: 0,
+        chosen: 0,
         turned: 0,
     };
     (folded, this.idle, this.turned)
@@ -616,6 +620,7 @@ mod tests {
     #[test]
     fn random_functions_have_something_for_each_pass() {
         let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
+        let mut chosen = 0;
         let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
@@ -628,6 +633,7 @@ mod tests {
             early += folded.early;
             copies += folded.copies;
             turned += folded.turned;
+            chosen += folded.chosen;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -643,6 +649,7 @@ mod tests {
         }
         println!("{early} writes early, {copies} copies less, {parts} parts more");
         println!("{before} steps are {after}, {turned} loops ask at their end");
+        println!("{chosen} questions choose");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
@@ -651,6 +658,7 @@ mod tests {
         assert!(early > 120, "{early}");
         assert!(copies > 100, "{copies}");
         assert!(turned > 40, "{turned}");
+        assert!(chosen > 15, "{chosen}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

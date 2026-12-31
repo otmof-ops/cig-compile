@@ -677,6 +677,11 @@ impl Function {
         self.blocks[block.index()].cold
     }
 
+    /// The block is hardly ever run from here on.
+    pub(crate) fn make_cold(&mut self, block: Block) {
+        self.blocks[block.index()].cold = true;
+    }
+
     /// Whether a block lies behind the other code that runs.
     pub fn is_apart(&self, block: Block) -> bool {
         self.blocks[block.index()].apart

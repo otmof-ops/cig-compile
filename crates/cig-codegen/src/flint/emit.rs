@@ -331,6 +331,7 @@ pub(super) fn made(f: &Function, shared: bool) -> Result<Made, Defect> {
         asm: Asm::default(),
         state: State::default(),
         asked: None,
+        kept: None,
         unread: None,
         told: None,
         held: 0,
@@ -468,6 +469,9 @@ struct Making<'a> {
     back: Vec<(State, usize, Block)>,
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
+    /// The last question that was asked, what the flags say to it, and up to where in the code
+    /// they do.
+    kept: Option<(Asked, Flags, usize)>,
     /// What the next step reads by itself. The registers of its address are held until then.
     unread: Option<Unread>,
     /// The register whose word the flags tell of, all eight bytes, and how
@@ -1553,6 +1557,7 @@ impl Making<'_> {
         self.freed.clear();
         // Whoever comes here by another way has other flags.
         self.told = None;
+        self.kept = None;
         if block != self.known.order[0] {
             let own = self.regions.of[block.index()];
             let there = self.there[block.index()].take();
@@ -2650,7 +2655,40 @@ impl Making<'_> {
         }
     }
 
+    /// The flags have the answer to `asked`. They have it still if it was asked just before, with
+    /// nothing but choices since.
     fn ask(&mut self, asked: Asked) -> Result<Flags, Defect> {
+        let kept = self.kept.filter(|(was, ..)| *was == asked);
+        if let Some((.., flags, _)) = kept.filter(|_| self.has_its_flags()) {
+            match asked {
+                Asked::Ints(_, x, y) | Asked::Floats(_, x, y) => {
+                    self.used(x);
+                    self.used(y);
+                }
+                Asked::IntAndConstant(_, x, _) => self.used(x),
+                Asked::Answered(_) => {}
+            }
+            return Ok(flags);
+        }
+        let flags = self.ask_anew(asked)?;
+        self.kept = Some((asked, flags, self.asm.code.len()));
+        Ok(flags)
+    }
+
+    /// Whether the flags are those of the last question still.
+    fn has_its_flags(&self) -> bool {
+        self.kept
+            .is_some_and(|(.., end)| end == self.asm.code.len())
+    }
+
+    /// Whatever was put into the code since `had` said so moves something, and no flag.
+    fn keep_flags(&mut self, had: bool) {
+        if let Some((.., end)) = self.kept.as_mut().filter(|_| had) {
+            *end = self.asm.code.len();
+        }
+    }
+
+    fn ask_anew(&mut self, asked: Asked) -> Result<Flags, Defect> {
         match asked {
             Asked::Answered(cc) => Ok(Flags::One(cc)),
             Asked::IntAndConstant(how, x, n) => self.compare(how, x, n),
@@ -3446,6 +3484,7 @@ impl Making<'_> {
             self.make(v, any(to));
             return Ok(());
         }
+        let had = self.has_its_flags();
         let from = match self.operand(over)? {
             Place::Int(n) => {
                 let r = self.free_reg()?;
@@ -3461,10 +3500,12 @@ impl Making<'_> {
             from => from,
         };
         let to = self.take(under)?;
+        self.keep_flags(had);
         let ccs: &[Cc] = match self.flags(c)? {
             Flags::One(cc) => &[cc],
             Flags::Equal | Flags::NotEqual => &[Cc::Ne, Cc::P],
         };
+        let had = self.has_its_flags();
         for cc in ccs {
             match from {
                 Place::Reg(r) => self.asm.cmov(*cc, to, r),
@@ -3472,6 +3513,7 @@ impl Making<'_> {
                 _ => return Err("an int or a float".to_string()),
             }
         }
+        self.keep_flags(had);
         self.used(over);
         self.make(v, to.0);
         Ok(())
