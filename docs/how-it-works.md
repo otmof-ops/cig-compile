@@ -332,6 +332,20 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **keyed random mode** (`DIFF_KEYED_RANDOM=<seed>:<count>`) makes programs that look
+into maps by texts. Machine code asks once where the value under a key lies, and reads and
+writes it there until some map may have got a key or lost one. So the loops here ask, read
+and write the same few maps by keys and by the fields' names. Two variables may have one
+map, and two texts the same letters. In between keys come and go, in functions that the
+loop calls too, and some maps grow into tables.
+
+A **sought random mode** (`DIFF_SOUGHT_RANDOM=<seed>:<count>`) makes programs that look
+for something in texts. Machine code looks for one character by itself, eight bytes at a
+time, and a `replace` that finds nothing gives the text it was given. So the texts here
+have every length about a few words, with characters of several bytes in them and the few
+that could be taken for a text's length. What comes back is written over the old text,
+kept beside it, made longer and looked into again.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's
@@ -364,6 +378,16 @@ A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers
 are of both kinds, as their quotients are, and some of those are rounded.
+
+A **trees random mode** (`DIFF_TREES_RANDOM=<seed>:<count>`) makes programs of functions
+that call themselves twice or more and soon end for some arguments. Such a function has
+its short way in front of each call of itself (decision 0018), and whatever it does before
+its first question it has to do once, on either way.
+
+A **turning random mode** (`DIFF_TURNING_RANDOM=<seed>:<count>`) makes programs of
+functions with a loop that call nobody, which go in place of their calls (decision 0018).
+A turn writes to what the function was given, goes on early, returns or raises, and the
+call is in a loop itself, in a `try` or in neither.
 
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
@@ -784,6 +808,11 @@ CIGSCRIPT_SRC=../cig-script cargo test --release --test steps
 
 It fails where a number has moved by more than a hundredth, up or down. A
 change that means to move one puts the new ones in with `CIG_STEPS=write`.
+
+The table has the bytes of each program's machine code as well, for x86-64: more
+than anybody needs is work for whoever compiles and starts a program, and nothing
+else says so. A program may move by a tenth, and all of them together by a
+twentieth. Beyond that the test names the function that grew most.
 
 ## The CigarScript comparison
 

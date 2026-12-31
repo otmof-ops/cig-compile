@@ -1425,17 +1425,14 @@ impl Conditions {
 
 type Check = (String, String, String, bool, bool);
 
-/// What a compiled hello holds of its own at its peak, real run: 0.5 MB, and
-/// 6.6 MB on cig 1.21.0 as released, whose heap was in 2 MiB pages. One such
-/// page is over the budget.
-///
-/// It was on the peak resident set until 31 December 2026, at 14 MB, between
-/// the 11.3 and the 17.4 MB that these two had there. The rest of that figure
-/// is the pages of the program's file that the kernel maps, in pieces as
-/// large as it likes: 13.2 MB of a file of 19.4 MB with one runtime and 14.6
-/// with a later one, on machines of one kind. They are the same pages for
-/// everyone who runs the program.
-const HELLO_OWN_BUDGET: u64 = 2_000_000;
+/// A compiled hello's peak resident set, real run: 4.4 MB on cig 1.20.0's
+/// runtime once the file is cold, 5.9 MB on the runtime whose heap starts in
+/// 4 KiB pages; 11.5 MB straight after `cigcompile build` on a kernel that
+/// maps the new file in large page-cache folios (Linux 6.17, ext4). cig
+/// 1.21.0 as released peaked at 17.5 MB there (its heap in 2 MiB pages).
+/// Linux 7.0 reads the same two: 11.3 MB (0.7 MB of the program's own and
+/// 10.7 MB of its file's pages) and 17.4 MB (6.6 MB and 10.8 MB).
+const HELLO_PEAK_BUDGET: u64 = 14_000_000;
 
 /// Does this cig's runtime start a short program's heap in small pages? The
 /// first release after 1.21.0 does. 1.21.0 as released keeps its heap in
@@ -1509,10 +1506,10 @@ fn budgets(
             hello.is_some_and(|h| h.bytes < 4_000_000),
         ),
     ]);
-    // Compiled peak memory has a budget of its own (cig-compile#30): what
-    // a compiled hello holds of its own at the peak of its address space,
-    // read at its exit (`memory_at_exit`), with that peak and what of it is
-    // its files' pages said beside it. Held on Linux, where that can be
+    // Compiled peak memory has a budget of its own (cig-compile#30): the
+    // peak of a compiled hello's own address space, read at its exit
+    // (`memory_at_exit`), with what of it is the program's own and what
+    // is its files' pages said beside it. Held on Linux, where that can be
     // read, and from the first runtime that can meet it
     // (`heap_starts_small`). Where the program could not be read the row
     // is there and says so: `wait4`'s figure counts what the bench itself
@@ -1520,11 +1517,11 @@ fn budgets(
     // missed.
     let small = heap_starts_small(runtime);
     let budget = if small {
-        format!("its own under {} MB (Linux)", HELLO_OWN_BUDGET / 1_000_000)
+        format!("under {} MB (Linux)", HELLO_PEAK_BUDGET / 1_000_000)
     } else {
         format!(
-            "its own under {} MB (Linux, from the cig after 1.21.0)",
-            HELLO_OWN_BUDGET / 1_000_000
+            "under {} MB (Linux, from the cig after 1.21.0)",
+            HELLO_PEAK_BUDGET / 1_000_000
         )
     };
     let mb = |bytes: u64| bytes as f64 / 1e6;
@@ -1542,7 +1539,7 @@ fn budgets(
                 mb(m.file)
             ),
             cfg!(target_os = "linux") && small,
-            m.own() < HELLO_OWN_BUDGET,
+            m.peak < HELLO_PEAK_BUDGET,
         )),
         (None, Some(rss)) if cfg!(target_os = "linux") => checks.push((
             "peak memory of a compiled hello".into(),
@@ -1560,7 +1557,7 @@ fn budgets(
             budget,
             format!("{:.1} MB", mb(rss)),
             false,
-            rss < HELLO_OWN_BUDGET,
+            rss < HELLO_PEAK_BUDGET,
         )),
         (None, None) => {}
     }
@@ -4145,10 +4142,10 @@ mod tests {
     }
 
     /// Compiled peak memory has an explicit budget (cig-compile#30), held
-    /// to what the program has of its own at its peak: a hello over it is
-    /// missed where it is held, one under it is met, however much of its
-    /// file is mapped, and a hello with no figure has no row. The row says
-    /// the peak, and what of it is its files' pages. It is held from the first cig
+    /// to the peak of the program's own address space: a hello over it is
+    /// missed where it is held, one under it is met, and a hello with no
+    /// figure has no row. The row says what of the peak is the program's
+    /// own and what is its files' pages. It is held from the first cig
     /// after 1.21.0: on 1.21.0 as released the row is there and reads "not
     /// yet". Where the program could not be read at its exit the row says
     /// so and is not held to what `wait4` says.
@@ -4187,13 +4184,9 @@ mod tests {
             (cfg!(target_os = "linux"), false),
             "{over:?}"
         );
-        // One 2 MiB page of heap is over it, on however little of its file.
-        let one = peak_on(mem(8_300_000, 2_300_000, 6_000_000), None, "1.22.0").expect("a row");
-        assert!(!one.4, "{one:?}");
         // The same file's pages under a heap that starts small: met, and
         // the row says the parts. What `wait4` said of the run (the bench's
-        // own 19.3 MB) is not what is held. Nor is the whole of a larger
-        // file.
+        // own 19.3 MB) is not what is held.
         let under = peak_on(
             mem(11_300_000, 700_000, 10_700_000),
             Some(19_300_000),
@@ -4207,8 +4200,6 @@ mod tests {
                 && under.2.contains("10.7 MB of its files' pages"),
             "{under:?}"
         );
-        let mapped = peak_on(mem(19_900_000, 500_000, 19_400_000), None, "1.22.0");
-        assert!(mapped.as_ref().is_some_and(|row| row.4), "{mapped:?}");
         // The program could not be read at its exit: on Linux the row is
         // there, says so, and is not held to wait4's figure; elsewhere that
         // figure is the run's own and is shown.

@@ -467,8 +467,7 @@ fn run_folders(home: &Path) -> Vec<String> {
 
 /// Remove `keys` from an object, and everywhere in it make the same what a
 /// process has its own of: a folder's fingerprint (it hashes its entries'
-/// times), a before-state's time, the random name of a pack, and the numbers
-/// the file system has for the files that a rollback takes home.
+/// times), a before-state's time, and the random name of a pack.
 fn without(mut v: serde_json::Value, keys: &[&str]) -> String {
     fn mask(v: &mut serde_json::Value) {
         static PACK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -484,9 +483,6 @@ fn without(mut v: serde_json::Value, keys: &[&str]) -> String {
                 }
                 if let Some(serde_json::Value::String(s)) = m.get_mut("snapshot") {
                     *s = pack.replace(s, "${1}<pack>").to_string();
-                }
-                if let Some(serde_json::Value::Object(files)) = m.get_mut("moved") {
-                    files.values_mut().for_each(|n| *n = "<number>".into());
                 }
                 m.values_mut().for_each(mask);
             }
