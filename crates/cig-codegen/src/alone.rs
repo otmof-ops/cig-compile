@@ -123,6 +123,19 @@ impl Asks {
         Some(what.number())
     }
 
+    /// The same where the text goes behind another one, which is handed over in front of what
+    /// it's called with. `None` for all that isn't a text put together.
+    pub(crate) fn number_behind(&self, of: impl Fn(u32) -> (u32, u32)) -> Option<u32> {
+        let text = match self.what {
+            What::Named(what) => what,
+            What::Text(list) => {
+                let (func, list) = of(list);
+                Alone::text(func, list)?
+            }
+        };
+        text.behind_another().map(Alone::number)
+    }
+
     /// Whether it puts a text together, and so gives one whatever it's given.
     pub(crate) fn is_a_text(&self) -> bool {
         matches!(self.what, What::Text(_) | What::Named(Alone::TEXT_OF_ALL))

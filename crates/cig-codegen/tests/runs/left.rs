@@ -307,11 +307,11 @@ fn what_a_register_is_lent_stays_where_a_way_puts_something_else_in_its_lenders_
             if let Value::Str(text) = &text {
                 let _ = cig_native::text::Text::is_one_byte(text);
             }
-            (1, Some((8, text)))
+            text
         };
         let mut host = Recording {
             called_at: 7,
-            quick_returns: vec![made(), made()],
+            grown: vec![made(), made()],
             ..Recording::default()
         };
         let came = bodies.enter(4, &mut its, PLENTY, &mut host);

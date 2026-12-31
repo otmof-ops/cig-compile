@@ -341,6 +341,8 @@ struct Walk<'a> {
     /// the ways to its blocks.
     turning: Option<(u32, u32)>,
     again_ways: BTreeMap<u32, Vec<Way>>,
+    /// The instruction right behind the one that was made last, if that did its work as well.
+    passed: Option<u32>,
     /// How many steps are ahead where each block begins, and how many it takes there.
     paid: BTreeMap<u32, (i64, i64)>,
     /// The blocks that hardly any run comes to, from where to where.
@@ -493,6 +495,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         broken: None,
         own_cells: BTreeMap::new(),
         growing: growing(g, &loops),
+        passed: None,
         loops,
         seen: Seen::default(),
         again_heads: BTreeMap::new(),

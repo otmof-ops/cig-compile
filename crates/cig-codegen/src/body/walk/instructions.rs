@@ -85,6 +85,9 @@ impl Walk<'_> {
     }
 
     pub(super) fn instruction(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        if self.passed.take() == Some(d.pc) {
+            return Ok(());
+        }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
         if let Some(one) = self.g.one {
@@ -344,6 +347,7 @@ impl Walk<'_> {
                 self.is_lent(d.a + 3, By::Item, from);
                 self.came_out_of(d.a + 3, of, By::Item);
             }
+            Op::INTERP | Op::INTERP_L if self.goes_behind(b, d)? => {}
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,

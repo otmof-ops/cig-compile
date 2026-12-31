@@ -13,6 +13,12 @@ project follows semantic versioning.
   is most of them: one takes 11 to 16 cycles where it took some 40. An everyday script that
   writes a page and escapes each text in it takes 0.87 of its cycles. And
   `"${a + b}."` is put together without a frame where the text takes the place of the number.
+- **A text gets longer without a frame** (otmof-ops/cig-script#388; decision 0027, amended).
+  In `page += "<td>${x}</td>"` a text was made of the parts, had a frame stood up for it
+  to go behind the page, and was let go of. Now the runtime is handed the page and puts the
+  parts straight behind it. And `s += more` asks for no frame where `more` doesn't fit into
+  the room that machine code sees. A row of a page takes 0.70 of the cycles it took. This
+  needs a runtime of `cig-native`'s interface 18.
 - **`map` and `filter` are loops in machine code** (otmof-ops/cig-script#388; decision
   0044). The runtime made the calls of `xs.map(pack(x) => x + 1)`, some 29 cycles an item and
   450 for the call. Now the loop is made where the call is, with the function in it: 4 cycles

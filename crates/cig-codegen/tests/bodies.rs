@@ -2424,6 +2424,13 @@ mod runs {
         builtin_holders: Vec<usize>,
         /// What each of them gives, in order. When none is left there is another way.
         builtin_returns: Vec<Came<Value>>,
+        /// The texts that a body handed over to be made longer: by what, what each was, and
+        /// what is put behind it.
+        grow_calls: Vec<(u32, Vec<String>)>,
+        /// How many held each of those texts.
+        grow_holders: Vec<usize>,
+        /// What becomes of each. With none left the host says that it does it another way.
+        grown: Vec<Value>,
         /// `quick` gives the map in this register a key of this name where it is asked
         /// for the instruction at this pc.
         quick_adds: Option<(u32, u32, &'static str)>,
@@ -2786,6 +2793,18 @@ mod runs {
                 ctx.frame = frame.cast();
             }
             self.run_returns.remove(0)
+        }
+        fn grows(&mut self, which: u32, text: &mut Value, args: &[Value]) -> bool {
+            wreck_registers();
+            let given = std::iter::once(&*text).chain(args);
+            let given = given.map(Value::repr).collect();
+            self.grow_calls.push((which, given));
+            self.grow_holders.push(holders(text));
+            if self.grown.is_empty() {
+                return false;
+            }
+            *text = self.grown.remove(0);
+            true
         }
         fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
             wreck_registers();

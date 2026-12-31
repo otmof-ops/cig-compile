@@ -10,6 +10,8 @@
 //! text is a variable's, an item's, a field's or one that was just made. What comes back is
 //! written over it, kept beside it, made longer, or given to a function that does the same
 //! again. So whoever has the old one, and whoever the new one, has to have a holder of his own.
+//! And a text in quotes goes behind another one, which is made longer where it lies if nobody
+//! else has it.
 //!
 //! In some programs what is called on is no text now and then, or what is to be put in is
 //! none, and that error is caught.
@@ -199,7 +201,7 @@ impl Gen {
     /// `t` is a number.
     fn step(&mut self, deep: u64) -> String {
         let (of, to) = (self.of(), self.place());
-        match self.rng.below(34) {
+        match self.rng.below(38) {
             0..=4 => format!("{to} = {of}{}", self.replaced()),
             5 | 6 => {
                 self.names += 1;
@@ -254,6 +256,18 @@ impl Gen {
             29 if deep < 1 => {
                 let one = self.step(2);
                 format!("for h in 0..{} {{\n{one}\n}}", 1 + self.rng.below(4))
+            }
+            // A text goes behind another with its parts, and somebody may have that one.
+            34..=36 => {
+                let mut part = || {
+                    let part = self.one_of(&["${i}", "${u}", "${s}", "${t}", "${other}", ",", "é"]);
+                    part.to_string()
+                };
+                let parts: String = [part(), part(), part()].concat();
+                let kept = self.one_of(&["", "", "kept.push(s)\n", "last = s\n", "m.name = s\n"]);
+                let to = self.one_of(&["s", "s", "s", "u", "last", "m.name"]);
+                // More than one of these in a turn, and each may double it.
+                format!("if len(s) + len(str(other)) < 700 {{\n{kept}{to} += \"{parts}\"\n}}")
             }
             _ => {
                 let what = self.what();

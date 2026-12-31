@@ -59,9 +59,19 @@ The row is made when a program first takes a text apart. A program that never do
 
 (Since 30 December 2026.) `"${name}: ${n}"` had the runtime run the one instruction, and for that the frame had to stand, with each part in it. Now the parts that lie in registers go along in registers of the machine's, up to three, lent, and with them the number of the function and of its list of operands (cig-script's decision 0048, interface 18). That list says what stands between them. In a function that is written where it's called the lists have other numbers, and the runtime is told the function's own.
 
-What comes back is a text for certain, which nobody asks again. A text of more parts goes the way it went, and so does `t = "${t}..."`: the runtime makes `t` longer where it lies, and has to have the register for that. A loop that does nothing but make a text with one to five parts takes 0.77 to 0.97 of the cycles it took, and 0.88 to 0.97 of the instructions.
+What comes back is a text for certain, which nobody asks again. A text of more parts goes the way it went, and so does `t = "${t}..."`: the runtime makes `t` longer where it lies, and has to have the register for that. (That a register holds no text is known often enough, though. Then the form looks the same and nothing grows: [0044](0044-machine-code-looks-into-texts.md), section 6.) A loop that does nothing but make a text with one to five parts takes 0.77 to 0.97 of the cycles it took, and 0.88 to 0.97 of the instructions.
 
 **The plan makes nothing for a text's sake.** Most of the time goes into putting the text together, which is the same function either way. A text with one or two parts takes 80 to 94 cycles in machine code and 75 to 94 on the bytecode, and some 50 instructions more. For half a day the plan took it for as good a bargain as `t.contains("x")`. So loops that do little but write a line became machine code, 8% more of it in everyday programs, and nothing ran faster. A loop that throws a text in each turn even took 1.3 times as long: its body was left and entered again each time.
+
+### 7. A text that grows is handed over
+
+(Since 31 December 2026.) A loop that writes a page adds a piece to it in each turn: `page += "<td>${x}</td>"`. Machine code puts a piece behind a text by itself where the block has room for it, as far as it can say without the allocator's sizes: up to the next multiple of 16 bytes. A cell of a table is longer than that. So nearly every piece had a frame stood up for the runtime's sum, and before that a text was made of its parts, and let go of right behind it.
+
+Now the runtime is handed the page itself, with the holder that the register's place is, and gives back what became of it (cig-script's decision 0048, section 4). It needs no frame for that. The register's place gets the new address and lets go of nothing. Before that, whoever was lent the page from there gets a holder of its own, since the text may change under it now.
+
+**The parts go straight behind it.** `"<td>${x}</td>"` and the sum behind it are two instructions of the bytecode. Where nothing else reads the text between them, the first one hands over the page and its parts, and the second one has nothing left to do. That needs a page that is known to be a text and lies in its place, two parts at the most that aren't constants, and that no way leads to the second instruction but the one through the first.
+
+A row of a page with two such pieces takes 0.70 of the cycles it took.
 
 ## What it gives
 
@@ -86,6 +96,8 @@ Section 5: `json` takes a text apart by its characters, and asked the runtime fo
 - A loop goes on with a text of the program: entered with that block it runs to its end, and with another block of the same text it leaves. Where the loop alone is machine code, it knows that text too, but not one of two that two ways load, nor one that a turn changes.
 - Characters of one byte and of more, against each other and against texts of none, one and more bytes, equal and in order, each way round: the answer is the runtime's, and it is asked only where neither is known to be a single byte.
 - A character: each place of texts of 1 to 300 bytes is the row's own text, with one holder more. Texts that nobody has looked at, others than ASCII, no row, a place from the end and past it, and what is added to go to the runtime. An audited build holds each byte that the runtime gives to the row. `tests/corpus/walk/one-character-of-a-text.cig` has the same for whole programs. A family of random programs (`letters`) takes texts apart that grow, get shorter and get other characters while it does.
+- `tests/corpus/walk/a-text-goes-behind-another.cig`: a page that grows by one to five parts, by itself among them, held by a list, a field, a variable and whoever called, in a `try` that raises between two parts, and where two ways lead to one sum. The random programs that look into texts do the same (`DIFF_SOUGHT_RANDOM`).
+- Six mistakes planted in section 7, and the generator's tests see all of them. Three had got past the first tests: another way leads to the sum, the sum is of something else, and nobody tells whoever was lent the text. Each has a test now (`runs/growing.rs`).
 
 ## What would undo it
 

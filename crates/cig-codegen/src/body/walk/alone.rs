@@ -91,10 +91,13 @@ impl Walk<'_> {
 
     /// What the runtime knows the builtin by that `d` asks for, if it has a number for it.
     pub(super) fn known_by(&self, d: &DecodedInstr, asks: &alone::Asks) -> Option<u32> {
-        asks.number(|list| {
-            let own = self.g.one.map_or(list, |one| one.own_list(d.pc, list));
-            (self.g.function_at(d.pc), own)
-        })
+        asks.number(|list| self.list_of(d.pc, list))
+    }
+
+    /// The function that the list `list` of the instruction at `pc` is of, and its number there.
+    pub(super) fn list_of(&self, pc: u32, list: u32) -> (u32, u32) {
+        let own = self.g.one.map_or(list, |one| one.own_list(pc, list));
+        (self.g.function_at(pc), own)
     }
 
     /// What the runtime's builtin `number` gives for the arguments of `d`, which `asks` has.
@@ -116,11 +119,27 @@ impl Walk<'_> {
         for arg in &asks.args {
             given.push(self.whole_of(b, of(arg))?);
         }
+        let (gave, word) = self.called_alone(b, pc, number, &given);
+        Ok(match asks.is_a_text() {
+            true => What::Block(value::STR, word),
+            false => What::Any(b.ins().ireduce(types::I8, gave), word),
+        })
+    }
+
+    /// The runtime's builtin `number` is called with these values: the tag and the word of what
+    /// it gives. The body has left at `pc` where it was an error, or nothing was done.
+    pub(super) fn called_alone(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        number: u32,
+        given: &[What],
+    ) -> (Value, Value) {
         // The tags that are known are in the code.
         let mut tags = (given.len() as u32) << BUILTIN_COUNT;
         let mut asked: Option<Value> = None;
         let mut words = [self.int(b, 0); BUILTIN_TAKES];
-        for ((n, what), word) in (0u32..).zip(&given).zip(&mut words) {
+        for ((n, what), word) in (0u32..).zip(given).zip(&mut words) {
             let (tag, bits) = self.parts(b, *what);
             *word = bits;
             if let Some(tag) = what.tag() {
@@ -172,10 +191,7 @@ impl Walk<'_> {
 
         b.switch_to_block(on);
         self.picture = was;
-        Ok(match asks.is_a_text() {
-            true => What::Block(value::STR, word),
-            false => What::Any(b.ins().ireduce(types::I8, gave), word),
-        })
+        (gave, word)
     }
 
     /// The tag that an operand is known to have.
