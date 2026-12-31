@@ -24,7 +24,7 @@ fn module(source: &str) -> Module {
     parse_module(&bytes).expect("a module")
 }
 
-fn functions(module: &Module) -> Vec<&BcFunction> {
+fn functions(module: &Module) -> crate::often::Functions<'_> {
     crate::body::functions(module)
 }
 
@@ -955,7 +955,6 @@ fn the_program_speaks_for_a_call_only_where_no_profile_does() {
             }],
             ..Profile::new([0; 32], 0, 0, 0)
         };
-        let reach = crate::often::Often::reach_of(&all);
         let own = [
             (None, is_small),
             (Some(vec![]), false),
@@ -965,7 +964,7 @@ fn the_program_speaks_for_a_call_only_where_no_profile_does() {
             let said = format!("{lines} lines, a profile: {sites:?}");
             let (profile, is_seen) = (sites.clone().map(of), sites.is_some());
             let records = crate::guess::Records::of(profile.as_ref());
-            let bares = crate::body::bares(&all, &records, Some(&reach), is_seen);
+            let bares = crate::body::bares(&all, &records, all.reach(), is_seen);
             assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{said}");
         }
     }
@@ -984,9 +983,8 @@ fn a_loop_has_larger_functions_in_place_than_a_run_through() {
     let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
     let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
     let calls: Vec<u32> = calls.map(|d| d.pc).collect();
-    let reach = crate::often::Often::reach_of(&all);
     let records = crate::guess::Records::of(None);
-    let bares = crate::body::bares(&all, &records, Some(&reach), false);
+    let bares = crate::body::bares(&all, &records, all.reach(), false);
     let size = bares.at(1).expect("a bare one").size;
     assert!((TOLD + 1..=REPEATED).contains(&size), "{size} instructions");
     let goes_in: Vec<bool> = calls
@@ -1019,9 +1017,8 @@ fn a_builtin_counts_for_as_much_code_as_it_makes() {
         let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
         let calls: Vec<u32> = calls.map(|d| d.pc).collect();
         assert_eq!(calls.len(), 1);
-        let reach = crate::often::Often::reach_of(&all);
         let records = crate::guess::Records::of(None);
-        let bares = crate::body::bares(&all, &records, Some(&reach), false);
+        let bares = crate::body::bares(&all, &records, all.reach(), false);
         assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{line}");
         let size = bares.at(1).expect("a bare one").size;
         assert_eq!(size > 5 * ASKED, !goes_in, "{line}: {size}");

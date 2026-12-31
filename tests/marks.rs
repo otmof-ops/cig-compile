@@ -22,7 +22,10 @@
 //!   below, or tests the operand it took as known. Never in a closed
 //!   region;
 //! - a region with no guess, and a region that is the interpreter's,
-//!   stays one;
+//!   stays one, **but where a `left` comes into the latter**: the body had
+//!   left there for something that no guess says, and the next build has
+//!   another way for it (decision 0047, section 3). An older `left` gives
+//!   no such region back;
 //! - nothing in a region that is the interpreter's is machine code or
 //!   a resume point, and nothing held is across a `left` or in a closed
 //!   region. (A `nop` is no machine code: the one after an instruction
@@ -325,12 +328,12 @@ fn value_of(held: &HeldValue) -> (u32, bool, &[u32]) {
 /// Whether `more`, a function's build from a profile that grew, is as
 /// careful as `less`, its build from the profile before: the first
 /// thing that is not, in words. `left` is the pcs the grown profile
-/// says a guess left at, and `nops` those of the function that hold a
-/// `nop`.
+/// says a guess left at, `fresh` those that the one before did not have,
+/// and `nops` those of the function that hold a `nop`.
 fn as_careful(
     less: &Built,
     more: &Built,
-    left: &BTreeSet<u32>,
+    (left, fresh): (&BTreeSet<u32>, &BTreeSet<u32>),
     nops: &BTreeSet<u32>,
 ) -> Result<(), String> {
     if !less.asked && more.asked {
@@ -343,7 +346,15 @@ fn as_careful(
     if let Some(pc) = less.closed.iter().find(|pc| !closed.contains(pc)) {
         return Err(format!("pc {pc} was in a closed region and is in none"));
     }
-    if let Some(pc) = less.interp.iter().find(|pc| !interp.contains(pc)) {
+    // All that was the interpreter's side by side with this pc.
+    let had = set(&less.interp);
+    let beside = |pc: u32| {
+        let is = |at: &u32| had.contains(at);
+        (0..=pc).rev().take_while(is).chain((pc..).take_while(is))
+    };
+    let comes_back = |pc: u32| beside(pc).any(|at| fresh.contains(&at));
+    let gone = |pc: &&u32| !interp.contains(pc) && !comes_back(**pc);
+    if let Some(pc) = less.interp.iter().find(gone) {
         return Err(format!("pc {pc} was the interpreter's and is not"));
     }
     // A value held before is held no longer: what took its type from it,
@@ -606,14 +617,15 @@ fn no_build_is_less_careful_than_the_last() {
                 {
                     assert_eq!(was.len(), functions.len());
                     for ((less, grew), bare) in was.iter().zip(is).zip(&bare) {
-                        let left: BTreeSet<u32> = more
-                            .functions
-                            .iter()
-                            .filter(|f| f.index == grew.func)
-                            .flat_map(|f| f.left.iter().map(|left| left.pc))
-                            .collect();
+                        let left_in = |p: &Profile| -> BTreeSet<u32> {
+                            let own = p.functions.iter().filter(|f| f.index == grew.func);
+                            own.flat_map(|f| f.left.iter().map(|left| left.pc))
+                                .collect()
+                        };
+                        let left = left_in(&more);
+                        let fresh = left.difference(&left_in(&profile)).copied().collect();
                         let nops = &nops[grew.func as usize];
-                        if let Err(what) = as_careful(less, grew, &left, nops) {
+                        if let Err(what) = as_careful(less, grew, (&left, &fresh), nops) {
                             panic!(
                                 "{name}, base {base}, step {step}, {rule:?}, fn{}: {what}\nfrom {:?}\nto {:?}\nwas {less:?}\nis {grew:?}",
                                 grew.func,

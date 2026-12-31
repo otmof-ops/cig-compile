@@ -171,9 +171,9 @@ impl Walk<'_> {
     }
 
     /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
-    pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
-        let all = || loaded::loaded(self.g.code, self.g.flow);
-        let all = self.loaded.get_or_insert_with(all);
+    pub(super) fn loaded_before(&self, head: u32) -> loaded::Known {
+        let all = || loaded::loaded(self.g.code, self.g.flow, &self.g.f.constants);
+        let all = self.g.loaded.get_or_init(all);
         all.get(&head).cloned().unwrap_or_default()
     }
 
@@ -183,6 +183,7 @@ impl Walk<'_> {
         let number = |w: &Self, tag: u8, bits: u64| w.everywhere.get(&(tag, bits)).copied();
         let constant = match loaded {
             Loaded::Null => return Some(What::Null),
+            Loaded::Natural => return None,
             Loaded::Bool(is) => Constant::Bool(is),
             Loaded::Int(n) => Constant::Int(n),
             Loaded::Constant(k) => match self.g.f.constants.get(k as usize)? {
@@ -418,6 +419,18 @@ impl Walk<'_> {
             // It takes for a number what both ways to it do.
             let (numbers, out) = (&self.picture.numbers, &mut self.exits[n]);
             out.picture.numbers.retain(|tag| numbers.contains(tag));
+            // What a call in place was lent is put where the call has it, and what lies there goes
+            // first ([`Walk::give`]). If one of the ways has left something there, the exit looks.
+            for lent in self.g.one.map_or(&[][..], |one| one.due(pc)) {
+                let r = lent.to as usize;
+                let reg = &mut out.picture.regs[r];
+                if self.picture.regs[r].owns && !reg.owns {
+                    *reg = Reg {
+                        likely: Kinds::ANY,
+                        ..Reg::LEFT
+                    };
+                }
+            }
             b.ins().brif(no, out.block, on);
             b.switch_to_block(on);
             return;

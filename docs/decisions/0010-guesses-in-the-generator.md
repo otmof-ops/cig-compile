@@ -93,7 +93,7 @@ A run keeps, for a site, its widened set; for a pc, a count of the leaves a held
 - **No guess in the code the body runs from a closed point to the next resume point:** the region whose misses closed it.
 - **A widened set is under section 2's cap like any other.**
 
-There is no schedule of retries, and no value of the build is mixed in. While the profile is kept, a build is never less careful than the last: sets join by OR and counts by maximum.
+There is no schedule of retries, and no value of the build is mixed in. While the profile is kept, a build is never less careful than the last: sets join by OR and counts by maximum. (One thing comes back, since 2026-12-31: a region that was the interpreter's, when the first `left` comes into it. The next build has another way for what left there, which no guess had said: [0047](0047-a-build-from-a-profile-holds-what-the-runs-met.md), section 3.)
 
 **As built (2026-12-22, otmof-ops/cig-script#339), in `crates/cig-codegen/src/marks.rs`.** The profile is format 2 of `cig_native::profile`, and the three things a run keeps are its marks: `left`, `closed` and `lost`.
 
@@ -101,7 +101,7 @@ There is no schedule of retries, and no value of the build is mixed in. While th
 |---|---|
 | a `left` at a pc | no register is held on a guess across that pc, and the record of the site there is no guess (amended 2026-12-31) |
 | a `closed` pc, and the records give a guess in that point's region | the region with no guess |
-| a `closed` pc, no guess in its region, and records of it | the region as it is, once more (amended 2026-12-31) |
+| a `closed` pc, no guess in its region, and records of it or a `left` in it | the region as it is, once more (amended 2026-12-31) |
 | a `closed` pc, no guess in its region, and no record of it | the region is the interpreter's: no machine code and no resume point there |
 | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 | `lost` is 3 | no body |
