@@ -688,18 +688,18 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for decision 0048, Flint's alone: a loop asks at the end of a
-    // turn, and what a variable gets is made in its register.
+    // Updated for the registers of a loop, which go by what each block saves with them
+    // (decision 0055): others have them, and the code is as long as it was.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 10_488_127_665_198_597_255),
-        (x86_64, BackEnd::Flint, 2960, 5_516_065_448_558_959_706),
+        (x86_64, BackEnd::Cranelift, 3384, 15_989_972_605_754_229_429),
+        (x86_64, BackEnd::Flint, 2960, 12_234_219_862_872_429_148),
         (
             aarch64,
             BackEnd::Cranelift,
             3216,
-            14_496_351_168_706_106_028,
+            17_748_271_171_410_897_174,
         ),
-        (aarch64, BackEnd::Flint, 3304, 13_028_668_030_566_769_853),
+        (aarch64, BackEnd::Flint, 3304, 2_062_982_723_066_739_503),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -908,6 +908,20 @@ stick o = null
 for t in 0..4 { exhale left_by_a_turn(all[t], t % 4, all[0], o) }
 "#;
 
+/// A loop that reads one field twice, first to look into it and then to write there. Under a lie the
+/// one read expects a number and the other a list.
+const READ_TWICE: &str = r#"
+pull read_twice(o, n) {
+  roll t = 0
+  for i in 0..n {
+    t += o.xs[i % 3]
+    o.xs[i % 3] = t % 100
+  }
+  snuff [t, o]
+}
+exhale read_twice({xs: [1, 2, 3], by: 1}, 70)
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
@@ -930,14 +944,15 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         ("kept_by_a_catch", KEPT_BY_A_CATCH),
         ("walk_in_a_walk", WALK_IN_A_WALK),
         ("left_by_a_turn", LEFT_BY_A_TURN),
+        ("read_twice", READ_TWICE),
     ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
         let right = made(&lowered).expect("made").section.to_bytes();
         let right = right.expect("bytes");
         let mut others = 0;
-        // (The last one is what `left_by_a_turn` needs.)
-        for lie in (0..26).chain([53]) {
+        // (Behind those come the ones that `left_by_a_turn` and `read_twice` need.)
+        for lie in (0..26).chain([53, 57, 76]) {
             let wrong = cig_codegen::misled(lie, || made(&lowered));
             let wrong = wrong.unwrap_or_else(|why| panic!("`{name}` under lie {lie}: {why}"));
             let (compiled, why) = body_of(&wrong, src, name);
@@ -950,7 +965,7 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         }
         assert!(
             others > 20,
-            "`{name}`: only {others} of 27 lies changed any code"
+            "`{name}`: only {others} of 29 lies changed any code"
         );
     }
 }
