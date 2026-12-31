@@ -92,7 +92,7 @@ walk/a-turn-ends-behind-a-catch	64	64	0
 walk/a-value-that-moves	4676	4676	1
 walk/a-value-too-large-is-an-error	293570	293652	0
 walk/a-way-aside-gives-it-back	1397	1397	0
-walk/a-way-that-knows-the-answer	1228	1228	0
+walk/a-way-that-knows-the-answer	1272	1272	0
 walk/an-item-from-the-end	42657	42657	5
 walk/an-item-is-known	3318	3318	0
 walk/an-item-read-ahead	3545	3545	0
@@ -109,7 +109,7 @@ walk/lent-by-what-goes	675000	675000	0
 walk/literals-with-the-same-keys	5007	5007	0
 walk/more-shapes-than-there-are	93	93	0
 walk/nothing-under-that-name	123033	123039	0
-walk/numbers-at-their-edges	10810	10810	3
+walk/numbers-at-their-edges	10829	10829	2
 walk/one-character-of-a-text	26191	26191	0
 walk/one-large-list-around-a-loop	3653	3653	0
 walk/one-large-list-by-an-object	3040	3040	0
@@ -152,6 +152,8 @@ walk/what-comes-now-and-then	754500	799012	0
 walk/what-each-way-knows	3742	3742	0
 walk/what-functions-share	2859	2859	0
 walk/what-goes-as-another-comes	305	305	0
+walk/what-goes-in-front-of-a-loop	96	96	0
+walk/what-goes-in-front-of-a-walk	715	715	0
 walk/what-grows-in-its-place	213610	213653	0
 walk/what-is-expected-is-no-proof	3647	3647	0
 walk/what-is-loaded-before-a-loop	1995	1995	0
