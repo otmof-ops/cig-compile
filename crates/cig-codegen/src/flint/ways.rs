@@ -15,6 +15,7 @@
 //! whoever wants to know whether a block is come to again asks for those too
 //! ([`Ways::comes_again`]).
 
+use super::lists::Lists;
 use crate::ir::{Block, Function};
 
 pub(super) struct Ways {
@@ -22,7 +23,7 @@ pub(super) struct Ways {
     /// passes.
     pub order: Vec<Block>,
     /// For each block the ones that go on in it, one as often as it does.
-    pub into: Vec<Vec<Block>>,
+    pub into: Lists<Block>,
     /// For each block its place in `order`.
     place: Vec<usize>,
     /// For each block the one above it. The first one's is itself.
@@ -66,12 +67,15 @@ impl Ways {
             }
         }
         order.reverse();
-        let mut into = vec![Vec::new(); blocks];
         let mut place = vec![usize::MAX; blocks];
         for (n, block) in order.iter().enumerate() {
             place[block.index()] = n;
-            each_way(*block, &mut |to| into[to.index()].push(*block));
         }
+        let into = Lists::of(blocks, first, |goes| {
+            for block in &order {
+                each_way(*block, &mut |to| goes(to.index(), *block));
+            }
+        });
         let mut this = Ways {
             above: vec![first; blocks],
             number: vec![(0, 0); blocks],
@@ -159,8 +163,8 @@ impl Ways {
     fn find_loops(&mut self) {
         for n in (0..self.order.len()).rev() {
             let first = self.order[n];
-            let own = self.into[first.index()].clone();
-            let mut open: Vec<Block> = own.into_iter().filter(|w| self.passes(first, *w)).collect();
+            let own = self.into[first.index()].iter().copied();
+            let mut open: Vec<Block> = own.filter(|w| self.passes(first, *w)).collect();
             self.turns[first.index()] = !open.is_empty();
             while let Some(mut block) = open.pop() {
                 // The outermost loop it is known to be in.
