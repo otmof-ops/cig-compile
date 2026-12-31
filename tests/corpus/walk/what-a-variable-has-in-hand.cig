@@ -1,0 +1,43 @@
+# A variable takes the holder of what an item had, and its own place in the frame doesn't get the value at once.
+# Something older waits in that place, and goes in the same moment.
+pull older_waits(l, i, j) {
+  roll was = [i, j]
+  stick n = len(was)
+  was = l[i]
+  l[i] = l[j]
+  l[j] = was
+  snuff n
+}
+pull reuses_one(l, n) {
+  roll was = ["first"]
+  for k in 0..n {
+    was = l[k % 3]
+    l[k % 3] = l[(k + 1) % 3]
+    l[(k + 1) % 3] = was
+  }
+  snuff was
+}
+for turn in 0..9 {
+  stick spare = [["s${turn}"], "x${turn}", [turn], {v: turn}]
+  exhale older_waits(spare, turn % 3, (turn * 2) % 3), reuses_one([[turn], "r${turn}", {v: turn}], turn), spare
+}
+# A character of more than one byte is read by a second version of the function, which writes the variable home. Where both
+# versions meet again nothing of it may be left there: it's given away behind that, and then there's an error.
+pull in_hand_on_both_ways(l, q, n, y, m) {
+  stick first = q[0]
+  stick was = l[0]
+  l[0] = y
+  stick x = q[n]
+  roll k = 0
+  if was == null { k = 1 } else { k = 2 }
+  l[1] = was
+  snuff [first, x, k, l[m]]
+}
+pull caught_on_both_ways(l, q, n, y, m) {
+  try { snuff in_hand_on_both_ways(l, q, n, y, m) } ashtray e { snuff e.message }
+}
+for k in 0..15 {
+  stick l = [["a${k}"], "b${k}", {c: [k]}]
+  exhale caught_on_both_ways(l, "a日é${k}", k % 4, [k], k % 5), l
+  exhale caught_on_both_ways(l, [k, "é", null], k % 3, "y${k}", k % 5), l
+}

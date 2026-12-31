@@ -47,6 +47,8 @@ use std::path::PathBuf;
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
 
 #[derive(Parser)]
 #[command(

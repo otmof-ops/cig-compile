@@ -1276,6 +1276,31 @@ fn a_runtime_that_reads_another_bytecode(s: &Sandbox) -> PathBuf {
 /// one that does not (`label` makes a string).
 const TYPED: &str = "pull fib(n) {\n  if n < 2 { snuff n }\n  snuff fib(n - 1) + fib(n - 2)\n}\npull label(n) { snuff \"fib = ${n}\" }\nexhale label(fib(20))\n";
 
+/// A program ends its process at once, with whatever it holds. What it printed is out by
+/// then, down to a last line behind more than any buffer has, and where it can't get out
+/// the program says so.
+#[test]
+fn a_programs_last_line_is_out_before_its_process_ends() {
+    let s = Sandbox::new();
+    let script = "for i in 0..3000 { exhale \"line ${i} of what is longer than a buffer\" }\n\
+                  exhale \"the last one\"\n";
+    s.write("many.cig", script);
+    ok(&s.cc(&["build", "many.cig"]));
+    let out = ok(&s.prog(&exe_name("many"), &[]));
+    assert_eq!(out.lines().count(), 3001);
+    assert_eq!(out.lines().last(), Some("the last one"));
+    #[cfg(target_os = "linux")]
+    {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full");
+        let mut c = Command::new(s.exe("many"));
+        s.env(&mut c);
+        let out = c.stdout(full.expect("it opens")).output().unwrap();
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("could not write output"), "{said}");
+    }
+}
+
 /// `--stage c`: where native code can be had the program is a stage c
 /// program, with native code for the functions that compile and a line
 /// that counts them, and it runs the same with its native code and
@@ -1315,7 +1340,7 @@ fn stage_c_compiles_what_it_can_and_the_program_runs_the_same() {
     let bytes = fs::read(s.exe("typed")).unwrap();
     let l = layout(&bytes);
     let ids: Vec<&str> = l.sections.iter().map(|(i, _)| i.as_str()).collect();
-    assert_eq!(ids, ["source", "bytecode", "native"]);
+    assert_eq!(ids, ["source", "bytecode", "native", "pieces"]);
     // The section a program maps lies on a 64 KiB boundary of the file.
     let (_, native) = &l.sections[2];
     assert_eq!(native.start % 65_536, 0);
