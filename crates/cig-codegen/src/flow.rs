@@ -139,9 +139,9 @@ pub struct Flow {
     pub cells: BTreeSet<u32>,
     /// A call of the function's ends one of those cells ([`ends_a_cell`]).
     pub(crate) ends_a_cell: bool,
-    /// The `iterprep`s that machine code runs: of the loops that walk a list itself
-    /// ([`crate::walked`]).
-    pub(crate) begins: BTreeSet<u32>,
+    /// The `iterprep`s that machine code runs: of the loops that walk a list itself. Whoever
+    /// knows the module says them ([`crate::walked`]).
+    pub(crate) begins: crate::walked::Begins,
     /// The `mov`s that machine code runs though one of their two registers carries a
     /// cell ([`shares`]).
     pub(crate) shares: BTreeSet<u32>,
@@ -185,6 +185,10 @@ pub struct Flow {
     /// profile saw there, by their pcs, with what one weighs. Empty as `bare`
     /// is.
     pub(crate) through: BTreeMap<u32, Weight>,
+    /// The calls of a list's `map` or `filter` that can be written there with the function
+    /// they are given ([`crate::splice`]), by their pcs, with what one weighs. Empty as
+    /// `bare` is.
+    pub(crate) walks: BTreeMap<u32, Weight>,
     /// The functions its `callf`s name whose body this function's can enter by
     /// itself ([`Entered`]), by their place in the function's `callees`. Empty
     /// as `small` is, and in a function that makes cells.
@@ -220,6 +224,11 @@ impl Flow {
     /// it is through is none of [`Flow::succs`] ([`crate::finally`]).
     pub(crate) fn goes_on_unseen(&self) -> bool {
         self.quiet.is_none() && self.has_a_finally()
+    }
+
+    /// Whether the VM keeps a record of its tries.
+    pub(crate) fn keeps_records(&self) -> bool {
+        self.handlers && self.quiet.is_none()
     }
 
     /// Whether `d` is nobody's to run: it opens or closes a `try` of a function that
@@ -417,7 +426,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         cells,
         ends_a_cell: ends_a_cell(&code),
         shares: shares(&code),
-        begins: crate::walked::by_themselves(&code, &handler_entries),
+        begins: BTreeMap::new(),
         handlers,
         handler_entries,
         quiet,
@@ -429,6 +438,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         typed: BTreeMap::new(),
         bare: BTreeMap::new(),
         through: BTreeMap::new(),
+        walks: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
         own: BTreeSet::new(),

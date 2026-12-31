@@ -51,7 +51,8 @@ impl Walk<'_> {
         if self.g.audits {
             let word = self.word_of(b, block);
             let shape = self.bare_shape(b, word);
-            let plain = b.ins().icmp(IntCC::Equal, word, shape);
+            let bare = b.ins().ireduce(types::I32, shape);
+            let plain = b.ins().icmp(IntCC::Equal, word, bare);
             let first = b.ins().load(ADDRESS, block, MAP_ITEMS);
             let behind = b.ins().iadd_imm_s(block, i64::from(VALUES));
             let elsewhere = b.ins().icmp(IntCC::NotEqual, first, behind);
