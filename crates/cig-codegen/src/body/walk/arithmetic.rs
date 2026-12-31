@@ -546,12 +546,8 @@ impl Walk<'_> {
                 }
             };
             // The same of the same two is asked once.
-            let is = |sum: &&Sum| {
-                let of = [(sum.of.0, x), (sum.of.1, y)];
-                sum.op == op && of.iter().all(|(a, b)| self.is_same(*a, *b))
-            };
-            if let Some(sum) = self.picture.sums.iter().find(is) {
-                self.gives(b, d, What::Int(sum.is));
+            if let Some(v) = self.worked_out(op, x, y) {
+                self.gives(b, d, What::Int(v));
                 return Ok(());
             }
             let (v, over) = match op {
@@ -748,6 +744,13 @@ impl Walk<'_> {
             What::Float(v) => What::Float(b.ins().fneg(v)),
             _ => return Err("the negation of no number".to_string()),
         })
+    }
+
+    /// What `op` makes of the ints `x` and `y`, if the way here has worked that out.
+    pub(super) fn worked_out(&self, op: CheckedOp, x: Value, y: Value) -> Option<Value> {
+        let is =
+            |sum: &&Sum| sum.op == op && self.is_same(sum.of.0, x) && self.is_same(sum.of.1, y);
+        self.picture.sums.iter().find(is).map(|sum| sum.is)
     }
 
     /// What the function gives of numbers whose kinds are known: the body leaves at

@@ -3109,6 +3109,11 @@ pub fn refusals_are_errors() {
     REFUSALS_ARE_ERRORS.store(true, Ordering::Relaxed);
 }
 
+/// What the walk has made in this process, by the functions' names: for tests that look into it.
+#[cfg(test)]
+static WALKED: std::sync::Mutex<Vec<(String, crate::ir::Function)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
 /// why there is none for a function that should have one ([`refusals_are_errors`]).
@@ -3154,6 +3159,10 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
         }
     }
     let is_an_error = given.audits || REFUSALS_ARE_ERRORS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    if let (Ok(f), Ok(mut all)) = (&made, WALKED.lock()) {
+        all.push((given.f.name.clone(), f.clone()));
+    }
     match made {
         Ok(f) => Ok(Some(f)),
         Err(why) if why == walk::TOO_LONG => Ok(None),
@@ -7925,7 +7934,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// its arguments needs no frame ([`crate::alone`]). From interface 19 on the runtime makes a
 /// function out of what a body says that it captures, with no frame either
 /// ([`walk::captured_here`]).
-const _: () = assert!(cig_native::INTERFACE == 19);
+/// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
+/// thing that may lie in it by itself. None has any yet.
+const _: () = assert!(cig_native::INTERFACE == 20);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw

@@ -16,7 +16,7 @@ impl Walk<'_> {
 
     /// There is no body: a run that came here would go wrong. Where none does, that is no
     /// reason ([`Picture::is_over`]).
-    fn refuses(&mut self, why: String) {
+    pub(super) fn refuses(&mut self, why: String) {
         if !self.picture.is_over {
             self.broken = Some(why);
         }
@@ -33,6 +33,8 @@ impl Walk<'_> {
             ));
         }
         self.audit(b, pc);
+        self.count_the_unheld(b);
+        self.write_the_unwritten(b, &[]);
         if b.is_cold() {
             self.settle(b, pc);
         }
