@@ -305,15 +305,24 @@ fn what_a_maps_own_len_changes_is_read_anew() {
         ),
     ];
     for (way, code, pc) in ways {
-        let mut f = function(5, 1, code);
+        // On a way that isn't taken the program puts a function under that name. So the
+        // runtime does the call from the start.
+        let own = vec![
+            Instr::abx(Op::TESTN, 4, 2),
+            Instr::abx(Op::CLOSURE, 4, 0),
+            Instr::abc(Op::SETFIELD, 0, 1, 4),
+        ];
+        let (first, pc) = (own.len(), pc + own.len() as u32);
+        let mut f = function(5, 1, [own, code].concat());
         f.constants = vec![Constant::Str("n".into()), Constant::Str("len".into())];
         f.lists = vec![vec![Operand::Reg(0)]];
+        f.children = vec![add()];
         for mode in [Mode::Walked, Mode::WalkedAudited] {
             let (code, rows) = load(&module(f.clone()), Rule::Every, mode);
             let o = record(&[("n", Value::Int(1)), ("len", Value::Null)]);
             let shape = shape_of(&o);
             let mut sites = vec![0; f.instrs.len()];
-            (sites[0], sites[pc as usize + 1]) = (found(shape, 0), found(shape, 0));
+            (sites[first], sites[pc as usize + 1]) = (found(shape, 0), found(shape, 0));
             let mut fields = vec![("n".to_string(), Value::Int(2))];
             fields.extend((0..12).map(|k| (format!("k{k}"), Value::Int(k))));
             let mut frame = vec![Value::Null; 5];
