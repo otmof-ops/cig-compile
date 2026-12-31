@@ -22,6 +22,12 @@ use cig_native::layout::{BY_KEY, GET, HAS, INC, NOT_BY_KEY, NO_KEY, SET};
 /// So many keys are remembered at the most.
 const REMEMBERED: usize = 16;
 
+/// Of so many other maps it's asked at the most whether they are the one that is written.
+const OTHERS: usize = 2;
+
+/// So far behind a write somebody looks for the next read of a field.
+const AHEAD: u32 = 200;
+
 impl Walk<'_> {
     /// Whether register `map` is a map and `key` a text, as far as anybody can say.
     pub(super) fn is_by_key(&self, map: Of, key: Of) -> Made<bool> {
@@ -74,9 +80,86 @@ impl Walk<'_> {
         }
     }
 
-    /// The same, and a key that isn't there is made, with what `how` puts under it. Then no
-    /// other value of any map is known to lie where it lay.
-    fn made_under(&mut self, b: &mut Builder, pc: u32, how: u32, of: (Value, Value)) -> Keyed {
+    /// The other maps that something is known of, where `d` is about to write to the one at `block`
+    /// by a key: those of which a field is known that is read again behind it, before the loop's
+    /// next turn. The code asks whether one of them is that very map, and goes on in the second
+    /// version if so. So what is known of them stays, whatever the key is.
+    ///
+    /// A body that holds what the runs met has no second version, and one for this alone made the
+    /// first compile of a script that reads a log a fifth longer. So it leaves there, as with any
+    /// other guess that fails. And where no run came by, or that guess has failed, nobody asks,
+    /// and what was known is forgotten.
+    ///
+    /// `if not m.has(o.k) { m[o.k] = [] }` is such a place. Without this nobody would know behind it
+    /// that `o.k` is the text it was.
+    ///
+    /// Nothing of `d` may be done yet: the second version begins with it.
+    fn others_stay(&mut self, b: &mut Builder, d: &DecodedInstr, block: Value) -> Vec<Value> {
+        let mut others: Vec<Value> = Vec::new();
+        let next = d.pc + d.width;
+        if self.is_aside || self.g.sites.is_passed_by(d.pc, next) {
+            return others;
+        }
+        // The registers with another map that a field is known of.
+        let known = |what: What| match what {
+            What::Block(value::MAP, of) if of != block => {
+                let mut all = self.picture.fields.iter();
+                all.any(|field| field.block == of).then_some(of)
+            }
+            _ => None,
+        };
+        let regs = (0u32..).zip(&self.picture.regs);
+        let mut maps: BTreeMap<u32, Value> = regs
+            .filter_map(|(r, reg)| Some((r, known(reg.what)?)))
+            .collect();
+        let around = self.loops.iter().filter(|(a, z)| (*a..*z).contains(&d.pc));
+        let end = around.map(|(_, z)| *z).min().unwrap_or(u32::MAX);
+        let end = end.min(next.saturating_add(AHEAD));
+        for pc in next..end {
+            if maps.is_empty() {
+                break;
+            }
+            let Some(it) = self.g.code.get(pc as usize).copied().flatten() else {
+                continue;
+            };
+            if let (Op::GETFIELD, Some(of)) = (it.op, maps.get(&it.b_u)) {
+                let is_known = self.field_of(*of, self.name(it.c)).is_some();
+                if is_known && !others.contains(of) {
+                    others.push(*of);
+                }
+            }
+            let its = typed::writes(&it);
+            maps.retain(|r, _| {
+                let is_written = its.regs.iter().any(|(x, _)| x == r);
+                !is_written && its.above.is_none_or(|above| *r < above)
+            });
+        }
+        others.truncate(OTHERS);
+        let sure = self.is_sure(d.pc);
+        for other in &others {
+            let is_another = b.ins().icmp(IntCC::NotEqual, *other, block);
+            self.or_away(b, is_another, d.pc, sure);
+        }
+        others
+    }
+
+    /// Some map got a key, and what lies in it may have moved. It's none of those that `stay`
+    /// ([`Walk::others_stay`]): what is known of them is as true as it was.
+    fn a_key_more(&mut self, stay: &[Value]) {
+        self.picture.maps.retain(|x| stay.contains(&x.block));
+        self.picture.fields.retain(|x| stay.contains(&x.block));
+        self.picture.keys.retain(|x| stay.contains(&x.block));
+    }
+
+    /// The same as [`Walk::under`], and a key that isn't there is made, with what `how` puts under
+    /// it. Then no other value of any map is known to lie where it lay, but in those that `stay`.
+    fn made_under(
+        &mut self,
+        b: &mut Builder,
+        (pc, how): (u32, u32),
+        of: (Value, Value),
+        stay: &[Value],
+    ) -> Keyed {
         let known = self.picture.keys.iter().find(|x| (x.block, x.key) == of);
         let at = match known.copied() {
             Some(known) if known.is_there => {
@@ -103,9 +186,7 @@ impl Walk<'_> {
             }
             None => self.looks_for(b, pc, how, of),
         };
-        self.picture.maps.clear();
-        self.picture.fields.clear();
-        self.picture.keys.clear();
+        self.a_key_more(stay);
         Keyed {
             block: of.0,
             key: of.1,
@@ -116,13 +197,17 @@ impl Walk<'_> {
     }
 
     /// This is known of a key now. If somebody wrote what is under it, any other key and any
-    /// field of any map may be the same one.
-    fn now_under(&mut self, now: Keyed, is_written: bool) {
-        if is_written {
-            for field in &mut self.picture.fields {
+    /// field of any map may be the same one, but for the maps that `stay`.
+    fn now_under(&mut self, now: Keyed, is_written: Option<&[Value]>) {
+        if let Some(stay) = is_written {
+            let fields = self.picture.fields.iter_mut();
+            for field in fields.filter(|x| !stay.contains(&x.block)) {
                 field.holds = Holds::Nobody;
             }
-            self.nobody_knows_what_is_under_a_key();
+            let keys = self.picture.keys.iter_mut();
+            for known in keys.filter(|x| !stay.contains(&x.block)) {
+                known.holds = Holds::Nobody;
+            }
         }
         let is = |x: &Keyed| (x.block, x.key) == (now.block, now.key);
         self.picture.keys.retain(|x| !is(x));
@@ -130,6 +215,57 @@ impl Walk<'_> {
             self.picture.keys.remove(0);
         }
         self.picture.keys.push(now);
+    }
+
+    /// The code goes on where `answer` is true. If a map said so that it has a key, that is
+    /// there. (Another question about the same key has another place, so an answer from before
+    /// the key went says nothing of it.)
+    pub(super) fn said_yes(&mut self, answer: Value) {
+        if let Some(of) = self.answers.get(&answer.index()) {
+            let mut all = self.picture.keys.iter_mut();
+            if let Some(known) = all.find(|x| (x.block, x.key, x.at) == *of) {
+                known.is_there = true;
+            }
+        }
+    }
+
+    /// The keys that each of the ways `own` to `pc` knows the place of by itself, though not the
+    /// same one: `if not m.has(k) { m[k] = [] }` has it from the question on the one way, and from
+    /// the writing on the other. `head` has those already that all of them know alike. Nobody asks
+    /// for one whose map or key no register and no field has any more.
+    pub(super) fn placed_by_each(
+        &self,
+        b: &mut Builder,
+        pc: u32,
+        own: &[&Way],
+        head: &Head,
+    ) -> Vec<(Keyed, Variable)> {
+        let regs = (0u32..).zip(&head.regs);
+        let read = regs.filter(|(r, _)| self.is_live(pc, *r));
+        let mut read: Vec<What> = read.map(|(_, (reg, _))| reg.what).collect();
+        read.extend(head.fields.iter().filter_map(|field| field.holds.what()));
+        let is_read = |tag: u8, v: Value| read.contains(&What::Block(tag, v));
+        let mut all = Vec::new();
+        for first in &own[0].picture.keys {
+            let is = |x: &&Keyed| (x.block, x.key) == (first.block, first.key);
+            let wanted = is_read(value::MAP, first.block) && is_read(value::STR, first.key);
+            if !wanted || head.keys.iter().any(|x| is(&x)) {
+                continue;
+            }
+            let mut here = *first;
+            let by_all = own[1..].iter().all(|way| {
+                let same = way.picture.keys.iter().find(is);
+                if let Some(same) = same {
+                    here.holds = self.by_both(here.holds, same.holds);
+                    here.is_there &= same.is_there;
+                }
+                same.is_some()
+            });
+            if by_all {
+                all.push((here, b.declare_var(ADDRESS)));
+            }
+        }
+        all
     }
 
     /// Some field of some map was written.
@@ -176,7 +312,7 @@ impl Walk<'_> {
             holds => self.read(b, pc, it.at, likely, holds),
         };
         it.holds = Holds::This(what);
-        self.now_under(it, false);
+        self.now_under(it, None);
         self.count(b, what);
         self.gives_what_it_holds(b, next, d.a, what, likely);
         Ok(())
@@ -204,14 +340,15 @@ impl Walk<'_> {
         let key = self.one_of(b, pc, Of::Reg(d.b_u), value::STR)?;
         self.look_if_unseen(b, d.c)?;
         let what = self.what(d.c)?;
-        let it = self.made_under(b, pc, SET, (block, key));
+        let stay = self.others_stay(b, d, block);
+        let it = self.made_under(b, (pc, SET), (block, key), &stay);
         let had = self.older(it.holds);
         if had.may_own() {
             self.hold_what_may_go(b, (pc, next), [d.a, d.b_u, d.c].into_iter());
         }
         self.replaces(b, d, (it.at, had), what, (Some(d.c), None));
         let holds = Holds::This(what);
-        self.now_under(Keyed { holds, ..it }, true);
+        self.now_under(Keyed { holds, ..it }, Some(&stay));
         Ok(())
     }
 
@@ -257,8 +394,9 @@ impl Walk<'_> {
         match how {
             HAS => {
                 let it = self.under(b, pc, how, of);
-                self.now_under(it, false);
+                self.now_under(it, None);
                 let is = b.ins().icmp_imm_s(IntCC::NotEqual, it.at, NO_KEY as i64);
+                self.answers.insert(is.index(), (it.block, it.key, it.at));
                 self.set(b, next, d.a, What::Bool(is), Kinds::BOOL);
             }
             GET => self.get_by_key(b, d, of, third)?,
@@ -281,7 +419,7 @@ impl Walk<'_> {
             None => What::Null,
         };
         let it = self.under(b, pc, GET, of);
-        self.now_under(it, false);
+        self.now_under(it, None);
         let gives = (b.declare_var(types::I8), b.declare_var(types::I64));
         let [there, none, on] = [(); 3].map(|()| b.create_block());
         if b.is_cold() {
@@ -325,7 +463,8 @@ impl Walk<'_> {
             Some(What::Int(by)) => by,
             Some(_) => return Err("a number to add that is none".to_string()),
         };
-        let it = self.made_under(b, pc, INC, of);
+        let stay = self.others_stay(b, d, of.0);
+        let it = self.made_under(b, (pc, INC), of, &stay);
         let n = match it.holds {
             Holds::This(What::Int(n)) => n,
             _ => {
@@ -338,7 +477,7 @@ impl Walk<'_> {
         self.leave_if(b, over, pc, false);
         b.ins().store(sum, it.at, PAYLOAD);
         let holds = Holds::This(What::Int(sum));
-        self.now_under(Keyed { holds, ..it }, true);
+        self.now_under(Keyed { holds, ..it }, Some(&stay));
         self.set(b, next, d.a, What::Int(sum), Kinds::INT);
         Ok(())
     }

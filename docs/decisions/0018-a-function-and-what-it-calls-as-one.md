@@ -106,12 +106,12 @@ A frame says in how many loops its function is, and machine code said that at ea
 
 | in place | instructions of the ports, in the mean | their machine code | that of the 25 |
 |---|---:|---:|---:|
-| only the short way of one that calls itself (section 4) | 0.970 | 0.99 | 0.98 |
-| and each that calls nobody, up to 60 instructions | 0.951 | 1.04 | 0.98 |
-| the same up to 80 | 0.953 | 1.06 | 0.98 |
-| each up to 80, with what it calls | 0.957 | 1.39 | 1.13 |
+| only the short way of one that calls itself (section 4) | 0.973 | 1.01 | 1.00 |
+| and each that calls nobody, up to 60 instructions | 0.953 | 1.03 | 1.00 |
+| the same up to 80 | 0.954 | 1.05 | 1.00 |
+| each up to 80, with what it calls | 0.939 | 1.30 | 1.06 |
 
-List takes 0.82 of the instructions, Sieve 0.96. Permute takes 0.71: it has a loop and calls itself, so it had no short way until now. With the calling ones in place its code was 3.3 times as large, and Json took 1.05.
+List takes 0.78 of the instructions. Permute takes 0.72: it has a loop and calls itself, so it had no short way until now. With the calling ones in place too the ports take as many cycles as without them (0.940 for 0.937), and the code of Permute and of Queens is 2.7 times as large.
 
 - **They have a sum of their own,** 150 instructions, as the short ways have.
 - **Nobody gets into such a loop from outside.** The VM enters a body at an instruction of its own function. When machine code is left in the middle of the loop, since a guess failed or since the run looks at what is due, the runtime makes the frame, and the function's own body goes on at the loop's next turn. So the function has a body where its loop pays, whoever has it in place.
@@ -134,13 +134,13 @@ What each of these limits costs and buys (47 programs: the ports of Are We Fast 
 
 | instructions a function has at most, in a loop and elsewhere | machine code, all 47 | Havlak | CD | cig-orchestrator's script | instructions | the most that one takes |
 |---|---:|---:|---:|---:|---:|---|
-| 40 and 40 | 6.12 MB | 2.61 | 1.26 | 7.73 | 1 | |
-| **40 and 20** | 4.96 | 1.72 | 1.01 | 7.56 | 0.9999 | 1.000 |
-| 40 and 10 | 4.70 | 1.53 | 1.00 | 7.54 | 1.0003 | 1.035, CD |
-| 20 and 20 | 4.83 | 1.59 | 1.01 | 7.33 | 0.9995 | 1.003, Havlak |
-| none in place | 4.27 | 1.34 | 0.92 | 7.08 | 1.007 | 1.114, CD |
+| 40 and 40 | 5.45 MB | 2.36 | 1.12 | 6.65 | 1 | |
+| **40 and 20** | 4.39 | 1.55 | 0.90 | 6.48 | 0.9999 | 1.001 |
+| 40 and 10 | 4.18 | 1.40 | 0.90 | 6.47 | 1.0005 | 1.039, CD |
+| 20 and 20 | 4.28 | 1.45 | 0.90 | 6.30 | 1.0000 | 1.004, Havlak |
+| none in place | 3.83 | 1.23 | 0.83 | 6.10 | 1.0053 | 1.111, CD |
 
-- **More outside of loops buys nothing.** With 40 there the five functions that set up what Havlak works on have 782,000 bytes, and 208,000 with 20. CD's `recurse` has 283,000 and 88,000: one call of a function with 24 instructions, which brings along what it calls, is 195,000 of them.
+- **More outside of loops buys nothing.** With 40 there the five functions that set up what Havlak works on have 758,000 bytes, and 225,000 with 20. CD's `recurse` has 246,000 and 74,000: one call of a function with 24 instructions, which brings along what it calls, makes the difference.
 - **Fewer there costs CD.** It asks four times whether a line goes through a square, by a function of 17 instructions.
 - **Fewer in loops costs the script that everybody writes.** None of the 47 shows it, but a loop at the top that calls a function of 25 instructions, which writes three variables, takes 1.93 times the cycles where that is a call.
 

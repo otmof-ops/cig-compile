@@ -877,6 +877,37 @@ for i in 0..70 {
 exhale all[3], all[69]
 "#;
 
+/// A walk whose function leaves a text in a place where the analysis has numbers only, and a list
+/// that is lent meanwhile. Whoever empties that place where a turn ends may have to leave.
+const LEFT_BY_A_TURN: &str = r#"
+pull plus(x) { snuff x + 1 }
+pull first(x) {
+  if type_of(x) == "list" { snuff x[0] }
+  snuff x
+}
+pull sums(x) {
+  roll s = 0
+  for q in [1, 2, x] { s += q }
+  snuff s
+}
+pull left_by_a_turn(xs, k, ys, o) {
+  roll y = 1
+  stick mine = pack(x) => [x, k, y]
+  roll other = plus
+  if k == 2 { other = first }
+  stick all = []
+  for i in 0..4 {
+    y = i
+    all.push(ys.filter(sums))
+  }
+  stick more = xs.map(pack(x) { try { x } ashtray e { x = e.message } finally { roll v = k }; snuff x[1] })
+  snuff [all, more]
+}
+stick all = [[1, 2], ["a", "b"], [[0, 0]], [15, 21, 8]]
+stick o = null
+for t in 0..4 { exhale left_by_a_turn(all[t], t % 4, all[0], o) }
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
@@ -898,13 +929,15 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         ("counted_wrong", COUNTED_WRONG),
         ("kept_by_a_catch", KEPT_BY_A_CATCH),
         ("walk_in_a_walk", WALK_IN_A_WALK),
+        ("left_by_a_turn", LEFT_BY_A_TURN),
     ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
         let right = made(&lowered).expect("made").section.to_bytes();
         let right = right.expect("bytes");
         let mut others = 0;
-        for lie in 0..26 {
+        // (The last one is what `left_by_a_turn` needs.)
+        for lie in (0..26).chain([53]) {
             let wrong = cig_codegen::misled(lie, || made(&lowered));
             let wrong = wrong.unwrap_or_else(|why| panic!("`{name}` under lie {lie}: {why}"));
             let (compiled, why) = body_of(&wrong, src, name);
@@ -917,7 +950,7 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         }
         assert!(
             others > 20,
-            "`{name}`: only {others} of 26 lies changed any code"
+            "`{name}`: only {others} of 27 lies changed any code"
         );
     }
 }

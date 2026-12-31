@@ -279,6 +279,12 @@ impl Sites {
             || self.fields.range(from..to).next().is_some()
     }
 
+    /// The body holds what runs met, and none of them came by the pcs `from..to` while somebody
+    /// watched: it's cold there, or a guess has failed there and its record is gone.
+    pub(crate) fn is_passed_by(&self, from: u32, to: u32) -> bool {
+        !self.sure.is_empty() && !self.has_any(from, to)
+    }
+
     /// No record of any kind.
     pub(crate) fn is_empty(&self) -> bool {
         self.operands.is_empty() && self.objects.is_empty()

@@ -395,8 +395,10 @@ pub fn native_code_comes_at_any_step(
         let mut c = cig();
         as_a_user_runs_it(&mut c, case);
         // How many values the bytecode has and leaves, in a build that counts them:
-        // what it leaves is what a cycle holds.
-        c.env("CIG_NATIVE", "0");
+        // what it leaves is what a cycle holds. It takes no samples, at which the VM lets go
+        // of what a call has left behind (cig-script's decision 0037, section 4): nor does a
+        // run here before its code comes.
+        c.env("CIG_NATIVE", "0").env("CIG_PROFILE", "off");
         values.ask(&mut c);
         run_it(c, None);
         let by_bytecode = values.said();

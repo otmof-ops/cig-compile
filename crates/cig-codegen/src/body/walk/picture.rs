@@ -623,6 +623,8 @@ pub(super) struct Head {
     pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
     pub(super) keys: Vec<Keyed>,
+    /// Keys that every way knows the place of, each by itself, with a variable for that.
+    pub(super) placed: Vec<(Keyed, Variable)>,
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,

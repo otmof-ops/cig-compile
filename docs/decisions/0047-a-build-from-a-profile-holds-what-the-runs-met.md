@@ -29,7 +29,17 @@ A write that adds the field to its map does so in every turn. So does a read of 
 
 It leaves such a site for more than another kind. An index that counts from the end of the list, and an int so large that its quotient takes another road, had their ways aside at the same places.
 
-**One sighting is enough.** In the first runs of 336 programs (the benchmarks, the walk's scripts and random programs, these two in loops) lean builds took 24,982 sites at their word. None of the 512 that a recording had seen once left its machine code, and none of the 556 seen twice. The 29 that left it 64 times or more had been seen twelve times or more, 18 of them more than 64 times. They lose because something comes that no run had met until then, and not because nobody had looked long enough: what seldom runs seldom loses.
+**One sighting is enough.** In the first runs of 359 programs (the benchmarks, the walk's scripts and random programs, these two in loops) lean builds took 36,045 sites at their word:
+
+| a recording had seen it | sites | left 64 times or more | share |
+|---|---:|---:|---:|
+| once | 627 | 2 | 0.3% |
+| twice | 415 | 1 | 0.2% |
+| 3 to 8 times | 2,421 | 4 | 0.2% |
+| 9 to 64 times | 16,757 | 37 | 0.2% |
+| more often | 15,825 | 49 | 0.3% |
+
+So a site that was seen once is as good as one that was seen a hundred times. They lose because something comes that no run had met until then, and not because nobody had looked long enough: what seldom runs seldom loses. In the 34 of them that are benchmarks four sites of 3,437 left, all of them seen 80 times or more.
 
 With no profile, and with the types that a CigarScript program declares, every body has both ways, as before.
 
@@ -57,7 +67,7 @@ A closed point's region went to the interpreter at once if there was no guess in
 
 ### 3. What left at an instruction is no guess there any more
 
-The record of an operation is a guess in every body, lean or not: a product of two floats asks each operand whether it is one, and leaves if not. The next build held no register on a guess across that instruction, and made the same guess at the instruction itself. So a program that multiplies two tables, in which one number of a thousand is an int, left its machine code 60,000 times a run in every build. A `left` takes the record of its own instruction now. That loop takes numbers for floats then, as it does with no profile ([0042](0042-a-number-is-taken-for-a-float.md)), and leaves twice.
+The record of an operation is a guess in every body, lean or not: a product of two floats asks each operand whether it is one, and leaves if not. The next build held no register on a guess across that instruction, and made the same guess at the instruction itself. So a program that multiplies two tables, in which one number of a thousand is an int, left its machine code 60,000 times a run in every build. A `left` takes the record of its own instruction now. That loop takes numbers for floats then, as it does with no profile ([0042](0042-a-number-is-taken-for-a-float.md)). From its second build on the program leaves nowhere, and takes 0.80 of the cycles.
 
 **It takes the records of whoever reads the same value too,** and of what is worked out of it (`guess::in_doubt`). `a * 2 + a * 3` met ints until a float came. The first product left. Without this the next build would leave at the second one, and the one after that at the sum: a run and a build for each. A value is told by its way through the registers. Two reads of a field of one name are taken to be alike, and so are two items of one list. Where a value was fetched, from a list, a field or a call, it may have been that one's kind that left. So the product of two items is in doubt with the first of them, and not a build later with the second.
 
@@ -87,17 +97,17 @@ Both sides on one laptop, with quick builds of the compiler and the runtime, and
 | | with lean bodies |
 |---|---:|
 | machine code of 43 programs, from one profile each | 0.86 |
-| of twelve ports of Are We Fast Yet, of ten everyday programs | 0.77, 0.85 |
-| the compiler's instructions for that | 0.89 |
-| of the ports, of the everyday programs | 0.80, 0.89 |
-| all compiles in the first five runs of 47 programs, from a new home | 6.9 seconds, before 9.4 |
-| **a whole first run, 27 programs that a home has never seen** | **0.94** |
-| CD, Towers, NBody, Havlak, Json | 0.66, 0.67, 0.74, 0.87, 0.91 |
-| runs that have settled, cycles of 47 programs against the compiled ones | 1.013, before 1.018 |
+| of twelve ports of Are We Fast Yet, of ten everyday programs | 0.78, 0.86 |
+| the compiler's instructions for that | 0.90 |
+| of the ports, of the everyday programs | 0.81, 0.91 |
+| all compiles in the first five runs of 47 programs, from a new home | 7.4 seconds, before 11.4 |
+| **a whole first run, 27 programs that a home has never seen** | **0.93** |
+| CD, Towers, NBody, Havlak, Json, a program that takes texts apart | 0.66, 0.66, 0.75, 0.84, 0.88, 0.89 |
+| runs that have settled, cycles of 47 programs against the compiled ones | 1.004, before 1.009 |
 
-No first run got longer by more than the 2% that two measurements of one program differ by. The body of NBody's `advance` has 8,507 bytes where it had 33,891.
+No first run got longer by more than 1%, which is less than two measurements of one program differ by. The body of NBody's `advance` has 8,644 bytes where it had 33,924.
 
-Without a profile nothing changes: 269 programs that both compilers made are the same, byte for byte.
+Without a profile nothing changes: 270 programs that both compilers made are the same, byte for byte.
 
 ## Weighed and not taken
 

@@ -306,6 +306,9 @@ struct Walk<'a> {
     vars: BTreeMap<usize, Variable>,
     /// By its payload, each value that somebody asked for its kind: as it was before that.
     unasked: BTreeMap<usize, What>,
+    /// The answers of `m.has(k)`, by their numbers: the map, the key and the place that was
+    /// asked about ([`Keyed`]).
+    answers: BTreeMap<usize, (Value, Value, Value)>,
     /// By its payload, what each value was read out of: which list or map, and by which
     /// field or as an item.
     out_of: BTreeMap<usize, (Value, By)>,
@@ -495,6 +498,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         letters: BTreeMap::new(),
         vars: BTreeMap::new(),
         unasked: BTreeMap::new(),
+        answers: BTreeMap::new(),
         out_of: BTreeMap::new(),
         made: BTreeSet::new(),
         keys_of: Vec::new(),

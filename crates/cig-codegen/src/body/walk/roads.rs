@@ -354,6 +354,7 @@ impl Walk<'_> {
         }
         b.ins().brif(c, then, other);
         self.comes_to(b, no, other)?;
+        self.said_yes(c);
         self.comes_to(b, yes, then)?;
         self.filled = true;
         Ok(())
@@ -484,6 +485,7 @@ impl Walk<'_> {
             items: Vec::new(),
             fields: Vec::new(),
             keys: Vec::new(),
+            placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             asked: Vec::new(),

@@ -335,6 +335,7 @@ impl Walk<'_> {
             items: Vec::new(),
             fields: Vec::new(),
             keys: Vec::new(),
+            placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
             asked: Vec::new(),
@@ -415,6 +416,9 @@ impl Walk<'_> {
                 known.is_there &= same.is_there;
                 true
             });
+        }
+        if !is_sealed {
+            head.placed = self.placed_by_each(b, pc, &own, &head);
         }
         if !self.is_aside && !is_sealed {
             self.each_knows_its_own(b, pc, &own, &mut head);
@@ -731,7 +735,7 @@ impl Walk<'_> {
     /// same value, and only one way asked for its kind, it is the value as it was before
     /// anybody asked: without it the next one to read the field would need the place where
     /// it lies, and not every map says that.
-    fn by_both(&self, one: Holds, other: Holds) -> Holds {
+    pub(super) fn by_both(&self, one: Holds, other: Holds) -> Holds {
         let unasked = |holds: Holds| match holds {
             Holds::This(what) => {
                 let was = payload(what).and_then(|v| self.unasked.get(&v.index()));
@@ -1193,6 +1197,11 @@ impl Walk<'_> {
             let (byte, _) = byte.ok_or("a character whose byte a way lost")?;
             gives.push((*var, byte));
         }
+        for (key, var) in &head.placed {
+            let mut all = self.picture.keys.iter();
+            let known = all.find(|x| (x.block, x.key) == (key.block, key.key));
+            gives.push((*var, known.ok_or("a key whose place a way lost")?.at));
+        }
         // The places that have something, and mustn't for `head`.
         let owners = |w: &Self| -> Vec<u32> {
             let regs = (0u32..).zip(&head.regs).zip(&w.picture.regs);
@@ -1425,6 +1434,7 @@ impl Walk<'_> {
             );
         }
         all.extend(head.letters.iter().map(|(_, var, _)| (*var, types::I64)));
+        all.extend(head.placed.iter().map(|(_, var)| (*var, ADDRESS)));
         for known in &head.known {
             all.push((known.at, ADDRESS));
             let tag = known.holds.tag().unwrap_or(value::INT);
@@ -1512,6 +1522,10 @@ impl Walk<'_> {
         self.picture.items = head.items.clone();
         self.picture.fields = head.fields.clone();
         self.picture.keys = head.keys.clone();
+        for (known, var) in &head.placed {
+            let at = value(b, *var);
+            self.picture.keys.push(Keyed { at, ..*known });
+        }
         self.picture.ups = head.ups.clone();
         self.picture.numbers = head.numbers.clone();
         self.picture.sums.clear();

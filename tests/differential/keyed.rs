@@ -14,6 +14,10 @@
 //! In most programs the values are numbers. In the others some are texts and lists, and then
 //! somebody else may have one that a write puts out of its place.
 //!
+//! In one program of three some keys are fields: `m[r.k]`. What `r.k` is stays known behind a
+//! write by a key, if that goes to another map. So `r` may be the very map that is written, under
+//! the name `k` too, and get another key that moves what lies in it.
+//!
 //! `DIFF_KEYED_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk like
 //! `DIFF_RANDOM`'s when one differs.
 
@@ -32,6 +36,8 @@ pub fn program(seed: u64) -> Vec<String> {
         touches: 0,
         works: 0,
         plain: false,
+        // By the seed and not by chance: the other programs stay what they were.
+        by_field: seed.is_multiple_of(3),
     };
     g.plain = g.rng.chance(70);
     // The same letters come in one block for all, or in a new one each time.
@@ -49,6 +55,9 @@ pub fn program(seed: u64) -> Vec<String> {
     }
     out.push(format!("roll m = {}", g.literal()));
     out.push(format!("roll o = {}", g.literal()));
+    if g.by_field {
+        out.push("stick f = {k: \"a\", j: \"b\"}".to_string());
+    }
     if g.rng.chance(30) {
         let n = 5 + g.rng.below(60);
         out.push(format!("for i in 0..{n} {{\nm[\"x${{i}}\"] = i\n}}"));
@@ -57,7 +66,14 @@ pub fn program(seed: u64) -> Vec<String> {
         let one = g.at_the_top();
         out.push(one);
     }
-    out.push("exhale m, o".to_string());
+    out.push(
+        if g.by_field {
+            "exhale m, o, f"
+        } else {
+            "exhale m, o"
+        }
+        .to_string(),
+    );
     out
 }
 
@@ -73,6 +89,8 @@ struct Gen {
     works: u64,
     /// The maps hold numbers only.
     plain: bool,
+    /// Some keys are the fields `k` and `j` of `r`, and every map has two of that name.
+    by_field: bool,
 }
 
 impl Gen {
@@ -99,7 +117,12 @@ impl Gen {
                 format!("{name}: {v}")
             })
             .collect();
-        format!("{{{}}}", fields.join(", "))
+        let more = if self.by_field {
+            ", k: \"b\", j: \"a\""
+        } else {
+            ""
+        };
+        format!("{{{}{more}}}", fields.join(", "))
     }
 
     /// One of the maps that a loop has.
@@ -109,6 +132,9 @@ impl Gen {
 
     /// A key that a loop has, as an expression.
     fn key(&mut self) -> String {
+        if self.by_field && self.rng.chance(40) {
+            return self.one_of(&["r.k", "r.k", "r.j"]).to_string();
+        }
         match self.rng.below(12) {
             0..=4 => "k".to_string(),
             5..=7 => "j".to_string(),
@@ -141,8 +167,39 @@ impl Gen {
         }
     }
 
+    /// What a loop does with a key that is a field.
+    fn by_a_field(&mut self) -> String {
+        let (m, k) = (self.map(), self.one_of(&["r.k", "r.k", "r.j"]));
+        let v = self.value();
+        match self.rng.below(12) {
+            0..=3 => format!("if not {m}.has({k}) {{\n{m}[{k}] = {v}\n}}\nlast = {m}[{k}]"),
+            4 => format!("{m}[{k}] = {v}\nlast = {k}\nt += num({m}.get({k}))"),
+            5 => format!("{m}.inc(\"z${{i}}\")\nr.n = {k}\nlast = [{k}, r.n]"),
+            6 => {
+                let one = self.one_of(&["k", "k", "j", "a", "z"]);
+                let other = self.name();
+                format!("r.k = \"{one}\"\n{m}[r.k] = \"{other}\"\nlast = [r.k, {m}.get(r.k)]")
+            }
+            7 => format!("{m}[\"k\"] = \"{}\"\nlast = r.k", self.name()),
+            8 => {
+                let other = self.map();
+                format!("if {m}.has({k}) {{\n{other}[{k}] = {v}\n}}\nlast = [{m}.get({k}), {k}]")
+            }
+            9 => self
+                .one_of(&["r = p", "r = q", "r = {k: k, j: j}", "r.k = k", "r.j = r.k"])
+                .to_string(),
+            10 => format!(
+                "if i % 2 == 0 {{\n{m}[{k}] = {v}\n}}\nif {m}.has({k}) {{\nlast = {m}[{k}]\n}}"
+            ),
+            _ => format!("{m}.remove({k})\nlast = {m}.get({k}, {k})"),
+        }
+    }
+
     /// One statement of a loop. `t` is a number whatever comes, and `last` is anything.
     fn step(&mut self, deep: u64) -> String {
+        if self.by_field && self.rng.chance(35) {
+            return self.by_a_field();
+        }
         let (m, k) = (self.map(), self.key());
         let v = self.value();
         match self.rng.below(30) {
@@ -206,8 +263,9 @@ impl Gen {
     }
 
     fn work(&mut self, k: u64) -> String {
+        let r = if self.by_field { ", r" } else { "" };
         let mut out = vec![
-            format!("pull work{k}(p, q, n) {{"),
+            format!("pull work{k}(p, q, n{r}) {{"),
             "pull num(x) {\nif type_of(x) == \"int\" or type_of(x) == \"float\" {\nsnuff x\n}\nsnuff 1\n}"
                 .to_string(),
             "roll t = 0\nroll last = 0\nroll k = \"a\"\nroll j = \"b\"".to_string(),
@@ -222,6 +280,10 @@ impl Gen {
             ])
             .to_string(),
         );
+        if self.by_field {
+            // Whatever the turn before has put there: these are texts again.
+            out.push("r.k = NAMES[i % 5]\nr.j = key(i + 2)".to_string());
+        }
         for _ in 0..3 + self.rng.below(6) {
             out.push(self.step(0));
         }
@@ -238,12 +300,17 @@ impl Gen {
             2 => ("m", "o.copy()"),
             _ => ("m", "o"),
         };
+        let r = match self.by_field {
+            true => self.one_of(&[", f", ", f", ", m", ", o"]),
+            false => "",
+        };
         match self.rng.below(8) {
             0 => format!("m = {}", self.literal()),
             1 => {
-                format!("for r in 0..6 {{\ntry {{\nexhale work{k}(m, o, r * 5)[0]\n}} {CAUGHT}\n}}")
+                let work = format!("work{k}(m, o, r * 5{r})[0]");
+                format!("for r in 0..6 {{\ntry {{\nexhale {work}\n}} {CAUGHT}\n}}")
             }
-            _ => format!("try {{\nexhale work{k}({p}, {q}, {n})\n}} {CAUGHT}"),
+            _ => format!("try {{\nexhale work{k}({p}, {q}, {n}{r})\n}} {CAUGHT}"),
         }
     }
 }

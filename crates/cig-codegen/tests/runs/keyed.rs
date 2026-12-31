@@ -5,6 +5,8 @@
 //! have got a key or lost one, and the body reads and writes it there.
 
 use super::*;
+// The marks of a profile, and not of a context.
+use crate::marked;
 use cigscript::stdlib::builtin_index;
 
 const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
@@ -405,5 +407,173 @@ fn what_hangs_on_an_old_value_is_held_before_it_goes() {
         // This test's, and one for each register that has it still.
         assert_eq!(holders(&x), 1 + lies_in(&frame, &x), "{mode:?}");
         assert!(lies_in(&frame, &x) >= 1, "{mode:?}");
+    }
+}
+
+/// `R1 = "a"`, behind `m[j] = v`, which says what `m` is.
+fn a_map_and_a_key() -> [Instr; 2] {
+    [write(2, 3), Instr::abx(Op::LOADK, 1, 0)]
+}
+
+/// `if not m.has(k) { m[k] = v }; m[k]`: the one way knows the place from the question, and the
+/// other from the writing. So behind them nobody looks for it again.
+#[test]
+fn a_key_is_known_where_the_ways_meet() {
+    let mut work: Vec<Instr> = a_map_and_a_key().into();
+    work.extend([
+        method(5, HAS, 0),
+        Instr::asbx(Op::TEST, 5, 1),
+        write(1, 3),
+        read(4, 1),
+    ]);
+    let m = of(work);
+    for mode in MODES {
+        for is_there in [true, false] {
+            let fields: &[(&str, Value)] = match is_there {
+                true => &[("a", Value::Int(7))],
+                false => &[("n", Value::Int(1))],
+            };
+            let map = record(fields);
+            let args = [&map, &Value::Null, &Value::str("j"), &Value::Int(9)];
+            let (stop, _, frame, keys) = ran(&m, mode, &args);
+            let want = if is_there { "7" } else { "9" };
+            assert_eq!((stop, &*frame[4].repr()), (Stop::At(7), want), "{mode:?}");
+            if mode == Mode::Walked {
+                let all = [(ByKey::Set, "j"), (ByKey::Has, "a"), (ByKey::Set, "a")];
+                let all = if is_there { &all[..2] } else { &all[..] };
+                assert_eq!(keys, asked(all));
+            }
+        }
+    }
+}
+
+/// `if not m.has(k) { m[k] = v } else { x = m[k] }; m[k]`: each way knows what lies there, and it
+/// isn't the same.
+#[test]
+fn what_lies_under_a_key_is_each_ways_own() {
+    let mut work: Vec<Instr> = a_map_and_a_key().into();
+    work.extend([
+        method(5, HAS, 0),
+        Instr::asbx(Op::TEST, 5, 2),
+        write(1, 3),
+        Instr::asbx(Op::JMP, 0, 1),
+        read(6, 1),
+        read(4, 1),
+    ]);
+    let m = of(work);
+    for mode in MODES {
+        for (field, want) in [("a", "7"), ("n", "9")] {
+            let map = record(&[(field, Value::Int(7))]);
+            let args = [&map, &Value::Null, &Value::str("j"), &Value::Int(9)];
+            let (stop, _, frame, _) = ran(&m, mode, &args);
+            assert_eq!((stop, &*frame[4].repr()), (Stop::At(9), want), "{mode:?}");
+        }
+    }
+}
+
+/// `is = m.has(k); if not v { m[k] = v }; m[k]`: only the way that wrote it is sure that the key
+/// is there. On the other one the error is the bytecode's to raise.
+#[test]
+fn a_key_is_there_if_every_way_says_so() {
+    let mut work: Vec<Instr> = a_map_and_a_key().into();
+    work.extend([
+        method(5, HAS, 0),
+        Instr::asbx(Op::TEST, 3, 1),
+        write(1, 3),
+        read(4, 1),
+    ]);
+    let m = of(work);
+    for mode in MODES {
+        for (v, stops, want) in [(0, 7, "0"), (9, 6, "null")] {
+            let map = record(&[("n", Value::Int(1))]);
+            let args = [&map, &Value::Null, &Value::str("j"), &Value::Int(v)];
+            let (stop, flags, frame, _) = ran(&m, mode, &args);
+            let is = (stop, flags, &*frame[4].repr());
+            assert_eq!(is, (Stop::At(stops), 0, want), "{mode:?}");
+        }
+    }
+}
+
+/// `if m.has(k) { x = 1 } else { x = m[k] }`: the answer is so on the one way, and not on the
+/// other.
+#[test]
+fn an_answer_says_nothing_of_the_other_way() {
+    let mut work: Vec<Instr> = a_map_and_a_key().into();
+    work.extend([
+        method(5, HAS, 0),
+        Instr::asbx(Op::TEST, 5, 1),
+        read(4, 1),
+        read(6, 2),
+    ]);
+    let m = of(work);
+    for mode in MODES {
+        for (field, stops) in [("a", 7), ("n", 5)] {
+            let map = record(&[(field, Value::Int(7))]);
+            let args = [&map, &Value::Null, &Value::str("j"), &Value::Int(9)];
+            let (stop, flags, ..) = ran(&m, mode, &args);
+            assert_eq!((stop, flags), (Stop::At(stops), 0), "{mode:?} {field}");
+        }
+    }
+}
+
+/// `k = o.a; m[k]; m[k] = v; k = o.a; m[k]`: the write may give `m` a key, and what lies in `o`
+/// stays known. So it's the same key, and looked for once. If `o` is `m` it isn't so: then the
+/// write may have been one to `o.a`.
+///
+/// A body that holds what the runs met leaves in front of the write then, as at a guess that
+/// failed. Any other goes on in its second version. Where no run came by the write nobody asks,
+/// and the key is looked for twice.
+#[test]
+fn a_field_of_another_map_stays_what_it_is() {
+    let get = |to: u8| Instr::abc(Op::GETFIELD, to, 1, 0);
+    let (m, seen) = of(vec![get(5), read(7, 5), write(5, 3), get(6), read(4, 6)]);
+    let mut passed_by = seen.clone();
+    passed_by.functions[0].sites.retain(|site| site.pc != 3);
+    let bodies = [
+        ("what runs met", seen.clone(), true, 1),
+        ("one that has lost", marked(seen, &[], &[], 1), false, 1),
+        ("no run came by", passed_by, false, 2),
+    ];
+    for mode in MODES {
+        for (which, seen, leaves, once) in &bodies {
+            for (is_one, holds) in [(false, "n"), (true, "a"), (true, "n")] {
+                let said = format!("{mode:?}, {which}: {is_one}, {holds}");
+                let other = record(&[("n", Value::Int(1)), ("a", Value::str(holds))]);
+                let map = match is_one {
+                    true => other.clone(),
+                    false => record(&[("n", Value::Int(1))]),
+                };
+                let (code, rows) = load_from(&m, Rule::Every, mode, Some(seen));
+                let mut sites = vec![0; 10];
+                for pc in [1, 4] {
+                    sites[pc] = found(shape_of(&other), 1);
+                }
+                let mut host = Recording {
+                    sites,
+                    ..Recording::default()
+                };
+                // What is written is a key that the map has, so that `o.a` can name it.
+                let mut frame = vec![map.clone(), other.clone(), Value::Null, Value::str("n")];
+                frame.resize(10, Value::Null);
+                let was = map.repr();
+                LOOKED_FOR.with_borrow_mut(Vec::clear);
+                let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                let keys = LOOKED_FOR.with_borrow(Clone::clone);
+                let on_a_guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+                if is_one && *leaves {
+                    let is = (stop, on_a_guess, map.repr());
+                    assert_eq!(is, (Stop::At(3), true, was), "{said}");
+                    continue;
+                }
+                // `m.a = "n"` makes `o.a` the text "n", and under that is 1.
+                let want = if is_one && holds == "a" { "1" } else { "\"n\"" };
+                let is = (stop, on_a_guess, frame[4].repr());
+                assert_eq!(is, (Stop::At(6), false, want.to_string()), "{said}");
+                if mode == Mode::Walked {
+                    let twice = if is_one { 2 } else { *once };
+                    assert_eq!(keys.len(), twice, "{said}: {keys:?}");
+                }
+            }
+        }
     }
 }
