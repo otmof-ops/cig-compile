@@ -46,6 +46,11 @@ pub(crate) fn loaded(
     flow: &Flow,
     constants: &[Constant],
 ) -> BTreeMap<u32, Known> {
+    // A way out of a `try` may lead through a `finally` that is one block for all ways, and no map
+    // says where that goes on, with what it has written.
+    if flow.goes_on_unseen() {
+        return BTreeMap::new();
+    }
     let is_natural_constant =
         |k: u32| matches!(constants.get(k as usize), Some(Constant::Int(0..)));
     let is_natural = |has: &Known, r: u32| match has.get(&r) {
@@ -196,6 +201,19 @@ mod tests {
         };
         let both = begin.map(is);
         both.map(|[index, variable]| index && variable).collect()
+    }
+
+    /// A `finally` that is one block for all ways goes on where no map says, so nothing is known in a
+    /// function that has one. Of one that is written out for each way everything is.
+    #[test]
+    fn nothing_is_known_where_a_finally_goes_on_unseen() {
+        let source = |more: &str| {
+            format!("roll x = 7\nroll y = 1\nwhile true {{\n  try {{\n    if args.len() >= 0 {{ break }}\n  }} finally {{\n    y = 2\n{more}  }}\n}}\nfor i in 0..9 {{ exhale x, y }}\n")
+        };
+        assert_eq!(known(&source(""), &["x", "y"]), ["x 7, y ?", "x 7, y ?"]);
+        // (A function is written in there, and two of it would be two functions.)
+        let made = source("    [1].map(pack(x) => x)\n");
+        assert!(known(&made, &["x", "y"]).is_empty());
     }
 
     #[test]

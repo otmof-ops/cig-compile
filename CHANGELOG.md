@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a `finally` has written is known behind it, wherever it goes on.** One that is more than 256
+  expressions, or has a function in it, is one block for all who come into it. The generator knew
+  that a `try` leads into it, and not that its catch does. Where the interpreter ran a catch and a
+  `finally` in one go, the machine code behind them went by what the catch had left. Only a build
+  from a profile in which the function has lost its machine code twice does that, and a random
+  program found it. And two passes had the variables as they were in front of the `finally` where a
+  `break` goes on behind it. No program is known that went wrong by either.
 - **The bench gate counts allocations, and looks at memory in eight layouts.** It gave `--alloc` a
   path from where it stood, and a benchmark runs in a folder of its own, so nothing was found there.
   The cell has said `-` on every pull request since there is a gate, and nobody noticed. The path is

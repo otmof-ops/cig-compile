@@ -1390,7 +1390,12 @@ impl<'f> Roads<'f> {
         }
         let elsewhere = (func, 0)..=(func, u32::MAX);
         let elsewhere = self.written.range(elsewhere).map(|(_, r)| *r);
-        let elsewhere: BTreeSet<u32> = elsewhere.collect();
+        // Nor does the code say where a `finally` goes on that is one block for all who come into
+        // it. So a register has whatever anybody has put there, all through such a function.
+        let elsewhere: BTreeSet<u32> = match flow::goes_on_unseen(f, part.code) {
+            true => (0..f.reg_count).collect(),
+            false => elsewhere.collect(),
+        };
         let mut ways = Ways::of(part);
         // What each register holds that was written since the block began, and the
         // text it holds.
@@ -2514,6 +2519,18 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A `break` leads through the `finally` around it, and what that has written comes back.
+    #[test]
+    fn a_function_gives_what_a_finally_has_written() {
+        let source = |more: &str| {
+            format!("pull f(n) {{\n  roll x = 0\n  while true {{\n    x = 1\n    try {{\n      if n >= 0 {{ break }}\n    }} finally {{\n      x = \"boom\"\n{more}    }}\n    cough \"never\"\n  }}\n  snuff x\n}}\nexhale f(1)\n")
+        };
+        // Written out for each way, and one block for all, since a function is made in it.
+        for more in ["", "      [1].map(pack(y) => y)\n"] {
+            assert_eq!(gives(&source(more)), "it", "{more}");
+        }
     }
 
     /// A map may have a function under the name of a method that texts, lists and maps have.
