@@ -2324,6 +2324,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .stdin(Stdio::null());
         for (k, v) in &case.env {
             c.env(k, v);
@@ -4794,6 +4795,12 @@ fn the_warmed_runs_ran_native_code(
     }
 }
 
+/// The most bytes that a text or a list may have in a program of this suite (`CIG_MAX_ALLOC`), as
+/// many as a builtin gives at once anyway. The random ones double something in a loop now and
+/// then. Where nobody has set a ceiling cig says no when the machine has no memory for it, and the
+/// other programs that run beside it would have none by then (otmof-ops/cig-script#443).
+const MOST_BYTES: &str = "268435456";
+
 /// How many runs a script left to warm itself is given, which is what a
 /// long one takes: the tree-walker; the tree-walker, with the lowering;
 /// the VM's first sampled run; the run that agrees with the kept profile
@@ -5118,6 +5125,7 @@ fn runs_left_alone(
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .env_remove("CIG_ENGINE")
             .env_remove("CIG_NATIVE")
             .env_remove("CIG_PROFILE")
@@ -5619,6 +5627,7 @@ fn knows_a_build_that_leaves_some_out(tools: &Tools) {
         .env_remove("CI")
         .env_remove("CIG_ENGINE")
         .env_remove("CIG_MAX_STEPS")
+        .env("CIG_MAX_ALLOC", MOST_BYTES)
         .stdin(Stdio::null());
     let ran = run(&mut c);
     let seen = std::fs::read(&at)
@@ -5978,6 +5987,7 @@ fn knows_a_warmed_run(tools: &Tools) {
             .env_remove("CI")
             .env_remove("CIG_ENGINE")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .env_remove("CIG_NATIVE")
             .stdin(Stdio::null());
         if let Some(value) = native {

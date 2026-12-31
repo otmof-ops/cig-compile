@@ -156,6 +156,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/an-item-is-known"
     "walk/a-turn-ends-behind-a-catch"
     "walk/a-value-that-moves"
+    "walk/a-value-too-large-is-an-error"
     "walk/an-item-read-ahead"
     "walk/asked-on-one-way"
     "walk/asked-with-a-question-mark"
@@ -235,6 +236,9 @@ pub fn cases() -> Vec<Case> {
     let case = |(name, text): &(&str, &str)| {
         let mut env = BTreeMap::new();
         env.insert("CIG_MAX_STEPS".to_string(), "1000000".to_string());
+        if *name == "walk/a-value-too-large-is-an-error" {
+            env.insert("CIG_MAX_ALLOC".to_string(), "100000".to_string());
+        }
         Case {
             script: format!("tests/corpus/{name}.cig"),
             inline: Some(text.to_string()),
