@@ -91,7 +91,7 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), seven more on the Linux ones (`checks`, `walk-even`, `walk-odd`, `placed`, `objects`, `held`, `cigar`), two
+          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), two
           # (`counted`, `fenced`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a
           # run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
@@ -101,7 +101,7 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "walk-even", "walk-odd", "generated", "typed", "calls", "placed", "objects", "held", "cigar")}),
+                   ({os: ., part: ("scripts", "walk", "generated", "typed", "calls", "placed", "objects", "cigar")}),
                    (select(. == "ubuntu-latest") | {os: ., part: ("counted", "fenced")})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
@@ -130,11 +130,10 @@ jobs:
   # programs are four fifths of its comparing, so they have a leg of their own:
   #   scripts    fmt, clippy and `cargo test --workspace`, then the suite on every script
   #              CigScript carries and on this repository's corpora: no generated program;
-  #   walk-even, walk-odd  on both Linux systems the scripts of `corpus/walk`, which `scripts`
-  #              leaves out there (`DIFF_WITHOUT`), every second one in each (`DIFF_HALF`): they
-  #              made what machine code reads and holds hard to get right, and many of them walk
-  #              large lists. With seventy of them `scripts` ran into its limit of 60 minutes, and
-  #              with 85 a leg of their own did, on a slow runner;
+  #   walk       on both Linux systems the scripts of `corpus/walk`, which `scripts` leaves out
+  #              there (`DIFF_WITHOUT`): its seventy made what machine code reads and holds hard
+  #              to get right, many of them walk large lists, and with them `scripts` took 55
+  #              minutes and then ran into its limit of 60;
   #   checks     on both Linux systems what `scripts` does ahead of the suite elsewhere (together
   #              they took one runner past its limit of 40 minutes), and on ubuntu-latest what
   #              holds the suite itself;
@@ -154,9 +153,6 @@ jobs:
   #              names they may not have, and whose last holder goes. One runner compares three to
   #              five of all these a minute, some twenty builds each, and all seven kinds in one leg
   #              ran into its limit of 60 minutes;
-  #   held       and the ones that make values and let go of them, that wrap a `try` or a loop
-  #              around what they do, and whose values outlive the place they came from: with the
-  #              first two of these `objects` took 57 of its 60 minutes;
   #   counted    on ubuntu-latest, with a runtime that counts the lists, maps and scopes a run
   #              leaves behind and has at a time (`--features count-values`): every script and some
   #              programs of each kind, with native code that comes while they run. A value that
@@ -164,8 +160,7 @@ jobs:
   #              only the counts say so;
   #   fenced     on ubuntu-latest, with a runtime whose freed blocks nobody can touch
   #              (`--features fence-heap`): the corpora, and generated programs in a loop
-  #              (`DIFF_LOOPED_RANDOM`) and with values that outlive the place they came from
-  #              (`DIFF_OUTLIVES_RANDOM`). Machine code that reads a list which is gone mostly finds
+  #              (`DIFF_LOOPED_RANDOM`). Machine code that reads a list which is gone mostly finds
   #              it still, and one that takes a hold of it and lets go again changes nothing that
   #              `counted` could see. Here the program ends;
   #   cigar      on both Linux systems, every program of the CigarScript this pins, under `cigar run`
@@ -354,7 +349,7 @@ jobs:
           features=()
           case "$PART" in
             scripts) if [ "$RUNNER_OS" = Linux ]; then export DIFF_WITHOUT=corpus/walk/; fi ;;
-            walk-*) export DIFF_FILTER=corpus/walk/ DIFF_HALF="${PART#walk-}" ;;
+            walk) export DIFF_FILTER=corpus/walk/ ;;
             generated)
               export DIFF_FILTER=random/ DIFF_RANDOM=1:100
               if [ "$RUNNER_OS" = macOS ]; then export DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60; fi
@@ -362,8 +357,7 @@ jobs:
             typed) export DIFF_FILTER=random/ DIFF_TYPED_RANDOM=1:100 ;;
             calls) export DIFF_FILTER=random/ DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             placed) export DIFF_FILTER=random/ DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_MIXED_RANDOM=1:25 ;;
-            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 ;;
-            held) export DIFF_FILTER=random/ DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 ;;
+            objects) export DIFF_FILTER=random/ DIFF_OBJECTS_RANDOM=1:30 DIFF_FIELDS_RANDOM=1:30 DIFF_BUILTINS_RANDOM=1:30 DIFF_HELD_RANDOM=1:30 DIFF_WRAPPED_RANDOM=1:30 DIFF_OUTLIVES_RANDOM=1:30 DIFF_GAINING_RANDOM=1:30 DIFF_KEYED_RANDOM=1:30 DIFF_SOUGHT_RANDOM=1:30 ;;
             warmed) export DIFF_WARMED=only ;;
             warmed-random)
               export DIFF_WARMED=only DIFF_FILTER=random/
@@ -372,7 +366,7 @@ jobs:
             counted)
               features=(--features count-values)
               export DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_RANDOM=1:20 DIFF_TYPED_RANDOM=1:20 DIFF_NESTED_RANDOM=1:20
-              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40
+              export DIFF_CALLED_RANDOM=1:20 DIFF_PLACED_RANDOM=1:25 DIFF_THROUGH_RANDOM=1:25 DIFF_SHARED_RANDOM=1:25 DIFF_OBJECTS_RANDOM=1:25 DIFF_FIELDS_RANDOM=1:25 DIFF_BUILTINS_RANDOM=1:25 DIFF_HELD_RANDOM=1:40 DIFF_LARGE_RANDOM=1:40 DIFF_LENDERS_RANDOM=1:40 DIFF_GRIDS_RANDOM=1:40 DIFF_TREES_RANDOM=1:40 DIFF_TURNING_RANDOM=1:40 DIFF_MIXED_RANDOM=1:25 DIFF_WRAPPED_RANDOM=1:40 DIFF_OUTLIVES_RANDOM=1:40 DIFF_GAINING_RANDOM=1:40 DIFF_KEYED_RANDOM=1:40 DIFF_SOUGHT_RANDOM=1:40
               ;;
             all) export DIFF_RANDOM=1:100 DIFF_TYPED_RANDOM=1:100 DIFF_NESTED_RANDOM=1:60 DIFF_CALLED_RANDOM=1:60 ;;
             *) echo "::error::the suite has no part named '$PART'"; exit 1 ;;
@@ -467,13 +461,12 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n $1 programs were compared, and at least $2 should be"; exit 1; }
           }
           case "$PART" in
-            walk-*) compared tests/corpus/walk 60 ;;
+            walk) compared tests/corpus/walk 60 ;;
             generated) compared random 100; [ "$RUNNER_OS" != macOS ] || compared typed-random 100 ;;
             typed) compared typed-random 100 ;;
             calls) compared nested-random 50; compared called-random 50 ;;
             placed) for kind in placed through shared mixed; do compared $kind-random 20; done ;;
-            objects) for kind in objects fields; do compared $kind-random 25; done ;;
-            held) compared held-random 25; compared outlives-random 25 ;;
+            objects) for kind in objects fields held; do compared $kind-random 25; done ;;
           esac
       # Who reads or writes what was freed ends there (decision 0030, "A heap with a fence"), and
       # its program differs. Each program is built as the plan builds it, with a body for every
@@ -491,7 +484,7 @@ jobs:
           cargo test --release --features fence-heap --test differential --no-run
           if [ -n "${SUITE_TMP:-}" ]; then export TMPDIR="$SUITE_TMP"; fi
           DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-corpus.log
-          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 \
+          DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=1:120 DIFF_OUTLIVES_RANDOM=1:200 DIFF_GAINING_RANDOM=1:120 \
             cargo test --release --features fence-heap --test differential 2>&1 | tee fenced-random.log
           # A filter that matched nothing would pass: count the programs that were compared.
           compared() { # LOG LEAST
@@ -501,7 +494,7 @@ jobs:
             [ "$n" -ge "$2" ] || { echo "::error::$n programs were compared, and at least $2 should be ($1)"; exit 1; }
           }
           compared fenced-corpus.log 180
-          compared fenced-random.log 320
+          compared fenced-random.log 440
       # Side by side, the suite prints the log it prints one case after another
       # (docs/how-it-works.md). Held here on CigScript's examples: once at one case at a time,
       # once at four, and the two logs but for the seconds in their last line.
