@@ -504,8 +504,34 @@ impl Regions {
             let places = places.into_iter().flatten();
             places.for_each(|at| asked[at.index()] = ADDRESS);
         }
+        // A value that was read further up lies in a register until something else wants that. So
+        // each block that asks for it is as good as one that reads the variable itself.
+        let mut read: Vec<Option<(Variable, Block)>> = vec![None; f.values()];
+        for block in &own {
+            for at in steps(block) {
+                if let (Step::Read(var), makes) = f.step(at) {
+                    read[makes.start as usize] = Some((*var, *block));
+                }
+            }
+        }
+        let mut again: Vec<(Variable, u32)> = Vec::new();
         for block in own {
             let from = saves.all.len();
+            again.clear();
+            for at in steps(&block) {
+                f.step(at).0.each_use(|v| {
+                    let from_above = read[v.index()].filter(|(_, by)| *by != block);
+                    if let Some((var, _)) = from_above {
+                        match again.iter_mut().find(|(of, _)| *of == var) {
+                            Some((_, most)) => *most = asked[v.index()].max(*most),
+                            None => again.push((var, asked[v.index()])),
+                        }
+                    }
+                });
+            }
+            for (var, more) in &again {
+                saves.add(from, *var, *more);
+            }
             for at in steps(&block) {
                 let (var, more) = match f.step(at) {
                     (Step::Read(var), makes) => (*var, asked[makes.start as usize]),
