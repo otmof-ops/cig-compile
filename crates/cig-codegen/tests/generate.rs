@@ -688,18 +688,18 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for interface 17: the code is what it was, and the section's
-    // footer says for which interface it was made.
+    // Updated for decision 0052, Flint's alone: in a loop that has none
+    // inside a register goes where it saves a read.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 693_059_893_438_761_708),
-        (x86_64, BackEnd::Flint, 2928, 10_887_125_580_217_594_633),
+        (x86_64, BackEnd::Cranelift, 3384, 10_488_127_665_198_597_255),
+        (x86_64, BackEnd::Flint, 2960, 2_859_425_292_620_348_757),
         (
             aarch64,
             BackEnd::Cranelift,
             3216,
-            17_414_165_892_396_068_871,
+            14_496_351_168_706_106_028,
         ),
-        (aarch64, BackEnd::Flint, 3296, 17_157_265_414_901_425_467),
+        (aarch64, BackEnd::Flint, 3304, 8_278_635_395_067_980_244),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;
@@ -707,6 +707,30 @@ fn the_bytes_are_the_same_on_every_host() {
         (arch, by, bytes.len(), fingerprint(&bytes))
     });
     assert_eq!(made, held, "what this host generates (length, fingerprint)");
+}
+
+/// A script's run leaves a body at any step, and gets back into it at a loop's first
+/// instruction. So in the code of a run each native loop has a way in, whether anything is
+/// guessed in its body or not, and one without is the bytecode's. A compiled program's
+/// bodies are entered where the plan says and have no more code than that.
+#[test]
+fn each_native_loop_of_a_runs_code_has_a_way_in_and_a_programs_has_what_the_plan_says() {
+    use cig_codegen::{script_section_declared, script_section_from, Mode, Rule};
+    let src = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    for k in 0..9 {\n      t = (t * 31 + i + k) % 1009\n    }\n  }\n  snuff t\n}\n\
+               pull twice(f, n) {\n  snuff f(n) + f(n)\n}\nexhale twice(work, 1000)\n";
+    let program = cigscript::syntax::parse(src).expect("parses");
+    let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
+    let ways = |made: cig_codegen::ScriptSection| -> usize {
+        let work = made.index[&func(&module(src), "work")];
+        let body = made.section.bodies.iter().find(|b| b.func == work);
+        body.expect("a body").resumes.len()
+    };
+    let (arch, rule, mode) = (Arch::X86_64, Rule::Loops, Mode::SHIPS);
+    let run = script_section_from(&lowered, arch, rule, mode, None).expect("made");
+    let program = script_section_declared(&lowered, arch, rule, mode, None).expect("made");
+    // What stands in front of the loops asks the runtime, so nobody comes in at the start.
+    let both = "each of its two loops, and the outer one alone";
+    assert_eq!((ways(run), ways(program)), (2, 1), "{both}");
 }
 
 // ----- typed entries the plan leaves out (decision 0008, "Typed entries") -----
@@ -738,6 +762,23 @@ fn body_of(made: &cig_codegen::ScriptSection, src: &str, name: &str) -> (bool, S
         .find(|b| b.func == at)
         .expect("an outcome");
     (of.compiled, of.why.clone())
+}
+
+/// A function that writes a variable of the script's has captured it, so it's called through a
+/// value. The program says which function comes there, where no profile does, and the loop at
+/// the top has it in place. Where two may come it says nothing, and the call is made.
+#[test]
+fn a_function_that_writes_a_variable_of_the_scripts_is_in_place_without_a_profile() {
+    let source = |more: &str| {
+        let functions = "pull f(x) {\n  n += x\n}\npull g(x) {\n  n -= x\n}\n";
+        format!("roll n = 0\n{functions}roll h = f\n{more}for i in 0..99 {{\n  h(i)\n}}\nexhale n, g(1)\n")
+    };
+    let (one, two) = (source(""), source("if n == 1 { h = g }\n"));
+    for (source, are) in [(&one, 1), (&two, 0)] {
+        let made = section(source, cig_codegen::Rule::Loops);
+        let top = made.section.bodies.iter().find(|body| body.func == 0);
+        assert_eq!(top.expect("a body").calls.len(), are, "{source}");
+    }
 }
 
 /// A loop that looks into a list which the loop before it asked about, and that one may
@@ -817,6 +858,56 @@ for turn in 0..70 {
 exhale sum
 "#;
 
+/// A walk in the function that another walk calls, over a parameter that a wrong guess in front of
+/// both took for something else. The outer walk's next turn wants what that guess said, and where
+/// it begins nobody can leave.
+const WALK_IN_A_WALK: &str = r#"
+pull over(l) { snuff l.map(pack(q) => [q]) }
+pull walk_in_a_walk(xs, k, ys) {
+  stick a = ys.map(pack(x) { stick z = over(xs).len(); if z <= 1 { snuff z }; snuff x + k })
+  stick b = ys.filter(pack(x) { snuff over(xs).len() > x + k })
+  roll r = 0
+  try { r = [k, 3].map(pack(x) { snuff 2 / x }) } ashtray e { r = e.message }
+  snuff [a, b, r]
+}
+roll all = []
+for i in 0..70 {
+  try { all.push(walk_in_a_walk([1, 2, i], i % 3, [i, 2])) } ashtray e { all.push(e.message) }
+}
+exhale all[3], all[69]
+"#;
+
+/// A walk whose function leaves a text in a place where the analysis has numbers only, and a list
+/// that is lent meanwhile. Whoever empties that place where a turn ends may have to leave.
+const LEFT_BY_A_TURN: &str = r#"
+pull plus(x) { snuff x + 1 }
+pull first(x) {
+  if type_of(x) == "list" { snuff x[0] }
+  snuff x
+}
+pull sums(x) {
+  roll s = 0
+  for q in [1, 2, x] { s += q }
+  snuff s
+}
+pull left_by_a_turn(xs, k, ys, o) {
+  roll y = 1
+  stick mine = pack(x) => [x, k, y]
+  roll other = plus
+  if k == 2 { other = first }
+  stick all = []
+  for i in 0..4 {
+    y = i
+    all.push(ys.filter(sums))
+  }
+  stick more = xs.map(pack(x) { try { x } ashtray e { x = e.message } finally { roll v = k }; snuff x[1] })
+  snuff [all, more]
+}
+stick all = [[1, 2], ["a", "b"], [[0, 0]], [15, 21, 8]]
+stick o = null
+for t in 0..4 { exhale left_by_a_turn(all[t], t % 4, all[0], o) }
+"#;
+
 /// What the analysis says of a value is a guess. Where it's wrong a function's machine code
 /// is slower, and there is some all the same: a build that audits itself refuses nothing.
 /// Two wrong guesses about one value contradict each other, and the way behind the second
@@ -837,13 +928,16 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         ("lent_round", LENT_ROUND),
         ("counted_wrong", COUNTED_WRONG),
         ("kept_by_a_catch", KEPT_BY_A_CATCH),
+        ("walk_in_a_walk", WALK_IN_A_WALK),
+        ("left_by_a_turn", LEFT_BY_A_TURN),
     ] {
         let program = cigscript::syntax::parse(src).expect("parses");
         let lowered = cigscript::lower::lowered_with_cir(&program, "", 1).expect("lowers");
         let right = made(&lowered).expect("made").section.to_bytes();
         let right = right.expect("bytes");
         let mut others = 0;
-        for lie in 0..26 {
+        // (The last one is what `left_by_a_turn` needs.)
+        for lie in (0..26).chain([53]) {
             let wrong = cig_codegen::misled(lie, || made(&lowered));
             let wrong = wrong.unwrap_or_else(|why| panic!("`{name}` under lie {lie}: {why}"));
             let (compiled, why) = body_of(&wrong, src, name);
@@ -856,7 +950,7 @@ fn a_function_has_its_body_however_wrong_the_analysis_is() {
         }
         assert!(
             others > 20,
-            "`{name}`: only {others} of 26 lies changed any code"
+            "`{name}`: only {others} of 27 lies changed any code"
         );
     }
 }
@@ -887,6 +981,30 @@ exhale work([1, 2, 3], 3)
     let made = made.unwrap_or_else(|why| panic!("{why}"));
     let (compiled, why) = body_of(&made, src, "work");
     assert!(compiled, "{why}");
+}
+
+/// A text in quotes takes as long in machine code as on the bytecode, so for a text's sake alone
+/// nothing is made. A loop that throws one in each turn would have its body left and entered
+/// again each time, and took 1.3 times as long.
+#[test]
+fn a_loop_that_throws_a_text_in_each_turn_stays_the_interpreters() {
+    let src = r#"
+pull refuse(i) { cough "no ${i}" }
+pull work(n) {
+  roll t = 0
+  for i in 0..n {
+    try { refuse(i) } ashtray e { t += 1 }
+  }
+  snuff t
+}
+exhale work(9)
+"#;
+    let made = section(src, cig_codegen::Rule::Loops);
+    for name in ["refuse", "work"] {
+        let (compiled, why) = body_of(&made, src, name);
+        assert!(!compiled, "`{name}` has a body");
+        assert!(!why.is_empty(), "`{name}` has none, and nobody says why");
+    }
 }
 
 /// A `finally` with a function in it is one block for all ways, and the VM keeps records of

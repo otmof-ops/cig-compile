@@ -15,8 +15,14 @@
 //!   write a variable, raise an error, leave by a way of their own, or have a `try` or a loop
 //!   in them. Such a `try` is left by a `break`, a `continue` and a `snuff` now and then, too.
 //! - **Variables are shared.** Behind a declaration stand functions that read the variable
-//!   and write it, and calls of them stand here and there. Some of the functions are kept
-//!   somewhere, and are called again when the one that made them is long over.
+//!   and write it, and calls of them stand here and there. They are small, so most are in
+//!   place where they are called. One is given the variable itself and writes it before it
+//!   reads what it was given; others give what it had, or add to the list in it. One writes
+//!   it in a `try` and has it as it was in a `finally`, and raises now and then. One goes
+//!   round a loop with a `finally` in each turn, so machine code calls it. And who calls them
+//!   has had the variable before, reads it right behind the call, or walks the list in it at
+//!   the time. Some of the functions are kept somewhere, and are called again when the one
+//!   that made them is long over.
 //!
 //! `DIFF_WRAPPED_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk
 //! as the other random cases are when one differs.
@@ -483,8 +489,56 @@ impl Wraps {
         let mut functions = vec![Stmt::block(format!("pull get{number}_() {{"), gives)];
         let is_written = self.rng.chance(70);
         if is_written {
-            let puts = vec![Stmt::Line(format!("{name} = x")), Stmt::line("snuff x")];
-            functions.push(Stmt::block(format!("pull put{number}_(x) {{"), puts));
+            let mut writes = |does: &str, lines: &[String]| {
+                let body = lines.iter().map(Stmt::line).collect();
+                functions.push(Stmt::block(format!("pull {does}{number}_(x) {{"), body));
+            };
+            let puts = format!("{name} = x");
+            writes("put", &[puts.clone(), "snuff x".to_string()]);
+            let had = format!("stick o_ = {name}");
+            writes("was", &[had, puts, "snuff o_".to_string()]);
+            let gives = format!("snuff [x, {name}]");
+            writes("late", &[format!("{name} = z_.n"), gives]);
+            let adds = format!("{name}.push(x)");
+            let lists = format!("if type_of({name}) == \"list\" {{");
+            let body = vec![
+                Stmt::block(lists, vec![Stmt::Line(adds)]),
+                Stmt::Line(format!("snuff {name}")),
+            ];
+            functions.push(Stmt::block(format!("pull adds{number}_(x) {{"), body));
+            let ends = |head: String, body: Vec<Stmt>, last: Vec<Stmt>| Stmt::Block {
+                head,
+                body,
+                more: vec![("} finally {".to_string(), last)],
+            };
+            let raises = Stmt::Line(format!("cough \"safe{number}\""));
+            let tried = vec![
+                Stmt::Line(format!("{name} = x")),
+                Stmt::block("if z_.n % 5 == 4 {", vec![raises]),
+                Stmt::Line(format!("snuff [z_.n, {name}]")),
+            ];
+            let back = vec![Stmt::Line(format!("{name} = o_"))];
+            let body = vec![
+                Stmt::Line(format!("stick o_ = {name}")),
+                ends("try {".to_string(), tried, back),
+            ];
+            functions.push(Stmt::block(format!("pull safe{number}_(x) {{"), body));
+            let turn = vec![
+                Stmt::block("if w_ == 3 {", vec![Stmt::line("continue")]),
+                Stmt::Line(format!("{name} = w_")),
+                Stmt::block(
+                    "if z_.n % 7 == 6 {",
+                    vec![Stmt::Line(format!("snuff {name}"))],
+                ),
+            ];
+            let counts = vec![Stmt::line("s_ += 1"), Stmt::line("z_.n += 1")];
+            let turns = vec![ends("try {".to_string(), turn, counts)];
+            let body = vec![
+                Stmt::line("roll s_ = 0"),
+                Stmt::block(format!("for w_ in [x, {name}, 3] {{"), turns),
+                Stmt::line("snuff s_"),
+            ];
+            functions.push(Stmt::block(format!("pull goes{number}_(x) {{"), body));
         }
         if self.rng.chance(25) {
             functions.push(Stmt::Line(format!("z_.l.push(get{number}_)")));
@@ -499,6 +553,9 @@ impl Wraps {
 
     fn call_of(&mut self, of: &Shared) -> Stmt {
         let Shared { name, number, .. } = of;
+        let shows = |what: &str| {
+            format!("exhale \"s{number}\", show_({name}), show_({what}), show_({name})")
+        };
         let calls = [
             format!("exhale \"s{number}\", show_(get{number}_())"),
             format!("z_.one = get{number}_()"),
@@ -507,9 +564,68 @@ impl Wraps {
             format!("put{number}_(z_.n)"),
             format!("put{number}_([z_.n])"),
             format!("{name} = put{number}_({name})"),
+            format!("{name} = was{number}_({name})"),
+            format!("z_.one = was{number}_([z_.n, 1])"),
+            shows(&format!("was{number}_([z_.n])")),
+            shows(&format!("late{number}_({name})")),
+            shows(&format!("adds{number}_(z_.n)")),
+            shows(&format!("goes{number}_({name})")),
         ];
+        if of.is_written && self.rng.chance(40) {
+            return self.call_beside(of);
+        }
         let many = if of.is_written { calls.len() } else { 3 };
         let call = &calls[self.rng.below(many as u64) as usize];
         Stmt::Line(call.clone())
+    }
+
+    /// A call that writes the variable `of` while its caller has what it held from before,
+    /// or walks the list in it.
+    fn call_beside(&mut self, of: &Shared) -> Stmt {
+        let Shared { name, number, .. } = of;
+        let walks = self.rng.chance(40);
+        let what = self.one_of(match walks {
+            true => &["e_", "[e_]", "z_.n"],
+            false => &["b_", "[b_]", "z_.n", "[z_.n, 2]"],
+        });
+        // No list gets one that may have it.
+        let every = ["put", "was", "late", "adds", "safe", "safe", "goes"];
+        let (does, what) = match self.one_of(&every) {
+            "adds" => ("adds", "z_.n"),
+            does => (does, what),
+        };
+        let calls = format!("{does}{number}_({what})");
+        // That one raises now and then.
+        let made = |call: String| match does {
+            "safe" => Stmt::Block {
+                head: "try {".to_string(),
+                body: vec![Stmt::Line(call)],
+                more: vec![(
+                    "} ashtray c_ {".to_string(),
+                    vec![Stmt::line("exhale c_.message, c_.line")],
+                )],
+            },
+            _ => Stmt::Line(call),
+        };
+        let shows = |had: &str| format!("exhale \"s{number}\", show_({had}), show_({name})");
+        if !walks {
+            let mut body = vec![Stmt::Line(format!("stick b_ = {name}"))];
+            match self.rng.below(3) {
+                0 => body.push(made(calls)),
+                1 => body.push(made(format!("{name} = {calls}"))),
+                _ => body.push(made(format!("exhale show_({calls}), show_(b_)"))),
+            }
+            body.push(Stmt::Line(shows("b_")));
+            return Stmt::block("if z_.n >= 0 {", body);
+        }
+        // Each walk may double the list, so a long one is left.
+        let is_long = format!("if type_of({name}) == \"list\" and len({name}) > 9 {{");
+        let body = vec![
+            made(calls),
+            Stmt::Line(shows("e_")),
+            Stmt::block(is_long, vec![Stmt::line("break")]),
+        ];
+        let turns = Stmt::block(format!("for e_ in {name} {{"), body);
+        Stmt::block(format!("if type_of({name}) == \"list\" {{"), vec![turns])
     }
 }

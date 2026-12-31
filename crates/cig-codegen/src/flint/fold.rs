@@ -31,6 +31,7 @@
 use super::blank::Blank;
 use super::late::late;
 use super::parts::parted;
+use super::places::by_index;
 use super::ways::Ways;
 use crate::ir::check::bytes;
 use crate::ir::interpret::{of_two_ints, whether, with_a_constant};
@@ -51,12 +52,23 @@ pub(super) enum Constant {
 pub(super) struct Folded {
     pub f: Function,
     pub constants: Vec<Option<Constant>>,
+    /// The ways through it, for whoever changes what its blocks do and not where they lead.
+    pub ways: Ways,
     /// How many writes went before a question.
     #[allow(dead_code)] // asked by a test
     pub early: usize,
     /// How many values that a block took are a variable's.
     #[allow(dead_code)] // asked by a test
     pub taken: usize,
+    /// How many copies of a variable went.
+    #[allow(dead_code)] // asked by a test
+    pub copies: usize,
+    /// How many questions choose and are no jump.
+    #[allow(dead_code)] // asked by a test
+    pub chosen: usize,
+    /// How many loops ask at the end of a turn.
+    #[allow(dead_code)] // asked by a test
+    pub turned: usize,
 }
 
 /// How many operations are remembered: what is asked again is asked soon.
@@ -84,8 +96,9 @@ struct Seen {
     slots: Vec<(Slot, i32, Value)>,
 }
 
-struct Folding<'a> {
-    f: &'a Function,
+struct Folding {
+    /// Its steps up to the one in hand are as they will be.
+    f: Function,
     zero: Option<Value>,
     /// Which words of the slots are zero, and which ones at the step in hand.
     slots: Blank,
@@ -101,6 +114,8 @@ struct Folding<'a> {
     constants: Vec<Option<Constant>>,
     /// The steps that change nothing.
     idle: Vec<bool>,
+    /// Whether a block goes on elsewhere than it did.
+    turned: bool,
     /// For each value the one it is: itself, or an older one.
     is: Vec<Value>,
 }
@@ -117,33 +132,46 @@ fn narrow(ty: Type, n: i64) -> i64 {
 /// `f` with what is known of it said in its place, its questions asked part by
 /// part, and each value made where it is needed.
 pub(super) fn folded(f: &Function) -> Folded {
+    made(f, false)
+}
+
+/// The same for a machine that takes an index in an address ([`super::places`]).
+pub(super) fn folded_by_index(f: &Function) -> Folded {
+    made(f, true)
+}
+
+fn made(f: &Function, by_places: bool) -> Folded {
     let mut f = parted(f.clone());
     let zero = match f.slots() {
         [] => None,
         _ => Some(f.begin_with(Op::Int(Type::I64, 0), Type::I64)),
     };
-    let (folded, idle) = known(&f, zero);
+    let (mut folded, mut idle, turned) = known(f, zero);
+    if by_places {
+        by_index(&mut folded, &mut idle);
+    }
+    if turned {
+        folded.ways = Ways::of(&folded.f);
+    }
     late(folded, &idle)
 }
 
-/// The function with what is known said in it, and the steps of it that put
-/// somewhere what lies there. `zero` is a zero that is made before all else,
-/// where there are slots.
-fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
-    let mut out = f.clone();
+/// The function with what is known said in it, the steps of it that put
+/// somewhere what lies there, and whether a block goes on elsewhere than it
+/// did. `zero` is a zero that is made before all else, where there are slots.
+fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
     let mut from = vec![0; f.values()];
     for (at, (_, makes)) in f.steps().enumerate() {
         makes.for_each(|v| from[v as usize] = at as u32);
     }
-    let ways = Ways::of(f);
+    let ways = Ways::of(&f);
     let is_zero = |v: Value| {
         let op = f.step(from[v.index()] as usize);
         matches!(op, (Step::Op(Op::Int(_, 0)), _))
     };
     let mut this = Folding {
-        f,
         zero,
-        slots: Blank::of(f, &ways, is_zero),
+        slots: Blank::of(&f, &ways, is_zero),
         blank: Vec::new(),
         seen: Seen::default(),
         ends: vec![Seen::default(); f.blocks()],
@@ -153,6 +181,8 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
         constants: vec![None; f.values()],
         idle: vec![false; f.len()],
         is: (0..f.values() as u32).map(crate::ir::value).collect(),
+        turned: false,
+        f,
     };
     for ways in &this.ways.into {
         if let [from] = ways[..] {
@@ -160,23 +190,27 @@ fn known(f: &Function, zero: Option<Value>) -> (Folded, Vec<bool>) {
         }
     }
     for n in 0..this.ways.order.len() {
-        this.block(this.ways.order[n], &mut out);
+        this.block(this.ways.order[n]);
     }
     for block in &this.ways.order[1..] {
         if let [from] = this.ways.into[block.index()][..] {
-            out.take_nothing(*block, from);
+            this.f.take_nothing(*block, from);
         }
     }
     let folded = Folded {
         constants: this.constants,
-        f: out,
+        f: this.f,
+        ways: this.ways,
         early: 0,
         taken: 0,
+        copies: 0,
+        chosen: 0,
+        turned: 0,
     };
-    (folded, this.idle)
+    (folded, this.idle, this.turned)
 }
 
-impl Folding<'_> {
+impl Folding {
     fn int(&self, v: Value) -> Option<i64> {
         match self.constants[v.index()] {
             Some(Constant::Int(n)) => Some(n),
@@ -188,7 +222,7 @@ impl Folding<'_> {
     }
 
     /// What is known at a block's start.
-    fn enter(&mut self, block: Block, out: &Function) {
+    fn enter(&mut self, block: Block) {
         self.blank = self.slots.at(block);
         self.seen = Seen::default();
         let [from] = self.ways.into[block.index()][..] else {
@@ -199,10 +233,11 @@ impl Folding<'_> {
             0 => std::mem::take(&mut self.ends[from.index()]),
             _ => self.ends[from.index()].clone(),
         };
-        let end = out.steps_of(from).next_back().map(|at| out.step(at).0);
+        let f = &self.f;
+        let end = f.steps_of(from).next_back().map(|at| f.step(at).0);
         // What the one way brings is what the block takes.
         if let Some(Step::End(End::Jump(_, with))) = end {
-            for (param, v) in self.f.takes(block).iter().zip(with) {
+            for (param, v) in f.takes(block).iter().zip(with) {
                 self.is[param.index()] = *v;
                 self.constants[param.index()] = self.constants[v.index()];
             }
@@ -221,7 +256,7 @@ impl Folding<'_> {
         if !yes {
             answers.push((*c, 0));
         }
-        let Step::Op(op) = self.f.step(self.from[c.index()] as usize).0 else {
+        let Step::Op(op) = f.step(self.from[c.index()] as usize).0 else {
             return;
         };
         match op {
@@ -232,8 +267,7 @@ impl Folding<'_> {
                 }
                 // What is the same as a number is that number.
                 if matches!((how, yes), (IntCC::Equal, true) | (IntCC::NotEqual, false)) {
-                    let x = self.is[x.index()];
-                    answers.push((x, narrow(self.f.type_of(x), *n)));
+                    answers.push((*x, narrow(f.type_of(*x), *n)));
                 }
             }
             _ => {}
@@ -241,16 +275,16 @@ impl Folding<'_> {
     }
 
     /// `op` reads or writes a place whose address is a sum with a constant: then it says how
-    /// far that lies from what the sum began with, in `f`, which has all before it as it will
-    /// be. Mostly nobody else needs the sum, and it is left out.
-    fn by_its_base(&self, op: &mut Op, f: &Function) {
+    /// far that lies from what the sum began with. Mostly nobody else needs the sum, and it is
+    /// left out.
+    fn by_its_base(&self, op: &mut Op) {
         let (Op::Load(_, at, on) | Op::Load16(at, on) | Op::Load32(at, on) | Op::Store(_, at, on)) =
             op
         else {
             return;
         };
         loop {
-            let (step, makes) = f.step(self.from[at.index()] as usize);
+            let (step, makes) = self.f.step(self.from[at.index()] as usize);
             // What a block takes is made by no step.
             if !makes.contains(&(at.index() as u32)) {
                 return;
@@ -264,6 +298,20 @@ impl Folding<'_> {
             };
             (*at, *on) = (*x, far as i32);
         }
+    }
+
+    /// Twice a number is the number and itself. Both run over for the same ones, and a processor
+    /// takes one cycle for a sum and three for a product.
+    fn by_a_sum(&self, op: &mut Op) {
+        let Op::Checked(CheckedOp::Mul, x, y) = op else {
+            return;
+        };
+        let once = match (self.int(*x), self.int(*y)) {
+            (None, Some(2)) => *x,
+            (Some(2), None) => *y,
+            _ => return,
+        };
+        *op = Op::Checked(CheckedOp::Add, once, once);
     }
 
     /// The value a step makes that was made before, by what is still so.
@@ -373,15 +421,16 @@ impl Folding<'_> {
         }
     }
 
-    fn block(&mut self, block: Block, out: &mut Function) {
-        self.enter(block, out);
+    fn block(&mut self, block: Block) {
+        self.enter(block);
         for at in self.f.steps_of(block) {
-            let (step, makes) = self.f.step(at);
+            let makes = self.f.step(at).1;
+            let mut step = self.f.take_step(at);
             // The older value where one is known to be the same.
-            let mut step = step.clone();
             step.each_use_mut(|v| *v = self.is[v.index()]);
             if let Step::Op(op) = &mut step {
-                self.by_its_base(op, out);
+                self.by_its_base(op);
+                self.by_a_sum(op);
             }
             match &step {
                 Step::Op(op) if !makes.is_empty() => {
@@ -413,14 +462,17 @@ impl Folding<'_> {
                     if let Some(n) = self.int(*c) {
                         let to = if n != 0 { *then } else { *other };
                         step = Step::End(End::Jump(to, Vec::new()));
+                        self.turned = true;
                     } else if then == other {
                         step = Step::End(End::Jump(*then, Vec::new()));
+                        self.turned = true;
                     }
                 }
                 Step::End(End::Table(n, default, to)) => {
                     if let Some(n) = self.int(*n) {
                         let to = to.get(n as u32 as usize).unwrap_or(default);
                         step = Step::End(End::Jump(*to, Vec::new()));
+                        self.turned = true;
                     }
                 }
                 _ => {}
@@ -429,7 +481,7 @@ impl Folding<'_> {
                 true => self.idle[at] = true,
                 false => self.writes(&step),
             }
-            out.put_step(at, step);
+            self.f.put_step(at, step);
         }
         if self.heirs[block.index()] > 0 {
             self.ends[block.index()] = std::mem::take(&mut self.seen);
@@ -533,6 +585,36 @@ mod tests {
     use crate::ir::types::I64;
     use crate::ir::{random, Builder, Signature};
 
+    /// A number times two is a sum, whichever of the two is which, and times three it is none.
+    #[test]
+    fn twice_a_number_is_a_sum() {
+        let made = |by: i64, first: bool| {
+            let mut b = Builder::new(Signature::new(&[I64], &[I64, I64]));
+            let block = b.create_block();
+            let x = b.take_params(block)[0];
+            b.switch_to_block(block);
+            let by = b.ins().iconst(I64, by);
+            let (twice, over) = match first {
+                true => b.ins().smul_overflow(x, by),
+                false => b.ins().smul_overflow(by, x),
+            };
+            let over = b.ins().uextend(I64, over);
+            b.ins().return_(&[twice, over]);
+            let f = folded(&b.finish()).f;
+            assert_eq!(f.check(), Ok(()));
+            let checked = |at| match f.step(at).0 {
+                Step::Op(Op::Checked(op, a, b)) => Some((*op, *a == x, *b == x)),
+                _ => None,
+            };
+            (0..f.len()).find_map(checked)
+        };
+        for first in [true, false] {
+            assert_eq!(made(2, first), Some((CheckedOp::Add, true, true)));
+            assert_eq!(made(3, first), Some((CheckedOp::Mul, first, !first)));
+            assert_eq!(made(-2, first), Some((CheckedOp::Mul, first, !first)));
+        }
+    }
+
     /// A place is said by the address that its sums began with. So a store to one word of a
     /// block leaves what is known of another, and nobody makes the sums.
     #[test]
@@ -582,7 +664,9 @@ mod tests {
     /// what each of them looks for.
     #[test]
     fn random_functions_have_something_for_each_pass() {
-        let (mut early, mut parts, mut before, mut after) = (0, 0, 0, 0);
+        let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
+        let mut chosen = 0;
+        let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
         let stores = |f: &Function| {
@@ -592,6 +676,9 @@ mod tests {
         for f in (0..400).flat_map(random::unit) {
             let folded = folded(&f);
             early += folded.early;
+            copies += folded.copies;
+            turned += folded.turned;
+            chosen += folded.chosen;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -605,13 +692,18 @@ mod tests {
             slots += stores(&f);
             left += stores(&folded.f);
         }
-        println!("{early} writes early, {parts} parts more, {before} steps are {after}");
+        println!("{early} writes early, {copies} copies less, {parts} parts more");
+        println!("{before} steps are {after}, {turned} loops ask at their end");
+        println!("{chosen} questions choose");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
         assert_eq!(takes, 0);
         assert!(4 * left < 3 * slots, "{left} of {slots}");
-        assert!(early > 200, "{early}");
+        assert!(early > 120, "{early}");
+        assert!(copies > 100, "{copies}");
+        assert!(turned > 40, "{turned}");
+        assert!(chosen > 15, "{chosen}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

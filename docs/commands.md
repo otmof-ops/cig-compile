@@ -330,7 +330,7 @@ way a user gets without asking is the fastest way cig has. It is about
 ways to run a script, not about two builds of cig, so every side runs
 on one cig. For each program of the set that computes something
 (`hello` and the three `startup-*` programs time a start and are left
-out unless `--only` names them) it runs five sides, each from a home of
+out unless `--only` names them, but for `hello`'s part below) it runs five sides, each from a home of
 its own. A round runs every side once, the order turned by one each
 round and backwards every other round, so that no side always follows
 the same one; the first round is thrown away. `--runs` is the most
@@ -446,12 +446,24 @@ not make a run the VM's on every cig: on cig 1.25.0 and older a plain
   cig's own records, and a `run` side whose timed runs were not all on
   one engine says so.
 
+**`cig run` starts later than a compiled program.** It finds the
+script's module and its native code in cig's home, which takes a few
+tenths of a millisecond for any script, and a program that carries both
+doesn't. Beside a program of five milliseconds that's more than the gate is
+about. So `hello` is timed in every run, with the same sides, and what its
+`run` takes longer than its compiled program is taken off a `run` that is
+held to `compiled` (the other paths are `cig run` too, and start as late).
+The ratio a verdict goes by is without it, the table's cells are with it,
+and the report says how much it was. The start itself is held on `hello`'s
+own line, by a row of the known gaps like any other, so it can't grow
+unseen.
+
 **What decides.** The best path of a program is the lowest median of
 its paths.
 
 | a user side is | when |
 |---|---|
-| `held` | its median is at most 1.05 of the best's |
+| `held` | its median, less `cig run`'s later start where that applies, is at most 1.05 of the best's |
 | `not significant` | its median is over, and a one-sided Mann-Whitney test at 5% does not find its samples slower than the best's times 1.05. Said, and not a failure |
 | `known` | the test finds it slower (a gap), and a row of `bench/auto.toml` covers it within its `most` |
 | `OVER` | a gap past its row's `most`, by the same test. Exit `1` |
@@ -783,14 +795,21 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   fails the interpreter runs that instruction. An instruction that
   saw more than one type, or that the profile holds no record of, is
   compiled as it is without a profile.
+- **A body is for what the runs met.** Where the profile has one kind of
+  thing at an instruction, the body leaves with any other and has no
+  code for it (decision 0047). `--report` says at how many instructions
+  behind the body's size: `fn2 body 412; lean at 7 sites`. The marks
+  below end that, a `left` at its place and the others in the whole
+  function: the next body takes whatever comes there.
 - **A profile also says what earlier builds lost,** and a build is
   made without it (decision 0010, section 5):
-  - a pc at which a held guess kept leaving (`left`): no register is
-    held on a guess across that pc;
+  - a pc at which a guess kept leaving (`left`): no register is held on
+    a guess across that pc, and what the profile has of the instruction
+    there is no guess;
   - a resume point the runtime closed (`closed`): its region is
-    compiled with no guess, and where the profile gives no guess
-    there to drop, the region is left to the interpreter, with no
-    machine code and no way in. The region is the innermost loop that
+    compiled with no guess, and where the profile has nothing of it, the
+    region is left to the interpreter, with no machine code and no way
+    in. The region is the innermost loop that
     holds the pc, or from a pc outside every loop to the end of the
     first loop after it;
   - how many builds of a function lost (`lost`): at two it is compiled
@@ -865,9 +884,9 @@ is weighed by that (decision 0010, "What pays"):
   none: left out: its machine code does not pay by the profile's
   volume` where its body's line was. The other reasons are `it does
   not save 1.19 times what it carries`, `by the profile it would lose`,
-  `no sample can fall in it: it counts no step of its own`, `what calls
-  its typed entry is left out` and `the script's saving does not pay
-  for the warm`. The cost of an answer with no code has nothing for
+  `it counts no step of its own, and no builtin calls it often`, `what
+  calls its typed entry is left out` and `the script's saving does not
+  pay for the warm`. The cost of an answer with no code has nothing for
   keeping it.
 - It weighs the plan's rule: with `--rule every` it is a usage error,
   as it is without `--profile`.

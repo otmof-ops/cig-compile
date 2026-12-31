@@ -68,6 +68,7 @@ use cigscript::cig_bytecode::{registers_read, Operand};
 
 use crate::calls::{self, Asked, Written};
 use crate::entries::{self, Entry};
+use crate::few::Few;
 use crate::flow::Flow;
 use crate::numbers;
 
@@ -78,9 +79,10 @@ use crate::numbers;
 /// gives `Any`. The `Ord` instance exists because `Ty` is a `#[derive]`
 /// `Ord` enum, but it is the derive's lexical order (the variants' order),
 /// not the lattice's. Comparing `Ty` values for the lattice uses `join`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub enum Ty {
     /// Not reached on this path.
+    #[default]
     None,
     /// The value `null`.
     Null,
@@ -148,6 +150,32 @@ impl Seeds {
     }
 }
 
+/// A row for each instruction: the type of each register.
+#[derive(Clone, Debug, Default)]
+struct Rows {
+    /// One behind the other.
+    all: Vec<Ty>,
+    width: usize,
+}
+
+impl Rows {
+    /// So many rows of `width` registers of this type.
+    fn of(rows: usize, width: usize, ty: Ty) -> Rows {
+        Rows {
+            all: vec![ty; rows * width],
+            width,
+        }
+    }
+
+    fn row(&self, i: usize) -> &[Ty] {
+        &self.all[i * self.width..][..self.width]
+    }
+
+    fn row_mut(&mut self, i: usize) -> &mut [Ty] {
+        &mut self.all[i * self.width..][..self.width]
+    }
+}
+
 /// Every register's type at every instruction.
 #[derive(Clone, Debug, Default)]
 pub struct Types {
@@ -159,7 +187,7 @@ pub struct Types {
     pub pcs: Vec<u32>,
     /// One row per pc, each `reg_count` long: the types just before the
     /// instruction runs on every path that reaches it.
-    before: Vec<Vec<Ty>>,
+    before: Rows,
     /// The decoded instruction at each pc. Kept so [`on_edge`] can compute
     /// per-path refinements without decoding again.
     code: Vec<DecodedInstr>,
@@ -182,7 +210,7 @@ pub struct Types {
     taken_after: BTreeSet<(u32, u32)>,
     /// The rows of the pass with no guess, kept when a guess was taken:
     /// what holds whoever runs the code ([`Types::proven_before`]).
-    proven: Option<Vec<Vec<Ty>>>,
+    proven: Option<Rows>,
     /// The type of what each `callf` gives, where one is known.
     gives: BTreeMap<u32, Ty>,
     /// The calls of small functions as they are written in place, by pc.
@@ -206,7 +234,7 @@ impl Types {
     /// unknown `pc` returns an empty slice.
     pub fn before(&self, pc: u32) -> &[Ty] {
         match self.pcs.binary_search(&pc) {
-            Ok(i) => &self.before[i],
+            Ok(i) => self.before.row(i),
             Err(_) => &[],
         }
     }
@@ -224,7 +252,7 @@ impl Types {
             return self.before(pc);
         };
         match self.pcs.binary_search(&pc) {
-            Ok(i) => &rows[i],
+            Ok(i) => rows.row(i),
             Err(_) => &[],
         }
     }
@@ -247,8 +275,9 @@ impl Types {
         if self.finally {
             return vec![Ty::Any; self.reg_count as usize];
         }
-        let d = self.code[i];
-        self.edge(&d, i, to).0
+        let mut out = Vec::new();
+        self.edge(&self.code[i], i, to, &mut out);
+        out
     }
 
     /// The type register `r` has when the instruction at `pc` has run and the
@@ -287,15 +316,15 @@ impl Types {
     }
 
     /// [`seeded_edge`] from the instruction `d`, whose row is the `i`th.
-    fn edge(&self, d: &DecodedInstr, i: usize, to: u32) -> (Vec<Ty>, Vec<(u32, Ty)>) {
+    fn edge(&self, d: &DecodedInstr, i: usize, to: u32, out: &mut Vec<Ty>) -> Few<(u32, Ty)> {
         let gives = self.gives.get(&d.pc).copied().unwrap_or(Ty::Any);
-        let row = &self.before[i];
+        let row = self.before.row(i);
         let facts = Facts {
             numbers: &self.numbers,
             kty: &self.kty,
             cells: &self.cells,
         };
-        seeded_edge(facts, d, row, to, &self.seeds, gives)
+        seeded_edge(facts, d, row, to, &self.seeds, gives, out)
     }
 
     /// The registers whose type on the edge from `from` to `to` is a
@@ -312,8 +341,7 @@ impl Types {
         let Ok(i) = self.pcs.binary_search(&from) else {
             return Vec::new();
         };
-        let d = self.code[i];
-        self.edge(&d, i, to).1
+        self.edge(&self.code[i], i, to, &mut Vec::new()).to_vec()
     }
 
     /// Whether any type here is a guess, or rests on one: the pass took
@@ -321,6 +349,13 @@ impl Types {
     /// types are the ones [`infer`] gives.
     pub fn guessed(&self) -> bool {
         !self.taken_entry.is_empty() || !self.taken_after.is_empty() || !self.taken_calls.is_empty()
+    }
+
+    /// These, which rest on a guess, with what holds for whoever runs the code: the pass
+    /// once more with none.
+    pub(crate) fn and_proven(mut self, f: &Function, flow: &Flow) -> Types {
+        self.proven = Some(infer(f, flow).before);
+        self
     }
 
     /// The guesses the pass took: the registers guessed at pc 0, and
@@ -335,7 +370,7 @@ impl Types {
 /// with two ways on writes only on the other way (`testset`, `forprep`
 /// and `iternext` write where they fall through, `forloop` where it
 /// jumps back). Where both ways reach `to`, only what both write.
-pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
+pub fn written_on(d: &DecodedInstr, to: u32) -> Few<u32> {
     let fell = to == d.pc + d.width;
     let jumped = crate::flow::target_of(d) == Some(to);
     let (on_fall, on_jump) = match d.op {
@@ -352,7 +387,7 @@ pub fn written_on(d: &DecodedInstr, to: u32) -> Vec<u32> {
         true => writes(d).regs.into_iter().map(|(r, _)| r).collect(),
         // `forprep` writes nothing where it jumps; `forloop`'s and
         // `iternext`'s registers are all written on the one way.
-        false => Vec::new(),
+        false => Few::default(),
     }
 }
 
@@ -368,7 +403,7 @@ struct Facts<'a> {
 }
 
 /// [`transfer_edge`], then the guesses of `seeds` this edge takes: the
-/// row, and the registers guessed with their types. A guess is taken
+/// row in `out`, and the registers guessed with their types. A guess is taken
 /// for a register the instruction writes on its fall-through, where the
 /// pass has what it wrote as [`Ty::Any`] and the register carries no
 /// cell. `gives` is the type of what `d` gives where it is a call of a
@@ -380,18 +415,19 @@ fn seeded_edge(
     to: u32,
     seeds: &Seeds,
     gives: Ty,
-) -> (Vec<Ty>, Vec<(u32, Ty)>) {
+    out: &mut Vec<Ty>,
+) -> Few<(u32, Ty)> {
     let cells = facts.cells;
-    let mut out = transfer_edge(facts, d, in_row, to);
+    transfer_edge(facts, d, in_row, to, out);
     if d.op == Op::CALLF && !cells.contains(&d.a) {
         if let Some(slot) = out.get_mut(d.a as usize) {
             *slot = gives;
         }
     }
-    let mut taken = Vec::new();
+    let mut taken = Few::default();
     let falls = to == d.pc + d.width && crate::flow::target_of(d) != Some(to);
     if seeds.after.is_empty() || !falls {
-        return (out, taken);
+        return taken;
     }
     for r in written_on(d, to) {
         let Some(t) = seeds.after.get(&(d.pc, r)).copied() else {
@@ -405,7 +441,7 @@ fn seeded_edge(
             taken.push((r, t));
         }
     }
-    (out, taken)
+    taken
 }
 
 /// The registers the instruction `d` of the function `f` reads, one for
@@ -454,7 +490,7 @@ pub(crate) fn operands<'f>(d: &DecodedInstr, f: &'f Function) -> &'f [Operand] {
 pub struct Writes {
     /// The registers that definitely get a new value when the instruction
     /// goes on, each with the type it then holds.
-    pub regs: Vec<(u32, Ty)>,
+    pub regs: Few<(u32, Ty)>,
     /// When `Some(r)`, every register from `r` up (within the frame) is
     /// left undefined by the instruction (currently: `call`, `callf` and
     /// `tailcall`; a frame goes away with `tailcall`, so the field is set
@@ -602,13 +638,11 @@ pub fn infer(f: &Function, flow: &Flow) -> Types {
 /// ([`crate::calls`]) and its arguments have types: the pass is run on the
 /// function with those. Without a guess that is so whoever makes the call.
 pub fn infer_with(f: &Function, flow: &Flow, seeds: &Seeds) -> Types {
-    let mut types = infer_given(f, flow, seeds);
-    // With a guess taken, the pass once more with none: the rows that
-    // hold for whoever runs the code.
-    if types.guessed() {
-        types.proven = Some(infer(f, flow).before);
+    let types = infer_given(f, flow, seeds);
+    match types.guessed() {
+        true => types.and_proven(f, flow),
+        false => types,
     }
-    types
 }
 
 /// [`infer_with`] without the rows that hold with no guess: what a function
@@ -687,7 +721,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             return Types {
                 reg_count,
                 pcs,
-                before: Vec::new(),
+                before: Rows::default(),
                 code: Vec::new(),
                 kty: Vec::new(),
                 cells: flow.cells.clone(),
@@ -722,11 +756,10 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     // A function with a `finally` that goes on to nobody knows where, or no instructions,
     // is `Any` everywhere.
     if flow.goes_on_unseen() {
-        let row: Vec<Ty> = vec![Ty::Any; reg_count as usize];
         return Types {
             reg_count,
             pcs,
-            before: vec![row; code.len()],
+            before: Rows::of(code.len(), reg_count as usize, Ty::Any),
             code,
             kty,
             numbers,
@@ -737,17 +770,17 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     }
 
     let n_pcs = pcs.len();
-    let mut before: Vec<Vec<Ty>> = vec![vec![Ty::None; reg_count as usize]; n_pcs];
+    let mut before = Rows::of(n_pcs, reg_count as usize, Ty::None);
 
     // pc 0: every register is Any (a call can put anything there).
     if n_pcs > 0 {
-        before[0] = vec![Ty::Any; reg_count as usize];
+        before.row_mut(0).fill(Ty::Any);
         // A guess of what the call left: the landings compare its tag.
         for (r, t) in &seeds.entry {
             if flow.cells.contains(r) {
                 continue;
             }
-            if let Some(slot) = before[0].get_mut(*r as usize) {
+            if let Some(slot) = before.row_mut(0).get_mut(*r as usize) {
                 *slot = *t;
             }
         }
@@ -757,7 +790,7 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     for h in &flow.handler_entries {
         for &pc in &[h.handler_pc, h.finally_pc] {
             if let Ok(i) = pcs.binary_search(&pc) {
-                before[i] = vec![Ty::Any; reg_count as usize];
+                before.row_mut(i).fill(Ty::Any);
             }
         }
     }
@@ -779,18 +812,22 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
         t
     };
 
-    // Fixed-point worklist. The set is kept by pc so ties are deterministic.
-    let mut worklist: BTreeSet<u32> = pcs.iter().copied().collect();
-    while let Some(&pc) = worklist.iter().next() {
-        worklist.remove(&pc);
-        let i = pcs.binary_search(&pc).expect("pc in list");
+    // To a fixed point: each time the first instruction whose row has changed since it was
+    // looked at, so that it doesn't matter in which order the ways are met.
+    let mut waits = vec![true; n_pcs];
+    let mut first = 0;
+    let (mut in_row, mut out_row, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+    while let Some(i) = (first..n_pcs).find(|i| waits[*i]) {
+        (waits[i], first) = (false, i);
         let d = code[i];
-        let in_row = before[i].clone();
+        in_row.clear();
+        in_row.extend_from_slice(before.row(i));
         let given = gives(&d, &in_row);
 
         // On every successor edge:
-        let mut edges = flow.succs.get(&pc).cloned().unwrap_or_default();
-        edges.sort();
+        edges.clear();
+        edges.extend(flow.succs.get(&d.pc).into_iter().flatten().copied());
+        edges.sort_unstable();
         edges.dedup();
         // In a small function a check of a known type goes one way.
         let jumps = match one_way {
@@ -801,16 +838,15 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
             true => crate::flow::target_of(&d).unwrap_or(d.pc + d.width),
             false => d.pc + d.width,
         });
-        for to in edges {
+        for to in edges.iter().copied() {
             if taken.is_some_and(|taken| taken != to) {
                 continue;
             }
-            let (out_row, _) = seeded_edge(facts, &d, &in_row, to, seeds, given);
+            seeded_edge(facts, &d, &in_row, to, seeds, given, &mut out_row);
             if let Ok(j) = pcs.binary_search(&to) {
-                let merged = join_rows(&before[j], &out_row);
-                if merged != before[j] {
-                    before[j] = merged;
-                    worklist.insert(to);
+                if join_into(before.row_mut(j), &out_row) {
+                    waits[j] = true;
+                    first = first.min(j);
                 }
             }
         }
@@ -818,10 +854,13 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
 
     // Finally: cell registers are Any everywhere (they are shared with
     // closures through their cell; a scalar claim is unsafe).
-    for row in &mut before {
-        for &r in &flow.cells {
-            if (r as usize) < row.len() {
-                row[r as usize] = Ty::Any;
+    if !flow.cells.is_empty() {
+        for i in 0..n_pcs {
+            let row = before.row_mut(i);
+            for &r in &flow.cells {
+                if let Some(slot) = row.get_mut(r as usize) {
+                    *slot = Ty::Any;
+                }
             }
         }
     }
@@ -837,7 +876,8 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     let mut typed = BTreeMap::new();
     let mut taken_calls = BTreeSet::new();
     let reached = |row: &[Ty]| row.iter().all(|t| *t != Ty::None);
-    for (d, row) in code.iter().zip(&before) {
+    for (i, d) in code.iter().enumerate() {
+        let row = before.row(i);
         if flow.small.is_empty() && flow.typed.is_empty() || d.op != Op::CALLF || !reached(row) {
             continue;
         }
@@ -872,15 +912,15 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     }
     if !seeds.is_empty() {
         for (r, t) in &seeds.entry {
-            let held = before.first().and_then(|row| row.get(*r as usize));
-            if held == Some(t) && !flow.cells.contains(r) {
+            let held = (n_pcs > 0).then(|| before.row(0).get(*r as usize));
+            if held.flatten() == Some(t) && !flow.cells.contains(r) {
                 taken_entry.insert(*r);
             }
         }
         for (i, d) in code.iter().enumerate() {
             let to = d.pc + d.width;
             let gave = given.get(&d.pc).copied().unwrap_or(Ty::Any);
-            let (_, taken) = seeded_edge(facts, d, &before[i], to, seeds, gave);
+            let taken = seeded_edge(facts, d, before.row(i), to, seeds, gave, &mut out_row);
             taken_after.extend(taken.into_iter().map(|(r, _)| (d.pc, r)));
         }
     }
@@ -905,16 +945,23 @@ fn infer_as(f: &Function, flow: &Flow, seeds: &Seeds, one_way: bool) -> Types {
     }
 }
 
-/// Join two rows element by element.
-fn join_rows(a: &[Ty], b: &[Ty]) -> Vec<Ty> {
-    a.iter().zip(b.iter()).map(|(&x, &y)| x.join(y)).collect()
+/// Join `other` into `row`, register by register, and say whether that changed anything.
+fn join_into(row: &mut [Ty], other: &[Ty]) -> bool {
+    let mut changed = false;
+    for (slot, ty) in row.iter_mut().zip(other) {
+        let both = slot.join(*ty);
+        changed |= both != *slot;
+        *slot = both;
+    }
+    changed
 }
 
-/// The transfer function for one edge `from -> to`, applied to `in_row`.
+/// The transfer function for one edge `from -> to`, applied to `in_row`: what comes out of it
+/// is all of `out`.
 ///
 /// This is where the per-opcode rule lives. It handles the common `writes`
 /// table and then layers on the few edge-sensitive rules.
-fn transfer_edge(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], to: u32) -> Vec<Ty> {
+fn transfer_edge(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], to: u32, out: &mut Vec<Ty>) {
     let fall = d.pc + d.width;
     let fell = to == fall;
     let jumped = crate::flow::target_of(d) == Some(to);
@@ -923,26 +970,24 @@ fn transfer_edge(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], to: u32) -> 
         // range written as a value is checked by a `forprep` that jumps
         // nowhere). Whichever happened, the bytecode stands at `to`: a
         // register has a type there only when both paths give it.
-        let went_on = transfer_path(facts, d, in_row, true);
-        let leapt = transfer_path(facts, d, in_row, false);
-        return went_on
-            .into_iter()
-            .zip(leapt)
-            .map(|(a, b)| a.join(b))
-            .collect();
+        let mut leapt = Vec::new();
+        transfer_path(facts, d, in_row, false, &mut leapt);
+        transfer_path(facts, d, in_row, true, out);
+        join_into(out, &leapt);
+        return;
     }
-    transfer_path(facts, d, in_row, fell)
+    transfer_path(facts, d, in_row, fell, out);
 }
 
 /// [`transfer_edge`] for one of an instruction's two ways on: it fell
 /// through (`fell`), or it jumped.
-fn transfer_path(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], fell: bool) -> Vec<Ty> {
+fn transfer_path(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], fell: bool, out: &mut Vec<Ty>) {
     let Facts {
         numbers,
         kty,
         cells,
     } = facts;
-    let mut out = transfer(numbers, d, in_row, kty);
+    transfer(numbers, d, in_row, kty, out);
     // Edge-sensitive rules.
     match d.op {
         // testset: fall-through only writes R(A) = R(B)'s type.
@@ -1024,20 +1069,26 @@ fn transfer_path(facts: Facts<'_>, d: &DecodedInstr, in_row: &[Ty], fell: bool) 
             *slot = Ty::Any;
         }
     }
-    out
 }
 
 /// The transfer function without edge sensitivity: the row `in_row` after
 /// the instruction has run, assuming it went on. This is the basis for
 /// [`transfer_edge`], which layers per-path writes on top.
-fn transfer(numbers: &numbers::Calls, d: &DecodedInstr, in_row: &[Ty], kty: &[Ty]) -> Vec<Ty> {
-    let mut out = in_row.to_vec();
+fn transfer(
+    numbers: &numbers::Calls,
+    d: &DecodedInstr,
+    in_row: &[Ty],
+    kty: &[Ty],
+    out: &mut Vec<Ty>,
+) {
+    out.clear();
+    out.extend_from_slice(in_row);
 
     // Opcodes we do not have a rule for: every register goes to Any. This
     // is the conservative fallback.
     if !has_rule(d.op) {
         out.fill(Ty::Any);
-        return out;
+        return;
     }
 
     let w = writes(d);
@@ -1148,7 +1199,6 @@ fn transfer(numbers: &numbers::Calls, d: &DecodedInstr, in_row: &[Ty], kty: &[Ty
         }
         _ => {}
     }
-    out
 }
 
 /// `add`/`sub`/`mul` result type by the operand types, from `ops.rs`:
@@ -1642,7 +1692,7 @@ mod tests {
         // One argument, R(3); R(2) is written and never read.
         assert_eq!(reads(&d, &f), vec![3]);
         let w = writes(&d);
-        assert_eq!(w.regs, vec![(2, Ty::Any)]);
+        assert_eq!(w.regs[..], [(2, Ty::Any)]);
         assert_eq!(w.above, Some(3));
         assert!(has_rule(Op::CALLF));
         // With no argument it reads nothing at all.
@@ -1683,7 +1733,7 @@ mod tests {
         let d = decode_single(Instr::abc(Op::ADD, 3, 1, 2));
         assert_eq!(reads(&d, &f), vec![1, 2]);
         let w = writes(&d);
-        assert_eq!(w.regs, vec![(3, Ty::None)]);
+        assert_eq!(w.regs[..], [(3, Ty::None)]);
         assert!(w.above.is_none());
 
         let d = decode_single(Instr::abc(Op::CALL, 2, 1, 3));
@@ -1760,7 +1810,7 @@ mod tests {
             let mut returned = 0;
             for value in &given {
                 let args = [value.clone()];
-                let Ok(got) = (builtin.func)(&mut interp, &args, Span::default()) else {
+                let Ok(got) = builtin.run(&mut interp, &args, Span::default()) else {
                     continue;
                 };
                 let is = match got {
@@ -1817,7 +1867,7 @@ mod tests {
                 (Op::CALLB_L, 0) => Ty::Int,
                 _ => Ty::Any,
             };
-            assert_eq!(w.regs, vec![(2, ty)], "{:?}", d.op);
+            assert_eq!(w.regs[..], [(2, ty)], "{:?}", d.op);
             assert_eq!(w.above, None, "{:?}", d.op);
         }
         assert!(operands(&decode_single(Instr::abc(Op::CALLB, 2, 0, 1)), &f).is_empty());
