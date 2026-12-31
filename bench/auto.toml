@@ -116,6 +116,14 @@ cause = "the start of `cig run` against a compiled program's: 7.7 ms and 7.2, bo
 
 [[gap]]
 side = "run"
+program = "lists"
+arch = "aarch64"
+cig = "main"
+most = 1.4  # measured 1.11, on GitHub's arm64 runner in two of three runs
+cause = "the start of `cig run` against a compiled program's: 5.0 ms and 4.5. `warmed` is where `run` is (4.9 ms). Both have the same machine code, one loop of 1,056 bytes, and both run the functions that `filter` and `map` are given on the bytecode"
+
+[[gap]]
+side = "run"
 program = "loop"
 arch = "aarch64"
 cig = "main"

@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A script that sets keys gets machine code for that loop under `cig run` too**
+  (otmof-ops/cig-script#388; decision 0008). What the plan reckons for a key and for the order
+  of two texts, where a profile names them, was measured before machine code did those by
+  itself. So it left a loop to the bytecode that a compiled program has as machine code. All
+  such figures are measured again (`docs/research/data/plan-costs`). `maps` of `bench/compute`
+  runs all of its steps in machine code, where it ran 56%.
 - **A key that was asked for is still known where ways meet** (otmof-ops/cig-script#388;
   decision 0028, section 6). `if not m.has(k) { m[k] = [] }` and `m[k].push(x)` behind it
   looked for the key twice, and does it once now. So it does where the key is a field, as in

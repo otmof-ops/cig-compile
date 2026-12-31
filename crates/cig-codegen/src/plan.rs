@@ -691,6 +691,8 @@ impl Costs {
 ///   gone at the end of its turn (the README, "Measured on 2026-12-29"). A map takes some
 ///   10 more than a list as machine code and 8 more on the bytecode. `repeated` is of
 ///   eight times.
+/// - **`told`** is of 2026-12-31 (the README, "What a profile tells of a site"), since machine
+///   code compares texts and looks for keys by itself. A unit is 2.5 machine instructions there.
 /// - **`guard` is 1, `leave` is 330 and `held` is 9,860 in 10,000:** a register
 ///   held on a guess from a profile (decision 0010). The compare and the load are
 ///   three machine instructions. A leave is the way out, the rest of the turn in
@@ -755,40 +757,40 @@ pub(crate) const COSTS: Costs = Costs {
     told: [
         // StrEq, StrOrd, StrByte, StrAdd, StrGrow, ListAdd, KeyGet, KeySet, MapMethod.
         Site {
-            left: 25,
-            native: 11,
+            left: 32,
+            native: 2,
         },
         Site {
-            left: 25,
-            native: 35,
+            left: 26,
+            native: 2,
         },
         Site {
             left: 37,
             native: 4,
         },
         Site {
-            left: 86,
-            native: 143,
+            left: 117,
+            native: 221,
         },
         Site {
             left: 86,
             native: 20,
         },
         Site {
-            left: 258,
-            native: 329,
+            left: 231,
+            native: 340,
         },
         Site {
-            left: 44,
+            left: 55,
+            native: 51,
+        },
+        Site {
+            left: 142,
+            native: 53,
+        },
+        Site {
+            left: 110,
             native: 90,
-        },
-        Site {
-            left: 73,
-            native: 76,
-        },
-        Site {
-            left: 129,
-            native: 143,
         },
     ],
     entry: 80,
@@ -2523,15 +2525,18 @@ mod tests {
             assert_eq!(states, vec![state; 4], "{told:?}");
             assert_eq!(cost, left.min(native), "{told:?}");
         }
-        // Two texts are compared in machine code, and so is the order of one and a
-        // single byte. A few bytes are put behind one there. The runtime does the rest,
-        // for more than it costs on the bytecode.
+        // Two texts are compared and put in order in machine code, and a few bytes are put
+        // behind one there. For a key the runtime is asked once where it lies. To join two
+        // texts or two lists it does all of the work, for more than that costs on the
+        // bytecode.
         let costs = |told: Told| (COSTS.site(told).native, COSTS.site(told).left);
         let by_itself = Told::ALL
             .iter()
             .filter(|told| costs(**told).0 < costs(**told).1);
         let by_itself: Vec<Told> = by_itself.copied().collect();
-        assert_eq!(by_itself, [Told::StrEq, Told::StrByte, Told::StrGrow]);
+        let joins = |told: &Told| matches!(told, Told::StrAdd | Told::ListAdd);
+        let others: Vec<Told> = Told::ALL.into_iter().filter(|told| !joins(told)).collect();
+        assert_eq!(by_itself, others);
         // Among enough proven work the loop is machine code around the
         // site, and the runtime is asked from it.
         let among = |told: Told| {
