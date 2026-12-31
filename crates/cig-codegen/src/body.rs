@@ -277,6 +277,7 @@ const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// field's value from the map's first.
 const SITE_SHAPE: i32 = cig_native::layout::FIELD_SHAPE as i32;
 const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
+const SITE_FROM: i32 = cig_native::layout::FIELD_FROM as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_WAYS: i32 = cig_native::layout::CONTEXT_WAYS as i32;
 /// The row of the texts of one byte, or null ([`cig_native::Context::letters`]).

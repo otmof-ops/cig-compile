@@ -315,6 +315,20 @@ pub(super) struct Map {
     /// The literal that it has the shape of, by its function and pc, where somebody
     /// asked: its fields lie where that one's keys say.
     pub(super) like: Option<(u32, u32)>,
+    /// All of its keys, if this body made it and knows of each that it got since.
+    pub(super) keys: Option<Keys>,
+}
+
+/// All keys that a map has, one after the other, and where they end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Keys {
+    /// Their names, by the number of the list ([`Walk::keys_of`]), if there are any.
+    pub(super) list: Option<usize>,
+    pub(super) many: usize,
+    /// So many values have room where its first ones lie, or more.
+    pub(super) room: usize,
+    /// The call in place that made it, or zero ([`Context::within`](cig_native::Context)).
+    pub(super) within: u32,
 }
 
 /// A list that was looked into.

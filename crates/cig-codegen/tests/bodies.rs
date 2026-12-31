@@ -2319,6 +2319,7 @@ mod runs {
     mod counted;
     mod entry_calls;
     mod finding;
+    mod gaining;
     mod growing;
     mod items;
     mod keyed;
@@ -3048,6 +3049,7 @@ mod runs {
         }
         fn new_map(room: u32) -> u64 {
             wreck_registers();
+            MAP_ROOMS.with_borrow_mut(|all| all.push(room));
             let entries = cigscript::shape::Entries::with_capacity(room as usize);
             cigscript::value::Map::given_up(entries.into())
         }
@@ -3122,6 +3124,8 @@ mod runs {
     thread_local! {
         /// How much room each list was to have that a body asked for, in order.
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// The same of each map.
+        static MAP_ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// How often a list was given room for one item more.
         static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// How often a body asked what the runtime says of two values.
@@ -6899,10 +6903,10 @@ mod runs {
 
     /// The cell of a field instruction that found its field at `place` of a
     /// map of shape `shape`, as the runtime writes it: the field's value is
-    /// `place` entries from the map's first.
+    /// `place` entries from the map's first. It says nothing of a map without the field.
     fn found(shape: u32, place: u16) -> u64 {
         let entry = cig_native::block::ENTRY as u16;
-        cig_native::layout::field_cell(shape, place * entry, place)
+        cig_native::layout::field_cell(shape, place * entry, 0)
     }
 
     /// What the runtime doesn't do that way is the bytecode's, and counts as a guess

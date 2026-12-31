@@ -415,6 +415,12 @@ lists and maps that go from one variable to another, into lists and maps and out
 and whatever they came from is written again on one way out of two. A freed value often
 still reads right, so the heap with a fence is where this mode finds the most.
 
+A **gaining random mode** (`DIFF_GAINING_RANDOM=<seed>:<count>`) makes programs whose maps gain
+keys. They make objects field by field, from `{}`, from a literal, or from what a function or
+`json.parse` gave them, with a second name for the same map, functions that give it a key or take
+one from it, and somebody who asks for its keys in between. Machine code puts a new field behind
+the last one by itself, and from there on the map has another shape under each of its names.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out

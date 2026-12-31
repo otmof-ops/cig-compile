@@ -383,6 +383,7 @@ impl Walk<'_> {
                     return false;
                 };
                 map.like = map.like.filter(|_| same.like == map.like);
+                map.keys = map.keys.filter(|_| same.keys == map.keys);
                 true
             });
             head.lists.retain(|list| other.lists.contains(list));
@@ -1524,6 +1525,7 @@ impl Walk<'_> {
                     first: b.ins().iadd_imm_s(block, i64::from(VALUES)),
                     word: value(b, asked.other),
                     like: asked.like,
+                    keys: None,
                 }),
                 _ => self.picture.lists.push(List {
                     block,
@@ -1563,6 +1565,7 @@ impl Walk<'_> {
                     first: b.ins().iadd_imm_s(block, i64::from(VALUES)),
                     word: b.use_var(*shape),
                     like: ahead.like,
+                    keys: None,
                 });
             }
             self.picture.items.push(Item {
