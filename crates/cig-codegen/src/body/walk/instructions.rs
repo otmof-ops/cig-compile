@@ -85,6 +85,9 @@ impl Walk<'_> {
     }
 
     pub(super) fn instruction(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
+        if self.passed.take() == Some(d.pc) {
+            return Ok(());
+        }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
         if let Some(one) = self.g.one {
@@ -113,21 +116,28 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
+            self.makes_way_in_place(b, pc, to);
+        }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
+        match self.g.one.and_then(|one| one.part(pc)) {
+            Some(Part::Asks { behind, filters }) => {
+                return self.asks_for_a_walk(b, d, (behind, filters));
+            }
+            Some(Part::Holds { filters }) if self.only_a_list_walks(filters) => {
+                return self.asks_for_its_function(b, d);
+            }
+            Some(Part::Makes { of, filters }) => return self.makes_for_a_walk(b, d, of, filters),
+            Some(Part::Gives { filters }) => return self.gives_a_walk(b, d, filters),
+            Some(Part::Made) => return self.ends_a_walk(b, d),
+            Some(Part::Ends { behind }) => self.leaves_a_walk(b, pc, behind),
+            Some(Part::Next { .. } | Part::Holds { .. }) | None => {}
+        }
         match d.op {
             Op::NOP => {}
             _ if self.g.flow.is_nothing(d) => {}
-            Op::STEPS => {
-                // A function in place has no loop, and the context has the
-                // function's own.
-                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
-                    self.picture.nest = Nest {
-                        is: Some(d.a),
-                        said: false,
-                    };
-                }
-                self.picture.ahead -= i64::from(d.b_u);
-            }
+            // In how many loops that is the runtime finds by itself.
+            Op::STEPS => self.picture.ahead -= i64::from(d.b_u),
             Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
             Op::LOADINT => {
                 let v = self.int(b, i64::from(d.b_s));
@@ -276,12 +286,38 @@ impl Walk<'_> {
             }
             Op::FORLOOP => {
                 let (now, limit) = self.window(b, d)?;
-                let one = self.int(b, 1);
-                let (n, over) = b.ins().sadd_overflow(now, one);
-                self.leave_if(b, over, pc, false);
-                let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
-                let (again, out) = (b.create_block(), b.create_block());
+                let n = if self.counted_by(target()?) == Some(d.a) {
+                    // An index below the limit isn't the last int there is.
+                    if self.g.audits {
+                        let past = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, now, limit);
+                        self.is_so(b, past);
+                    }
+                    b.ins().iadd_imm_s(now, 1)
+                } else {
+                    let one = self.int(b, 1);
+                    let (n, over) = b.ins().sadd_overflow(now, one);
+                    self.leave_if(b, over, pc, false);
+                    n
+                };
+                // Where a list that every turn reads ends in front of the limit, this one does
+                // too, and the VM goes on with the turn that has no such item.
+                let head = target()?;
+                let most = self.picture.most.filter(|(of, _)| *of == head);
+                let stop = most.map_or(limit, |(_, most)| most);
+                let more = b.ins().icmp(IntCC::SignedLessThan, n, stop);
+                let (again, mut out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
+                if most.is_some() {
+                    b.switch_to_block(out);
+                    let left = b.ins().icmp(IntCC::SignedLessThan, n, limit);
+                    let was = self.picture.clone();
+                    self.set(b, head, d.a, What::Int(n), Kinds::INT);
+                    self.set(b, head, d.a + 3, What::Int(n), Kinds::INT);
+                    self.leave_if(b, left, head, false);
+                    self.picture = was;
+                    out = b.create_block();
+                    b.ins().jump(out, &[]);
+                }
                 self.comes_to(b, next, out)?;
                 b.switch_to_block(again);
                 let was = self.picture.clone();
@@ -299,7 +335,7 @@ impl Walk<'_> {
             Op::SETINDEX => self.setindex(b, d)?,
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
-            Op::ITERPREP if self.g.flow.begins.contains(&pc) => self.begins_a_walk(b, d)?,
+            Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,
             Op::ITERNEXT => {
                 let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
                 let n = self.as_one(b, pc, d.a + 2, value::INT)?;
@@ -312,7 +348,13 @@ impl Walk<'_> {
                 let likely = self.g.leaves(pc);
                 let far = b.ins().imul_imm_s(n, value::SIZE as i64);
                 let at = b.ins().iadd(list.items, far);
-                let what = self.read(b, pc, at, likely, Holds::Nobody);
+                // What a builtin hands its function is whatever it is: only in the function can
+                // the body leave where that isn't as expected.
+                let asked = match self.g.is_sealed(pc) {
+                    true => Kinds::ANY,
+                    false => likely,
+                };
+                let what = self.read(b, pc, at, asked, Holds::Nobody);
                 let n = b.ins().iadd_imm_s(n, 1);
                 let from = self.picture.regs[d.a as usize + 1].root();
                 let of = self.block_in(d.a + 1);
@@ -321,6 +363,7 @@ impl Walk<'_> {
                 self.is_lent(d.a + 3, By::Item, from);
                 self.came_out_of(d.a + 3, of, By::Item);
             }
+            Op::INTERP | Op::INTERP_L if self.goes_behind(b, d)? => {}
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
@@ -335,7 +378,7 @@ impl Walk<'_> {
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,
-                None => self.by_the_runtime(b, d)?,
+                None => self.asks(b, d)?,
             },
         }
         Ok(())

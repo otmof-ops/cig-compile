@@ -310,6 +310,15 @@ captured gets any: ints floats both
   before stick bump = pack(x) => count(x)
     bump(d[i % 5])
 
+captured gets one and has none: texts lists maps
+    count(d[i % 5])
+    count(null)
+    s += 1
+
+captured gets another: texts lists maps
+    count(d[i % 5])
+    s += 1
+
 captured sum: ints floats both
   before roll t = 0
   before stick add = pack(x) {
