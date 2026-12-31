@@ -419,6 +419,18 @@ impl Walk<'_> {
             // It takes for a number what both ways to it do.
             let (numbers, out) = (&self.picture.numbers, &mut self.exits[n]);
             out.picture.numbers.retain(|tag| numbers.contains(tag));
+            // What a call in place was lent is put where the call has it, and what lies there goes
+            // first ([`Walk::give`]). If one of the ways has left something there, the exit looks.
+            for lent in self.g.one.map_or(&[][..], |one| one.due(pc)) {
+                let r = lent.to as usize;
+                let reg = &mut out.picture.regs[r];
+                if self.picture.regs[r].owns && !reg.owns {
+                    *reg = Reg {
+                        likely: Kinds::ANY,
+                        ..Reg::LEFT
+                    };
+                }
+            }
             b.ins().brif(no, out.block, on);
             b.switch_to_block(on);
             return;
