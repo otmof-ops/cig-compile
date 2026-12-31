@@ -172,8 +172,9 @@ pub enum Fault {
 
 /// Put `pieces` one behind the other, each on an address that `align`
 /// divides, with zeros between them, and tell every call where the function
-/// it calls starts: `place` says which piece that is. The code, and where
-/// each piece starts.
+/// it calls starts: `place` says which piece that is. A call goes as many bytes
+/// behind that as its own four bytes say before. The code, and where each piece
+/// starts.
 pub fn join<'a>(
     arch: Arch,
     align: usize,
@@ -199,7 +200,8 @@ pub fn join<'a>(
     Ok((code, starts))
 }
 
-/// Write how far the function that starts at `to` is into the call at `at`.
+/// Write how far the function that starts at `to` is into the call at `at`, with what stands
+/// there added to it.
 fn tell(arch: Arch, code: &mut [u8], at: usize, to: usize) -> Result<(), String> {
     let far = || format!("a call at {at} does not reach {to}");
     let word = code
@@ -209,10 +211,14 @@ fn tell(arch: Arch, code: &mut [u8], at: usize, to: usize) -> Result<(), String>
     let away = to as i64 - at as i64;
     let told = match arch {
         // From the end of the four bytes on.
-        Arch::X86_64 => i32::try_from(away - 4).map_err(|_| far())? as u32,
+        Arch::X86_64 => {
+            let away = away - 4 + i64::from(i32::from_le_bytes(*word));
+            i32::try_from(away).map_err(|_| far())? as u32
+        }
         // `bl`: how many instructions from itself, in its low 26 bits.
         Arch::Aarch64 => {
             let bl = u32::from_le_bytes(*word);
+            let away = away + i64::from((bl << 6) as i32 >> 4);
             let reach = -(1 << 27)..1 << 27;
             if bl >> 26 != 0b10_0101 || away % 4 != 0 || !reach.contains(&away) {
                 return Err(far());
@@ -238,7 +244,7 @@ mod tests {
     fn a_call_is_told_where_the_function_is_on_either_side() {
         // `call`, then the second piece; and back.
         let there = [0xe8, 0, 0, 0, 0, 0xc3];
-        let back = [0x90, 0xe8, 0xff, 0xff, 0xff, 0xff];
+        let back = [0x90, 0xe8, 0, 0, 0, 0];
         let (one, two) = ([call(1, HERE)], [call(2, HERE)]);
         let pieces = [(&there[..], &one[..]), (&back[..], &two[..])];
         let (code, starts) = join(Arch::X86_64, 16, pieces, |n, _| Some(1 - n)).unwrap();
@@ -248,12 +254,29 @@ mod tests {
         assert_eq!(code[1..5], 11i32.to_le_bytes(), "from byte 5 to 16");
         assert_eq!(code[18..22], (-22i32).to_le_bytes(), "from byte 22 to 0");
 
-        // `bl`, whose low bits say nothing before.
+        // `bl`, whose low bits are how many instructions it is.
         let bl = 0x9400_0000u32.to_le_bytes();
         let pieces = [(&bl[..], &[call(0, HERE)][..]), (&bl[..], &[call(0, HERE)])];
         let (code, _) = join(Arch::Aarch64, 4, pieces, |n, _| Some(1 - n)).unwrap();
         assert_eq!(code[..4], 0x9400_0001u32.to_le_bytes(), "one on");
         assert_eq!(code[4..], 0x97ff_ffffu32.to_le_bytes(), "one back");
+    }
+
+    #[test]
+    fn a_call_goes_as_far_behind_a_functions_beginning_as_it_says() {
+        let (on, before) = ([0xe8, 64, 0, 0, 0], [0xe8, 0xf0, 0xff, 0xff, 0xff]);
+        let its = [call(1, HERE)];
+        let pieces = [(&on[..], &its[..]), (&before[..], &its[..])];
+        let (code, _) = join(Arch::X86_64, 16, pieces, |n, _| Some(1 - n)).unwrap();
+        assert_eq!(code[1..5], (16 + 64 - 5i32).to_le_bytes());
+        assert_eq!(code[17..21], (-16 - 21i32).to_le_bytes());
+
+        let (on, before) = (0x9400_0010u32.to_le_bytes(), 0x97ff_fff0u32.to_le_bytes());
+        let its = [call(0, HERE)];
+        let pieces = [(&on[..], &its[..]), (&before[..], &its[..])];
+        let (code, _) = join(Arch::Aarch64, 4, pieces, |n, _| Some(1 - n)).unwrap();
+        assert_eq!(code[..4], 0x9400_0011u32.to_le_bytes(), "one on, and 16");
+        assert_eq!(code[4..], 0x97ff_ffefu32.to_le_bytes(), "one back, and 16");
     }
 
     #[test]

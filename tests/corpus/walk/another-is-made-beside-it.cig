@@ -1,0 +1,64 @@
+# A call is handed two functions. The one that is only called there isn't made, and the other one is.
+# Machine code makes a function by itself that captures up to four variables. Beyond that the
+# interpreter does it, and it has to make the right one of the two.
+pull keeps(f, x, g) {
+  f(x)
+  snuff g
+}
+pull of_five(a, b, c, d, n) {
+  roll sum = 0
+  for i in 0..n {
+    stick g = keeps(pack(x) { sum += x }, i, pack(y) => y + a + b + c + d + i)
+    sum += g(1)
+  }
+  snuff sum
+}
+exhale of_five(1, 2, 3, 4, 20)
+
+# One that has functions of its own over variables that aren't its own is made as well.
+pull through(f, x, g) { snuff g(f(x)) }
+pull inner(l, m, n) {
+  roll t = 0
+  roll v = null
+  for i in 0..n {
+    through(pack(x) => x, i, pack(x) {
+      if m.a < t { t = 0 }
+      t += 1
+      through(pack(y) => i - 1, i, pack(y) { v = l[(i + y + 1) % l.len()] })
+    })
+  }
+  snuff [t, v]
+}
+exhale inner([0.5, 3, "a", 1], {a: 6}, 20)
+
+# The other way round: the first one is made, and the second isn't.
+pull keeps_first(f, x, g) {
+  g(x)
+  snuff f
+}
+pull turned(a, b, c, d, n) {
+  roll sum = 0
+  for i in 0..n {
+    stick f = keeps_first(pack(y) => y + a + b + c + d + i, i, pack(x) { sum += x })
+    sum += f(1)
+  }
+  snuff sum
+}
+exhale turned(1, 2, 3, 4, 20)
+
+# Three of them, and the one in the middle is made.
+pull three(f, g, h, x) {
+  f(x)
+  h(x)
+  snuff g
+}
+pull in_the_middle(a, b, c, d, n) {
+  roll s = 0
+  roll t = 0
+  for i in 0..n {
+    stick g = three(pack(x) { s += x }, pack(y) => y + a + b + c + d + i, pack(x) { t += x + 1 }, i)
+    s += g(t)
+  }
+  snuff [s, t]
+}
+exhale in_the_middle(1, 2, 3, 4, 20)
