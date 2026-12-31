@@ -203,6 +203,67 @@ impl Walk<'_> {
         self.store_all(b, at, due);
     }
 
+    /// `calls` something of the runtime's that may look for what holds nothing but itself, and the
+    /// code goes on at `next` behind it. What that gives, and whether something that a register is
+    /// lent has no holder any more: the body has to leave then, and the register has it for itself.
+    ///
+    /// The runtime goes by how many hold something, and knows of no register that is only lent it.
+    /// Mostly that hangs on what the place of another register holds, and stays with that. But take
+    /// `node = tree.to[0]`, where `node.up` is the tree. If something else gets the place that the
+    /// tree had, the tree still has a holder, and nobody gave one to `node`. The runtime would let go
+    /// of both. So whatever hangs on nothing that surely lies in some place has a holder more
+    /// meanwhile.
+    ///
+    /// Register `but` gets something else.
+    pub(super) fn while_it_looks<T>(
+        &mut self,
+        b: &mut Builder,
+        (next, but): (u32, Option<u32>),
+        calls: impl FnOnce(&mut Self, &mut Builder) -> T,
+    ) -> (T, Option<Value>) {
+        let mut all: Vec<What> = Vec::new();
+        for r in self.all_lent(next) {
+            let what = self.picture.regs[r as usize].what;
+            if Some(r) != but && !self.hangs_on_a_place(next, r) && !all.contains(&what) {
+                all.push(what);
+            }
+        }
+        for what in &all {
+            self.count(b, *what);
+        }
+        let gave = calls(self, b);
+        let mut lost = None;
+        for what in &all {
+            self.one_less(b, *what, &mut lost);
+        }
+        (gave, lost)
+    }
+
+    /// Whether what register `r` is lent hangs on something that is surely held where the code goes on
+    /// at `next`: by a variable that the function captured, by whoever called, or by the place of a
+    /// register that is read again.
+    ///
+    /// Of one that nobody reads again the picture says what its place had. Behind a way aside that
+    /// may be something else: a call in place that the runtime ran an instruction of has its arguments
+    /// there.
+    fn hangs_on_a_place(&self, next: u32, r: u32) -> bool {
+        let has = |q: usize, reg: &Reg, at: Value| {
+            let its = reg.stored && self.is_live(next, q as u32) || reg.by == By::Always;
+            its && reg.what.at() == Some(at)
+        };
+        let mut at = self.block_in(r);
+        for _ in 0..DEEP {
+            let Some(block) = at else { return false };
+            let mut regs = self.picture.regs.iter().enumerate();
+            let mut ups = self.picture.ups.iter().filter_map(|up| up.holds.what());
+            if regs.any(|(q, reg)| has(q, reg, block)) || ups.any(|up| up.at() == at) {
+                return true;
+            }
+            at = self.out_of.get(&block.index()).map(|(of, _)| *of);
+        }
+        false
+    }
+
     /// The registers `due` and whoever is lent what may go when those get their values: what
     /// lies in their places goes then, and that may hold something for others.
     fn with_what_hangs_there(&self, next: u32, mut due: Vec<u32>) -> Vec<u32> {

@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
+  In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
+  hangs on the tree alone. If the next function was made just when cig looked for what holds nothing
+  but itself, the tree went, and `p` with it, and the program read freed memory. A script written
+  for it shows that on a heap that fences what is freed, with such a look at every function. None
+  did at the pace at which cig looks by itself. Now a body holds what may hang on nothing else while
+  the runtime makes a function.
 - **What a `finally` has written is known behind it, wherever it goes on.** One that is more than 256
   expressions, or has a function in it, is one block for all who come into it. The generator knew
   that a `try` leads into it, and not that its catch does. Where the interpreter ran a catch and a
