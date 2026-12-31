@@ -16,8 +16,8 @@
 //! |---|---|
 //! | a `left` at a pc | no register is held on a guess across that pc, and nothing the runs met there is a guess, nor where the same value is read again ([`guess::in_doubt`]) |
 //! | a `closed` pc, and its records give a guess in that point's region | the region with no guess |
-//! | the same, and no guess there, but records or a `left` | the region as it is, which takes whatever comes now ("Lean first") |
-//! | the same, and no records either | the region is the interpreter's: no machine code and no resume point there |
+//! | the same, and no guess there | the region as it is, once more, which takes whatever comes now ("Lean first") |
+//! | either of the two, or `lost` is 1 | nothing that the program's text says of the function counts by itself (`Reach::doubts`) |
 //! | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 //! | `lost` is 3 | no body |
 //!
@@ -31,11 +31,12 @@
 //! site, the body leaves with any other
 //! ([`crate::guess::Records::of_runs`]). A `left` ends that where it is, and a
 //! `closed` or a `lost` everywhere: the next build has a second version of
-//! what follows such a site, for whatever comes. So a closed point whose
-//! region has records is owed that build before the region goes to the
-//! interpreter. The records don't say whether the body that lost was lean
-//! there, since they're wider by now: one that lost for another reason has one
-//! build more to show it, and the second loss takes the region.
+//! what follows such a site, for whatever comes. So a closed point is owed
+//! that build before its region goes to the interpreter, whatever is
+//! recorded there: the records are wider by now and don't say whether the
+//! body that lost was lean, and none says that it believed the program's text.
+//! One that lost for another reason has one build more to show it, and the
+//! second loss takes the region.
 //!
 //! ## A closed point's region
 //!
@@ -55,11 +56,11 @@
 //! hold on a guess that is in the region ([`Web::is_in`]), or an
 //! operand guess at one of its pcs ([`guess::given`]), or a call written in
 //! place there ([`crate::calls`]). A point that
-//! closed under a guess is given one build without it. A point that
-//! closed with no guess to drop, and no records by which its body can have
-//! been lean, has no narrower build: a form compiled with no profile that
-//! closes its point is not put right by compiling it again, so its region
-//! goes to the interpreter at once.
+//! closed under a guess is given one build without it. So is one that
+//! closed with no guess to drop: the body that lost there may have been
+//! lean, or have believed what the program's text says, and that's in
+//! doubt from then on (`Reach::doubts`). Behind the second build that
+//! lost, the region is the interpreter's.
 //!
 //! ## Nothing comes back
 //!
@@ -73,22 +74,12 @@
 //! module **no mark and no wider set brings back a guess, a held
 //! register or a region the interpreter has.**
 //!
-//! Three things are outside that, and are bounded by `lost`:
-//!
-//! - **The plan is asked again of what is left, and may find another
-//!   body pays:** an outer loop around a region that is now the
-//!   interpreter's, say. That body is machine code the last build did
-//!   not have. It is made under every mark the profile holds, so it
-//!   has no guess, held register or region a mark took, and what the
-//!   marks took may have been earned by another shape of body.
-//! - **A record of a site no run had reached** can be the first one in a
-//!   closed region, or give a guess where there was none. The region is
-//!   then compiled once more, without that guess, where it was the
-//!   interpreter's.
-//! - **The first `left` in a closed region with no guess and no records.** The
-//!   body left there for something that nothing had said. The next build knows,
-//!   and has another way for it (decision 0047, section 3). So the region is
-//!   compiled once more, where it was the interpreter's.
+//! One thing is outside that, and is bounded by `lost`: **the plan is asked
+//! again of what is left, and may find another body pays,** an outer loop
+//! around a region that is now the interpreter's, say. That body is machine
+//! code the last build did not have. It is made under every mark the profile
+//! holds, so it has no guess, held register or region a mark took, and what
+//! the marks took may have been earned by another shape of body.
 //!
 //! ## A mark is a hint
 //!
@@ -118,6 +109,8 @@ pub(crate) struct Left {
     at: BTreeSet<(u32, u32)>,
     /// An operation's two sets, and a method's receiver as the first.
     met: BTreeMap<(u32, u32), Met>,
+    /// The functions whose machine code lost a way in.
+    lost: BTreeSet<u32>,
 }
 
 /// The sets of what the runs met on both sides of an operation. Of a method there's the receiver
@@ -128,9 +121,11 @@ impl Left {
     pub(crate) fn of(profile: Option<&Profile>) -> Left {
         let mut all = Left::default();
         for of in profile.into_iter().flat_map(|profile| &profile.functions) {
-            if of.left.is_empty() {
+            let has_lost = Marks::of(of).has_lost();
+            if of.left.is_empty() && !has_lost {
                 continue;
             }
+            all.lost.extend(has_lost.then_some(of.index));
             let at = of.left.iter().map(|left| (of.index, left.pc));
             all.at.extend(at);
             let met = of.sites.iter().filter_map(|site| {
@@ -144,6 +139,11 @@ impl Left {
 
     pub(crate) fn is_at(&self, func: u32, pc: u32) -> bool {
         self.at.contains(&(func, pc))
+    }
+
+    /// The functions whose machine code lost a way in ([`Marks::has_lost`]).
+    pub(crate) fn lost(&self) -> impl Iterator<Item = u32> + '_ {
+        self.lost.iter().copied()
     }
 
     /// What the runs met in register `r` where `d` reads it, an instruction of `func`, whose code
@@ -205,6 +205,13 @@ impl Marks {
             closed: function.closed.iter().copied().collect(),
             lost: function.lost,
         }
+    }
+
+    /// The function's machine code lost a way in, or a build of it did. Something that somebody
+    /// took for granted wasn't so, and where that was is no more than a guess: a loop asks for the
+    /// kinds of all its registers at once.
+    pub(crate) fn has_lost(&self) -> bool {
+        self.lost != 0 || !self.closed.is_empty()
     }
 
     /// Three builds lost: the function gets no body.
@@ -414,26 +421,18 @@ pub(crate) fn narrowed(
                     .iter()
                     .flatten()
                     .any(|d| (from..to).contains(&d.pc) && guessed_at(d));
-            // The body that lost there may have been lean. The records were narrower then. And
-            // where it left somewhere in there, this one knows what it has to take there.
-            let is_told = marks.left.range(from..to).next().is_some();
-            let lean = !bare && (is_told || sites.has_any(from, to));
-            let interp = !guess && !lean;
+            // With no guess there the body that lost may have been lean, or have believed what the
+            // program's text says. This one does neither.
+            let interp = bare && !guess;
             let run = pcs(flow, from, to);
-            said.push(match (interp, bare) {
-                (false, _) if !guess => format!(
-                    "{run} compiled for whatever comes: the resume point at pc {closed} was closed"
-                ),
-                (false, _) => format!(
-                    "{run} compiled with no guess: the resume point at pc {closed} was closed"
-                ),
-                (true, false) => format!(
-                    "{run} the interpreter's: the resume point at pc {closed} was closed with no guess to drop"
-                ),
-                (true, true) => format!(
-                    "{run} the interpreter's: the resume point at pc {closed} was closed"
-                ),
-            });
+            let is = match (interp, guess) {
+                (true, _) => "the interpreter's",
+                (false, true) => "compiled with no guess",
+                (false, false) => "compiled for whatever comes",
+            };
+            said.push(format!(
+                "{run} {is}: the resume point at pc {closed} was closed"
+            ));
             regions.push(Region {
                 closed: *closed,
                 from,

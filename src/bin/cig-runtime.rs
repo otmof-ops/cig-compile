@@ -5,9 +5,10 @@
 //! this is `cig` of the version cigcompile pins.
 //!
 //! Built with `--features alloc-count` (a bench-only build, #30), it counts
-//! every allocation and the bytes asked for, and writes the two numbers to
-//! the file named by `CIG_ALLOC_FILE` as it exits; `cigcompile bench
-//! --alloc` reads them. A release build has none of this.
+//! every allocation, the bytes asked for, and the most of them that were in
+//! use at one time, and writes the three numbers to the file named by
+//! `CIG_ALLOC_FILE` as it exits; `cigcompile bench --alloc` reads them. A
+//! release build has none of this.
 //!
 //! Built with `--features count-values`, for the suite, it says what the
 //! script left behind, and what it frees is spoiled ([`spoiled`]). With
@@ -20,30 +21,47 @@ mod counting {
 
     static ALLOCS: AtomicU64 = AtomicU64::new(0);
     static BYTES: AtomicU64 = AtomicU64::new(0);
+    /// The bytes in use now, and the most there have been.
+    static LIVE: AtomicU64 = AtomicU64::new(0);
+    static MOST: AtomicU64 = AtomicU64::new(0);
+
+    fn made(bytes: usize) {
+        ALLOCS.fetch_add(1, Relaxed);
+        BYTES.fetch_add(bytes as u64, Relaxed);
+        MOST.fetch_max(
+            LIVE.fetch_add(bytes as u64, Relaxed) + bytes as u64,
+            Relaxed,
+        );
+    }
+
+    fn gone(bytes: usize) {
+        LIVE.fetch_sub(bytes as u64, Relaxed);
+    }
 
     /// The system allocator, counting. A `realloc` counts as one allocation
     /// of its new size, so growing a vector shows as the allocations it costs.
+    /// Of the bytes in use the new size stands in place of the old one: whether
+    /// both are there for a moment is the allocator's choice.
     pub struct Counting;
 
     // SAFETY: every method forwards to `System` with the arguments it was
     // given and returns what it returns; the counters are atomics.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(layout.size() as u64, Relaxed);
+            made(layout.size());
             System.alloc(layout)
         }
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(layout.size() as u64, Relaxed);
+            made(layout.size());
             System.alloc_zeroed(layout)
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            gone(layout.size());
             System.dealloc(ptr, layout)
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            ALLOCS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(new_size as u64, Relaxed);
+            gone(layout.size());
+            made(new_size);
             System.realloc(ptr, layout, new_size)
         }
     }
@@ -51,9 +69,13 @@ mod counting {
     /// Write the counts to `CIG_ALLOC_FILE`, read before the write so the
     /// report does not count itself.
     pub fn report() {
-        let (n, b) = (ALLOCS.load(Relaxed), BYTES.load(Relaxed));
+        let (n, b, most) = (
+            ALLOCS.load(Relaxed),
+            BYTES.load(Relaxed),
+            MOST.load(Relaxed),
+        );
         if let Some(path) = std::env::var_os("CIG_ALLOC_FILE") {
-            let _ = std::fs::write(path, format!("{n} {b}\n"));
+            let _ = std::fs::write(path, format!("{n} {b} {most}\n"));
         }
     }
 
@@ -313,12 +335,25 @@ static COUNTING: counting::Counting = counting::Counting;
 #[global_allocator]
 static SPOILED: spoiled::Spoiled = spoiled::Spoiled;
 
-// The heap and the copies `cig`'s own static build has.
+// The heap, the copies and the comparisons `cig`'s own static build has, and its first
+// instructions.
 #[cfg(not(any(feature = "alloc-count", feature = "count-values")))]
 cig_heap::take!();
 #[cfg(all(target_arch = "x86_64", target_env = "musl"))]
 cig_copy::take!();
+#[cfg(target_env = "musl")]
+cig_copy::take_compare!();
+cigscript::begins_at_once!();
 
+/// The process ends as `cig`'s does, at once: with what it holds, which the system takes back
+/// in one go.
+#[cfg(not(any(feature = "alloc-count", feature = "count-values")))]
+fn main() {
+    cigscript::cli::process()
+}
+
+/// One that counts has something to do behind the script.
+#[cfg(any(feature = "alloc-count", feature = "count-values"))]
 fn main() {
     #[cfg(feature = "alloc-count")]
     counting::arm();

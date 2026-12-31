@@ -316,9 +316,9 @@ struct Row {
     compiled_5x: Option<Side>,
     refs: Vec<(&'static str, Side)>,
     refs_5x: Vec<(&'static str, Side)>,
-    /// Allocations and bytes allocated by one interpreted run under the
-    /// counting runtime (`--alloc`).
-    allocs: Option<(u64, u64)>,
+    /// What the interpreted and the compiled side ask of the allocator, by
+    /// one run of each under the counting runtime (`--alloc`).
+    allocs: [Option<Asked>; 2],
     /// The instructions the interpreted and the compiled side execute
     /// (`--count`).
     work: [Option<u64>; 2],
@@ -467,6 +467,15 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
             .filter(|b| o.only.contains(&b.name))
             .collect()
     };
+    // Each program runs in a folder of its own, where a relative path names nothing.
+    let alloc = match o.alloc.map(|p| (p, std::fs::canonicalize(p))) {
+        None => None,
+        Some((_, Ok(p))) => Some(p),
+        Some((p, Err(e))) => {
+            eprintln!("bench: --alloc {}: {e}", p.display());
+            return exit::USAGE;
+        }
+    };
     let me = std::env::current_exe().expect("this program's path");
     let root = std::env::temp_dir().join(format!("cigcompile-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -568,17 +577,36 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
         } else {
             None
         };
-        let allocs = o
-            .alloc
-            .and_then(|rt| count_allocs(rt, &env, fresh("a", 0), name, expect, args));
+        // What `cig` is given to run it.
+        let mut run = vec!["run".to_string(), format!("{name}.cig")];
+        if !args.is_empty() {
+            run.push("--".to_string());
+            run.extend(args.iter().cloned());
+        }
+        let allocs = match &alloc {
+            None => [None, None],
+            Some(rt) => {
+                let counting = root
+                    .join("bin")
+                    .join(format!("{name}-counting{}", std::env::consts::EXE_SUFFIX));
+                let mut c = Command::new(&me);
+                env(&mut c);
+                c.env("CIGCOMPILE_RUNTIME", rt)
+                    .arg("build")
+                    .arg(&script)
+                    .arg("-o")
+                    .arg(&counting);
+                let made = measure(&mut c).is_ok();
+                [
+                    count_allocs(rt, &run, &env, fresh("ai", 0), expect),
+                    made.then(|| count_allocs(&counting, args, &env, fresh("ap", 0), expect))
+                        .flatten(),
+                ]
+            }
+        };
         let work = match o.count {
             None => [None, None],
             Some(valgrind) => {
-                let mut run = vec!["run".to_string(), format!("{name}.cig")];
-                if !args.is_empty() {
-                    run.push("--".to_string());
-                    run.extend(args.iter().cloned());
-                }
                 let count = |program: &Path, side: &str, args: &[String]| {
                     count_work(valgrind, program, args, &env, &|i| fresh(side, i), expect)
                 };
@@ -706,42 +734,67 @@ pub fn bench(ctx: &Ctx, runtime: &Runtime, o: &Opts) -> i32 {
             eprintln!("bench: {} (compiled): {why}", r.name);
         }
     }
-    if !wrong.is_empty() || (o.budgets && missed > 0) || gate_failed {
+    // A column of nothing but dashes looks like one that was looked at.
+    let counted_nothing = alloc.is_some() && rows.iter().all(|r| r.allocs == [None, None]);
+    if counted_nothing {
+        eprintln!(
+            "bench: --alloc: no benchmark left a count; is that runtime built with --features alloc-count?"
+        );
+    }
+    if !wrong.is_empty() || (o.budgets && missed > 0) || gate_failed || counted_nothing {
         exit::DIFFERS
     } else {
         exit::OK
     }
 }
 
-/// One interpreted run of a benchmark under the counting runtime: how many
-/// allocations it made and how many bytes it asked for. The runtime writes
-/// its counts to `CIG_ALLOC_FILE` as it exits; a run whose output is wrong,
-/// or a runtime that was not built with `--features alloc-count`, gives
-/// nothing: never a zero.
+/// What a program asked of the allocator: how many allocations, how many
+/// bytes in all, and how many of those it had at one time. None of it moves
+/// with where the blocks come to lie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    count: u64,
+    bytes: u64,
+    /// Nothing from a counting runtime of before there was such a count.
+    most: Option<u64>,
+}
+
+impl Asked {
+    /// The file that the counting runtime writes.
+    fn said(text: &str) -> Option<Asked> {
+        let mut parts = text.split_whitespace().map(|w| w.parse::<u64>().ok());
+        Some(Asked {
+            count: parts.next()??,
+            bytes: parts.next()??,
+            most: parts.next().flatten(),
+        })
+    }
+
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({"count": self.count, "bytes": self.bytes, "most": self.most})
+    }
+}
+
+/// One run of `program` with `args`, which has the counting runtime in it: what
+/// it asked of the allocator. The runtime writes that to `CIG_ALLOC_FILE` as it
+/// exits; a run whose output is wrong, or a runtime that was not built with
+/// `--features alloc-count`, gives nothing: never a zero.
 fn count_allocs(
-    runtime: &Path,
+    program: &Path,
+    args: &[String],
     env: &dyn Fn(&mut Command),
     work: PathBuf,
-    name: &str,
     expect: &str,
-    args: &[String],
-) -> Option<(u64, u64)> {
+) -> Option<Asked> {
     let file = work.join("alloc-count.txt");
-    let mut c = Command::new(runtime);
+    let mut c = Command::new(program);
     env(&mut c);
-    c.current_dir(&work)
-        .env("CIG_ALLOC_FILE", &file)
-        .args(["run", &format!("{name}.cig")]);
-    if !args.is_empty() {
-        c.arg("--").args(args);
-    }
+    c.current_dir(&work).env("CIG_ALLOC_FILE", &file).args(args);
     let m = measure(&mut c).ok()?;
     if lines(&m.stdout) != lines(expect) {
         return None;
     }
-    let text = std::fs::read_to_string(&file).ok()?;
-    let mut parts = text.split_whitespace().map(|w| w.parse::<u64>().ok());
-    Some((parts.next()??, parts.next()??))
+    Asked::said(&std::fs::read_to_string(&file).ok()?)
 }
 
 /// How many runs `--count` counts, for the one in the middle.
@@ -1626,8 +1679,8 @@ fn ratio(r: &Row, other: &Side) -> String {
 }
 
 /// Allocation count as a cell: the number, or a dash where there is none.
-fn alloc_cell(a: Option<(u64, u64)>) -> String {
-    a.map(|(n, _)| n.to_string()).unwrap_or_else(|| "-".into())
+fn alloc_cell(a: Option<Asked>) -> String {
+    a.map_or_else(|| "-".into(), |a| a.count.to_string())
 }
 
 fn rss_cell(s: &Side) -> String {
@@ -1699,7 +1752,7 @@ fn print_table(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
             rss_cell(&r.interpreted)
         );
         if o.alloc.is_some() {
-            line.push_str(&format!(" {:>10}", alloc_cell(r.allocs)));
+            line.push_str(&format!(" {:>10}", alloc_cell(r.allocs[0])));
         }
         for (_, s) in &r.refs {
             line.push_str(&format!(" {:>8}", cell(s)));
@@ -1798,7 +1851,7 @@ fn print_markdown(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
             rss_cell(&r.interpreted)
         );
         if o.alloc.is_some() {
-            line.push_str(&format!(" {} |", alloc_cell(r.allocs)));
+            line.push_str(&format!(" {} |", alloc_cell(r.allocs[0])));
         }
         for (_, s) in &r.refs {
             line.push_str(&format!(" {} |", cell(s)));
@@ -1825,10 +1878,13 @@ fn print_markdown(o: &Opts, rows: &[Row], checks: &[Check], c: &Conditions) {
 }
 
 /// [`side_json`], with the instructions it executes where they were counted.
-fn counted_json(s: &Side, work: Option<u64>) -> serde_json::Value {
+fn counted_json(s: &Side, work: Option<u64>, allocs: Option<Asked>) -> serde_json::Value {
     let mut v = side_json(s);
     if let Some(work) = work {
         v["instructions"] = serde_json::json!(work);
+    }
+    if let Some(allocs) = allocs {
+        v["allocs"] = allocs.json();
     }
     v
 }
@@ -1874,12 +1930,12 @@ fn json_value(
             serde_json::json!({
                 "name": r.name, "stresses": stresses(&r.name), "stage": r.stage.map(|s| s.as_str()),
                 "build_ms": r.build_ms, "bytes": r.bytes,
-                "interpreted": counted_json(&r.interpreted, r.work[0]),
-                "compiled": counted_json(&r.compiled, r.work[1]),
+                "interpreted": counted_json(&r.interpreted, r.work[0], r.allocs[0]),
+                "compiled": counted_json(&r.compiled, r.work[1], r.allocs[1]),
                 "interpreted_5x": r.interpreted_5x.as_ref().map(side_json),
                 "compiled_5x": r.compiled_5x.as_ref().map(side_json),
                 "compute_ms": compute_ms(&r.interpreted, r.interpreted_5x.as_ref()),
-                "allocs": r.allocs.map(|(n, b)| serde_json::json!({"count": n, "bytes": b})),
+                "allocs": r.allocs[0].map(Asked::json),
                 "refs": refs, "refs_5x": refs_5x,
             })
         })
@@ -4174,7 +4230,7 @@ mod tests {
             compiled_5x: None,
             refs: Vec::new(),
             refs_5x: Vec::new(),
-            allocs: None,
+            allocs: [None, None],
             work: [None, None],
             compiled_memory: memory,
         };
@@ -4487,9 +4543,9 @@ RssAnon:\t     948 kB\nRssFile:\t    6268 kB\nRssShmem:\t       4 kB\nThreads:\t
         assert_eq!(instructions("==7== I   refs:      21,000\n"), Some(21_000));
         assert_eq!(instructions("==7== no such tool\n"), None);
         assert_eq!(instructions("==7== I refs:  \n"), None);
-        let counted = counted_json(&Side::Absent("no".into()), Some(7));
+        let counted = counted_json(&Side::Absent("no".into()), Some(7), None);
         assert_eq!(counted["instructions"], 7);
-        assert!(counted_json(&Side::Absent("no".into()), None)["instructions"].is_null());
+        assert!(counted_json(&Side::Absent("no".into()), None, None)["instructions"].is_null());
     }
 
     #[test]

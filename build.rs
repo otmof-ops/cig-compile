@@ -5,13 +5,26 @@
 //! does: musl's are the string instruction, which costs tens of cycles to
 //! start however little it copies. Each names them at its root
 //! (`cig_copy::take!`), and the linker is told here to wrap the two names.
+//! `memcmp` and `bcmp` go the same way in every static build
+//! (`cig_copy::take_compare!`): musl compares two texts a byte at a time.
+//!
+//! And `cig-runtime` begins where `cig` does (`cigscript::begins_at_once!`): every
+//! program is made of it, and pays for its start.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let cfg = |name: &str| std::env::var(name).unwrap_or_default();
+    if cfg("CARGO_CFG_TARGET_ENV") == "musl" {
+        for name in ["memcmp", "bcmp"] {
+            println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
+        }
+    }
     if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
         for name in ["memcpy", "memmove"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
+        }
+        for flag in ["--entry=cig_entry", "-z,pack-relative-relocs"] {
+            println!("cargo:rustc-link-arg-bin=cig-runtime=-Wl,{flag}");
         }
     }
 }

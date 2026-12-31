@@ -23,8 +23,9 @@
 //!   transparent huge pages off, less the pages of files it had mapped,
 //!   where both sides have that reading; what it touched, files' pages
 //!   and all, where one does not; its peak resident set where one has
-//!   neither), and the allocation count where both sides have one
-//!   (`bench --alloc`), more than 10% over `main`'s. A resident set
+//!   neither), and what it asked of the allocator where both sides counted
+//!   that (`bench --alloc`): how many allocations, and the most bytes it
+//!   had at one time. Each more than 10% over `main`'s. A resident set
 //!   read under 2 MiB pages moves by whole pages with where a program's
 //!   blocks happen to land, so it is shown and not held to: on one
 //!   runtime the same script read 13.7 MB interpreted and 18.2 MB
@@ -42,7 +43,13 @@
 //!   one binary on one script (13.6 and 17.6 MB, where thirty runs on the
 //!   test machine stay within 0.5 MB): with each side's highest reading
 //!   compared, one such run failed a row whose two sides were the same
-//!   runtime and the same script.
+//!   runtime and the same script. The rounds should lie in folders whose
+//!   names differ in length, for both sides alike: a program's own path is
+//!   among its first blocks, and where the later ones come to lie hangs on
+//!   that. `json` held 12.9 MiB at six lengths of eight and 14.7 at the
+//!   others, and nine allocations fewer at its start turned that around.
+//!   What a program asked for moves with none of this, so that is what
+//!   finds a program that keeps more.
 //! - **Trend** (nightly): the set's geometric mean slower than the night
 //!   before, by more than 0.5%, five nights in a row.
 //!
@@ -66,6 +73,9 @@ pub const MEMORY_LIMIT: f64 = 0.10;
 pub const MEMORY_FLOOR_BYTES: u64 = 1 << 20;
 /// An allocation-count difference under this is not a leak.
 pub const ALLOC_FLOOR: u64 = 1000;
+/// A difference in the most bytes a program asked for under this is not a leak.
+/// That is an exact count, so it is small.
+pub const MOST_FLOOR_BYTES: u64 = 64 << 10;
 /// The significance of the Mann-Whitney test (one-sided).
 pub const ALPHA: f64 = 0.05;
 /// Fewer samples than this on a side and the test is not run: the medians
@@ -128,6 +138,8 @@ pub struct Point {
     /// its own.
     pub own: Option<Readings>,
     pub allocs: Option<u64>,
+    /// The most bytes it had from the allocator at one time (`bench --alloc`).
+    pub most: Option<u64>,
     /// The instructions it executes (`bench --count`).
     pub work: Option<u64>,
 }
@@ -172,9 +184,13 @@ impl Results {
             .ok_or("no \"programs\" array: not bench --json output")?;
         for prog in programs {
             let name = prog["name"].as_str().unwrap_or_default();
-            let allocs = prog["allocs"]["count"].as_u64();
             for side in ["interpreted", "compiled"] {
                 let s = &prog[side];
+                // A file of before both sides were counted has the interpreted one's beside them.
+                let asked = match (&s["allocs"], side) {
+                    (serde_json::Value::Null, "interpreted") => &prog["allocs"],
+                    (asked, _) => asked,
+                };
                 let Some(median) = s["median_ms"].as_f64() else {
                     continue; // WRONG or absent: no time, never a row
                 };
@@ -189,7 +205,8 @@ impl Results {
                     rss: s["rss_bytes"].as_u64().map(Readings::one),
                     touched: s["touched_bytes"].as_u64().map(Readings::one),
                     own: s["own_bytes"].as_u64().map(Readings::one),
-                    allocs: if side == "interpreted" { allocs } else { None },
+                    allocs: asked["count"].as_u64(),
+                    most: asked["most"].as_u64(),
                     work: s["instructions"].as_u64(),
                 };
                 let key = format!("{name} ({side})");
@@ -230,6 +247,7 @@ fn pool(old: &mut Point, new: Point) {
     old.touched = Readings::join(old.touched, new.touched);
     old.own = Readings::join(old.own, new.own);
     old.allocs = old.allocs.or(new.allocs);
+    old.most = old.most.or(new.most);
     old.work = old.work.or(new.work);
 }
 
@@ -270,10 +288,13 @@ pub struct Line {
     /// same two readings, where both sides have it.
     pub own: Option<(u64, u64)>,
     pub allocs: Option<(u64, u64)>,
+    /// The most bytes it had from the allocator at one time, where both sides
+    /// counted that.
+    pub most: Option<(u64, u64)>,
     /// The instructions it executes, where both sides counted them.
     pub work: Option<(u64, u64)>,
-    /// Its memory (`own`, else `touched`, else `rss`) or its allocations
-    /// are over.
+    /// Its memory (`own`, else `touched`, else `rss`), its allocations or the
+    /// most it asked for are over.
     pub memory_slower: bool,
 }
 
@@ -336,6 +357,15 @@ impl Report {
                     MEMORY_LIMIT * 100.0
                 ));
             }
+            if let Some((a, c)) = l.most.filter(|(a, c)| over(*a, *c, MOST_FLOOR_BYTES)) {
+                out.push(format!(
+                    "{} asks for more than {:.0}% over main's bytes at one time ({:.2} to {:.2} MB)",
+                    l.key,
+                    MEMORY_LIMIT * 100.0,
+                    a as f64 / 1e6,
+                    c as f64 / 1e6
+                ));
+            }
         }
         if self.geomean_slower {
             out.push(format!(
@@ -395,11 +425,13 @@ pub fn compare(base: &Results, cur: &Results) -> Report {
         let touched = Readings::held(b.touched, c.touched);
         let own = Readings::held(b.own, c.own);
         let allocs = b.allocs.zip(c.allocs);
+        let most = b.most.zip(c.most);
         let memory_slower = own
             .or(touched)
             .or(rss)
             .is_some_and(|(a, c)| over(a, c, MEMORY_FLOOR_BYTES))
-            || allocs.is_some_and(|(a, c)| over(a, c, ALLOC_FLOOR));
+            || allocs.is_some_and(|(a, c)| over(a, c, ALLOC_FLOOR))
+            || most.is_some_and(|(a, c)| over(a, c, MOST_FLOOR_BYTES));
         lines.push(Line {
             key: key.clone(),
             base_ms: b.median,
@@ -412,6 +444,7 @@ pub fn compare(base: &Results, cur: &Results) -> Report {
             touched,
             own,
             allocs,
+            most,
             work,
             memory_slower,
         });
@@ -527,16 +560,24 @@ fn work_cell(work: Option<(u64, u64)>) -> String {
     }
 }
 
+/// The most bytes asked for at one time, in MB, or a dash where a side has no count.
+fn most_cell(most: Option<(u64, u64)>) -> String {
+    most.map_or_else(
+        || "-".into(),
+        |(a, c)| format!("{:.2} to {:.2} MB", a as f64 / 1e6, c as f64 / 1e6),
+    )
+}
+
 /// The report as text, or as a Markdown table for a pull request comment.
 pub fn render(r: &Report, markdown: bool) -> String {
     let mut out = String::new();
     let p = |p: Option<f64>| p.map_or("-".to_string(), |p| format!("{p:.3}"));
     if markdown {
         out.push_str("**cigcompile bench against main**\n\n");
-        out.push_str("| benchmark | main ms | this ms | change | p | instructions | its own | touched | peak RSS | allocations | verdict |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n");
+        out.push_str("| benchmark | main ms | this ms | change | p | instructions | its own | touched | peak RSS | allocations | most asked for | verdict |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n");
         for l in &r.lines {
             out.push_str(&format!(
-                "| `{}` | {:.1} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| `{}` | {:.1} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 l.key,
                 l.base_ms,
                 l.cur_ms,
@@ -547,6 +588,7 @@ pub fn render(r: &Report, markdown: bool) -> String {
                 mem_cell(l.touched, true),
                 mem_cell(l.rss, true),
                 mem_cell(l.allocs, false),
+                most_cell(l.most),
                 verdict_word(l)
             ));
         }
@@ -585,7 +627,7 @@ pub fn render(r: &Report, markdown: bool) -> String {
             .iter()
             .any(|l| l.own.is_none() && (l.touched.is_some() || l.rss.is_some()));
         out.push_str(&format!(
-            "\nmemory: held to `its own`, what the program held of its own at its peak with transparent huge pages off; `touched` adds the pages of files it had mapped, its own program's among them, and moves with how that file lies in the page cache; `peak RSS` moves by whole 2 MiB pages. Both are shown{}. Each cell is main's highest reading and this side's lowest over the rounds: a difference has to show in every round\n",
+            "\nmemory: held to `its own`, what the program held of its own at its peak with transparent huge pages off; `touched` adds the pages of files it had mapped, its own program's among them, and moves with how that file lies in the page cache; `peak RSS` moves by whole 2 MiB pages. Both are shown{}. Each cell is main's highest reading and this side's lowest over the rounds: a difference has to show in every round. `most asked for` is the most bytes that the program had from the allocator at one time, which no layout moves\n",
             if held_to_less {
                 " (a row with no `its own` on a side is held to `touched`, and one with neither to `peak RSS`)"
             } else {
@@ -712,6 +754,7 @@ mod tests {
             touched: None,
             own: None,
             allocs: Some(100_000),
+            most: None,
             work: None,
         }
     }
@@ -885,6 +928,68 @@ mod tests {
         let tiny = set(vec![("m", mk(1_000_000, 1_000, &mut g))]);
         let tinier = set(vec![("m", mk(1_300_000, 1_500, &mut g))]);
         assert!(compare(&tiny, &tinier).failures().is_empty());
+    }
+
+    /// What a program asked for at one time is an exact count. It fails a row whose
+    /// blocks happen to lie so that its own memory is level, and one whose own memory
+    /// is small.
+    #[test]
+    fn the_memory_gate_holds_to_the_most_a_program_asked_for() {
+        let mut g = Lcg(21);
+        let mk = |own: u64, most: Option<u64>, g: &mut Lcg| {
+            let mut p = point(samples(g, 100.0, 0.02, 10));
+            p.own = Some(Readings::one(own));
+            p.most = most;
+            p
+        };
+        let base = set(vec![("json", mk(13_600_000, Some(11_900_000), &mut g))]);
+        let same = set(vec![("json", mk(14_900_000, Some(11_950_000), &mut g))]);
+        let r = compare(&base, &same);
+        assert!(!r.lines[0].memory_slower, "{:?}", r.failures());
+        let keeps = set(vec![("json", mk(13_600_000, Some(13_200_000), &mut g))]);
+        let r = compare(&base, &keeps);
+        assert!(r.lines[0].memory_slower);
+        assert!(
+            r.failures()[0].contains("bytes at one time (11.90 to 13.20 MB)"),
+            "{:?}",
+            r.failures()
+        );
+        let small = set(vec![("s", mk(500_000, Some(200_000), &mut g))]);
+        let over = set(vec![("s", mk(500_000, Some(290_000), &mut g))]);
+        assert!(compare(&small, &over).lines[0].memory_slower);
+        let within = set(vec![("s", mk(500_000, Some(260_000), &mut g))]);
+        assert!(!compare(&small, &within).lines[0].memory_slower);
+        // A side without the count leaves its own memory to decide.
+        let old = set(vec![("json", mk(13_600_000, None, &mut g))]);
+        let r = compare(&old, &keeps);
+        assert!(!r.lines[0].memory_slower);
+        assert!(
+            render(&r, true).contains("| - | ok |"),
+            "{}",
+            render(&r, true)
+        );
+    }
+
+    /// Both sides of a program have their own counts, and a file of before that
+    /// has the interpreted one's beside them.
+    #[test]
+    fn the_counts_are_read_from_either_place() {
+        let side = |allocs: serde_json::Value| serde_json::json!({"median_ms": 1.0, "cv": 0.0, "samples_ms": [1.0], "allocs": allocs});
+        let new = serde_json::json!({"programs": [{"name": "x", "allocs": {"count": 7, "bytes": 70, "most": 30},
+            "interpreted": side(serde_json::json!({"count": 7, "bytes": 70, "most": 30})),
+            "compiled": side(serde_json::json!({"count": 5, "bytes": 50, "most": 20}))}]});
+        let mut r = Results::default();
+        r.add(&new).unwrap();
+        let of = |r: &Results, key: &str| r.get(key).map(|p| (p.allocs, p.most)).unwrap();
+        assert_eq!(of(&r, "x (interpreted)"), (Some(7), Some(30)));
+        assert_eq!(of(&r, "x (compiled)"), (Some(5), Some(20)));
+        let null = serde_json::Value::Null;
+        let old = serde_json::json!({"programs": [{"name": "x", "allocs": {"count": 7, "bytes": 70},
+            "interpreted": side(null.clone()), "compiled": side(null)}]});
+        let mut r = Results::default();
+        r.add(&old).unwrap();
+        assert_eq!(of(&r, "x (interpreted)"), (Some(7), None));
+        assert_eq!(of(&r, "x (compiled)"), (None, None));
     }
 
     /// What a program touched decides, where both sides have that reading:
