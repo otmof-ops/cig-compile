@@ -7925,7 +7925,9 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// its arguments needs no frame ([`crate::alone`]). From interface 19 on the runtime makes a
 /// function out of what a body says that it captures, with no frame either
 /// ([`walk::captured_here`]).
-const _: () = assert!(cig_native::INTERFACE == 19);
+/// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
+/// thing that may lie in it by itself. None has any yet.
+const _: () = assert!(cig_native::INTERFACE == 20);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw

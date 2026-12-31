@@ -13,6 +13,14 @@ const _: () = assert!(value::STR < value::MAP && value::LIST < value::MAP);
 /// So many fields are remembered at the most.
 const REMEMBERED: usize = 256;
 
+/// Whether the list has as many items as there is room for where they lie. Its length is never more
+/// than four bytes say, which is what the room has.
+pub(super) fn is_full(b: &mut Builder, list: List) -> Value {
+    let room = b.ins().load(types::I32, list.block, LIST_ROOM);
+    let len = b.ins().ireduce(types::I32, list.len);
+    b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, len, room)
+}
+
 impl Walk<'_> {
     /// The site cell of the field instruction at `pc`: the cells of its function, and
     /// how far it lies from the first.
@@ -1815,10 +1823,7 @@ impl Walk<'_> {
         self.look_if_unseen(b, d.a + 1)?;
         let what = self.what(d.a + 1)?;
         let list = self.ask_list(b, block);
-        let room = b.ins().load(types::I64, block, LIST_ROOM);
-        let full = b
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThanOrEqual, list.len, room);
+        let full = is_full(b, list);
         let items = b.declare_var(ADDRESS);
         b.def_var(items, list.items);
         let (asks, on) = (b.create_block(), b.create_block());

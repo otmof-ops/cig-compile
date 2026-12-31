@@ -5,6 +5,10 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The interface is 20** (otmof-ops/cig-script#388, cig-script's decision 0036). How much room a
+  list has lies in four bytes, twelve bytes further on. In front of it there's a length each for
+  whole numbers, floats and bools that lie in a list by themselves. No list has any yet, and machine
+  code is the same but for the place where it reads the room.
 - **A function that a script makes on the way costs much less** (otmof-ops/cig-script#388;
   decision 0036, section 10), like the one in `rows.filter(pack(r) => r.id == wanted.id)`, and
   each function of an object that is made with its own. The runtime looked for what such a
