@@ -35,23 +35,31 @@ use std::collections::BTreeMap;
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::Function;
 use cigscript::cig_bytecode::opcode::Op;
+use cigscript::cig_bytecode::registers_read;
 
+use crate::few::Few;
 use crate::finally::{finallys, Finallys};
 use crate::flow::Flow;
-use crate::types::{reads, writes, written_on, Ty};
+use crate::types::{writes, written_on, Ty};
 
 /// For each instruction, the registers that are read again before they
 /// are written, on some path from it.
 #[derive(Clone, Debug)]
 pub struct Live {
-    /// Every first-word pc, ascending.
-    pcs: Vec<u32>,
+    /// By pc, which row is the one of the instruction that begins there:
+    /// [`NONE`] where none does.
+    at: Vec<u32>,
     /// The function's register count.
     reg_count: u32,
-    /// One row a pc: a bit a register, set when it is live before the
-    /// instruction runs.
-    before: Vec<Vec<u64>>,
+    /// One row a pc, one behind the other: a bit a register, set when it is
+    /// live before the instruction runs.
+    before: Vec<u64>,
+    /// How many words a row has.
+    words: usize,
 }
+
+/// No row.
+const NONE: u32 = u32::MAX;
 
 impl Live {
     /// Whether register `r` is live before the instruction at `pc`: it
@@ -61,22 +69,24 @@ impl Live {
         if r >= self.reg_count {
             return true;
         }
-        let Ok(i) = self.pcs.binary_search(&pc) else {
+        let Some(row) = self.row(pc) else {
             return true;
         };
-        self.before
-            .get(i)
-            .and_then(|row| row.get((r / 64) as usize))
+        row.get((r / 64) as usize)
             .is_none_or(|w| w & (1 << (r % 64)) != 0)
+    }
+
+    /// The registers that are live before the instruction at `pc`, a bit a register.
+    pub(crate) fn row(&self, pc: u32) -> Option<&[u64]> {
+        let i = *self.at.get(pc as usize).filter(|i| **i != NONE)? as usize;
+        self.before.get(i * self.words..)?.get(..self.words)
     }
 
     /// The registers that are not live before the instruction at `pc`, a
     /// bit a register: [`Live::before`] of them all, said once. None for a
     /// pc the function does not have.
     pub(crate) fn dead(&self, pc: u32) -> Vec<u64> {
-        let row = self.pcs.binary_search(&pc).ok();
-        let row = row.and_then(|i| self.before.get(i));
-        row.into_iter().flatten().map(|w| !w).collect()
+        self.row(pc).into_iter().flatten().map(|w| !w).collect()
     }
 }
 
@@ -139,11 +149,20 @@ struct Caught {
 
 fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
     let words = (f.reg_count as usize).div_ceil(64).max(1);
-    let every = |n: usize| Live {
-        pcs: flow.pcs.clone(),
-        reg_count: f.reg_count,
-        before: vec![vec![u64::MAX; words]; n],
+    let of = |before: Vec<u64>| {
+        let end = flow.pcs.last().map_or(0, |last| *last as usize + 1);
+        let mut at = vec![NONE; end];
+        for (i, pc) in (0u32..).zip(&flow.pcs) {
+            at[*pc as usize] = i;
+        }
+        Live {
+            at,
+            reg_count: f.reg_count,
+            before,
+            words,
+        }
     };
+    let every = |n: usize| of(vec![u64::MAX; n * words]);
     let n = flow.pcs.len();
     let Ok((_, table)) = decode_table(&f.instrs) else {
         return every(n);
@@ -162,12 +181,14 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         .map(|(i, pc)| (*pc, i))
         .collect();
     // What each instruction reads, and what it writes whichever way it
-    // goes on.
-    let mut uses = vec![vec![0u64; words]; n];
-    let mut kills = vec![vec![0u64; words]; n];
+    // goes on. Rows of words, as [`Live`] has them.
+    let mut uses = vec![0u64; n * words];
+    let mut kills = vec![0u64; n * words];
+    let of_row = |i: usize| i * words..(i + 1) * words;
     // With `by_way`: what a two-way instruction writes on its way to
     // one pc, by the instruction and that pc.
     let mut on_way: BTreeMap<(usize, u32), Vec<u64>> = BTreeMap::new();
+    let mut read = Vec::new();
     for (i, pc) in flow.pcs.iter().enumerate() {
         let Some(Some(d)) = table.get(*pc as usize) else {
             return every(n);
@@ -180,22 +201,24 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         if !child || !list {
             return every(n);
         }
-        for r in reads(d, f) {
-            set(&mut uses[i], r);
+        read.clear();
+        registers_read(d, f, &mut read);
+        for r in &read {
+            set(&mut uses[of_row(i)], *r);
         }
         // The comparison of a check of a value's type reads that value's
         // tag as machine code ([`crate::names`]): the bytecode's reads the
         // name `type_of` made of it.
         let asked = flow.names.ended_at(*pc).and_then(|named| named.of.reg());
         if let Some(r) = asked {
-            set(&mut uses[i], r);
+            set(&mut uses[of_row(i)], r);
         }
         let w = writes(d);
         // These write on one of their ways out only (the turn taken,
         // the item found): on the other the register is what it was.
         if !matches!(d.op, Op::TESTSET | Op::FORPREP | Op::FORLOOP | Op::ITERNEXT) {
             for (r, _) in &w.regs {
-                set(&mut kills[i], *r);
+                set(&mut kills[of_row(i)], *r);
             }
         } else if by_way {
             for to in flow.succs.get(pc).map(Vec::as_slice).unwrap_or(&[]) {
@@ -210,7 +233,7 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         // they held is gone.
         if let Some(above) = w.above {
             for r in above..f.reg_count {
-                set(&mut kills[i], r);
+                set(&mut kills[of_row(i)], r);
             }
         }
     }
@@ -247,7 +270,8 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
         let on = |to: &[u32]| to.iter().map(|to| (None, *to)).collect();
         match (finallys.into.get(pc), finallys.ends.get(pc)) {
             (Some((which, behind)), _) => {
-                vec![(Some(*which), finallys.all[*which]), (None, *behind)]
+                let both = [(Some(*which), finallys.all[*which]), (None, *behind)];
+                both.into_iter().collect()
             }
             // The flow goes on to the next instruction from there, though it may be that
             // nobody does: each way into it is a `snuff`, say. Code is made for that way
@@ -262,22 +286,25 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             },
         }
     });
-    let ways: Vec<Vec<(Option<usize>, u32)>> = ways.collect();
+    let ways: Vec<Few<(Option<usize>, u32)>> = ways.collect();
     // The whole function first, and behind it each `finally` for who comes into it.
     let views = 1 + finallys.all.len();
-    let mut before = vec![vec![vec![0u64; words]; n]; views];
+    let mut before = vec![0u64; views * n * words];
     // A way that goes into no `finally` stays in the view it's in.
-    let there = |into: Option<usize>, view: usize| into.map_or(view, |which| 1 + which);
+    let there = |into: Option<usize>, view: usize, at: usize| {
+        of_row(into.map_or(view, |which| 1 + which) * n + at)
+    };
+    let mut row = vec![0u64; words];
     loop {
         let mut changed = false;
         for view in 0..views {
             for (i, pc) in flow.pcs.iter().enumerate().rev() {
-                let mut row = vec![0u64; words];
+                row.fill(0);
                 let is_over = finallys.ends.get(pc).is_some_and(|(of, _)| 1 + of == view);
                 for (into, s) in ways[i].iter().filter(|_| !is_over) {
                     match index.get(s) {
                         Some(j) => {
-                            let there = &before[there(*into, view)][*j];
+                            let there = &before[there(*into, view, *j)];
                             match on_way.get(&(i, *s)) {
                                 Some(written) => {
                                     for ((w, x), k) in row.iter_mut().zip(there).zip(written) {
@@ -295,17 +322,19 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
                         None => row.fill(u64::MAX),
                     }
                 }
-                for ((w, k), u) in row.iter_mut().zip(&kills[i]).zip(&uses[i]) {
+                let its = kills[of_row(i)].iter().zip(&uses[of_row(i)]);
+                for (w, (k, u)) in row.iter_mut().zip(its) {
                     *w = (*w & !k) | u;
                 }
                 for by in &caught[i] {
-                    let there = &before[there(by.into, view)][by.at];
+                    let there = &before[there(by.into, view, by.at)];
                     for ((w, x), f) in row.iter_mut().zip(there).zip(&by.found) {
                         *w |= x & f;
                     }
                 }
-                if row != before[view][i] {
-                    before[view][i] = row;
+                let had = &mut before[there(None, view, i)];
+                if row != *had {
+                    had.copy_from_slice(&row);
                     changed = true;
                 }
             }
@@ -314,11 +343,8 @@ fn live_as(f: &Function, flow: &Flow, by_way: bool) -> Live {
             break;
         }
     }
-    Live {
-        pcs: flow.pcs.clone(),
-        reg_count: f.reg_count,
-        before: before.swap_remove(0),
-    }
+    before.truncate(n * words);
+    of(before)
 }
 
 /// Whether `d`, when it writes register `r`, can only leave there a

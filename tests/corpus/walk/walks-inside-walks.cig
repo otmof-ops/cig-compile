@@ -1,0 +1,24 @@
+# How deep a function gets that hands itself on through a walk: an error says so at the same depth, compiled
+# or not.
+roll deepest = 0
+pull down(n) {
+  deepest = n
+  snuff [n].map(pack(x) => down(x + 1))
+}
+try { down(0) } ashtray e { exhale e.message, deepest }
+pull through(n) {
+  deepest = n
+  snuff [n, n].filter(pack(x) { stick y = through(x + 1); snuff y.len() > 0 })
+}
+try { through(0) } ashtray e { exhale e.message, deepest }
+pull named(x) {
+  deepest = x
+  snuff [x + 1].map(named)
+}
+try { named(0) } ashtray e { exhale e.message, deepest }
+pull both(xs, n) {
+  if n == 0 { snuff xs.len() }
+  stick a = xs.map(pack(x) => both(xs, n - 1))
+  snuff a.len() + a[0]
+}
+exhale both([1, 2, 3], 4)

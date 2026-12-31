@@ -299,6 +299,7 @@ pub(in crate::flint) fn made(f: &Function, shared: bool) -> Result<Made, Defect>
         asm: Asm::default(),
         state: State::default(),
         asked: None,
+        kept: None,
         held: 0,
         turn: 0,
         words: Cell::new(0),
@@ -374,6 +375,9 @@ struct Making<'a> {
     back: Vec<(State, usize, Block)>,
     /// The question the next step asks, with the value it would be.
     asked: Option<(Value, Asked)>,
+    /// The last question that was asked, what the flags say to it, and up to where in the code
+    /// they do.
+    kept: Option<(Asked, Cc, usize)>,
     /// The registers the instruction in hand has, a bit each.
     held: u64,
     /// Which register is given up next.
@@ -990,6 +994,7 @@ impl Making<'_> {
 
     fn block(&mut self, block: Block, next: Option<Block>) -> Result<(), Defect> {
         self.starts[block.index()] = self.asm.words.len();
+        self.kept = None;
         self.held = 0;
         // What the last step of another block freed was free there. Here the
         // word may be some value's.
@@ -1225,7 +1230,7 @@ impl Making<'_> {
     /// a one comes to a register, or, where there is none left, to a home that
     /// nothing else has.
     fn settle(&mut self, to: Block) -> Result<State, Defect> {
-        let needs = self.known.needs[to.index()].clone();
+        let needs = self.known.needs[to.index()].to_vec();
         let mut state = State {
             free: self.state.free.clone(),
             ..State::default()
@@ -1704,7 +1709,43 @@ impl Making<'_> {
         }
     }
 
+    /// The machine says whether `asked` holds. The flags do still if it was asked just before, with
+    /// nothing but choices since.
     fn ask(&mut self, asked: Asked, jumps: bool) -> Result<Yes, Defect> {
+        let kept = self.kept.filter(|(was, ..)| *was == asked);
+        if let Some((_, cc, _)) = kept.filter(|_| self.has_its_flags()) {
+            match asked {
+                Asked::Ints(_, x, y) | Asked::Floats(_, x, y) => {
+                    self.used(x);
+                    self.used(y);
+                }
+                Asked::IntAndConstant(_, x, _) => self.used(x),
+                Asked::Answered(_) => {}
+            }
+            return Ok(Yes::Flags(cc));
+        }
+        let yes = self.ask_anew(asked, jumps)?;
+        self.kept = match yes {
+            Yes::Flags(cc) => Some((asked, cc, self.asm.words.len())),
+            _ => None,
+        };
+        Ok(yes)
+    }
+
+    /// Whether the flags are those of the last question still.
+    fn has_its_flags(&self) -> bool {
+        self.kept
+            .is_some_and(|(.., end)| end == self.asm.words.len())
+    }
+
+    /// Whatever was put into the code since `had` said so moves something, and no flag.
+    fn keep_flags(&mut self, had: bool) {
+        if let Some((.., end)) = self.kept.as_mut().filter(|_| had) {
+            *end = self.asm.words.len();
+        }
+    }
+
+    fn ask_anew(&mut self, asked: Asked, jumps: bool) -> Result<Yes, Defect> {
         match asked {
             Asked::Answered(cc) => Ok(Yes::Flags(cc)),
             Asked::IntAndConstant(how, x, n) => self.compare(how, x, n, jumps),
@@ -1993,6 +2034,9 @@ impl Making<'_> {
                 self.used(*x);
             }
             Op::Select(c, x, y) => self.select(v, *c, *x, *y)?,
+            Op::LoadBy(..) | Op::AddTo(..) | Op::AddToCmp(..) => {
+                return Err("what only x86-64 says".to_string());
+            }
             Op::Load(ty, at, on) => {
                 let from = Mem::at(self.reg(*at)?, *on);
                 self.used(*at);
@@ -2231,23 +2275,30 @@ impl Making<'_> {
 
     /// One of two, by what the flags say.
     fn select(&mut self, v: Value, c: Value, x: Value, y: Value) -> Result<(), Defect> {
+        let had = self.has_its_flags();
         if self.f.type_of(v) == Type::F64 {
             let (a, b) = (self.d(x)?, self.d(y)?);
+            self.keep_flags(had);
             let cc = self.flags(c)?;
+            let had = self.has_its_flags();
             self.used(x);
             self.used(y);
             let to = self.target_d()?;
             self.asm.fcsel(cc, to, a, b);
+            self.keep_flags(had);
             self.make(v, any(to));
             return Ok(());
         }
         let (a, b) = (self.reg(x)?, self.reg(y)?);
+        self.keep_flags(had);
         let cc = self.flags(c)?;
+        let had = self.has_its_flags();
         self.used(x);
         self.used(y);
         // Nothing from here on touches the flags.
         let to = self.target()?;
         self.asm.csel(Size::X, cc, to, a, b);
+        self.keep_flags(had);
         self.make(v, to.0);
         Ok(())
     }

@@ -46,9 +46,7 @@
 # 2026-12-26 `closures`, `dispatch`, `spectral` and `regex-ish`, whose
 # `cig run` had become faster than a build and than a compiled program, and
 # `mandel`, whose compiled program had become short enough for the start to
-# show. So has `lists`' on 2026-12-31: it takes half the instructions since a
-# builtin makes its calls of a function in one go. A row of one processor alone
-# has `arch`.
+# show. A row of one processor alone has `arch`.
 #
 # WHAT THE THREE RUNS SAID. By the geometric mean of the ratio to each one's
 # best path, over the 22 programs that do not live on the disk, `cig run` was
@@ -118,19 +116,19 @@ cause = "the start of `cig run` against a compiled program's: 7.7 ms and 7.2, bo
 
 [[gap]]
 side = "run"
+program = "lists"
+arch = "aarch64"
+cig = "main"
+most = 1.4  # measured 1.11, on GitHub's arm64 runner in two of three runs
+cause = "the start of `cig run` against a compiled program's: 5.0 ms and 4.5. `warmed` is where `run` is (4.9 ms). Both have the same machine code, one loop of 1,056 bytes, and both run the functions that `filter` and `map` are given on the bytecode"
+
+[[gap]]
+side = "run"
 program = "loop"
 arch = "aarch64"
 cig = "main"
 most = 1.4  # measured 1.13, on GitHub's arm64 runner in one run
 cause = "the start of `cig run` against a compiled program's: 3.2 ms and 2.8, both on native code. `warmed` is where `run` is (3.0 ms)"
-
-[[gap]]
-side = "run"
-program = "lists"
-arch = "aarch64"
-cig = "main"
-most = 1.4  # measured 1.07, on GitHub's arm64 runner in one run
-cause = "the start of `cig run` against a compiled program's: 5.1 ms and 4.7, both on native code. `warmed` is where `run` is (5.1 ms)"
 
 [[gap]]
 side = "run"

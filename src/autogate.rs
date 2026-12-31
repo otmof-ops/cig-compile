@@ -14,6 +14,14 @@
 //! - **The best path** of a program is the lowest median of the paths that
 //!   were timed. `warmed` where `cig cherry warm` found nothing to warm is
 //!   `cig run` again: it is shown, and is no path.
+//! - **`cig run` starts later than a compiled program does:** it finds the
+//!   script's module and its native code in cig's home. That takes as long
+//!   for any script, a few tenths of a millisecond, and beside a program of
+//!   five that's more than what the gate is about. So the smallest script
+//!   ([`START`]) is timed in the same run, and what its `run` takes longer
+//!   than its compiled program is taken off a `run` that is held to one.
+//!   The start is held as well, on that script's own line, so it has a row
+//!   of its own and can't grow unseen.
 //! - **Held:** a user side whose median is at most 1.05 of the best's.
 //! - **Over by the median:** the samples are asked. A one-sided
 //!   Mann-Whitney test at 5% that does not find them slower than the
@@ -64,6 +72,8 @@ pub const USERS: &[&str] = &["run", "build"];
 /// A script's first run ever, and what it is held to.
 pub const FIRST: &str = "first";
 pub const FIRST_VM: &str = "first-vm";
+/// The program that shows how much later `cig run` starts.
+pub const START: &str = "hello";
 /// A user side at most this many times the best path is held.
 pub const HELD: f64 = 1.05;
 /// `first` at most this many times `first-vm` is held.
@@ -174,6 +184,8 @@ pub struct Run {
     pub whole: bool,
     /// Each program with its paths and user sides.
     pub programs: Vec<Program>,
+    /// [`START`], with its sides.
+    pub start: Option<Program>,
     /// The programs run once: `first` and `first-vm`.
     pub first: Vec<Program>,
     /// The medians of an earlier run, where one was given.
@@ -181,6 +193,16 @@ pub struct Run {
 }
 
 impl Run {
+    /// How many milliseconds later than a compiled program `cig run` starts,
+    /// by [`START`]'s medians.
+    pub fn later(&self) -> f64 {
+        let ms = |side| self.start.as_ref()?.counted(side);
+        match (ms("run"), ms("compiled")) {
+            (Some(run), Some(compiled)) => (run - compiled).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     fn was(&self, program: &str, side: &str) -> Option<f64> {
         self.before
             .iter()
@@ -459,7 +481,10 @@ pub struct Line {
     pub ms: Option<f64>,
     /// What it is held to: the best path's name and median.
     pub best: Option<(String, f64)>,
-    /// Its median over the best's.
+    /// What was taken off its median for `cig run`'s later start, in
+    /// milliseconds ([`Run::later`]).
+    pub later: f64,
+    /// Its median over the best's, that much less.
     pub ratio: Option<f64>,
     /// The Mann-Whitney p-value of "slower than the best times the limit",
     /// where the medians did not settle it and both sides have the samples.
@@ -493,23 +518,37 @@ pub struct Report {
     pub geomeans: Option<(usize, Vec<(&'static str, f64)>)>,
 }
 
-/// Is `side` slower than `base` times `factor`? Its median is over, and
-/// the samples say so too where both sides have enough of them; with too
-/// few the medians decide alone. The p-value is given when the test ran.
-fn slower(side: (f64, &[f64]), base: (f64, &[f64]), factor: f64) -> (bool, Option<f64>) {
-    if side.0 <= base.0 * factor {
+/// How long a side may take that is held to another: so many times as long,
+/// and so many milliseconds on top ([`Run::later`]).
+#[derive(Clone, Copy)]
+struct Limit {
+    factor: f64,
+    later: f64,
+}
+
+impl Limit {
+    fn of(self, ms: f64) -> f64 {
+        ms * self.factor + self.later
+    }
+}
+
+/// Does `side` take longer than `limit` gives it beside `base`? Its median is
+/// over, and the samples say so too where both sides have enough of them; with
+/// too few the medians decide alone. The p-value is given when the test ran.
+fn slower(side: (f64, &[f64]), base: (f64, &[f64]), limit: Limit) -> (bool, Option<f64>) {
+    if side.0 <= limit.of(base.0) {
         return (false, None);
     }
     if side.1.len() < MIN_SAMPLES || base.1.len() < MIN_SAMPLES {
         return (true, None);
     }
-    let scaled: Vec<f64> = base.1.iter().map(|x| x * factor).collect();
+    let scaled: Vec<f64> = base.1.iter().map(|x| limit.of(*x)).collect();
     let p = mann_whitney_greater(side.1, &scaled);
     (p < ALPHA, Some(p))
 }
 
-/// Do the samples overlap at `factor`: is the side's fastest sample at or
-/// under `factor` times the slowest of what it is held to? Only then can
+/// Do the samples overlap at `limit`: is the side's fastest sample at or
+/// under what the slowest of what it is held to gives it? Only then can
 /// noise be what put the side over.
 ///
 /// Where the samples are enough for the test, the one slowest of the best
@@ -517,13 +556,13 @@ fn slower(side: (f64, &[f64]), base: (f64, &[f64]), factor: f64) -> (bool, Optio
 /// says nothing of the path, and it would excuse a gap of any size: one did,
 /// at four times the best. The side's fastest is taken as it is, because
 /// nothing makes a run faster than it can be.
-fn overlap(side: &[f64], base: &[f64], factor: f64) -> bool {
+fn overlap(side: &[f64], base: &[f64], limit: Limit) -> bool {
     let fastest = side.iter().copied().fold(f64::INFINITY, f64::min);
     let mut base = base.to_vec();
     base.sort_by(f64::total_cmp);
     let left_out = usize::from(base.len() >= MIN_SAMPLES);
     let slowest = base.iter().rev().nth(left_out).copied();
-    slowest.is_some_and(|slowest| fastest <= slowest * factor)
+    slowest.is_some_and(|slowest| fastest <= limit.of(slowest))
 }
 
 /// What deciding keeps as it goes.
@@ -567,13 +606,14 @@ impl Deciding<'_> {
         program: &Program,
         side: &str,
         base: Option<(&str, &Timing)>,
-        limit: f64,
+        limit: Limit,
     ) -> Line {
         let mut line = Line {
             program: program.name.clone(),
             side: side.to_string(),
             ms: None,
             best: None,
+            later: limit.later,
             ratio: None,
             p: None,
             noisy: false,
@@ -608,9 +648,9 @@ impl Deciding<'_> {
             line.verdict = Verdict::NoPath;
             return line;
         };
-        line.ratio = (best.0 > 0.0).then(|| timed.0 / best.0);
+        line.ratio = (best.0 > 0.0).then(|| (timed.0 - limit.later) / best.0);
         line.noisy = timed.1 > NOISY_CV || best.1 > NOISY_CV;
-        if timed.0 <= best.0 * limit {
+        if timed.0 <= limit.of(best.0) {
             return line;
         }
         // Over the limit by the median: a row that applies is used, test
@@ -626,13 +666,16 @@ impl Deciding<'_> {
             return line;
         }
         // A gap. Noise excuses a failing one only where the samples
-        // overlap at the factor it fails by.
-        let excused = |factor: f64| line.noisy && overlap(timed.2, best.2, factor);
+        // overlap at the limit it fails by.
+        let excused = |limit| line.noisy && overlap(timed.2, best.2, limit);
         line.verdict = match line.row {
             None if excused(limit) => Verdict::Noisy,
             None => Verdict::Unexplained,
             Some(i) => {
-                let most = self.gaps.rows[i].most;
+                let most = Limit {
+                    factor: self.gaps.rows[i].most,
+                    ..limit
+                };
                 let (over, p) = slower((timed.0, timed.2), (best.0, best.2), most);
                 if !over {
                     Verdict::Known
@@ -676,12 +719,25 @@ pub fn decide(run: &Run, gaps: &Gaps) -> Report {
     for prog in &run.programs {
         let best = prog.best().and_then(|(n, _)| prog.side(n).map(|t| (n, t)));
         for side in USERS {
-            lines.push(d.hold(prog, side, best, HELD));
+            // The other paths are `cig run` as well, and start as late.
+            let is_later = *side == "run" && best.is_some_and(|(n, _)| n == "compiled");
+            let limit = Limit {
+                factor: HELD,
+                later: if is_later { run.later() } else { 0.0 },
+            };
+            lines.push(d.hold(prog, side, best, limit));
         }
+    }
+    let plain = |factor| Limit { factor, later: 0.0 };
+    // The start itself, if it wasn't one of the programs anyway.
+    let is_there = |start: &&Program| !run.programs.iter().any(|p| p.name == start.name);
+    if let Some(start) = run.start.as_ref().filter(is_there) {
+        let base = start.side("compiled").map(|t| ("compiled", t));
+        lines.push(d.hold(start, "run", base, plain(HELD)));
     }
     for prog in &run.first {
         let base = prog.side(FIRST_VM).map(|t| (FIRST_VM, t));
-        lines.push(d.hold(prog, FIRST, base, FIRST_HELD));
+        lines.push(d.hold(prog, FIRST, base, plain(FIRST_HELD)));
     }
     let Deciding {
         used, mut stale, ..
@@ -800,8 +856,12 @@ impl Report {
                     Some(was) => format!("{side} {ms:.1} ms ({was:.1} in the run before)"),
                     None => format!("{side} {ms:.1} ms"),
                 };
+                let later = match l.later > 0.0 {
+                    true => format!(", {:.1} of it `cig run`'s later start, taken off", l.later),
+                    false => String::new(),
+                };
                 format!(
-                    ": {}, {}; the ratio moves when either side does",
+                    ": {}{later}, {}; the ratio moves when either side does",
                     one(&l.side, l.ms.unwrap_or(0.0)),
                     one(best, *best_ms)
                 )
@@ -853,7 +913,7 @@ impl Report {
                     "program": l.program, "side": l.side, "median_ms": l.ms,
                     "held_to": l.best.as_ref().map(|(n, _)| n),
                     "held_to_ms": l.best.as_ref().map(|(_, ms)| ms),
-                    "ratio": l.ratio, "p": l.p, "noisy": l.noisy,
+                    "later_ms": l.later, "ratio": l.ratio, "p": l.p, "noisy": l.noisy,
                     "verdict": l.verdict.word().to_lowercase(),
                     "why": match &l.verdict {
                         Verdict::Absent(w) | Verdict::NotJudged(w) => Some(w),
@@ -1044,6 +1104,16 @@ pub fn render(
     out.push_str(
         "\nEach cell is the median and, in brackets, its ratio to the program's best path. `warmed itself` is whether `run` was timed with native code its own runs had compiled, as cig says. `stage` is the stage the plain build made.\n",
     );
+    let start = run.start.as_ref();
+    let ms = |side| start.and_then(|p| p.side(side)?.timed()).map(|t| t.0);
+    if let (Some(at), Some(of)) = (ms("run"), ms("compiled")) {
+        out.push_str(&format!(
+            "\n`cig run` starts {:.2} ms later than a compiled program ({}: {at:.2} ms and {of:.2}, {}). That much is taken off a `run` that is held to `compiled`.\n",
+            run.later(),
+            code(START),
+            verdict(START, "run")
+        ));
+    }
     if !run.first.is_empty() {
         let rows: Vec<Vec<String>> = run
             .first
@@ -1288,6 +1358,27 @@ mod tests {
 
     const RUN_ROW: &str = "[[gap]]\nside = \"run\"\nprogram = \"p\"\ncause = \"nothing warms a script by itself yet (#339)\"\nmost = 2.5\n";
 
+    /// A program whose compiled program is the best path, at 5 ms, and whose
+    /// `run` takes `run`, in a run in which `cig run` starts 0.3 ms later.
+    fn short(run: Timing, warmed: f64) -> Run {
+        let sides = [
+            ("bytecode", about(9.0)),
+            ("warmed", about(warmed)),
+            ("compiled", about(5.0)),
+            ("run", run),
+            ("build", about(5.0)),
+        ];
+        Run {
+            start: Some(program(
+                START,
+                &[("compiled", about(1.2)), ("run", about(1.5))],
+            )),
+            ..a_run(vec![program("p", &sides)])
+        }
+    }
+
+    const START_ROW: &str = "[[gap]]\nside = \"run\"\nprogram = \"hello\"\ncause = \"it looks for the module\"\nmost = 1.4\n";
+
     /// Over the limit by the median (1.06), with three of seven samples
     /// under the best's times 1.05: the test does not find it slower.
     fn unconfirmed() -> Timing {
@@ -1450,6 +1541,94 @@ mod tests {
         let l = decide(&run, &g).line("p", "run").cloned().unwrap();
         assert!(l.ratio.unwrap() > 2.5);
         assert_eq!(l.verdict, Verdict::Known);
+    }
+
+    /// What `cig run` starts later is no program's own: it's taken off where a
+    /// `run` is held to a compiled program. Without it 5.4 ms beside 5 would be
+    /// a gap, and with it 5.8 still is one.
+    #[test]
+    fn a_later_start_is_taken_off_beside_a_compiled_program() {
+        let g = gaps(START_ROW);
+        let held = short(about(5.4), 5.4);
+        assert!((held.later() - 0.3).abs() < 1e-9, "{}", held.later());
+        assert_eq!(verdict_of(&held, &g, "p", "run"), Verdict::Held);
+        let line = decide(&held, &g).line("p", "run").unwrap().clone();
+        assert!((line.ratio.unwrap() - 1.02).abs() < 1e-6, "{line:?}");
+        let alone = Run {
+            start: None,
+            ..held
+        };
+        assert_eq!(verdict_of(&alone, &g, "p", "run"), Verdict::Unexplained);
+        let slow = short(about(5.8), 5.8);
+        assert_eq!(verdict_of(&slow, &g, "p", "run"), Verdict::Unexplained);
+        let why = &decide(&slow, &g).failures(&slow, &g)[0];
+        assert!(why.contains("takes 1.10 times"), "{why}");
+        assert!(
+            why.contains("0.3 of it `cig run`'s later start, taken off"),
+            "{why}"
+        );
+    }
+
+    /// The other paths are `cig run` as well: beside them nothing is taken off.
+    #[test]
+    fn a_later_start_is_not_taken_off_beside_a_path_that_starts_as_late() {
+        let run = short(about(4.4), 4.0);
+        let line = decide(&run, &gaps(START_ROW))
+            .line("p", "run")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (line.later, line.verdict),
+            (0.0, Verdict::Unexplained),
+            "4.4 beside 4.0"
+        );
+    }
+
+    /// The start is held on a line of its own, by a row like any other gap's: it
+    /// can't grow unseen behind what is taken off for it. One that is no later
+    /// takes nothing off, and gives nothing.
+    #[test]
+    fn the_start_itself_is_held() {
+        let run = short(about(5.0), 5.0);
+        assert_eq!(
+            verdict_of(&run, &gaps(""), START, "run"),
+            Verdict::Unexplained
+        );
+        assert_eq!(
+            verdict_of(&run, &gaps(START_ROW), START, "run"),
+            Verdict::Known
+        );
+        let grown = Run {
+            start: Some(program(
+                START,
+                &[("compiled", about(1.2)), ("run", about(1.9))],
+            )),
+            ..run.clone()
+        };
+        assert_eq!(
+            verdict_of(&grown, &gaps(START_ROW), START, "run"),
+            Verdict::Over
+        );
+        let sooner = Run {
+            start: Some(program(
+                START,
+                &[("compiled", about(1.2)), ("run", about(1.0))],
+            )),
+            ..run.clone()
+        };
+        assert_eq!(sooner.later(), 0.0);
+        assert_eq!(verdict_of(&sooner, &gaps(""), START, "run"), Verdict::Held);
+        let text = render(
+            &run,
+            &decide(&run, &gaps(START_ROW)),
+            &gaps(START_ROW),
+            &[],
+            true,
+        );
+        assert!(
+            text.contains("`cig run` starts 0.30 ms later than a compiled program (`hello`: 1.50 ms and 1.20, known)"),
+            "{text}"
+        );
     }
 
     #[test]

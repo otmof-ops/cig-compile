@@ -15,12 +15,15 @@
 //! function is called more than once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
+use std::ops::{Deref, Range};
+use std::sync::{Arc, OnceLock};
 
+use cig_native::profile::Profile;
 use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{FuncKind, Function as BcFunction};
 use cigscript::cig_bytecode::opcode::Op;
 
+use crate::marks::Left;
 use crate::plan::{self, COSTS};
 use crate::reach::{Part, Reach};
 use crate::types as typed;
@@ -45,12 +48,72 @@ impl Runs {
     }
 }
 
+/// The functions of a module, in the VM's order, with what is read out of them alone.
+///
+/// Whoever plans machine code asks for that several times: what a profile says of the functions
+/// that have no sample, what is written in a call's place, what kinds of value there are. So it's
+/// worked out once, when somebody first wants it.
+///
+/// What machine code of earlier builds has lost belongs to it: the program's text isn't taken at
+/// its word where that has left ([`Reach::of`]).
+pub(crate) struct Functions<'f> {
+    all: Vec<&'f BcFunction>,
+    left: Left,
+    read: OnceLock<Option<Vec<Read<'f>>>>,
+    reach: OnceLock<Arc<Reach>>,
+}
+
+impl<'f> Functions<'f> {
+    pub(crate) fn of(all: Vec<&'f BcFunction>) -> Functions<'f> {
+        Functions {
+            all,
+            left: Left::default(),
+            read: OnceLock::new(),
+            reach: OnceLock::new(),
+        }
+    }
+
+    /// The same behind the runs that made `profile`, which says where their machine code left.
+    pub(crate) fn after(self, profile: Option<&Profile>) -> Functions<'f> {
+        Functions {
+            left: Left::of(profile),
+            reach: OnceLock::new(),
+            ..self
+        }
+    }
+
+    /// Whether it's `profile` that they were told of, or one that says the same.
+    pub(crate) fn are_after(&self, profile: Option<&Profile>) -> bool {
+        self.left == Left::of(profile)
+    }
+
+    /// `None` where one does not decode.
+    fn read(&self) -> Option<&[Read<'f>]> {
+        self.read.get_or_init(|| Read::all(&self.all)).as_deref()
+    }
+
+    /// Whom each call through a value may reach, and what kinds of value there are where.
+    /// Nothing is known where a function does not decode.
+    pub(crate) fn reach(&self) -> &Arc<Reach> {
+        let reach = || Arc::new(Read::reach(self.read().unwrap_or_default(), &self.left));
+        self.reach.get_or_init(reach)
+    }
+}
+
+impl<'f> Deref for Functions<'f> {
+    type Target = [&'f BcFunction];
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
 /// Every function's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Often {
     by_function: Vec<Runs>,
     /// Whom its calls through a value may reach.
-    pub(crate) reach: Reach,
+    pub(crate) reach: Arc<Reach>,
 }
 
 /// Once, in the counts that are read from a program's shape: a function that is
@@ -62,18 +125,11 @@ const MOST: u64 = 1 << 40;
 
 impl Often {
     /// What a profile says of the functions `functions`: `by_function`.
-    pub(crate) fn counted(functions: &[&BcFunction], by_function: Vec<Runs>) -> Often {
-        let read = Read::all(functions).unwrap_or_default();
+    pub(crate) fn counted(functions: &Functions<'_>, by_function: Vec<Runs>) -> Often {
         Often {
             by_function,
-            reach: Read::reach(&read),
+            reach: functions.reach().clone(),
         }
-    }
-
-    /// Whom each call through a value may reach in the module of these functions.
-    /// Nothing is known where one does not decode.
-    pub(crate) fn reach_of(functions: &[&BcFunction]) -> Reach {
-        Read::reach(&Read::all(functions).unwrap_or_default())
     }
 
     /// The functions that the call through a value at `pc` of function `func` may
@@ -98,15 +154,15 @@ impl Often {
 
     /// What the shape of a program says whose functions are `functions`, in the
     /// VM's order.
-    pub(crate) fn guessed(functions: &[&BcFunction]) -> Often {
-        let Some(read) = Read::all(functions) else {
+    pub(crate) fn guessed(functions: &Functions<'_>) -> Often {
+        let Some(read) = functions.read() else {
             // One that does not decode: nothing is said of any.
             return Often::default();
         };
-        let reach = Read::reach(&read);
+        let reach = functions.reach();
         let reached = reach.all();
-        let shapes = (0u32..).zip(&read);
-        let shapes = shapes.map(|(func, of)| of.shape(func, &reach, &reached));
+        let shapes = (0u32..).zip(read);
+        let shapes = shapes.map(|(func, of)| of.shape(func, reach, &reached));
         let shapes: Vec<Shape> = shapes.collect();
         let calls = calls_of(&shapes);
         let by_function = shapes.iter().zip(calls).map(|(shape, calls)| {
@@ -121,7 +177,7 @@ impl Often {
         });
         Often {
             by_function: by_function.collect(),
-            reach,
+            reach: reach.clone(),
         }
     }
 
@@ -306,14 +362,14 @@ impl<'f> Read<'f> {
     }
 
     /// Whom each call through a value may reach in the module of these.
-    fn reach(all: &[Read<'_>]) -> Reach {
+    fn reach(all: &[Read<'_>], left: &Left) -> Reach {
         let parts = all.iter().map(|of| Part {
             f: of.f,
             code: &of.code,
             children: &of.children,
             end: names_given_out(of.f, &of.code).start,
         });
-        Reach::of(&parts.collect::<Vec<_>>())
+        Reach::of(&parts.collect::<Vec<_>>(), left)
     }
 
     /// The shape of function `func`, which this is, in a program whose calls
