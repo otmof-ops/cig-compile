@@ -744,6 +744,7 @@ impl Walk<'_> {
             into: is_a_list.then(|| (var(ADDRESS), var(types::I64))),
             like: None,
             or_second: !self.is_sure(d.pc),
+            counts: true,
         });
         Some(head.ahead.len() - 1)
     }
@@ -1286,6 +1287,9 @@ impl Walk<'_> {
         if self.turn(pc).any(|d| d.op == Op::SETINDEX) {
             return;
         }
+        // A list that has no such item is an error in the turn, and no guess that failed. But if
+        // a `try` takes errors in here there's a next turn, and it would leave as this one.
+        let is_caught = self.turn(pc).any(|d| self.g.flow.catches(d.pc));
         let mut at = pc;
         while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
             let is_list = |asked: &Asked| asked.r == d.b_u && asked.is == value::LIST;
@@ -1321,6 +1325,7 @@ impl Walk<'_> {
                     into,
                     like: None,
                     or_second: false,
+                    counts: is_caught,
                 });
             }
             let goes = self.g.flow.succs.get(&d.pc);

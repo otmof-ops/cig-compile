@@ -1347,6 +1347,9 @@ impl Walk<'_> {
     /// body leaves there, and the bytecode finds out whether anybody wants the item. Where it's
     /// certain that somebody does, the second version of the block may go on ([`Ahead::or_second`]).
     /// That knows of an index that counts from the end.
+    ///
+    /// A loop's head has no second version to go on in, so there the item of an index below zero is
+    /// found here, once for all turns.
     pub(super) fn item_in_front(&mut self, b: &mut Builder, pc: u32, ahead: &Ahead) -> Made<Item> {
         let (What::Block(value::LIST, block), What::Int(index)) = (
             self.picture.regs[ahead.list as usize].what,
@@ -1359,15 +1362,14 @@ impl Walk<'_> {
             return Ok(known);
         }
         let list = self.ask_list(b, block);
-        if ahead.or_second {
+        let within = if ahead.or_second {
             let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, list.len);
             self.or_second(b, inside, pc);
+            index
         } else {
-            let how = IntCC::UnsignedGreaterThanOrEqual;
-            let outside = b.ins().icmp(how, index, list.len);
-            self.leave_if(b, outside, pc, true);
-        }
-        let far = b.ins().imul_imm_s(index, value::SIZE as i64);
+            self.at_either_end(b, pc, (index, list.len), ahead.counts)
+        };
+        let far = b.ins().imul_imm_s(within, value::SIZE as i64);
         let item = Item {
             block,
             index,
@@ -1436,15 +1438,8 @@ impl Walk<'_> {
             }
             return index;
         }
-        let known = self.constants.get(&index.index()).copied();
-        if let Some(known) = known {
-            let at = match known < 0 {
-                true => b.ins().iadd_imm_s(len, known),
-                false => index,
-            };
-            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
-            self.leave_if(b, outside, pc, false);
-            return at;
+        if self.constants.contains_key(&index.index()) {
+            return self.at_either_end(b, pc, (index, len), false);
         }
         if self.is_sure(pc) {
             let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
@@ -1455,6 +1450,27 @@ impl Walk<'_> {
             let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
             self.or_aside(b, inside, pc);
             return index;
+        }
+        self.at_either_end(b, pc, (index, len), false)
+    }
+
+    /// Which of `len` items an index names that may count from the end. The body leaves at `pc`
+    /// where there is no such item, and the runtime counts that if it `counts`.
+    fn at_either_end(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (index, len): (Value, Value),
+        counts: bool,
+    ) -> Value {
+        if let Some(known) = self.constants.get(&index.index()).copied() {
+            let at = match known < 0 {
+                true => b.ins().iadd_imm_s(len, known),
+                false => index,
+            };
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+            self.leave_if(b, outside, pc, counts);
+            return at;
         }
         let at = b.declare_var(types::I64);
         b.def_var(at, index);
@@ -1470,7 +1486,7 @@ impl Walk<'_> {
         let outside = b
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, from_the_end, len);
-        self.leave_if(b, outside, pc, false);
+        self.leave_if(b, outside, pc, counts);
         b.def_var(at, from_the_end);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);

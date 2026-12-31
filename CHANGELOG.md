@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop that reads an item from the end keeps its machine code** (otmof-ops/cig-script#388;
+  decision 0041, section 2). An item that every turn reads is read in front of the loop, and if its
+  index counted from the end, the body left there: `for i in 0..n { s += xs[-1] }` ran as bytecode
+  from its 64th call on, or from its 64th turn. A script had it back with its third run, and a
+  program that is compiled once never did. Now such an index is worked out in front of the loop. And
+  a list that has no such item is an error of whoever asked for it: it's no longer counted as a
+  guess that failed, unless a `try` in the loop takes it and the next turn asks again.
 - **A value that moves takes its holder along** (otmof-ops/cig-script#388; decision 0054). A list,
   a map and a text say how many places hold them, so one that went from a place to another was
   counted up for the one and down for the other. Where machine code sees both, nobody counts: two
