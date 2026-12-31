@@ -5,6 +5,11 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A release of the compiler is built from a profile of its own work**
+  (otmof-ops/cig-script#388; decision 0051), as cig is. It's built with counters, compiles
+  every script of this repository, is built again from the counts, and has to give the same
+  machine code as before. A script's first run waits for `cig-cherry`, and that takes 0.94 of
+  the time.
 - **A script that sets keys gets machine code for that loop under `cig run` too**
   (otmof-ops/cig-script#388; decision 0008). What the plan reckons for a key and for the order
   of two texts, where a profile names them, was measured before machine code did those by
