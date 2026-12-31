@@ -237,6 +237,8 @@ mod log;
 mod looped;
 #[path = "differential/mixed.rs"]
 mod mixed;
+#[path = "differential/moved.rs"]
+mod moved;
 #[path = "differential/nested.rs"]
 mod nested;
 #[path = "differential/objects.rs"]
@@ -1070,6 +1072,16 @@ fn suite() {
             jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs in which values change places ([`moved`]):
+    // DIFF_MOVED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_MOVED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::MovedRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
@@ -1776,6 +1788,8 @@ enum Job {
     LargeRandom(u64),
     /// `DIFF_LENDERS_RANDOM`'s program of this seed.
     LendersRandom(u64),
+    /// `DIFF_MOVED_RANDOM`'s program of this seed.
+    MovedRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
     /// `DIFF_TREES_RANDOM`'s program of this seed.
@@ -1901,6 +1915,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::LendersRandom(seed) => {
             let family = ("program of lenders", lenders::random_case as MakeCase);
             let stmts = lenders::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::MovedRandom(seed) => {
+            let family = ("program of moves", moved::random_case as MakeCase);
+            let stmts = moved::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::GridsRandom(seed) => {
@@ -4641,6 +4660,7 @@ fn generated(case: &Case) -> bool {
         "held-random/",
         "large-random/",
         "lenders-random/",
+        "moved-random/",
         "grids-random/",
         "trees-random/",
         "turning-random/",

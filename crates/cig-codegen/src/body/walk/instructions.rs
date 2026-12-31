@@ -90,6 +90,15 @@ impl Walk<'_> {
         }
         let (pc, next) = (d.pc, d.pc + d.width);
         self.here = pc;
+        if !self.picture.unheld.is_empty() || !self.picture.unwritten.is_empty() {
+            let has = |r: u32| self.picture.regs[r as usize].what;
+            if !self.lets_nothing_go(d, &has) {
+                self.count_the_unheld(b);
+                if d.op != Op::RET {
+                    self.write_the_unwritten(b, &[]);
+                }
+            }
+        }
         if let Some(one) = self.g.one {
             // A way aside gives the call in place what it was lent, and comes back. What
             // is known to lie there goes before that.
@@ -168,6 +177,7 @@ impl Walk<'_> {
                 self.look_if_unseen(b, d.b_u)?;
                 let of = self.picture.regs[d.b_u as usize];
                 self.set(b, next, d.a, of.what, of.likely);
+                self.picture.regs[d.a as usize].null_of = of.null_of;
                 self.is_lent(
                     d.a,
                     match of.stored {
@@ -176,6 +186,7 @@ impl Walk<'_> {
                     },
                     of.root(),
                 );
+                self.goes_along(next, d.b_u, d.a);
             }
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => {
                 self.arithmetic(b, d, Of::Reg(d.b_u), Of::Reg(d.c))?;
@@ -621,12 +632,15 @@ impl Walk<'_> {
             let by_the_vm = b.ins().icmp_imm_s(by_the_vm, self.at, 0);
             self.hand_over_if(b, by_the_vm, pc);
         }
-        // The result is counted for the caller, or moves out of its place here.
-        if self.picture.regs[d.a as usize].stored && what.may_own() {
-            self.is_empty_now(b, d.a);
-            self.picture.regs[d.a as usize] = Reg::DEAD;
-        } else {
-            self.count(b, what);
+        self.count_the_unheld(b);
+        // The result is counted for the caller, or moves out of the place that has it here. Nobody
+        // reads any register behind this.
+        match self.lender(d.a, what, |_| false) {
+            Some(r) => {
+                self.gives_it_away(b, r);
+                self.picture.regs[r as usize] = Reg::DEAD;
+            }
+            None => self.count(b, what),
         }
         self.leaves_nothing(b);
         let (ctx, frame) = (b.use_var(self.ctx), b.use_var(self.frame));

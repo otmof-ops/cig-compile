@@ -121,6 +121,8 @@ pub(super) enum By {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Reg {
     pub(super) what: What,
+    /// The value as it was before somebody saw that it's null.
+    pub(super) null_of: Option<What>,
     /// Its place in the frame has this value, and holds it if it owns memory.
     /// Where it has not, the value is lent.
     pub(super) stored: bool,
@@ -261,6 +263,7 @@ impl Reg {
     pub(super) const fn found(likely: Kinds) -> Reg {
         Reg {
             what: What::Unseen,
+            null_of: None,
             stored: true,
             owns: true,
             likely,
@@ -275,6 +278,7 @@ impl Reg {
 
     pub(super) const NULL: Reg = Reg {
         what: What::Null,
+        null_of: None,
         stored: false,
         owns: false,
         likely: Kinds::NULL,
@@ -290,6 +294,7 @@ impl Reg {
     /// each such register where a block begins, and with all above a call that is made.
     pub(super) const DEAD: Reg = Reg {
         what: What::Dead,
+        null_of: None,
         stored: true,
         owns: false,
         likely: Kinds::ANY,
@@ -432,6 +437,13 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// What was reckoned of ints since ways came together.
     pub(super) sums: Vec<Sum>,
+    /// Values that lie in one place more than they have holders for: one was stored somewhere, and
+    /// the place where it lay gets something else in a moment. That one's holder is the new one's
+    /// then ([`Walk::moves_in`]).
+    pub(super) unheld: Vec<What>,
+    /// The registers that have a holder of their value in their own place, as far as anybody is
+    /// told, though it isn't written there yet: nothing that owns memory lies there.
+    pub(super) unwritten: Vec<u32>,
     /// Indexes that name an item for certain, each with how many of them there are.
     pub(super) inside: Vec<(Value, Value)>,
     /// In a loop that counts: where its index stops ([`Most`]).
@@ -496,6 +508,8 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
+            unheld: self.unheld.clone(),
+            unwritten: self.unwritten.clone(),
             inside: Vec::new(),
             most: None,
             ahead: self.ahead,
@@ -686,6 +700,12 @@ pub(super) struct Head {
     /// The registers whose places the head takes for empty ones though a turn may leave
     /// something there, each way in having emptied them.
     pub(super) empty: BTreeSet<u32>,
+    /// Values that a register has on every way, though not each way asked what it is, and the
+    /// register. Where a field or an item is known to hold one of them, it holds what the
+    /// register's variable has.
+    pub(super) shared: Vec<(What, u32)>,
+    /// As [`Picture::unwritten`], if it's so on every way.
+    pub(super) unwritten: Vec<u32>,
     /// As [`Picture::called`].
     pub(super) called: bool,
 }

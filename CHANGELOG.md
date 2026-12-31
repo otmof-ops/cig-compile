@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A value that moves takes its holder along** (otmof-ops/cig-script#388; decision 0054). A list,
+  a map and a text say how many places hold them, so one that went from a place to another was
+  counted up for the one and down for the other. Where machine code sees both, nobody counts: two
+  items of a list that change places, the first record of a chain that goes in front of another
+  one, and what one function gives and the next one puts away. Towers of Are We Fast Yet, whose
+  disks are such chains, takes 0.62 of its cycles.
 - **The interface is 20** (otmof-ops/cig-script#388, cig-script's decision 0036). How much room a
   list has lies in four bytes, twelve bytes further on. In front of it there's a length each for
   whole numbers, floats and bools that lie in a list by themselves. No list has any yet, and machine

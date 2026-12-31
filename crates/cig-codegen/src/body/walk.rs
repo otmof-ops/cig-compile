@@ -54,6 +54,7 @@ mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
+mod passing;
 mod picture;
 pub(super) use picture::kinds_in;
 mod roads;
@@ -531,6 +532,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             ups: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
+            unheld: Vec::new(),
+            unwritten: Vec::new(),
             inside: Vec::new(),
             most: None,
             ahead: 0,

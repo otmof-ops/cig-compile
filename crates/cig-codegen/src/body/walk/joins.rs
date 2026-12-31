@@ -6,6 +6,12 @@
 
 use super::*;
 
+/// What `what` was before somebody asked what it is ([`Walk::unasked`]).
+fn before(unasked: &BTreeMap<usize, What>, what: What) -> What {
+    let was = payload(what).and_then(|v| unasked.get(&v.index()));
+    was.copied().unwrap_or(what)
+}
+
 impl Walk<'_> {
     /// How what the ways to `pc` bring is kept from there on. In a loop's first
     /// block it is also what every turn has to bring back.
@@ -263,6 +269,7 @@ impl Walk<'_> {
             let put_there = is_written && (written == Kinds::default() || may_own(written));
             let mut reg = Reg {
                 what,
+                null_of: None,
                 stored,
                 owns,
                 likely,
@@ -347,6 +354,8 @@ impl Walk<'_> {
             letters: Vec::new(),
             anew,
             empty,
+            shared: Vec::new(),
+            unwritten: Vec::new(),
             // The VM may come in further down in a loop.
             called: !turns && ways.iter().all(|way| way.picture.called),
         };
@@ -431,6 +440,30 @@ impl Walk<'_> {
                 known.is_there &= same.is_there;
                 true
             });
+        }
+        let is_so = |r: &u32| {
+            let (reg, kept) = &head.regs[*r as usize];
+            let is_home = reg.stored && reg.owns && !matches!(kept, Kept::Frame);
+            is_home && own.iter().all(|way| way.picture.unwritten.contains(r))
+        };
+        let unwritten = own[0].picture.unwritten.iter().copied();
+        head.unwritten = unwritten.filter(is_so).collect();
+        let owns = |holds: Holds| holds.what().is_some_and(What::may_own);
+        let is_known = head.items.iter().any(|item| owns(item.holds))
+            || head.fields.iter().any(|field| owns(field.holds))
+            || head.keys.iter().any(|known| owns(known.holds))
+            || head.ups.iter().any(|up| owns(up.holds));
+        for (r, (reg, kept)) in (0u32..).zip(&head.regs).filter(|_| is_known) {
+            let has_its_own = matches!(kept, Kept::One(_) | Kept::Two(..)) && reg.what.may_own();
+            if !has_its_own {
+                continue;
+            }
+            let before = |reg: &Reg| reg.null_of.unwrap_or_else(|| self.before_asked(reg.what));
+            let mut all = (own.iter()).map(|way| before(&way.picture.regs[r as usize]));
+            let one = all.next().filter(|what| what.may_own());
+            if let Some(what) = one.filter(|what| all.all(|other| other == *what)) {
+                head.shared.push((what, r));
+            }
         }
         if !is_sealed {
             head.placed = self.placed_by_each(b, pc, &own, &head);
@@ -923,10 +956,7 @@ impl Walk<'_> {
     /// it lies, and not every map says that.
     pub(super) fn by_both(&self, one: Holds, other: Holds) -> Holds {
         let unasked = |holds: Holds| match holds {
-            Holds::This(what) => {
-                let was = payload(what).and_then(|v| self.unasked.get(&v.index()));
-                Holds::This(was.copied().unwrap_or(what))
-            }
+            Holds::This(what) => Holds::This(self.before_asked(what)),
             holds => holds,
         };
         if one == other {
@@ -937,6 +967,11 @@ impl Walk<'_> {
         }
         let tag = one.tag().filter(|tag| other.tag() == Some(*tag));
         tag.map_or(Holds::Nobody, Holds::One)
+    }
+
+    /// The value as it was before anybody asked what it is.
+    fn before_asked(&self, what: What) -> What {
+        before(&self.unasked, what)
     }
 
     /// What is known of the lists and maps that registers hold all through the
@@ -1534,6 +1569,13 @@ impl Walk<'_> {
     /// says, and the block is left for it. If it `turns` the way comes back to a loop.
     pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head, turns: bool) -> Made<()> {
         self.audit(b, pc);
+        self.count_the_unheld(b);
+        // Where it seldom runs all is written, and what `head` wants to have in hand is taken back.
+        let stay = match b.is_cold() {
+            true => &[][..],
+            false => &head.unwritten,
+        };
+        self.write_the_unwritten(b, stay);
         // The function may say no to an item, and the next turn begins.
         if turns && self.g.is_sealed(pc) && !self.g.is_sealed(self.here) {
             self.asks_for_the_head(b, self.here, head)?;
@@ -1842,6 +1884,11 @@ impl Walk<'_> {
                 b.def_var(var, v);
             }
         }
+        for r in &head.unwritten {
+            if !self.picture.unwritten.contains(r) {
+                self.is_empty_now(b, *r);
+            }
+        }
         b.ins().jump(head.block, &[]);
         Ok(())
     }
@@ -1980,8 +2027,25 @@ impl Walk<'_> {
             self.picture.keys.push(Keyed { at, ..*known });
         }
         self.picture.ups = head.ups.clone();
+        for (what, r) in &head.shared {
+            let its = Holds::This(self.picture.regs[*r as usize].what);
+            let unasked = &self.unasked;
+            let is = |holds: Holds| holds.what().is_some_and(|x| before(unasked, x) == *what);
+            let picture = &mut self.picture;
+            let items = picture.items.iter_mut().map(|item| &mut item.holds);
+            let fields = picture.fields.iter_mut().map(|field| &mut field.holds);
+            let keys = picture.keys.iter_mut().map(|known| &mut known.holds);
+            let ups = picture.ups.iter_mut().map(|up| &mut up.holds);
+            for holds in items.chain(fields).chain(keys).chain(ups) {
+                if is(*holds) {
+                    *holds = its;
+                }
+            }
+        }
         self.picture.numbers = head.numbers.clone();
         self.picture.sums.clear();
+        self.picture.unheld.clear();
+        self.picture.unwritten.clone_from(&head.unwritten);
         self.picture.inside = head.inside.clone();
         self.picture.most = head.stops.clone();
         for asked in &head.asked {

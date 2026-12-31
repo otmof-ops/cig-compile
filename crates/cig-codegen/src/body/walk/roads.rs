@@ -497,6 +497,8 @@ impl Walk<'_> {
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
+            shared: Vec::new(),
+            unwritten: Vec::new(),
             called: false,
         };
         b.switch_to_block(head.block);

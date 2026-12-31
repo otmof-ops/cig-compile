@@ -378,6 +378,12 @@ Functions take a value out of a field while a variable has it still, errors are 
 between, and a loop leaves some of the variables as they were in front of it. Only `len`
 and `==` look at a value before the end, since machine code does these by itself.
 
+A **moved random mode** (`DIFF_MOVED_RANDOM=<seed>:<count>`) makes programs in which
+values change places. Records that hang on each other are taken from one chain and put in
+front of another, items of a list are swapped, turned round, moved up by one or sink in a
+heap, and between the two halves of a move something raises now and then, or is of another
+kind than before. Machine code takes the holder along with such a value (decision 0054).
+
 A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers

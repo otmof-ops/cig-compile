@@ -39,10 +39,20 @@ impl Walk<'_> {
                     known.holds = Holds::This(what);
                 }
             }
+            for unheld in &mut self.picture.unheld {
+                if *unheld == was {
+                    *unheld = what;
+                }
+            }
         }
         for (n, reg) in self.picture.regs.iter_mut().enumerate() {
             let same = n == r as usize || reg.what == was && was != What::Unseen;
             if same {
+                reg.null_of = match (what, reg.what) {
+                    (What::Null, What::Null) => reg.null_of,
+                    (What::Null, was) => Some(was),
+                    _ => None,
+                };
                 reg.what = what;
                 if reg.stored {
                     reg.owns = what.may_own();
@@ -398,20 +408,26 @@ impl Walk<'_> {
             b.set_cold_block(on);
         }
         // Another way out of the same instruction with the same registers is this one. One
-        // that nobody reads again is nothing to it, but for a build that audits itself: that
-        // looks into every place.
+        // that nobody reads again is nothing to it, unless its value is written home on the way out,
+        // and but for a build that audits itself: that looks into every place.
+        let in_hand = &self.picture.unwritten;
         let leaves_alike = |exit: &&Exit| {
             let (one, other) = (&exit.picture.regs, &self.picture.regs);
             let mut regs = (0u32..).zip(one.iter().zip(other));
             one.len() == other.len()
                 && regs.all(|(r, (one, other))| {
                     let is_told = one.counted || other.counted || self.is_live(pc, r);
+                    let is_told = is_told || in_hand.contains(&r);
                     !(is_told || self.g.audits) || one.leaves_as(other)
                 })
         };
         let same = |exit: &&Exit| {
             (exit.pc, exit.counts) == (pc, counts)
                 && leaves_alike(exit)
+                // (Two that differ in this alone are there where a way aside finds a last holder
+                // gone, and nothing that may stand between two halves takes one.)
+                && exit.picture.unheld == self.picture.unheld
+                && exit.picture.unwritten == self.picture.unwritten
                 && exit.picture.ahead == self.picture.ahead
         };
         let mut last = self.exits.iter().enumerate().rev().take(8);

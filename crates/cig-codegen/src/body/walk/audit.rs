@@ -144,7 +144,12 @@ impl Walk<'_> {
                 says(b, owns);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
-            if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
+            if self.picture.unwritten.contains(&r) {
+                // The value has a holder, and lies nowhere in the frame.
+                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+                let owns = Self::owns(b, tag);
+                says(b, owns);
+            } else if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
             }
@@ -166,6 +171,22 @@ impl Walk<'_> {
                 let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
                 says(b, none);
             }
+        }
+        // On its way out a body may have counted down the last one of these, too.
+        let unheld = match self.leaves {
+            true => Vec::new(),
+            false => self.picture.unheld.clone(),
+        };
+        for what in unheld {
+            let (tag, bits) = self.parts(b, what);
+            let owns = Self::owns(b, tag);
+            let at = self.owned_or_nothing(b, owns, bits);
+            let holders = b.ins().load(types::I64, at, COUNT);
+            let none = b.ins().icmp_imm_s(IntCC::SignedLessThan, holders, 1);
+            wrong = Some(match wrong {
+                None => none,
+                Some(so_far) => b.ins().bor(so_far, none),
+            });
         }
         for tag in self.picture.numbers.clone() {
             let from = b.ins().iadd_imm_s(tag, -i64::from(value::INT));

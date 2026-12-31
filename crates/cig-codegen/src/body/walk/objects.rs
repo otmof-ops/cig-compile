@@ -66,13 +66,14 @@ impl Walk<'_> {
     }
 
     /// This is known of a field now. Any other map may be the same one, if somebody
-    /// wrote it.
+    /// wrote it. One whose field holds the same value holds it either way.
     pub(super) fn now_holds(&mut self, now: Field, is_written: bool) {
         if is_written {
             self.nobody_knows_what_is_under_a_key();
         }
         for field in &mut self.picture.fields {
-            if is_written && field.name == now.name && field.block != now.block {
+            let is_same = matches!(now.holds, Holds::This(_)) && field.holds == now.holds;
+            if is_written && field.name == now.name && field.block != now.block && !is_same {
                 field.holds = Holds::Nobody;
             }
         }
@@ -807,12 +808,24 @@ impl Walk<'_> {
             }
             if !self.has_the_sum(d) {
                 self.audit_field(b, field);
+                if field.holds == Holds::This(what) {
+                    return Ok(());
+                }
             }
             let had = self.older(field.holds);
-            if had.may_own() && may_own {
-                self.hold_what_is_lent(b, (pc, next), by, Some(block));
+            // Where a text has got longer the field may have that one already.
+            let taker = match had.may_own() && !self.has_the_sum(d) {
+                true => self.who_takes(next, field.holds),
+                false => None,
+            };
+            if had.may_own() && taker.is_none() {
+                if may_own {
+                    self.hold_what_is_lent(b, (pc, next), by, Some(block));
+                }
+                self.replaces(b, d, (field.at, had), what, (Some(d.c), None));
+            } else {
+                self.moves_in(b, d, (field.at, had), (d.c, what), taker);
             }
-            self.replaces(b, d, (field.at, had), what, (Some(d.c), None));
             let holds = Holds::This(what);
             self.now_holds(Field { holds, ..field }, true);
             return Ok(());
@@ -1178,7 +1191,8 @@ impl Walk<'_> {
     /// runtime does the instruction, in `runtimes` if there is such a block already.
     ///
     /// If there is none, `what` gets its holder first: from register `of`, if it is that
-    /// one's and nobody reads it again.
+    /// one's and nobody reads it again. It may wait for the holder of the place where it lies now
+    /// ([`Walk::can_wait`]).
     pub(super) fn replaces(
         &mut self,
         b: &mut Builder,
@@ -1188,7 +1202,10 @@ impl Walk<'_> {
         (of, runtimes): (Option<u32>, Option<Block>),
     ) {
         let (next, cold) = (d.pc + d.width, b.is_cold());
-        if runtimes.is_none() {
+        self.all_are_held();
+        let waits = |of: u32| !cold && runtimes.is_none() && self.can_wait(next, of, what);
+        let waits = of.is_some_and(waits);
+        if runtimes.is_none() && !waits {
             self.holds_too(b, next, of, what);
         }
         let done = b.create_block();
@@ -1224,6 +1241,9 @@ impl Walk<'_> {
                 // last holder of the very map, or of what was lent. If the new one was
                 // made here, so was the old one most likely, and nobody else has it.
                 let often = matches!(what, What::Block(_, at) if self.made.contains(&at));
+                if waits {
+                    self.count(b, what);
+                }
                 self.put_over(b, what, at, had);
                 self.meanwhile_held(b, next, &[], |w, b| {
                     let ctx = b.use_var(w.ctx);
@@ -1232,6 +1252,18 @@ impl Walk<'_> {
                     let slots = b.ins().iadd_imm_s(ctx, i64::from(SLOTS));
                     w.lets_go_at(b, slots, 1, often);
                 });
+                if waits {
+                    // It lies where nobody has counted it again. If that was its last holder, it
+                    // hung on what went, or was that itself: the two places are one, and nobody
+                    // would let go of it when that gets something else. The body leaves.
+                    let mut gone = None;
+                    self.one_less(b, what, &mut gone);
+                    self.picture.unheld.push(what);
+                    if let Some(gone) = gone {
+                        self.hand_over_if(b, gone, next);
+                    }
+                    self.picture.unheld.clear();
+                }
                 b.ins().jump(done, &[]);
             }
             b.switch_to_block(others);
@@ -1246,6 +1278,9 @@ impl Walk<'_> {
         self.put_over(b, what, at, had);
         b.ins().jump(done, &[]);
         b.switch_to_block(done);
+        if waits {
+            self.picture.unheld.push(what);
+        }
     }
 
     /// Whether the value that `d` writes over owns memory in most cases: by all that is ever
@@ -1263,7 +1298,7 @@ impl Walk<'_> {
     }
 
     /// [`Walk::put`], where another value lies: one of the same kind has its tag there.
-    fn put_over(&mut self, b: &mut Builder, what: What, at: Value, had: Older) {
+    pub(super) fn put_over(&mut self, b: &mut Builder, what: What, at: Value, had: Older) {
         if what.tag().map(Older::Is) != Some(had) {
             return self.put(b, what, at, 0);
         }
@@ -1365,7 +1400,7 @@ impl Walk<'_> {
 
     /// The item was read, or `is_written`, and holds `what`. Any other one that is known may be
     /// that one too, by another index or under another name of the list: what is known of it
-    /// then is its kind, if that is the same.
+    /// then is its kind, if that is the same. If it holds the same value it does so either way.
     pub(super) fn item_holds(&mut self, of: &Item, what: What, is_written: bool) {
         let same: Vec<bool> = (self.picture.items.iter())
             .map(|item| item.block == of.block && self.is_same(item.index, of.index))
@@ -1384,7 +1419,7 @@ impl Walk<'_> {
         for ((item, same), is_another) in self.picture.items.iter_mut().zip(same).zip(others) {
             if same {
                 item.holds = Holds::This(what);
-            } else if is_written && !is_another {
+            } else if is_written && !is_another && item.holds != Holds::This(what) {
                 let tag = item.holds.tag().filter(|tag| what.tag() == Some(*tag));
                 item.holds = tag.map_or(Holds::Nobody, Holds::One);
             }
@@ -1674,11 +1709,20 @@ impl Walk<'_> {
         let what = self.what(d.c)?;
         if is_one {
             let item = self.item(b, d.pc, d.a, d.b_u)?;
-            let (of, had) = (self.block_in(d.a), self.older(item.holds));
-            if had.may_own() {
-                self.hold_what_is_lent(b, (d.pc, d.pc + d.width), By::Item, of);
+            if item.holds == Holds::This(what) {
+                return Ok(());
             }
-            self.replaces(b, d, (item.at, had), what, (Some(d.c), None));
+            let (of, had) = (self.block_in(d.a), self.older(item.holds));
+            let taker = match had.may_own() {
+                true => self.who_takes(d.pc + d.width, item.holds),
+                false => None,
+            };
+            if had.may_own() && taker.is_none() {
+                self.hold_what_is_lent(b, (d.pc, d.pc + d.width), By::Item, of);
+                self.replaces(b, d, (item.at, had), what, (Some(d.c), None));
+            } else {
+                self.moves_in(b, d, (item.at, had), (d.c, what), taker);
+            }
             self.item_holds(&item, what, true);
             return Ok(());
         }

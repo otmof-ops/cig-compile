@@ -2331,6 +2331,7 @@ mod runs {
     mod letters;
     mod limits;
     mod methods;
+    mod moved;
     mod numbers;
     mod orders;
     mod quiet;
