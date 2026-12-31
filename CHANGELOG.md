@@ -37,7 +37,9 @@ project follows semantic versioning.
   4,000 words did 18% of its steps in machine code from its second run on, and does all of them
   now, for 0.86 of the cycles. Found by loops that ask one such thing in each turn, run four
   times in one home. The tests hold what a script's fourth run does in machine code now, for all
-  the programs that they count the steps of (`tests/runs.tsv`).
+  the programs that they count the steps of (`tests/runs.tsv`). And where a function has lost its
+  machine code once, the next build doubts whatever the compiler reads in the program's text, so
+  that a wrong reading of it costs one build and not the function.
 - **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
   that every turn reads is read in front of the loop, with its kind and the shape of its record,
   where the loop writes no field of that name. If it holds a list, so are the place of the items

@@ -392,8 +392,7 @@ impl Walk<'_> {
         let known = self.picture.maps.iter().find(|map| map.block == block);
         let at = known.and_then(|map| map.like).or_else(|| {
             let (func, own) = (self.g.function_at(pc), self.g.at(pc).pc);
-            let is_believed = !self.is_aside && !self.g.sites.is_left(pc);
-            self.g.reach.record(func, own).filter(|_| is_believed)
+            self.g.reach.record(func, own).filter(|_| !self.is_aside)
         });
         let Some(at) = at else { return Ok(None) };
         let place = self.g.reach.place(at, self.named(name));

@@ -125,16 +125,6 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
-        // Machine code left here: one of these wasn't what somebody had taken it for. It may be
-        // what the runs have met here by now, or anything where no record says.
-        if self.g.sites.is_left(pc) {
-            let met = self.g.sites.met_where_left(pc);
-            for r in typed::reads(d, self.g.f) {
-                let met = met.and_then(|met| crate::marks::met_in(self.g.f, d, met, r));
-                let reg = &mut self.picture.regs[r as usize];
-                reg.likely = met.map_or(Kinds::ANY, |met| reg.likely.or(kinds_in(met)));
-            }
-        }
         if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
             self.makes_way_in_place(b, pc, to);
         }

@@ -134,6 +134,7 @@ walk/what-a-call-that-raises-leaves	22310	5	106112	work:69280 catches:8800 in_a_
 walk/what-a-called-function-raises	22264	1	71520	leaves:15616 lent:7712 through:6816 arguments:5536 too_deep:4960 ways_out:4768 in_place:4672 numbers:4096
 walk/what-a-captured-variable-gets	2042	0	60640	the-top-level:48096 notes:2400 linked:1792 goes:1664 next:1472 boxed:1472 was:1376 itself:1248
 walk/what-a-catch-finds	12090	0	157952	named:11648 nothing_to_take:8096 no_such_name:7456 a_method_that_raises:6784 no_such_method:6464 a_name_of_nothing:6400 taken_from:5824 no_map_to_write:5728
+walk/what-a-head-asks-again	186857	2	13088	work:7808 once:4288 sum:992
 walk/what-a-literal-made	564	0	126368	the-top-level:46848 by_turns:16128 changed:11936 behind_one_way:7872 many:7168 moves:5280 both:4704 behind_the_other:4352
 walk/what-a-map-has-under-a-text	46106	3	87104	the-top-level:19456 both:15136 grows:12928 counted:11840 tried:8544 itself:5472 groups:5216 asks:3488
 walk/what-a-place-lets-go-of	51006	0	131520	the-top-level:71392 replaced:17600 through:5248 inside_goes:4416 rest_of:4416 itself:3616 pack/20:3488 shorter:3040
@@ -141,6 +142,7 @@ walk/what-a-raise-takes-along	27670	12	222656	the-top-level:95968 in_a_loop:2368
 walk/what-a-small-function-is-given	98	0	24288	the-top-level:9728 in_a_loop:3232 sends:2400 handed_on:1888 is_closed:1280 size_of:1248 send:1184 seven:832
 walk/what-a-turn-leaves	11193	0	78720	the-top-level:28928 nested:13728 caught:10560 asides:10336 own_later:5504 out_of_the_last:5408 lent_later:4256
 walk/what-an-argument-is-put-over	1140	0	8288	the-top-level:4800 made:1856 sets:864 pack/4:768
+walk/what-comes-now-and-then	754500	0	26048	of_a_function:7424 of_a_map:7360 of_a_list:6112 of_a_field:4288 all_of:864
 walk/what-each-way-knows	3742	0	89248	sums:18144 the-top-level:12896 sorted:9120 pop:8800 all_of_them:6624 push:6080 smaller:4640 first_or_second:4128
 walk/what-functions-share	2859	0	53696	kinds:16032 the-top-level:7872 between:6176 risky:5280 round_about:3488 fails:2464 given:1952 counters:1632
 walk/what-goes-as-another-comes	305	0	59328	the-top-level:26240 two_at_once:5760 around:3872 a_number:3392 of_a_field:3232 changed_about:3072 moved:2912 a_write:2784
