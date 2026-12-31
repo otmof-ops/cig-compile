@@ -116,7 +116,7 @@ mod tests {
             (Arch::Aarch64, 32 * 16 + 18 * 8),
         ] {
             let back_end = Cranelift::new(arch, true).expect("a target");
-            let behind = Behind::new(&back_end).expect("a keeper");
+            let behind = Behind::new(&back_end, false).expect("a keeper");
             let frame = behind.one(Callee::Keeper).frame_bytes;
             assert!(frame >= least, "{arch:?}: {frame}");
             assert!(frame < cig_native::MAX_FRAME, "{arch:?}");

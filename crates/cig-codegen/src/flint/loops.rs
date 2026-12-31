@@ -35,6 +35,12 @@
 //! registers, so that it reads a variable where it is. It may be in a loop around that
 //! one: a way out of a loop that goes on in the one around.
 //!
+//! **What all bodies have in common has registers of its own**, if the machine has some
+//! for that ([`Bodies`]): the context, the frame, the steps and the record. Whoever calls a
+//! body has them there, and so does the body that is called. A loop in which none is called
+//! may have those registers for its own variables, but for the steps', behind all the others
+//! that a call leaves as they were.
+//!
 //! **Which registers there are** is each machine's to say ([`Machine`]), and
 //! nothing else here is any machine's.
 
@@ -42,7 +48,7 @@ use std::ops::Range;
 
 use super::known::{Known, Meets};
 use super::lists::Lists;
-use crate::ir::{Block, Function, Op, Step, Type, Variable};
+use crate::ir::{Block, Function, Op, Step, Type, Variable, COMMON, COMMON_STEPS};
 
 /// A register of either kind by one number, which is its back end's: the
 /// general ones first, and the float ones behind them.
@@ -62,16 +68,46 @@ pub(super) struct Machine {
     pub float_kept: &'static [Any],
     /// Float registers that a call may use.
     pub float_lost: &'static [Any],
+    /// How one body calls another, if that isn't by the system's convention.
+    pub bodies: Option<&'static Bodies>,
+}
+
+/// Which registers bodies have for what goes from one to another
+/// ([`crate::ir::Signature::of_a_body`]). This is the whole of their convention, beside that a
+/// body leaves the registers of [`Machine::kept`] as they were.
+#[derive(Debug)]
+pub(super) struct Bodies {
+    /// For what all of them have in common, in its order: some of those that a call leaves as
+    /// they were. When a body comes back they are what they were when it was called, but for the
+    /// steps, which are those that are left then.
+    pub common: [Any; COMMON],
+    /// For a body's own words, the first ones.
+    pub words: &'static [Any],
 }
 
 impl Machine {
+    /// The registers of what all bodies have in common, each with the variable of `f` that has it
+    /// there. There are none if `f` is no body, or if the machine has none.
+    pub fn common(&self, f: &Function) -> Vec<(Variable, Any)> {
+        match (self.bodies, f.common()) {
+            (Some(bodies), Some(all)) => all.into_iter().zip(bodies.common).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The registers of one kind in the order a loop takes them: none that a
     /// call may use where one is made in every turn, the ones it leaves first
     /// where one is made now and then, and last where none is.
-    fn pool(&self, float: bool, in_every_turn: bool, now_and_then: bool) -> Vec<Any> {
+    /// Of the general ones it leaves these are free.
+    fn pool(
+        &self,
+        free: &[Any],
+        float: bool,
+        (in_every_turn, now_and_then): (bool, bool),
+    ) -> Vec<Any> {
         let (kept, lost) = match float {
             true => (self.float_kept, self.float_lost),
-            false => (self.kept, self.lost),
+            false => (free, self.lost),
         };
         match (in_every_turn, now_and_then) {
             (true, _) => kept.to_vec(),
@@ -193,9 +229,12 @@ impl Touches {
 struct Wants {
     /// The variables, each with how much it's used, the most used first.
     wanted: Vec<(Variable, u32)>,
-    /// Whether a call is made in every turn, and whether one is made now and then.
+    /// Whether a call is made in every turn, whichever way it goes, and whether one is made
+    /// now and then.
     in_every_turn: bool,
     now_and_then: bool,
+    /// Whether a body is called in every turn.
+    calls_a_body: bool,
 }
 
 /// A loop: the region its own blocks are.
@@ -300,19 +339,16 @@ impl Regions {
         // whether a call in it leaves few registers as they were.
         let mut touches = Touches::none(f.blocks());
         let mut calls = vec![false; f.blocks()];
+        let mut bodies = vec![false; f.blocks()];
         for block in &known.order {
             let from = touches.all.len();
             for at in f.steps_of(*block).filter(|at| !known.idle[*at]) {
-                match f.step(at).0 {
-                    Step::Read(var) | Step::Write(var, _) => touches.add(from, *var, 1),
-                    Step::Op(Op::CallAt(sig, ..)) => {
-                        calls[block.index()] |= !f.signatures()[sig.index()].keeps_registers;
-                    }
-                    Step::Op(Op::Call(func, _)) => {
-                        let sig = f.callees()[func.index()].1;
-                        calls[block.index()] |= !f.signatures()[sig.index()].keeps_registers;
-                    }
-                    _ => {}
+                let step = f.step(at).0;
+                if let Step::Read(var) | Step::Write(var, _) = step {
+                    touches.add(from, *var, 1);
+                } else if let Some(sig) = f.calls_by(step) {
+                    calls[block.index()] |= !sig.keeps_registers;
+                    bodies[block.index()] |= sig.is_a_body;
                 }
             }
             touches.of[block.index()] = from..touches.all.len();
@@ -327,6 +363,7 @@ impl Regions {
         let mut order: Vec<usize> = (1..loops.len()).collect();
         order.sort_by_key(|n| std::cmp::Reverse(loops[*n].depth));
         let mut wants: Vec<Wants> = Vec::with_capacity(order.len());
+        let mut marks = vec![0; f.blocks()];
         let mut asked = vec![false; f.variables().len()];
         let mut weight = vec![0u32; f.variables().len()];
         for region in &order {
@@ -338,14 +375,15 @@ impl Regions {
                 true => (&touches, 2),
                 false => (&saves, 1),
             };
-            let (mut in_every_turn, mut now_and_then) = (false, false);
+            let mut now_and_then = false;
+            let mut calls_a_body = false;
             for block in &own.blocks {
                 let n = block.index();
                 now_and_then |= calls[n];
                 if f.is_cold(*block) {
                     continue;
                 }
-                in_every_turn |= calls[n];
+                calls_a_body |= bodies[n];
                 let deeper = loops[self.of[n]].depth - own.depth;
                 let turns = TURNS.pow(deeper.min(4));
                 for (var, count) in uses.of(*block) {
@@ -359,13 +397,18 @@ impl Regions {
                 .collect();
             wanted.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
             wanted.iter().for_each(|(var, _)| asked[var.index()] = true);
+            let in_every_turn = now_and_then
+                && Self::calls_in_every_turn(f, known, (*region, own), &calls, &mut marks);
             wants.push(Wants {
                 wanted,
                 in_every_turn,
                 now_and_then,
+                calls_a_body,
             });
         }
 
+        let common = machine.common(f);
+        let its_own = |var: Variable| common.iter().find(|(x, _)| *x == var).map(|(_, r)| *r);
         // Whose lives meet is asked of those alone, and where a loop is.
         let lives = (loops.len() > 1).then(|| known.lives(f, |var| asked[var.index()]));
         for (region, wants) in order.into_iter().zip(wants) {
@@ -373,7 +416,25 @@ impl Regions {
                 wanted,
                 in_every_turn,
                 now_and_then,
+                calls_a_body,
             } = wants;
+            // What bodies have in common stays where it is in a loop that calls one. Any other may
+            // have those registers for its own variables, but for the steps': behind the rest of
+            // those that a call leaves as they were, and first the ones that it has no use for.
+            let is_common = |r: &Any| common.iter().any(|(_, x)| x == r);
+            let mut free: Vec<Any> = machine.kept.to_vec();
+            free.retain(|r| !is_common(r));
+            if !calls_a_body {
+                let is_wanted = |var: Variable| wanted.iter().any(|(x, _)| *x == var);
+                let lent = common
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, _)| *n != COMMON_STEPS);
+                let mut lent: Vec<(bool, Any)> =
+                    lent.map(|(_, (var, r))| (is_wanted(*var), *r)).collect();
+                lent.sort_by_key(|(is_wanted, _)| *is_wanted);
+                free.extend(lent.into_iter().map(|(_, r)| r));
+            }
             // Variables whose lives never meet share a register: each joins
             // the first set whose members it meets none of, the most used
             // first, and a set weighs what its members do together. One that
@@ -423,8 +484,8 @@ impl Regions {
             // variable that no call that runs finds asked for, which such a
             // register costs nothing. Where the others want all of those a
             // call leaves, it takes of the rest first.
-            let ints = machine.pool(false, in_every_turn, now_and_then);
-            let floats = machine.pool(true, in_every_turn, now_and_then);
+            let ints = machine.pool(&free, false, (in_every_turn, now_and_then));
+            let floats = machine.pool(&free, true, (in_every_turn, now_and_then));
             let over = |float: bool| {
                 let over = sets
                     .iter()
@@ -434,7 +495,7 @@ impl Regions {
             let short = |float: bool| {
                 let (kept, lost) = match float {
                     true => (machine.float_kept, machine.float_lost),
-                    false => (machine.kept, machine.lost),
+                    false => (&free[..], machine.lost),
                 };
                 match over(float) >= kept.len() {
                     true => [lost, kept].concat(),
@@ -445,9 +506,19 @@ impl Regions {
             let inside: Vec<usize> = (1..loops.len())
                 .filter(|n| loops[*n].around == region)
                 .collect();
-            let mut given: Vec<(Variable, Any)> = Vec::new();
-            let mut taken: Vec<Any> = Vec::new();
+            let mut given: Vec<(Variable, Any)> = match calls_a_body {
+                true => common.clone(),
+                false => Vec::new(),
+            };
+            let mut taken: Vec<Any> = given.iter().map(|(_, r)| *r).collect();
             for set in &sets {
+                if set
+                    .all
+                    .iter()
+                    .any(|var| given.iter().any(|(x, _)| x == var))
+                {
+                    continue;
+                }
                 let pool = match (set.float, set.over_a_call || !in_every_turn) {
                     (true, true) => &floats,
                     (false, true) => &ints,
@@ -455,9 +526,12 @@ impl Regions {
                     (false, false) => &short_ints,
                 };
                 let free = |r: &Any| !taken.contains(r);
-                let same = set.all.iter().find_map(|var| {
-                    let inner = inside.iter().find_map(|n| self.all[*n].register(*var));
-                    inner.filter(|r| pool.contains(r) && free(r))
+                let own = set.all.iter().find_map(|var| its_own(*var).filter(free));
+                let same = own.or_else(|| {
+                    set.all.iter().find_map(|var| {
+                        let inner = inside.iter().find_map(|n| self.all[*n].register(*var));
+                        inner.filter(|r| pool.contains(r) && free(r))
+                    })
                 });
                 // One that no loop inside has for another variable.
                 let alone = |r: &Any| inside.iter().all(|n| !self.all[*n].has(*r));
@@ -472,6 +546,40 @@ impl Regions {
             self.give(region, given, loops, inside);
         }
         self.give_the_rest(f, known, loops, machine, &touches);
+    }
+
+    /// Whether no turn of a loop goes round without one of the `calls`, one for each block, by
+    /// ways that run. Each of its turns goes through the block that is laid out first, but for
+    /// those of the loops inside.
+    /// (`marks` has a number for each block, none of which is this loop's.)
+    fn calls_in_every_turn(
+        f: &Function,
+        known: &Known,
+        (region, own): (usize, &Loop),
+        calls: &[bool],
+        marks: &mut [usize],
+    ) -> bool {
+        let first = own.blocks.iter().min_by_key(|b| known.place[b.index()]);
+        let Some(first) = first.filter(|first| !calls[first.index()]) else {
+            return true;
+        };
+        // One for a block where a turn can go on, and any other once it has.
+        for block in &own.blocks {
+            if !f.is_cold(*block) && !calls[block.index()] {
+                marks[block.index()] = region;
+            }
+        }
+        let (mut open, mut goes_round) = (vec![*first], false);
+        while let Some(block) = open.pop() {
+            known.each_way(f, block, |to| {
+                goes_round |= to == *first;
+                if marks[to.index()] == region {
+                    marks[to.index()] = 0;
+                    open.push(to);
+                }
+            });
+        }
+        !goes_round
     }
 
     /// What a register for each variable saves in each block that runs of the loops that have none
@@ -504,8 +612,34 @@ impl Regions {
             let places = places.into_iter().flatten();
             places.for_each(|at| asked[at.index()] = ADDRESS);
         }
+        // A value that was read further up lies in a register until something else wants that. So
+        // each block that asks for it is as good as one that reads the variable itself.
+        let mut read: Vec<Option<(Variable, Block)>> = vec![None; f.values()];
+        for block in &own {
+            for at in steps(block) {
+                if let (Step::Read(var), makes) = f.step(at) {
+                    read[makes.start as usize] = Some((*var, *block));
+                }
+            }
+        }
+        let mut again: Vec<(Variable, u32)> = Vec::new();
         for block in own {
             let from = saves.all.len();
+            again.clear();
+            for at in steps(&block) {
+                f.step(at).0.each_use(|v| {
+                    let from_above = read[v.index()].filter(|(_, by)| *by != block);
+                    if let Some((var, _)) = from_above {
+                        match again.iter_mut().find(|(of, _)| *of == var) {
+                            Some((_, most)) => *most = asked[v.index()].max(*most),
+                            None => again.push((var, asked[v.index()])),
+                        }
+                    }
+                });
+            }
+            for (var, more) in &again {
+                saves.add(from, *var, *more);
+            }
             for at in steps(&block) {
                 let (var, more) = match f.step(at) {
                     (Step::Read(var), makes) => (*var, asked[makes.start as usize]),
@@ -575,8 +709,13 @@ impl Regions {
             .filter(|var| blocks[var.index()] >= worth().min(WORTH_KEEPING) * places)
             .collect();
         wanted.sort_by_key(|var| std::cmp::Reverse(blocks[var.index()]));
-        let mut given: Vec<(Variable, Any)> = Vec::new();
+        // What bodies have in common has its registers here whether it's used or not: a function
+        // comes back from here.
+        let mut given = machine.common(f);
         for var in wanted {
+            if given.iter().any(|(x, _)| *x == var) {
+                continue;
+            }
             let pool = match f.variables()[var.index()] {
                 Type::F64 => machine.float_kept,
                 _ => machine.kept,
@@ -646,8 +785,13 @@ impl Regions {
     }
 
     /// Whose home does not have what the register has: a variable written
-    /// here, or one that came here in its register from where it is so.
+    /// here, or one that came here in its register from where it is so. What all
+    /// bodies have in common came to the function in its registers.
     fn find_stale(&mut self, f: &Function, known: &Known) {
+        let first = &mut self.all[self.of[known.order[0].index()]];
+        let common = f.common().into_iter().flatten();
+        let common: Vec<Variable> = common.filter(|v| first.register(*v).is_some()).collect();
+        first.stale.extend(common);
         let mut ways = Vec::new();
         for block in &known.order {
             let region = self.of[block.index()];
@@ -786,7 +930,7 @@ impl Circles<'_> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::ir::{types, Builder, IntCC, Signature};
+    use crate::ir::{types, Builder, Callee, IntCC, Signature};
     use std::cell::Cell;
 
     thread_local! {
@@ -1032,6 +1176,7 @@ pub(super) mod tests {
                     lost: &[],
                     float_kept: &[],
                     float_lost: &[],
+                    bodies: None,
                 };
                 let regions = Regions::of(&f, &known, &machine);
                 let own = &regions.all[regions.of[turn.index()]];
@@ -1051,13 +1196,111 @@ pub(super) mod tests {
             lost: &[3],
             float_kept: &[],
             float_lost: &[9, 8],
+            bodies: None,
         };
-        assert_eq!(machine.pool(false, true, true), [1, 2]);
-        assert_eq!(machine.pool(false, false, true), [1, 2, 3]);
-        assert_eq!(machine.pool(false, false, false), [3, 1, 2]);
-        assert_eq!(machine.pool(true, true, true), [0; 0]);
-        assert_eq!(machine.pool(true, false, true), [9, 8]);
-        assert_eq!(machine.pool(true, false, false), [9, 8]);
+        let pool = |float, in_every_turn, now_and_then| {
+            machine.pool(machine.kept, float, (in_every_turn, now_and_then))
+        };
+        assert_eq!(pool(false, true, true), [1, 2]);
+        assert_eq!(pool(false, false, true), [1, 2, 3]);
+        assert_eq!(pool(false, false, false), [3, 1, 2]);
+        assert_eq!(pool(true, true, true), [0; 0]);
+        assert_eq!(pool(true, false, true), [9, 8]);
+        assert_eq!(pool(true, false, false), [9, 8]);
+        // Where some of them are taken the others are left.
+        assert_eq!(machine.pool(&[2], false, (true, true)), [2]);
+    }
+
+    /// A body with a loop that adds up `sums` numbers in as many variables, and calls a body in
+    /// each turn, or not. The registers that each variable of the loop has: first those that all
+    /// bodies have in common, then the sums.
+    fn a_loop_of_a_body(sums: usize, calls: bool) -> (Vec<Option<Any>>, Vec<Option<Any>>) {
+        const MACHINE: Machine = Machine {
+            kept: &[1, 2, 3, 4, 5],
+            lost: &[6],
+            float_kept: &[],
+            float_lost: &[],
+            bodies: Some(&Bodies {
+                common: [2, 3, 4, 5],
+                words: &[7, 8],
+            }),
+        };
+        let mut b = Builder::new(Signature::of_a_body(1));
+        let own = b.import_signature(Signature::of_a_body(0));
+        let own = b.import_function(Callee::Unit(1), own);
+        let (entry, turn, out) = (b.create_block(), b.create_block(), b.create_block());
+        let params = b.take_params(entry);
+        b.switch_to_block(entry);
+        let common = [0, 1, 2, 3].map(|n: usize| {
+            let ty = b.type_of(params[n]);
+            let var = b.declare_var(ty);
+            b.def_var(var, params[n]);
+            var
+        });
+        b.have_in_common(common);
+        let all: Vec<Variable> = (0..sums).map(|_| b.declare_var(types::I64)).collect();
+        all.iter().for_each(|var| b.def_var(*var, params[COMMON]));
+        b.ins().jump(turn, &[]);
+        b.switch_to_block(turn);
+        let left = b.use_var(common[COMMON_STEPS]);
+        let left = b.ins().iadd_imm_s(left, -1);
+        b.def_var(common[COMMON_STEPS], left);
+        for (n, var) in all.iter().enumerate() {
+            let v = b.use_var(*var);
+            let v = b.ins().iadd(v, left);
+            b.def_var(*var, v);
+            // The first ones are used most.
+            for _ in n..sums {
+                let v = b.use_var(*var);
+                let v = b.ins().iadd_imm_s(v, 1);
+                b.def_var(*var, v);
+            }
+        }
+        if calls {
+            let with = common.map(|var| b.use_var(var));
+            let gave = b.ins().call(own, &with);
+            b.def_var(common[COMMON_STEPS], gave[2 + COMMON_STEPS]);
+        }
+        let left = b.use_var(common[COMMON_STEPS]);
+        let more = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, left, 0);
+        b.ins().brif(more, turn, out);
+        b.switch_to_block(out);
+        let sum = all.iter().map(|var| b.use_var(*var)).collect::<Vec<_>>();
+        let sum = sum.into_iter().reduce(|x, y| b.ins().iadd(x, y)).unwrap();
+        b.ins().return_(&[sum, sum]);
+        let f = b.finish();
+        assert_eq!(f.check(), Ok(()));
+        let regions = Regions::of(&f, &known(&f), &MACHINE);
+        let (loops, straight) = (regions.of[turn.index()], regions.of[out.index()]);
+        assert_eq!(straight, 0);
+        // Where the function begins and where it comes back they are where they always are.
+        let its = |region: usize, vars: &[Variable]| -> Vec<Option<Any>> {
+            let own = &regions.all[region];
+            vars.iter().map(|var| own.register(*var)).collect()
+        };
+        assert_eq!(its(0, &common), [2, 3, 4, 5].map(Some));
+        (its(loops, &common), its(loops, &all))
+    }
+
+    #[test]
+    fn what_bodies_have_in_common_has_its_registers_but_in_a_loop_that_calls_none() {
+        let common = [2, 3, 4, 5].map(Some).to_vec();
+        // Few variables take none of them away: there is one that a call leaves, and one that
+        // it doesn't.
+        for (calls, r) in [(false, 6), (true, 1)] {
+            let (has, sums) = a_loop_of_a_body(1, calls);
+            assert_eq!((has, sums), (common.clone(), vec![Some(r)]), "{calls}");
+        }
+        // Many do, all but the steps', if no body is called there.
+        let (has, sums) = a_loop_of_a_body(6, false);
+        assert_eq!(has, [None, None, Some(4), None]);
+        let mut have: Vec<Any> = sums.iter().flatten().copied().collect();
+        have.sort_unstable();
+        assert_eq!((sums[5], have), (None, vec![1, 2, 3, 5, 6]));
+        // And none where one is.
+        let (has, sums) = a_loop_of_a_body(6, true);
+        assert_eq!(has, common);
+        assert_eq!(sums, [Some(1), None, None, None, None, None]);
     }
 
     /// What is known of a function as it is.

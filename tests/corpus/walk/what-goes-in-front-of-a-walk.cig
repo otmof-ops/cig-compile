@@ -1,0 +1,61 @@
+# What a register had before its value goes in front of a builtin's walk in place. In the walk nobody can leave, and
+# whoever lets go of something may have to: it could be the last to hold what somebody else is lent.
+pull emptied(s, xs, n) {
+  stick none = ""
+  roll seen = 0
+  roll last = null
+  for i in 0..n {
+    s += "<${i}>"
+    seen += s.len()
+    s = none
+    if i % 3 != 1 { last = xs.filter(pack(x) => x != i) }
+  }
+  snuff [s, seen, last]
+}
+pull emptied_unread(s, xs, n) {
+  stick none = ""
+  roll last = null
+  roll i = 0
+  while i < n {
+    s += str(i)
+    s = none
+    if i % 3 != 1 { last = xs.map(pack(x) => x + 1) }
+    i += 1
+  }
+  snuff [s, last]
+}
+pull twice(x) { snuff x + x }
+pull into_a_field(o, xs, n) {
+  stick none = ""
+  roll s = "b"
+  roll last = null
+  roll i = 0
+  while i < n {
+    s += o.what
+    o.l = ["a", "b"]
+    s = none
+    if i % 3 != 1 { last = xs.map(twice) }
+    i += 1
+  }
+  snuff [s, o, last]
+}
+# The same with a literal, and with a walk inside of the walk.
+pull words(text, xs) {
+  roll all = []
+  roll word = ""
+  for c in text {
+    if c == " " {
+      all.push([word, xs.map(pack(x) { roll w = ""; w += word; snuff [w, xs.map(pack(y) => x * y)] })])
+      word = ""
+    } else { word += c }
+  }
+  snuff all
+}
+for k in 0..3 {
+  exhale emptied("ab", [1, 2], 5), emptied("", [0], 1), emptied(k, [k], 0)
+  exhale emptied_unread("ab", [1, 2.5], 5), emptied_unread("", [], 2)
+  exhale into_a_field({what: "ab"}, [1, "x"], 5), into_a_field({what: "${k}"}, [[k]], 1)
+  exhale words("two words here ", [k, 2])
+}
+try { exhale emptied("ab", [1, 2], 2), emptied([1], [1], 2) } ashtray e { exhale e.message }
+try { exhale emptied_unread("ab", ["x", null], 2) } ashtray e { exhale e.message }

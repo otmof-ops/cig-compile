@@ -51,6 +51,7 @@ mod dense;
 pub(crate) mod held;
 pub mod interpret;
 pub mod random;
+mod system;
 
 use std::ops::Range;
 
@@ -110,12 +111,34 @@ numbered! {
 pub struct Signature {
     /// The arguments' types.
     pub params: Vec<Type>,
-    /// The results' types: two at most.
+    /// The results' types: two at most, but of a body.
     pub returns: Vec<Type>,
     /// The function called leaves every machine register as it was, and
-    /// returns nothing. Any other call is by the system's convention.
+    /// returns nothing.
     pub keeps_registers: bool,
+    /// The function called is a body, and so is whoever calls it
+    /// ([`Signature::of_a_body`]). Any other call is by the system's convention.
+    pub is_a_body: bool,
+    /// By how much each of the words that bodies have in common is more, while a body is called
+    /// by this signature, than what the call is given: its registers lie further on than the
+    /// caller's, and so does its record. Behind the call it's as much less again. So the call
+    /// gives back of these two what it was given. Zero for a body itself.
+    pub further: [i32; COMMON],
 }
+
+/// How many words all bodies have in common ([`Signature::of_a_body`]), and which of them is which.
+pub const COMMON: usize = 4;
+/// The context.
+pub const COMMON_CONTEXT: usize = 0;
+/// Where the function's registers are.
+pub const COMMON_FRAME: usize = 1;
+/// The steps that are left.
+pub const COMMON_STEPS: usize = 2;
+/// The call's record.
+pub const COMMON_RECORD: usize = 3;
+
+/// Where the steps are in the context ([`cig_native::Context::steps_left`]).
+pub(crate) const CONTEXT_STEPS: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
 
 impl Signature {
     /// A function by the system's convention.
@@ -124,7 +147,40 @@ impl Signature {
             params: params.to_vec(),
             returns: returns.to_vec(),
             keeps_registers: false,
+            is_a_body: false,
+            further: [0; COMMON],
         }
+    }
+
+    /// A body, which is given so many `words` of its own, and gives back two.
+    ///
+    /// **Four words are common to all bodies.** Each has them for as long as it runs, and they
+    /// come first of all it is given: the context, where the function's registers are, how many
+    /// steps are left, and the call's record. They come back behind the two words of the result,
+    /// the steps as they are then, and the other three as they were given. A function says which
+    /// of its variables have them ([`Builder::have_in_common`]), and from then on each return
+    /// gives them back.
+    ///
+    /// So a back end may have a register for each in every body, which nobody saves, and nothing
+    /// is moved where one body calls another (`flint::emit`). One that calls bodies as it calls
+    /// anything else gives back the two words alone. Whoever calls then knows the other three,
+    /// and finds the steps in the context, where [`Op::HandBack`] has put them.
+    pub fn of_a_body(words: usize) -> Signature {
+        const WORD: Type = Type::I64;
+        let common = [ADDRESS, ADDRESS, WORD, ADDRESS];
+        Signature {
+            is_a_body: true,
+            ..Signature::new(
+                &[&common[..], &vec![WORD; words]].concat(),
+                &[&[WORD, WORD], &common[..]].concat(),
+            )
+        }
+    }
+
+    /// The same body as this one, called so much [further](Signature::further) on.
+    pub fn called_further_on(self, further: [i32; COMMON]) -> Signature {
+        debug_assert!(self.is_a_body);
+        Signature { further, ..self }
     }
 
     /// A function that leaves every machine register as it was.
@@ -146,6 +202,8 @@ pub enum Callee {
     Keeper,
     /// The body's own finder ([`crate::finder`]).
     Finder,
+    /// The body's own auditor ([`crate::auditor`]).
+    Auditor,
 }
 
 /// How two ints are compared.
@@ -223,6 +281,9 @@ pub enum CheckedOp {
     Add,
     Sub,
     Mul,
+    /// The difference, whether it's an `i64` or not, and whether the first is less than the
+    /// second: so many are taken away, if there are so many.
+    Take,
 }
 
 /// An operation on two floats.
@@ -300,6 +361,10 @@ pub enum Op {
     /// The same, and whether it holds of what lies there then and zero: an `i8`. Only of
     /// whether they are equal, or not.
     AddToCmp(IntCC, Value, i32, i64),
+    /// The steps that are left are put into the context, for whoever called this body: the first
+    /// value to the address that is the second. A back end that has a register for them leaves it
+    /// out ([`Signature::of_a_body`]).
+    HandBack(Value, Value),
     /// The word of a slot that starts so many bytes on.
     SlotLoad(Slot, i32),
     /// The `i64` is put there.
@@ -398,6 +463,7 @@ macro_rules! each_use {
                 | Op::IntCmp(_, x, y)
                 | Op::FloatCmp(_, x, y)
                 | Op::Store(x, y, _)
+                | Op::HandBack(x, y)
                 | Op::LoadBy(_, x, y, _) => {
                     used(x);
                     used(y);
@@ -439,6 +505,7 @@ impl Step {
                     | Op::AddTo(..)
                     | Op::AddToCmp(..)
                     | Op::SlotStore(..)
+                    | Op::HandBack(..)
                     | Op::Call(..)
                     | Op::CallAt(..)
             ),
@@ -459,6 +526,8 @@ pub struct Function {
     signatures: Vec<Signature>,
     callees: Vec<(Callee, Sig)>,
     steps: Vec<Said>,
+    /// Of a body, the variables that have what all bodies have in common.
+    common: Option<[Variable; COMMON]>,
 }
 
 /// A step, and the numbers of the values it makes.
@@ -489,6 +558,21 @@ impl Function {
     /// The variables' types.
     pub fn variables(&self) -> &[Type] {
         &self.variables
+    }
+
+    /// The variables that have what all bodies have in common ([`Signature::of_a_body`]), in a body.
+    pub fn common(&self) -> Option<[Variable; COMMON]> {
+        self.common
+    }
+
+    /// By which signature the step calls something, if it does.
+    pub fn calls_by(&self, step: &Step) -> Option<&Signature> {
+        let sig = match step {
+            Step::Op(Op::CallAt(sig, ..)) => *sig,
+            Step::Op(Op::Call(func, _)) => self.callees[func.index()].1,
+            _ => return None,
+        };
+        Some(&self.signatures[sig.index()])
     }
 
     /// How many blocks it has.
@@ -914,6 +998,13 @@ impl Builder {
         self.made(Step::Read(var), ty)
     }
 
+    /// These variables have what all bodies have in common ([`Signature::of_a_body`]), in its
+    /// order. Said in front of the first return, of a body.
+    pub fn have_in_common(&mut self, all: [Variable; COMMON]) {
+        debug_assert!(self.f.signature.is_a_body && self.f.common.is_none());
+        self.f.common = Some(all);
+    }
+
     /// So many bytes of words in the machine's own frame, on an address that
     /// eight divides.
     pub fn create_slot(&mut self, bytes: u32) -> Slot {
@@ -985,7 +1076,8 @@ impl Ins<'_> {
         self.op(Op::IntImmOp(op, x, n), ty)
     }
 
-    fn checked(self, op: CheckedOp, x: Value, y: Value) -> (Value, Value) {
+    /// The result, and what the operation says of it ([`CheckedOp`]).
+    pub fn checked(self, op: CheckedOp, x: Value, y: Value) -> (Value, Value) {
         debug_assert_eq!((self.of(x), self.of(y)), (Type::I64, Type::I64));
         let made = self.done(Op::Checked(op, x, y), &[Type::I64, Type::I8]);
         (made[0], made[1])
@@ -1050,6 +1142,12 @@ impl Ins<'_> {
 
     pub fn smul_overflow(self, x: Value, y: Value) -> (Value, Value) {
         self.checked(CheckedOp::Mul, x, y)
+    }
+
+    /// `x - n`, and whether `x` is less than `n`.
+    pub fn take_away(self, x: Value, n: i64) -> (Value, Value) {
+        let n = self.0.ins().iconst(Type::I64, n);
+        self.checked(CheckedOp::Take, x, n)
     }
 
     // ----- floats --------------------------------------------------------------
@@ -1157,6 +1255,12 @@ impl Ins<'_> {
         self.done(Op::Store(v, at, offset), &[]);
     }
 
+    /// [`Op::HandBack`].
+    pub fn hand_back(self, steps: Value, ctx: Value) {
+        debug_assert_eq!((self.of(steps), self.of(ctx)), (Type::I64, ADDRESS));
+        self.done(Op::HandBack(steps, ctx), &[]);
+    }
+
     pub fn stack_load(self, slot: Slot, offset: i32) -> Value {
         self.op(Op::SlotLoad(slot, offset), Type::I64)
     }
@@ -1193,7 +1297,12 @@ impl Ins<'_> {
         self.0.end(End::Table(n, default, to.to_vec()));
     }
 
+    /// Back to the caller. A body gives back what all bodies have in common, behind its own words
+    /// ([`Builder::have_in_common`]).
     pub fn return_(self, with: &[Value]) {
-        self.0.end(End::Return(with.to_vec()));
+        let common = self.0.f.common;
+        let common = common.map(|all| all.map(|var| self.0.use_var(var)));
+        let with = [with, common.as_ref().map_or(&[][..], |all| all)].concat();
+        self.0.end(End::Return(with));
     }
 }

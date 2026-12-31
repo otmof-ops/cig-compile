@@ -20,10 +20,10 @@ impl Walk<'_> {
             // Whoever would leave here has left in front of this, and the picture went on
             // without knowing what lies where.
             if self.picture.is_over {
-                Self::ends(b, self.g.at(exit.pc).pc);
+                self.ends(b, self.g.at(exit.pc).pc);
                 continue;
             }
-            self.whole(b, exit.pc);
+            self.leaves_whole(b, exit.pc);
             if exit.counts {
                 self.counts(b);
             }
@@ -33,8 +33,13 @@ impl Walk<'_> {
             b.switch_to_block(end);
             self.give_up(b, &older);
             let stop = b.use_var(self.stop);
-            called::comes_back(b, stop);
+            self.comes_back(b, stop);
         }
+    }
+
+    /// The body comes back with `stop`, and with as many steps left as its variable says.
+    pub(super) fn comes_back(&mut self, b: &mut Builder, stop: Value) {
+        called::comes_back(b, [self.ctx, self.steps], stop);
     }
 
     /// The body comes back with `stop`, and the bytecode goes on at `pc`. That has written
@@ -50,7 +55,7 @@ impl Walk<'_> {
         let is_left = |r: &u32| !self.is_live(pc, *r) && given.iter().all(|lent| lent.to != *r);
         let mut older: BTreeSet<u32> = self.picture.waiting().filter(is_left).collect();
         if older.is_empty() {
-            return called::comes_back(b, stop);
+            return self.comes_back(b, stop);
         }
         older.extend(self.waiting.iter().copied().filter(is_left));
         let older: Vec<u32> = older.into_iter().collect();
@@ -236,8 +241,7 @@ impl Walk<'_> {
                 let may_come = self.is_safe(d) || self.g.reach.may_have_no_place(func, own);
                 let has_come = self.g.sites.is_left(next);
                 if may_come || has_come {
-                    let sure = self.is_sure(pc) && !has_come;
-                    self.or_away(b, known, next, sure);
+                    self.or_away(b, known, next, self.is_sure(pc));
                 } else {
                     let unknown = b.ins().bxor_imm_s(known, 1);
                     self.leave_if(b, unknown, next, true);
