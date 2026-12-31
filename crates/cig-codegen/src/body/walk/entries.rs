@@ -202,6 +202,10 @@ impl Walk<'_> {
                 }
             }
         });
+        // The loop's head may ask for something behind this and leave, with this picture.
+        for r in regs {
+            self.picture.regs[r as usize].owns = false;
+        }
     }
 
     /// Where something that owns memory lies in the place of any of these registers,
@@ -212,6 +216,7 @@ impl Walk<'_> {
         regs: &[u32],
         then: impl FnOnce(&mut Self, &mut Builder),
     ) {
+        regs.iter().for_each(|r| self.is_written_home(*r));
         let frame = b.use_var(self.frame);
         let mut all: Option<Value> = None;
         for r in regs {
@@ -246,6 +251,8 @@ impl Walk<'_> {
     /// that leaves the body is run once in a while, and there are very many of them: there
     /// the runtime is asked for that too, which is the least code.
     pub(super) fn let_lie_go(&mut self, b: &mut Builder, r: u32) {
+        self.all_are_held();
+        self.is_written_home(r);
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let owns = Self::owns(b, tag);

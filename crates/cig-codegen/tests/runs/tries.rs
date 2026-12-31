@@ -215,6 +215,62 @@ fn a_finally_for_errors_is_a_way_in_and_its_end_a_way_out() {
     }
 }
 
+/// `x = 1; try { exhale a } ashtray e { x = a; f(); exhale x } finally { x = [a] }; snuff x`, with
+/// one `finally` for all who come. `a` and `x` are registers 0 and 3. From the call on it's all the
+/// interpreter's where machine code has lost twice behind that, and it comes out in front of the
+/// `ret`. What the catch put into `x` is gone by then: the `finally` was on the way.
+#[test]
+fn a_catch_that_the_interpreter_runs_comes_out_behind_the_finally() {
+    let mut f = function(
+        5,
+        1,
+        vec![
+            Instr::asbx(Op::LOADINT, 3, 1),
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::EXHALE, 0, 1, 0),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::JMP, 0, 7),
+            Instr::abc(Op::MOV, 3, 0, 0), // pc 5, the catch
+            Instr::abc(Op::CALLF, 4, 0, 0),
+            Instr::abc(Op::EXHALE, 3, 1, 0),
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::asbx(Op::JMP, 0, 2),
+            Instr::abc(Op::LISTOF, 3, 0, 0), // pc 10, the `finally`
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::abc(Op::RET, 3, 0, 0),
+        ],
+    );
+    f.lists = vec![vec![Operand::Reg(0)]];
+    f.handlers = vec![HandlerEntry {
+        pc_start: 2,
+        pc_end: 4,
+        handler_pc: 5,
+        catch_reg: 2,
+        finally_pc: 10,
+    }];
+    let mut called = function(1, 0, vec![Instr::abc(Op::RET, 0, 0, 0)]);
+    called.kind = FuncKind::Pull;
+    (f.children, f.callees) = (vec![called], vec![1]);
+    let m = module(f);
+    let mut record = profile_of(0, Vec::new());
+    (record.functions[0].closed, record.functions[0].lost) = (vec![7], 2);
+    for mode in MODES {
+        let (code, rows) = load_from(&m, Rule::Every, mode, Some(&record));
+        let mut frame = vec![Value::Null; 5];
+        (frame[0], frame[2]) = (Value::str("a text"), Value::str("an error"));
+        let made = vec![(3, list_of(ints(&[7])))];
+        let mut host = Recording {
+            run_returns: vec![Stop::At(7), Stop::At(12)],
+            run_writes: vec![Vec::new(), made],
+            ..Recording::default()
+        };
+        let (stop, _) = enter(&code, &rows, 5, &mut frame, 100, &mut host);
+        assert_eq!(host.run_calls, [(6, 7), (7, 12)], "{mode:?}");
+        assert_eq!(stop, Stop::At(12), "{mode:?}");
+        assert_eq!(frame[3].repr(), "[7]", "{mode:?}");
+    }
+}
+
 /// An error that no `try` of the function takes ends the call. The body isn't entered again
 /// for it, so the runtime has nothing to count.
 #[test]

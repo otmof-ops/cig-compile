@@ -92,6 +92,49 @@ fn a_function_is_made_out_of_what_it_captures_and_nobody_looks_at_the_frame() {
     }
 }
 
+/// `fn(tree, other) { stick part = tree.v; stick made = pack() => other; <the rest> }`. The runtime may
+/// look for what holds itself when it makes a function, and doesn't know that a register is lent `part`.
+/// If nobody reads `tree` again its place may have something else, behind a way aside. So `part` has a
+/// holder more meanwhile, unless nobody reads it either, or `tree` is read again.
+#[test]
+fn what_a_register_is_lent_is_held_while_a_function_is_made() {
+    let again = Instr::abc(Op::GETFIELD, 4, 0, 0);
+    for mode in MODES {
+        for (rest, gives, more) in [(None, 2, 1), (None, 3, 0), (Some(again), 2, 0)] {
+            let mut code = vec![
+                Instr::abc(Op::GETFIELD, 2, 0, 0),
+                Instr::abx(Op::CLOSURE, 3, 0),
+            ];
+            code.extend(rest);
+            code.push(Instr::abc(Op::RET, gives, 0, 0));
+            let end = code.len() as u32 - 1;
+            let mut f = function(5, 2, code);
+            f.constants = vec![Constant::Str("v".into())];
+            f.children = vec![over_registers(&[1])];
+            let (code, rows) = load(&module(f), Rule::Every, mode);
+            let part = list_of(ints(&[1]));
+            let tree = whole(&record(&[("v", part.clone())]));
+            let mut sites = vec![0; 256];
+            (sites[0], sites[2]) = (found(shape_of(&tree), 0), found(shape_of(&tree), 0));
+            let mut frame = vec![tree, list_of(ints(&[2]))];
+            frame.resize(5, Value::Null);
+            let mut host = Recording {
+                sites,
+                function_returns: vec![Some(a_function())],
+                watched: Some(part.clone()),
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(end), "{mode:?}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0);
+            // The tree has it, this test, and whoever watches.
+            assert_eq!(host.held_at_builtin, [3 + more], "{mode:?} gives R{gives}");
+            drop((frame, host));
+            assert_eq!(holders(&part), 1, "{mode:?} gives R{gives}");
+        }
+    }
+}
+
 /// Where the runtime has none to give the body leaves in front of it, and the bytecode makes it.
 /// All that the function captures lies in the frame then, held as it was before.
 #[test]

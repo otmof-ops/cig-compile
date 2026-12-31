@@ -1,0 +1,48 @@
+# What a register is lent hangs on whoever holds that. Here it's a tree that nobody keeps: one of its nodes is read on,
+# and the place where the tree lay gets something else. The tree still has a holder then, itself, by way of a function
+# that captured it. When the next function is made the runtime looks for such trees, and lets go of them.
+
+# The tree is in a list that a function in it has.
+pull holds_itself(node) {
+  stick box = [node]
+  node.up = pack() => box[0].n
+}
+pull grown(n, d, up) {
+  stick node = {n: n % 10, to: [], up: up}
+  for j in 0..d { node.to.push(grown(n + j, d - 1, null)) }
+  if d > 0 { holds_itself(node) }
+  snuff node
+}
+pull part(n) { snuff grown(n, 1 + n % 3, null).to[0] }
+# `a` is read once more when the function has been made. Its field is new, and the runtime puts it there the first time.
+pull tied(a, b) {
+  a.peer = b
+  stick l = [1, 2]
+  stick add = pack(x) => x + l[0]
+  snuff a.n + b.n + add(1)
+}
+pull ties(n) {
+  roll t = 0
+  roll o = part(t)
+  for turn in 0..n {
+    stick p = part(t)
+    t += tied(p, o)
+  }
+  snuff t
+}
+# A node may lack such a field for all that the code can tell, so the one above goes on behind the runtime.
+pull along(x) {
+  roll at = x
+  roll s = x.n
+  for j in 0..7 {
+    if at.to.len() > 0 { at = at?.other ?? (at?.to ?? [null])[0] }
+    s = (s * 3 + at.n + j) % 1009
+  }
+  snuff s
+}
+pull walks(n) {
+  roll t = 0
+  for turn in 0..n { t += along(part(t)) }
+  snuff t
+}
+exhale ties(150), walks(20)
