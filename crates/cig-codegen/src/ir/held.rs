@@ -183,7 +183,7 @@ impl World for Said<'_> {
     fn call(&mut self, callee: Callee, args: &[u64]) -> Result<Vec<u64>, String> {
         let unit = self.unit;
         let Callee::Unit(n) = callee else {
-            return Err("no keeper here".to_string());
+            return Err(format!("no {callee:?} here"));
         };
         // Half of them, so that a call in it finds some.
         let mut fuel = self.fuel / 2;
@@ -354,14 +354,21 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
         match to {
             Callee::Unit(n) => Some(wrapper + 1 + n as usize),
             Callee::Keeper => (piece == starts[unit] && before > 0).then_some(wrapper),
+            Callee::Finder => None,
         }
     };
     let arch = back_end.arch();
     let pieces = made.iter().map(|one| (&one.code[..], &one.calls[..]));
     let (code, at) = backend::join(arch, arch.code_align() as usize, pieces, place)?;
-    let entries = starts.iter().enumerate().map(|(n, piece)| Entry {
+    let starts: Vec<usize> = starts.iter().map(|piece| at[*piece]).collect();
+    mapped(arch, code, &starts)
+}
+
+/// Code, mapped as the runtime maps it, with an entry at each of `starts`.
+fn mapped(arch: Arch, code: Vec<u8>, starts: &[usize]) -> Result<Loaded, String> {
+    let entries = starts.iter().enumerate().map(|(n, start)| Entry {
         func: n as u32,
-        offset: at[*piece] as u32,
+        offset: *start as u32,
         args: vec![Ty::Int],
         ret: Ty::Int,
     });
@@ -387,6 +394,39 @@ fn loaded(back_end: &dyn Backend, units: &[Vec<Function>]) -> Result<Loaded, Str
     // fault makes of it runs in a process of its own.)
     let code = unsafe { mapped.arm(&body[..long], &tables) }.map_err(|e| format!("{e:?}"))?;
     Ok(Loaded { code, _file: file })
+}
+
+/// A function that no back end made, and that calls none, called by itself: through the
+/// guard, so it has to leave the caller's registers as they were.
+pub(crate) struct Alone(Loaded);
+
+impl Alone {
+    /// `made`, which takes ints and gives one.
+    pub(crate) fn new(made: Made, signature: &Signature) -> Result<Alone, String> {
+        let (guard, arch) = (guard(), Arch::host().ok_or("no such machine")?);
+        let wrapper = crate::flint::Flint::new(arch).compile(&wrapper(signature))?;
+        let before = guard.iter().len();
+        let all: Vec<Made> = guard.into_iter().chain([wrapper, made]).collect();
+        let pieces = all.iter().map(|one| (&one.code[..], &one.calls[..]));
+        let place = |_, to| match to {
+            Callee::Keeper => Some(before),
+            _ => Some(before + 1),
+        };
+        let (code, _) = backend::join(arch, arch.code_align() as usize, pieces, place)?;
+        Ok(Alone(mapped(arch, code, &[0])?))
+    }
+
+    /// What it gives for `args`.
+    pub(crate) fn gives(&self, args: &[u64]) -> u64 {
+        let mut words = [0_u64; 18];
+        words[..args.len()].copy_from_slice(args);
+        // The wrapper writes behind the sixteen that it reads.
+        let given = [words.as_mut_ptr() as u64];
+        let status = self.0.code.call(0, &mut Context::new(0, 0), &given);
+        assert_eq!(status.map(|(status, _)| status), Some(0));
+        // SAFETY: the words are this function's, and the call is over.
+        unsafe { words.as_ptr().add(16).read_volatile() }
+    }
 }
 
 /// What the interpreter says one call of a unit leaves, or `None` where it

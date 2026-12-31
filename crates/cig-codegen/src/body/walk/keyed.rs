@@ -37,7 +37,7 @@ impl Walk<'_> {
 
     /// The operand `of`, which has to be of the kind `tag`: the body leaves at `pc` where it
     /// isn't.
-    fn one_of(&mut self, b: &mut Builder, pc: u32, of: Of, tag: u8) -> Made<Value> {
+    pub(super) fn one_of(&mut self, b: &mut Builder, pc: u32, of: Of, tag: u8) -> Made<Value> {
         match of {
             Of::Reg(r) => self.as_one(b, pc, r, tag),
             Of::Const(_) => match self.whole_of(b, of)? {

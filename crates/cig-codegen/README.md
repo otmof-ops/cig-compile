@@ -336,6 +336,16 @@ one. Machine code reads and writes its **elements**:
   (below): a map or a string in the register, an index past the end
   (its error), a string read out of a list or written into one.
 
+### A text, where it lies
+
+- **Two texts are compared** by their lengths and then eight bytes at a time, and one with a
+  text of the program with the bytes of that in the code
+  ([decision 0027](../../docs/decisions/0027-texts-in-machine-code.md)).
+- **One character is looked for** by the *finder* (`src/finder.rs`), a function behind the
+  body's code that takes 16 bytes at a time. So the runtime isn't asked for a `replace`, a
+  `contains` or a `find` that finds nothing
+  ([decision 0044](../../docs/decisions/0044-machine-code-looks-into-texts.md)).
+
 ### A map's fields, where they lie
 
 A map a script writes as a record has a **shape** in cig's runtime: a

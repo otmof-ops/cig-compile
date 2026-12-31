@@ -496,6 +496,21 @@ fn a_text_in_quotes_is_put_together_with_no_frame() {
             assert_eq!([holders(&made), holders(&args[0])], [2, 1], "{mode:?}");
         }
     }
+    // So it is where the text takes the register that a number was in.
+    let text = Instr::abc(Op::INTERP_L, 3, 1, 0);
+    let mut over = of(text, vec![reg(3), constant(0), reg(1)]);
+    over.main.instrs.insert(1, Instr::asbx(Op::LOADINT, 3, 5));
+    for mode in MODES {
+        let host = Recording {
+            builtin_returns: vec![Came::Back(Value::str("made"))],
+            ..Recording::default()
+        };
+        let (stop, got, host, _) = ran(&over, mode, &args, host);
+        assert_eq!((stop, &*got.repr()), (Stop::At(3), "\"made\""), "{mode:?}");
+        let given = vec!["5".to_string(), args[1].repr()];
+        assert_eq!(host.builtin_calls, [(by_list, given)], "{mode:?}");
+        assert!(host.quick_calls.is_empty(), "{mode:?}");
+    }
     // A text that grows is the runtime's, which makes it longer in its register. And so is one
     // with more parts than go into the machine's.
     let grows = of(Instr::abc(Op::INTERP_L, 0, 1, 0), vec![reg(0), constant(0)]);

@@ -205,6 +205,7 @@ use cigscript::cig_bytecode::{Operand, Verified};
 
 use crate::alone;
 use crate::backend::{Backend, Fault, For, Made};
+use crate::behind::Behind;
 use crate::calls::Smalls;
 use crate::entries::Entries;
 use crate::flow::{self, Flow};
@@ -213,7 +214,7 @@ use crate::ir::{
     types, Block, Builder, FloatCC, Func, IntCC, Sig, Signature, Slot, Type, Value, Variable,
     ADDRESS,
 };
-use crate::keeper::{self, Keeper};
+use crate::keeper;
 use crate::live::{self, Live};
 use crate::many;
 use crate::marks::{self, Marks};
@@ -742,10 +743,10 @@ fn bodies_knowing(
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
-    let keeper = Keeper::new(&*back_end).map_err(Error::Keeper)?;
+    let behind = Behind::new(&*back_end).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
-        keeper: &keeper,
+        behind: &behind,
     };
     let records = Records::of(profile);
 
@@ -1524,8 +1525,8 @@ fn captured_twice(module: &BcModule) -> BTreeSet<u32> {
 /// What the bodies of one module are compiled for, and by.
 struct Target<'a> {
     back_end: &'a dyn Backend,
-    /// What each body calls the runtime through where it seldom does.
-    keeper: &'a Keeper,
+    /// The functions that a body may call by their names.
+    behind: &'a Behind,
 }
 
 /// One compiled body's bytes and what is known of them.
@@ -2882,13 +2883,13 @@ fn compile_one(
             None => Ok(b.finish()),
         }
     };
-    // A body calls nothing but its keeper and the runtime's functions,
-    // those through the context: anything else in it that has to be told
-    // an address is a defect.
+    // A body calls nothing but what lies behind it and the runtime's
+    // functions, those through the context: anything else in it that has to
+    // be told an address is a defect.
     let made_of = |func: &crate::ir::Function| {
         let made = target.back_end.compile_to_keep(func)?;
         let refused = made.second.clone();
-        let made = target.keeper.behind(target.back_end.arch(), made)?;
+        let made = target.behind.join(target.back_end.arch(), made)?;
         Ok::<_, String>((made, refused))
     };
     // The walk has two versions of each block, and the frame may have no room for all
@@ -8208,7 +8209,11 @@ fn class_of_others(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr)
         }
         Op::CALLM if is_repeat(f, d) => Class::Repeated,
         // A text in quotes, put together with no frame: that takes as long as on the bytecode.
-        Op::INTERP | Op::INTERP_L if alone::is_quiet(f, d) => quick(false, true),
+        Op::INTERP | Op::INTERP_L
+            if alone::call_where(f, d, |r| tag_of(ty(r)).is_some()).is_some() =>
+        {
+            quick(false, true)
+        }
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),

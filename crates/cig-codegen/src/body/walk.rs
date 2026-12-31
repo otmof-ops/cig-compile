@@ -44,6 +44,7 @@ mod captured;
 mod compare;
 mod entries;
 mod exits;
+mod finding;
 mod holders;
 mod instructions;
 mod joins;
@@ -247,6 +248,7 @@ struct Walk<'a> {
     /// it; zero where the VM entered.
     closure: Variable,
     keeper: crate::ir::Func,
+    finder: crate::ir::Func,
     run_sig: Sig,
     one_sig: Sig,
     two_sig: Sig,
@@ -364,6 +366,7 @@ const LEFT_BEHIND: &str = "a turn left what the next one reads";
 /// another one goes there, whether it made a body or not.
 pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut Seen) -> Made<()> {
     let keeper = keeper::import(b);
+    let finder = crate::finder::import(b);
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
         b.def_var(var, v);
@@ -431,6 +434,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         rows: rows_of,
         closure,
         keeper,
+        finder,
         run_sig,
         one_sig,
         two_sig,

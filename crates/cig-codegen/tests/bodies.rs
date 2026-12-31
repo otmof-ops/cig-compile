@@ -2318,6 +2318,7 @@ mod runs {
     mod called;
     mod counted;
     mod entry_calls;
+    mod finding;
     mod growing;
     mod items;
     mod keyed;

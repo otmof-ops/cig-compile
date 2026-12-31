@@ -12,7 +12,7 @@ impl Walk<'_> {
     /// The runtime does `d`: with no frame where that is a builtin which needs none, and else
     /// where the frame stands.
     pub(super) fn asks(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
-        match self.method_by_key(b, d)? || self.asks_alone(b, d)? {
+        match self.method_by_key(b, d)? || self.looks_into(b, d)? || self.asks_alone(b, d)? {
             true => Ok(()),
             false => self.by_the_runtime(b, d),
         }
@@ -41,15 +41,15 @@ impl Walk<'_> {
     /// False with nothing made where that isn't the way: for a kind that has no such method, and
     /// for a map that may have its own.
     fn asks_alone(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<bool> {
-        let Some(asks) = alone::call_of(self.g.f, d) else {
+        let is_no_text = |r: u32| {
+            let what = self.picture.regs[r as usize].what;
+            what.tag().is_some_and(|tag| tag != value::STR) || self.picture.is_a_number(what)
+        };
+        let Some(asks) = alone::call_where(self.g.f, d, is_no_text) else {
             return Ok(false);
         };
         let (pc, next) = (d.pc, d.pc + d.width);
-        let of = |list: u32| {
-            let own = self.g.one.map_or(list, |one| one.own_list(pc, list));
-            (self.g.function_at(pc), own)
-        };
-        let Some(number) = asks.number(of) else {
+        let Some(number) = self.known_by(d, &asks) else {
             return Ok(false);
         };
         let of = |arg: &Operand| match arg {
@@ -76,6 +76,42 @@ impl Walk<'_> {
             let given = asks.args.iter().filter_map(|arg| arg.reg());
             self.hold_what_may_go(b, (pc, next), given);
         }
+        let what = self.given_alone(b, d, &asks, number)?;
+        if changes {
+            self.picture.forget(|_| false);
+        }
+        let likely = self.g.leaves(pc);
+        self.gets(b, next, d.a, what, likely);
+        // What it gives is mostly new, and goes in the loop's next turn.
+        if let Some(at) = what.at() {
+            self.made.insert(at);
+        }
+        Ok(true)
+    }
+
+    /// What the runtime knows the builtin by that `d` asks for, if it has a number for it.
+    pub(super) fn known_by(&self, d: &DecodedInstr, asks: &alone::Asks) -> Option<u32> {
+        asks.number(|list| {
+            let own = self.g.one.map_or(list, |one| one.own_list(d.pc, list));
+            (self.g.function_at(d.pc), own)
+        })
+    }
+
+    /// What the runtime's builtin `number` gives for the arguments of `d`, which `asks` has.
+    /// It is counted for whoever takes it. Where it was an error, or nothing was done, the
+    /// body has left.
+    pub(super) fn given_alone(
+        &mut self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        asks: &alone::Asks,
+        number: u32,
+    ) -> Made<What> {
+        let pc = d.pc;
+        let of = |arg: &Operand| match arg {
+            Operand::Reg(r) => Of::Reg(u32::from(*r)),
+            Operand::Const(k) => Of::Const(u32::from(*k)),
+        };
         let mut given = Vec::with_capacity(asks.args.len());
         for arg in &asks.args {
             given.push(self.whole_of(b, of(arg))?);
@@ -136,20 +172,10 @@ impl Walk<'_> {
 
         b.switch_to_block(on);
         self.picture = was;
-        if changes {
-            self.picture.forget(|_| false);
-        }
-        let likely = self.g.leaves(pc);
-        let what = match asks.is_a_text() {
+        Ok(match asks.is_a_text() {
             true => What::Block(value::STR, word),
             false => What::Any(b.ins().ireduce(types::I8, gave), word),
-        };
-        self.gets(b, next, d.a, what, likely);
-        // What it gives is mostly new, and goes in the loop's next turn.
-        if let Some(at) = what.at() {
-            self.made.insert(at);
-        }
-        Ok(true)
+        })
     }
 
     /// The tag that an operand is known to have.

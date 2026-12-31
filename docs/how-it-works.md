@@ -339,6 +339,13 @@ and write the same few maps by keys and by the fields' names. Two variables may 
 map, and two texts the same letters. In between keys come and go, in functions that the
 loop calls too, and some maps grow into tables.
 
+A **sought random mode** (`DIFF_SOUGHT_RANDOM=<seed>:<count>`) makes programs that look
+for something in texts. Machine code looks for one character by itself, eight bytes at a
+time, and a `replace` that finds nothing gives the text it was given. So the texts here
+have every length about a few words, with characters of several bytes in them and the few
+that could be taken for a text's length. What comes back is written over the old text,
+kept beside it, made longer and looked into again.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's
