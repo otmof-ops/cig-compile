@@ -18,7 +18,9 @@
 //!   a tin holds nothing else. So the bodies are under the runtime's give-up
 //!   rule as a user's are. It is made once with no profile and once from the
 //!   one the run itself recorded, whose bodies hold their registers on guesses
-//!   that every way in has to check first.
+//!   that every way in has to check first. For every other script the record is
+//!   of the run's first [`BEGINNING`] steps alone. Such a body is for what came
+//!   until then (decision 0047), and leaves at whatever comes later.
 //! - **It comes at steps 1, 2, 3, 5, 8** and so on, each the sum of the two
 //!   before it, until a run is over before it came. With `DIFF_LATE=all` it
 //!   comes at each of the first [`EACH`] steps, and then as it does without: a
@@ -41,6 +43,8 @@
 //!   code and without it (`CIG_INTERNAL_TRYING`, the same decision), one after
 //!   the other from that step on, by the clock; and once more with each of them
 //!   given up, as one is that is slower.
+//! - **And all of them at once:** in one more such run all of the machine code is
+//!   off for a turn and on for one, to the run's end (cig-script's decision 0012).
 //!
 //! - **In a build that counts values** (`--features count-values`) each of
 //!   these runs also leaves as many lists, maps and scopes behind as one on the
@@ -69,6 +73,10 @@ use super::{
 /// before it goes on in longer strides.
 const EACH: u64 = 300;
 
+/// The steps of a run that are recorded for every other script: enough to come to most of it,
+/// and few enough that something else comes later.
+const BEGINNING: &str = "60";
+
 /// The scripts native code came to while they ran, each counted once.
 #[derive(Default, Clone, Copy)]
 pub struct Late {
@@ -87,6 +95,9 @@ pub struct Late {
     /// The runs that gave a function up, and the scripts with one.
     pub given_up: usize,
     pub gave_up: usize,
+    /// The runs whose machine code was all off for a while, and the scripts with one.
+    pub off: usize,
+    pub were_off: usize,
 }
 
 impl Late {
@@ -99,6 +110,8 @@ impl Late {
         self.had_two += later.had_two;
         self.given_up += later.given_up;
         self.gave_up += later.gave_up;
+        self.off += later.off;
+        self.were_off += later.were_off;
     }
 }
 
@@ -336,13 +349,20 @@ pub fn native_code_comes_at_any_step(
     };
     (sandbox.lay_out)();
     let (want, _) = run_it(cig(), None);
-    // What that run sees, for the build with guesses.
+    // What that run sees, for the build with guesses, or what its beginning does.
     (sandbox.lay_out)();
     let mut c = cig();
     c.arg("__feedback").arg("--profile").arg(&recorded);
+    let guesses = match case.script.bytes().map(u32::from).sum::<u32>() % 2 {
+        0 => "on guesses",
+        _ => {
+            c.args(["--steps", BEGINNING]);
+            "on guesses of its beginning"
+        }
+    };
     run(c.args([script_name, "--"]).args(&step.args));
     let mut counts = Late::default();
-    for (build, profile) in [("every body", None), ("on guesses", Some(&recorded))] {
+    for (build, profile) in [("every body", None), (guesses, Some(&recorded))] {
         if profile.is_some_and(|at| !at.is_file()) {
             continue;
         }
@@ -419,7 +439,7 @@ pub fn native_code_comes_at_any_step(
                 format!("it does not end as the tree-walker does:\ntree-walker: {want:#?}\nit: {got:#?}")
             })
         };
-        let (mut came, mut inside, mut twice, mut given_up) = (0, 0, 0, 0);
+        let (mut came, mut inside, mut twice, mut given_up, mut off) = (0, 0, 0, 0, 0);
         let mut wrong: Option<String> = None;
         let (mut before, mut stop) = (1, 1);
         while wrong.is_none() {
@@ -458,12 +478,18 @@ pub fn native_code_comes_at_any_step(
                     format!("{stop}:{stop}:give-up"),
                     "given up after turns",
                 ),
+                (
+                    "CIG_INTERNAL_TRYING",
+                    format!("{stop}:{stop}:whole"),
+                    "all off and on in turns",
+                ),
             ] {
                 if wrong.is_some() {
                     break;
                 }
                 let (got, line, odd) = late(1, None, Some((name, value)));
                 given_up += usize::from(line.is_some_and(|line| line.given_up > 0));
+                off += usize::from(line.is_some_and(|line| line.offs > 0));
                 wrong = differs(&want, &got).or(odd);
                 wrong = wrong.map(|why| {
                     format!("native code from the first step on, {what} of {stop} steps: {why}")
@@ -475,10 +501,11 @@ pub fn native_code_comes_at_any_step(
         counts.inside += inside;
         counts.twice += twice;
         counts.given_up += given_up;
+        counts.off += off;
         report(
             tally,
             &format!(
-                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it, {twice} got a second build, {given_up} gave a function up)",
+                "{} native_code_comes_at_any_step ({build}: it came in {came} runs, {inside} went on in it, {twice} got a second build, {given_up} gave a function up, {off} had all of it off)",
                 case.script
             ),
             wrong.is_none(),
@@ -489,6 +516,7 @@ pub fn native_code_comes_at_any_step(
     counts.entered = usize::from(counts.inside > 0);
     counts.had_two = usize::from(counts.twice > 0);
     counts.gave_up = usize::from(counts.given_up > 0);
+    counts.were_off = usize::from(counts.off > 0);
     tally.late.add(counts);
     if !generated(case) {
         tally.late_own.add(counts);
