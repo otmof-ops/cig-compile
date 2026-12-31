@@ -119,6 +119,8 @@
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
+//! `DIFF_MINUTES=<n>` is for a night's random programs: each kind has its
+//! turn, and after `n` minutes no new one is begun ([`in_turns`]).
 //! `DIFF_WARMED` is one more way to run each script, beside the programs:
 //! warmed. `cig cherry warm` keeps the script's typed entries (functions
 //! compiled whole for a row of argument types) and its planned loops as
@@ -272,7 +274,7 @@ mod wrapped;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -747,6 +749,8 @@ struct Tally {
     /// Cases that were not compared, because the compiler could not write
     /// a program into the suite's own folder (see [`unwritten`]).
     unwritten: Vec<String>,
+    /// The places of the random programs that [`minutes_to_begin_in`] left no time for.
+    not_begun: Vec<usize>,
     /// Where the rows counted here print: the suite's log, and the place
     /// in it of the job they belong to ([`compare`]). A tally without one
     /// (the sum of the jobs' tallies) only counts: it has no turn in the
@@ -791,6 +795,7 @@ impl Tally {
             profiled,
             profiled_own,
             unwritten,
+            not_begun,
             lines: _,
         } = later;
         self.late.add(late);
@@ -809,6 +814,7 @@ impl Tally {
         self.typed_native += typed_native;
         self.typed_loaded += typed_loaded;
         self.unwritten.extend(unwritten);
+        self.not_begun.extend(not_begun);
     }
 }
 
@@ -1244,8 +1250,24 @@ fn suite() {
         Some(_) => floor * 2 / 5,
         None => floor,
     };
+    knows_whose_turn_it_is();
+    let within = minutes_to_begin_in();
+    if within.is_some() {
+        in_turns(&mut jobs);
+    }
     let started = Instant::now();
-    let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
+    let until = within.map(|within| started + within);
+    let mut tally = compare(&tools, &src, &filter, &jobs, at_once, until);
+    if let Some(within) = within {
+        let minutes = within.as_secs() / 60;
+        let (said, is_enough) = how_many_of_each(&jobs, &tally.not_begun);
+        println!("differential: in {minutes} minutes {said}");
+        if !is_enough {
+            tally.failed.push(format!(
+                "DIFF_MINUTES={minutes} was over before each kind of random program had its turn: {said}"
+            ));
+        }
+    }
     // A command stopped at the limit differs from everything it is
     // compared with ([`stopped_at_the_limit`]). Where its outcome is read
     // without a comparison (a fence's check, a run's total of steps) it
@@ -1770,6 +1792,97 @@ fn jobs_at_once() -> usize {
     }
 }
 
+/// `DIFF_MINUTES`: how long random programs are begun. Unset, until each that was asked for has
+/// been compared.
+fn minutes_to_begin_in() -> Option<Duration> {
+    let asked = std::env::var("DIFF_MINUTES").ok()?;
+    match asked.trim().parse::<u64>() {
+        Ok(n @ 1..=1000) => Some(Duration::from_secs(60 * n)),
+        _ => panic!("DIFF_MINUTES is `{asked}`: it is for how many minutes random programs are begun, 1 or more"),
+    }
+}
+
+/// The random programs in turns: the first of each kind, then the second of each, and so on. So
+/// whenever the time is over, each kind has had as many as the others, and a kind that is added
+/// takes a little from all of them and not everything from the last ones. (On 2026-12-31 no part
+/// on x86-64 Linux got past the first seven of twenty-five kinds, and nothing said so.) What
+/// nobody made by chance stays in front.
+fn in_turns(jobs: &mut Vec<Job>) {
+    let mut had = HashMap::new();
+    let mut turns: Vec<(usize, Job)> = std::mem::take(jobs)
+        .into_iter()
+        .map(|job| {
+            let turn = match job.is_random() {
+                true => {
+                    let nth: &mut usize = had.entry(std::mem::discriminant(&job)).or_default();
+                    *nth += 1;
+                    *nth
+                }
+                false => 0,
+            };
+            (turn, job)
+        })
+        .collect();
+    turns.sort_by_key(|(turn, _)| *turn);
+    jobs.extend(turns.into_iter().map(|(_, job)| job));
+}
+
+/// What a run says that had only so much time: how many random programs of each kind were begun,
+/// without those at the places `not_begun`. And whether that's one of each at the least.
+fn how_many_of_each(jobs: &[Job], not_begun: &[usize]) -> (String, bool) {
+    let mut begun: HashMap<std::mem::Discriminant<Job>, usize> = HashMap::new();
+    let mut asked = 0;
+    for (place, job) in jobs.iter().enumerate().filter(|(_, job)| job.is_random()) {
+        asked += 1;
+        let of_its_kind = begun.entry(std::mem::discriminant(job)).or_default();
+        *of_its_kind += usize::from(!not_begun.contains(&place));
+    }
+    let (least, most) = (begun.values().min(), begun.values().max());
+    let (least, most) = (*least.unwrap_or(&0), *most.unwrap_or(&0));
+    let said = format!(
+        "{} of {asked} random programs were begun, {least} to {most} of each of {} kinds",
+        begun.values().sum::<usize>(),
+        begun.len()
+    );
+    (said, least > 0)
+}
+
+/// The suite's own check of the turns, before it compares anything.
+fn knows_whose_turn_it_is() {
+    let mut jobs = vec![
+        Job::ExplainPages,
+        Job::NestedRandom(1),
+        Job::NestedRandom(2),
+        Job::NestedRandom(3),
+        Job::Random(1),
+        Job::TypedRandom(1),
+        Job::TypedRandom(2),
+    ];
+    in_turns(&mut jobs);
+    let order: String = jobs
+        .iter()
+        .map(|job| match job {
+            Job::ExplainPages => "e ".to_string(),
+            Job::NestedRandom(n) => format!("n{n} "),
+            Job::Random(n) => format!("r{n} "),
+            Job::TypedRandom(n) => format!("t{n} "),
+            _ => "? ".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        order, "e n1 r1 t1 n2 t2 n3 ",
+        "a kind had two turns before another had one"
+    );
+    let (said, is_enough) = how_many_of_each(&jobs, &[5, 6]);
+    assert!(is_enough, "{said}");
+    assert_eq!(
+        said,
+        "4 of 6 random programs were begun, 1 to 2 of each of 3 kinds"
+    );
+    let (said, is_enough) = how_many_of_each(&jobs, &[3, 4, 5, 6]);
+    assert!(!is_enough, "a kind that had no turn is no night: {said}");
+}
+
 /// One place in the suite's order: what one worker does from start to
 /// end, into a tally of its own.
 enum Job {
@@ -1830,6 +1943,13 @@ enum Job {
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
     Random(u64),
+}
+
+impl Job {
+    /// Whether the program is made from a seed, by the hundred.
+    fn is_random(&self) -> bool {
+        !matches!(self, Job::Case(_) | Job::LeftAlone(_) | Job::ExplainPages)
+    }
 }
 
 /// Whether a job is compared with nothing beside it. A case that needs a
@@ -2057,7 +2177,17 @@ fn run_random(
 /// one that runs alone, side by side; then that one, with nothing
 /// beside it; then on from there. So no job starts before every job
 /// ahead of a job that runs alone has ended.
-fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize) -> Tally {
+///
+/// `until` then random programs are begun ([`minutes_to_begin_in`]). The rest only say that
+/// they weren't.
+fn compare(
+    tools: &Tools,
+    src: &Path,
+    filter: &str,
+    jobs: &[Job],
+    at_once: usize,
+    until: Option<Instant>,
+) -> Tally {
     let log = Arc::new(log::Log::default());
     let stopped = AtomicBool::new(false);
     // What a worker does: the next place of a stretch, until the stretch
@@ -2076,6 +2206,13 @@ fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize
                 lines: Some((log.clone(), place)),
                 ..Tally::default()
             };
+            let is_over = until.is_some_and(|until| Instant::now() >= until);
+            if is_over && jobs[place].is_random() {
+                tally.not_begun.push(place);
+                log.finish(place);
+                done.push((place, tally));
+                continue;
+            }
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_job(tools, src, filter, &jobs[place], &mut tally);
             }));

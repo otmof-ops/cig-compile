@@ -743,6 +743,13 @@ seconds, and a busy machine must not decide a row. A command the suite
 has to stop at its 180 second limit is a difference, whatever the
 other side did.
 
+**A night's random programs** (`DIFF_MINUTES=<n>`). There are more kinds of
+them than a night has time for by the hundred. So each kind has its turn, one
+program of each and then the next one of each, and after `n` minutes no new
+one is begun. The log says how many were, of how many kinds, and a kind that
+had none is an error. Whatever differs is still cut down to the smallest
+program that does, however long that takes.
+
 ## Fuzzing
 
 The compiler is the first reader of code that may come from someone

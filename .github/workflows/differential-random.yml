@@ -38,6 +38,11 @@ name: differential-random
 # built there by two back ends, from four kinds of profile and with a body for
 # every function, some twenty builds where it was three when its parts held
 # 250, and all four parts of 2026-12-25 ran into the limit with nothing found.
+# So each kind of program has its turn, and after 55 minutes no new one is begun
+# (DIFF_MINUTES): whatever a machine is worth that night, no kind is left out. On
+# 2026-12-31 each part on x86-64 Linux had been at the first seven of twenty-five
+# kinds for 80 minutes. What's left of the 80 is for the smallest program that
+# still differs.
 # The suite also compares its cases side by side (DIFF_JOBS; unset, one a
 # core). No job is to pass 90 minutes: the step that compares fails at 80, and
 # the job stops at 90.
@@ -84,11 +89,9 @@ jobs:
         #            so about 39 a part (32 to 46 for the range seen).
         #   macOS    four, 12 to 32 minutes a part. The account runs five
         #            macOS jobs at once.
-        #   Linux    six on each of its two machines, about 60 minutes a part by
-        #            what CI's legs take (100 random programs 25 minutes, 100
-        #            typed 16, 60 that nest and 60 that call 15, 120 of the
-        #            other two kinds 28).
-        # `count` is a night's programs of each kind on that machine.
+        #   Linux    six on each of its two machines, which by both back ends
+        #            come to some 400 programs a part in the 55 minutes.
+        # `count` is the most programs of each kind that a night has on that machine.
         include:
           - { os: ubuntu-latest, parts: 6, count: 540 }
           - { os: ubuntu-24.04-arm, parts: 6, count: 540 }
@@ -127,6 +130,7 @@ jobs:
           DIFF_BODIES: every-checked,every,loops
           # Each store those builds leave out is held to the frame.
           DIFF_AUDIT: "1"
+          DIFF_MINUTES: "55"
           SEED: ${{ github.run_id }}
           COUNT: ${{ inputs.count || matrix.count }}
           PART: ${{ matrix.part }}
