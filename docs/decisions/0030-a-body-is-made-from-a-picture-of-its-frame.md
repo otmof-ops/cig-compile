@@ -97,6 +97,8 @@ Before that such a function was made one instruction at a time (below), and one 
 
 Asked by the interpreter for each of them, a loop that adds to such a variable took 800 instructions a turn, as many as the bytecode. It takes 37, where a variable that nobody shares takes 29.
 
+**A function that has captured the variable writes it there as well,** whatever it gets. For anything but a number that was the runtime's, because the runtime remembers a variable that gets its first list, map or function: such a one may lead back to itself (cig-script's decision 0027). So that one write is the runtime's still. A text leads nowhere, and where a list lay there already the runtime knows of the variable. What lay there is let go of, as in a field of a map. A loop that calls a function which keeps the last text it was given took 152 cycles a turn, and takes 12 with the function in its place. One that puts a list there and gives back the one before took 158, and takes 13.
+
 **It makes its calls by itself,** where none of them ends a cell. A call ends the cells of the registers from its first argument on, which are the called function's then. The lowering gives shared variables the lowest registers, in front of everything that comes and goes: of 323 functions here that have some, none has a call that ends one. A function that had would leave its calls to the interpreter.
 
 One shared variable in front of 25 programs of CigScript's `bench/compute` cost 1.16 times the cycles, and in `dispatch` 3.3 times. It costs nothing that can be measured now. That takes calls in place too, which such a function has where they end no cell: one in place ends none ([0018](0018-a-function-and-what-it-calls-as-one.md)).

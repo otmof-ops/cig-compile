@@ -865,9 +865,9 @@ is weighed by that (decision 0010, "What pays"):
   none: left out: its machine code does not pay by the profile's
   volume` where its body's line was. The other reasons are `it does
   not save 1.19 times what it carries`, `by the profile it would lose`,
-  `no sample can fall in it: it counts no step of its own`, `what calls
-  its typed entry is left out` and `the script's saving does not pay
-  for the warm`. The cost of an answer with no code has nothing for
+  `it counts no step of its own, and no builtin calls it often`, `what
+  calls its typed entry is left out` and `the script's saving does not
+  pay for the warm`. The cost of an answer with no code has nothing for
   keeping it.
 - It weighs the plan's rule: with `--rule every` it is a usage error,
   as it is without `--profile`.
