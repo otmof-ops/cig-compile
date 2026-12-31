@@ -5,6 +5,28 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Machine code looks for one character in a text by itself** (otmof-ops/cig-script#388;
+  decision 0046). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
+  runtime no more, but to put a new text together, to count characters that take several
+  bytes, and to look through a text of over 384 bytes. Nor do `t.starts_with("#")` and
+  `t.ends_with("\n")`. A `replace` that finds nothing gives the text it was given, and that
+  is most of them: one takes 11 to 16 cycles where it took some 40. An everyday script that
+  writes a page and escapes each text in it takes 0.87 of its cycles. And
+  `"${a + b}."` is put together without a frame where the text takes the place of the number.
+- **A text gets longer without a frame** (otmof-ops/cig-script#388; decision 0027, amended).
+  In `page += "<td>${x}</td>"` a text was made of the parts, had a frame stood up for it
+  to go behind the page, and was let go of. Now the runtime is handed the page and puts the
+  parts straight behind it. And `s += more` asks for no frame where `more` doesn't fit into
+  the room that machine code sees. A row of a page takes 0.70 of the cycles it took. This
+  needs a runtime of `cig-native`'s interface 18.
+- **`map` and `filter` are loops in machine code** (otmof-ops/cig-script#388; decision
+  0044). The runtime made the calls of `xs.map(pack(x) => x + 1)`, some 29 cycles an item and
+  450 for the call. Now the loop is made where the call is, with the function in it: 4 cycles
+  an item, and ten items in 100 cycles where they took 737. It's done where the function is
+  small and known: written in the call, or a name that has one function, as in
+  `row.map(quote)`. It may have a loop or a `try`, call others and write to the list. Of ten
+  everyday programs `table` takes 0.84 of the cycles and `template` 0.81. A walk is some 3 KB
+  of machine code: the largest script has 138, and 5% more.
 - **What one operation wants from memory it takes there itself, on x86-64**
   (otmof-ops/cig-script#388; decision 0045). `cmp r, [m]` stands for a read and a
   comparison, one more holder of a block is one instruction where it was three, and an item of

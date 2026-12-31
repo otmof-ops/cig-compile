@@ -48,7 +48,7 @@ mod dense;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod held;
+pub(crate) mod held;
 pub mod interpret;
 pub mod random;
 
@@ -144,6 +144,8 @@ pub enum Callee {
     Unit(u32),
     /// The body's own keeper ([`crate::keeper`]).
     Keeper,
+    /// The body's own finder ([`crate::finder`]).
+    Finder,
 }
 
 /// How two ints are compared.

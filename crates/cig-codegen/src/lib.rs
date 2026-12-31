@@ -88,11 +88,13 @@ use entries::Entries;
 
 mod alone;
 pub mod backend;
+mod behind;
 mod body;
 mod calls;
 pub mod cranelift;
 mod entries;
 mod finally;
+mod finder;
 pub mod flint;
 pub mod flow;
 mod guess;

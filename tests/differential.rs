@@ -249,6 +249,8 @@ mod profiled;
 mod real_world;
 #[path = "differential/shared.rs"]
 mod shared;
+#[path = "differential/sought.rs"]
+mod sought;
 #[path = "differential/through.rs"]
 mod through;
 #[path = "differential/trees.rs"]
@@ -1010,6 +1012,16 @@ fn suite() {
             jobs.push(Job::KeyedRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs that look for something in texts ([`sought`]):
+    // DIFF_SOUGHT_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_SOUGHT_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::SoughtRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs that call builtins as values ([`builtins`]):
     // DIFF_BUILTINS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_BUILTINS_RANDOM").ok().and_then(|v| {
@@ -1737,6 +1749,8 @@ enum Job {
     MixedRandom(u64),
     /// `DIFF_KEYED_RANDOM`'s program of this seed.
     KeyedRandom(u64),
+    /// `DIFF_SOUGHT_RANDOM`'s program of this seed.
+    SoughtRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
     WrappedRandom(u64),
     /// `DIFF_OUTLIVES_RANDOM`'s program of this seed.
@@ -1820,6 +1834,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = keyed::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::SoughtRandom(seed) => {
+            let family = ("program of searches", sought::random_case as MakeCase);
+            let stmts = sought::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::BuiltinsRandom(seed) => {
             let family = (
                 "program of builtins as values",
@@ -1867,7 +1886,10 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
-            let family = ("program of values that stay", outlives::random_case as MakeCase);
+            let family = (
+                "program of values that stay",
+                outlives::random_case as MakeCase,
+            );
             let stmts = outlives::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
@@ -4530,8 +4552,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_LOOPED_RANDOM`)
-/// and not one of the suite's own scripts.
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4554,6 +4576,7 @@ fn generated(case: &Case) -> bool {
         "wrapped-random/",
         "outlives-random/",
         "keyed-random/",
+        "sought-random/",
         "looped-random/",
     ]
     .iter()

@@ -2318,6 +2318,7 @@ mod runs {
     mod called;
     mod counted;
     mod entry_calls;
+    mod finding;
     mod growing;
     mod items;
     mod keyed;
@@ -2423,6 +2424,13 @@ mod runs {
         builtin_holders: Vec<usize>,
         /// What each of them gives, in order. When none is left there is another way.
         builtin_returns: Vec<Came<Value>>,
+        /// The texts that a body handed over to be made longer: by what, what each was, and
+        /// what is put behind it.
+        grow_calls: Vec<(u32, Vec<String>)>,
+        /// How many held each of those texts.
+        grow_holders: Vec<usize>,
+        /// What becomes of each. With none left the host says that it does it another way.
+        grown: Vec<Value>,
         /// `quick` gives the map in this register a key of this name where it is asked
         /// for the instruction at this pc.
         quick_adds: Option<(u32, u32, &'static str)>,
@@ -2786,6 +2794,18 @@ mod runs {
             }
             self.run_returns.remove(0)
         }
+        fn grows(&mut self, which: u32, text: &mut Value, args: &[Value]) -> bool {
+            wreck_registers();
+            let given = std::iter::once(&*text).chain(args);
+            let given = given.map(Value::repr).collect();
+            self.grow_calls.push((which, given));
+            self.grow_holders.push(holders(text));
+            if self.grown.is_empty() {
+                return false;
+            }
+            *text = self.grown.remove(0);
+            true
+        }
         fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
             wreck_registers();
             let given = args.iter().map(Value::repr).collect();
@@ -3051,6 +3071,17 @@ mod runs {
             *value = Value::list(items.into_iter().cycle().take(all).collect());
             true
         }
+        fn make_room(list: &Value) -> u64 {
+            wreck_registers();
+            ROOM_MADE.set(ROOM_MADE.get() + 1);
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let mut list = list.borrow_mut();
+            assert_eq!(list.len(), list.capacity(), "there was room");
+            list.reserve(1);
+            list.as_ptr() as usize as u64
+        }
         fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
             wreck_registers();
             LOOKED_FOR.with_borrow_mut(|all| all.push((how, key.repr())));
@@ -3091,6 +3122,8 @@ mod runs {
     thread_local! {
         /// How much room each list was to have that a body asked for, in order.
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often a list was given room for one item more.
+        static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The keys that bodies asked for, in order, and what for.

@@ -1521,15 +1521,15 @@ impl Walk<'_> {
     }
 
     /// `callm A, "push", 1`: one item more at the end of the list in `R(A)`, which
-    /// is what the call gives. The runtime does it where there is no room.
+    /// is what the call gives. Where there is no room the runtime makes some, and says where
+    /// the items lie from then on ([`cig_native::Helpers::make_room`]). The item goes there
+    /// all the same.
     pub(super) fn push(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let (pc, next) = (d.pc, d.pc + d.width);
         let kinds = self.kinds_of(Of::Reg(d.a))?;
         if !kinds.may_be(Kinds::LIST) {
             return self.by_the_runtime(b, d);
         }
-        // Where there is no room it's the runtime's, as the first push to a literal is.
-        self.hold_what_lies_above(b, (pc, next), d.a);
         // Nothing else has a `push` but a map with a function under that name.
         let block = self.as_one(b, pc, d.a, value::LIST)?;
         self.look_if_unseen(b, d.a + 1)?;
@@ -1539,32 +1539,29 @@ impl Walk<'_> {
         let full = b
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, list.len, room);
-        let (miss, has_room, on) = (b.create_block(), b.create_block(), b.create_block());
-        b.set_cold_block(miss);
-        b.ins().brif(full, miss, has_room);
-        let before = self.picture.clone();
-        b.switch_to_block(has_room);
-        self.holds_too(b, next, Some(d.a + 1), what);
-        let far = b.ins().imul_imm_s(list.len, value::SIZE as i64);
-        let at = b.ins().iadd(list.items, far);
-        self.put(b, what, at, 0);
-        let more = b.ins().iadd_imm_s(list.len, 1);
-        b.ins().store(more, block, LIST_LEN);
+        let items = b.declare_var(ADDRESS);
+        b.def_var(items, list.items);
+        let (asks, on) = (b.create_block(), b.create_block());
+        b.set_cold_block(asks);
+        if b.is_cold() {
+            b.set_cold_block(on);
+        }
+        b.ins().brif(full, asks, on);
+        b.switch_to_block(asks);
+        let lie = self.helper(b, HLP_MAKE_ROOM, self.room_sig, &[block]);
+        b.def_var(items, lie);
         b.ins().jump(on, &[]);
-        let was = std::mem::replace(&mut self.picture, before);
-        b.switch_to_block(miss);
-        self.done_aside(b, d);
-        self.picture.regs[d.a as usize] = Reg {
-            what: What::Block(value::LIST, block),
-            ..Reg::found(Kinds::LIST)
-        };
-        self.lend_again(b, next, &was);
-        b.ins().jump(on, &[]);
-        // It has one item more, and they may lie elsewhere. Any other list that
-        // somebody asked may be this one, under another name.
-        self.picture = was;
-        self.picture.forget_lists();
         b.switch_to_block(on);
+        self.holds_too(b, next, Some(d.a + 1), what);
+        let items = b.use_var(items);
+        let far = b.ins().imul_imm_s(list.len, value::SIZE as i64);
+        let at = b.ins().iadd(items, far);
+        self.put(b, what, at, 0);
+        let len = b.ins().iadd_imm_s(list.len, 1);
+        b.ins().store(len, block, LIST_LEN);
+        // Any other list that somebody asked may be this one, under another name.
+        self.picture.forget_lists();
+        self.picture.lists.push(List { block, items, len });
         Ok(())
     }
 

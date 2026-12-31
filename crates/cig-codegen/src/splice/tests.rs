@@ -296,6 +296,264 @@ fn says_where_it_is_from(module: &Module, func: u32, one: &Spliced) {
     }
 }
 
+/// `source` prints the same, and ends the same, with the walks of its builtins written in
+/// place in each function, one function after the other and all of them at once. How many
+/// walks that were.
+///
+/// The parts of a walk are instructions here: a list that is asked for is one with something
+/// in it, and the call itself is made for one with nothing. So the scripts have lists alone.
+/// And the bytecode's verifier takes no loop that counts no steps. A walk is none of the
+/// bytecode's, so here each of its functions counts some, and none gets a copy of the list.
+/// (The scripts of `tests/corpus/walk` have the others.)
+fn same_walks(source: &str) -> usize {
+    same_walks_of(&module(source), source)
+}
+
+/// `one` as bytecode that goes into each of its walks. Machine code asks there whether a register
+/// has a list, and the function that is written in the walk. As it stands, a `test` would go to the
+/// call behind the walk wherever there is anything, and the walk would never run. Here no way leads
+/// to that call: there have to be lists alone, and those functions.
+fn goes_into_its_walks(mut one: Spliced) -> Spliced {
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    for d in code.iter().flatten() {
+        if let Some(Part::Asks { .. } | Part::Holds { .. }) = one.part(d.pc) {
+            assert_eq!((d.op, d.width), (Op::TEST, 1));
+            one.f.instrs[d.pc as usize] = Instr::abc(Op::NOP, 0, 0, 0);
+        }
+    }
+    one
+}
+
+/// [`same_walks`] of the module that comes of `source`.
+fn same_walks_of(module: &Module, source: &str) -> usize {
+    let (said, end, _) = run(module);
+    let functions = functions(module);
+    let bares = Bares::of(&functions, std::iter::empty());
+    let mut all = module.clone();
+    let first: Vec<u32> = (0..functions.len() as u32).collect();
+    let mut now = first.clone();
+    let mut count = 0;
+    for func in first.clone() {
+        let its = bares.handed.keys().filter(|(of, _)| *of == func);
+        let chosen: BTreeSet<u32> = its.map(|(_, pc)| *pc).collect();
+        let Some(one) = splice(&bares, func, &chosen, &NONE) else {
+            assert!(chosen.is_empty(), "fn{func} of {source}");
+            continue;
+        };
+        let one = goes_into_its_walks(one);
+        let walks = one.calls.iter().filter(|call| call.walk.is_some());
+        count += walks.count();
+        let (mut changed, mut numbers) = (module.clone(), first.clone());
+        put(&mut changed, &mut numbers, func, &one);
+        let (its, stops, _) = run(&changed);
+        assert_eq!((&its, &stops), (&said, &end), "fn{func} of {source}");
+        put(&mut all, &mut now, func, &one);
+    }
+    let (its, stops, _) = run(&all);
+    assert_eq!((its, stops), (said, end), "{source}");
+    count
+}
+
+#[test]
+fn a_builtin_that_walks_in_place_makes_what_it_makes() {
+    let of = |functions: &[&str]| -> usize {
+        let call = |f: &&str| {
+            format!(
+                "  try {{\n    exhale {f}, xs\n  }} ashtray e {{\n    exhale e.message, xs\n  }}\n"
+            )
+        };
+        let calls: Vec<String> = functions.iter().map(call).collect();
+        let source = format!(
+            "pull one(xs, k) {{\n{}}}\nfor xs in [[], [4], [1, 2, 3], [\"a\", 5, null, [1]], (0..40).map(str)] {{\n  one(xs, 3)\n}}\n",
+            calls.concat()
+        );
+        same_walks(&source)
+    };
+    // Ways on that return early, one that gives nothing, and an argument that is written.
+    let plain = [
+        "xs.map(pack(x) { snuff [x] })",
+        "xs.map(pack(x) { snuff null })",
+        "xs.map(pack(x) { if x == 2 { snuff \"two\" }; snuff x })",
+        "xs.map(pack(x) { x = [x, x]; snuff x })",
+        "xs.filter(pack(x) { snuff x })",
+        "xs.filter(pack(x) { if x == 1 { snuff true }; if x == 3 { snuff false } })",
+    ];
+    assert_eq!(of(&plain), 6);
+    // What it captures, an error in the middle, and one walk behind the other.
+    let others = [
+        "xs.map(pack(x) { snuff [x, k] })",
+        "xs.map(pack(x) { snuff x * k })",
+        "xs.filter(pack(x) { snuff x != k }).map(pack(x) { snuff [k, x] })",
+    ];
+    assert_eq!(of(&others), 4);
+    // One with a loop of its own, and one that takes the error that it raises.
+    let turns = [
+        "xs.map(pack(x) { roll s = 0; for i in 0..3 { s = s + i * k }; snuff [x, s] })",
+        "xs.map(pack(x) { try { snuff x + 1 } ashtray e { snuff [k, e.message] } })",
+    ];
+    assert_eq!(of(&turns), 2);
+    // A variable that it shares with the function around, which writes to it between the walks.
+    let shared = "pull one(xs) {\n  roll c = 1\n  for i in 0..3 {\n    exhale xs.map(pack(x) { snuff [x, c] })\n    c += 10\n  }\n}\none([1, 2])\none([])\n";
+    assert_eq!(same_walks(shared), 1);
+}
+
+/// `f(x)` reads R1 before it is written. That's null in every call that a builtin makes,
+/// whatever the last one left there.
+#[test]
+fn a_register_the_function_reads_first_is_null_for_every_item() {
+    let source = "exhale [7, 8].map(pack(x) { stick y = x; snuff y })\n";
+    let mut module = module(source);
+    let f = &mut module.main.children[0];
+    f.reg_count = 3;
+    f.instrs = vec![
+        Instr::abc(Op::STEPS, 0, 1, 0),
+        Instr::abc(Op::MOV, 2, 1, 0),
+        Instr::abc(Op::MOV, 1, 0, 0),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ];
+    assert_eq!(run(&module).0, "[null, null]\n");
+    assert_eq!(same_walks_of(&module, source), 1);
+}
+
+/// Between the `closure` and the call registers may be copied, but none to a variable that the
+/// function captured: its value has what that was when it was made. No script has such a copy.
+#[test]
+fn a_variable_that_is_written_behind_the_closure_is_what_it_was() {
+    let source =
+        "pull one(xs, k, other) {\n  snuff [xs.map(pack(x) { snuff x + k }), k, other]\n}\n\
+                  exhale one([2, 3], 7, 50)\n";
+    let with = |to: u8, from: u8| {
+        let mut module = module(source);
+        let one = function_mut(&mut module, 1);
+        let (_, code) = decode_table(&one.instrs).expect("it decodes");
+        let made = code.iter().flatten().find(|d| d.op == Op::CLOSURE);
+        let behind = made.expect("a closure").pc as usize + 1;
+        let copy = Instr::abc(Op::MOV, to, from, 0);
+        one.instrs.insert(behind, copy);
+        module
+    };
+    // `k` is in R1, and `other` in R2.
+    let another = with(2, 1);
+    assert_eq!(run(&another).0, "[[9, 10], 7, 7]\n");
+    assert_eq!(same_walks_of(&another, source), 1);
+    let its = with(1, 2);
+    assert_eq!(run(&its).0, "[[9, 10], 50, 50]\n");
+    assert_eq!(same_walks_of(&its, source), 0);
+}
+
+/// A walk is written with a function that is known: one that is written in the call, or one
+/// that a variable has for good.
+#[test]
+fn a_builtin_walks_with_a_function_that_is_known() {
+    let walks = |source: &str| {
+        let module = module(source);
+        let bares = Bares::of(&functions(&module), std::iter::empty());
+        let made = bares.handed.values().map(|of| of.made.is_some());
+        made.collect::<Vec<bool>>()
+    };
+    let f = "pull f(x) {\n  snuff x\n}\n";
+    let is = |rest: &str| walks(&format!("{f}stick xs = [1]\n{rest}\n"));
+    for f in [
+        "x",
+        // One with a loop, and one with a `try`.
+        "{ for i in 0..3 { x = x + i }; snuff x }",
+        "{ try { snuff 1 / x } ashtray e { snuff 0 } }",
+    ] {
+        let f = format!(
+            "exhale xs.map(pack(x) {}{f})",
+            if f == "x" { "=> " } else { "" }
+        );
+        assert_eq!(is(&f), [true], "{f}");
+    }
+    // One that has a name: here, in a function around, one that is made in a function, and a
+    // variable's second one.
+    for rest in [
+        "exhale xs.map(f)",
+        "pull all(xs) {\n  snuff xs.filter(f)\n}\nexhale all(xs)",
+        "stick g = pack(x) => [x]\nexhale xs.map(g)",
+        "roll g = f\ng = pack(x) => 0\nexhale xs.map(g)",
+        "pull all(xs, k) {\n  stick g = pack(x) => [x, k]\n  snuff xs.map(g)\n}\nexhale all(xs, 1)",
+    ] {
+        assert_eq!(is(rest), [false], "{rest}");
+    }
+    for rest in [
+        // Another method, and one that isn't given a function alone.
+        "exhale xs.each(pack(x) => x)",
+        "exhale xs.reduce(pack(a, x) => a + x, 0)",
+        // Two functions that come to one call.
+        "exhale xs.map(xs[0] == 1 and (pack(x) => x) or (pack(x) => 0))",
+        // A variable that may have got another one, an argument, and one that a map has.
+        "roll g = f\nif xs[0] == 1 { g = pack(x) => 0 }\nexhale xs.map(g)",
+        "pull all(xs, g) {\n  snuff xs.map(g)\n}\nexhale all(xs, f)",
+        "stick m = {f: f}\nexhale xs.map(m.f)",
+        // Functions of two arguments, and of none.
+        "exhale xs.map(pack(x, y) => x)",
+        "pull g() {\n  snuff 1\n}\nexhale xs.map(g)",
+        // One that writes to a variable of the function around, and one that shares one with a
+        // function of its own.
+        "roll c = 0\nexhale xs.map(pack(x) { c += x; snuff c })",
+        "exhale xs.map(pack(x) { roll y = x; stick g = pack() { y += 1; snuff y }; snuff g() })",
+    ] {
+        assert_eq!(is(rest), Vec::<bool>::new(), "{rest}");
+    }
+    // One that is as long as a function may be for that, and a longer one.
+    let long = |n: usize| format!("exhale xs.map(pack(x) => x{})", " + x".repeat(n));
+    let size = |n: usize| {
+        let module = module(&format!("stick xs = [1]\n{}\n", long(n)));
+        let bares = Bares::of(&functions(&module), std::iter::empty());
+        bares.at(1).expect("it can be in place").size
+    };
+    let more = HANDED as usize - size(1) as usize;
+    assert_eq!(size(1 + more), HANDED);
+    assert_eq!(is(&long(1 + more)), [true]);
+    assert_eq!(is(&long(2 + more)), Vec::<bool>::new());
+}
+
+/// Where a walk's own instructions are, nobody can come in from the bytecode, and the runtime
+/// is told of the registers that it needs to go on with the walk.
+#[test]
+fn between_two_calls_of_a_walk_nobody_comes_in() {
+    let module =
+        module("pull one(xs, k) {\n  snuff xs.map(pack(x) => x + k)\n}\nexhale one([1, 2], 3)\n");
+    let functions = functions(&module);
+    let bares = Bares::of(&functions, std::iter::empty());
+    let (&(func, pc), handed) = bares.handed.iter().next().expect("a walk");
+    let one = splice(&bares, func, &BTreeSet::from([pc]), &NONE).expect("in place");
+    let (_, code) = decode_table(&one.f.instrs).expect("it decodes");
+    let behind = functions[func as usize].reg_count;
+    let [list, next, made] = [WALK_LIST, WALK_NEXT, WALK_MADE].map(|r| behind + r);
+    let mut inside = 0;
+    for d in code.iter().flatten() {
+        let at = one.at(d.pc);
+        if at.within != 0 && !at.added {
+            assert_eq!(one.function_at(d.pc, func), handed.func);
+            assert!([list, next, made]
+                .iter()
+                .all(|r| one.wants(d.pc).contains(r)));
+            assert!(!one.is_sealed(d.pc), "pc {}", d.pc);
+            inside += 1;
+        }
+        // Where the list is asked for the bytecode copies it for its call once more.
+        if let Some(Part::Asks { .. }) = one.part(d.pc) {
+            assert_eq!(one.wants(d.pc), [0]);
+        }
+        // Nobody goes on where the walk begins, or where it goes to its next item. Where the
+        // function returns the bytecode can: it has its `ret` there.
+        match one.part(d.pc) {
+            Some(Part::Makes { .. } | Part::Next { .. } | Part::Made) => {
+                assert!(one.is_sealed(d.pc), "pc {}", d.pc);
+            }
+            Some(
+                Part::Asks { .. } | Part::Holds { .. } | Part::Gives { .. } | Part::Ends { .. },
+            ) => {
+                assert!(!one.is_sealed(d.pc), "pc {}", d.pc);
+            }
+            None => {}
+        }
+    }
+    assert!(inside > 0);
+}
+
 #[test]
 fn a_function_with_its_calls_in_place_runs_the_same() {
     let calls = [

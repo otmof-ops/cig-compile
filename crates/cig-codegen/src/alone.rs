@@ -44,6 +44,15 @@ pub(crate) struct Asks {
 /// The builtin or the method that `d` calls, if it is such a one, takes so many arguments,
 /// and they fit into the machine's registers.
 pub(crate) fn call_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
+    call_where(f, d, |_| false)
+}
+
+/// The same where more is known: `is_no_text` says of a register that it has none.
+pub(crate) fn call_where(
+    f: &BcFunction,
+    d: &DecodedInstr,
+    is_no_text: impl Fn(u32) -> bool,
+) -> Option<Asks> {
     let window = |from: u32, n: u32| {
         let regs = (from..from + n).map(|r| u16::try_from(r).ok().map(Operand::Reg));
         regs.collect::<Option<Vec<_>>>()
@@ -52,7 +61,7 @@ pub(crate) fn call_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
         Op::CALLB => window(d.a + 1, d.c)?,
         Op::CALLM => window(d.a, d.c + 1)?,
         Op::CALLB_L | Op::CALLM_L => typed::operands(d, f).to_vec(),
-        Op::INTERP | Op::INTERP_L => return text_of(f, d),
+        Op::INTERP | Op::INTERP_L => return text_of(f, d, is_no_text),
         _ => return None,
     };
     let is_method = matches!(d.op, Op::CALLM | Op::CALLM_L);
@@ -74,8 +83,9 @@ pub(crate) fn call_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
 /// The text that `d` puts together, if what it takes out of registers fits into the machine's.
 ///
 /// `t = "${t}..."` is none of these: the runtime makes `t` longer where it lies, and for that it
-/// has to have the register.
-fn text_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
+/// has to have the register. But `"${a + 1}..."` looks the same, where the text takes the place
+/// that the number was in.
+fn text_of(f: &BcFunction, d: &DecodedInstr, is_no_text: impl Fn(u32) -> bool) -> Option<Asks> {
     let is_reg = |part: &&Operand| matches!(part, Operand::Reg(_));
     let (what, args) = match d.op {
         Op::INTERP => {
@@ -87,7 +97,7 @@ fn text_of(f: &BcFunction, d: &DecodedInstr) -> Option<Asks> {
         }
         _ => {
             let parts = typed::operands(d, f);
-            let grows = parts.first()?.reg() == Some(d.a);
+            let grows = parts.first()?.reg() == Some(d.a) && !is_no_text(d.a);
             let args: Vec<Operand> = parts.iter().filter(is_reg).copied().collect();
             (What::Text(d.list().filter(|_| !grows)?), args)
         }
@@ -111,6 +121,19 @@ impl Asks {
             }
         };
         Some(what.number())
+    }
+
+    /// The same where the text goes behind another one, which is handed over in front of what
+    /// it's called with. `None` for all that isn't a text put together.
+    pub(crate) fn number_behind(&self, of: impl Fn(u32) -> (u32, u32)) -> Option<u32> {
+        let text = match self.what {
+            What::Named(what) => what,
+            What::Text(list) => {
+                let (func, list) = of(list);
+                Alone::text(func, list)?
+            }
+        };
+        text.behind_another().map(Alone::number)
     }
 
     /// Whether it puts a text together, and so gives one whatever it's given.

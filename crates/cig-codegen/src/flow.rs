@@ -185,6 +185,10 @@ pub struct Flow {
     /// profile saw there, by their pcs, with what one weighs. Empty as `bare`
     /// is.
     pub(crate) through: BTreeMap<u32, Weight>,
+    /// The calls of a list's `map` or `filter` that can be written there with the function
+    /// they are given ([`crate::splice`]), by their pcs, with what one weighs. Empty as
+    /// `bare` is.
+    pub(crate) walks: BTreeMap<u32, Weight>,
     /// The functions its `callf`s name whose body this function's can enter by
     /// itself ([`Entered`]), by their place in the function's `callees`. Empty
     /// as `small` is, and in a function that makes cells.
@@ -434,6 +438,7 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         typed: BTreeMap::new(),
         bare: BTreeMap::new(),
         through: BTreeMap::new(),
+        walks: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
         own: BTreeSet::new(),

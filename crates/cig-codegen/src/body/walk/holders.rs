@@ -181,23 +181,6 @@ impl Walk<'_> {
         hangs || reg.by == by || reg.by == By::Nobody
     }
 
-    /// The runtime may run the instruction that goes on at `next`, and then nothing lies in
-    /// the places from `above` on any more. What a function in place left there for its
-    /// caller has another holder from here on.
-    pub(super) fn hold_what_lies_above(
-        &mut self,
-        b: &mut Builder,
-        (at, next): (u32, u32),
-        above: u32,
-    ) {
-        let lies = |r: &u32| {
-            let by = self.picture.regs[*r as usize].by;
-            matches!(by, By::Place(of) if of >= above)
-        };
-        let due = self.all_lent(next).into_iter().filter(lies).collect();
-        self.hold(b, at, due);
-    }
-
     /// The registers that are lent what they have, and are read from `next` on. One that is
     /// counted and about to be written has its holder already.
     fn all_lent(&self, next: u32) -> Vec<u32> {

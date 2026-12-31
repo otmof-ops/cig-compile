@@ -14,6 +14,9 @@
 //! somebody may have changed it.
 
 use super::*;
+use crate::alone;
+use cig_native::layout::BUILTIN_TAKES;
+use cigscript::stdlib::Alone;
 
 /// A literal with more values than this is the runtime's to make: a map with a shape has
 /// no more keys.
@@ -56,7 +59,7 @@ impl Walk<'_> {
     /// within that is put behind it.
     ///
     /// Where somebody else holds `s` too, and where there's no room, it's the runtime's, which
-    /// knows better how long a block is.
+    /// knows better how long a block is ([`Walk::longer`]).
     pub(super) fn grows(&mut self, b: &mut Builder, d: &DecodedInstr, more: Of) -> Made<()> {
         let (pc, next, r) = (d.pc, d.pc + d.width, d.a);
         let text = self.a_text_or_an_error(b, pc, Of::Reg(r))?;
@@ -73,7 +76,6 @@ impl Walk<'_> {
         self.hold_what_is_lent(b, (pc, next), By::Place(r), None);
         let gives = b.declare_var(types::I64);
         let [alone, fits, miss, on] = [(); 4].map(|()| b.create_block());
-        b.set_cold_block(miss);
         let holders = b.ins().load(types::I64, text, COUNT);
         let is_alone = b.ins().icmp_imm_s(IntCC::Equal, holders, 1);
         b.ins().brif(is_alone, alone, miss);
@@ -132,24 +134,93 @@ impl Walk<'_> {
         b.def_var(gives, text);
         b.ins().jump(on, &[]);
         b.switch_to_block(miss);
-        let mut was = self.picture.clone();
-        self.keep_what_it_lent(&mut was, d);
-        let has = |what: What| Reg {
-            what,
-            ..Reg::found(Kinds::TEXT)
-        };
-        self.by_the_runtime(b, d)?;
-        b.set_cold_block(b.current_block().ok_or("no block is filled")?);
-        let made = self.as_one(b, next, r, value::STR)?;
+        let by = Alone::TEXT_OF_ALL.behind_another().ok_or("no text")?;
+        let made = self.longer(
+            b,
+            pc,
+            r,
+            by.number(),
+            &[text, more].map(|of| What::Block(value::STR, of)),
+        );
         b.def_var(gives, made);
-        let mut before = was.clone();
-        before.regs[r as usize] = has(What::Block(value::STR, made));
-        self.lend_again(b, next, &before);
         b.ins().jump(on, &[]);
         b.switch_to_block(on);
-        self.picture = was;
-        self.picture.regs[r as usize] = has(What::Block(value::STR, b.use_var(gives)));
+        self.read_anew(b);
+        self.has_a_text(b.use_var(gives), r);
         Ok(())
+    }
+
+    /// `s += "${a}: ${b}"`: the text that `d` puts together goes behind `s` at once, and no text
+    /// is made of it between. That's two instructions of the bytecode, and the second one has
+    /// nothing left to do ([`Walk::passed`]). False with nothing made where that isn't so: where
+    /// somebody reads that text again, `s` is none for certain or doesn't lie in its place, or
+    /// there are more parts than fit into the machine's registers beside it.
+    pub(super) fn goes_behind(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<bool> {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        let sum = self.g.code.get(next as usize).and_then(Option::as_ref);
+        let Some(sum) = sum.filter(|sum| {
+            let is_one = (sum.op, sum.b_u, sum.c) == (Op::ADD, sum.a, d.a);
+            is_one && sum.a != d.a && self.is_right_behind(pc, next)
+        }) else {
+            return Ok(false);
+        };
+        let (r, behind) = (sum.a, sum.pc + sum.width);
+        let reg = self.picture.regs[r as usize];
+        let What::Block(value::STR, text) = reg.what else {
+            return Ok(false);
+        };
+        let is_at_home = reg.stored && reg.owns && self.is_live(behind, r);
+        let is_kept = self.is_live(behind, d.a) || self.is_shared(r) || self.is_shared(d.a);
+        let asks = alone::call_of(self.g.f, d);
+        let asks = asks.filter(|asks| asks.args.len() < BUILTIN_TAKES);
+        let Some(asks) = asks.filter(|_| is_at_home && !is_kept && !b.is_cold()) else {
+            return Ok(false);
+        };
+        let Some(number) = asks.number_behind(|list| self.list_of(pc, list)) else {
+            return Ok(false);
+        };
+        self.audit(b, pc);
+        // Whoever was lent this one keeps what it was.
+        self.hold_what_is_lent(b, (pc, behind), By::Place(r), None);
+        let mut given = vec![What::Block(value::STR, text)];
+        for arg in &asks.args {
+            given.push(match arg {
+                Operand::Reg(r) => self.whole_of(b, Of::Reg(u32::from(*r)))?,
+                Operand::Const(k) => self.konst(b, u32::from(*k))?,
+            });
+        }
+        let made = self.longer(b, pc, r, number, &given);
+        self.has_a_text(made, r);
+        self.passed = Some(next);
+        Ok(true)
+    }
+
+    /// Whether every way to the instruction at `next` comes from the one at `pc`, and nothing of
+    /// a call in place begins, ends or is given back between them.
+    fn is_right_behind(&self, pc: u32, next: u32) -> bool {
+        let in_one = self.g.one.is_none_or(|one| {
+            let is_same = self.g.at(pc).within == self.g.at(next).within;
+            is_same && one.read(next).is_empty() && one.framed(next).is_empty()
+        });
+        in_one && !self.g.plan.leaders.contains(&next)
+    }
+
+    /// The runtime makes the first of these values longer by what `number` says of the others.
+    /// That one is a text, and the place of register `r` is what holds it: it's handed over,
+    /// and what comes back takes its place there.
+    fn longer(&mut self, b: &mut Builder, pc: u32, r: u32, number: u32, given: &[What]) -> Value {
+        let (_, made) = self.called_alone(b, pc, number, given);
+        let frame = b.use_var(self.frame);
+        b.ins().store(made, frame, Self::slot(r) + PAYLOAD);
+        made
+    }
+
+    /// The place of register `r` has the text at `at`.
+    fn has_a_text(&mut self, at: Value, r: u32) {
+        self.picture.regs[r as usize] = Reg {
+            what: What::Block(value::STR, at),
+            ..Reg::found(Kinds::TEXT)
+        };
     }
 
     /// `mapof A, L`: a map of a literal's keys. Its place in the code keeps the shape that

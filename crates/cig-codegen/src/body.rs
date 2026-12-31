@@ -205,6 +205,7 @@ use cigscript::cig_bytecode::{Operand, Verified};
 
 use crate::alone;
 use crate::backend::{Backend, Fault, For, Made};
+use crate::behind::Behind;
 use crate::calls::Smalls;
 use crate::entries::Entries;
 use crate::flow::{self, Flow};
@@ -213,7 +214,7 @@ use crate::ir::{
     types, Block, Builder, FloatCC, Func, IntCC, Sig, Signature, Slot, Type, Value, Variable,
     ADDRESS,
 };
-use crate::keeper::{self, Keeper};
+use crate::keeper;
 use crate::live::{self, Live};
 use crate::many;
 use crate::marks::{self, Marks};
@@ -270,6 +271,7 @@ const HLP_REPEATED: i32 = cig_native::layout::HELPERS_REPEATED as i32;
 const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
 const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
+const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -313,6 +315,7 @@ const _: () = {
     assert!(HLP_COMPARES == 168);
     assert!(HLP_BUILTIN == 176);
     assert!(HLP_AT_KEY == 184);
+    assert!(HLP_MAKE_ROOM == 192);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -742,10 +745,10 @@ fn bodies_knowing(
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
-    let keeper = Keeper::new(&*back_end).map_err(Error::Keeper)?;
+    let behind = Behind::new(&*back_end).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
-        keeper: &keeper,
+        behind: &behind,
     };
     let records = Records::of(profile);
 
@@ -785,9 +788,22 @@ fn bodies_knowing(
         let func = n as u32;
         let worth_it = |rings: &[plan::Ring]| worth_it(func, rings);
         let seldom = own.called <= Called::Seldom;
-        let one = compile_one(
-            fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
-        );
+        let compile = |own: Laid| {
+            compile_one(
+                fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
+            )
+        };
+        // A function that is not made by its picture has no builtin's walk in it.
+        let walks: BTreeSet<u32> = callees.bares.walks(func).map(|(pc, _)| pc).collect();
+        let without = (!own.placed.is_disjoint(&walks)).then(|| {
+            let mut without = own.clone();
+            without.placed.retain(|pc| !walks.contains(pc));
+            without
+        });
+        let one = match (compile(own), without) {
+            (Err(NoBody::Left(why)), Some(without)) if why == splice::NO_WALK => compile(without),
+            (one, _) => one,
+        };
         Ok::<_, String>((one, seldom))
     });
 
@@ -1511,8 +1527,8 @@ fn captured_twice(module: &BcModule) -> BTreeSet<u32> {
 /// What the bodies of one module are compiled for, and by.
 struct Target<'a> {
     back_end: &'a dyn Backend,
-    /// What each body calls the runtime through where it seldom does.
-    keeper: &'a Keeper,
+    /// The functions that a body may call by their names.
+    behind: &'a Behind,
 }
 
 /// One compiled body's bytes and what is known of them.
@@ -1549,6 +1565,7 @@ pub(crate) type Worth<'a> = &'a (dyn Fn(u32, &[plan::Ring]) -> bool + Sync);
 /// What one function is built from, before anything is emitted: its
 /// decoded instructions, what the profile's marks took, the types the
 /// body is compiled from and the plan made from them.
+#[derive(Clone)]
 struct Laid {
     code: Vec<Option<DecodedInstr>>,
     /// The records and registers the marks left ([`marks::narrowed`]).
@@ -1742,6 +1759,11 @@ impl<'m> Callees<'m> {
                 Some((pc, Weight::of_one_of(weights)?))
             });
             flow.through = through.collect();
+            let walks = self.bares.walks(func).filter_map(|(pc, of)| {
+                let weight = self.weights.get(&of).filter(|_| of != func)?;
+                Some((pc, weight.walked()))
+            });
+            flow.walks = walks.collect();
         }
         flow
     }
@@ -1833,7 +1855,8 @@ impl Laid {
             true => self.calls_of_itself(callees, func),
             false => BTreeSet::new(),
         };
-        if flow.bare.is_empty() && flow.through.is_empty() && itself.is_empty() {
+        let none = flow.bare.is_empty() && flow.through.is_empty() && flow.walks.is_empty();
+        if none && itself.is_empty() {
             return None;
         }
         splice::splice(&callees.bares, func, &self.placed, &itself)
@@ -2045,6 +2068,7 @@ fn lay_out_in_place(
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
             _ => planned,
@@ -2060,7 +2084,9 @@ fn lay_out_in_place(
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
     let plan = Plan::of(flow, &code, how, resumes, cuts, end);
-    let mut plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
+    let plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
+    // And there is none between two calls that a builtin makes.
+    let mut plan = plan.without_resumes(|pc| one.is_sealed(pc));
     plan.rings.clone_from(&own.plan.rings);
     Ok(known.laid(code, &class, plan, own.seen, own.called))
 }
@@ -2191,6 +2217,7 @@ fn classes(
                 Op::CALLF if flow.entered.contains_key(&d.c) => Class::Called(By::Index),
                 Op::CALL if flow.functions != 0 => Class::Called(By::Value),
                 Op::CALL => Class::Call,
+                Op::CALLM => class_of_others(f, flow, types, d),
                 _ => Class::CallIndex,
             };
         }
@@ -2412,6 +2439,9 @@ fn compile_one(
         (without, plan, alone)
     });
     let one_by_one = || -> Result<crate::ir::Function, String> {
+        if one.as_ref().is_some_and(Spliced::has_walks) {
+            return Err(splice::NO_WALK.to_string());
+        }
         let (flow, plan, alone) = match &shares_none {
             None => (flow, &plan, &alone),
             Some((flow, plan, alone)) => (flow, plan, alone),
@@ -2855,13 +2885,13 @@ fn compile_one(
             None => Ok(b.finish()),
         }
     };
-    // A body calls nothing but its keeper and the runtime's functions,
-    // those through the context: anything else in it that has to be told
-    // an address is a defect.
+    // A body calls nothing but what lies behind it and the runtime's
+    // functions, those through the context: anything else in it that has to
+    // be told an address is a defect.
     let made_of = |func: &crate::ir::Function| {
         let made = target.back_end.compile_to_keep(func)?;
         let refused = made.second.clone();
-        let made = target.keeper.behind(target.back_end.arch(), made)?;
+        let made = target.behind.join(target.back_end.arch(), made)?;
         Ok::<_, String>((made, refused))
     };
     // The walk has two versions of each block, and the frame may have no room for all
@@ -7917,6 +7947,14 @@ fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
 /// gives up a body whose guesses keep failing, so a wrong estimate
 /// costs microseconds, where a guess not taken costs the loop.
 fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
+    match flow.walks.get(&d.pc) {
+        Some(weight) => Class::Placed(*weight),
+        None => class_of_others(f, flow, types, d),
+    }
+}
+
+/// [`class_of`], whatever a builtin can have in its place.
+fn class_of_others(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
     if flow.is_nothing(d) {
         return Class::Nothing;
     }
@@ -8173,7 +8211,11 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
         }
         Op::CALLM if is_repeat(f, d) => Class::Repeated,
         // A text in quotes, put together with no frame: that takes as long as on the bytecode.
-        Op::INTERP | Op::INTERP_L if alone::is_quiet(f, d) => quick(false, true),
+        Op::INTERP | Op::INTERP_L
+            if alone::call_where(f, d, |r| tag_of(ty(r)).is_some()).is_some() =>
+        {
+            quick(false, true)
+        }
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),

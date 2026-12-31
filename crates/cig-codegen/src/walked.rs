@@ -23,7 +23,7 @@ use cigscript::cig_bytecode::instr::{decode_table, DecodedInstr};
 use cigscript::cig_bytecode::module::{Constant, Function};
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::Operand;
-use cigscript::walks::{of_a_loop, Code, Program, Through, Writes};
+use cigscript::walks::{of_a_loop, writes_to_none, Code, Program, Through, Writes};
 
 /// The loops of a function that may walk a list itself, by the pcs of their `iterprep`s: each with
 /// the registers that mustn't hold that list when it begins.
@@ -35,10 +35,7 @@ pub(crate) struct Walks(BTreeMap<u32, Begins>);
 
 impl Walks {
     pub(crate) fn of(functions: &[&Function]) -> Walks {
-        let module = Module {
-            functions,
-            code: functions.iter().map(|_| OnceCell::new()).collect(),
-        };
+        let module = Module::of(functions);
         let begins = |func: u32| {
             let is_one = |d: &&DecodedInstr| d.op == Op::ITERPREP;
             let all = module.instrs(func)?.iter().flatten().filter(is_one);
@@ -70,6 +67,20 @@ impl Walks {
     }
 }
 
+/// Whether each of `these`, by its number, writes to no list that was there before it is called.
+/// A builtin that calls one for each item can walk the list itself.
+pub(crate) fn sparing(
+    functions: &[&Function],
+    these: impl Iterator<Item = u32>,
+) -> BTreeMap<u32, bool> {
+    let module = Module::of(functions);
+    let spares = |func: u32| {
+        let of = functions.get(func as usize);
+        of.is_some_and(|f| writes_to_none(&module, func, usize::from(f.arity)))
+    };
+    these.map(|func| (func, spares(func))).collect()
+}
+
 /// A module, for the rule to read.
 struct Module<'a> {
     functions: &'a [&'a Function],
@@ -77,7 +88,12 @@ struct Module<'a> {
     code: Vec<OnceCell<Option<Vec<Option<DecodedInstr>>>>>,
 }
 
-impl Module<'_> {
+impl<'a> Module<'a> {
+    fn of(functions: &'a [&'a Function]) -> Module<'a> {
+        let code = functions.iter().map(|_| OnceCell::new()).collect();
+        Module { functions, code }
+    }
+
     fn instrs(&self, func: u32) -> Option<&[Option<DecodedInstr>]> {
         let f = self.functions.get(func as usize)?;
         let made = || decode_table(&f.instrs).ok().map(|(_, code)| code);

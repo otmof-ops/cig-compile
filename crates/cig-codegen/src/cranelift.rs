@@ -121,6 +121,7 @@ fn name(callee: Callee) -> UserExternalName {
     match callee {
         Callee::Unit(index) => UserExternalName::new(0, index),
         Callee::Keeper => UserExternalName::new(1, 0),
+        Callee::Finder => UserExternalName::new(2, 0),
     }
 }
 
@@ -128,7 +129,8 @@ fn name(callee: Callee) -> UserExternalName {
 fn callee(name: &UserExternalName) -> Callee {
     match name.namespace {
         0 => Callee::Unit(name.index),
-        _ => Callee::Keeper,
+        1 => Callee::Keeper,
+        _ => Callee::Finder,
     }
 }
 
