@@ -284,6 +284,9 @@ fn main() -> ExitCode {
         let what = info.payload_as_str().unwrap_or("no message");
         say(&format!("a panic{at}: {what}"));
     }));
+    if std::env::var("CIGCOMPILE_REFUSED").is_ok_and(|v| v == "error") {
+        cig_codegen::refusals_are_errors();
+    }
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(std::ffi::OsString::into_string)

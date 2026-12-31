@@ -819,6 +819,9 @@ fn main() -> ExitCode {
 }
 
 fn suite() {
+    // A function that the generator refuses is made the older way, and only slower. Here it's an
+    // error, in this process and in the builds that it starts (`CIGCOMPILE_REFUSED`).
+    cig_codegen::refusals_are_errors();
     let Some(src) = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from) else {
         println!("differential: CIGSCRIPT_SRC is not set; skipped (set it to a CigScript checkout of the version cigcompile pins)");
         return;
@@ -2296,6 +2299,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .env("CIG_INTERNAL_TRACKER_DIR", sb.path().join("tracker"))
             .env("CIG_UPDATE_MANIFEST", sb.path().join("no-releases.json"))
             .env("CIGCOMPILE_RUNTIME", &tools.cig)
+            .env("CIGCOMPILE_REFUSED", "error")
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")

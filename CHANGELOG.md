@@ -5,6 +5,10 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Records that are written one below the other are known by their keys** (decision 0032). Where
+  the maps of more than four literals came together, a field was looked for in each place of the
+  code by itself. Literals with the same keys count as one now, up to sixteen of them. `nbody` of
+  `bench/compute`, whose five bodies are five literals, takes 0.70 of its cycles.
 - **A function keeps its machine code when something comes that no build could foresee**
   (otmof-ops/cig-script#388, decision 0047, section 3). Machine code leaves when a guess fails,
   and the next build is made without that guess. But some ways out hung on no guess that could be

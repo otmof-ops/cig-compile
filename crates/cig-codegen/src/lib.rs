@@ -129,7 +129,8 @@ mod walked;
 pub use backend::{BackEnd, For};
 pub use body::{
     bodies, bodies_as, bodies_declining, bodies_from, body_section, body_section_as,
-    body_section_from, built_from, Bodies, BodyOutcome, BodySection, Built, HeldValue, Mode,
+    body_section_from, built_from, refusals_are_errors, Bodies, BodyOutcome, BodySection, Built,
+    HeldValue, Mode,
 };
 pub use cig_native::profile::Profile;
 pub use cig_native::Rule;

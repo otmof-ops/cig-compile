@@ -196,6 +196,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use cig_native::profile::Profile;
@@ -3081,9 +3082,20 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
     }
 }
 
+/// Whether every build stops at a function that the walk refuses, as one that audits itself does.
+static REFUSALS_ARE_ERRORS: AtomicBool = AtomicBool::new(false);
+
+/// From here on each build that this process makes stops where the walk refuses a function, and says
+/// why ([`Error::BodyRefused`]). A build that ships makes such a function the older way. That is right
+/// and only slower, so nobody would hear of it. For the test suite; nothing a user can reach calls it.
+#[doc(hidden)]
+pub fn refusals_are_errors() {
+    REFUSALS_ARE_ERRORS.store(true, Ordering::Relaxed);
+}
+
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
-/// why there is none for a function that should have one.
+/// why there is none for a function that should have one ([`refusals_are_errors`]).
 ///
 /// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
 /// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
@@ -3125,10 +3137,11 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
             made = through(None, &mut seen);
         }
     }
+    let is_an_error = given.audits || REFUSALS_ARE_ERRORS.load(Ordering::Relaxed);
     match made {
         Ok(f) => Ok(Some(f)),
         Err(why) if why == walk::TOO_LONG => Ok(None),
-        Err(why) if given.audits => Err(format!("the walk of {}: {why}", given.f.name)),
+        Err(why) if is_an_error => Err(format!("the walk of {}: {why}", given.f.name)),
         Err(_) => Ok(None),
     }
 }

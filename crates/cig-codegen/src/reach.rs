@@ -16,12 +16,12 @@
 //! a module that the program imports) and may name one that never comes.
 //!
 //! **A list and a map go by the place in the code that makes them.** All that one
-//! literal makes are one to this, with items or fields of their own. Where more than
-//! [`RECORDS`] such places come together, or one is from elsewhere, all lists are one
-//! list there, and all maps one map. So it often knows the one literal that made what
-//! a field instruction looks into ([`Reach::record`]). A map keeps the keys its literal
-//! gives it as long as nobody adds one or takes one away, and then its fields lie at
-//! distances that the code can say.
+//! literal makes are one to this, with items or fields of their own. Where maps of more
+//! than [`RECORDS`] shapes come together, or lists from more places than that, or one is
+//! from elsewhere, all lists are one list there, and all maps one map. So it often knows
+//! the one literal that made what a field instruction looks into ([`Reach::record`]), or
+//! several with the same keys. A map keeps the keys its literal gives it as long as nobody
+//! adds one or takes one away, and then its fields lie at distances that the code can say.
 //!
 //! A place is what an instruction leaves in a register, what is stored under a
 //! name, the items of the lists, a parameter, or what a function returns. What a
@@ -580,8 +580,8 @@ enum Goes {
     AnyList,
 }
 
-/// How many literals a place may hold the maps of before it says nothing of any, and
-/// of how many places the lists.
+/// Of how many shapes the maps in a place may be before it says nothing of any, and from how many
+/// places the lists. Literals with the same keys make maps of one shape, and there may be [`MOST`].
 const RECORDS: usize = 4;
 
 /// What is done with the list or the map that is in a place: roads, once it's known
@@ -745,6 +745,8 @@ struct Roads<'f> {
     shared: BTreeSet<Variable>,
     /// The map literals, by their numbers.
     literals: Vec<Literal>,
+    /// For each of them the first one with the same keys: their maps have one shape.
+    shapes: Vec<u32>,
     /// What each field instruction looks into, by its function and pc, with the name.
     objects: Vec<((u32, u32), Place, &'f str)>,
     /// Where maps are that lose a key, or get one that the code doesn't name, and where
@@ -1067,6 +1069,7 @@ impl<'f> Roads<'f> {
             starts: BTreeMap::new(),
             shared: BTreeSet::new(),
             literals: Vec::new(),
+            shapes: Vec::new(),
             objects: Vec::new(),
             other_keys: Vec::new(),
             by_a_key: BTreeSet::new(),
@@ -1942,6 +1945,10 @@ impl<'f> Roads<'f> {
 
     /// Let every function, and every kind, go where the roads lead.
     fn go(&mut self) {
+        let mut first: BTreeMap<&[String], u32> = BTreeMap::new();
+        let all = (0u32..).zip(&self.literals);
+        let shapes = all.map(|(n, (_, keys, _))| *first.entry(keys).or_insert(n));
+        self.shapes = shapes.collect();
         let mut on_their_way: Vec<(Place, Goes)> = Vec::new();
         for func in (0..self.parts.len() as u32).rev() {
             let made = self.made + func as usize;
@@ -2110,12 +2117,14 @@ impl<'f> Roads<'f> {
                 return is_new.then_some(goes);
             }
             Goes::Record(n) => {
-                return one_more(
-                    &mut held.records,
-                    &mut held.any_map,
-                    n,
-                    (goes, Goes::AnyMap),
-                )
+                let at = held.records.binary_search(&n).err();
+                let at = at.filter(|_| !held.any_map)?;
+                if held.records.len() < MOST && has_room(&self.shapes, &held.records, n) {
+                    held.records.insert(at, n);
+                    return Some(goes);
+                }
+                held.any_map = true;
+                return Some(Goes::AnyMap);
             }
             Goes::List(n) => {
                 return one_more(
@@ -2140,6 +2149,25 @@ impl<'f> Roads<'f> {
         held.many = true;
         Some(Goes::Many)
     }
+}
+
+/// Whether the literals `all`, and the one with the number `n` as well, make maps of no more than
+/// [`RECORDS`] shapes.
+fn has_room(shapes: &[u32], all: &[u32], n: u32) -> bool {
+    let mut seen = [u32::MAX; RECORDS];
+    let mut count = 0;
+    for one in all.iter().chain([&n]) {
+        let shape = shapes.get(*one as usize).copied().unwrap_or(*one);
+        if seen[..count].contains(&shape) {
+            continue;
+        }
+        let Some(next) = seen.get_mut(count) else {
+            return false;
+        };
+        *next = shape;
+        count += 1;
+    }
+    true
 }
 
 /// Number `n` joins those of a place, which says nothing of any once it has too many.
@@ -2633,6 +2661,24 @@ mod tests {
                 &["n: n", "n: n"],
             ),
         ]);
+    }
+
+    /// Five bodies that are written one below the other have one shape. A place may hold the maps
+    /// of as many such literals as there are functions that it may hold.
+    #[test]
+    fn literals_with_the_same_keys_count_as_one() {
+        for (n, field) in [(5, "b: a b"), (MOST, "b: a b"), (MOST + 1, "b: ?")] {
+            let all: String = (0..n).map(|k| format!("f({{a: {k}, b: 2}})\n")).collect();
+            let src = format!("pull f(x) {{\n  snuff x.b\n}}\n{all}");
+            assert_eq!(looks_into(&src), [field], "{n} of them");
+        }
+        // Each shape twice, and a map beside them that nobody hands to `f`.
+        for (n, kinds) in [(RECORDS, "i"), (RECORDS + 1, "it")] {
+            let two = |k: usize| format!("f({{b: 1, c{k}: 1}})\nf({{b: 2, c{k}: 1}})\n");
+            let all: String = (0..n).map(two).collect();
+            let calls = format!("stick other = {{b: \"a\"}}\n{all}");
+            each_gives(&[("snuff x.b", &calls, kinds)]);
+        }
     }
 
     #[test]
