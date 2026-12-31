@@ -28,6 +28,8 @@ use std::ops::Range;
 use super::early::early;
 use super::fold::{Constant, Folded};
 use super::live::Live;
+use super::one::one;
+use super::turns::at_their_ends;
 use super::ways::Ways;
 use crate::ir::{value, Block, End, Function, IntOp, Op, Said, Step, Type, Value};
 
@@ -123,37 +125,63 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         ways,
         ..
     } = this;
+    let there =
+        |block: &Block| ways.passes(ways.order[0], *block) && !steps[block.index()].is_empty();
+    let mut filled: Vec<Block> = f.filled().filter(there).collect();
+    // What a block takes is a variable's. The steps are numbered anew by this, so from here on
+    // what a block does is asked of `steps` alone.
+    let taken = super::taken::taken(&mut f, &ways, &mut steps);
+    let turned = at_their_ends(&mut f, &ways, &mut steps, &mut types, &mut filled);
+    let ways = match turned {
+        0 => ways,
+        _ => Ways::from(steps.len(), ways.order[0], |block, way| {
+            if let Some((Step::End(end), _)) = steps[block.index()].last() {
+                end.each_way(way);
+            }
+        }),
+    };
     let after: Vec<Block> = ways.order.iter().rev().copied().collect();
     // Of the steps that are left: one that is left out asks for nothing, and
     // writes nothing either.
-    let live = Live::of(
-        &f,
-        &after,
-        |block, way| f.each_way(block, way),
-        |block, step| steps[block.index()].iter().rev().for_each(|s| step(&s.0)),
-    );
-    let early = early(&f, &ways, live, &mut steps, &mut types);
+    let live_in = |f: &Function, steps: &[Vec<Said>]| {
+        let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
+            if let Some((Step::End(end), _)) = steps[block.index()].last() {
+                end.each_way(way);
+            }
+        };
+        Live::of(f, &after, each_way, |block, step| {
+            steps[block.index()].iter().rev().for_each(|s| step(&s.0));
+        })
+    };
+    let mut live = live_in(&f, &steps);
+    let is_cold = |block: Block| f.is_cold(block);
+    let copies = one(&ways, is_cold, f.variables(), &live, &mut steps);
+    if copies > 0 {
+        live = live_in(&f, &steps);
+    }
+    let had = steps.len();
+    let early = early(&f, &ways, &constants, live, &mut steps, &mut types);
+    filled.extend((f.blocks()..steps.len()).map(|_| f.add_block(true)));
     constants.resize(types.len(), None);
-    let filled: Vec<Block> = f.filled().collect();
     for ty in &types[f.values()..] {
         f.add_value(*ty);
     }
-    let there =
-        |block: &Block| ways.passes(ways.order[0], *block) && !steps[block.index()].is_empty();
-    let filled: Vec<Block> = filled.into_iter().filter(there).collect();
-    // Last, since it numbers the steps anew: what a block takes is a
-    // variable's.
-    let taken = super::taken::taken(&mut f, &ways, &mut steps);
     let blocks = filled
         .into_iter()
         .map(|block| (block, std::mem::take(&mut steps[block.index()])));
     f.fill_anew(blocks.collect());
+    let ways = match f.blocks() == had {
+        true => ways,
+        false => Ways::of(&f),
+    };
     Folded {
         f,
         constants,
         ways,
         early,
         taken,
+        copies,
+        turned,
     }
 }
 

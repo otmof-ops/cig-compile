@@ -120,6 +120,9 @@ pub(super) const MACHINE: Machine = Machine {
 /// The least a stack has behind its end that nothing may touch.
 const PAGE: i32 = 4096;
 
+/// Within how many steps the way that runs asks for something soon.
+const SOON: u32 = 16;
+
 /// What one instruction needs for itself.
 const SPARE: Reg = Reg::R11;
 const SPARE_FLOAT: Xmm = Xmm(15);
@@ -909,10 +912,6 @@ impl Making<'_> {
         }
     }
 
-    fn holds_variable(&self, r: Any) -> bool {
-        self.state.words.iter().any(|word| word.r == r) || self.is_kept(r)
-    }
-
     /// Whether the register is a variable's for the whole region.
     fn is_kept(&self, r: Any) -> bool {
         self.own_of[self.region] >> r & 1 != 0
@@ -927,20 +926,34 @@ impl Making<'_> {
     }
 
     /// Whether nobody needs what `v` is after this use, and the register it
-    /// is in has nothing else.
+    /// is in has nothing else that anybody asks for.
     fn is_last(&self, v: Value) -> bool {
         let Some(n) = self.entry(v) else {
             return false;
         };
-        match self.state.values[n].at {
-            At::Register(r) => {
-                self.left(v) == 1
-                    && self.state.count[r as usize] == 1
-                    && !self.held(r)
-                    && !self.holds_variable(r)
-            }
-            _ => false,
-        }
+        // A value in it, or a variable's word that this value is.
+        let (r, values) = match self.state.values[n].at {
+            At::Register(r) => (r, 1),
+            At::Variable(var) => match self.word(var) {
+                Some(word) => (word.r, 0),
+                None => return false,
+            },
+            At::Home => return false,
+        };
+        let is_asked = |word: &Word| {
+            let is = |e: &Entry| e.at == At::Variable(word.var) && e.v != v;
+            let by = self
+                .state
+                .values
+                .iter()
+                .any(|e| is(e) && self.left(e.v) > 0);
+            word.r == r && (by || self.is_read_on(word.var))
+        };
+        self.left(v) == 1
+            && self.state.count[r as usize] == values
+            && !self.held(r)
+            && !self.is_kept(r)
+            && !self.state.words.iter().any(is_asked)
     }
 
     /// One use of `v` is done.
@@ -969,6 +982,14 @@ impl Making<'_> {
                 let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
                 self.known.is_live(block, var) || self.state.values.iter().any(is)
             }
+        }
+    }
+
+    /// Whether anybody reads the variable from here on.
+    fn is_read_on(&self, var: Variable) -> bool {
+        match self.ahead {
+            Ahead::Rest(block, after) => self.is_read_after(after, block, var),
+            Ahead::Start(block) => self.known.is_live(block, var),
         }
     }
 
@@ -1234,8 +1255,10 @@ impl Making<'_> {
     }
 
     /// The register for what the one instruction that is left makes: it reads
-    /// all it reads before it writes.
+    /// all it reads before it writes, so that may be one that it reads, if
+    /// nobody asks for what is in there any more.
     fn target(&mut self) -> Result<Reg, Defect> {
+        self.held = 0;
         match self.wanted.take_if(|r| *r < 16) {
             Some(r) => {
                 self.hold(r);
@@ -1246,6 +1269,7 @@ impl Making<'_> {
     }
 
     fn target_xmm(&mut self) -> Result<Xmm, Defect> {
+        self.held = 0;
         match self.wanted.take_if(|r| *r >= 16) {
             Some(r) => {
                 self.hold(r);
@@ -1379,6 +1403,21 @@ impl Making<'_> {
         }
     }
 
+    /// Whether the way that runs asks for `v` once more here and never again. A cold block may:
+    /// it loads what it wants.
+    fn is_done_with(&mut self, v: Value) -> bool {
+        match (self.left(v), self.here[v.index()]) {
+            (1, _) => true,
+            (2, 1) if self.runs() => {
+                let later = self
+                    .later
+                    .get_or_insert_with(|| Later::of(self.f, &self.known));
+                later.of_value(v, self.made) == NEVER
+            }
+            _ => false,
+        }
+    }
+
     /// `v` as the second of two: where it is, if an instruction can take it
     /// from there and nobody asks for it again soon.
     fn operand(&mut self, v: Value) -> Result<Place, Defect> {
@@ -1388,10 +1427,22 @@ impl Making<'_> {
                 Ok(Place::Reg(SPARE))
             }
             Place::Int(n) => Ok(Place::Int(n)),
-            Place::Mem(at) if self.left(v) == 1 => Ok(Place::Mem(at)),
+            Place::Mem(at) if self.is_done_with(v) => Ok(Place::Mem(at)),
             _ if self.f.type_of(v) == Type::F64 => self.xmm(v).map(Place::Xmm),
             _ => self.reg(v).map(Place::Reg),
         }
+    }
+
+    /// The register is written over, and nobody asks for the variables whose
+    /// words it has.
+    fn let_words_go(&mut self, r: Any) {
+        #[cfg(test)]
+        for word in self.state.words.iter().filter(|word| word.r == r) {
+            if word.behind {
+                self.state.lost.push(word.var);
+            }
+        }
+        self.state.words.retain(|word| word.r != r);
     }
 
     /// A register that has what `v` is, and may be written to.
@@ -1405,6 +1456,7 @@ impl Making<'_> {
             return Ok(Reg(r));
         }
         if let (Place::Reg(r), true) = (from, self.is_last(v)) {
+            self.let_words_go(r.0);
             self.used(v);
             self.hold(r.0);
             return Ok(r);
@@ -1428,6 +1480,7 @@ impl Making<'_> {
             return Ok(Xmm(r - 16));
         }
         if let (Place::Xmm(x), true) = (from, self.is_last(v)) {
+            self.let_words_go(any(x));
             self.used(v);
             self.hold(any(x));
             return Ok(x);
@@ -1756,6 +1809,7 @@ impl Making<'_> {
         if self.known.from[to.index()] == Some(block) {
             return To::Block(to);
         }
+        self.forget(to);
         #[cfg(test)]
         self.can_meet(to);
         let late = |word: &Word| word.behind && self.known.is_live(to, word.var);
@@ -1786,6 +1840,7 @@ impl Making<'_> {
         self.can_meet(to);
         if self.known.rejoined[to.index()] {
             self.cross(to)?;
+            self.forget(to);
             return self.meet(to);
         }
         let there = self.regions.of[to.index()];
@@ -1803,6 +1858,59 @@ impl Making<'_> {
         self.cross(to)?;
         self.give_back_to(level);
         Ok(())
+    }
+
+    /// What a block that is rejoined was to find in a register, and what this way
+    /// has only at home, is not loaded here for whoever comes behind: he may never
+    /// ask, or lose it first. If the block is not made yet, it begins without.
+    fn forget(&mut self, to: Block) {
+        let runs = |block: Block| !self.f.is_cold(block);
+        let is_ahead = self.there[to.index()].is_some() && self.known.rejoined[to.index()];
+        if !is_ahead || !runs(to) || !runs(self.known.order[self.now]) {
+            return;
+        }
+        let Some(mut fixed) = self.fixed[to.index()].take() else {
+            return;
+        };
+        let later = self
+            .later
+            .get_or_insert_with(|| Later::of(self.f, &self.known));
+        let kept = &self.regions.all[self.region];
+        let words = &self.state.words;
+        let mut went = false;
+        fixed.words.retain(|word| {
+            let is_here =
+                words.iter().any(|x| x.var == word.var) || kept.register(word.var).is_some();
+            let stays = word.behind || is_here || later.variable_in(word.var, to) <= SOON;
+            went |= !stays;
+            stays
+        });
+        let mut n = 0;
+        while n < fixed.values.len() {
+            let entry = fixed.values[n];
+            n += 1;
+            let At::Register(r) = entry.at else {
+                continue;
+            };
+            let is_far = self.homes[entry.v.index()] != 0;
+            let here = self.state.values.iter().find(|e| e.v == entry.v);
+            let is_home = here.is_none_or(|e| e.at == At::Home);
+            if !is_home || !is_far && entry.home == 0 || later.value_in(entry.v, to) <= SOON {
+                continue;
+            }
+            went = true;
+            fixed.count[r as usize] -= 1;
+            if entry.home != 0 {
+                fixed.values[n - 1].at = At::Home;
+            } else {
+                n -= 1;
+                fixed.values.remove(n);
+            }
+        }
+        if let Some((there, _)) = self.there[to.index()].as_mut().filter(|_| went) {
+            there.clone_from(&fixed);
+        }
+        self.fixed[to.index()] = Some(fixed);
     }
 
     /// Say where a block that is rejoined finds what it needs: where it is
@@ -1878,6 +1986,8 @@ impl Making<'_> {
                         )));
                     }
                 }
+                // Its own home has it all along.
+                At::Home if self.homes[v.index()] != 0 => continue,
                 At::Home if everywhere => {}
                 // No other way knows of a home that was nobody's when it got
                 // it, or it has the same there: each brings it home.
@@ -2458,10 +2568,18 @@ impl Making<'_> {
         let from = match self.place(v)? {
             Place::Mem(_) if self.f.type_of(v) == Type::F64 => Place::Xmm(self.xmm(v)?),
             Place::Mem(_) => Place::Reg(self.reg(v)?),
+            Place::Int(n) => match self.is_soon(var) {
+                Some(r) => {
+                    self.constant(r, n);
+                    Place::Reg(r)
+                }
+                None => Place::Int(n),
+            },
             from => from,
         };
         // The register has it, for as long as that is not another variable's
-        // own, which may be written to. A constant has none, and goes home.
+        // own, which may be written to. A constant that nobody asks for soon
+        // has none, and goes home.
         let r = match from {
             Place::Reg(r) => Some(r.0),
             Place::Xmm(x) => Some(any(x)),
@@ -2476,6 +2594,33 @@ impl Making<'_> {
         }
         self.used(v);
         Ok(())
+    }
+
+    /// A register that has nothing, for a constant that is written to the
+    /// variable, if the way that runs asks for that soon: the one that a
+    /// block ahead finds the variable in, or any.
+    fn is_soon(&mut self, var: Variable) -> Option<Reg> {
+        let Ahead::Rest(block, _) = self.ahead else {
+            return None;
+        };
+        if !self.runs() || self.f.variables()[var.index()] == Type::F64 {
+            return None;
+        }
+        let later = self
+            .later
+            .get_or_insert_with(|| Later::of(self.f, &self.known));
+        if later.of_variable(var, self.made).saturating_sub(self.made) > SOON {
+            return None;
+        }
+        let (values, words) = self.full_ones();
+        let open = self.free_ones(false) & !self.held & !values & !words;
+        let mut there = None;
+        self.known.each_way(self.f, block, |to| {
+            let fixed = self.fixed[to.index()].as_ref();
+            let its = fixed.and_then(|fixed| fixed.words.iter().find(|word| word.var == var));
+            there = there.or(its.map(|word| word.r).filter(|r| open >> r & 1 != 0));
+        });
+        there.or(first_of(open)).map(Reg)
     }
 
     // ----- questions ---------------------------------------------------------------
@@ -2605,7 +2750,7 @@ impl Making<'_> {
     /// asks for it again soon.
     fn float_operand(&mut self, v: Value) -> Result<Place, Defect> {
         match self.place(v)? {
-            Place::Mem(at) if self.left(v) == 1 => Ok(Place::Mem(at)),
+            Place::Mem(at) if self.is_done_with(v) => Ok(Place::Mem(at)),
             _ => self.xmm(v).map(Place::Xmm),
         }
     }
@@ -2654,14 +2799,19 @@ impl Making<'_> {
         Ok(())
     }
 
-    /// Which of two goes first, where it does not matter to the result: one
-    /// that is lost anyway, and a constant last.
+    /// Which of two goes first, where it does not matter to the result: the one that lies where
+    /// the result is wanted, one that is lost anyway, and a constant last.
     fn in_order(&self, x: Value, y: Value) -> (Value, Value) {
+        let is_there = |v: Value| match (self.wanted, self.place(v)) {
+            (Some(to), Ok(place)) => place == register(to),
+            _ => false,
+        };
         let constant = |v: Value| matches!(self.known.same[v.index()], Some(Same::Int(_)));
         let turn = match (constant(x), constant(y)) {
             (true, false) => true,
             (false, false) if self.is_unread(x) => true,
             (false, false) if self.is_unread(y) => false,
+            (false, false) if is_there(x) || is_there(y) => is_there(y),
             (false, false) => !self.is_last(x) && self.is_last(y),
             _ => false,
         };
@@ -3338,7 +3488,12 @@ impl Making<'_> {
     /// `after` on, or behind the block.
     fn needed_after(&self, after: Option<usize>, block: Block, var: Variable) -> bool {
         let is = |e: &Entry| e.at == At::Variable(var) && self.left(e.v) > 0;
-        if self.known.steady[var.index()] || self.state.values.iter().any(is) {
+        self.state.values.iter().any(is) || self.is_read_after(after, block, var)
+    }
+
+    /// The same without the values that are its word already.
+    fn is_read_after(&self, after: Option<usize>, block: Block, var: Variable) -> bool {
+        if self.known.steady[var.index()] {
             return true;
         }
         let rest = after.map_or(0..0, |at| at..self.f.steps_of(block).end);

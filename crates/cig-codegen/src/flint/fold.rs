@@ -60,6 +60,12 @@ pub(super) struct Folded {
     /// How many values that a block took are a variable's.
     #[allow(dead_code)] // asked by a test
     pub taken: usize,
+    /// How many copies of a variable went.
+    #[allow(dead_code)] // asked by a test
+    pub copies: usize,
+    /// How many loops ask at the end of a turn.
+    #[allow(dead_code)] // asked by a test
+    pub turned: usize,
 }
 
 /// How many operations are remembered: what is asked again is asked soon.
@@ -194,6 +200,8 @@ fn known(f: Function, zero: Option<Value>) -> (Folded, Vec<bool>, bool) {
         ways: this.ways,
         early: 0,
         taken: 0,
+        copies: 0,
+        turned: 0,
     };
     (folded, this.idle, this.turned)
 }
@@ -607,7 +615,8 @@ mod tests {
     /// what each of them looks for.
     #[test]
     fn random_functions_have_something_for_each_pass() {
-        let (mut early, mut parts, mut before, mut after) = (0, 0, 0, 0);
+        let (mut early, mut copies, mut turned, mut parts) = (0, 0, 0, 0);
+        let (mut before, mut after) = (0, 0);
         let (mut taken, mut takes) = (0, 0);
         let (mut slots, mut left) = (0, 0);
         let stores = |f: &Function| {
@@ -617,6 +626,8 @@ mod tests {
         for f in (0..400).flat_map(random::unit) {
             let folded = folded(&f);
             early += folded.early;
+            copies += folded.copies;
+            turned += folded.turned;
             taken += folded.taken;
             // But for the first block's, nothing is taken behind them.
             let first = folded.f.filled().next();
@@ -630,13 +641,16 @@ mod tests {
             slots += stores(&f);
             left += stores(&folded.f);
         }
-        println!("{early} writes early, {parts} parts more, {before} steps are {after}");
+        println!("{early} writes early, {copies} copies less, {parts} parts more");
+        println!("{before} steps are {after}, {turned} loops ask at their end");
         println!("{slots} stores to slots are {left}");
         println!("{taken} values that a block took are variables, {takes} are not");
         assert!(taken > 200, "{taken}");
         assert_eq!(takes, 0);
         assert!(4 * left < 3 * slots, "{left} of {slots}");
-        assert!(early > 200, "{early}");
+        assert!(early > 120, "{early}");
+        assert!(copies > 100, "{copies}");
+        assert!(turned > 40, "{turned}");
         assert!(parts > 400, "{parts}");
         assert!(after < before);
     }

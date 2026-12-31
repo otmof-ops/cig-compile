@@ -243,14 +243,17 @@ fn tell(asm: &mut a64::Asm, at: usize, make: impl FnOnce(&mut a64::Asm)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::random::Random;
 
     /// Texts, and what is looked for in each. Every length up to five words, and those about
     /// the longest that is looked through, with the character nowhere, at each place, and at
     /// another one behind that; and beside it the bytes that a search is most likely to take
     /// for it.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn asked() -> Vec<(Vec<u8>, u8)> {
-        let mut random = Random::new(7);
+        let mut random = crate::ir::random::Random::new(7);
         let mut all = Vec::new();
         for len in (0..=70).chain(MOST as usize - 2..=MOST as usize + 9) {
             for byte in [0, 1, 2, b'&', b'\n', b'\\', 127] {
@@ -273,6 +276,10 @@ mod tests {
         all
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     fn place(text: &[u8], byte: u8) -> i64 {
         let at = text.iter().position(|it| *it == byte);
         match text.len() > MOST as usize {

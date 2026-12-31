@@ -229,7 +229,6 @@ impl Walk<'_> {
                     self.owned_or_nothing(b, owns, bits)
                 } else {
                     let (aside, on) = (b.create_block(), b.create_block());
-                    b.set_cold_block(aside);
                     b.ins().brif(owns, aside, on);
                     b.switch_to_block(aside);
                     one_more(b, bits);
@@ -549,8 +548,6 @@ impl Walk<'_> {
                     _ => b.ins().load(types::I8, frame, Self::slot(r) + TAG),
                 };
                 let owns = Self::owns(b, tag);
-                b.set_cold_block(has);
-                b.set_cold_block(others);
                 b.ins().brif(owns, has, on);
                 b.switch_to_block(has);
                 match known {

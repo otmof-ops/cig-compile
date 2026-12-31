@@ -5,12 +5,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A value is made where it stays, and a turn asks at its end**
+  (otmof-ops/cig-script#388; decision 0048). Two variables with a copy between them are one, a
+  variable is written behind the step that makes the value, and a loop asks at the end of a turn
+  whether there is another one. A way that does nothing but write a variable is no jump there and
+  back any more. On x86-64 a register that a way needed for something else isn't loaded again
+  for whoever comes behind it. Fifteen programs take 0.97 of their cycles and 0.93 of their
+  instructions, two tables that are multiplied 0.91 of the cycles, Bounce and List of Are We
+  Fast Yet 0.93, a way through a graph 0.94 and a table of text 0.95.
 - **An object gets its fields without the runtime** (otmof-ops/cig-script#388; decision
   0039, section 7). `o.x = v` for a field that `o` hasn't got puts the value behind the last
   one, where the place in the code has met such a map or the map was made in the same
   function. A `{}` gets room for the fields that the code behind it writes. An object of eight
   fields that are written one after the other takes a tenth of the cycles, one of three
   0.16. This needs a runtime of `cig-native`'s interface 18.
+- **A list that is full asks for room and nothing else** (otmof-ops/cig-script#388; decision
+  0036, section 9). `xs.push(v)` had the runtime do the whole instruction where there was no
+  room, and went on in its second version. A list that gets nine numbers one by one takes 0.61
+  of the cycles. This needs a runtime of `cig-native`'s interface 18.
 - **Machine code looks for one character in a text by itself** (otmof-ops/cig-script#388;
   decision 0046). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
   runtime no more, but to put a new text together, to count characters that take several

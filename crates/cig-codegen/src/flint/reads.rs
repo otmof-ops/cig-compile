@@ -9,10 +9,10 @@
 //! stands right in front of that one here, and the emitter says both at once.
 //!
 //! - **It goes past what reads and reckons, never past what writes:** a store, or a call. The
-//!   operation may be blocks further on, if there's one way there and nothing on it writes.
+//!   operation may be blocks further on, if nothing writes on any way there.
 //! - **A cold block reads again.** It mostly wants what the way that runs has just looked at:
 //!   the kind of a value that isn't the expected one, the length of a list that is too short.
-//!   Where nothing writes on the way there, such a block has a read of its own at its
+//!   Where nothing writes on any way there, such a block has a read of its own at its
 //!   beginning, and the way that runs has one user left, or none.
 //! - **The bits of a float are read as a float**, where nobody wants them as an int.
 //!
@@ -237,19 +237,12 @@ impl Reads<'_> {
         moves
     }
 
-    /// The block that is the one way into another.
-    fn before(&self, block: Block) -> Option<Block> {
-        match self.ways.into[block.index()][..] {
-            [from] => Some(from),
-            _ => None,
-        }
-    }
-
     fn writes_between(&self, from: usize, to: usize) -> bool {
         (from..to).any(|at| writes(self.f.step(at).0))
     }
 
-    /// Whether there's one way from a read to a step, and nothing on it writes.
+    /// Whether nothing writes on any way from a read to a step, and that is in no loop which the
+    /// read is not in.
     fn is_as_it_was(&self, (from, at): (Block, usize), (block, by): (Block, usize)) -> bool {
         if from == block {
             return by - at <= FAR && !self.writes_between(at + 1, by);
@@ -257,25 +250,33 @@ impl Reads<'_> {
         let begins = self.f.steps_of(block).start;
         by - begins <= FAR
             && !self.writes_between(begins, by)
-            && self.is_so_there((from, at), block)
+            && self.ways.out_of_loops(block, from) == block
+            && self.is_let_alone((from, at), block)
     }
 
-    /// Whether there's one way from a read to a block's beginning, and nothing on it writes.
-    fn is_so_there(&self, (from, at): (Block, usize), block: Block) -> bool {
-        let mut to = block;
-        for _ in 0..FAR {
-            let Some(before) = self.before(to) else {
-                return false;
-            };
-            if before == from {
-                return !self.writes_between(at + 1, self.f.steps_of(from).end);
-            }
-            if self.writes[before.index()] {
-                return false;
-            }
-            to = before;
+    /// Whether nothing writes on any way from a read to a block's beginning. Every way there
+    /// passes the read.
+    fn is_let_alone(&self, (from, at): (Block, usize), block: Block) -> bool {
+        if self.writes_between(at + 1, self.f.steps_of(from).end) {
+            return false;
         }
-        false
+        let mut ways: Vec<Block> = self.ways.into[block.index()].clone();
+        let mut n = 0;
+        while let Some(way) = ways.get(n).copied() {
+            n += 1;
+            if way == from {
+                continue;
+            }
+            if self.writes[way.index()] || n > FAR {
+                return false;
+            }
+            for next in &self.ways.into[way.index()] {
+                if !ways.contains(next) {
+                    ways.push(*next);
+                }
+            }
+        }
+        true
     }
 
     /// The cold blocks that use what is read read it again: the first ones on the ways there.
@@ -291,7 +292,7 @@ impl Reads<'_> {
                     while self.f.is_cold(self.ways.above(first)) {
                         first = self.ways.above(first);
                     }
-                    if !self.is_so_there(read.at, first) {
+                    if !self.is_let_alone(read.at, first) {
                         moves.again.truncate(had);
                         moves.instead.truncate(uses);
                         return false;
