@@ -203,7 +203,9 @@ use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Module a
 use cigscript::cig_bytecode::opcode::Op;
 use cigscript::cig_bytecode::{Operand, Verified};
 
+use crate::alone;
 use crate::backend::{Backend, Fault, For, Made};
+use crate::behind::Behind;
 use crate::calls::Smalls;
 use crate::entries::Entries;
 use crate::flow::{self, Flow};
@@ -212,7 +214,7 @@ use crate::ir::{
     types, Block, Builder, FloatCC, Func, IntCC, Sig, Signature, Slot, Type, Value, Variable,
     ADDRESS,
 };
-use crate::keeper::{self, Keeper};
+use crate::keeper;
 use crate::live::{self, Live};
 use crate::many;
 use crate::marks::{self, Marks};
@@ -244,7 +246,6 @@ const CTX_STEPS_LEFT: i32 = cig_native::layout::CONTEXT_STEPS_LEFT as i32;
 const CTX_FLAGS: i32 = cig_native::layout::CONTEXT_FLAGS as i32;
 const CTX_FRAME: i32 = cig_native::layout::CONTEXT_FRAME as i32;
 const CTX_HELPERS: i32 = cig_native::layout::CONTEXT_HELPERS as i32;
-const CTX_NEST: i32 = cig_native::layout::CONTEXT_NEST as i32;
 const CTX_WITHIN: i32 = cig_native::layout::CONTEXT_WITHIN as i32;
 const HLP_RUN: i32 = cig_native::layout::HELPERS_RUN as i32;
 const HLP_AGAIN: i32 = cig_native::layout::HELPERS_AGAIN as i32;
@@ -268,11 +269,15 @@ const HLP_NEW_LIST: i32 = cig_native::layout::HELPERS_NEW_LIST as i32;
 const HLP_LET_GO: i32 = cig_native::layout::HELPERS_LET_GO as i32;
 const HLP_REPEATED: i32 = cig_native::layout::HELPERS_REPEATED as i32;
 const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
+const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
+const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
+const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
 const SITE_SHAPE: i32 = cig_native::layout::FIELD_SHAPE as i32;
 const SITE_OFFSET: i32 = cig_native::layout::FIELD_OFFSET as i32;
+const SITE_FROM: i32 = cig_native::layout::FIELD_FROM as i32;
 const CTX_RIGHT: i32 = cig_native::layout::CONTEXT_RIGHT as i32;
 const CTX_WAYS: i32 = cig_native::layout::CONTEXT_WAYS as i32;
 /// The row of the texts of one byte, or null ([`cig_native::Context::letters`]).
@@ -288,7 +293,6 @@ const _: () = {
     assert!(CTX_FLAGS == 20);
     assert!(CTX_FRAME == 40);
     assert!(CTX_HELPERS == 48);
-    assert!(CTX_NEST == 64);
     assert!(CTX_WITHIN == 68);
     assert!(HLP_RUN == 0);
     assert!(HLP_AGAIN == 16);
@@ -310,6 +314,9 @@ const _: () = {
     assert!(HLP_LET_GO == 152);
     assert!(HLP_REPEATED == 160);
     assert!(HLP_COMPARES == 168);
+    assert!(HLP_BUILTIN == 176);
+    assert!(HLP_AT_KEY == 184);
+    assert!(HLP_MAKE_ROOM == 192);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };
@@ -620,6 +627,11 @@ pub(crate) struct Frames<'a> {
     /// planned as with no profile ([`Stands::seen`]), and the guesses its
     /// records give are compiled into that plan.
     pub declared: bool,
+    /// The code is for a run that may leave a body at any step, and then has to get back into
+    /// it (`cig run`: cig-script's decision 0017, and what its interface 18 asks): each body
+    /// has a way in at each native loop's first pc. So a loop without one is the bytecode's.
+    /// A compiled program's bodies are left on a guess, or not at all.
+    pub is_left: bool,
 }
 
 /// No function, for [`Frames`].
@@ -632,6 +644,7 @@ impl Frames<'static> {
         running: &NOBODY,
         typed: &Entries::NONE,
         declared: false,
+        is_left: false,
     };
 }
 
@@ -733,10 +746,10 @@ fn bodies_knowing(
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
-    let keeper = Keeper::new(&*back_end).map_err(Error::Keeper)?;
+    let behind = Behind::new(&*back_end).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
-        keeper: &keeper,
+        behind: &behind,
     };
     let records = Records::of(profile);
 
@@ -776,9 +789,22 @@ fn bodies_knowing(
         let func = n as u32;
         let worth_it = |rings: &[plan::Ring]| worth_it(func, rings);
         let seldom = own.called <= Called::Seldom;
-        let one = compile_one(
-            fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
-        );
+        let compile = |own: Laid| {
+            compile_one(
+                fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
+            )
+        };
+        // A function that is not made by its picture has no builtin's walk in it.
+        let walks: BTreeSet<u32> = callees.bares.walks(func).map(|(pc, _)| pc).collect();
+        let without = (!own.placed.is_disjoint(&walks)).then(|| {
+            let mut without = own.clone();
+            without.placed.retain(|pc| !walks.contains(pc));
+            without
+        });
+        let one = match (compile(own), without) {
+            (Err(NoBody::Left(why)), Some(without)) if why == splice::NO_WALK => compile(without),
+            (one, _) => one,
+        };
         Ok::<_, String>((one, seldom))
     });
 
@@ -925,7 +951,8 @@ impl<'a> Settling<'a> {
             .as_ref()
             .or(guessed.as_ref())
             .map(|often| &often.reach);
-        let mut callees = Callees::of(self.fns, self.records, self.mode, typed, reach);
+        let told = (reach, self.seen());
+        let mut callees = Callees::of(self.fns, self.records, self.mode, typed, told);
         let is_unused = |func: u32| match &often {
             Some(often) => func != 0 && !self.seen() && often.called(func) == Called::Never,
             None => false,
@@ -1025,7 +1052,7 @@ impl Settling<'_> {
         let bare = callees.entered.contains_key(&func);
         let stands = Stands {
             top,
-            runs,
+            is_left: runs || frames.is_left,
             seen,
             bare,
         };
@@ -1402,7 +1429,8 @@ pub fn body_section(
 }
 
 /// [`body_section`], with guesses compiled from `profile`
-/// ([`bodies_from`]). With no profile the section is [`body_section`]'s
+/// ([`bodies_from`]). It is for a script's runs, so each native loop has a way
+/// in, with a guess and without ([`Frames::is_left`]). With no profile the section is [`body_section`]'s
 /// own, byte for byte.
 pub fn body_section_from(
     module: &Verified<'_>,
@@ -1426,7 +1454,11 @@ pub fn body_section_as(
     profile: Option<&Profile>,
 ) -> Result<BodySection, Error> {
     let to: For = arch.into();
-    let mut made = bodies_from(module.module(), rule, to, mode, profile)?;
+    let frames = Frames {
+        is_left: true,
+        ..Frames::NONE
+    };
+    let mut made = bodies_but(module.module(), rule, to, mode, profile, frames)?;
     let report = std::mem::take(&mut made.report);
     if made.bodies.is_empty() {
         return Ok(BodySection {
@@ -1496,8 +1528,8 @@ fn captured_twice(module: &BcModule) -> BTreeSet<u32> {
 /// What the bodies of one module are compiled for, and by.
 struct Target<'a> {
     back_end: &'a dyn Backend,
-    /// What each body calls the runtime through where it seldom does.
-    keeper: &'a Keeper,
+    /// The functions that a body may call by their names.
+    behind: &'a Behind,
 }
 
 /// One compiled body's bytes and what is known of them.
@@ -1534,6 +1566,7 @@ pub(crate) type Worth<'a> = &'a (dyn Fn(u32, &[plan::Ring]) -> bool + Sync);
 /// What one function is built from, before anything is emitted: its
 /// decoded instructions, what the profile's marks took, the types the
 /// body is compiled from and the plan made from them.
+#[derive(Clone)]
 struct Laid {
     code: Vec<Option<DecodedInstr>>,
     /// The records and registers the marks left ([`marks::narrowed`]).
@@ -1544,7 +1577,7 @@ struct Laid {
     /// A register is held on a guess.
     guessing: bool,
     /// The plan, with a resume point at each native loop's first pc
-    /// where a guess is held or a frame is waiting ([`Frames::running`]).
+    /// where a guess is held or a run gets back into it ([`Stands::is_left`]).
     /// No resume point: nothing of the function is worth machine code.
     plan: Plan,
     /// The pcs of the machine code that runs alone: an inline form, for
@@ -1587,6 +1620,8 @@ struct Callees<'m> {
     captures: Vec<u32>,
     /// Which functions only raise ([`only_raises`]).
     raise: Vec<bool>,
+    /// Which loops of each may walk a list itself.
+    walks: crate::walked::Walks,
 }
 
 /// Whether nothing comes back from a call of `f`: no `ret` is in it, nor a tail call. (A
@@ -1597,13 +1632,36 @@ fn only_raises(f: &BcFunction) -> bool {
     !f.instrs.iter().any(|i| comes_back(i.op()))
 }
 
+/// The functions that each call through a value goes to and that can be written there, by the
+/// function it is in and its pc there. A profile of runs (`is_seen`) has them in its records,
+/// and a call with none never came. With no such profile it's the one that the program says.
+/// In front of a function in place stands a question, so neither has to be right.
+pub(crate) fn bares<'m>(
+    functions: &[&'m BcFunction],
+    records: &Records,
+    reach: Option<&crate::reach::Reach>,
+    is_seen: bool,
+) -> Bares<'m> {
+    let told = reach.filter(|_| !is_seen).into_iter();
+    let told = told.flat_map(crate::reach::Reach::callees);
+    let told = told.filter(|(_, to)| to.len() == 1);
+    let mut all: BTreeMap<splice::Place, Vec<u32>> =
+        told.map(|(place, to)| (place, to.to_vec())).collect();
+    all.extend(records.callees());
+    let bares = Bares::of(functions, all.into_iter());
+    match is_seen {
+        true => bares,
+        false => bares.uncounted(),
+    }
+}
+
 impl<'m> Callees<'m> {
     fn of(
         functions: &[&'m BcFunction],
         records: &Records,
         mode: Mode,
         typed: &Entries,
-        reach: Option<&crate::reach::Reach>,
+        (reach, is_seen): (Option<&crate::reach::Reach>, bool),
     ) -> Callees<'m> {
         let mut callees = Callees {
             // The walk makes as good code of a small function that is spliced in as
@@ -1612,7 +1670,7 @@ impl<'m> Callees<'m> {
                 true => Smalls::none(functions.len()),
                 false => Smalls::of(functions, records),
             },
-            bares: Bares::of(functions, records.callees()),
+            bares: bares(functions, records, reach, is_seen),
             weights: BTreeMap::new(),
             entered: BTreeMap::new(),
             functions: functions.len() as u32,
@@ -1622,6 +1680,7 @@ impl<'m> Callees<'m> {
             own: BTreeSet::new(),
             captures: functions.iter().map(|f| f.upvalues.len() as u32).collect(),
             raise: functions.iter().map(|f| only_raises(f)).collect(),
+            walks: crate::walked::Walks::of(functions),
         };
         // The checked build leaves every call to the VM, so that the tests run
         // both ways of making one.
@@ -1631,6 +1690,9 @@ impl<'m> Callees<'m> {
         callees.typed = typed.clone();
         let seen = |func, pc| records.sites(func).receiver(pc).map(walk::kinds_in);
         callees.own = reach.map_or(BTreeSet::new(), |reach| reach.own(seen));
+        for (func, _) in &callees.own {
+            callees.bares.is_known_to_call(*func);
+        }
         let entered = (0u32..).zip(functions);
         let entered = entered.filter_map(|(func, f)| Some((func, Entered::of(func, f)?)));
         callees.entered = entered.collect();
@@ -1677,6 +1739,7 @@ impl<'m> Callees<'m> {
         flow: Flow,
     ) -> Flow {
         let mut flow = self.smalls.known_to(f, flow);
+        flow.begins = self.walks.of_function(func);
         let raises = |func: &u32| self.raise.get(*func as usize) == Some(&true);
         let callees = (0u32..).zip(&f.callees);
         flow.raises = callees
@@ -1697,6 +1760,11 @@ impl<'m> Callees<'m> {
                 Some((pc, Weight::of_one_of(weights)?))
             });
             flow.through = through.collect();
+            let walks = self.bares.walks(func).filter_map(|(pc, of)| {
+                let weight = self.weights.get(&of).filter(|_| of != func)?;
+                Some((pc, weight.walked()))
+            });
+            flow.walks = walks.collect();
         }
         flow
     }
@@ -1772,7 +1840,7 @@ impl<'m> Callees<'m> {
     fn known_of(&self, func: u32, records: &Records) -> (Sites, BTreeSet<u32>) {
         let sites = records.sites(func);
         let marks = records.marks(func);
-        // It has no loop: a closed point's region is all that follows it.
+        // A closed point's region is taken to be all that follows it.
         let closed = marks.closed.iter().min().copied();
         let barred = |pc: u32| closed.is_some_and(|closed| pc >= closed);
         (sites.without(barred), marks.left)
@@ -1784,10 +1852,24 @@ impl Laid {
     /// the calls in it that the plan has as machine code written in place.
     /// `None` where it has none.
     fn in_place(&self, callees: &Callees, flow: &Flow, func: u32) -> Option<Spliced> {
-        if flow.bare.is_empty() && flow.through.is_empty() {
+        let itself = match callees.bares.has_a_short_way(func) {
+            true => self.calls_of_itself(callees, func),
+            false => BTreeSet::new(),
+        };
+        let none = flow.bare.is_empty() && flow.through.is_empty() && flow.walks.is_empty();
+        if none && itself.is_empty() {
             return None;
         }
-        splice::splice(&callees.bares, func, &self.placed)
+        splice::splice(&callees.bares, func, &self.placed, &itself)
+    }
+
+    /// The calls of the function, which is function `func`, by itself that the plan has as
+    /// machine code, by their pcs.
+    fn calls_of_itself(&self, callees: &Callees, func: u32) -> BTreeSet<u32> {
+        let calls = self.code.iter().flatten();
+        let calls = calls.filter(|d| d.op == Op::CALLF && callees.bares.is_of_itself(func, d));
+        let calls = calls.filter(|d| self.plan.how(d.pc) == How::Native);
+        calls.map(|d| d.pc).collect()
     }
 }
 
@@ -1796,8 +1878,10 @@ impl Laid {
 struct Stands {
     /// It is the module's top level, which runs once.
     top: bool,
-    /// It has a frame now ([`Frames::running`]).
-    runs: bool,
+    /// A run gets back into its body wherever that was left: it has a frame now
+    /// ([`Frames::running`]), or may have one in a run that leaves bodies
+    /// ([`Frames::is_left`]).
+    is_left: bool,
     /// A profile of such runs was kept: one that runs recorded, which has
     /// a record wherever a run came. A profile of declared types is not
     /// one ([`Frames::declared`]).
@@ -1877,9 +1961,9 @@ impl Looked {
         )
         .without_resumes(|pc| self.known.narrowed.interp(pc));
         // A body that holds a guess gets a resume point at each native
-        // loop's first pc, and so does one that a frame is waiting for.
-        match (self.known.guessing || self.stands.runs) && !plan.resumes.is_empty() {
-            true => plan.with_loop_resumes(flow),
+        // loop's first pc, and so does one that a run gets back into.
+        match (self.known.guessing || self.stands.is_left) && !plan.resumes.is_empty() {
+            true => plan.with_loop_resumes(flow, |_| true),
             false => plan,
         }
     }
@@ -1949,6 +2033,9 @@ fn lay_out(
 /// The ones of the calls are machine code, whatever each is weighed at by
 /// itself: a call in the middle of one would leave the body in it. What has no
 /// form there is the interpreter's, one stretch each.
+///
+/// A call from inside of one through a value only the walk makes (`walks`): the other
+/// way nobody sees to it that the runtime finds the function of that one's frame.
 #[allow(clippy::too_many_arguments)]
 fn lay_out_in_place(
     one: &Spliced,
@@ -1957,7 +2044,7 @@ fn lay_out_in_place(
     func: u32,
     callees: &Callees,
     records: &Records,
-    mode: Mode,
+    (mode, walks): (Mode, bool),
 ) -> Result<Laid, String> {
     let f = &one.f;
     let (_, code) = decode_table(&f.instrs).map_err(|e| format!("{e:?}"))?;
@@ -1976,11 +2063,13 @@ fn lay_out_in_place(
         let is_made_there = || {
             let reads = matches!(class, Class::Called(By::Method)) || one.read(*pc).is_empty();
             let is_whole = !one.at(*pc).added && reads;
-            is_whole && one.framed(*pc).is_empty() && one.around(*pc).is_some()
+            let by_whom = walks || !one.is_in_one_of_a_value(*pc);
+            is_whole && one.framed(*pc).is_empty() && by_whom
         };
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
             _ => planned,
@@ -1995,7 +2084,10 @@ fn lay_out_in_place(
     let end = f.instrs.len() as u32;
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
-    let mut plan = Plan::of(flow, &code, how, resumes, cuts, end).with_loop_resumes(flow);
+    let plan = Plan::of(flow, &code, how, resumes, cuts, end);
+    let plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
+    // And there is none between two calls that a builtin makes.
+    let mut plan = plan.without_resumes(|pc| one.is_sealed(pc));
     plan.rings.clone_from(&own.plan.rings);
     Ok(known.laid(code, &class, plan, own.seen, own.called))
 }
@@ -2126,6 +2218,7 @@ fn classes(
                 Op::CALLF if flow.entered.contains_key(&d.c) => Class::Called(By::Index),
                 Op::CALL if flow.functions != 0 => Class::Called(By::Value),
                 Op::CALL => Class::Call,
+                Op::CALLM => class_of_others(f, flow, types, d),
                 _ => Class::CallIndex,
             };
         }
@@ -2148,6 +2241,13 @@ fn classes(
                 Some(_) => guess::told(d, sites),
                 None => guess::told(d, sites).or_else(|| Some(written.get(&d.pc)?.told)),
             };
+            // A record says that both are texts, and the program that one is a single byte.
+            let of_a_byte = written.get(&d.pc).map(|written| written.told);
+            let of_a_byte = of_a_byte.filter(|told| *told == plan::Told::StrByte);
+            let told = told.map(|told| match told {
+                plan::Told::StrOrd => of_a_byte.unwrap_or(told),
+                _ => told,
+            });
             if let Some(told) = told {
                 c = Class::Told(told);
             }
@@ -2254,11 +2354,14 @@ fn compile_one(
     // What the function's own instructions prove of its registers, where it
     // is compiled with others.
     let own_types = one.is_some().then(|| own.types.clone());
-    let is_quiet = flow.quiet.is_some();
+    let keeps_records = flow.keeps_records();
+    let its = (f, flow);
+    let mut own = Some(own);
     let (f, flow, laid) = match &one {
-        None => (f, flow, own),
+        None => (f, flow, own.take().ok_or("it is laid out")?),
         Some(one) => {
-            let calls = one.calls.iter().filter(|call| call.placed.within == 0);
+            let is_whole = |call: &&splice::Call| call.placed.within == 0 && !call.is_short;
+            let calls = one.calls.iter().filter(is_whole);
             in_place.extend(calls.map(|call| call.placed.pc));
             in_place.sort_unstable();
             let mut flow = callees.smalls.known_to(&one.f, flow::flow(&one.f)?);
@@ -2271,12 +2374,30 @@ fn compile_one(
                 let own = one.instructions().filter(is_own);
                 flow.own = own.map(|(pc, _)| pc).collect();
             }
+            let begins = one.instructions().filter_map(|(pc, at)| {
+                let own = (one.function_at(pc, func), at.pc);
+                let mut through = callees.walks.at(own)?.to_vec();
+                if let Some(call) = at.within.checked_sub(1) {
+                    let first = one.first(call as usize)?;
+                    let bare = callees.bares.at(own.0)?;
+                    through.retain(|to| bare.reads_from(at.pc, to.register));
+                    for to in &mut through {
+                        // An argument that it was lent the call has where the lender has it.
+                        let own = first + to.register;
+                        let lent = one.read(pc).iter().find(|lent| lent.to == own);
+                        to.register = lent.map_or(own, |lent| lent.from);
+                    }
+                }
+                Some((pc, through))
+            });
+            flow.begins = begins.collect();
             flow.captured = one.captured().to_vec();
             // The VM asks it of the function alone, and by that the plan has said already who
             // runs a `try` (`lay_out_in_place`). So no body leaves one out that the VM waits for.
-            flow.quiet = flow.quiet.filter(|_| is_quiet);
+            flow.quiet = flow.quiet.filter(|_| !keeps_records);
             flow_of_one = flow;
-            let laid = lay_out_in_place(one, &flow_of_one, &own, func, callees, records, mode)?;
+            let (own, how) = (own.as_ref().ok_or("it is laid out")?, (mode, walks));
+            let laid = lay_out_in_place(one, &flow_of_one, own, func, callees, records, how)?;
             (&one.f, &flow_of_one, laid)
         }
     };
@@ -2301,7 +2422,31 @@ fn compile_one(
         None => live::live(f, flow),
         Some(_) => live::live_by_way(f, flow),
     };
+    // One instruction at a time there is no form for a variable that is shared: the `mov`s
+    // that read and write one are the interpreter's. And there is none for an order beside a
+    // text of the program, nor for a sum.
+    let ordered = code.iter().flatten().filter(|d| {
+        matches!(d.op, Op::LTK | Op::LEK | Op::ADDK) && texts::known_text(f, Some(d.c)).is_some()
+    });
+    let formless: BTreeSet<u32> = ordered.map(|d| d.pc).chain(flow.shares.clone()).collect();
+    let shares_none = (!formless.is_empty()).then(|| {
+        let without = Flow {
+            shares: BTreeSet::new(),
+            ..flow.clone()
+        };
+        let mut alone = alone.clone();
+        alone.retain(|pc| !formless.contains(pc));
+        let plan = plan.less(&without, &code, &formless);
+        (without, plan, alone)
+    });
     let one_by_one = || -> Result<crate::ir::Function, String> {
+        if one.as_ref().is_some_and(Spliced::has_walks) {
+            return Err(splice::NO_WALK.to_string());
+        }
+        let (flow, plan, alone) = match &shares_none {
+            None => (flow, &plan, &alone),
+            Some((flow, plan, alone)) => (flow, plan, alone),
+        };
         // The registers each loop can write with a plain store: a loop
         // counts where its first pc starts a block, which is where its
         // registers are made ready.
@@ -2354,13 +2499,13 @@ fn compile_one(
                 "register {r} is held at pc {pc}, where a push reads the frame"
             ));
         }
-        let left_out = checks_left_out(flow, &plan);
+        let left_out = checks_left_out(flow, plan);
         if let Some(pc) = left_out.iter().find(|pc| pushes.dropped.contains(pc)) {
             return Err(format!("the instruction at pc {pc} is left out twice"));
         }
-        let stores = stores_at(f, &code, &plan, &pushes, &left_out);
+        let stores = stores_at(f, &code, plan, &pushes, &left_out);
         let stores = |pc| stores(pc) || is_called(pc);
-        let unstored = unstored_in(flow, &types, &code, &plan, &live, mode, stores);
+        let unstored = unstored_in(flow, &types, &code, plan, &live, mode, stores);
 
         let mut b = Builder::new(called::body_signature(f.arity as usize));
         // `carry(ctx, stop) -> u64`.
@@ -2438,6 +2583,7 @@ fn compile_one(
             let runs_there = matches!(
                 class,
                 Class::Quick { .. }
+                    | Class::Alone { .. }
                     | Class::Made(_)
                     | Class::Repeated
                     | Class::Push
@@ -2582,7 +2728,6 @@ fn compile_one(
             func,
             written: guess::written(f, flow, &code),
             table,
-            nests: flow::has_loops(&code),
             at: called::entered_as(&mut b, params[1]),
             entered: door.is_some(),
             carry_sig,
@@ -2591,7 +2736,7 @@ fn compile_one(
             flow,
             types: &types,
             code: &code,
-            plan: &plan,
+            plan,
             sites,
             guess: None,
             guessing,
@@ -2741,13 +2886,13 @@ fn compile_one(
             None => Ok(b.finish()),
         }
     };
-    // A body calls nothing but its keeper and the runtime's functions,
-    // those through the context: anything else in it that has to be told
-    // an address is a defect.
+    // A body calls nothing but what lies behind it and the runtime's
+    // functions, those through the context: anything else in it that has to
+    // be told an address is a defect.
     let made_of = |func: &crate::ir::Function| {
         let made = target.back_end.compile_to_keep(func)?;
         let refused = made.second.clone();
-        let made = target.keeper.behind(target.back_end.arch(), made)?;
+        let made = target.behind.join(target.back_end.arch(), made)?;
         Ok::<_, String>((made, refused))
     };
     // The walk has two versions of each block, and the frame may have no room for all
@@ -2755,6 +2900,7 @@ fn compile_one(
     // refuses.
     let walk = |audits: bool| {
         let made = walked(&walk::Given {
+            seen: None,
             f,
             flow,
             code: &code,
@@ -2786,6 +2932,14 @@ fn compile_one(
         // and still by its picture.
         if made.is_none() && audits {
             made = walk(false)?;
+        }
+        // The other way some of its calls are the runtime's, and that is another plan.
+        let is_another = one
+            .as_ref()
+            .is_some_and(|one| one.has_calls_in_one_of_a_value(flow));
+        if let (None, Some(own), true) = (&made, own, is_another) {
+            let (f, flow) = its;
+            return compile_one(f, func, flow, callees, records, target, mode, own, worth);
         }
     }
     let (made, refused) = match made {
@@ -2846,6 +3000,8 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
         Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::TEST | Op::TESTN | Op::TESTSET => false,
         Op::JMP | Op::LOOP | Op::FORPREP | Op::FORLOOP | Op::STEPS => false,
         Op::GETFIELD | Op::SETFIELD | Op::GETINDEX | Op::SETINDEX | Op::GETUP => false,
+        // It takes the next item of a list, and changes none.
+        Op::ITERNEXT => false,
         Op::LISTOF | Op::MAPOF | Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::INTERP_L => false,
         Op::CALLM | Op::CALLM_L => true,
         _ => numbers::call_of(f, d).is_none() && length_of(f, d).is_none(),
@@ -2855,17 +3011,44 @@ fn may_run_others(f: &BcFunction, d: &DecodedInstr) -> bool {
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
 /// why there is none for a function that should have one.
+///
+/// Whoever walks through a loop knows at its end what a turn leaves behind in the frame, and at
+/// its head only what the ways in do. So the first walk believes that a turn leaves nothing in
+/// places that have no value of their own. If one does, another walk knows where. So does it
+/// of the loops in which a number was taken for a float, which have two versions then.
 fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String> {
     let arguments = usize::from(given.f.arity);
-    let mut b = Builder::new(called::body_signature(arguments));
-    let entry = b.create_block();
-    let params = b.take_params(entry);
-    b.switch_to_block(entry);
-    let made = walk::body(&mut b, &params, given).and_then(|()| {
+    let through = |known: Option<&walk::Seen>, seen: &mut walk::Seen| {
+        let mut b = Builder::new(called::body_signature(arguments));
+        let entry = b.create_block();
+        let params = b.take_params(entry);
+        b.switch_to_block(entry);
+        let given = walk::Given {
+            seen: known,
+            ..*given
+        };
+        walk::body(&mut b, &params, &given, seen)?;
         let f = b.finish();
         f.check().map_err(|why| why.to_string())?;
-        Ok(f)
-    });
+        Ok::<_, String>(f)
+    };
+    let is_too_long = |made: &Result<_, String>| matches!(made, Err(why) if why == walk::TOO_LONG);
+    let mut seen = walk::Seen::default();
+    let mut made = through(Some(&walk::Seen::default()), &mut seen);
+    if !seen.is_nothing() && !is_too_long(&made) {
+        // A loop that has two versions is walked otherwise than it was seen. So there's another
+        // walk, if that sees more. The last one believes nothing of all this.
+        for _ in 0..2 {
+            let known = seen.clone();
+            made = through(Some(&known), &mut seen);
+            if made.is_ok() || seen == known || is_too_long(&made) {
+                break;
+            }
+        }
+        if made.is_err() && !is_too_long(&made) {
+            made = through(None, &mut seen);
+        }
+    }
     match made {
         Ok(f) => Ok(Some(f)),
         Err(why) if why == walk::TOO_LONG => Ok(None),
@@ -3254,8 +3437,6 @@ struct Emit<'a> {
     written: BTreeMap<u32, guess::Written>,
     /// The table of the program's functions, read when the body is entered.
     table: called::Table,
-    /// The function has a loop that counts its nesting.
-    nests: bool,
     /// What the body was entered with: a resume index, or less than zero where another
     /// body called its function ([`called::entered_as`]).
     at: Value,
@@ -6346,13 +6527,6 @@ impl Emit<'_> {
                 self.filled = false;
                 b.switch_to_block(on);
                 b.def_var(self.steps, left);
-                // A function in place has no loop: its frame's nesting is 0,
-                // and the context has the function's own.
-                if self.from(pc).within == 0 {
-                    let ctx = b.use_var(self.ctx);
-                    let nest = b.ins().iconst(types::I32, i64::from(d.a));
-                    b.ins().store(nest, ctx, CTX_NEST);
-                }
                 Ok(())
             }
             Op::CALLM | Op::CALLM_L if self.calls_a_method(d) => self.method_by_itself(b, d),
@@ -7639,8 +7813,12 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// for it ([`Flow::is_nothing`]).
 /// Since then, too, a list or a map is one block, and what it is made with lies behind its
 /// head. A map without a shape says so in the word that would have it, and so does one whose
-/// values lie elsewhere.
-const _: () = assert!(cig_native::INTERFACE == 16);
+/// values lie elsewhere. From interface 17 on the runtime says where the value of a cell lies
+/// that a register carries, and loads a body that has calls in place beside one. From
+/// interface 18 on a script's run leaves a body at any step, and counts on a way in at each
+/// loop that is machine code ([`Frames::is_left`]). And a builtin that looks at nothing but
+/// its arguments needs no frame ([`crate::alone`]).
+const _: () = assert!(cig_native::INTERFACE == 18);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw
@@ -7718,6 +7896,23 @@ fn calls_a_method(f: &BcFunction, flow: &Flow, d: &DecodedInstr) -> bool {
     flow.functions != 0 && flow.method(f, d).is_some()
 }
 
+/// The register with the list whose last item `d` takes out (`xs.pop()`), in each way the
+/// lowering writes that, as [`length_of`] has it. A map may have a function of that name.
+fn popped_from(f: &BcFunction, d: &DecodedInstr) -> Option<u32> {
+    let is_pop = || match f.constants.get(d.b_u as usize) {
+        Some(Constant::Str(name)) => name == "pop",
+        _ => false,
+    };
+    match d.op {
+        Op::CALLM if d.c == 0 && is_pop() => Some(d.a),
+        Op::CALLM_L if is_pop() => match typed::operands(d, f) {
+            [Operand::Reg(r)] => Some(u32::from(*r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `d` is a method call machine code has a form for: a `push`
 /// of one value (`xs.push(v)`), which a list answers.
 fn is_push(f: &BcFunction, d: &DecodedInstr) -> bool {
@@ -7753,8 +7948,19 @@ fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
 /// gives up a body whose guesses keep failing, so a wrong estimate
 /// costs microseconds, where a guess not taken costs the loop.
 fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
+    match flow.walks.get(&d.pc) {
+        Some(weight) => Class::Placed(*weight),
+        None => class_of_others(f, flow, types, d),
+    }
+}
+
+/// [`class_of`], whatever a builtin can have in its place.
+fn class_of_others(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
     if flow.is_nothing(d) {
         return Class::Nothing;
+    }
+    if flow.only_raises(d) {
+        return Class::Exit;
     }
     // The generator's one list of opcodes first. A `callf` makes a
     // frame as a `call` does, and is left or carried as one: which
@@ -7786,7 +7992,10 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
     }
     // A register that can carry a cell is read and written through it.
     if names_a_cell(f, flow, d) {
-        return Class::Interp;
+        return match flow.shares.contains(&d.pc) {
+            true => Class::Guess(COPIED),
+            false => Class::Interp,
+        };
     }
     // Its two ways on are one (a `forprep` whose jump goes to the next
     // pc, as a range value has it), and it writes on one of them alone:
@@ -7854,7 +8063,13 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
                 Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD => ty(d.c),
                 _ => match konst(d.c) {
                     Some(t) => t,
-                    None => return Class::Interp,
+                    None => {
+                        // Beside a text only another has a sum.
+                        let is_sum = x == Ty::Any && d.op == Op::ADDK;
+                        let text = texts::known_text(f, Some(d.c)).filter(|_| is_sum);
+                        let told = text.map(|text| plan::Told::sum(d, text));
+                        return told.map_or(Class::Interp, Class::Told);
+                    }
                 },
             };
             let rem = matches!(d.op, Op::MOD | Op::MODK);
@@ -7903,9 +8118,14 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             let x = ty(d.b_u);
             let y = match d.op {
                 Op::LT | Op::LE => ty(d.c),
-                _ => match konst(d.c) {
-                    Some(t) => t,
-                    None => return Class::Interp,
+                _ => match (konst(d.c), texts::known_text(f, Some(d.c))) {
+                    (Some(t), _) => t,
+                    // Whatever has an order with a text is one, and what comes first
+                    // their bytes say.
+                    (None, Some(text)) if x == Ty::Any => {
+                        return Class::Told(plan::Told::order(text))
+                    }
+                    _ => return Class::Interp,
                 },
             };
             if no_number(x) || no_number(y) {
@@ -7964,7 +8184,7 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
         },
         // The beginning of a loop: a `mov` of a list that nobody writes to in it, and else
         // a list of what there is to visit.
-        Op::ITERPREP if flow.begins.contains(&d.pc) => Class::Guess(COPIED),
+        Op::ITERPREP if flow.begins.contains_key(&d.pc) => Class::Guess(COPIED),
         Op::ITERPREP => quick(false, false),
         // The next item of a `for` loop over a list, whatever it is.
         Op::ITERNEXT => Class::Index(COPIED),
@@ -7991,6 +8211,12 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
             Class::Made(walk::made_here(f, d).unwrap_or(0))
         }
         Op::CALLM if is_repeat(f, d) => Class::Repeated,
+        // A text in quotes, put together with no frame: that takes as long as on the bytecode.
+        Op::INTERP | Op::INTERP_L
+            if alone::call_where(f, d, |r| tag_of(ty(r)).is_some()).is_some() =>
+        {
+            quick(false, true)
+        }
         Op::NEWLIST | Op::NEWMAP | Op::INTERP | Op::CLOSURE => quick(false, false),
         Op::INTERP_L | Op::LISTOF | Op::MAPOF => quick(false, false),
         Op::APPENDLIST | Op::INSERTMAP => quick(true, false),
@@ -8007,6 +8233,9 @@ fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Cla
                 false => Class::Answer,
             }
         }
+        _ if alone::changes(f, d).is_some() => Class::Alone {
+            moves: !alone::is_quiet(f, d),
+        },
         Op::CALLB | Op::CALLB_L => match cigscript::stdlib::builtin_catalogue().get(d.b_u as usize)
         {
             Some(builtin) if !builtin.calls_back => quick(true, false),
@@ -8178,7 +8407,7 @@ mod scratch {
         let mode = Mode::Promoted;
         let stands = Stands {
             top: false,
-            runs: false,
+            is_left: false,
             seen: false,
             bare: false,
         };
@@ -8219,7 +8448,7 @@ mod scratch {
         let (sites, marks) = (Sites::default(), Marks::default());
         let stands = Stands {
             top: false,
-            runs: false,
+            is_left: false,
             seen: false,
             bare: false,
         };

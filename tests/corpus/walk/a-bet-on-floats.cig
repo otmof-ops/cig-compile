@@ -1,0 +1,51 @@
+# A number of which nobody knows whether it's an int or a float is taken for a float where it's reckoned with. Two ints go on
+# aside, and stay there until the loop ends. Each kind of number has to come out as what it is.
+pull table(n, which) {
+  stick xs = []
+  for i in 0..n {
+    if which == 0 { xs.push(i * 4 / 2) }
+    if which == 1 { xs.push(i / 3 + 0.25) }
+    if which == 2 { xs.push(i / 2) }
+    if which == 3 { xs.push((i - 5) / (i % 3 + 1)) }
+  }
+  snuff xs
+}
+pull sums(xs, ys) {
+  roll s = 0
+  for i in 0..xs.len() { s += xs[i] * ys[i] }
+  snuff s
+}
+pull most(xs) {
+  roll s = xs[0]
+  roll at = 0
+  for i in 0..xs.len() { if xs[i] - s > 1 { s = xs[i] - 1; at = i } }
+  snuff [s, at]
+}
+pull halves(xs) {
+  stick out = []
+  for x in xs { out.push([x / 2, x - x / 2, x * 2 - x, -x + 1, x % 3]) }
+  snuff out
+}
+# A loop in a loop: the inner one loses its bet in some of its runs, and the outer one goes on.
+pull nested(xs, ys) {
+  roll total = 0
+  for i in 0..3 {
+    roll part = 0
+    for j in 0..xs.len() { part += xs[j] * (ys[(i + j) % ys.len()] - i) }
+    total = part - total / 2
+  }
+  snuff total
+}
+# Ints that are too large to be floats, and a sum that is too large for an int.
+pull steps(x, by, n) { for i in 0..n { x = x + by }; snuff x }
+pull tried(f, a, b, c) { try { snuff f(a, b, c) } ashtray e { snuff e.message } }
+for turn in 0..3 {
+  for a in 0..4 {
+    stick xs = table(9, a)
+    exhale xs, most(xs), halves(xs)
+    for b in 0..4 { stick ys = table(9, b); exhale sums(xs, ys), nested(xs, ys) }
+  }
+}
+stick large = [9007199254740993 * 2 / 2, 0.5, 4611686018427387903 * 2 / 2, 9223372036854775807 / 1]
+for x in large { for by in [1, 0.5, 9007199254740993 / 1] { exhale tried(steps, x, by, 3) } }
+exhale tried(steps, 6 / 2, "a", 1), tried(steps, 7 / 2, null, 1), sums(table(200, 0), table(200, 0)), sums(table(200, 1), table(200, 2))

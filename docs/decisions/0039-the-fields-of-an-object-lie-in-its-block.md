@@ -3,7 +3,7 @@
 
 # 0039: The fields of an object lie in its block
 
-**Status:** accepted and built, 2026-12-30 (cig-script#388, S5: ideas I185 and I186).
+**Status:** accepted and built, 2026-12-30 (cig-script#388, S5: ideas I185 and I186). Section 7 since 2026-12-31.
 
 - Related: cig-script's decision 0036 (a list and a map are one block), [0025](0025-machine-code-looks-for-itself.md) (machine code looks into lists and maps by itself), [0036](0036-machine-code-fills-what-the-runtime-makes.md) (and fills new ones)
 
@@ -41,11 +41,25 @@ A list that a hot loop goes through has mostly got its items by `push`, or has m
 
 The runtime gives a new block with room for up to 32 with its items behind the head. So machine code writes the values there and reads nothing back. A list that gets more room than that at once, for a `repeat` behind it, is asked where they lie.
 
-`{}` is asked for with room for four fields, as the interpreter's own has. An object that gets up to four fields one after the other is one block then.
+`{}` is asked for with room for four fields, as the interpreter's own has, or for as many as follow it (section 7).
 
 ### 6. The offsets
 
 They are cig-native's, and the names of the old ones are gone, so that nobody takes a list's for a map's: the address of the first value lies at 16 in a list and at 32 in a map, and how many there are at 24 and at 40. A map says that in four bytes, and what follows them is the runtime's.
+
+### 7. A field that a map hasn't got goes behind its last one
+
+(Since 31 December 2026.) `o.x = v` where `o` has no `x` was the runtime's to do. It needed a frame for that, and behind it the code went on in its second version, in which the runtime does each write of a field. An object that gets eight fields one after the other took @OLD8@ cycles.
+
+**The place in the code says what becomes of the map.** Its cell has the shape that maps have with the field, how far the field lies from the first value, and the shape that they had before (cig-script's decision 0032, section 3; interface 18). A map of that older shape gets the value behind its last one, a length that is one more, and the new shape. That's asked on the way aside: whoever has the field already pays nothing for it. No value has moved, so the code goes on in its main version. The word that says the map's shape is another one now, and so it's a variable from there on. And nobody knows any longer that a key is missing.
+
+The runtime does the write where the block has no room. So it does where the code knows the same map by a second name, since the word of that one would be old. Only this way asks for that.
+
+**Of a map that was made here all keys are known,** from the `{}` or the literal on. So it's certain that a field is new, and where its value goes. It's written there at once, and nobody looks first whether it's there. One question is left: whether the cell knows what a map of this shape becomes. In a row of writes that's the shape which the one before has just given.
+
+**The block has room for what follows.** The code behind a `{}` or a literal says which fields come next: as far as the next jump, those that are written through a register that has the map. So the block is asked for with room for them, for up to 32 values. An object of eight fields was one block and then, as its values moved, two. Now it's one. The first map of a literal is the runtime's to make and has no more room than for itself. That's why a write behind a literal looks whether there is some.
+
+**Several kinds by turns.** A cell holds what its place found last. What it held before is in the table of cig-script's decision 0032, and machine code looks there before it asks the runtime. @TURNS@ A write into a map that was made here has the same kind in every turn and doesn't look there. But where a function is in place at several calls and gets its maps from them, they share its cell.
 
 ## What it gives
 
@@ -78,7 +92,8 @@ The two large ones hold less, too: at its peak Havlak has 0.85 of the 117 MB of 
 - The crate's tests run with maps that have their values in the block and elsewhere, and send one with a literal's shape and its values elsewhere to a place that the literal's maps come to.
 - `tests/corpus/walk/where-the-fields-lie.cig`: the same fields in maps that were made whole, that grew, that shrank, and that came from JSON, by turns through the same functions, and maps that move while a loop has them in hand.
 - The random functions that every pass of the back end is held to have places said by a sum, or two of them.
+- Section 7: the crate's tests (`runs/gaining.rs`) say that nobody is asked, how much room a map was made with, and who holds what is in it: for maps from elsewhere with their values in the block or not, by a second name, and made from `{}` or a literal with one to nine fields, with each of the places not knowing its shape yet. `tests/corpus/walk/a-map-gains-a-key.cig` has what a script can see of it. Random programs do the same in all orders (`DIFF_GAINING_RANDOM`). The audited build counts the keys of a map that it knows all keys of. @PLANTED@
 
 ## What would undo it
 
-Programs whose objects mostly grow past what they were made for. The runtime could give them more room to begin with, since the code says how many fields a `{}` gets.
+Programs whose objects mostly grow past what they were made for, in ways that the code behind their `{}` doesn't say.
