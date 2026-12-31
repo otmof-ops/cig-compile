@@ -1,0 +1,60 @@
+# A register that some turns write and most don't. What it had goes when it's written, and not when the next such turn
+# comes: that may be a long time, and there would be two of a large thing until then. (A build that counts its values says
+# so. Nothing here prints it.)
+
+# A window over what came last, cut in half when it's full.
+pull window(n, most) {
+  roll kept = []
+  for i in 0..n {
+    kept.push({v: i, l: [i, i]})
+    if len(kept) > most { kept = kept.slice(20) }
+  }
+  snuff [kept.len(), kept[0].v]
+}
+
+# One that is made anew now and then, on one way out of two, and read in every turn.
+pull pages(n) {
+  roll page = range(40).map(pack(x) => [x])
+  roll sum = 0
+  for i in 0..n {
+    if i % 25 == 24 {
+      page = range(40).map(pack(x) => [x, i])
+    } else if i % 60 == 59 {
+      page = page.filter(pack(row) => row[0] % 2 == 0)
+    }
+    sum += page[i % page.len()][0]
+  }
+  snuff sum
+}
+
+# The same with turns that begin the next one early, and with a loop inside.
+pull early(n) {
+  roll rows = []
+  roll made = 0
+  for i in 0..n {
+    if i % 3 != 0 { continue }
+    if rows.len() == 0 or i % 30 == 0 {
+      rows = []
+      for j in 0..40 { rows.push([j, i]) }
+      made += 1
+      continue
+    }
+    rows[i % 40][1] += 1
+  }
+  snuff [made, rows[39]]
+}
+
+# What was read out of the old one stays, though that goes.
+pull still_read(n) {
+  roll kept = range(40).map(pack(x) => [x])
+  roll last = null
+  roll s = 0
+  for i in 0..n {
+    last = kept[i % kept.len()]
+    if i % 20 == 19 { kept = range(40).map(pack(x) => [x + i]) }
+    s += last[0]
+  }
+  snuff [s, last]
+}
+
+exhale window(400, 40), pages(400), early(400), still_read(400)

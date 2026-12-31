@@ -281,6 +281,8 @@ pub fn bodies_by(
     let mut child = Command::new(cherry.cherry)
         .args(&args)
         .env_clear()
+        // What it gives up is an error, as in this process.
+        .env("CIGCOMPILE_REFUSED", "error")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

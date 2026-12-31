@@ -11,8 +11,9 @@
 //! bytecode:
 //!
 //! - it leaves as many, exactly;
-//! - it had [`LONGER`] more at a time and no more than that, but for the programs whose objects
-//!   hold themselves, which have [`Pace`].
+//! - it had [`LONGER`] more at a time and no more than that, but for two kinds of generated
+//!   programs, which have a [`Pace`]: objects that hold themselves, and straight code that writes over
+//!   one object after the other.
 //!
 //! The second says something of a program only where its bytecode has little else when it
 //! makes much: `one-large-list-*.cig` of tests/corpus/walk are made for that.
@@ -57,12 +58,18 @@ pub(super) enum Pace {
     Always,
     /// The runtime's own.
     Its,
+    /// Any other script's, of a program that writes over what its variables have, one line after the
+    /// other ([`super::held`]). All of what they had may wait for a moment.
+    Held,
 }
 
 impl Pace {
     pub(super) fn of(script: &str) -> Pace {
         if script.ends_with("walk/what-hangs-on-what-holds-itself.cig") {
             return Pace::Always;
+        }
+        if script.starts_with("held-random/") {
+            return Pace::Held;
         }
         let seed = script.strip_prefix("rings-random/");
         match seed.map(|seed| seed.ends_with(['0', '2', '4', '6', '8'])) {
@@ -77,8 +84,13 @@ impl Pace {
         match self {
             Pace::Any | Pace::Always => LONGER,
             Pace::Its => Self::waits(most),
+            Pace::Held => Self::WRITTEN_OVER,
         }
     }
+
+    /// The function of such a program has five variables, and the largest object that it writes into
+    /// one has six more values in it.
+    const WRITTEN_OVER: i64 = 5 * 7;
 
     /// What waits is at most as much as what lives, and what sixteen functions are made for, which
     /// is how long the first look takes to come (decision 0027 says why). So the bytecode's most is
@@ -92,7 +104,7 @@ impl Pace {
 }
 
 /// How many runs were held to their bytecode, by their [`Pace`].
-static HELD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static HELD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// By how many the one that was furthest above its bytecode was above it.
 static FURTHEST: AtomicI64 = AtomicI64::new(0);
@@ -166,7 +178,7 @@ pub(super) fn wrong(its: Option<Alive>, bytecode: Option<Alive>, pace: Pace) -> 
         ));
     }
     let (more, may) = (its.most - bytecode.most, pace.more(bytecode.most));
-    if pace != Pace::Its {
+    if may == LONGER {
         FURTHEST.fetch_max(more, Ordering::Relaxed);
     }
     (more > may).then(|| {
@@ -264,6 +276,13 @@ pub(super) fn knows_a_value_that_goes_too_late() {
         (said(2, 40 + waits), Pace::Its, None),
         (said(2, 41 + waits), Pace::Its, Some("at a time")),
         (said(3, 40), Pace::Its, Some("behind")),
+        (said(2, 40 + Pace::WRITTEN_OVER), Pace::Held, None),
+        (
+            said(2, 41 + Pace::WRITTEN_OVER),
+            Pace::Held,
+            Some("at a time"),
+        ),
+        (said(3, 40), Pace::Held, Some("behind")),
     ] {
         let why = wrong(its, bytecode, pace);
         let right = match (&why, is_so) {

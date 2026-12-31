@@ -78,6 +78,7 @@ walk/a-map-has-its-own-len-in-a-try	99204	99524	11
 walk/a-map-with-keys-and-fields	10456	10456	0
 walk/a-method-of-both	1698	1698	0
 walk/a-method-of-its-own	44	44	0
+walk/a-method-that-calls-itself	353	353	0
 walk/a-new-key-and-the-old-places	400	400	0
 walk/a-new-key-aside	449	449	0
 walk/a-number-in-a-field	91353	89348	0
