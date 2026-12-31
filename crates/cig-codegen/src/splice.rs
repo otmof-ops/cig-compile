@@ -43,16 +43,31 @@
 //!   any, and before the body stops where the bytecode would read it, it gets
 //!   its copy after all ([`Spliced::due`]).
 //!
+//! - **A `try` of the function's is one of the whole.** What its catch reads is
+//!   alive at each instruction in there, as in the function itself. An error ends
+//!   the body, the runtime makes the frames of the calls, and the VM runs the
+//!   catch: no way of the one function leads there.
+//!
 //! ## Which calls
 //!
 //! A frame of the function has to be its registers and nothing beside them,
 //! since the runtime makes one from the bytecode alone
-//! ([`cig_native::Placed`]): no `try`, no burn, no cell, no loop, and no closure
-//! made in it. What it captured is the closure's, which lies where the call
-//! finds it.
+//! ([`cig_native::Placed`]): no `try` that the VM keeps a record of, no burn, no cell,
+//! and no closure made in it that takes more than registers. What it captured is the
+//! closure's, which lies where the call finds it.
+//! In how many loops such a frame is the place in its code says. So a function with a
+//! loop goes in as well, if it calls nobody ([`TURNING`]). The VM enters no body in the
+//! middle of a call, so there is no way back into such a loop: when the body has left it,
+//! the function's own body goes on.
 //! It has [`MOST`] instructions at most; calls nest [`DEEP`] deep; all of them
 //! together add [`SUM`] instructions to a function; and one that calls itself
 //! goes in once.
+//!
+//! **With no profile** the program says whom a call through a value reaches, and it knows that
+//! of most of them, but nobody has counted how often one comes. So the function has [`TOLD`]
+//! instructions at most, or [`REPEATED`] where a loop makes the call ([`Bares::uncounted`]).
+//! What one in place calls goes in as well where every run of it comes to that call, and not
+//! where some do, and together these add [`NESTED`] instructions at most.
 //!
 //! **A call of itself that stays a call has the short way of its function in front of it**
 //! ([`Short`]), if that has one: `if disks == 1 { .. }`. A question asks of the arguments what
@@ -65,10 +80,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cig_native::Placed;
 use cigscript::cig_bytecode::instr::{decode_table, wide_prefix, DecodedInstr, Instr};
 use cigscript::cig_bytecode::module::{
-    Function as BcFunction, SpanBase, UpvalDesc, UpvalKind, RESERVED_U32,
+    Function as BcFunction, HandlerEntry, SpanBase, UpvalDesc, UpvalKind, RESERVED_U32,
 };
 use cigscript::cig_bytecode::opcode::{Fmt, Op, OperandKind};
-use cigscript::cig_bytecode::Operand;
+use cigscript::cig_bytecode::{Operand, Quiet};
 
 use crate::flow;
 use crate::live::{self, Live};
@@ -83,12 +98,42 @@ pub(crate) const MOST: u32 = 80;
 /// The instructions all of them add to one function at most.
 pub(crate) const SUM: u32 = 600;
 
+/// The instructions that a function has at most to go in place of a call through a value that
+/// nobody has counted. With twice as many Havlak of Are We Fast Yet has 1.5 times the machine
+/// code, and of 90 programs none runs faster by a hundredth. With half as many CD takes 1.04
+/// times the instructions.
+const TOLD: u32 = 20;
+
+/// The same where the call is in a loop of the function that makes it: one run of that comes to
+/// it again and again.
+const REPEATED: u32 = 40;
+
+/// The instructions that such calls add behind the first one, where a function in place makes
+/// them ([`Splicer::call_through`]). With no bound Havlak of Are We Fast Yet had 1.2 times the
+/// machine code, and ran as fast.
+const NESTED: u32 = 100;
+
 /// The instructions that the short ways of its calls of itself ([`Short`]) add, with what they
 /// call: a sum of their own, so that whatever is in place without them is there with them.
 const SHORTS: u32 = 300;
 
+/// The instructions that a function with a loop has at most to go in place. It has to call
+/// nobody, too: what one with calls takes is its calls, and in place it is there once more
+/// with all that it calls (decision 0018, section 9).
+const TURNING: u32 = 60;
+
+/// The instructions that functions with a loop add: a sum of their own, for the same reason
+/// as [`SHORTS`].
+const LOOPS: u32 = 150;
+
 /// How deep they nest.
 pub(crate) const DEEP: usize = 3;
+
+/// So many instructions a builtin's call is as long as, if the runtime is asked for it
+/// ([`crate::alone::is_asked`]). With its way out it's 210 to 380 bytes of machine code, where a
+/// plain instruction is 28. Counted as one, functions that call builtins went in place all over,
+/// and the largest script there is had 8% more machine code than with this.
+const ASKED: u32 = 10;
 
 /// The registers the one function has at most.
 const REGISTERS: u32 = 1000;
@@ -116,6 +161,8 @@ pub(crate) struct Bare {
     captures: bool,
     /// It may call a function of the script's.
     calls: bool,
+    /// It has a loop.
+    turns: bool,
     arity: u32,
 }
 
@@ -147,6 +194,9 @@ pub(crate) struct Bares<'m> {
     /// The functions a profile saw called through a value, by the function the
     /// call is in and its pc there: the ones that can be written there.
     targets: BTreeMap<Place, Vec<u32>>,
+    /// It is a profile of runs that says it, so each of these calls came. Else the program
+    /// says whom a call would reach, and nobody how often it comes.
+    is_counted: bool,
     /// Whose variable each captured one of each function is: the function that
     /// has it, and its register there.
     variables: Vec<Vec<(u32, u32)>>,
@@ -198,8 +248,6 @@ impl<'m> Bares<'m> {
             });
         let bare: Vec<Option<Bare>> = bare.collect();
         let numbered = (0u32..).zip(functions);
-        // The runtime makes no frame in place of a function with a loop, so one of those is
-        // called as ever.
         let has_form = |func: u32| bare.get(func as usize).is_some_and(Option::is_some);
         let short = numbered.map(|(func, f)| match has_form(func) {
             true => Short::of(func, f),
@@ -224,7 +272,28 @@ impl<'m> Bares<'m> {
             variables: functions.first().map_or(Vec::new(), |main| variables(main)),
             functions: functions.to_vec(),
             targets,
+            is_counted: true,
         }
+    }
+
+    /// The same where no run was counted: it's the program that says whom a call reaches.
+    pub(crate) fn uncounted(mut self) -> Bares<'m> {
+        self.is_counted = false;
+        let mut targets = std::mem::take(&mut self.targets);
+        let mut loops: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+        for ((caller, pc), to) in &mut targets {
+            let loops = loops.entry(*caller).or_insert_with(|| {
+                let code = self.function(*caller).map(|f| decode_table(&f.instrs));
+                code.and_then(Result::ok)
+                    .map_or(Vec::new(), |(_, code)| plan::loop_spans(&code))
+            });
+            let is_repeated = loops.iter().any(|(from, to)| (*from..*to).contains(pc));
+            let most = if is_repeated { REPEATED } else { TOLD };
+            to.retain(|func| self.at(*func).is_some_and(|bare| bare.size <= most));
+        }
+        targets.retain(|_, to| !to.is_empty());
+        self.targets = targets;
+        self
     }
 
     /// The functions the call through a value at `pc` of function `func` is
@@ -305,6 +374,11 @@ impl<'m> Bares<'m> {
 }
 
 impl Bare {
+    /// Whether register `r` of the function is read from `pc` on, before anything else is put into it.
+    pub(crate) fn reads_from(&self, pc: u32, r: u32) -> bool {
+        self.live.before(pc, r)
+    }
+
     fn of(f: &BcFunction) -> Option<Bare> {
         // A `wide` takes a word more.
         if f.instrs.len() as u32 > 2 * MOST {
@@ -316,8 +390,7 @@ impl Bare {
 
     /// The same of `f` where these are the instructions of it that count.
     fn with(f: &BcFunction, code: Vec<Option<DecodedInstr>>) -> Option<Bare> {
-        let holds_registers_alone = f.handlers.is_empty()
-            && f.regions.is_empty()
+        let holds_registers_alone = f.regions.is_empty()
             && f.region_rows.is_empty()
             && f.children.iter().all(captures_registers)
             && !f.requires_burn;
@@ -325,12 +398,19 @@ impl Bare {
             return None;
         }
         let flow = flow::flow(f).ok()?;
+        if flow.keeps_records() {
+            return None;
+        }
         let known = |d: &DecodedInstr| {
             !matches!(ops::answer(d.op), Answer::Declined | Answer::Prefix) && d.op != Op::TAILCALL
         };
-        let size = code.iter().flatten().count() as u32;
+        let long = |d: &DecodedInstr| match crate::alone::is_asked(f, d) {
+            true => ASKED,
+            false => 1,
+        };
+        let size = code.iter().flatten().map(long).sum();
         let turns = !flow.loop_heads.is_empty() || flow::has_loops(&code);
-        let fits = size <= MOST && !turns && flow.cells.is_empty();
+        let fits = size <= MOST && flow.cells.is_empty();
         if !fits || !code.iter().flatten().all(known) {
             return None;
         }
@@ -342,11 +422,12 @@ impl Bare {
             size,
             nulls,
             live,
-            targets: targets(&code),
+            targets: targets(f, &code),
             shares: plan::shares(&flow, &code),
             lendable: lendable.collect(),
             captures: !f.upvalues.is_empty(),
             calls: code.iter().flatten().any(|d| calls_another(f, &flow, d)),
+            turns,
             arity: u32::from(f.arity),
             code,
         })
@@ -365,13 +446,17 @@ impl Short {
                     .get(d.c as usize)
                     .is_some_and(|callee| *callee == func)
         };
+        // An error on the short way would be for a `try` whose catch isn't there.
+        if !f.handlers.is_empty() {
+            return None;
+        }
         let (_, code) = decode_table(&f.instrs).ok()?;
         // One that calls itself once goes down a list, and has one such end.
         if code.iter().flatten().filter(|d| is_itself(d)).count() < 2 {
             return None;
         }
         // Every call runs these, up to the first instruction that jumps.
-        let targets = targets(&code);
+        let targets = targets(f, &code);
         let mut first = Vec::new();
         let mut test = None;
         for d in code.iter().flatten() {
@@ -493,9 +578,12 @@ fn captures_registers(child: &BcFunction) -> bool {
         .all(|up| up.kind == UpvalKind::ParentLocal)
 }
 
-/// The pcs a function's instructions jump to.
-fn targets(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
-    code.iter().flatten().filter_map(flow::target_of).collect()
+/// The pcs a function's instructions jump to, and those where an error goes on, from
+/// anywhere in a `try`.
+fn targets(f: &BcFunction, code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+    let caught = f.handlers.iter().flat_map(|h| [h.handler_pc, h.finally_pc]);
+    let jumps = code.iter().flatten().filter_map(flow::target_of);
+    jumps.chain(caught).collect()
 }
 
 /// Whether `f` only reads its argument number `p`, and each instruction that
@@ -567,6 +655,10 @@ pub(crate) struct Call {
     is_read: bool,
     /// Only the short way of its function is there ([`Short`]), and the call behind it.
     pub(crate) is_short: bool,
+    /// Its function has a loop.
+    turns: bool,
+    /// Where the lists of its function begin among those of the whole.
+    lists: u32,
 }
 
 /// A function with the calls in it written in place: the bytecode of all of
@@ -643,6 +735,15 @@ impl Spliced {
                 Some(call.first + call.regs)
             }
         }
+    }
+
+    /// Where a function with a loop begins in the place of its call: the register that the
+    /// result goes to.
+    pub(crate) fn begins_to_turn(&self, pc: u32) -> Option<u32> {
+        let at = self.at(pc);
+        let call = self.calls.get(at.within.checked_sub(1)? as usize)?;
+        let begins = at.pc == 0 && !at.added && call.turns;
+        call.first.checked_sub(1).filter(|_| begins)
     }
 
     /// Where the registers of call number `call` start, counted from 0.
@@ -791,6 +892,14 @@ impl Spliced {
         }
     }
 
+    /// The number that the list `list`, which the instruction at `pc` names, has in the
+    /// function that is of.
+    pub(crate) fn own_list(&self, pc: u32, list: u32) -> u32 {
+        let call = self.at(pc).within.checked_sub(1);
+        let call = call.and_then(|call| self.calls.get(call as usize));
+        list - call.map_or(0, |call| call.lists)
+    }
+
     /// Whether what is at `pc` is in another function than what is before it,
     /// or no instruction of either: no stretch of the interpreter's runs over
     /// such a pc.
@@ -825,6 +934,7 @@ struct Shift {
     lists: u32,
     callees: u32,
     children: u32,
+    handlers: u32,
     /// What its captured variables are numbered from.
     captured: u32,
     /// Where its lent arguments are, by their numbers.
@@ -845,6 +955,7 @@ impl Shift {
             OperandKind::List => operand + self.lists,
             OperandKind::Callee => operand + self.callees,
             OperandKind::Func => operand + self.children,
+            OperandKind::Handler => operand + self.handlers,
             OperandKind::Upvalue => operand + self.captured,
             _ => operand,
         }
@@ -930,9 +1041,11 @@ struct Splicer<'a, 'm> {
     starts: BTreeMap<Place, usize>,
     /// Where each function's constants and callees are in the one's.
     pools: BTreeMap<u32, (u32, u32)>,
-    /// The instructions the calls have added so far, and the short ways.
+    /// The instructions the calls have added so far, the short ways, and the functions with
+    /// a loop.
     added: u32,
     added_by_shorts: u32,
+    added_by_loops: u32,
     /// What each call that is written in place has lent; and which of them each
     /// of `calls` is.
     loans: Vec<Loans>,
@@ -954,6 +1067,17 @@ struct Splicer<'a, 'm> {
     shorts: usize,
     /// Where an instruction stands in one that leaves in place of the long side.
     left_out: BTreeSet<Place>,
+    /// The function keeps records of its tries, so a `try` of a function in place would be
+    /// one the interpreter has to run.
+    keeps_records: bool,
+    /// How often one run of a call that is chosen comes to what is being written, of
+    /// [`plan::WHOLE`].
+    comes: u32,
+    /// The instructions that calls behind the first one have added ([`NESTED`]).
+    nested: u32,
+    /// The handlers of the functions in place, by their numbers in `f`: the call each is
+    /// of, and the item behind that function's last.
+    caught: BTreeMap<usize, (u32, usize)>,
 }
 
 /// Function `func` with its calls at `chosen` written in place, and in those
@@ -987,6 +1111,7 @@ pub(crate) fn splice(
         pools: BTreeMap::new(),
         added: 0,
         added_by_shorts: 0,
+        added_by_loops: 0,
         loans: Vec::new(),
         sites: Vec::new(),
         asks: BTreeMap::new(),
@@ -998,11 +1123,12 @@ pub(crate) fn splice(
         between: 0,
         shorts: 0,
         left_out: BTreeSet::new(),
+        keeps_records: !f.handlers.is_empty() && Quiet::of(f, &code).is_none(),
+        comes: plan::WHOLE,
+        nested: 0,
+        caught: BTreeMap::new(),
     };
-    let mut targets = targets(&code);
-    // An error goes on there, from anywhere in the `try`.
-    let caught = f.handlers.iter().flat_map(|h| [h.handler_pc, h.finally_pc]);
-    targets.extend(caught);
+    let targets = targets(f, &code);
     splicer.captured_of(None, func);
     splicer.function(&code, &targets, &Shift::default(), 0, &mut Vec::new(), true)?;
     (!splicer.calls.is_empty()).then_some(())?;
@@ -1071,6 +1197,17 @@ impl Splicer<'_, '_> {
         Some(())
     }
 
+    /// How often one run of the chosen call that `within` is, or is in, comes to the
+    /// instruction at `pc` of its function, of [`plan::WHOLE`].
+    fn comes_to(&self, within: u32, pc: u32) -> u32 {
+        let Some(call) = within.checked_sub(1) else {
+            return plan::WHOLE;
+        };
+        let call = self.calls.get(call as usize);
+        let own = call.and_then(|call| self.bares.at(call.placed.func)?.shares.get(&pc));
+        self.comes * own.copied().unwrap_or(plan::WHOLE) / plan::WHOLE
+    }
+
     /// Whether a call of function `func`, with that one's `R(0)` at `first`, can
     /// be written where the functions `around` are, `more` instructions behind
     /// what there is.
@@ -1079,11 +1216,17 @@ impl Splicer<'_, '_> {
             return false;
         };
         let has_room = match self.shorts {
+            0 if bare.turns => self.added_by_loops + more + bare.size <= LOOPS,
             0 => self.added + more + bare.size <= SUM,
             _ => self.added_by_shorts + more + bare.size <= SHORTS,
         };
+        let is_alone = self.shorts == 0 && !bare.calls && bare.size <= TURNING;
+        if bare.turns && !is_alone {
+            return false;
+        }
         around.len() - self.shorts < DEEP
             && !around.contains(&func)
+            && (f.handlers.is_empty() || !self.keeps_records)
             && has_room
             && first + f.reg_count <= REGISTERS
     }
@@ -1248,6 +1391,10 @@ impl Splicer<'_, '_> {
     /// The `call` `d` of the function that call `within` is of, written in place
     /// for each function a profile saw it call, a question in front of each and
     /// the call itself behind them: `false` where none can be.
+    ///
+    /// With no profile a call of the function's own goes in place where the plan has chosen it,
+    /// and one that a function in place makes only where that one makes it in every run
+    /// ([`NESTED`]).
     fn call_through(
         &mut self,
         d: &DecodedInstr,
@@ -1260,18 +1407,29 @@ impl Splicer<'_, '_> {
             None => self.func,
             Some(call) => self.calls.get(call as usize)?.placed.func,
         };
-        let wanted = within != 0 || self.chosen.contains(&d.pc);
-        let first = shift.registers + d.a + 1;
         let bares = self.bares;
+        let is_nested = within != 0 && !bares.is_counted;
+        let wanted = match within {
+            0 => self.chosen.contains(&d.pc),
+            _ => !is_nested || self.comes_to(within, d.pc) == plan::WHOLE,
+        };
+        let first = shift.registers + d.a + 1;
         let (mut funcs, mut size) = (Vec::new(), 0);
         for func in bares.targets(caller, d.pc) {
-            if wanted && self.fits(*func, first, around, size) {
-                size += bares.at(*func)?.size;
+            if !wanted || !self.fits(*func, first, around, size) {
+                continue;
+            }
+            let more = size + bares.at(*func)?.size;
+            if !is_nested || self.nested + more <= NESTED {
+                size = more;
                 funcs.push(*func);
             }
         }
         if funcs.is_empty() {
             return Some(false);
+        }
+        if is_nested {
+            self.nested += size;
         }
         // An argument is lent where each of them only reads it; and so is the
         // function, which nobody but the questions and the call reads. But where one of
@@ -1371,6 +1529,7 @@ impl Splicer<'_, '_> {
         let bare = self.bares.written(placed.func, is_short)?;
         let f = self.bares.function(placed.func)?;
         match self.shorts {
+            0 if bare.turns => self.added_by_loops += bare.size,
             0 => self.added += bare.size,
             _ => self.added_by_shorts += bare.size,
         }
@@ -1392,6 +1551,7 @@ impl Splicer<'_, '_> {
             // each call has its own.
             lists: self.f.lists.len() as u32,
             children: self.f.children.len() as u32,
+            handlers: self.f.handlers.len() as u32,
             lent,
         };
         for child in &f.children {
@@ -1419,6 +1579,8 @@ impl Splicer<'_, '_> {
             by_index,
             is_read: !by_index && (bare.captures || bare.calls),
             is_short,
+            turns: bare.turns,
+            lists: inner.lists,
         });
         self.sites.push(site);
         let call = self.calls.len() as u32;
@@ -1445,7 +1607,25 @@ impl Splicer<'_, '_> {
             });
         }
         around.push(placed.func);
+        // Its tries have their numbers from here on, and their places when all is written
+        // ([`Splicer::laid_out`]).
+        let handlers = self.f.handlers.len();
+        self.f
+            .handlers
+            .extend(f.handlers.iter().map(|h| HandlerEntry {
+                catch_reg: match h.catch_reg {
+                    RESERVED_U32 => RESERVED_U32,
+                    r => first + r,
+                },
+                ..*h
+            }));
+        let comes = self.comes_to(placed.within, d.pc);
+        let around_it = std::mem::replace(&mut self.comes, comes);
         self.function(&bare.code, &bare.targets, &inner, call, around, falls)?;
+        self.comes = around_it;
+        let behind = self.items.len();
+        let its = handlers..handlers + f.handlers.len();
+        self.caught.extend(its.map(|h| (h, (call, behind))));
         around.pop();
         Some(())
     }
@@ -1673,7 +1853,16 @@ impl Splicer<'_, '_> {
             pc if pc == end => Some(now),
             pc => own.get(&pc).copied(),
         };
-        for h in &mut self.f.handlers {
+        for (n, h) in self.f.handlers.iter_mut().enumerate() {
+            // One of a function in place: its last instruction ends where the call does.
+            let there = self.caught.get(&n).copied();
+            let moved = |pc: u32| match there {
+                Some((call, behind)) if pc != RESERVED_U32 => {
+                    let item = self.starts.get(&(call, pc)).copied();
+                    pcs.get(item.unwrap_or(behind)).copied().or(Some(now))
+                }
+                _ => moved(pc),
+            };
             h.pc_start = moved(h.pc_start)?;
             h.pc_end = moved(h.pc_end)?;
             h.handler_pc = moved(h.handler_pc)?;
@@ -1777,7 +1966,8 @@ impl Splicer<'_, '_> {
     }
 
     /// The lent arguments item `i` reads: of the function it is of. Where the VM may make a
-    /// sum in the place into which the next instruction puts it, it reads that one's, too.
+    /// sum in the place into which the next instruction puts it, it reads that one's, too. And
+    /// where it begins a loop it looks for the list in what that writes to ([`crate::walked`]).
     fn read(&self, i: usize) -> Option<Vec<Lent>> {
         let at = self.items[i].at;
         if at.within == 0 || at.added {
@@ -1795,7 +1985,8 @@ impl Splicer<'_, '_> {
         if let Some(next) = next.filter(|next| typed::grows_where_it_goes(d, next, f)) {
             reads.extend(typed::reads(next, f));
         }
-        let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p));
+        let looks = |p: u32| d.op == Op::ITERPREP && bare.live.before(at.pc, p);
+        let of_it = |loan: &&Loan| loan.p.is_some_and(|p| reads.contains(&p) || looks(p));
         let of_it = loans.each.iter().filter(of_it);
         Some(of_it.map(|loan| loan.lent).collect())
     }

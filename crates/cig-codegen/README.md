@@ -318,7 +318,7 @@ one. Machine code reads and writes its **elements**:
   element that owns none, so nothing is freed and nothing is shared.
 - **What was asked of an item is known** until somebody may have written
   to a list, and one that every turn of a loop reads is read in front of
-  the loop
+  the loop. Where two ways meet, each may bring an item of its own
   ([decision 0041](../../docs/decisions/0041-what-was-asked-of-an-item-is-known.md)).
 - **The next item of a `for` loop** is read the same way: `iterprep`
   leaves a list of what the loop walks and counts from zero, and

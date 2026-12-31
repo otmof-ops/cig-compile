@@ -113,21 +113,15 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
+            self.makes_way_in_place(b, pc, to);
+        }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
         match d.op {
             Op::NOP => {}
             _ if self.g.flow.is_nothing(d) => {}
-            Op::STEPS => {
-                // A function in place has no loop, and the context has the
-                // function's own.
-                if self.g.at(pc).within == 0 && self.picture.nest.is != Some(d.a) {
-                    self.picture.nest = Nest {
-                        is: Some(d.a),
-                        said: false,
-                    };
-                }
-                self.picture.ahead -= i64::from(d.b_u);
-            }
+            // In how many loops that is the runtime finds by itself.
+            Op::STEPS => self.picture.ahead -= i64::from(d.b_u),
             Op::LOADNULL => self.set(b, next, d.a, What::Null, Kinds::NULL),
             Op::LOADINT => {
                 let v = self.int(b, i64::from(d.b_s));
@@ -276,9 +270,19 @@ impl Walk<'_> {
             }
             Op::FORLOOP => {
                 let (now, limit) = self.window(b, d)?;
-                let one = self.int(b, 1);
-                let (n, over) = b.ins().sadd_overflow(now, one);
-                self.leave_if(b, over, pc, false);
+                let n = if self.counted_by(target()?) == Some(d.a) {
+                    // An index below the limit isn't the last int there is.
+                    if self.g.audits {
+                        let past = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, now, limit);
+                        self.is_so(b, past);
+                    }
+                    b.ins().iadd_imm_s(now, 1)
+                } else {
+                    let one = self.int(b, 1);
+                    let (n, over) = b.ins().sadd_overflow(now, one);
+                    self.leave_if(b, over, pc, false);
+                    n
+                };
                 let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
                 let (again, out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
@@ -299,7 +303,7 @@ impl Walk<'_> {
             Op::SETINDEX => self.setindex(b, d)?,
             Op::GETUP => self.getup(b, d)?,
             Op::SETUP => self.setup(b, d)?,
-            Op::ITERPREP if self.g.flow.begins.contains(&pc) => self.begins_a_walk(b, d)?,
+            Op::ITERPREP if self.g.flow.begins.contains_key(&pc) => self.begins_a_walk(b, d)?,
             Op::ITERNEXT => {
                 let list = self.as_one(b, pc, d.a + 1, value::LIST)?;
                 let n = self.as_one(b, pc, d.a + 2, value::INT)?;
@@ -335,7 +339,7 @@ impl Walk<'_> {
             _ if length_of(self.g.f, d).is_some() => self.length(b, d)?,
             _ => match numbers::call_of(self.g.f, d) {
                 Some((does, args)) => self.builtin(b, d, does, &args)?,
-                None => self.by_the_runtime(b, d)?,
+                None => self.asks(b, d)?,
             },
         }
         Ok(())

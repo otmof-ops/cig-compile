@@ -36,6 +36,7 @@
 //! back where a loop begins, which has one version.
 
 mod ahead;
+mod alone;
 mod arithmetic;
 mod audit;
 mod calls;
@@ -46,6 +47,7 @@ mod exits;
 mod holders;
 mod instructions;
 mod joins;
+mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
@@ -69,9 +71,9 @@ use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
-    kinds_of_type, kinds_with, makes_one, may_own, narrower, payload, tag_but_null, tag_of,
-    tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is, Item, Kept, Known, List,
-    Map, Nest, Of, Older, Picture, Reg, Up, Way, What,
+    kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
+    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
+    Item, Kept, Keyed, Known, List, Map, Of, Older, Picture, Reg, Sum, Up, Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -89,7 +91,6 @@ const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
-const FRAME_NEST: i32 = cig_native::layout::FRAME_NEST as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
@@ -242,6 +243,9 @@ struct Walk<'a> {
     made_sig: Sig,
     repeated_sig: Sig,
     compares_sig: Sig,
+    /// Of who calls a builtin: which one, the tags, and the words of up to three values.
+    builtin_sig: Sig,
+    at_key_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -322,8 +326,6 @@ struct Walk<'a> {
     /// the ways to its blocks.
     turning: Option<(u32, u32)>,
     again_ways: BTreeMap<u32, Vec<Way>>,
-    /// The function has loops.
-    nests: bool,
     /// How many steps are ahead where each block begins, and how many it takes there.
     paid: BTreeMap<u32, (i64, i64)>,
     /// The blocks that hardly any run comes to, from where to where.
@@ -372,6 +374,9 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
+    let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
+    let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
+    let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
     let goes_sig = b.import_signature(goes_sig);
     let closure = b.declare_var(ADDRESS);
@@ -419,6 +424,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         made_sig,
         repeated_sig,
         compares_sig,
+        builtin_sig,
+        at_key_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -426,13 +433,11 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            sums: Vec::new(),
             ahead: 0,
-            nest: Nest {
-                is: None,
-                said: true,
-            },
             is_over: false,
             called: false,
         },
@@ -476,7 +481,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         is_general: false,
         turning: None,
         again_ways: BTreeMap::new(),
-        nests: flow::has_loops(g.code),
         paid: BTreeMap::new(),
         seldom: Vec::new(),
     };
@@ -502,6 +506,17 @@ impl Walk<'_> {
     }
 }
 
+/// The register with the function that is about to run in the place of its call, where `d` only
+/// makes a register null for it. A way out from there leads back to the call, and the bytecode
+/// finds the function in that register. Nobody in place needs it any more: the question in front
+/// was the last to read it.
+fn about_to_be_called(g: &Given<'_>, one: &Spliced, d: &DecodedInstr) -> Option<u32> {
+    let makes_null = |d: &&DecodedInstr| d.op == Op::LOADNULL && one.at(d.pc).added;
+    let before = g.code.get(..d.pc as usize).filter(|_| makes_null(&d))?;
+    let asks = before.iter().rev().flatten().find(|d| !makes_null(d))?;
+    one.asks_for(asks.pc).map(|_| asks.a)
+}
+
 /// The registers that a frame of a call in place wants something of, though no
 /// instruction reads it, each with the pcs where that is: what the call was lent, and
 /// the function itself that is called, in the register below its first.
@@ -514,6 +529,7 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
         // Whoever runs the instruction instead reads them.
         all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
         let functions = one.functions_around(d.pc);
+        let functions = functions.chain(about_to_be_called(g, one, d));
         let there = functions.filter(|r| lent().all(|lent| lent.to != *r));
         all.extend(there.map(|r| (d.pc, r)));
     }

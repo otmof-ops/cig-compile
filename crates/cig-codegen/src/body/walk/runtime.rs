@@ -29,7 +29,6 @@ impl Walk<'_> {
         if b.is_cold() {
             self.settle(b, pc);
         }
-        self.say_nest(b);
         let read = (0..self.g.flow.reg_count).filter(|r| self.is_live(pc, *r));
         let read: Vec<u32> = read.collect();
         if let Some(r) = read
@@ -47,17 +46,6 @@ impl Walk<'_> {
             n => b.ins().iadd_imm_s(left, n),
         };
         b.ins().store(left, ctx, CTX_STEPS_LEFT);
-    }
-
-    /// The context says how many loops the function is in.
-    pub(super) fn say_nest(&mut self, b: &mut Builder) {
-        let Nest { is, said } = self.picture.nest;
-        if let (Some(n), false) = (is, said) {
-            let ctx = b.use_var(self.ctx);
-            let n = b.ins().iconst(types::I32, i64::from(n));
-            b.ins().store(n, ctx, CTX_NEST);
-            self.picture.nest.said = true;
-        }
     }
 
     /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
@@ -226,6 +214,22 @@ impl Walk<'_> {
         b.ins().call_indirect(sig, f, &all)[0]
     }
 
+    /// The same of one that gives two words.
+    pub(super) fn helper_of_two(
+        &mut self,
+        b: &mut Builder,
+        at: i32,
+        sig: Sig,
+        args: &[Value],
+    ) -> (Value, Value) {
+        let ctx = b.use_var(self.ctx);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, at);
+        let all = [&[ctx], args].concat();
+        let gave = b.ins().call_indirect(sig, f, &all);
+        (gave[0], gave[1])
+    }
+
     /// The interpreter runs from `from` while it is in front of `to`: the stop it
     /// gives. The frame has to be whole.
     pub(super) fn run(&mut self, b: &mut Builder, from: u32, to: u32) -> Value {
@@ -308,12 +312,6 @@ impl Walk<'_> {
             .any(|d| matches!(d.op, Op::SETFIELD | Op::SETINDEX))
         {
             self.picture.forget(|_| false);
-        }
-        if own.iter().any(|d| d.op == Op::STEPS) {
-            self.picture.nest = Nest {
-                is: None,
-                said: true,
-            };
         }
     }
 

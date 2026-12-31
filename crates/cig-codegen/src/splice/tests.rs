@@ -151,7 +151,7 @@ fn same_in_place(source: &str) -> usize {
         };
         count += one.calls.len();
         says_where_it_is_from(&module, func, &one);
-        catches_what_it_does_alone(&module, func, &one);
+        catches_what_they_do_alone(&module, func, &one);
         let (mut changed, mut numbers) = (module.clone(), first.clone());
         put(&mut changed, &mut numbers, func, &one);
         assert_eq!(run(&changed), want, "fn{func} of {source}");
@@ -161,37 +161,63 @@ fn same_in_place(source: &str) -> usize {
     count
 }
 
-/// The VM asks the function alone whether it has to keep a record of its tries, and which
-/// one takes an error. Machine code is made of the function with its calls in place and asks
-/// that one, so both have to say the same: for what is raised in a call in place, what the
-/// function says of the call.
-fn catches_what_it_does_alone(module: &Module, func: u32, one: &Spliced) {
+/// The VM asks each function alone whether it has to keep a record of its tries, and which one
+/// takes an error: the one that it's raised in first, and then each that called. Machine code
+/// is made of the function with its calls in place and asks that one, so both have to say the
+/// same.
+fn catches_what_they_do_alone(module: &Module, func: u32, one: &Spliced) {
+    let functions = functions(module);
     let quiet = |f: &BcFunction| {
         let (_, code) = decode_table(&f.instrs).expect("it decodes");
         Quiet::of(f, &code)
     };
-    let alone = quiet(functions(module)[func as usize]);
+    let alone: Vec<Option<Quiet>> = functions.iter().map(|f| quiet(f)).collect();
     let together = quiet(&one.f);
-    assert_eq!(together.is_some(), alone.is_some(), "fn{func}");
-    let (Some(alone), Some(together)) = (alone, together) else {
+    let own = functions[func as usize];
+    let keeps_records = !own.handlers.is_empty() && alone[func as usize].is_none();
+    let has_a_table = !one.f.handlers.is_empty() && !keeps_records;
+    assert_eq!(together.is_some(), has_a_table, "fn{func}");
+    let Some(together) = together else {
         return;
     };
-    let takes = |quiet: &Quiet, pc: u32| {
-        let error = [quiet.at(pc as usize), quiet.after_exit(pc as usize)];
-        error.map(|takes| takes.map(|takes| (takes.handler, takes.waits, takes.others)))
+    // Where it goes on in `f`, and whether an error waits there.
+    let lands = |quiet: &Quiet, f: &BcFunction, pc: u32, is_exit: bool| {
+        let takes = match is_exit {
+            true => quiet.after_exit(pc as usize)?,
+            false => quiet.at(pc as usize)?,
+        };
+        let h = f.handlers[takes.handler as usize];
+        let to = if takes.waits {
+            h.finally_pc
+        } else {
+            h.handler_pc
+        };
+        Some((to, takes.waits))
     };
     for pc in crate::flow::flow(&one.f).expect("it flows").pcs {
-        let at = one.at(pc);
-        let (mut within, mut own) = (at.within, at.pc);
-        while within != 0 {
-            let call = &one.calls[within as usize - 1].placed;
-            (within, own) = (call.within, call.pc);
+        for is_exit in [false, true] {
+            let at = one.at(pc);
+            let (mut within, mut own) = (at.within, at.pc);
+            let want = loop {
+                let of = match within {
+                    0 => func,
+                    n => one.calls[n as usize - 1].placed.func,
+                } as usize;
+                let takes = alone[of].as_ref();
+                let takes = takes.and_then(|quiet| lands(quiet, functions[of], own, is_exit));
+                if let Some((to, waits)) = takes {
+                    break Some((within, to, waits));
+                }
+                if within == 0 {
+                    break None;
+                }
+                let call = &one.calls[within as usize - 1].placed;
+                (within, own) = (call.within, call.pc);
+            };
+            let found = lands(&together, &one.f, pc, is_exit);
+            let found = found.map(|(to, waits)| (one.at(to).within, one.at(to).pc, waits));
+            assert_eq!(found, want, "fn{func}, pc {pc}");
         }
-        assert_eq!(
-            takes(&together, pc),
-            takes(&alone, own),
-            "fn{func}, pc {pc}"
-        );
     }
 }
 
@@ -293,7 +319,7 @@ fn a_function_with_its_calls_in_place_runs_the_same() {
     for source in calls {
         in_place.push(same_in_place(source));
     }
-    assert_eq!(in_place, [7, 1, 4, 2, 2, 2, 1]);
+    assert_eq!(in_place, [7, 1, 4, 4, 2, 2, 1]);
 }
 
 /// An error in a call in place comes to the `try` around it, with the registers as
@@ -315,6 +341,70 @@ fn a_function_with_a_try_runs_the_same_with_its_calls_in_place() {
         in_place.push(same_in_place(source));
     }
     assert_eq!(in_place, [2, 7, 2]);
+}
+
+/// A `try` of a function in place takes an error that is raised in it, with what its catch
+/// reads where it lies: what the caller lent, too.
+#[test]
+fn a_function_with_a_try_of_its_own_runs_the_same_in_place() {
+    let half = "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\n";
+    let calls = [
+        // With an error in every other turn, from the function and out of one it calls.
+        "pull at(xs, i) {\n  try {\n    snuff xs[i]\n  } ashtray e {\n    snuff [len(xs), i, e.message]\n  }\n}\npull tried(x) {\n  roll y = x + 1\n  try {\n    y = half(x)\n    y += 1\n  } ashtray e {\n    y = [x, y, e.message]\n  }\n  snuff y\n}\nstick xs = [1, 2]\nfor i in 0..4 {\n  exhale at(xs, i), tried(i)\n}\n",
+        // One in the `try` of the caller, and one in another: who is asked first, and who when
+        // the catch raises again.
+        "pull again(x) {\n  try {\n    snuff half(x)\n  } ashtray e {\n    if x > 2 {\n      cough \"again: ${e.message}\"\n    }\n    snuff 0\n  }\n}\npull both(x) {\n  try {\n    snuff again(x) + half(x + 1)\n  } ashtray e {\n    snuff e.message\n  }\n}\nfor i in 0..6 {\n  try {\n    exhale both(i), again(i)\n  } ashtray e {\n    exhale \"out\", e.message\n  }\n}\n",
+        // With a `finally` on every way out, for a value, a `snuff` in there, and an error that
+        // comes through it.
+        "roll open = 0\npull counted(x) {\n  open += 1\n  try {\n    if x == 4 {\n      snuff [open]\n    }\n    snuff half(x)\n  } finally {\n    open -= 1\n  }\n}\npull own(x) {\n  try {\n    x = half(x)\n  } ashtray {\n    x = 0 - x\n  } finally {\n    if x == 2 {\n      snuff \"own\"\n    }\n    x *= 10\n  }\n  snuff x\n}\nfor i in 0..6 {\n  try {\n    exhale own(i)\n    exhale counted(i), open\n  } ashtray e {\n    exhale e.message, open\n  }\n}\n",
+        // Where the VM keeps records for the caller, one with a `try` stays a call.
+        "pull tried(x) {\n  try {\n    snuff half(x)\n  } ashtray {\n    snuff 0\n  }\n}\npull kept(x) {\n  try {\n    snuff [tried(x), half(4)]\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n}\nfor i in 0..3 {\n  exhale kept(i)\n}\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(&format!("{half}{source}")));
+    }
+    // `counted` of the third one shares a variable with the top level, so it's called through a
+    // value, and nobody has seen here which one that is.
+    assert_eq!(in_place, [4, 10, 4, 2]);
+}
+
+/// And so does one with a loop beside its `try`: the catch runs in the middle of the function's
+/// loop and of the caller's, and both go on from there.
+#[test]
+fn a_function_with_a_loop_and_a_try_runs_the_same_in_place() {
+    let calls = [
+        // The `try` in the loop, where each turn may raise and the others go on, and the loop
+        // in the `try`.
+        "pull each_turn(xs) {\n  roll t = 0\n  for x in xs {\n    try {\n      t += x - 1\n    } ashtray e {\n      t += 1000\n    }\n  }\n  snuff t\n}\npull whole(xs) {\n  roll seen = 0\n  try {\n    for x in xs {\n      seen += 10 - x\n    }\n  } ashtray e {\n    snuff [seen, e.message]\n  }\n  snuff seen\n}\nfor i in 0..3 {\n  stick xs = [[1, 2], [3, \"four\", 5], []][i]\n  exhale each_turn(xs), whole(xs)\n}\n",
+        // Ways out of the loop through a `finally`, an error among them, and a way back to its
+        // beginning out of the catch.
+        "pull ways(xs, n) {\n  roll i = 0\n  roll said = 0\n  while i < n {\n    try {\n      if xs[i] == 3 {\n        break\n      }\n      if xs[i] == 7 {\n        snuff [said]\n      }\n      said += xs[i]\n    } finally {\n      said += 1\n    }\n    i += 1\n  }\n  snuff said\n}\npull goes_on(xs, n) {\n  roll i = 0\n  roll t = 0\n  while i < n {\n    try {\n      t += xs[i] - 1\n    } ashtray {\n      i += 2\n      continue\n    }\n    i += 1\n  }\n  snuff [t, i]\n}\nfor i in 0..4 {\n  stick xs = [[1, 2], [1, 3], [2, 7, \"x\"], [1, \"two\", 4]][i]\n  try {\n    exhale goes_on(xs, 3 + i)\n    exhale ways(xs, i + 1)\n  } ashtray e {\n    exhale e.message\n  }\n}\n",
+        // A loop in the catch, and a catch that reads what the last whole turn left.
+        "pull there(xs, k) {\n  try {\n    snuff xs[k] - 1\n  } ashtray e {\n    roll t = 0\n    for x in xs {\n      t += 1\n    }\n    snuff [t, e.message]\n  }\n}\npull last_whole(xs, k) {\n  roll last = null\n  try {\n    for x in xs {\n      if x == k {\n        cough k\n      }\n      last = [x, last == null]\n    }\n  } ashtray e {\n    snuff last\n  }\n  snuff xs\n}\nfor i in 0..5 {\n  exhale there([5, \"six\"], i), last_whole([1, 2, 3], i)\n}\n",
+    ];
+    let mut in_place = Vec::new();
+    for source in calls {
+        in_place.push(same_in_place(source));
+    }
+    assert_eq!(in_place, [2, 2, 2]);
+}
+
+/// One with a `try` is written in place as a whole, and has no short way: an error there would
+/// look for the catch, which the short way leaves out.
+#[test]
+fn a_function_with_a_try_has_no_short_way() {
+    let plain = "snuff t(n - 1) + t(n - 1)";
+    let tried = format!("try {{\n    {plain}\n  }} ashtray {{\n    snuff 0\n  }}");
+    for (rest, has) in [(plain, true), (tried.as_str(), false)] {
+        let source =
+            format!("pull t(n) {{\n  if n == 0 {{\n    snuff 1\n  }}\n  {rest}\n}}\nexhale t(3)\n");
+        let module = module(&source);
+        let functions = functions(&module);
+        let bares = Bares::of(&functions, std::iter::empty());
+        assert!(bares.at(1).is_some(), "{rest}");
+        assert_eq!(bares.has_a_short_way(1), has, "{rest}");
+    }
 }
 
 /// A function that makes functions is written in place where each of them takes
@@ -339,7 +429,7 @@ fn a_function_that_makes_functions_runs_the_same_in_place() {
         in_place.push(same_in_place(source));
     }
     // Two in `uses`, and it with them in the top level; and so on.
-    assert_eq!(in_place, [5, 10, 2, 3]);
+    assert_eq!(in_place, [5, 10, 2, 6]);
     // What the maker itself captured is its own closure's, which a call in
     // place has not: it stays a call, where one that reads the same variable
     // and hands on a value of its own does not.
@@ -503,6 +593,181 @@ fn the_functions_of_a_place_add_up() {
     let fit = (SUM / size) as usize;
     assert!((4..8).contains(&fit), "{size} instructions each");
     assert_eq!(one.calls.len(), fit, "of eight");
+}
+
+/// With no profile, what a function in place calls through a value goes in as well where every
+/// run comes to that call, up to [`NESTED`] instructions. A function has [`TOLD`] at most where
+/// no loop calls it. A profile counted the calls that it says, so none of this holds with one.
+#[test]
+fn what_a_function_in_place_calls_goes_in_where_every_run_makes_the_call() {
+    let sums = |n: usize| "  t = t + x\n".repeat(n);
+    let (long, too_long) = (sums(6), sums(9));
+    let source = format!(
+        "pull work(x) {{\n  snuff x + 1\n}}\npull long(x) {{\n  roll t = x\n{long}  snuff t\n}}\n\
+         pull too_long(x) {{\n  roll t = x\n{too_long}  snuff t\n}}\n\
+         pull twice(f, x) {{\n  stick a = f(x)\n  if x > 5 {{\n    snuff f(a)\n  }}\n  snuff a\n}}\n\
+         pull half(f, x) {{\n  if x > 3 {{\n    snuff twice(f, x)\n  }}\n  snuff 0\n}}\n\
+         pull after(f, x) {{\n  roll y = x\n  if x > 3 {{\n    y = twice(f, x)\n  }}\n  snuff f(y)\n}}\n\
+         pull seven(f, x) {{\n  snuff f(f(f(f(f(f(f(x)))))))\n}}\n\
+         pull with(g, f, x) {{\n  roll r = 0\n  for i in 0..2 {{\n    r = g(f, x)\n  }}\n  snuff r\n}}\n\
+         exhale with(twice, work, 9), with(half, work, 9), with(after, work, 9), with(seven, long, 1)\n"
+    );
+    let module = module(&source);
+    let all = functions(&module);
+    let number = |name: &str| {
+        let at = all.iter().position(|f| f.name == name);
+        at.expect("it is there") as u32
+    };
+    let through = |func: u32| -> BTreeSet<u32> {
+        let (_, code) = decode_table(&all[func as usize].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        calls.map(|d| d.pc).collect()
+    };
+    let caller = number("with");
+    // `with` calls `outer`, and that one and whatever else is in there call `inner`.
+    let placed = |outer: &str, inner: &str, is_counted: bool| -> Vec<&str> {
+        let callers = [
+            (caller, outer),
+            (number("twice"), inner),
+            (number("after"), inner),
+            (number("seven"), inner),
+        ];
+        let seen = callers.into_iter().flat_map(|(func, callee)| {
+            let calls = through(func).into_iter();
+            calls.map(move |pc| ((func, pc), vec![number(callee)]))
+        });
+        let bares = Bares::of(&all, seen);
+        let bares = if is_counted { bares } else { bares.uncounted() };
+        let one = splice(&bares, caller, &through(caller), &NONE).expect("calls in place");
+        let calls = one.calls.iter();
+        calls
+            .map(|call| all[call.placed.func as usize].name.as_str())
+            .collect()
+    };
+    assert_eq!(placed("twice", "work", true), ["twice", "work", "work"]);
+    assert_eq!(placed("twice", "work", false), ["twice", "work"]);
+    // Every run of `twice` calls `work`, and half of those of `half` call `twice`.
+    let seen = ["half", "twice", "work", "work"];
+    assert_eq!(placed("half", "work", true), seen);
+    assert_eq!(placed("half", "work", false), seen[..2]);
+    // What comes behind that is every run's again.
+    let after = placed("after", "work", false);
+    assert_eq!(after, ["after", "twice", "work"]);
+    let known = ["long", "too_long"].map(|name| ((caller, 0), vec![number(name)]));
+    let bares = known.map(|seen| Bares::of(&all, [seen].into_iter()));
+    let size = |n: usize, name: &str| bares[n].at(number(name)).expect("one in place").size;
+    let (long, too_long) = (size(0, "long"), size(1, "too_long"));
+    assert!(long <= TOLD && TOLD < too_long, "{long} and {too_long}");
+    let fit = (NESTED / long) as usize;
+    assert!((3..7).contains(&fit), "{long} instructions");
+    assert_eq!(placed("seven", "long", true).len(), 1 + 7);
+    assert_eq!(placed("seven", "long", false).len(), 1 + fit);
+    assert_eq!(placed("seven", "too_long", true).len(), 1 + 7);
+    assert_eq!(placed("seven", "too_long", false), ["seven"]);
+}
+
+/// The program says whom a call through a value reaches where no run was recorded, if the
+/// function has [`REPEATED`] instructions at most and a loop calls it. Where one was, a call that
+/// has no record never came, and nothing goes in place there. One that has a record was counted,
+/// and a function of any length goes in that fits.
+#[test]
+fn the_program_speaks_for_a_call_only_where_no_profile_does() {
+    use cig_native::profile::{Bucket, Function, Profile, Seen, Site};
+    for (lines, is_small) in [(1, true), (12, false)] {
+        let work = "  n += x\n".repeat(lines);
+        let source =
+            format!("roll n = 0\npull f(x) {{\n{work}}}\nfor i in 0..9 {{\n  f(i)\n}}\nexhale n\n");
+        let module = module(&source);
+        let all = functions(&module);
+        let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        assert_eq!(calls.len(), 1);
+        let came = Site {
+            pc: calls[0],
+            seen: Seen::Call {
+                callees: vec![1],
+                more: false,
+            },
+        };
+        let of = |sites: Vec<Site>| Profile {
+            functions: vec![Function {
+                sites,
+                ..Function::new(0, Bucket::Reached)
+            }],
+            ..Profile::new([0; 32], 0, 0, 0)
+        };
+        let reach = crate::often::Often::reach_of(&all);
+        let own = [
+            (None, is_small),
+            (Some(vec![]), false),
+            (Some(vec![came]), true),
+        ];
+        for (sites, goes_in) in own {
+            let said = format!("{lines} lines, a profile: {sites:?}");
+            let (profile, is_seen) = (sites.clone().map(of), sites.is_some());
+            let records = crate::guess::Records::of(profile.as_ref());
+            let bares = crate::body::bares(&all, &records, Some(&reach), is_seen);
+            assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{said}");
+        }
+    }
+}
+
+/// With no profile a function that is longer than [`TOLD`] goes in place of a call that a loop of
+/// the function around makes, and not of one that every run of that makes once.
+#[test]
+fn a_loop_has_larger_functions_in_place_than_a_run_through() {
+    let work = "  n += x\n".repeat(7);
+    let source = format!(
+        "roll n = 0\npull f(x) {{\n{work}}}\nf(1)\nfor i in 0..9 {{\n  f(i)\n}}\nf(2)\nexhale n\n"
+    );
+    let module = module(&source);
+    let all = functions(&module);
+    let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+    let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+    let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+    let reach = crate::often::Often::reach_of(&all);
+    let records = crate::guess::Records::of(None);
+    let bares = crate::body::bares(&all, &records, Some(&reach), false);
+    let size = bares.at(1).expect("a bare one").size;
+    assert!((TOLD + 1..=REPEATED).contains(&size), "{size} instructions");
+    let goes_in: Vec<bool> = calls
+        .iter()
+        .map(|pc| bares.targets(0, *pc) == [1])
+        .collect();
+    assert_eq!(goes_in, [false, true, false]);
+}
+
+/// How long a function is goes by the machine code it makes, and a builtin's call makes as much
+/// as [`ASKED`] plain instructions, if it's the runtime that does it. So a function with a few of
+/// them is a call where one with as many sums goes in place, and as many `math.abs(n)`, which
+/// machine code does by itself.
+#[test]
+fn a_builtin_counts_for_as_much_code_as_it_makes() {
+    let lines = [
+        ("  n += 1\n", true),
+        ("  n = math.abs(n)\n", true),
+        ("  n = len(x)\n", true),
+        ("  n = x.contains(\"a\")\n", false),
+    ];
+    for (line, goes_in) in lines {
+        let work = line.repeat(5);
+        let source = format!(
+            "roll n = 0\npull f(x) {{\n{work}}}\nfor i in 0..9 {{\n  f(\"b\")\n}}\nexhale n\n"
+        );
+        let module = module(&source);
+        let all = functions(&module);
+        let (_, code) = decode_table(&all[0].instrs).expect("it decodes");
+        let calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        assert_eq!(calls.len(), 1);
+        let reach = crate::often::Often::reach_of(&all);
+        let records = crate::guess::Records::of(None);
+        let bares = crate::body::bares(&all, &records, Some(&reach), false);
+        assert_eq!(bares.targets(0, calls[0]) == [1], goes_in, "{line}");
+        let size = bares.at(1).expect("a bare one").size;
+        assert_eq!(size > 5 * ASKED, !goes_in, "{line}: {size}");
+    }
 }
 
 /// Which variable each captured one is, by the function whose register it is:
@@ -711,6 +976,57 @@ fn an_argument_is_not_lent_over_the_beginning_of_a_catch() {
     assert_eq!(run(&changed), want);
 }
 
+/// A `try` may reach to its function's last instruction, with the catch in front of it. The
+/// lowering writes no such one, and a module may.
+#[test]
+fn a_try_that_ends_with_its_function_ends_with_it_in_place() {
+    let raises = BcFunction {
+        name: "raises".into(),
+        reg_count: 4,
+        arity: 1,
+        instrs: vec![
+            Instr::asbx(Op::JMP, 0, 2),
+            Instr::asbx(Op::LOADINT, 3, 7), // the catch
+            Instr::abc(Op::RET, 3, 0, 0),
+            Instr::abc(Op::TRY_ENTER, 0, 0, 0),
+            Instr::abc(Op::THROW, 0, 0, 0),
+        ],
+        handlers: vec![HandlerEntry {
+            pc_start: 4,
+            pc_end: 5,
+            handler_pc: 1,
+            catch_reg: 2,
+            finally_pc: RESERVED_U32,
+        }],
+        ..empty()
+    };
+    let main = BcFunction {
+        reg_count: 8,
+        instrs: vec![
+            Instr::asbx(Op::LOADINT, 2, 5),
+            Instr::abc(Op::CALLF, 1, 1, 0),
+            Instr::abc(Op::EXHALE, 1, 1, 0),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+        callees: vec![1],
+        children: vec![raises],
+        ..empty()
+    };
+    let module = Module {
+        source_name: String::new(),
+        main,
+    };
+    let want = run(&module);
+    assert_eq!(want.0.trim(), "7");
+    let one = spliced(&module, 0).expect("a call in place");
+    let mut changed = module.clone();
+    changed.main = BcFunction {
+        children: module.main.children.clone(),
+        ..one.f
+    };
+    assert_eq!(run(&changed), want);
+}
+
 /// A call ends the cells of its caller from its first argument on, and one in place ends
 /// none. The lowering writes no call that has one to end, and a module may.
 #[test]
@@ -896,12 +1212,10 @@ fn what_holds_more_than_registers_is_a_call() {
     let control = f("  snuff [x]\n");
     assert_eq!(same_in_place(&control), 1);
     for body in [
-        "  try {\n    snuff [x]\n  } ashtray e {\n    snuff 0\n  }\n",
+        // A `finally` with a function in it isn't written out: the VM keeps a record.
+        "  try {\n    snuff [x]\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff [x]\n  }\n",
-        "  roll t = []\n  for i in 0..x {\n    t.push(i)\n  }\n  snuff t\n",
-        // It has no way back, and is a loop all the same.
-        "  while true {\n    snuff [x]\n  }\n",
     ] {
         let source = f(body);
         assert!(spliced(&module(&source), 0).is_none(), "{body}");
@@ -919,6 +1233,56 @@ fn what_holds_more_than_registers_is_a_call() {
     assert!(spliced(&module(&burns), 0).is_none());
     let shares = "roll n = 0\nstick see = pack() => n\nn = 1\nexhale see(), f(n), n\n";
     assert_eq!(same_in_place(&source(shares)), 1);
+}
+
+/// One with a loop goes in place if it calls nobody and is short. What another one with a loop
+/// calls goes in place there.
+#[test]
+fn a_function_with_a_loop_goes_in_place_if_it_calls_nobody() {
+    let made = "pull made(n) {\n  roll t = []\n  for i in 0..n {\n    if i == 2 {\n      continue\n    }\n    t = t + [i]\n  }\n  snuff t\n}\n";
+    let turns = format!("{made}for k in 1..5 {{\n  exhale made(k), made(k + 1)\n}}\n");
+    assert_eq!(same_in_place(&turns), 2);
+    // It has no way back, and is a loop all the same.
+    let once = "pull f(x) {\n  while true {\n    snuff [x]\n  }\n}\nexhale f(3), f([])\n";
+    assert_eq!(same_in_place(once), 2);
+    let rows = "pull rows(n) {\n  roll t = []\n  for i in 0..n {\n    t = t + [made(i)]\n  }\n  snuff t\n}\nexhale rows(4)\n";
+    let rows = format!("{made}{rows}");
+    assert_eq!(same_in_place(&rows), 1, "`made` in `rows`");
+    assert!(spliced(&module(&rows), 0).is_none(), "`rows` stays a call");
+    // Not a long one: without its loop it goes in.
+    let long = |head: &str, foot: &str| {
+        let body = "    t = t + [x, x]\n".repeat(20);
+        format!("pull f(x) {{\n  roll t = []\n  {head} {{\n{body}  }}{foot}\n  snuff t\n}}\nexhale f(3)\n")
+    };
+    let in_place = [long("for i in 0..x", ""), long("if x > 1", "")].map(|source| {
+        let module = module(&source);
+        let size = Bares::of(&functions(&module), std::iter::empty())
+            .at(1)
+            .expect("one that can be in place")
+            .size;
+        assert!((TURNING + 1..=MOST).contains(&size), "{size}");
+        spliced(&module, 0).is_some()
+    });
+    assert_eq!(in_place, [false, true]);
+    // Those with a loop have a sum of their own, and leave the others theirs.
+    let many = format!(
+        "{made}pull plain(x) {{\n  snuff [x]\n}}\n{}exhale plain(1)\n",
+        "exhale made(1)\n".repeat(30)
+    );
+    same_in_place(&many);
+    let many = module(&many);
+    let one = spliced(&many, 0).expect("calls in place");
+    let size = Bares::of(&functions(&many), std::iter::empty())
+        .at(1)
+        .expect("`made` can be")
+        .size;
+    let of = |func: u32| {
+        one.calls
+            .iter()
+            .filter(|call| call.placed.func == func)
+            .count() as u32
+    };
+    assert_eq!((of(1), of(2)), (LOOPS / size, 1), "each of {size}");
 }
 
 #[test]
@@ -969,12 +1333,13 @@ fn a_call_of_itself_has_the_functions_short_way_in_front_of_it() {
         discs(o, n - 1, from, 3 - from - to)\n    moves(o)\n    discs(o, n - 1, 3 - from - to, to)\n  }\n}\n\
         discs(o, 7, 0, 1)\nexhale o\n";
     assert_eq!(short_ways(towers), 4);
-    // One with a loop is none that the runtime makes a frame of in place.
+    // One with a loop, and the test in front of that. It isn't in place where it's called, so
+    // its own two calls are all.
     let permutes = "stick o = {count: 0, v: [0, 1, 2, 3]}\npull swaps(v, i, j) {\n  stick t = v[i]\n  \
         v[i] = v[j]\n  v[j] = t\n}\npull permutes(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
         permutes(o, n - 1)\n    for i in 0..n {\n      swaps(o.v, n - 1, i)\n      permutes(o, n - 1)\n      \
         swaps(o.v, n - 1, i)\n    }\n  }\n}\npermutes(o, 4)\nexhale o\n";
-    assert_eq!(short_ways(permutes), 0);
+    assert_eq!(short_ways(permutes), 2);
     // It counts itself in front of the test.
     let counts = "stick o = {count: 0}\npull down(o, n) {\n  o.count += 1\n  if n != 0 {\n    \
         down(o, n - 1)\n    down(o, n - 1)\n  }\n}\ndown(o, 6)\nexhale o\n";

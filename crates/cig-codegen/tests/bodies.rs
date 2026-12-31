@@ -773,7 +773,7 @@ fn built_string_loop(last: Vec<Instr>) -> Module {
         steps(1, 1),
         Instr::abx(Op::LOADK, 7, 0),
         Instr::abc(Op::MOV, 8, 4, 0),
-        Instr::abc(Op::INTERP, 6, 7, 1),
+        Instr::abc(Op::INTERP, 6, 7, 3),
     ];
     instrs.extend(last);
     instrs.push(Instr::asbx(Op::FORLOOP, 1, -turn));
@@ -796,7 +796,8 @@ fn weighed(m: &Module) -> (bool, String) {
 #[test]
 fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
     let no = "none of its loops would run faster as machine code";
-    // `m["k${i}"] = i`: the write by a string meets no list, and its
+    // `m["k${i}${a}${b}"] = i`, with more parts than a body hands over with no
+    // frame: the write by a string meets no list, and its
     // two `nop`s are nobody's work. What is left for machine code is
     // the two marks, a move and the loop's own instruction
     // (cig-compile#117: the first loop of `maps`).
@@ -806,7 +807,7 @@ fn a_loop_whose_work_is_the_runtimes_one_call_at_a_time_gets_no_body() {
         Instr::abc(Op::NOP, 0, 0, 0),
     ];
     assert_eq!(weighed(&built_string_loop(write)), (false, no.to_string()));
-    // `xs.push("k${i}")`: the push is the runtime's own function, at
+    // `xs.push("k${i}${a}${b}")`: the push is the runtime's own function, at
     // half the interpreter's method call, and the loop keeps its body
     // (`strings`).
     let push = vec![Instr::abc(Op::MOV, 5, 0, 0), Instr::abc(Op::CALLM, 5, 1, 1)];
@@ -921,7 +922,7 @@ fn three_differences() -> Module {
             Instr::asbx(Op::FORPREP, 2, 7),
             steps(1, 1),
             steps(1, 1),
-            Instr::abc(Op::INTERP, 6, 3, 1),
+            Instr::abc(Op::INTERP, 6, 3, 3),
             Instr::abc(Op::SUB, 7, 0, 1),
             Instr::abc(Op::SUB, 8, 0, 1),
             Instr::abc(Op::SUB, 9, 0, 1),
@@ -1049,7 +1050,7 @@ fn calls_beside_differences() -> Module {
             Instr::asbx(Op::FORPREP, 12, 7),
             steps(2, 1),
             steps(2, 1),
-            Instr::abc(Op::INTERP, 16, 13, 1),
+            Instr::abc(Op::INTERP, 16, 13, 3),
             Instr::abc(Op::SUB, 17, 0, 1),
             Instr::abc(Op::SUB, 18, 0, 1),
             Instr::abc(Op::SUB, 19, 0, 1),
@@ -1128,7 +1129,7 @@ fn moved_differences(differences: u32) -> Module {
         Instr::asbx(Op::FORPREP, 2, turn),
         steps(1, 1),
         steps(1, 1),
-        Instr::abc(Op::INTERP, 6, 3, 1),
+        Instr::abc(Op::INTERP, 6, 3, 3),
         Instr::abc(Op::MOV, 7, 0, 0),
     ];
     for n in 0..differences as u8 {
@@ -2251,7 +2252,7 @@ const GENERATOR: &str = "0.12.0";
 const GUESSED_ADD: [(usize, u64); 4] = [
     (1168, 10_798_409_396_343_373_410),
     (1004, 17_845_825_010_412_950_969),
-    (864, 13_197_355_060_803_257_864),
+    (864, 15_926_457_967_225_830_236),
     (936, 5_658_655_324_493_959_855),
 ];
 
@@ -2286,10 +2287,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (523, 2_206_508_380_866_071_196),
-    (560, 10_388_318_851_797_557_521),
-    (576, 8_819_275_521_185_195_459),
-    (672, 8_221_157_877_565_097_977),
+    (474, 2_084_872_378_980_709_504),
+    (512, 3_689_769_131_942_577_762),
+    (480, 10_750_703_957_658_149_409),
+    (604, 17_223_292_333_755_898_541),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2302,18 +2303,24 @@ mod runs {
     use super::*;
     use cig_native::frames::{Functions, HERE, NEW};
     use cig_native::layout::{way_at, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED, WAYS};
-    use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
+    use cig_native::{
+        ByKey, Came, Compare, Context, Host, Item, Lies, Mapped, Section, Stop, Tables,
+    };
     use cigscript::value::Value;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
+    mod alike;
+    mod alone;
     mod bets;
     mod budgets;
     mod called;
+    mod counted;
     mod entry_calls;
     mod growing;
     mod items;
+    mod keyed;
     mod left;
     mod lengths;
     mod letters;
@@ -2327,6 +2334,7 @@ mod runs {
     mod tries;
     mod truth;
     mod walked;
+    mod ways;
 
     /// A host that answers from a script and records how it was asked.
     #[derive(Default)]
@@ -2408,6 +2416,13 @@ mod runs {
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
         quick_returns: Vec<(u32, Option<(u32, Value)>)>,
+        /// The builtins that a body called with no frame: the number of each, and what it was
+        /// given, as that prints.
+        builtin_calls: Vec<(u32, Vec<String>)>,
+        /// How many held each list among what the last one was given.
+        builtin_holders: Vec<usize>,
+        /// What each of them gives, in order. When none is left there is another way.
+        builtin_returns: Vec<Came<Value>>,
         /// `quick` gives the map in this register a key of this name where it is asked
         /// for the instruction at this pc.
         quick_adds: Option<(u32, u32, &'static str)>,
@@ -2425,11 +2440,12 @@ mod runs {
         /// `look` answers with an address that is not the value's from this
         /// call on (counted from zero), as if what lies there had moved.
         moves_at: Option<usize>,
-        /// A value to look at whenever `clear` or `quick` is asked for: how many held
-        /// it then, once a call.
+        /// A value to look at whenever `clear`, `quick` or a builtin is asked for: how
+        /// many held it then, once a call.
         watched: Option<Value>,
         held_at_clear: Vec<usize>,
         held_at_quick: Vec<usize>,
+        held_at_builtin: Vec<usize>,
         /// The function's site cells, one a pc: what its field
         /// instructions last found, as the runtime keeps them.
         sites: Vec<u64>,
@@ -2770,6 +2786,23 @@ mod runs {
             }
             self.run_returns.remove(0)
         }
+        fn builtin(&mut self, which: u32, args: &[Value]) -> Came<Value> {
+            wreck_registers();
+            let given = args.iter().map(Value::repr).collect();
+            self.builtin_calls.push((which, given));
+            let lists = args.iter().filter_map(|arg| match arg {
+                Value::List(list) => Some(cigscript::value::List::strong_count(list)),
+                _ => None,
+            });
+            self.builtin_holders = lists.collect();
+            self.held_at_builtin
+                .extend(self.watched.iter().map(holders));
+            self.move_list();
+            match self.builtin_returns.is_empty() {
+                true => Came::AnotherWay,
+                false => self.builtin_returns.remove(0),
+            }
+        }
         fn list(&mut self, ctx: &mut Context, reg: u32) -> bool {
             wreck_registers();
             self.list_calls.push(reg);
@@ -3018,6 +3051,28 @@ mod runs {
             *value = Value::list(items.into_iter().cycle().take(all).collect());
             true
         }
+        fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
+            wreck_registers();
+            LOOKED_FOR.with_borrow_mut(|all| all.push((how, key.repr())));
+            let (Value::Map(map), Value::Str(key)) = (map, key) else {
+                panic!("{} of {}", key.repr(), map.repr());
+            };
+            if ANOTHER_WAY.get() {
+                return Lies::AnotherWay;
+            }
+            let first = match how {
+                ByKey::Item | ByKey::Has | ByKey::Get => None,
+                ByKey::Inc => Some(Value::Int(0)),
+                ByKey::Set => Some(Value::Null),
+            };
+            let mut map = map.borrow_mut();
+            let at = match (map.get_index_of(key), first) {
+                (Some(at), _) => at,
+                (None, None) => return Lies::Nowhere,
+                (None, Some(first)) => map.insert_full(key.clone(), first).0,
+            };
+            Lies::At(std::ptr::from_ref(map.value_at(at).expect("a value")))
+        }
         fn compares(how: Compare, x: &Value, y: &Value) -> Option<bool> {
             wreck_registers();
             COMPARED.set(COMPARED.get() + 1);
@@ -3038,6 +3093,10 @@ mod runs {
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The keys that bodies asked for, in order, and what for.
+        static LOOKED_FOR: RefCell<Vec<(ByKey, String)>> = const { RefCell::new(Vec::new()) };
+        /// The runtime says of no key where its value lies.
+        static ANOTHER_WAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// `m`'s bodies under `rule` and `mode`, mapped and armed, with
@@ -3230,7 +3289,6 @@ mod runs {
                 // function's, and nobody was asked for anything.
                 assert_eq!(stop, Stop::At(11), "{mode:?}");
                 assert_eq!(ctx.steps_left, 980, "{mode:?}");
-                assert_eq!(ctx.nest, 1, "{mode:?}: the caller's own, not the callee's");
                 assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
                 assert!(matches!(frame[0], Value::Int(45)), "{}", frame[0].repr());
             }
@@ -4558,7 +4616,6 @@ mod runs {
             // spent and nothing asked of the runtime.
             assert_eq!(stop, Stop::At(8), "{mode:?}");
             assert_eq!(ctx.steps_left, 990, "{mode:?}");
-            assert_eq!(ctx.nest, 1, "{mode:?}: the last `steps` set the nesting");
             assert!(host.run_calls.is_empty() && host.again_calls.is_empty());
             assert!(
                 matches!(frame[0], Value::Int(45)),
@@ -5895,6 +5952,10 @@ mod runs {
                 Mode::Walked,
                 Mode::WalkedAudited,
             ] {
+                // A text with so few registers in it is made with no frame (`runs/alone.rs`).
+                if is_walked(mode) && said == Op::INTERP_L {
+                    continue;
+                }
                 let (code, rows) = load(&list_form_loop(form), Rule::Every, mode);
                 let mut frame = vec![Value::Null; 6];
                 // A map is what the literal makes, and the runtime makes it with room for
@@ -8211,10 +8272,10 @@ mod runs {
     }
 
     #[test]
-    fn a_captured_value_that_owns_memory_is_shared_and_is_the_runtimes_to_write() {
-        // `s = text`, both captured: the register is shared the text, and the
-        // variable's write is run by the runtime, which has to know of one that
-        // gets something that can hold others.
+    fn a_captured_value_that_owns_memory_is_shared_and_written_from_a_picture() {
+        // `s = text`, both captured: the register is shared the text. The write is
+        // the runtime's, which has to know of a variable that gets something that
+        // can hold others. A body made from a picture knows that a text can't.
         let (m, end) = over_rows(
             vec![
                 Instr::abc(Op::GETUP, 7, 0, 0),
@@ -8222,8 +8283,7 @@ mod runs {
             ],
             vec![],
         );
-        // `text = i`: what the variable holds has to be freed. A body made from a
-        // picture writes the number and hands over the text.
+        // `text = i`: what the variable holds has to be freed.
         let (over, over_end) = over_rows(vec![Instr::abc(Op::SETUP, 0, 6, 0)], vec![]);
         for mode in EACH {
             let said = format!("{mode:?}");
@@ -8237,14 +8297,20 @@ mod runs {
             let mut frame = at_rows(&Value::Null, 0, 0);
             let (stop, _) = enter(&code, &bodies, 5, &mut frame, 1_000, &mut host);
             let text = Value::str("a").repr().to_string();
-            // A body made from a picture lets go of it when nobody reads it again.
+            // A body made from a picture doesn't write a register that nobody reads.
             let left = match is_walked(mode) {
-                true => "null",
+                true => "77",
                 false => &text,
             };
             assert_eq!((stop, &*frame[7].repr()), (Stop::At(end), left), "{said}");
             assert_eq!(host.captures[0].repr(), text, "{said}");
-            assert_eq!(host.quick_calls, [7; 4], "{said}");
+            if is_walked(mode) {
+                assert!(host.quick_calls.is_empty(), "{said}");
+                assert_eq!(host.captures[1].repr(), text, "{said}");
+                assert_eq!(holders(&host.captures[1]), 2, "{said}: the two variables'");
+            } else {
+                assert_eq!(host.quick_calls, [7; 4], "{said}");
+            }
             assert!(host.again_calls.is_empty() && host.copy_calls.is_empty());
 
             let (code, bodies) = load(&over, Rule::Every, mode);
