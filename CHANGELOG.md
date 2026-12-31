@@ -19,6 +19,10 @@ project follows semantic versioning.
   function. A `{}` gets room for the fields that the code behind it writes. An object of eight
   fields that are written one after the other takes a tenth of the cycles, one of three
   0.16. This needs a runtime of `cig-native`'s interface 18.
+- **A list that is full asks for room and nothing else** (otmof-ops/cig-script#388; decision
+  0036, section 9). `xs.push(v)` had the runtime do the whole instruction where there was no
+  room, and went on in its second version. A list that gets nine numbers one by one takes 0.61
+  of the cycles. This needs a runtime of `cig-native`'s interface 18.
 - **Machine code looks for one character in a text by itself** (otmof-ops/cig-script#388;
   decision 0046). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
   runtime no more, but to put a new text together, to count characters that take several
