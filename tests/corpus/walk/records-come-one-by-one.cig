@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Each line is parsed by itself. Nobody has asked its map for a shape when the first field is read or written, or when a
+# new one is made. And functions that take whatever has a length, or whatever may be empty.
+
+pull price(r) { snuff r.n * r.each }
+pull bumped(r) {
+  r.n += 1
+  snuff r.n
+}
+pull marked(r, i) {
+  r.seen = i
+  snuff r.seen + r.n
+}
+pull asked(r) {
+  if r?.none == null and r?.of != null { snuff r.of.city }
+  snuff r?.none
+}
+pull by_key_first(r) {
+  roll n = r["n"]
+  r["key"] = n
+  snuff [r.key, r.n, r.has("each")]
+}
+pull longer(x, y) {
+  if x.len() > y.len() { snuff x }
+  snuff y
+}
+pull filled(x) {
+  if x { snuff 1 }
+  snuff 0
+}
+pull emptied(m) {
+  roll n = filled(m)
+  for k in m.keys() { m.remove(k) }
+  n = n * 10 + filled(m)
+  m["z"] = 1
+  snuff n * 10 + filled(m)
+}
+stick many = {}
+for i in 0..40 { many["k${i}"] = i }
+roll total = 0
+for i in 0..90 {
+  stick line = "{\"n\": ${i % 7}, \"each\": ${i % 5}.5, \"of\": {\"city\": \"c${i % 3}\"}}"
+  stick other = "{\"each\": ${i}, \"n\": \"t${i % 4}\"}"
+  stick r = json.parse(line)
+  total += price(r)
+  total += price(json.parse(line)) + bumped(json.parse(line)) + marked(json.parse(line), i)
+  roll said = [asked(json.parse(line)), asked(json.parse(other)), by_key_first(json.parse(line))]
+  if i % 3 == 0 {
+    try { said.push(bumped(json.parse(other))) } ashtray e { said.push(e.message) }
+    try { said.push(price(json.parse("{}"))) } ashtray e { said.push(e.message) }
+  }
+  said.push(by_key_first(json.parse(other)))
+  stick things = ["abc", [1, 2], {a: 1}, "", [], {}, json.parse("{}"), json.parse(line), many]
+  said.push(longer(things[i % 9], things[(i + 1) % 9]))
+  roll n = 0
+  for x in things { n = n * 2 + filled(x) }
+  said.push(n)
+  said.push(emptied(json.parse(line)) + emptied({a: i}))
+  if i % 9 == 0 { exhale said }
+}
+exhale total, many.len(), filled(many)

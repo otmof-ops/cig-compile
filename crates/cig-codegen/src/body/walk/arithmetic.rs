@@ -4,6 +4,10 @@
 //! Arithmetic, and the functions of numbers.
 
 use super::*;
+use crate::ir::CheckedOp;
+
+/// So many sums are remembered at the most: what is reckoned again is soon.
+const SUMS: usize = 32;
 
 impl Walk<'_> {
     /// Whether `d` compares two numbers of which one is a float.
@@ -114,9 +118,11 @@ impl Walk<'_> {
     ) -> Made<bool> {
         const MOST: i64 = 1 << 52;
         let either = [self.is_of(x)?, self.is_of(y)?].contains(&Is::Either);
-        if either || !self.goes_on_with(b, d.pc, &[(x, value::INT), (y, value::INT)])? {
+        let ints = [(x, value::INT), (y, value::INT)];
+        if either || !self.goes_on_with(b, d.pc, &ints)? {
             return Ok(false);
         }
+        let sure = self.met(d.pc, &ints);
         let (What::Int(x), What::Int(y)) = (
             self.get(b, d.pc, x, value::INT)?,
             self.get(b, d.pc, y, value::INT)?,
@@ -135,7 +141,7 @@ impl Walk<'_> {
             let above = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
             fine = b.ins().band(fine, above);
         }
-        self.or_aside(b, fine, d.pc);
+        self.or_away(b, fine, d.pc, sure);
         let shift = known.filter(|y| y.count_ones() == 1 && *y < MOST);
         let v = if let Some(y) = shift {
             let up = match does {
@@ -199,7 +205,8 @@ impl Walk<'_> {
         b.switch_to_block(another);
         let (int, beside) = (is(b, tx, value::INT), is(b, ty, value::FLOAT));
         let fine = b.ins().band(int, beside);
-        self.or_aside(b, fine, pc);
+        let sure = self.met(pc, &[(x, value::FLOAT)]) || self.met(pc, &[(y, value::FLOAT)]);
+        self.or_away(b, fine, pc, sure);
         let v = b.ins().fcvt_from_sint(bx);
         b.def_var(gives, v);
         b.ins().jump(on, &[]);
@@ -245,7 +252,11 @@ impl Walk<'_> {
         let pc = d.pc;
         let is_number = |is: Is| matches!(is, Is::Either | Is::Number(_));
         let are_numbers = is_number(self.is_of(x)?) && is_number(self.is_of(y)?);
-        let only_numbers = self.is_aside && are_numbers && !matches!(d.op, Op::MOD | Op::MODK);
+        let is_rest = matches!(d.op, Op::MOD | Op::MODK);
+        // Or runs met nothing but numbers here, and of a remainder nothing but ints.
+        let met = |tag: u8| self.met(pc, &[(x, tag), (y, tag)]);
+        let met_numbers = met(value::INT) || !is_rest && self.met_numbers(pc);
+        let only_numbers = self.is_aside && are_numbers && !is_rest || met_numbers;
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
         let is_one = [x, y].iter().any(|what| {
             let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
@@ -488,10 +499,10 @@ impl Walk<'_> {
     fn reckon(&mut self, b: &mut Builder, d: &DecodedInstr, x: What, y: What) -> Made<()> {
         let pc = d.pc;
         if let (What::Int(x), What::Int(y)) = (x, y) {
-            let (v, over) = match d.op {
-                Op::ADD | Op::ADDK => b.ins().sadd_overflow(x, y),
-                Op::SUB | Op::SUBK => b.ins().ssub_overflow(x, y),
-                Op::MUL | Op::MULK => b.ins().smul_overflow(x, y),
+            let op = match d.op {
+                Op::ADD | Op::ADDK => CheckedOp::Add,
+                Op::SUB | Op::SUBK => CheckedOp::Sub,
+                Op::MUL | Op::MULK => CheckedOp::Mul,
                 Op::MOD | Op::MODK => {
                     let v = self.remainder(b, pc, x, y);
                     self.gives(b, d, What::Int(v));
@@ -534,7 +545,29 @@ impl Walk<'_> {
                     return Ok(());
                 }
             };
+            // The same of the same two is asked once.
+            let is = |sum: &&Sum| {
+                let of = [(sum.of.0, x), (sum.of.1, y)];
+                sum.op == op && of.iter().all(|(a, b)| self.is_same(*a, *b))
+            };
+            if let Some(sum) = self.picture.sums.iter().find(is) {
+                self.gives(b, d, What::Int(sum.is));
+                return Ok(());
+            }
+            let (v, over) = match op {
+                CheckedOp::Add => b.ins().sadd_overflow(x, y),
+                CheckedOp::Sub => b.ins().ssub_overflow(x, y),
+                CheckedOp::Mul => b.ins().smul_overflow(x, y),
+            };
             self.leave_if(b, over, pc, false);
+            if self.picture.sums.len() == SUMS {
+                self.picture.sums.remove(0);
+            }
+            self.picture.sums.push(Sum {
+                op,
+                of: (x, y),
+                is: v,
+            });
             self.gives(b, d, What::Int(v));
             return Ok(());
         }
@@ -599,7 +632,7 @@ impl Walk<'_> {
         let all: Vec<(Of, u8)> = of.iter().map(|arg| (*arg, first[0])).collect();
         let is_known = tags.iter().all(Option::is_some);
         let what = match &of[..] {
-            _ if others => return self.by_the_runtime(b, d),
+            _ if others => return self.asks(b, d),
             _ if !is_known && self.goes_on_with(b, d.pc, &all)? => {
                 let mut values = Vec::new();
                 for (arg, tag) in all {
@@ -614,7 +647,7 @@ impl Walk<'_> {
             _ => {
                 let mixed = tags.iter().any(|tag| *tag != tags[0]);
                 if mixed && matches!(does, Number::Min | Number::Max) {
-                    return self.by_the_runtime(b, d);
+                    return self.asks(b, d);
                 }
                 let mut values = Vec::new();
                 for (arg, tag) in of.iter().zip(&tags) {
@@ -686,8 +719,12 @@ impl Walk<'_> {
         b.switch_to_block(miss);
         // Where both ways give one kind, so does the runtime.
         let same = kinds[0].filter(|tag| kinds[1] == Some(*tag));
-        self.aside_gives(b, d, to, same)?;
-        b.ins().jump(on, &[]);
+        if self.met_numbers(d.pc) {
+            self.guessed_wrong(b, d.pc);
+        } else {
+            self.aside_gives(b, d, to, same)?;
+            b.ins().jump(on, &[]);
+        }
         b.switch_to_block(on);
         let (tag, bits) = (b.use_var(to.0), b.use_var(to.1));
         Ok(match same {

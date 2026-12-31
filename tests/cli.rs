@@ -1315,7 +1315,7 @@ fn stage_c_compiles_what_it_can_and_the_program_runs_the_same() {
     let bytes = fs::read(s.exe("typed")).unwrap();
     let l = layout(&bytes);
     let ids: Vec<&str> = l.sections.iter().map(|(i, _)| i.as_str()).collect();
-    assert_eq!(ids, ["source", "bytecode", "native"]);
+    assert_eq!(ids, ["source", "bytecode", "native", "pieces"]);
     // The section a program maps lies on a 64 KiB boundary of the file.
     let (_, native) = &l.sections[2];
     assert_eq!(native.start % 65_536, 0);
