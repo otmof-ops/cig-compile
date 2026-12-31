@@ -527,6 +527,13 @@ mod format2 {
                     "section `written` is marked required, and a build does not mark it".into(),
                 );
             }
+            // A runtime that doesn't know the hashes of the pieces checks the
+            // machine code whole.
+            if id == cigscript::pieces::SECTION && e.required() {
+                return Some(
+                    "section `pieces` is marked required, and a build does not mark it".into(),
+                );
+            }
             if native && e.encoding() != Some(Encoding::Stored) {
                 return Some(
                     "section `native` is not stored as it is, and a program maps it from its file"
@@ -541,6 +548,7 @@ mod format2 {
                 NATIVE_SECTION => Some(cig_native::VERSION as u16),
                 cigscript::written::SECTION => Some(cigscript::written::VERSION),
                 program::GUESSES_SECTION => Some(cig_native::profile::FORMAT),
+                cigscript::pieces::SECTION => Some(cigscript::pieces::VERSION),
                 _ => None,
             };
             if version.is_some_and(|v| v != e.version) {

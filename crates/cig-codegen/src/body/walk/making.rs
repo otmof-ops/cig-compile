@@ -586,7 +586,7 @@ impl Walk<'_> {
             let shape = b.ins().ireduce(types::I32, shape);
             wrong.push(b.ins().icmp(IntCC::NotEqual, said, shape));
         } else {
-            let room = word(b, LIST_ROOM);
+            let room = b.ins().uload32(block, LIST_ROOM);
             wrong.push(b.ins().icmp_imm_s(IntCC::UnsignedLessThan, room, n as i64));
         }
         for wrong in wrong {

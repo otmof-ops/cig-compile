@@ -1,0 +1,151 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# An item that every turn of a loop reads is read in front of it. Its index may count from the end,
+# as -1 does. Nor is it lost machine code if a list has no such item now and then, or if only some
+# turns want one: a program that is compiled once has no next build to learn it in.
+
+pull last(xs, n) {
+  roll s = 0
+  for i in 0..n { s += xs[-1] }
+  snuff s
+}
+
+pull at(xs, k, n) {
+  roll s = 0
+  for i in 0..n { s += xs[k] }
+  snuff s
+}
+
+for n in [0, 1, 700] {
+  exhale last([1, 20, 300], n), last([4000], n)
+  for k in [-3, -2, -1, 0, 1, 2] { exhale at([1, 20, 300], k, n) }
+}
+
+# With no turn to run nobody asks whether there is one.
+exhale last([], 0), at([], 5, 0), at([1], -2, 0)
+
+# A caller that has no such item gets an error each time, and those behind it lose nothing.
+roll errors = 0
+for j in 0..200 {
+  try { at([1, 20, 300], [3, -4, 90, -90][j % 4], 3) } ashtray e { errors += 1 }
+}
+exhale errors, at([1, 20, 300], -3, 700)
+try { last([], 2) } ashtray e { exhale e.message }
+try { at([1, 20], -3, 2) } ashtray e { exhale e.message }
+try { at([1, 20], 2, 2) } ashtray e { exhale e.message }
+
+# The same where the function takes the error: in each turn, or in some.
+pull caught(xs, k, n) {
+  roll s = 0
+  for i in 0..n {
+    try { s += xs[k] } ashtray e { s += 100000 }
+  }
+  snuff s
+}
+exhale caught([1, 20, 300], -1, 90), caught([1, 20, 300], -4, 90), caught([1, 20, 300], 3, 90)
+
+pull past_an_error(xs, text, k, n) {
+  roll s = 0
+  for i in 0..n {
+    try { s += int(text) } ashtray e {
+      s += 1
+      continue
+    }
+    s += xs[k]
+  }
+  snuff s
+}
+exhale past_an_error([1, 20], "x", 9, 90), past_an_error([1, 20], "5", -2, 90)
+
+# Lists of lists, from the end and from the front.
+pull corners(rows, n) {
+  roll s = 0
+  for i in 0..n { s += rows[-1][0] + rows[-2][-1] + rows[0][-2] }
+  snuff s
+}
+exhale corners([[1, 2], [3, 4], [5, 6]], 400), corners([[1, 2], [3, 4, 9]], 400)
+
+pull along(rows, k) {
+  roll s = 0
+  for i in 0..rows[k].len() { s += rows[k][i] }
+  snuff s
+}
+stick rows = [[1, 2, 3], [40, 50], []]
+roll all = 0
+for j in 0..300 { all += along(rows, j % 6 - 3) }
+exhale all
+
+# What counts from the end is another item once the list is longer or shorter.
+pull grows(xs, k, n) {
+  roll s = 0
+  for i in 0..n {
+    s += xs[k]
+    if i % 7 == 3 { xs.push(i) }
+    if i % 50 == 40 { xs.pop() }
+    s += xs[k]
+  }
+  snuff s
+}
+exhale grows([1, 20, 300], -1, 500), grows([1, 20, 300], -3, 500), grows([1, 20, 300], 1, 500)
+
+pull drains(xs) {
+  roll s = 0
+  while xs.len() > 2 {
+    s += xs[-1] * xs[-2] - xs[0]
+    xs.pop()
+  }
+  snuff s
+}
+roll drained = 0
+for j in 0..60 { drained += drains([j, 2, 3, 4, 5, 6, 7, 8]) }
+exhale drained
+
+# Another name for the list, and a write to the item itself.
+pull by_two_names(xs, ys, k, n) {
+  roll s = 0
+  for i in 0..n {
+    s += xs[k]
+    if i % 9 == 5 { ys.push(i) }
+    if i % 11 == 7 { ys[k] = i }
+    s += xs[k]
+  }
+  snuff s
+}
+stick shared = [1, 20, 300]
+exhale by_two_names(shared, shared, -1, 400), by_two_names(shared, [5], -1, 400), shared.len()
+
+# An index that starts below zero and comes to the front.
+pull turns_round(xs, n) {
+  roll s = 0
+  for i in -xs.len()..n { s = (s * 3 + xs[i]) % 1000003 }
+  snuff s
+}
+roll round = 0
+for j in 0..200 { round += turns_round([1, 20, 300, j], 4) }
+exhale round
+
+# Texts, and items of any kind.
+pull ends(text, k, n) {
+  roll s = 0
+  for i in 0..n { if text[k] == text[-1] { s += 1 } }
+  snuff s
+}
+exhale ends("abca", -4, 300), ends("abca", -2, 300)
+pull shows(xs, k, n) {
+  roll s = ""
+  for i in 0..n { s = str(xs[k]) + str(i) }
+  snuff s
+}
+for k in -5..5 { exhale shows([null, 2.5, "three", [4], {five: 5}], k, 100) }
+
+# The top of a stack.
+stick stack = [1]
+roll sum = 0
+for j in 0..500 {
+  stack.push(j)
+  sum += stack[-1] * 2 + stack[-2]
+  if j % 3 != 0 { stack.pop() }
+  sum += stack[-1]
+}
+exhale sum, stack.len()
