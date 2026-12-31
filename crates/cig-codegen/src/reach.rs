@@ -636,6 +636,8 @@ struct Method<'f> {
     args: Vec<Place>,
     /// Where the result of a function goes that a map has under the name.
     result: Place,
+    /// The road of what the runtime's own method gives. It's laid where that may be called.
+    gives: (Place, Place),
 }
 
 struct Roads<'f> {
@@ -703,6 +705,9 @@ struct Roads<'f> {
     looks: BTreeMap<Place, Vec<Look<'f>>>,
     /// The calls of the runtime's methods.
     methods: Vec<Method<'f>>,
+    /// Those of them that may mean a function of a map's, or the method that maps have under the
+    /// name: what each is called on, the name, and the road of what the method gives.
+    or_the_method: Vec<(Place, &'f str, (Place, Place))>,
 }
 
 impl<'f> Roads<'f> {
@@ -955,6 +960,7 @@ impl<'f> Roads<'f> {
             lists: Vec::new(),
             looks: BTreeMap::new(),
             methods: Vec::new(),
+            or_the_method: Vec::new(),
         };
         roads.road(items, out_of_one);
         roads.road(any_name, out_of_one);
@@ -1437,15 +1443,16 @@ impl<'f> Roads<'f> {
                     };
                     if is_method && !of.is_empty() {
                         of.remove(0);
-                        // Or a function's that a map has under the name.
-                        let result = self.from(&[]);
-                        gives = self.from(&[gives, result]);
+                        // The method's, or a function's that a map has under the name.
+                        let (of_the_method, result) = (gives, self.from(&[]));
+                        gives = self.from(&[result]);
                         self.methods.push(Method {
                             at: (func, d.pc),
                             name,
                             on,
                             args: of.clone(),
                             result,
+                            gives: (of_the_method, gives),
                         });
                         if ["remove", "clear", "set", "insert", "inc"].contains(&name) {
                             self.other_keys.push((on, None));
@@ -1676,13 +1683,32 @@ impl<'f> Roads<'f> {
     /// of too, a call of that method may be one of what is there: a function's, as any call of
     /// what is in a place. Each such call, with where that is that it's on, and where what it
     /// calls is.
+    ///
+    /// What the runtime's method gives comes back from such a call only if it may be meant:
+    /// where something else than a map comes to it, or a map that has no function there while maps
+    /// have such a method ([`Roads::maps_without_a_function`]). Else `p.sum()` of an object would
+    /// be a number of whatever kind, as a list's is, and a number is taken for a float. (Null has
+    /// no methods. It's there for the result of any function that may end without giving one.)
     fn names_of_both(&mut self) -> Vec<((u32, u32), Place, Place)> {
         let methods = std::mem::take(&mut self.methods);
         let keys = self.literals.iter().flat_map(|(_, keys, _)| keys);
         let put = self.puts.iter().filter_map(|(.., name)| *name);
         let put: BTreeSet<String> = put.map(str::to_string).chain(keys.cloned()).collect();
         let mut all = Vec::new();
-        for of in methods.into_iter().filter(|of| put.contains(of.name)) {
+        for of in methods {
+            if !put.contains(of.name) {
+                self.road(of.gives.0, of.gives.1);
+                continue;
+            }
+            if methods::a_map_has(of.name, of.args.len()) {
+                self.or_the_method.push((of.on, of.name, of.gives));
+            }
+            let hangs = self.hangs.entry(of.on).or_default();
+            hangs.push(Where {
+                is: Kinds::ANY.without(Kinds::MAP.or(Kinds::NULL)),
+                from: of.gives.0,
+                to: of.gives.1,
+            });
             let callee = self.field_of(of.on, of.name);
             self.objects.push((of.at, of.on, of.name));
             let (func, pc) = of.at;
@@ -1697,6 +1723,25 @@ impl<'f> Roads<'f> {
             all.push((of.at, of.on, callee));
         }
         all
+    }
+
+    /// The roads of what the runtime's methods give, for the calls of [`Roads::names_of_both`]
+    /// that a map comes to with no function under the name, or one that nobody knows the
+    /// literal of.
+    fn maps_without_a_function(&mut self) -> Vec<(Place, Place)> {
+        let is_there = |place: &Place| {
+            let held = self.held.get(*place);
+            held.is_some_and(|held| held.many || !held.few.is_empty())
+        };
+        let has_none = |(on, name, _): &(Place, &'f str, _)| {
+            let Some(on) = self.held.get(*on) else {
+                return true;
+            };
+            let mut fields = on.records.iter().map(|n| self.fields.get(&(*n, *name)));
+            on.any_map || !fields.all(|field| field.is_some_and(is_there))
+        };
+        let calls = self.or_the_method.iter().filter(|call| has_none(call));
+        calls.map(|(.., gives)| *gives).collect()
     }
 
     /// Let every function, and every kind, go where the roads lead.
@@ -1737,6 +1782,9 @@ impl<'f> Roads<'f> {
         }
         self.follow(on_their_way);
         let mut on_their_way = Vec::new();
+        for (from, to) in self.maps_without_a_function() {
+            self.road_now(from, to, &mut on_their_way);
+        }
         for (from, to) in self.unnamed_writes() {
             self.road_now(from, to, &mut on_their_way);
         }
@@ -2231,13 +2279,54 @@ mod tests {
         each(asks, "f([o])", None, &["contains: -"]);
         // With two arguments it's no method of the runtime's, whatever comes.
         each("snuff x.contains(1, 2)", "f(json.parse(\"1\"))", None, &[]);
-        // What comes back is the function's, or the method's where a text comes too.
-        let gives = |calls: &str| {
-            let two = "pull two(x) {\n  snuff 2\n}\nstick o = {contains: two}\n";
-            gives(&format!("{two}pull f(x) {{\n  {asks}\n}}\n{calls}\n"))
+    }
+
+    /// What comes back from such a call is what the function gives. The runtime's method has a
+    /// say only where it may be the one that is called: something else than a map comes, or a map
+    /// that may have no function there while maps have such a method.
+    #[test]
+    fn a_function_of_a_maps_says_alone_what_a_call_of_it_gives() {
+        let of = |asks: &str, calls: &str| {
+            let two = "pull two(x) {\n  snuff 2\n}\nstick o = {has: two, contains: two}\n";
+            gives(&format!("{two}pull f(x) {{\n  snuff {asks}\n}}\n{calls}\n"))
         };
-        assert_eq!(gives("f(o)"), "bi");
-        assert_eq!(gives("f(\"a\")"), "b");
+        // Both give a bool where the runtime has them. Texts and lists have the first one, and
+        // maps the second.
+        let (contains, has) = ("x.contains(1)", "x.has(1)");
+        assert_eq!(of(contains, "f(o)"), "i");
+        assert_eq!(of(contains, "f(\"a\")"), "b");
+        assert_eq!(of(contains, "f([1])"), "b");
+        assert_eq!(of(contains, "f(o)\nf(\"a\")"), "bi");
+        assert_eq!(of(contains, "f(o)\nf({a: 1})"), "i");
+        assert_eq!(of(has, "f(o)"), "i");
+        assert_eq!(of(has, "f({a: 1})"), "b");
+        assert_eq!(of(has, "f(o)\nf({a: 1})"), "bi");
+        // Null has no methods, so nobody means the runtime's.
+        assert_eq!(of(has, "f(o)\nf(null)"), "i");
+        // Nobody knows what this is.
+        for asks in [contains, has] {
+            let any = of(asks, "f(json.parse(\"1\"))");
+            assert!(any.contains(['?', 'b']), "{asks}: {any}");
+        }
+        // What is made from `{}` is a map from anywhere here: it may have none under the name.
+        let made = |name: &str| {
+            let new = format!("roll o = {{}}\n  o.{name} = pack() => 0.5\n  snuff o");
+            let asks = format!("pull f(x) {{\n  snuff x.{name}()\n}}");
+            gives(&format!("pull new() {{\n  {new}\n}}\n{asks}\nf(new())\n"))
+        };
+        assert_eq!(made("len"), "if");
+        assert_eq!(made("sum"), "f");
+        assert_eq!(made("max"), "f");
+        // An object's sum is what its function makes of its fields, and a list's a number.
+        let object = |x: &str| {
+            let sum = "self.sum = pack() => self.x + self.y";
+            let new = format!("roll self = {{}}\n  self.x = {x}\n  self.y = 2\n  {sum}");
+            let new = format!("pull new() {{\n  {new}\n  snuff self\n}}\n");
+            gives(&format!("{new}pull f() {{\n  snuff new().sum()\n}}\nf()\n"))
+        };
+        assert_eq!(object("1"), "i");
+        assert_eq!(object("0.5"), "f");
+        assert_eq!(of("x.sum()", "f([1])"), "if");
     }
 
     #[test]

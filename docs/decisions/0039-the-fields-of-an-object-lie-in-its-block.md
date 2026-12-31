@@ -49,7 +49,7 @@ They are cig-native's, and the names of the old ones are gone, so that nobody ta
 
 ### 7. A field that a map hasn't got goes behind its last one
 
-(Since 31 December 2026.) `o.x = v` where `o` has no `x` was the runtime's to do. It needed a frame for that, and behind it the code went on in its second version, in which the runtime does each write of a field. An object that gets eight fields one after the other took 812 cycles.
+(Since 31 December 2026.) `o.x = v` where `o` has no `x` was the runtime's to do. It needed a frame for that, and behind it the code went on in its second version, in which the runtime does each write of a field. An object that gets eight fields one after the other took 828 cycles.
 
 **The place in the code says what becomes of the map.** Its cell has the shape that maps have with the field, how far the field lies from the first value, and the shape that they had before (cig-script's decision 0032, section 3; interface 18). A map of that older shape gets the value behind its last one, a length that is one more, and the new shape. That's asked on the way aside: whoever has the field already pays nothing for it. No value has moved, so the code goes on in its main version. The word that says the map's shape is another one now, and so it's a variable from there on. And nobody knows any longer that a key is missing.
 
@@ -59,17 +59,19 @@ The runtime does the write where the block has no room. So it does where the cod
 
 **The block has room for what follows.** The code behind a `{}` or a literal says which fields come next: as far as the next jump, those that are written through a register that has the map. So the block is asked for with room for them, for up to 32 values. An object of eight fields was one block and then, as its values moved, two. Now it's one. The first map of a literal is the runtime's to make and has no more room than for itself. That's why a write behind a literal looks whether there is some.
 
-**Several kinds by turns.** A cell holds what its place found last. What it held before is in the table of cig-script's decision 0032, and machine code looks there before it asks the runtime. A place that sees five kinds takes 41 cycles a turn where one with a single kind takes 37. A write into a map that was made here has the same kind in every turn and doesn't look there. But where a function is in place at several calls and gets its maps from them, they share its cell.
+**Several kinds by turns.** A cell holds what its place found last. What it held before is in the table of cig-script's decision 0032, and machine code looks there before it asks the runtime. A place that sees five kinds takes 41 cycles a turn where one with a single kind takes 38. A write into a map that was made here has the same kind in every turn and doesn't look there. But where a function is in place at several calls and gets its maps from them, they share its cell.
 
-| cycles for one object, made, read and let go of in a loop (whole runs by the number of objects, both sides as they ship) | before | now |
+**The code aside leaves new fields to the runtime,** with one exception. A loop that lost its bet on a float ([0042](0042-a-number-is-taken-for-a-float.md), section 2) stays in its general version until it ends, so that one gives its objects their fields too, by the place's cell.
+
+| cycles for one object, made, read and let go of in a loop (both sides as they ship, medians of 15 runs) | before | now |
 |---|---:|---:|
-| `{}` that gets three fields | 313 | 51 |
-| `{}` that gets eight | 812 | 79 |
-| a row that gets five, and a sixth on some ways | 441 | 98 |
-| two kinds of literals by turns, each given a field by one function | 224 | 55 |
-| an object of two fields and two functions that share it, both called | 1,589 | 1,527 |
+| `{}` that gets three fields | 322 | 54 |
+| `{}` that gets eight | 828 | 80 |
+| a row that gets five, and a sixth on some ways | 433 | 91 |
+| two kinds of literals by turns, each given a field by one function | 224 | 54 |
+| an object of two fields and two functions that share it, both called | 1,609 | 803 |
 
-The machine code of such a program is shorter, too: 0.63 of the bytes for the eight fields. The second version of the code behind each write isn't needed any more. The last line shows what this doesn't reach. There the object lies in a variable that its functions share, and most of the time goes into making them and into finding out that nobody holds the ring they are.
+The machine code of such a program is shorter, too: 0.63 of the bytes for the eight fields. The second version of the code behind each write isn't needed any more. In the last line most of the gain comes from elsewhere: the loop kept its ints once the estimate knew whose `sum` it calls ([0042](0042-a-number-is-taken-for-a-float.md), section 1). What is left there is what this section doesn't reach. The object lies in a variable that its functions share, and the time goes into making them and into finding out that nobody holds the ring they are.
 
 ## What it gives
 

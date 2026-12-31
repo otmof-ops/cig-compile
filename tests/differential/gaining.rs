@@ -158,8 +158,10 @@ impl Gen {
     fn other(&mut self) -> String {
         let (of, name) = (self.map(), self.name());
         let var = self.one_of(&["o", "p", "p", "last"]);
-        match self.rng.below(15) {
+        match self.rng.below(17) {
             0 | 1 => "p = o".to_string(),
+            // One of the two, and no code can tell which.
+            15 | 16 => format!("{var} = [o, {of}][i % 2]"),
             2 => "last = p".to_string(),
             3 => format!("{of}[\"{name}\"] = i"),
             4 => format!("{of}[\"k${{i % 3}}\"] = s"),
@@ -252,7 +254,13 @@ impl Gen {
         ];
         for _ in 0..1 + self.rng.below(2) {
             out.push("for i in 0..n {".to_string());
-            out.extend(self.made());
+            let mut made = self.made();
+            // A quotient that is an int every other time: the loop goes on in its general version.
+            if self.rng.chance(15) {
+                let at = 1 + self.rng.below(made.len() as u64) as usize;
+                made.insert(at, "t += i / 2".to_string());
+            }
+            out.extend(made);
             // A function under the name of a method is called in its place.
             if self.rng.chance(8) {
                 out.push("o.len = pack() => 1000\nt += o.len()\no.remove(\"len\")".to_string());

@@ -30,7 +30,7 @@ project follows semantic versioning.
   one, where the place in the code has met such a map or the map was made in the same
   function. A `{}` gets room for the fields that the code behind it writes. An object of eight
   fields that are written one after the other takes a tenth of the cycles, one of three
-  0.16. This needs a runtime of `cig-native`'s interface 18.
+  0.17. This needs a runtime of `cig-native`'s interface 18.
 - **A list that is full asks for room and nothing else** (otmof-ops/cig-script#388; decision
   0036, section 9). `xs.push(v)` had the runtime do the whole instruction where there was no
   room, and went on in its second version. A list that gets nine numbers one by one takes 0.61
@@ -113,7 +113,10 @@ project follows semantic versioning.
   (otmof-ops/cig-script#388; decision 0042). A table of quotients has both, so each sum and
   each product asked both of its numbers, and had two ways to go on. Now one question does,
   and two ints go on in a general version of the loop, once, until that ends. Two tables
-  multiplied take 0.62 of the cycles they took, and a loop over ints what it took.
+  multiplied take 0.62 of the cycles they took, and a loop over ints what it took. What an
+  object's own function gives is what that function says, also under a name that lists have
+  a method under, like `sum` or `max`. A loop that makes objects, moves them and adds up what
+  their `sum` says takes 0.53 of the cycles, as many as under any other name.
 - **What was asked of a list's item is known until somebody may have changed it**
   (otmof-ops/cig-script#388; decision 0041). A swap of two items asked each index twice for
   its bounds, and `a[i][k]` in a loop over `k` read the row `a[i]` in every turn. Now a

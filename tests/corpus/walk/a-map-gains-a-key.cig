@@ -57,6 +57,31 @@ pull by_two_names(i) {
   p.a = 10
   snuff [o.a, p.c, p.e, len(o), len(p), l[0].keys(), o]
 }
+# `p` is `o` every other time, and nothing here says so.
+pull out_of_a_list(i) {
+  roll o = {}
+  o.a = i
+  stick l = [{a: 0}, o]
+  stick p = l[i % 2]
+  stick before = p.a
+  o.z = 1
+  p.w = 2
+  o.y = 3
+  stick n = p.a + p.w
+  o.x = n
+  p.a = 9
+  snuff [before, n, o, p, l]
+}
+pull asks_a_made_one(i) {
+  roll o = {}
+  o.a = i
+  stick had = o.has("b")
+  stick none = o.get("b")
+  o.b = i + 1
+  stick has = o.has("b")
+  o.c = o.get("b")
+  snuff [had, none, has, o.get("b"), o["c"], o]
+}
 pull gives(m, i) {
   m.given = i
   snuff m
@@ -121,6 +146,21 @@ pull marks(o, i) {
   o.mark = i
   snuff o
 }
+# The half of an even number is an int, and the loop takes it for a float: what comes behind is made another way.
+pull after_a_lost_bet(n) {
+  roll s = 0
+  roll last = null
+  for i in 0..n {
+    roll o = {}
+    o.a = i
+    s += i * 2 / 2
+    o.b = s
+    if i % 2 == 0 { o.c = o.b }
+    o.d = [s]
+    last = o
+  }
+  snuff [s, last]
+}
 pull wide(i) {
   roll o = {}
   for n in 0..31 { o["k${n}"] = n }
@@ -133,8 +173,8 @@ pull wide(i) {
 stick kinds = [{x: 1}, {y: 1, z: 2}, {}, {x: 2}, {mark: 0, x: 3}, {x: 3, mark: 9}]
 pull all_of(i, s) {
   exhale by_fields(i), many(i, s), behind_a_literal(i, s), keeps(i, s)
-  exhale by_two_names(i), through_a_call(i), with_a_method(i), lost_and_found(i)
-  exhale asks_first({}, i), asks_first({n: 5}, i), asks_first({a: 1, b: 2}, i)
+  exhale by_two_names(i), out_of_a_list(i), through_a_call(i), with_a_method(i), lost_and_found(i)
+  exhale asks_first({}, i), asks_first({n: 5}, i), asks_first({a: 1, b: 2}, i), asks_a_made_one(i)
   exhale while_it_is_walked({p: 1, q: 2}, i), fails({}, i), fails({a: s}, i), wide(i)
   roll sum = 0
   for n in 0..12 {
@@ -146,5 +186,6 @@ pull all_of(i, s) {
   for m in read { exhale marks(m, i), marks(m, s) }
   exhale sum
 }
+for n in [0, 1, 2, 5, 40] { exhale after_a_lost_bet(n) }
 for i in 0..5 { all_of(i, "é${i}") }
 for i in 0..60 { all_of(i, "a text of more than sixteen bytes") }

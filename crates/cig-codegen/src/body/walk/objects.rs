@@ -845,12 +845,14 @@ impl Walk<'_> {
         b.ins().jump(on, &[]);
         let after = std::mem::replace(&mut self.picture, before);
         // A map without the field gets it on a way aside, as the cell of the place says or, at
-        // last, the table.
+        // last, the table. The code aside has the runtime do it, but for the general version of a
+        // loop: whoever is in there stays until the loop ends.
+        let gets_it = !self.is_aside || self.turning.is_some();
         let (lacks, whose) = (b.create_block(), b.declare_var(ADDRESS));
         b.set_cold_block(lacks);
-        let miss = match self.is_aside {
-            true => miss,
-            false => {
+        let miss = match gets_it {
+            false => miss,
+            true => {
                 b.switch_to_block(miss);
                 let (cells, cell) = self.cell(b, pc)?;
                 let cell = b.ins().iadd_imm_s(cells, i64::from(cell));
@@ -868,12 +870,13 @@ impl Walk<'_> {
             Some((row, ours)) => {
                 b.switch_to_block(miss);
                 let cell = b.ins().iadd_imm_s(row, i64::from(WAY_CELL));
-                let miss = self.or_lacks_it(b, map, (cell, Some(ours)), (lacks, whose));
-                b.switch_to_block(lacks);
-                self.gets_a_key(b, whose, (map, what), (runtimes, on), (at, word));
-                miss
+                self.or_lacks_it(b, map, (cell, Some(ours)), (lacks, whose))
             }
         };
+        if gets_it {
+            b.switch_to_block(lacks);
+            self.gets_a_key(b, whose, (map, what), (runtimes, on), (at, word));
+        }
         b.switch_to_block(miss);
         b.ins().jump(runtimes, &[]);
         self.missed(b, d, (runtimes, on), map, at, None)?;
