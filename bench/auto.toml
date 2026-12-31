@@ -71,7 +71,9 @@
 # proves. `richards`' build on aarch64: the runtime's share and free of each
 # record was its cause. `orchestrate`'s run on aarch64: cig hashed the script in
 # software, and twice; it has the processor's instructions there and does it
-# once since otmof-ops/cig-script#373. If something else is left of any of them,
+# once since otmof-ops/cig-script#373. Its build, on both machines: each start read
+# all of its 6.4 MB of machine code, and since otmof-ops/cig-script#388 a function's
+# comes at its first call. If something else is left of any of them,
 # the nightly says so with no row to hide it. The rows of `cig run` are the main
 # leg's (`cig = "main"`): cig's release ran no native code of its own.
 
@@ -127,13 +129,6 @@ arch = "aarch64"
 cig = "main"
 most = 1.4  # measured 1.10 and 1.07, beside the start
 cause = "0.3 ms that the start doesn't explain, on aarch64 alone: on x86-64 the two take the same. Both run the same loops as machine code"
-
-[[gap]]
-side = "build"
-program = "orchestrate"
-cig = "main"
-most = 2.4  # measured 1.91 on aarch64 and 1.88 on x86-64
-cause = "the program carries 6.4 MB of machine code for 598 functions, and each start reads all of it, hashes it and copies it into a sealed memory file, whatever it then does. `help` enters some twenty of them. The bytecode has none to load. What's being done about it: each part is checked when it's first wanted (otmof-ops/cig-script#388)"
 
 [[gap]]
 side = "build"

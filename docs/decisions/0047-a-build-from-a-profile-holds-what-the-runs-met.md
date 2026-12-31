@@ -57,13 +57,13 @@ This makes two more steps on the way from a function with every guess to one wit
 |---|---|
 | no mark | is lean |
 | a `left` | is lean, but not there |
-| a `closed`, or `lost` is 1 | has second versions everywhere, and no guess in a closed point's region |
+| a `closed`, or `lost` is 1 | has second versions everywhere, no guess in a closed point's region, and what the program's text says is in doubt (section 3) |
 | `lost` is 2 | has no guess at all, and a closed point's region is the interpreter's |
 | `lost` is 3 | isn't made |
 
 So no site is lost at twice, and a profile only gets more marks. A site that goes to and fro between two kinds rests with the second build.
 
-A closed point's region went to the interpreter at once if there was no guess in it to drop. Now it's compiled once more if the profile has any record of it, since the body that lost may have been lean there. The records don't say whether it was: they are wider by the time that anybody reads them. A region that loses for another reason has one losing build more.
+A closed point's region went to the interpreter at once if there was no guess in it to drop. Now it's compiled once more: the body that lost may have been lean there, or have believed the program's text (section 3), and the records say neither. A region that loses for another reason has one losing build more.
 
 ### 3. What left at an instruction is no guess there any more
 
@@ -77,7 +77,43 @@ The records are asked since the text may have been right all along. The everyday
 
 A map whose field was asked at a mark may be any map of the program from there on, wherever it goes. The body may have left since it came from somewhere else than one literal, and would leave at the next field again. What its fields hold is what anybody puts under their names.
 
-**A loop that was left at its head** doesn't want there any more what a turn may fail to find again, which is where the fields of a map lie. A closed point's region is compiled once more if a mark lies in it, records or not, since the next build knows what to take there.
+**What these rules are worth shows where a guess of the text's fails now and then,** too seldom to lose the way in. The loop stays machine code, and pays for a way out and one back each time, in every run of the script. With one such turn in forty, a script's fifth run takes so many of its instructions if one rule is left out (quick builds):
+
+| left out | the program | instructions |
+|---|---|---:|
+| what an instruction gives at a mark gets what the runs met | a field where a text goes under a name that is worked out | 1.56 |
+| the same | such a field, read by a function that gives it back | 2.61 |
+| the same for what a loop takes from a list | such an item | 1.49 |
+| a head where a way has left takes no field that each way knows by itself | a map of another literal, where two ways come together | 1.58 |
+
+`tests/corpus/walk/what-comes-now-and-then.cig` has each of them, in one turn of eight, and once more inside of a function that goes in place of its call. Its row in `tests/runs.tsv` is 1.1 to 2.8% lower without any one of the rules, and a row may lose 1%. Two more that we had beside them changed no instruction in any program that we could write for them, and are gone: what the runs met where a marked block begins, and what the walk takes a marked instruction's operands for.
+
+The script's last function is about a leave that no guess is behind: the length of a map, in one turn of eight, asked by a small function that is in place. A body says there that it has left, so that the next build has code for it, but only where there is a next build. That's true of a build as a whole. A function with others in it had it from their records, and when we left that out no test of ours saw it. The function around left in every run then, and never said so. Now its records begin with it (`Records::none`), and without it this script loses its row.
+
+**In a function that lost a way in, the text says nothing by itself.** Where a loop is entered it asks for the kinds of all its registers at once. Which of them was wrong the mark doesn't say, and no record does if the loop only hands that one on, as a sum that is given back behind it. So the next build believed the text again, and after the second one that lost the function had no machine code any more. Now, from the first loss on, everything in such a function may be of the kinds that the text says and of those that the runs have met where it's read next, and of any kind where no record says (`Reach::doubts`). Both count, since either may have missed one. With the records alone a build was narrower than the one before it wherever the text had said "a number" and the runs had met ints so far.
+
+To see that, the text was made to lie: at one place in four (what an instruction gives, a parameter, a loop's item, what a register has where a block begins) it said another kind, and the same in each build. Of 79 loops that do one thing each, and that an honest text brings to rest in machine code, so many got there in a script's own runs:
+
+| the text lies in | one way | another | a third |
+|---|---:|---:|---:|
+| before | 12 | 73 | 67 |
+| with the text in doubt | 79 | 79 | 79 |
+
+Nearly all are there by the third run. `tests/steps.rs` holds the loops to it with a liar of its own.
+
+An honest text loses little by the rule, five runs of each program in a home of its own:
+
+| | programs | the same code in every run | steps in machine code at rest | builds |
+|---|---:|---:|---:|---:|
+| the everyday programs | 10 | 10 | 15,668,761, the same | 11, and 11 before |
+| the scripts of `tests/corpus/walk` | 117 | 113 | 6,228,598, and 6,228,378 before | 124, and 122 before |
+| random programs, called 200 times, that have marks | 93 | 63 | 35,306,037, the same | 172, and 172 before |
+
+The 34 with other code had lost a way in. Together they have 3.2% more of it, one of them 17%, the next 10%. The six that we counted take 0.7% more instructions.
+
+**How often a function is built.** Three builds of it can lose, and then it gets no body (`LOST_MOST`). A build that loses nothing and only brings a new mark or a wider record has another one behind it. Both are as they were. What the rule can cost is one build: a loop in which nothing was recorded went to the interpreter with its first loss, and goes there with the second now. In the table that's two builds more.
+
+**A loop that was left at its head** doesn't want there any more what a turn may fail to find again, which is where the fields of a map lie.
 
 **Some ways out hung on no guess at all.** No record and no text said the thing, so no mark could take it away, and the next build left in the same turn. Each cost a function its machine code from the script's second run on, and what it printed was right:
 
@@ -86,7 +122,7 @@ A map whose field was asked at a mark may be any map of the program from there o
 | a field that the function reads and writes, of a map whose place for it nobody knew: it had got a key by `m[k] = v` and has no shape any more | a trie whose nodes count, a cache that knows its size, a dictionary with a total | where the text says that such a map may come (`Reach::may_have_no_place`), and with a mark: aside, where the runtime writes the field |
 | `x.len()` of a map, where nobody knew what `x` is | a function that takes whatever has a length | with a mark: aside, where the runtime does it |
 | `if m`, of a map whose block doesn't say how many keys it has | a dictionary of more than 32 keys, a map that has lost its last one | with a mark: the runtime counts them |
-| a literal's first map that got no shape, since there are too many | a program that has made 65,536 shapes | with a mark: the runtime makes that literal's maps |
+| a literal's first map that got no shape, since there are too many | a program that has made 65,536 shapes, or one with more than a thousand literals that each begin with a name of their own | with a mark: the runtime makes that literal's maps |
 | a field of a map that was read as data and that nobody had asked for its shape | records that are read from JSON one by one | the runtime gives it its shape there and then (`otmof-ops/cig-script`'s decision 0031, section 2) |
 
 Code for these is made where somebody has said that it's needed, and not everywhere. Most places never meet such a thing. The first form went aside behind every read of a field that's written, and Havlak's code was 109 KB larger for it (6.7%), CD's 49 KB (5.0%), for maps that never came. With the second and the third row everywhere Havlak would have had 57 KB more. Now neither has 1 KB more.

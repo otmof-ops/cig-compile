@@ -1,0 +1,90 @@
+# A `finally` with a function in it is one block for all who come into it. A `break` leads through
+# it and goes on behind the loop, and what the variable had where the `break` stands is gone by
+# then. The generator's passes go along the ways that stand in the code, and that one doesn't.
+
+# What a function gives back.
+pull text_for_a_number(n) {
+  roll x = 0
+  while true {
+    x = 1
+    try {
+      if n >= 0 { break }
+    } finally {
+      x = "boom ${n}"
+      [1].map(pack(y) => y)
+    }
+    cough "never"
+  }
+  snuff x
+}
+
+# A map that comes back under another name, and gets a key by that.
+pull the_same_map(o, n) {
+  roll x = {z: 0}
+  while true {
+    x = {z: 1}
+    try {
+      if n >= 0 { break }
+    } finally {
+      x = o
+      [1].map(pack(y) => y)
+    }
+    cough "never"
+  }
+  snuff x
+}
+
+# A map with other keys in other places.
+pull other_keys(n) {
+  roll x = {a: 1, b: 2}
+  while true {
+    x = {a: 3, b: 4}
+    try {
+      if n >= 0 { break }
+    } finally {
+      x = {b: 5, c: "six", a: "seven"}
+      [1].map(pack(y) => y)
+    }
+    cough "never"
+  }
+  roll all = []
+  for i in 0..3 { all = [x.a, x.b, i] }
+  snuff all
+}
+
+pull work(n) {
+  roll s = 0
+  roll last = null
+  for i in 0..n {
+    last = text_for_a_number(i)
+    if last == 1 { s += 100000 }
+    stick o = {a: i, b: 2}
+    stick x = the_same_map(o, i)
+    s += o.a + o.b
+    x.c = 7
+    x.a = 1000 + i
+    s += o.a + o.b + o.c
+  }
+  snuff [s, last, type_of(last), other_keys(n)]
+}
+exhale work(3), work(300)
+
+# And at the top level, where machine code may come in at the loop alone.
+roll x = 1
+while true {
+  x = 1
+  try {
+    if args.len() >= 0 { break }
+  } finally {
+    x = "boom"
+    [1].map(pack(y) => y)
+  }
+  cough "never"
+}
+roll ones = 0
+roll keep = null
+for i in 0..3000 {
+  keep = x
+  if x == 1 { ones += 1 }
+}
+exhale ones, keep

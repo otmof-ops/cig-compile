@@ -9,20 +9,30 @@
 use cig_native::Arch;
 
 use crate::backend::{self, Backend, Made};
-use crate::ir::Callee;
-use crate::{finder, keeper};
+use crate::ir::{Callee, Function};
+use crate::{auditor, finder, keeper};
 
 /// Those that a body may have, compiled for one machine.
-pub(crate) struct Behind([(Callee, Made); 2]);
+pub(crate) struct Behind(Vec<(Callee, Made)>);
 
 impl Behind {
-    pub fn new(back_end: &dyn Backend) -> Result<Behind, String> {
-        let keeper = back_end.compile_to_keep(&keeper::function())?;
-        if !keeper.calls.is_empty() || !keeper.stray.is_empty() || !keeper.faults.is_empty() {
-            return Err("the keeper calls the runtime alone, and cannot fault".to_string());
+    /// With the auditor among them where a body `audits` itself.
+    pub fn new(back_end: &dyn Backend, audits: bool) -> Result<Behind, String> {
+        let alone = |f: &Function| {
+            let made = back_end.compile_to_keep(f)?;
+            match made.calls.is_empty() && made.stray.is_empty() && made.faults.is_empty() {
+                true => Ok(made),
+                false => Err("who lies behind a body calls none, and cannot fault".to_string()),
+            }
+        };
+        let mut all = vec![
+            (Callee::Keeper, alone(&keeper::function())?),
+            (Callee::Finder, finder::made(back_end.arch())),
+        ];
+        if audits {
+            all.push((Callee::Auditor, alone(&auditor::function())?));
         }
-        let finder = finder::made(back_end.arch());
-        Ok(Behind([(Callee::Keeper, keeper), (Callee::Finder, finder)]))
+        Ok(Behind(all))
     }
 
     /// A body, with those behind it that it calls.
@@ -55,7 +65,7 @@ impl Behind {
 mod tests {
     use super::*;
     use crate::cranelift::Cranelift;
-    use crate::ir::{types, Builder, Func, Function, Signature, ADDRESS};
+    use crate::ir::{types, Builder, Func, Signature, ADDRESS};
 
     /// A body of nothing but calls of these.
     fn calling(back_end: &dyn Backend, all: &[Callee]) -> Made {
@@ -72,6 +82,11 @@ mod tests {
                 Callee::Finder => b.ins().iconst(types::I64, 38),
                 _ => keeper::what(&mut b, 16, 7),
             };
+            if *of == Callee::Auditor {
+                let auditor = auditor::import(&mut b);
+                b.ins().call(auditor, &[ctx, ctx, what]);
+                continue;
+            }
             let func: Func = match of {
                 Callee::Keeper => keeper::import(&mut b),
                 Callee::Finder => finder::import(&mut b),
@@ -104,18 +119,26 @@ mod tests {
 
     #[test]
     fn a_body_calls_those_that_lie_behind_it_and_has_no_others() {
-        let (keeper, finder) = (Callee::Keeper, Callee::Finder);
+        let (keeper, finder, auditor) = (Callee::Keeper, Callee::Finder, Callee::Auditor);
         for arch in [Arch::X86_64, Arch::Aarch64] {
             let back_end = Cranelift::new(arch, true).expect("a target");
-            let behind = Behind::new(&back_end).expect("both");
-            for all in [&[keeper][..], &[finder], &[finder, keeper, finder]] {
+            let behind = Behind::new(&back_end, true).expect("all three");
+            for all in [
+                &[keeper][..],
+                &[finder],
+                &[finder, keeper, finder],
+                &[auditor, finder, auditor],
+            ] {
                 let body = calling(&back_end, all);
                 let calls = body.calls.clone();
                 let (len, frame) = (body.code.len(), body.frame_bytes);
                 assert_eq!(calls.len(), all.len(), "{arch:?} {all:?}");
                 let made = behind.join(arch, body).expect("joined");
                 let mut long = len;
-                for of in [keeper, finder].into_iter().filter(|of| all.contains(of)) {
+                for of in [keeper, finder, auditor]
+                    .into_iter()
+                    .filter(|of| all.contains(of))
+                {
                     let its = &behind.one(of).code;
                     let from = long.next_multiple_of(arch.code_align() as usize);
                     long = from + its.len();
@@ -130,9 +153,12 @@ mod tests {
                 let most = all.iter().map(its).max().unwrap_or(0);
                 assert_eq!(made.frame_bytes, frame + most, "{arch:?} {all:?}");
             }
-            // A body has no other function to call.
+            // A body has no other function to call, and one that ships has no auditor.
             let other = calling(&back_end, &[Callee::Unit(0)]);
             assert!(behind.join(arch, other).is_err(), "{arch:?}");
+            let ships = Behind::new(&back_end, false).expect("two");
+            let audits = calling(&back_end, &[auditor]);
+            assert!(ships.join(arch, audits).is_err(), "{arch:?}");
         }
     }
 }

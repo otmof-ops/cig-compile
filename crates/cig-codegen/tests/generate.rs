@@ -688,18 +688,17 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 fn the_bytes_are_the_same_on_every_host() {
     use cig_codegen::{BackEnd, For};
     let (x86_64, aarch64) = (Arch::X86_64, Arch::Aarch64);
-    // Updated for interface 19, whose number is in the section's head. The
-    // code is what it was.
+    // Updated for interface 21, whose number a section has (decision 0058). The code is the same.
     let held = [
-        (x86_64, BackEnd::Cranelift, 3384, 10_832_973_124_406_227_394),
-        (x86_64, BackEnd::Flint, 2960, 12_578_864_719_192_763_188),
+        (x86_64, BackEnd::Cranelift, 3384, 14_003_616_060_034_369_216),
+        (x86_64, BackEnd::Flint, 2960, 2_514_780_436_300_014_717),
         (
             aarch64,
             BackEnd::Cranelift,
             3216,
-            14_526_098_498_540_179_137,
+            14_156_142_813_657_530_123,
         ),
-        (aarch64, BackEnd::Flint, 3304, 17_477_382_761_148_144_553),
+        (aarch64, BackEnd::Flint, 3304, 2_248_026_954_683_764_970),
     ];
     let made = held.map(|(arch, by, _, _)| {
         let section = generate(SEVERAL, For { arch, by }).1.section;

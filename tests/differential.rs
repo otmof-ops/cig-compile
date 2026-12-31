@@ -119,6 +119,8 @@
 //! `DIFF_JOBS=<n>` compares `n` cases at once: unset, as many as the
 //! machine has cores; `1`, one after another. The log, the counts and
 //! the exit status are the same for every `n` ([`log`]).
+//! `DIFF_MINUTES=<n>` is for a night's random programs: each kind has its
+//! turn, and after `n` minutes no new one is begun ([`in_turns`]).
 //! `DIFF_WARMED` is one more way to run each script, beside the programs:
 //! warmed. `cig cherry warm` keeps the script's typed entries (functions
 //! compiled whole for a row of argument types) and its planned loops as
@@ -237,6 +239,8 @@ mod log;
 mod looped;
 #[path = "differential/mixed.rs"]
 mod mixed;
+#[path = "differential/moved.rs"]
+mod moved;
 #[path = "differential/nested.rs"]
 mod nested;
 #[path = "differential/objects.rs"]
@@ -257,18 +261,22 @@ mod shared;
 mod sought;
 #[path = "differential/through.rs"]
 mod through;
+#[path = "differential/told.rs"]
+mod told;
 #[path = "differential/trees.rs"]
 mod trees;
 #[path = "differential/turning.rs"]
 mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
+#[path = "differential/walkers.rs"]
+mod walkers;
 #[path = "differential/wrapped.rs"]
 mod wrapped;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -743,6 +751,8 @@ struct Tally {
     /// Cases that were not compared, because the compiler could not write
     /// a program into the suite's own folder (see [`unwritten`]).
     unwritten: Vec<String>,
+    /// The places of the random programs that [`minutes_to_begin_in`] left no time for.
+    not_begun: Vec<usize>,
     /// Where the rows counted here print: the suite's log, and the place
     /// in it of the job they belong to ([`compare`]). A tally without one
     /// (the sum of the jobs' tallies) only counts: it has no turn in the
@@ -787,6 +797,7 @@ impl Tally {
             profiled,
             profiled_own,
             unwritten,
+            not_begun,
             lines: _,
         } = later;
         self.late.add(late);
@@ -805,6 +816,7 @@ impl Tally {
         self.typed_native += typed_native;
         self.typed_loaded += typed_loaded;
         self.unwritten.extend(unwritten);
+        self.not_begun.extend(not_begun);
     }
 }
 
@@ -1070,6 +1082,26 @@ fn suite() {
             jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs in which values change places ([`moved`]):
+    // DIFF_MOVED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_MOVED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::MovedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs that ask one thing after the other ([`told`]):
+    // DIFF_TOLD_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TOLD_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::ToldRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
@@ -1137,6 +1169,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose functions walk a list with one that they're handed ([`walkers`]):
+    // DIFF_WALKERS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_WALKERS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::WalkersRandom(seed.wrapping_add(k)));
         }
     }
     // Random programs whose objects have functions that hold them ([`rings`]):
@@ -1220,8 +1262,24 @@ fn suite() {
         Some(_) => floor * 2 / 5,
         None => floor,
     };
+    knows_whose_turn_it_is();
+    let within = minutes_to_begin_in();
+    if within.is_some() {
+        in_turns(&mut jobs);
+    }
     let started = Instant::now();
-    let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
+    let until = within.map(|within| started + within);
+    let mut tally = compare(&tools, &src, &filter, &jobs, at_once, until);
+    if let Some(within) = within {
+        let minutes = within.as_secs() / 60;
+        let (said, is_enough) = how_many_of_each(&jobs, &tally.not_begun);
+        println!("differential: in {minutes} minutes {said}");
+        if !is_enough {
+            tally.failed.push(format!(
+                "DIFF_MINUTES={minutes} was over before each kind of random program had its turn: {said}"
+            ));
+        }
+    }
     // A command stopped at the limit differs from everything it is
     // compared with ([`stopped_at_the_limit`]). Where its outcome is read
     // without a comparison (a fence's check, a run's total of steps) it
@@ -1586,6 +1644,11 @@ fn suite() {
             tally.profiled.recorded, tally.profiled.guessed, tally.profiled.lied
         );
         println!(
+            "  the largest of those builds has {:.1} MiB of machine code (a program may have {} in all)",
+            profiled::LARGEST.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1048576.0,
+            cigscript::program::MAX_PAYLOAD2 >> 20
+        );
+        println!(
             "  calls written in place, from the profile a run recorded: {} in {} scripts with a body for every function, {} in {} as the plan builds them",
             tally.profiled.in_place,
             tally.profiled.with_calls,
@@ -1746,6 +1809,97 @@ fn jobs_at_once() -> usize {
     }
 }
 
+/// `DIFF_MINUTES`: how long random programs are begun. Unset, until each that was asked for has
+/// been compared.
+fn minutes_to_begin_in() -> Option<Duration> {
+    let asked = std::env::var("DIFF_MINUTES").ok()?;
+    match asked.trim().parse::<u64>() {
+        Ok(n @ 1..=1000) => Some(Duration::from_secs(60 * n)),
+        _ => panic!("DIFF_MINUTES is `{asked}`: it is for how many minutes random programs are begun, 1 or more"),
+    }
+}
+
+/// The random programs in turns: the first of each kind, then the second of each, and so on. So
+/// whenever the time is over, each kind has had as many as the others, and a kind that is added
+/// takes a little from all of them and not everything from the last ones. (On 2026-12-31 no part
+/// on x86-64 Linux got past the first seven of twenty-five kinds, and nothing said so.) What
+/// nobody made by chance stays in front.
+fn in_turns(jobs: &mut Vec<Job>) {
+    let mut had = HashMap::new();
+    let mut turns: Vec<(usize, Job)> = std::mem::take(jobs)
+        .into_iter()
+        .map(|job| {
+            let turn = match job.is_random() {
+                true => {
+                    let nth: &mut usize = had.entry(std::mem::discriminant(&job)).or_default();
+                    *nth += 1;
+                    *nth
+                }
+                false => 0,
+            };
+            (turn, job)
+        })
+        .collect();
+    turns.sort_by_key(|(turn, _)| *turn);
+    jobs.extend(turns.into_iter().map(|(_, job)| job));
+}
+
+/// What a run says that had only so much time: how many random programs of each kind were begun,
+/// without those at the places `not_begun`. And whether that's one of each at the least.
+fn how_many_of_each(jobs: &[Job], not_begun: &[usize]) -> (String, bool) {
+    let mut begun: HashMap<std::mem::Discriminant<Job>, usize> = HashMap::new();
+    let mut asked = 0;
+    for (place, job) in jobs.iter().enumerate().filter(|(_, job)| job.is_random()) {
+        asked += 1;
+        let of_its_kind = begun.entry(std::mem::discriminant(job)).or_default();
+        *of_its_kind += usize::from(!not_begun.contains(&place));
+    }
+    let (least, most) = (begun.values().min(), begun.values().max());
+    let (least, most) = (*least.unwrap_or(&0), *most.unwrap_or(&0));
+    let said = format!(
+        "{} of {asked} random programs were begun, {least} to {most} of each of {} kinds",
+        begun.values().sum::<usize>(),
+        begun.len()
+    );
+    (said, least > 0)
+}
+
+/// The suite's own check of the turns, before it compares anything.
+fn knows_whose_turn_it_is() {
+    let mut jobs = vec![
+        Job::ExplainPages,
+        Job::NestedRandom(1),
+        Job::NestedRandom(2),
+        Job::NestedRandom(3),
+        Job::Random(1),
+        Job::TypedRandom(1),
+        Job::TypedRandom(2),
+    ];
+    in_turns(&mut jobs);
+    let order: String = jobs
+        .iter()
+        .map(|job| match job {
+            Job::ExplainPages => "e ".to_string(),
+            Job::NestedRandom(n) => format!("n{n} "),
+            Job::Random(n) => format!("r{n} "),
+            Job::TypedRandom(n) => format!("t{n} "),
+            _ => "? ".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        order, "e n1 r1 t1 n2 t2 n3 ",
+        "a kind had two turns before another had one"
+    );
+    let (said, is_enough) = how_many_of_each(&jobs, &[5, 6]);
+    assert!(is_enough, "{said}");
+    assert_eq!(
+        said,
+        "4 of 6 random programs were begun, 1 to 2 of each of 3 kinds"
+    );
+    let (said, is_enough) = how_many_of_each(&jobs, &[3, 4, 5, 6]);
+    assert!(!is_enough, "a kind that had no turn is no night: {said}");
+}
+
 /// One place in the suite's order: what one worker does from start to
 /// end, into a tally of its own.
 enum Job {
@@ -1776,6 +1930,10 @@ enum Job {
     LargeRandom(u64),
     /// `DIFF_LENDERS_RANDOM`'s program of this seed.
     LendersRandom(u64),
+    /// `DIFF_MOVED_RANDOM`'s program of this seed.
+    MovedRandom(u64),
+    /// `DIFF_TOLD_RANDOM`'s program of this seed.
+    ToldRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
     /// `DIFF_TREES_RANDOM`'s program of this seed.
@@ -1796,12 +1954,21 @@ enum Job {
     GainingRandom(u64),
     /// `DIFF_RINGS_RANDOM`'s program of this seed.
     RingsRandom(u64),
+    /// `DIFF_WALKERS_RANDOM`'s program of this seed.
+    WalkersRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
     TypedRandom(u64),
     /// `DIFF_RANDOM`'s program of this seed.
     Random(u64),
+}
+
+impl Job {
+    /// Whether the program is made from a seed, by the hundred.
+    fn is_random(&self) -> bool {
+        !matches!(self, Job::Case(_) | Job::LeftAlone(_) | Job::ExplainPages)
+    }
 }
 
 /// Whether a job is compared with nothing beside it. A case that needs a
@@ -1903,6 +2070,16 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = lenders::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::MovedRandom(seed) => {
+            let family = ("program of moves", moved::random_case as MakeCase);
+            let stmts = moved::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::ToldRandom(seed) => {
+            let family = ("program of questions", told::random_case as MakeCase);
+            let stmts = told::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::GridsRandom(seed) => {
             let family = ("program over tables", grids::random_case as MakeCase);
             let stmts = grids::program(seed);
@@ -1940,6 +2117,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
                 rings::random_case as MakeCase,
             );
             let stmts = rings::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::WalkersRandom(seed) => {
+            let family = (
+                "program of walks of its own",
+                walkers::random_case as MakeCase,
+            );
+            let stmts = walkers::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
@@ -2019,7 +2204,17 @@ fn run_random(
 /// one that runs alone, side by side; then that one, with nothing
 /// beside it; then on from there. So no job starts before every job
 /// ahead of a job that runs alone has ended.
-fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize) -> Tally {
+///
+/// `until` then random programs are begun ([`minutes_to_begin_in`]). The rest only say that
+/// they weren't.
+fn compare(
+    tools: &Tools,
+    src: &Path,
+    filter: &str,
+    jobs: &[Job],
+    at_once: usize,
+    until: Option<Instant>,
+) -> Tally {
     let log = Arc::new(log::Log::default());
     let stopped = AtomicBool::new(false);
     // What a worker does: the next place of a stretch, until the stretch
@@ -2038,6 +2233,13 @@ fn compare(tools: &Tools, src: &Path, filter: &str, jobs: &[Job], at_once: usize
                 lines: Some((log.clone(), place)),
                 ..Tally::default()
             };
+            let is_over = until.is_some_and(|until| Instant::now() >= until);
+            if is_over && jobs[place].is_random() {
+                tally.not_begun.push(place);
+                log.finish(place);
+                done.push((place, tally));
+                continue;
+            }
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_job(tools, src, filter, &jobs[place], &mut tally);
             }));
@@ -2305,6 +2507,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .stdin(Stdio::null());
         for (k, v) in &case.env {
             c.env(k, v);
@@ -4624,7 +4827,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_WALKERS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4641,6 +4844,8 @@ fn generated(case: &Case) -> bool {
         "held-random/",
         "large-random/",
         "lenders-random/",
+        "moved-random/",
+        "told-random/",
         "grids-random/",
         "trees-random/",
         "turning-random/",
@@ -4649,6 +4854,7 @@ fn generated(case: &Case) -> bool {
         "outlives-random/",
         "gaining-random/",
         "rings-random/",
+        "walkers-random/",
         "keyed-random/",
         "sought-random/",
         "looped-random/",
@@ -4773,6 +4979,12 @@ fn the_warmed_runs_ran_native_code(
         }
     }
 }
+
+/// The most bytes that a text or a list may have in a program of this suite (`CIG_MAX_ALLOC`), as
+/// many as a builtin gives at once anyway. The random ones double something in a loop now and
+/// then. Where nobody has set a ceiling cig says no when the machine has no memory for it, and the
+/// other programs that run beside it would have none by then (otmof-ops/cig-script#443).
+const MOST_BYTES: &str = "268435456";
 
 /// How many runs a script left to warm itself is given, which is what a
 /// long one takes: the tree-walker; the tree-walker, with the lowering;
@@ -5098,6 +5310,7 @@ fn runs_left_alone(
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .env_remove("CIG_ENGINE")
             .env_remove("CIG_NATIVE")
             .env_remove("CIG_PROFILE")
@@ -5599,6 +5812,7 @@ fn knows_a_build_that_leaves_some_out(tools: &Tools) {
         .env_remove("CI")
         .env_remove("CIG_ENGINE")
         .env_remove("CIG_MAX_STEPS")
+        .env("CIG_MAX_ALLOC", MOST_BYTES)
         .stdin(Stdio::null());
     let ran = run(&mut c);
     let seen = std::fs::read(&at)
@@ -5958,6 +6172,7 @@ fn knows_a_warmed_run(tools: &Tools) {
             .env_remove("CI")
             .env_remove("CIG_ENGINE")
             .env_remove("CIG_MAX_STEPS")
+            .env("CIG_MAX_ALLOC", MOST_BYTES)
             .env_remove("CIG_NATIVE")
             .stdin(Stdio::null());
         if let Some(value) = native {

@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# On a way that seldom runs, what lies in registers that nobody reads any more goes in front of a loop, with
+# one question for all of them. Then the loop's beginning asks what every turn reads, and may leave: the
+# record has got fields that nobody foresaw. Whoever goes on there finds those places empty. A night's random
+# programs found it (31 December 2026): the way out believed that they were full. Nobody read them, so
+# nothing went wrong but a build that audits itself.
+
+roll seen = []
+roll root = {items: seen}
+roll all = [root]
+pull forget() { seen = [] }
+
+# The loop has no turn, and reads a field that was new a moment ago.
+pull around(node, given) {
+  roll items = given
+  roll same = node
+  roll at = 0
+  node.left = {}
+  same.right = all[at % 3]
+  for item in items { same.left }
+}
+for turn in 0..2 { try { around(all[0], root.items) } ashtray { } }
+exhale len(root), root.right.items
+
+# The same with some turns, and with something in the field that they read.
+roll sums = []
+pull below(node, given) {
+  roll items = given
+  roll same = node
+  roll at = 0
+  roll sum = 0
+  node.left = {n: 2}
+  same.right = all[at % 3]
+  for item in items { sum += same.left.n * item }
+  snuff sum
+}
+for turn in 0..3 {
+  roll one = {items: [1, 2, 3], turn: turn}
+  all = [one]
+  try { sums.push(below(all[0], one.items)) } ashtray e { sums.push(e.message) }
+  one.right = null
+}
+exhale sums
+
+# And where the field is another one's, or missing: an error in the first turn, caught outside.
+pull missed(node, given) {
+  roll items = given
+  roll same = node
+  roll at = 0
+  node.other = [at]
+  same.right = all[at % 3]
+  for item in items { same.left.n }
+}
+for turn in 0..3 {
+  roll one = {items: [turn]}
+  all = [one]
+  try { missed(all[0], one.items) } ashtray e { exhale e.line, e.message }
+  one.right = null
+}
+forget()
+exhale len(seen), len(all)

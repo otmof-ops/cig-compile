@@ -66,6 +66,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   a file offset that is a multiple of 65,536, and cig maps its code from
   the program's own file, read and execute and never writable, and
   enters it from the VM ([decisions 0006 and 0007](decisions/0006-native-code-in-a-program.md)).
+  Beside it lies a section `pieces` with the hash of each 16 KiB of that
+  code, which cig's own `append2` makes: so on Linux a function's code is
+  read, checked and mapped when the function is first called (cig-script's
+  decision 0051).
   The same input gives the same bytes, which is what lets
   `cigcompile verify` hold a program's native code to its script.
 - **Stage `a`** programs carry `source` alone, and the tree-walker runs
@@ -374,6 +378,18 @@ Functions take a value out of a field while a variable has it still, errors are 
 between, and a loop leaves some of the variables as they were in front of it. Only `len`
 and `==` look at a value before the end, since machine code does these by itself.
 
+A **moved random mode** (`DIFF_MOVED_RANDOM=<seed>:<count>`) makes programs in which
+values change places. Records that hang on each other are taken from one chain and put in
+front of another, items of a list are swapped, turned round, moved up by one or sink in a
+heap, and between the two halves of a move something raises now and then, or is of another
+kind than before. Machine code takes the holder along with such a value (decision 0054).
+
+A **told random mode** (`DIFF_TOLD_RANDOM=<seed>:<count>`) makes programs that ask one
+thing after the other: conditions of several parts, small functions that say yes or no, and
+which character a text is, by several in a row. An answer is kept in a variable now and
+then and asked again, and a part of a condition may raise or change what the next one asks
+about. Machine code goes on where an answer leads (decision 0055).
+
 A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers
@@ -426,6 +442,15 @@ functions that hold them. The functions are called on an object that nobody else
 it's gone, replaced, taken out, and captured by other functions, and some let go of the variable
 that they were called through and go on. The runtime lets go of an object as soon as nobody but
 its own functions holds it, so somebody has to hold it as long as one of them runs.
+
+A **walkers random mode** (`DIFF_WALKERS_RANDOM=<seed>:<count>`) makes programs whose functions
+walk a list with a function that they're handed: twenty-eight ways to write `each`, `fold` or
+`first`, called with a function that is written there, one with a name, one that lies in a
+variable, or now and then none. That variable gets another function wherever a script can write to
+it, in front of an error and behind one. Machine code has such a walk in the place of its call, with the
+function in it, and doesn't make that one where nobody would read it. So some of the walks give
+their function away, compare it, keep it or put another in its place, and errors come out of each
+of the calls.
 
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
@@ -727,6 +752,13 @@ seconds, and a busy machine must not decide a row. A command the suite
 has to stop at its 180 second limit is a difference, whatever the
 other side did.
 
+**A night's random programs** (`DIFF_MINUTES=<n>`). There are more kinds of
+them than a night has time for by the hundred. So each kind has its turn, one
+program of each and then the next one of each, and after `n` minutes no new
+one is begun. The log says how many were, of how many kinds, and a kind that
+had none is an error. Whatever differs is still cut down to the smallest
+program that does, however long that takes.
+
 ## Fuzzing
 
 The compiler is the first reader of code that may come from someone
@@ -794,7 +826,10 @@ as `[[bin]]` targets of the same crate, so `cargo build --release`
 produces both. `cig-runtime` is `cig` of the pinned version, linked
 the way cargo links it on this machine; a build that wants to ship
 cig-runtime beside cigcompile as a static Linux runtime builds it
-for the musl target, as the README says.
+for the musl target, as the README says. Such a one is what cig's own
+release is: it begins with cig's instructions (cig-script's decision
+0026), has its heap, its copies and its comparisons, and ends as cig
+does. What a program takes to start is the same with either.
 
 `cig-cherry` is a third `[[bin]]`, and it is not part of building a
 program: it is the code generator behind a command line, for cig to

@@ -31,6 +31,7 @@ impl Walk<'_> {
         let waits = reg.has_something();
         *reg = Reg {
             what,
+            null_of: None,
             stored: false,
             owns,
             likely,
@@ -202,6 +203,67 @@ impl Walk<'_> {
         self.store_all(b, at, due);
     }
 
+    /// `calls` something of the runtime's that may look for what holds nothing but itself, and the
+    /// code goes on at `next` behind it. What that gives, and whether something that a register is
+    /// lent has no holder any more: the body has to leave then, and the register has it for itself.
+    ///
+    /// The runtime goes by how many hold something, and knows of no register that is only lent it.
+    /// Mostly that hangs on what the place of another register holds, and stays with that. But take
+    /// `node = tree.to[0]`, where `node.up` is the tree. If something else gets the place that the
+    /// tree had, the tree still has a holder, and nobody gave one to `node`. The runtime would let go
+    /// of both. So whatever hangs on nothing that surely lies in some place has a holder more
+    /// meanwhile.
+    ///
+    /// Register `but` gets something else.
+    pub(super) fn while_it_looks<T>(
+        &mut self,
+        b: &mut Builder,
+        (next, but): (u32, Option<u32>),
+        calls: impl FnOnce(&mut Self, &mut Builder) -> T,
+    ) -> (T, Option<Value>) {
+        let mut all: Vec<What> = Vec::new();
+        for r in self.all_lent(next) {
+            let what = self.picture.regs[r as usize].what;
+            if Some(r) != but && !self.hangs_on_a_place(next, r) && !all.contains(&what) {
+                all.push(what);
+            }
+        }
+        for what in &all {
+            self.count(b, *what);
+        }
+        let gave = calls(self, b);
+        let mut lost = None;
+        for what in &all {
+            self.one_less(b, *what, &mut lost);
+        }
+        (gave, lost)
+    }
+
+    /// Whether what register `r` is lent hangs on something that is surely held where the code goes on
+    /// at `next`: by a variable that the function captured, by whoever called, or by the place of a
+    /// register that is read again.
+    ///
+    /// Of one that nobody reads again the picture says what its place had. Behind a way aside that
+    /// may be something else: a call in place that the runtime ran an instruction of has its arguments
+    /// there.
+    fn hangs_on_a_place(&self, next: u32, r: u32) -> bool {
+        let has = |q: usize, reg: &Reg, at: Value| {
+            let its = reg.stored && self.is_live(next, q as u32) || reg.by == By::Always;
+            its && reg.what.at() == Some(at)
+        };
+        let mut at = self.block_in(r);
+        for _ in 0..DEEP {
+            let Some(block) = at else { return false };
+            let mut regs = self.picture.regs.iter().enumerate();
+            let mut ups = self.picture.ups.iter().filter_map(|up| up.holds.what());
+            if regs.any(|(q, reg)| has(q, reg, block)) || ups.any(|up| up.at() == at) {
+                return true;
+            }
+            at = self.out_of.get(&block.index()).map(|(of, _)| *of);
+        }
+        false
+    }
+
     /// The registers `due` and whoever is lent what may go when those get their values: what
     /// lies in their places goes then, and that may hold something for others.
     fn with_what_hangs_there(&self, next: u32, mut due: Vec<u32>) -> Vec<u32> {
@@ -243,17 +305,13 @@ impl Walk<'_> {
     }
 
     /// `what` gets another place that holds it, in an instruction that goes on at `next`:
-    /// one holder more. If it is what register `r` has, and nobody reads that again, the
-    /// register's place gives it the holder it was, and has nothing any more.
+    /// one holder more. If it is what register `r` has, and nobody reads that again, that
+    /// one's place gives it the holder it was, and has nothing any more ([`Walk::giver`]).
     pub(super) fn holds_too(&mut self, b: &mut Builder, next: u32, r: Option<u32>, what: What) {
-        let gives = |r: &u32| {
-            let reg = &self.picture.regs[*r as usize];
-            reg.stored && reg.what == what && what.may_own() && !self.is_live(next, *r)
-        };
-        let Some(r) = r.filter(gives) else {
+        let Some(r) = r.and_then(|r| self.giver(next, r, what)) else {
             return self.count(b, what);
         };
-        self.is_empty_now(b, r);
+        self.gives_it_away(b, r);
         let moved = self.picture.regs[r as usize].lies();
         self.picture.regs[r as usize] = Reg {
             owns: false,
@@ -292,7 +350,7 @@ impl Walk<'_> {
 
     /// The value of register `r` is written to its place in the frame, where what
     /// was there is gone, and is counted already.
-    fn write(&mut self, b: &mut Builder, r: u32) {
+    pub(super) fn write(&mut self, b: &mut Builder, r: u32) {
         let what = self.picture.regs[r as usize].what;
         let frame = b.use_var(self.frame);
         let (tag, bits) = self.parts(b, what);
@@ -343,6 +401,7 @@ impl Walk<'_> {
         let was = self.picture.regs[r as usize];
         self.picture.regs[r as usize] = Reg {
             what,
+            null_of: None,
             stored: false,
             owns: was.owns,
             likely,
@@ -363,6 +422,7 @@ impl Walk<'_> {
     /// needs no frame. Nothing that owns memory lies there after it, and what only that
     /// held is gone too.
     pub(super) fn gives_up(&mut self, b: &mut Builder, (r, n): (u32, u32), often: bool) {
+        (r..r + n).for_each(|r| self.is_written_home(r));
         let frame = b.use_var(self.frame);
         let at = b.ins().iadd_imm_s(frame, i64::from(Self::slot(r)));
         self.lets_go_at(b, at, n, often);
@@ -375,6 +435,7 @@ impl Walk<'_> {
     /// Elsewhere it is made through the keeper, which takes longer, leaves every register
     /// as it is, and is less code.
     pub(super) fn lets_go_at(&mut self, b: &mut Builder, at: Value, n: u32, often: bool) {
+        self.all_are_held();
         let ctx = b.use_var(self.ctx);
         if often {
             let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
@@ -386,6 +447,15 @@ impl Walk<'_> {
         b.ins().store(at, ctx, CTX_LEFT);
         let what = keeper::what(b, HLP_LET_GO as usize, n);
         b.ins().call(self.keeper, &[ctx, what]);
+    }
+
+    /// The place of register `r` gives the holder that it has to somebody else, and has nothing any
+    /// more. If it wasn't written yet it never had anything.
+    pub(super) fn gives_it_away(&mut self, b: &mut Builder, r: u32) {
+        match self.picture.unwritten.iter().position(|x| *x == r) {
+            Some(n) => drop(self.picture.unwritten.remove(n)),
+            None => self.is_empty_now(b, r),
+        }
     }
 
     /// Nothing that owns memory lies in the register's place any more.
@@ -470,6 +540,25 @@ impl Walk<'_> {
             self.is_empty_now(b, r);
             self.picture.regs[r as usize] = was.regs[r as usize];
         }
+        // What was written on the way here isn't there again.
+        for r in was.unwritten.iter().copied() {
+            if self.picture.unwritten.contains(&r) {
+                continue;
+            }
+            let (now, then) = (self.picture.regs[r as usize], was.regs[r as usize]);
+            if !now.stored || now.what != then.what {
+                self.refuses(format!("R{r} has something else on the way aside"));
+            }
+            self.is_empty_now(b, r);
+        }
+        self.picture.unwritten.clone_from(&was.unwritten);
+        // What was counted on the way here lies again where nobody has counted it.
+        if self.picture.unheld.is_empty() {
+            for what in &was.unheld {
+                self.one_less(b, *what, &mut gone);
+            }
+            self.picture.unheld.clone_from(&was.unheld);
+        }
         if let Some(gone) = gone {
             self.leave_if(b, gone, pc, true);
         }
@@ -479,7 +568,7 @@ impl Walk<'_> {
     /// seldom runs. `gone` says whether that was the last one of any of them. The body leaves
     /// then, once for all, and nothing goes in between: on its way out each register that is
     /// lent something counts it before all else, and has it for itself.
-    fn one_less(&mut self, b: &mut Builder, what: What, gone: &mut Option<Value>) {
+    pub(super) fn one_less(&mut self, b: &mut Builder, what: What, gone: &mut Option<Value>) {
         let at = match what {
             What::Block(_, at) => at,
             What::Any(tag, bits) => {
@@ -533,6 +622,8 @@ impl Walk<'_> {
         r: u32,
         last: impl FnOnce(&mut Self, &mut Builder),
     ) {
+        self.all_are_held();
+        self.is_written_home(r);
         let frame = b.use_var(self.frame);
         let [others, alone, on] = [(); 3].map(|()| b.create_block());
         b.set_cold_block(alone);
@@ -590,6 +681,27 @@ impl Walk<'_> {
     pub(super) fn makes_way_in_place(&mut self, b: &mut Builder, pc: u32, below: u32) {
         let reads_it = self.is_live(pc, below);
         self.makes_way_at(b, pc, (None, below, reads_it), below);
+    }
+
+    /// The same in front of `pc`, where a builtin's walk in place begins: that is over the list
+    /// in register `list`, and its own registers begin at `behind`. Here the body can still
+    /// leave, as whoever lets go of something may have to, and in the walk it can't.
+    ///
+    /// So what a register is lent gets a holder here already, if something may lie in its place.
+    /// The head of the walk may want it to have one ([`Walk::fit`]), and that would go there.
+    pub(super) fn makes_way_for_a_walk(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (list, behind): (u32, u32),
+    ) {
+        self.makes_way_at(b, pc, (None, list, true), behind.saturating_sub(1));
+        for r in 0..behind {
+            let reg = self.picture.regs[r as usize];
+            if reg.is_lent() && reg.owns && self.is_live(pc, r) {
+                self.store(b, pc, r);
+            }
+        }
     }
 
     /// In front of `pc`, where the call `d` is, if it's one. The result goes to `a`, which the
@@ -691,6 +803,7 @@ impl Walk<'_> {
     /// The function returns, and what it gives has a holder. Nobody reads any of its
     /// registers again, and none of their places owns anything after this.
     pub(super) fn leaves_nothing(&mut self, b: &mut Builder) {
+        self.write_the_unwritten(b, &[]);
         let regs = (0u32..).zip(&self.picture.regs);
         let all: Vec<u32> = regs.filter(|(_, reg)| reg.owns).map(|(r, _)| r).collect();
         if let (Some(first), Some(last), true) = (all.first(), all.last(), b.is_cold()) {

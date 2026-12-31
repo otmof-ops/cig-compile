@@ -777,7 +777,7 @@ fn bodies_knowing(
     let back_end = to.back_end(verified)?;
     let arch = to.arch;
     let align = back_end.round().max(arch.code_align() as usize);
-    let behind = Behind::new(&*back_end).map_err(Error::Keeper)?;
+    let behind = Behind::new(&*back_end, mode == Mode::WalkedAudited).map_err(Error::Keeper)?;
     let target = Target {
         back_end: &*back_end,
         behind: &behind,
@@ -1698,6 +1698,7 @@ pub(crate) fn bares<'m>(
         told.map(|(place, to)| (place, to.to_vec())).collect();
     all.extend(records.callees());
     let bares = Bares::of(functions, all.into_iter());
+    let bares = bares.whose_walks(|name| !reach.name(name).may_be(crate::reach::Kinds::FUNCTION));
     match is_seen {
         true => bares,
         false => bares.uncounted(),
@@ -1824,6 +1825,13 @@ impl<'m> Callees<'m> {
                 Some((pc, weight.walked()))
             });
             flow.walks = walks.collect();
+            let own = self.bares.walks_of_its_own(func);
+            let own = own.filter_map(|(pc, called, given)| {
+                let its = given.iter().filter_map(|of| self.weights.get(&of.func));
+                let weight = self.weights.get(&called)?;
+                Some((pc, weight.handed(Weight::of_one_of(its)?)))
+            });
+            flow.walks.extend(own);
         }
         flow
     }
@@ -1871,7 +1879,7 @@ impl<'m> Callees<'m> {
     /// it, are compiled from: each the records of the function it is of, less
     /// what the marks of that function's own builds take.
     fn sites_of(&self, one: &Spliced, func: u32, records: &Records) -> (Sites, Marks) {
-        let mut sites = Sites::default();
+        let mut sites = records.none();
         let mut marks = records.marks(func);
         let left = std::mem::take(&mut marks.left);
         let closed = std::mem::take(&mut marks.closed);
@@ -2108,9 +2116,27 @@ fn lay_out_in_place(
     let (sites, marks) = callees.sites_of(one, func, records);
     let known = Known::of(f, flow, &code, &sites, &marks, mode);
     let class = known.classes(f, flow, &code, &sites, mode);
+    let is_free = |pc: u32| {
+        let d = code.get(pc as usize).and_then(Option::as_ref);
+        d.is_some_and(|d| one.names_one_alone(d))
+    };
+    // The VM runs what a function begins with up to its first native instruction, and comes in there.
+    // If it's for cells alone that this isn't the first of all, and there are none here, the body
+    // begins where the function does.
+    let first = own.plan.resumes.first().copied().unwrap_or(0);
+    let in_front = own.code.iter().take(first as usize).flatten();
+    let is_first = first > 0
+        && in_front
+            .into_iter()
+            .all(|d| one.has_no(d) || one.of_own(d.pc).is_some_and(is_free));
     let how = class.iter().map(|(pc, class)| {
         let planned = match one.is_own(*pc) {
-            true => own.plan.how(one.at(*pc).pc),
+            true => match own.plan.how(one.at(*pc).pc) {
+                // What the runtime did since the variable had a cell.
+                How::Stretch if is_free(*pc) => How::Native,
+                How::Leave if is_first && one.at(*pc).pc < first => How::Native,
+                planned => planned,
+            },
             false => How::Native,
         };
         // A call that is no instruction by itself, but a part of one in place,
@@ -2126,6 +2152,7 @@ fn lay_out_in_place(
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.shares_one(*pc) => How::Leave,
             _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
@@ -2137,7 +2164,8 @@ fn lay_out_in_place(
     let starts = flow.pcs.windows(2).filter(|w| one.cuts(w[0], w[1]));
     let cuts = starts.map(|w| w[1]).collect();
     let resumes = own.plan.resumes.iter();
-    let resumes = resumes.filter_map(|pc| one.of_own(*pc)).collect();
+    let resumes = resumes.map(|pc| if is_first && *pc == first { 0 } else { *pc });
+    let resumes = resumes.filter_map(|pc| one.of_own(pc)).collect();
     let end = f.instrs.len() as u32;
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
@@ -2448,7 +2476,14 @@ fn compile_one(
             }
             let begins = one.instructions().filter_map(|(pc, at)| {
                 let own = (one.function_at(pc, func), at.pc);
-                let mut through = callees.walks.at(own)?.to_vec();
+                let mut through = match callees.walks.at(own) {
+                    Some(through) => through.to_vec(),
+                    // Not whatever the function is handed, but maybe with what this call hands it.
+                    None => {
+                        let hold = one.handed(at.within);
+                        (!hold.is_empty()).then(|| callees.bares.begins_with(own, &hold))??
+                    }
+                };
                 if let Some(call) = at.within.checked_sub(1) {
                     let first = one.first(call as usize)?;
                     let bare = callees.bares.at(own.0)?;
@@ -3067,7 +3102,7 @@ fn compile_one(
             None => plan.resumes.clone(),
         },
         calls: match &one {
-            Some(one) => one.calls.iter().map(|call| call.placed).collect(),
+            Some(one) => one.rows(),
             None => Vec::new(),
         },
         rings: plan.rings.clone(),
@@ -3108,6 +3143,11 @@ static REFUSALS_ARE_ERRORS: AtomicBool = AtomicBool::new(false);
 pub fn refusals_are_errors() {
     REFUSALS_ARE_ERRORS.store(true, Ordering::Relaxed);
 }
+
+/// What the walk has made in this process, by the functions' names: for tests that look into it.
+#[cfg(test)]
+static WALKED: std::sync::Mutex<Vec<(String, crate::ir::Function)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The body made from a picture of its frame ([`walk`]), where it doesn't take too much
 /// code. What was made is held to the IR's laws in every build. One that audits itself says
@@ -3154,6 +3194,10 @@ fn walked(given: &walk::Given<'_>) -> Result<Option<crate::ir::Function>, String
         }
     }
     let is_an_error = given.audits || REFUSALS_ARE_ERRORS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    if let (Ok(f), Ok(mut all)) = (&made, WALKED.lock()) {
+        all.push((given.f.name.clone(), f.clone()));
+    }
     match made {
         Ok(f) => Ok(Some(f)),
         Err(why) if why == walk::TOO_LONG => Ok(None),
@@ -7925,7 +7969,10 @@ fn turns_unasked(flow: &Flow, start: u32, end: u32, asks: impl Fn(u32) -> bool) 
 /// its arguments needs no frame ([`crate::alone`]). From interface 19 on the runtime makes a
 /// function out of what a body says that it captures, with no frame either
 /// ([`walk::captured_here`]).
-const _: () = assert!(cig_native::INTERFACE == 19);
+/// From interface 20 on a list says how much room it has in four bytes, behind a length for each kind of
+/// thing that may lie in it by itself. None has any yet. From interface 21 on a body may say of a
+/// register of a call in place that nobody has made the function it would have ([`Spliced::rows`]).
+const _: () = assert!(cig_native::INTERFACE == 21);
 
 /// Whether an instruction the runtime runs may add to a list or a map
 /// or take from one, so that nothing is where machine code last saw

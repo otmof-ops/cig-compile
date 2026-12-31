@@ -718,6 +718,25 @@ fn what_nothing_calls_gets_no_body_and_what_is_called_seldom_only_its_loops() {
     assert!(!out.bodies[1].resumes.contains(&0), "{:?}", out.bodies[1]);
 }
 
+/// The VM runs what a function begins with up to its first native instruction. A variable that a walk's
+/// function shares has a cell in the bytecode, and that is made there. A body that has none begins where
+/// its function does.
+#[test]
+fn a_body_begins_where_its_function_does_if_only_cells_stood_in_front() {
+    let begins = |more: &str| {
+        let src = format!("pull each(xs, f) {{\n  for x in xs {{ f(x) }}\n}}\npull sums(xs) {{\n  roll t = 0\n  roll n = 1\n{more}  each(xs, pack(x) {{\n    t += x\n    n = n * 2\n  }})\n  snuff [t, n]\n}}\nfor i in 0..100 {{ sums([i, 2, 3]) }}\n");
+        let ast = cigscript::syntax::parse(&src).expect("the script parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "t.cig").expect("the script lowers");
+        let m = cigscript::cig_bytecode::parse_module(&bytes).expect("the module reads");
+        let out = bodies(&m, Rule::Loops, Arch::X86_64).expect("bodies");
+        let sums = out.bodies.iter().find(|body| body.func == 2);
+        sums.expect("one for `sums`").resumes[0]
+    };
+    assert_eq!(begins(""), 0);
+    // A function that is made shares one of the two, so that one has its cell.
+    assert!(begins("  stick g = pack() => t\n") > 0);
+}
+
 #[test]
 fn a_call_among_enough_native_work_is_carried_in_a_stretch() {
     let out = bodies(&work_and_call(), Rule::Loops, Arch::X86_64).expect("bodies");
@@ -2289,8 +2308,8 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 const SUM_LOOP: [(usize, u64); 4] = [
     (474, 2_084_872_378_980_709_504),
     (512, 3_689_769_131_942_577_762),
-    (480, 10_750_703_957_658_149_409),
-    (604, 17_223_292_333_755_898_541),
+    (480, 577_292_502_744_150_725),
+    (604, 11_657_768_151_403_192_379),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2314,6 +2333,7 @@ mod runs {
 
     mod alike;
     mod alone;
+    mod audited;
     mod bets;
     mod budgets;
     mod called;
@@ -2331,6 +2351,7 @@ mod runs {
     mod letters;
     mod limits;
     mod methods;
+    mod moved;
     mod numbers;
     mod orders;
     mod quiet;
@@ -3026,7 +3047,7 @@ mod runs {
             self.move_list();
             answer
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
+        fn step_in(&mut self, ctx: &mut Context, _pc: u32) -> bool {
             wreck_registers();
             self.within.push(ctx.within);
             ctx.within != 0
@@ -11528,36 +11549,44 @@ fn a_closed_point_with_a_guess_in_its_region_is_compiled_without_it() {
     assert_eq!(before.closed, [3, 4, 5, 6, 7, 8, 9, 10]);
 }
 
-/// A `closed` resume point whose region has records and no guess: the
-/// body that lost there may have been lean, so the region is compiled
-/// once more, for whatever comes. The second loss takes it.
+/// A `closed` resume point with no guess in its region: the body that lost
+/// there may have been lean, or have believed the program's text, whatever is
+/// recorded there. So the region is compiled once more, for whatever comes.
+/// The second loss takes it.
 #[test]
-fn a_closed_point_with_records_in_its_region_is_compiled_for_whatever_comes() {
+fn a_closed_point_with_no_guess_in_its_region_is_compiled_for_whatever_comes() {
     // The product met ints and floats, which is no guess: neither a
     // register nor an operand is held to a kind.
     let numbers = || TagSet::INT.join(TagSet::FLOAT);
-    let seen = || profile_of(0, vec![(8, operands(numbers(), numbers()))]);
-    let open = scale_built(&seen());
-    assert_eq!((&open.held[..], &open.guessed[..]), (&[][..], &[][..]));
-    for lost in [0, 1] {
-        let closed = scale_built(&marked(seen(), &[], &[5], lost));
-        assert_eq!(closed.interp, Vec::<u32>::new(), "{lost}");
-        assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10], "{lost}");
-        assert_eq!(
-            (&closed.native, &closed.resumes),
-            (&open.native, &open.resumes)
-        );
+    let product = || profile_of(0, vec![(8, operands(numbers(), numbers()))]);
+    // A guess the records give elsewhere is no guess in the region: the
+    // sites of pc 0 to 4 are none of the loop's.
+    let ints = || operands(TagSet::INT, TagSet::INT);
+    let elsewhere = || profile_of(0, vec![(2, ints())]);
+    let nothing = || profile_of(0, Vec::new());
+    for seen in [&product as &dyn Fn() -> Profile, &elsewhere, &nothing] {
+        let open = scale_built(&seen());
+        assert_eq!((&open.held[..], &open.guessed[..]), (&[][..], &[][..]));
+        for lost in [0, 1] {
+            let closed = scale_built(&marked(seen(), &[], &[5], lost));
+            assert_eq!(closed.interp, Vec::<u32>::new(), "{lost}");
+            assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10], "{lost}");
+            assert_eq!(
+                (&closed.native, &closed.resumes),
+                (&open.native, &open.resumes)
+            );
+        }
+        let twice = scale_built(&marked(seen(), &[], &[5], 2));
+        assert_eq!(twice.interp, [5, 6, 7, 8, 9, 10]);
+        assert_eq!((twice.native, twice.resumes), (vec![], vec![]));
     }
-    let twice = scale_built(&marked(seen(), &[], &[5], 2));
-    assert_eq!(twice.interp, [5, 6, 7, 8, 9, 10]);
-    assert_eq!((twice.native, twice.resumes), (vec![], vec![]));
 }
 
-/// A `closed` resume point with no guess in its region, and no record:
-/// the region is the interpreter's, with no machine code and no resume
-/// point, and where nothing else pays the plan's own rule gives no body.
+/// The region of a `closed` resume point is the interpreter's once two builds
+/// have lost, with no machine code and no resume point, and where nothing else
+/// pays the plan's own rule gives no body.
 #[test]
-fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
+fn a_closed_point_is_the_interpreters_once_two_builds_have_lost() {
     let nothing_seen = || profile_of(0, Vec::new());
     // The control: with no mark the loop is machine code.
     let open = scale_built(&nothing_seen());
@@ -11565,7 +11594,7 @@ fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
         (open.native, open.resumes),
         (vec![5, 6, 7, 8, 9, 10], vec![5])
     );
-    let p = marked(nothing_seen(), &[], &[5], 0);
+    let p = marked(nothing_seen(), &[], &[5], 2);
     let closed = scale_built(&p);
     assert_eq!(closed.interp, [5, 6, 7, 8, 9, 10]);
     assert_eq!((closed.native, closed.resumes), (vec![], vec![]));
@@ -11585,15 +11614,6 @@ fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
     assert_eq!(made.bodies.len(), 1);
     assert_eq!(made.bodies[0].resumes, [0]);
     assert_eq!(made.report[0].native, [0, 1, 2, 3, 4]);
-    // A guess the records give elsewhere is no guess in the region:
-    // the sites of pc 0 to 4 are none of the loop's.
-    let elsewhere = marked(
-        profile_of(0, vec![(2, operands(TagSet::INT, TagSet::INT))]),
-        &[],
-        &[5],
-        0,
-    );
-    assert_eq!(scale_built(&elsewhere).interp, [5, 6, 7, 8, 9, 10]);
 }
 
 /// A call written in place is a guess as an operand's is, whatever its
@@ -11948,15 +11968,11 @@ fn what_a_mark_took_is_said_with_the_mark_and_its_pc() {
         said(&marked(records, &[], &[5], 1)),
         ["pcs 5 to 10 are compiled for whatever comes: the resume point at pc 5 was closed"]
     );
+    // Or have believed the program's text, where nobody has seen anything.
     let nothing_seen = marked(profile_of(0, Vec::new()), &[], &[5], 0);
-    let made = scale_from(Rule::Loops, Some(&nothing_seen));
     assert_eq!(
-        (made.report[0].why.as_str(), &made.report[0].narrowed[..]),
-        (
-            "none of its loops would run faster as machine code",
-            &["pcs 5 to 10 are the interpreter's: the resume point at pc 5 was closed with no guess to drop"
-                .to_string()][..]
-        )
+        said(&nothing_seen),
+        ["pcs 5 to 10 are compiled for whatever comes: the resume point at pc 5 was closed"]
     );
     assert_eq!(
         said(&scale_marked(&[8], &[5], 2)),
