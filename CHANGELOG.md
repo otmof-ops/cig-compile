@@ -5,6 +5,14 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A value is made where it stays, and a turn asks at its end**
+  (otmof-ops/cig-script#388; decision 0048). Two variables with a copy between them are one, a
+  variable is written behind the step that makes the value, and a loop asks at the end of a turn
+  whether there is another one. A way that does nothing but write a variable is no jump there and
+  back any more. On x86-64 a register that a way needed for something else isn't loaded again
+  for whoever comes behind it. Fifteen programs take 0.97 of their cycles and 0.93 of their
+  instructions, two tables that are multiplied 0.91 of the cycles, Bounce and List of Are We
+  Fast Yet 0.93, a way through a graph 0.94 and a table of text 0.95.
 - **An object gets its fields without the runtime** (otmof-ops/cig-script#388; decision
   0039, section 7). `o.x = v` for a field that `o` hasn't got puts the value behind the last
   one, where the place in the code has met such a map or the map was made in the same

@@ -27,9 +27,9 @@ All three are passes from IR to IR, for x86-64 alone. What they make is held to 
 
 ### 1. A read that one operation uses stands in front of it, and is said in it
 
-**It goes past what reads and reckons, never past what writes:** a store or a call. The one that uses it may be blocks further on, if there's one way there and nothing on it writes. The emitter leaves such a read alone until the next step, which takes it as its second operand ([`flint/reads.rs`](../../crates/cig-codegen/src/flint/reads.rs)).
+**It goes past what reads and reckons, never past what writes:** a store or a call. The one that uses it may be blocks further on, if nothing writes on any way there and it's in no loop that the read isn't in. The emitter leaves such a read alone until the next step, which takes it as its second operand ([`flint/reads.rs`](../../crates/cig-codegen/src/flint/reads.rs)).
 
-**A cold block reads again.** What the way that runs has just looked at is mostly what a cold block wants to know too: the kind of a value that isn't the expected one, or how long the list is whose end was missed. Where nothing writes on the way there, such a block has a read of its own at its beginning. So the way that runs has one user left, and needs no register for it.
+**A cold block reads again.** What the way that runs has just looked at is mostly what a cold block wants to know too: the kind of a value that isn't the expected one, or how long the list is whose end was missed. Where nothing writes on any way there, such a block has a read of its own at its beginning. So the way that runs has one user left, and needs no register for it.
 
 **The bits of a float are read as a float,** where nobody wants them as an int.
 

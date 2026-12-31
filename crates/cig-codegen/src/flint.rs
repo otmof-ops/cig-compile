@@ -40,11 +40,13 @@ mod late;
 mod later;
 mod live;
 mod loops;
+mod one;
 mod parts;
 mod places;
 mod reads;
 mod taken;
 mod tight;
+mod turns;
 mod ways;
 pub mod x64;
 
@@ -126,6 +128,34 @@ pub(crate) fn with_variables_together<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     loops::tests::MEET_AND_SHARE.set(false);
     out
+}
+
+/// `f` with each variable as it was said, though another one has the same, and with each loop asking
+/// where it did.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_copies<T>(f: impl FnOnce() -> T) -> T {
+    one::tests::KEEP.set(true);
+    let out = f();
+    one::tests::KEEP.set(false);
+    out
+}
+
+/// How many writes of a variable go in it, because another one has the same and is one with it.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn copies(f: &Function) -> usize {
+    fold::folded(f).copies
+}
+
+/// How many of its writes go behind the step that makes what is written.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn early_writes(f: &Function) -> usize {
+    fold::folded(f).early
+}
+
+/// How many of its loops ask at the end of a turn whether there is another one.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn turned(f: &Function) -> usize {
+    fold::folded(f).turned
 }
 
 /// `f` with what is known before it runs said in its place, as `arch`'s pass begins with it.

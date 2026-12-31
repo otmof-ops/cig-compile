@@ -11,7 +11,9 @@
 //!
 //! A loop here has one block every way into it passes, and it is named by
 //! that one. A circle that is entered in more places than one is none: what
-//! is moved into it is as right as anywhere, and may be done more often.
+//! is moved into it is as right as anywhere, and may be done more often. But
+//! whoever wants to know whether a block is come to again asks for those too
+//! ([`Ways::comes_again`]).
 
 use crate::ir::{Block, Function};
 
@@ -33,12 +35,22 @@ pub(super) struct Ways {
     around: Vec<Option<Block>>,
     /// Whether a loop begins with the block.
     turns: Vec<bool>,
+    /// Whether the block is in a circle that is entered in more places than one.
+    many: Vec<bool>,
 }
 
 impl Ways {
     pub fn of(f: &Function) -> Ways {
-        let blocks = f.blocks();
         let first = f.filled().next().expect("a block is filled");
+        Ways::from(f.blocks(), first, |block, way| f.each_way(block, way))
+    }
+
+    /// The same of so many blocks, where `each_way` says what a block may go on in.
+    pub fn from(
+        blocks: usize,
+        first: Block,
+        each_way: impl Fn(Block, &mut dyn FnMut(Block)),
+    ) -> Ways {
         let mut order = Vec::with_capacity(blocks);
         let (mut seen, mut open) = (vec![false; blocks], vec![(first, false)]);
         while let Some((block, left)) = open.pop() {
@@ -46,7 +58,7 @@ impl Ways {
                 order.push(block);
             } else if !std::mem::replace(&mut seen[block.index()], true) {
                 open.push((block, true));
-                f.each_way(block, |to| {
+                each_way(block, &mut |to| {
                     if !seen[to.index()] {
                         open.push((to, false));
                     }
@@ -58,13 +70,14 @@ impl Ways {
         let mut place = vec![usize::MAX; blocks];
         for (n, block) in order.iter().enumerate() {
             place[block.index()] = n;
-            f.each_way(*block, |to| into[to.index()].push(*block));
+            each_way(*block, &mut |to| into[to.index()].push(*block));
         }
         let mut this = Ways {
             above: vec![first; blocks],
             number: vec![(0, 0); blocks],
             around: vec![None; blocks],
             turns: vec![false; blocks],
+            many: Vec::new(),
             order,
             into,
             place,
@@ -72,7 +85,40 @@ impl Ways {
         this.find_above();
         this.count();
         this.find_loops();
+        this.many = this.other_circles(each_way);
         this
+    }
+
+    /// The blocks in circles that are entered in more places than one. Each such circle has a way
+    /// back to a block that not every way to its start passes.
+    fn other_circles(&self, each_way: impl Fn(Block, &mut dyn FnMut(Block))) -> Vec<bool> {
+        let blocks = self.above.len();
+        let mut many = vec![false; blocks];
+        for to in &self.order {
+            let at = self.place[to.index()];
+            let back = |from: &Block| self.place[from.index()] >= at && !self.passes(*to, *from);
+            let mut open: Vec<Block> = self.into[to.index()].iter().copied().filter(back).collect();
+            if open.is_empty() {
+                continue;
+            }
+            // Whoever leads to one of these, and is come to from the block itself.
+            let (mut before, mut behind) = (vec![false; blocks], vec![false; blocks]);
+            while let Some(block) = open.pop() {
+                if !std::mem::replace(&mut before[block.index()], true) {
+                    open.extend(&self.into[block.index()]);
+                }
+            }
+            open.push(*to);
+            while let Some(block) = open.pop() {
+                if !std::mem::replace(&mut behind[block.index()], true) {
+                    each_way(block, &mut |next| open.push(next));
+                }
+            }
+            for (n, is) in many.iter_mut().enumerate() {
+                *is |= behind[n] && before[n];
+            }
+        }
+        many
     }
 
     fn find_above(&mut self) {
@@ -152,6 +198,29 @@ impl Ways {
             }
         }
         a
+    }
+
+    /// Whether somebody may come from `to` back to it without passing `from`, which every way to
+    /// `to` passes.
+    pub fn comes_again(&self, to: Block, from: Block) -> bool {
+        from != to && (self.many[to.index()] || self.out_of_loops(to, from) != to)
+    }
+
+    /// Whether a loop begins with the block.
+    pub fn begins(&self, block: Block) -> bool {
+        self.turns[block.index()]
+    }
+
+    /// Whether the block is in the loop that begins with `first`, or in one inside of it.
+    pub fn is_in(&self, block: Block, first: Block) -> bool {
+        let around = |circle: &Block| self.around[circle.index()];
+        std::iter::successors(self.inside(block), around).any(|circle| circle == first)
+    }
+
+    /// How many loops a block is in.
+    pub fn depth(&self, block: Block) -> u32 {
+        let around = |circle: &Block| self.around[circle.index()];
+        std::iter::successors(self.inside(block), around).count() as u32
     }
 
     /// The innermost loop a block is in.
