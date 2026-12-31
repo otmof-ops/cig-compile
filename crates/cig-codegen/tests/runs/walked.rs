@@ -4,7 +4,7 @@
 //! Loops over a list that machine code begins by itself. The loop's register has the list
 //! itself, whatever becomes of the register it came from.
 
-use super::called::was_left_alone;
+use super::called::{regs, was_left_alone, Bodies, Closure, PLENTY};
 use super::*;
 
 const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
@@ -152,6 +152,90 @@ fn the_bytecode_goes_on_with_the_list_itself() {
     }
 }
 
+/// `for x in xs { ys[n] = x; s += x }; return s`, with `xs` in `R0`, the loop's registers from `R1`
+/// on, `s` in `R5`, `ys` in `R6` and `n` in `R7`.
+fn writes_to_another() -> Module {
+    module(function(
+        8,
+        8,
+        vec![
+            Instr::asbx(Op::LOADINT, 5, 0),
+            Instr::abc(Op::MOV, 1, 0, 0),
+            Instr::abc(Op::ITERPREP, 1, 0, 0),
+            Instr::asbx(Op::ITERNEXT, 1, 4),
+            steps(1, 1),
+            Instr::abc(Op::SETINDEX, 6, 7, 4),
+            Instr::abc(Op::ADD, 5, 5, 4),
+            Instr::asbx(Op::LOOP, 0, -5),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    ))
+}
+
+/// Where the other one is another list, nobody's help is asked for. Where it's the same one the
+/// runtime makes the copy, and the loop sees none of what it writes. So it does where nobody ever
+/// looked at the register: machine code looks when the loop begins.
+#[test]
+fn a_loop_that_writes_to_a_list_looks_whether_it_walks_that_one() {
+    for mode in MODES {
+        let (code, rows) = load(&writes_to_another(), Rule::Every, mode);
+        let (xs, ys) = (list_of(ints(&[5, 6, 7])), list_of(ints(&[0, 0])));
+        for is_another in [true, false] {
+            let written = if is_another { &ys } else { &xs };
+            let mut frame = frame_with(&xs);
+            (frame[6], frame[7]) = (written.clone(), Value::Int(1));
+            let copy = list_of(ints(&[5, 6, 7]));
+            let mut host = Recording::default();
+            if !is_another {
+                host.run_returns = vec![Stop::At(3)];
+                host.run_writes = vec![prepared(copy.clone())];
+            }
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
+            let said = format!("{mode:?} {is_another}");
+            assert_eq!(
+                (stop, frame[5].repr()),
+                (Stop::At(8), "18".into()),
+                "{said}"
+            );
+            if is_another {
+                was_left_alone(&host, &said);
+            }
+            drop(frame);
+            let all = [&xs, &ys, &copy].map(holders);
+            assert_eq!(all, [1; 3], "{said}");
+        }
+        assert_eq!(
+            (xs.repr(), ys.repr()),
+            ("[5, 7, 7]".into(), "[0, 7]".into())
+        );
+    }
+}
+
+/// The bytecode goes on in the middle of such a loop with the list itself, which it doesn't write
+/// to either.
+#[test]
+fn the_bytecode_goes_on_with_the_list_that_a_loop_does_not_write_to() {
+    for mode in MODES {
+        let (code, rows) = load(&writes_to_another(), Rule::Every, mode);
+        let (xs, ys) = (list_of(ints(&[5, 6, 7])), list_of(ints(&[0, 0])));
+        let mut frame = frame_with(&xs);
+        (frame[6], frame[7]) = (ys.clone(), Value::Int(0));
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 2, &mut host);
+        assert_eq!(stop, Stop::At(4), "{mode:?}: no third step");
+        assert!(is_the_same(&frame[2], &xs), "{mode:?}");
+        assert_eq!((frame[5].repr(), ys.repr()), ("11".into(), "[6, 0]".into()));
+        let (stop, _) = enter(&code, &rows, 3, &mut frame, 1_000, &mut host);
+        assert_eq!(
+            (stop, frame[5].repr()),
+            (Stop::At(8), "11".into()),
+            "{mode:?}"
+        );
+        drop(frame);
+        assert_eq!([&xs, &ys].map(holders), [1; 2], "{mode:?}");
+    }
+}
+
 /// A text is the runtime's to take apart, and the loop goes on in its machine code with the
 /// list that it left. Whatever it is that a loop can't walk is an error of the `iterprep`.
 #[test]
@@ -242,5 +326,69 @@ fn a_loop_that_may_write_to_a_list_is_the_runtimes_to_begin() {
         let (stop, _) = enter(&code, &rows, 0, &mut frame, 1_000, &mut host);
         assert_eq!(stop, Stop::At(walk.end()), "{work:?}");
         assert_eq!(host.run_calls.len(), asked, "{work:?}");
+    }
+}
+
+/// `f = g; for i in 0..1 { out = xs.map(f) }; snuff out`: `xs` is in `R0`, `f` in `R1`, and the call
+/// has its registers from `R2` on. `g` doubles what it's given. Function 2 squares it, and nobody
+/// hands that over. The loop begins at pc 6, and the call is at pc 9.
+fn maps_by_a_name() -> Module {
+    let of_one = |op| {
+        let work = [Instr::abc(op, 1, 0, 0), Instr::abc(Op::RET, 1, 0, 0)];
+        let mut f = function(2, 1, [&[steps(0, 1)], &work[..]].concat());
+        f.kind = FuncKind::Pull;
+        f
+    };
+    let work = vec![
+        steps(0, 1),
+        Instr::abx(Op::CLOSURE, 1, 0),
+        Instr::asbx(Op::LOADINT, 4, 0),
+        Instr::asbx(Op::LOADINT, 5, 1),
+        Instr::asbx(Op::LOADINT, 6, 1),
+        Instr::asbx(Op::FORPREP, 4, 5),
+        steps(1, 1),
+        Instr::abc(Op::MOV, 3, 1, 0),
+        Instr::abc(Op::MOV, 2, 0, 0),
+        Instr::abc(Op::CALLM, 2, 0, 1),
+        Instr::asbx(Op::FORLOOP, 4, -5),
+        Instr::abc(Op::RET, 2, 0, 0),
+    ];
+    let mut main = function(8, 1, work);
+    main.constants = vec![Constant::Str("map".into())];
+    main.children = vec![of_one(Op::ADD), of_one(Op::MUL)];
+    module(main)
+}
+
+/// The function's register is written at one place alone, so the compiler takes it for that one.
+/// The body asks all the same. Where another is there the call is the bytecode's. (That takes a
+/// frame made by hand: no script has bytecode that brings one there.)
+#[test]
+fn a_walk_asks_which_function_its_register_has() {
+    let m = maps_by_a_name();
+    for mode in MODES {
+        let bodies = Bodies::of(&m, mode, &[1, 1, 1]);
+        let walk = cig_native::Placed {
+            within: 0,
+            pc: 9,
+            func: 1,
+        };
+        assert_eq!(bodies.rows[0].calls, [walk], "{mode:?}: it is in place");
+        for (func, stop, gave) in [(1, 11, "[2, 4, 6]"), (2, 9, "[1, 2, 3]")] {
+            let said = format!("{mode:?}, function {func}");
+            let mut f = Closure::of(&bodies, func, Vec::new());
+            let mut own = vec![
+                list_of(ints(&[1, 2, 3])),
+                f.value(),
+                Value::Null,
+                Value::Null,
+            ];
+            own.extend(ints(&[0, 1, 1, 0]));
+            let mut regs = regs(own);
+            let mut host = Recording::default();
+            let came = bodies.enter(6, &mut regs, PLENTY, &mut host);
+            let gives = regs[2].repr();
+            assert_eq!((came.stop, &*gives), (Stop::At(stop), gave), "{said}");
+            was_left_alone(&host, &said);
+        }
     }
 }

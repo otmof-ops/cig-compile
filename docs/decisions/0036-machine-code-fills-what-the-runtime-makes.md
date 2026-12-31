@@ -80,6 +80,28 @@ A character whose byte is known takes 13 instructions, and a text that nobody kn
 
 (Since 2026-12-30.) `xs.pop()` is a length that is one less, and a value that moves with the holder that it had in the list. So nothing is counted. Whoever was lent an item of that list holds it from there on, since the variable's place may let go of it first. A list of nothing gives null. A map may have a function under that name, and is no list.
 
+### 9. A push without room asks for room and nothing else
+
+(Since 2026-12-31.) `xs.push(v)` puts the item there by itself where the list has room. Where it had none the whole instruction was the runtime's: a frame made whole, the method looked for by its name, the push, and behind it the second version of the code to the loop's next turn. That was some 330 instructions, each time that a list got longer than its room.
+
+Now the body asks for room for one item (`make_room`, `cig-native`'s interface 18), is told where the items lie from then on, and goes on as if there had been room. How much there will be is the runtime's to say, as for any list that grows. Nothing else in the code changes by it: no register is written home, and no second version begins there. Any other list that the body knows may be this one by another name, so what it knew of those ends there, as it does behind every push.
+
+Both halves as they ship, before and with this: a list that gets nine numbers one by one takes 0.62 of the instructions and 0.61 of the cycles, one that gets twenty lists of one number 0.83 and 0.79. Their machine code is 0.90 and 0.86 as long.
+
+### 10. A function is made out of what it captures
+
+(Since 31 December 2026.) `pack(e) => e == wanted` makes a function over `wanted`. Machine code had the runtime run that instruction, and the runtime looked for what is captured in the registers of a frame. So it first had to stand up every call that machine code had made since somebody last looked. `havlak` of Are We Fast Yet makes 2.5 million functions in a run, one for nearly each look into a set. Standing up frames for that took 29% of its instructions, and making the functions another 17%.
+
+Now the body lays down what the function captures, side by side, and the runtime makes the function from that (cig-native's `new_function`, interface 19). Nothing is written to the frame, nothing else is asked, and all that the picture knows stays known.
+
+- **All of it is lent.** The runtime counts the function as one holder more of each. It makes every function by the same code, whoever asks, so a map counts the functions that captured it as ever, and the search for rings knows them (cig-script's decision 0027).
+- **A shared variable is laid down as the register that it's in.** That register carries its cell, and the runtime takes the cell from there. So nobody has to ask where the cell's value lies, and it's the right cell where each turn of a loop has another one. A function that calls itself captures its own variable, which is such a one.
+- **The body doesn't write what a closure's block has of a shared variable,** though it reads that at other places. A value and a shared variable are told apart there by a tag, and which one a shared variable has is Rust's to choose. The runtime promises only that it is none of a value's (`block::SHARED` "or more"). That's enough to read one, and not enough to write one: the first form did, and the first program with a shared variable crashed.
+- **It goes for up to four variables.** The context has eight words in which a body may hand something over, and each variable takes two. A function over more is made from the frame, as before, and so is one over a variable that the function around it captured itself.
+- **In a call in place it's the call's own registers** that are laid down. No frame of the call is made for it, where that was needed for each function before.
+
+@STEP2@
+
 ## What it gives
 
 In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:

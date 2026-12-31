@@ -1,0 +1,162 @@
+# A loop that counts and reads lists at its index: as long as they are, too short by one, by all, and empty; from
+# below zero, and from another loop's index on. Beside that it writes to the list, leaves early, goes on early, makes
+# the list longer or shorter, and catches the error itself. Behind the end of a list that was longer lie numbers still.
+pull total(xs, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+  }
+  snuff sum
+}
+pull tried(xs, n) {
+  roll sum = 0
+  roll last = -1
+  try {
+    for i in 0..n {
+      last = i
+      sum = sum + xs[i]
+    }
+  } ashtray e {
+    snuff [sum, last, e.kind, e.message]
+  }
+  snuff [sum, last]
+}
+pull both(xs, ys, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i] * ys[i]
+  }
+  snuff sum
+}
+pull some(xs, ys, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + ys[i]
+    if ys[i] % 2 == 1 { sum = sum * 10 + xs[i] }
+  }
+  snuff sum
+}
+pull below(xs, a, b) {
+  roll sum = 0
+  for i in a..b {
+    sum = sum * 10 + xs[i]
+  }
+  snuff sum
+}
+pull from_the_end(xs, a, b) {
+  roll seen = []
+  for i in a..b {
+    seen.push(xs[i])
+  }
+  snuff seen
+}
+pull doubles(xs, n) {
+  for i in 0..n {
+    xs[i] = xs[i] * 2
+  }
+  snuff xs
+}
+pull leaves(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    if i == at { break }
+    sum = sum + xs[i]
+  }
+  snuff sum
+}
+pull skips(xs, n) {
+  roll sum = 0
+  for i in 0..n {
+    if i % 2 == 0 { continue }
+    sum = sum + xs[i]
+  }
+  snuff sum
+}
+pull grows(xs, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i < 3 { xs.push(100 + i) }
+  }
+  snuff [sum, xs.len()]
+}
+pull shrinks(xs, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    xs.pop()
+  }
+  snuff sum
+}
+pull caught(xs, n) {
+  roll seen = []
+  for i in 0..n {
+    try {
+      seen.push(xs[i])
+    } ashtray e {
+      seen.push(e.kind)
+    }
+  }
+  snuff seen
+}
+pull table(rows, n, m) {
+  roll sum = 0
+  for i in 0..n {
+    for j in 0..m {
+      sum = sum + rows[i][j]
+    }
+  }
+  snuff sum
+}
+pull pairs(xs, n) {
+  roll sum = 0
+  for i in 0..n {
+    for j in (i + 1)..n {
+      sum = sum + xs[i] * xs[j]
+    }
+  }
+  snuff sum
+}
+pull cut(n) {
+  stick xs = [1, 2, 3, 4, 5, 6, 7, 8]
+  while xs.len() > n { xs.pop() }
+  snuff xs
+}
+pull tried_both(xs, ys, n) {
+  try { snuff both(xs, ys, n) } ashtray e { snuff e.message }
+}
+pull called(f, a, b, c) {
+  try {
+    snuff f(a, b, c)
+  } ashtray e {
+    snuff [e.kind, e.message, a]
+  }
+}
+pull two(f) { snuff pack(a, b, c) => f(a, b) }
+stick ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+roll all = 0
+for turn in 0..300 {
+  all = all + total(ten, 10) + both(ten, ten, 7) + below(ten, 0, 3) + some(ten, ten, 4)
+}
+exhale all
+for n in [0, 1, 3, 5] {
+  exhale n, called(two(total), cut(n), 3, 0), tried_both(cut(n), ten, 4), tried_both(ten, cut(n), 4)
+  exhale tried_both(cut(n), cut(3), 5), called(below, cut(n), -2, 2), called(below, cut(n), -n, n + 1)
+  exhale called(some, cut(n), ten, 4), called(some, ten, cut(n), 4), called(some, cut(n), [2, 4, 6, 8], 4)
+}
+for n in [0, 1, 9, 10, 11, 20] {
+  exhale n, tried(ten, n), tried([], n), tried(ten.slice(0, 9), n), tried(ten.slice(0, 1), n)
+}
+exhale from_the_end(ten, -3, 4), from_the_end(ten, 0, 3), from_the_end([], 0, 0)
+for round in 0..200 {
+  doubles([1, 2, 3], 3)
+  leaves([1, 2, 3, 4], 4, 3)
+  skips([1, 2, 3, 4], 4)
+  table([[1, 2], [3, 4]], 2, 2)
+  pairs([1, 2, 3, 4], 4)
+}
+for n in [0, 2, 3, 4, 5] {
+  exhale n, called(two(doubles), [1, 2, 3], n, 0), called(leaves, [1, 2, 3], n, 3), called(leaves, [1, 2, 3], n, 2)
+  exhale called(two(skips), [1, 2, 3], n, 0), called(two(grows), [1, 2, 3], n, 0), called(two(shrinks), [1, 2, 3], n, 0)
+  exhale called(two(caught), [1, 2, 3], n, 0), called(table, [[1, 2], [3], [5, 6]], n, 2), called(two(pairs), [1, 2, 3], n, 0)
+}

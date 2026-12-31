@@ -13,9 +13,14 @@
 //!   the same, within a stated number of runs, and keep it;
 //! - **`--model all`** compiles everything. A script that is slower with a
 //!   body for every function has to be back on its bytecode within a
-//!   hundred runs, and stay there.
+//!   hundred runs, and stay there. So has one whose first run goes on for so
+//!   long that it takes that code itself, and that has no run on its bytecode
+//!   to be held to.
 //!
 //! And a script that changed, and a compiler that changed, start over.
+//!
+//! With the model as it is, hot code that the count of steps says nothing of is found all the
+//! same: a sort key, and a loop that only calls.
 //!
 //! Every run is started on one processor: cig holds a run only to runs on
 //! the same kind of processor, and a busy machine with two kinds scatters
@@ -122,8 +127,8 @@ impl Ran {
 
 impl Home {
     /// A home whose compiler adds `--model <model>` to each question asked
-    /// with `--auto`; `note` is a line of the launcher that says nothing, so
-    /// that another one is another file.
+    /// with `--auto`, or nothing where that is empty; `note` is a line of the
+    /// launcher that says nothing, so that another one is another file.
     fn new(cig: &Path, model: &str, note: &str) -> Home {
         // Under the build's own folder for tests, and not the system's
         // temporary one: a compiler has to be started from here, and where
@@ -173,8 +178,12 @@ impl Home {
     fn compiler(&self, model: &str, note: &str) {
         let bin = self.own().join("bin");
         std::fs::create_dir_all(&bin).expect("its folder");
+        let model = match model {
+            "" => String::new(),
+            model => format!(" --model {model}"),
+        };
         let text = format!(
-            "#!/bin/sh\n# {note}\necho \"$*\" >> '{log}'\ncase \" $* \" in\n  *\" --auto \"*) exec '{CHERRY}' \"$@\" --model {model} ;;\nesac\nexec '{CHERRY}' \"$@\"\n",
+            "#!/bin/sh\n# {note}\necho \"$*\" >> '{log}'\ncase \" $* \" in\n  *\" --auto \"*) exec '{CHERRY}' \"$@\"{model} ;;\nesac\nexec '{CHERRY}' \"$@\"\n",
             log = self.log().display()
         );
         let path = bin.join("cig-cherry");
@@ -541,8 +550,10 @@ fn a_try_is_asked_only_of_runs_that_are_eligible() {
 /// called once. Each takes a list, so none has a typed entry, and the plan
 /// gives none of them machine code. With a body for each, a run reads,
 /// checks and maps one more piece of code for every function it calls, to
-/// run three instructions of it: it takes two to three times as long. It is
+/// run three instructions of it: with 360 of them it takes twice as long. It is
 /// what a script with many commands is to a compiler that takes everything.
+///
+/// (120 were enough once. With so few it takes no longer than the bytecode now.)
 fn many(functions: u32, turns: u32) -> String {
     let mut text = String::from(
         "pull hot(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i % 7\n  }\n  snuff t + xs[0]\n}\n",
@@ -691,7 +702,7 @@ fn native_code_the_model_wrongly_took_is_given_up_and_stays_so() {
     // A run of this script is short, so its module is made after its
     // first run: each run waits for that, as it waits for the compiler.
     home.set("auto_lower", "wait");
-    let script = home.script("slower.cig", &many(120, 60_000));
+    let script = home.script("slower.cig", &many(360, 60_000));
     let plain = home.run_with(&script, &[("CIG_NATIVE", "0"), ("CIG_WARM", "off")]);
     let want = plain.out.clone();
 
@@ -729,11 +740,110 @@ fn native_code_the_model_wrongly_took_is_given_up_and_stays_so() {
     // first run still goes by the verdict on the old compiler's code, on
     // its bytecode: the new one is asked at that run's end all the same,
     // and the next run has its build.
-    let changed = home.script("slower.cig", &many(120, 60_001));
+    let changed = home.script("slower.cig", &many(360, 60_001));
     let again = starts_over(&home, &changed);
     eprintln!("learns: --model all: a changed script {again}");
     home.compiler("all", "two");
     let again = starts_over(&home, &changed);
     eprintln!("learns: --model all: under another compiler it {again}");
     assert_eq!(home.tries(), 0, "{:?}", home.asked());
+}
+
+/// A loop that raises in every other turn, and catches it: machine code hands each error to the
+/// runtime and is entered again behind it. It takes 1.6 times as long as the bytecode.
+const RAISES: &str = r#"pull odd(x) {
+  if x % 2 == 0 { cough "even" }
+  snuff x
+}
+pull work(n) {
+  roll s = 0
+  for i in 0..n {
+    try { s += odd(i) } ashtray e { s += 1 }
+  }
+  snuff s
+}
+exhale work(1000000)
+"#;
+
+/// A script whose first run goes on long enough to take the native code itself has no run on
+/// its bytecode that the next ones could be held to. They are held to parts of themselves
+/// without that code (cig-script's decision 0012, section 1), and find out within a hundred
+/// runs that it is slower.
+#[test]
+fn slow_native_code_that_the_first_run_took_itself_is_given_up_too() {
+    let Some(cig) = cig() else {
+        return;
+    };
+    let home = Home::new(&cig, "all", "one");
+    let script = home.script("raises.cig", RAISES);
+    let first = home.run(&script);
+    let native = &first.tiers["native"];
+    assert_eq!(native["why"], "came", "{native}");
+    // The first check is held to how the run before it began, and those behind it to parts of
+    // themselves. A run that meets something new asks for another build, and then the checks
+    // begin again.
+    let mut seen = Vec::new();
+    for run in 0..12 {
+        let ran = home.run(&script);
+        let timing = &ran.tiers["timing"];
+        assert_ne!(timing["state"], "faster", "run {run}: {timing}");
+        seen.push(timing["held_to"].as_str().unwrap_or("nothing").to_string());
+        if timing["held_to"] == "parts" {
+            break;
+        }
+    }
+    let held_to = seen.last().map(String::as_str);
+    assert_eq!(held_to, Some("parts"), "{seen:?}, asked {:?}", home.asked());
+    let GivenUp { runs, ratio } = until_given_up(&home, &script);
+    assert!(ratio > 1.1, "{ratio} of the bytecode's time");
+    for run in 0..5 {
+        let ran = home.run(&script);
+        assert_eq!(ran.out, first.out, "run {run}");
+        let timing = &ran.tiers["timing"];
+        assert_eq!(ran.timing(), ("slower", "bytecode"), "run {run}: {timing}");
+        assert!(ran.is_on_bytecode(), "run {run}: {}", ran.tiers);
+    }
+    eprintln!(
+        "learns: --model all: held to parts of its runs, back on its bytecode after {} runs; its native code took {ratio:.2} of the bytecode's time (checks held to {}, {} questions)",
+        runs + seen.len() + 1,
+        seen.join(", "),
+        home.asked().len()
+    );
+}
+
+/// The work of this one is its sort key, 200,000 calls of a function that counts no step.
+const SORTS: &str = "stick people = []\nfor i in 0..2000 {\n  people.push({name: \"p${i * 7919 % 1000}\", city: \"c${i % 8}\", age: i * 31 % 90})\n}\nroll n = 0\nfor again in 0..100 {\n  stick ordered = people.sort_by(pack(p) => [p.city, -p.age, p.name])\n  n += ordered[again].age\n}\nexhale n\n";
+
+/// The loop at the top of this one counts three steps a turn, and `work` four hundred in each
+/// call. So the loop has a sample or two.
+const CALLS: &str = "pull work(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += xs[i % 3]\n  }\n  snuff t\n}\nstick xs = [1, 2, 3]\nroll s = 0\nfor i in 0..10000 {\n  s = (s + work(xs, 200)) % 1000003\n}\nexhale s\n";
+
+/// The same with numbers alone: `work` has a typed entry, and the bytecode calls that.
+const TYPED: &str = "pull work(n) {\n  roll t = 0\n  for i in 0..100 {\n    t += i\n  }\n  snuff t + n\n}\nroll s = 0\nfor i in 0..10000 {\n  s = work(s) % 1000\n}\nexhale s\n";
+
+/// Hot code of which the count of steps says nothing is machine code all the same, within four
+/// runs (cig-script's decision 0004, section 2): the sort key of [`SORTS`], and the top level of
+/// [`CALLS`] and of [`TYPED`]. No function has a sample on the bytecode then.
+#[test]
+fn a_sort_key_and_a_loop_that_only_calls_become_machine_code() {
+    let Some(cig) = cig() else {
+        return;
+    };
+    for (text, func) in [(SORTS, 1), (CALLS, 0), (TYPED, 0)] {
+        let home = Home::new(&cig, "", "the rule");
+        let script = home.script("counted.cig", text);
+        let want = home.run_with(&script, &[("CIG_WARM", "off")]).out;
+        // A body that was entered "ran" if it counted a step.
+        let is_native = |ran: &Ran| {
+            let all = ran.tiers["functions"].as_array().into_iter().flatten();
+            let mut its = all.filter(|f| f["index"] == func);
+            its.any(|f| f["body"] == "ran" || f["body"] == "loaded") && ran.on_bytecode() == 0
+        };
+        let native = (1..=4).find_map(|_| {
+            let ran = home.run(&script);
+            assert_eq!(ran.out, want);
+            is_native(&ran).then_some(())
+        });
+        assert!(native.is_some(), "{text}\n{}", home.kept(&script));
+    }
 }
