@@ -1,0 +1,68 @@
+# Whoever makes a text or a list asks first whether it may get so long. The suite sets a low ceiling for this script
+# (CIG_MAX_ALLOC). Machine code has the runtime put two together, which says no here. Then the body leaves, and the error
+# is the bytecode's: the same words, wherever the script runs.
+pull both(a, b) { snuff a + b }
+pull doubled(t, n) {
+  roll own = t
+  for i in 0..n { own += own }
+  snuff own
+}
+pull in_parts(t, n) {
+  roll own = ""
+  for i in 0..n { own = "${own}${t}${i}" }
+  snuff own
+}
+pull in_a_field(o, t, n) {
+  for i in 0..n { o.said = o.said + t }
+  snuff o.said
+}
+pull a_list_doubled(l, n) {
+  roll own = l
+  for i in 0..n { own = own + own }
+  snuff own
+}
+pull a_list_longer(l, n) {
+  roll own = []
+  for i in 0..n { own += l }
+  snuff own
+}
+pull each_twice(n) {
+  roll l = [1]
+  for i in 0..n { l = [l, l] }
+  snuff l
+}
+pull says(l) { snuff "so: ${l}" }
+pull letters(t) {
+  roll n = 0
+  for c in t { n += 1 }
+  snuff n
+}
+pull tries(name, f) {
+  try {
+    stick made = f()
+    exhale name, made
+  } ashtray e {
+    exhale name, e.kind, e.message
+  }
+}
+stick large = "0123456789".repeat(6000)
+roll sum = 0
+for i in 0..120 {
+  sum += both("ab", "cd").len() + doubled("ab", 3).len() + in_parts("a", 4).len() + in_a_field({said: "x"}, "yz", 4).len()
+  sum += a_list_doubled([1, i], 3).len() + a_list_longer([i, 2.5], 4).len() + says(each_twice(3)).len() + letters("abc")
+}
+exhale sum
+for more in [0, 1] {
+  tries("both", pack() => both(large, large).len())
+  tries("both, and it fits", pack() => both(large, "x".repeat(40000)).len())
+  tries("both, and one too many", pack() => both(large, "x".repeat(40001)).len())
+  tries("doubled", pack() => doubled("ab", 20).len())
+  tries("in parts", pack() => in_parts(large.slice(0, 9999), 20).len())
+  tries("in a field", pack() => in_a_field({said: "x"}, large, 5).len())
+  tries("a list doubled", pack() => a_list_doubled([1, "a"], 20).len())
+  tries("a list longer", pack() => a_list_longer([1, "a", null, 2.5], 5000).len())
+  tries("a list of itself twice, and so on", pack() => each_twice(60).len())
+  tries("its text", pack() => says(each_twice(60)).len())
+  tries("a text's letters", pack() => letters(large))
+  tries("a text's first letters", pack() => letters(large.slice(0, 6000)))
+}
