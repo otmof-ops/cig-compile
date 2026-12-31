@@ -121,6 +121,7 @@ fn name(callee: Callee) -> UserExternalName {
     match callee {
         Callee::Unit(index) => UserExternalName::new(0, index),
         Callee::Keeper => UserExternalName::new(1, 0),
+        Callee::Finder => UserExternalName::new(2, 0),
     }
 }
 
@@ -128,7 +129,8 @@ fn name(callee: Callee) -> UserExternalName {
 fn callee(name: &UserExternalName) -> Callee {
     match name.namespace {
         0 => Callee::Unit(name.index),
-        _ => Callee::Keeper,
+        1 => Callee::Keeper,
+        _ => Callee::Finder,
     }
 }
 
@@ -328,6 +330,20 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                 Op::Load(t, at, offset) => b.ins().load(ty(*t), there, v(at), *offset),
                 Op::Load16(at, offset) => b.ins().uload16(types::I64, there, v(at), *offset),
                 Op::Load32(at, offset) => b.ins().uload32(there, v(at), *offset),
+                Op::LoadBy(t, at, index, offset) => {
+                    let on = b.ins().imul_imm_s(v(index), 8);
+                    let at = b.ins().iadd(v(at), on);
+                    b.ins().load(ty(*t), there, at, *offset)
+                }
+                Op::AddTo(at, offset, more) | Op::AddToCmp(_, at, offset, more) => {
+                    let was = b.ins().load(types::I64, there, v(at), *offset);
+                    let is = b.ins().iadd_imm_s(was, *more);
+                    b.ins().store(there, is, v(at), *offset);
+                    match op {
+                        Op::AddToCmp(cc, ..) => b.ins().icmp_imm_s(int_cc(*cc), is, 0),
+                        _ => continue,
+                    }
+                }
                 Op::Store(x, at, offset) => {
                     b.ins().store(there, v(x), v(at), *offset);
                     continue;
