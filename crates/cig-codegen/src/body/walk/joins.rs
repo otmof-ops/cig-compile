@@ -1233,7 +1233,12 @@ impl Walk<'_> {
             into,
         };
         match head.known.iter_mut().find(|x| (x.of, x.name) == (of, name)) {
-            Some(known) if known.value.is_some() => known.into = known.into.or(into),
+            // The ways here say what it holds, or a read in front of this one, whose guess may be
+            // another. Then this one leaves: there is no list to look into.
+            Some(known) if known.value.is_some() => {
+                let into = into.filter(|_| known.holds.tag() == Some(value::LIST));
+                known.into = known.into.or(into);
+            }
             Some(known) => *known = it,
             None => head.known.push(it),
         }
