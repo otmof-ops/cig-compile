@@ -6,6 +6,9 @@
 use super::*;
 use cig_native::layout::{EQUAL, LESS, LESS_OR_EQUAL, NO_ORDER};
 
+/// Of so many values at a time it's known which character they are.
+const ASKED: usize = 8;
+
 impl Walk<'_> {
     /// Whether what `d` asks of `x` and `y` holds: that they are equal, or in order.
     /// Nothing where the runtime has to say.
@@ -479,8 +482,69 @@ impl Walk<'_> {
         b.ins().bor(none, before)
     }
 
+    /// The byte that `what` is, if it's a text of one byte, and [`NO_BYTE`] if it's anything else. It is
+    /// looked up once: a script that asks which character it has asks for several.
+    fn which_byte(&mut self, b: &mut Builder, what: What) -> Option<Value> {
+        if let Some((_, byte)) = self.picture.bytes.iter().find(|(of, _)| *of == what) {
+            return Some(*byte);
+        }
+        if self.picture.bytes.len() >= ASKED {
+            self.picture.bytes.remove(0);
+        }
+        let is = match what {
+            What::Block(value::STR, text) => Self::only_byte(b, text),
+            What::Any(tag, bits) => {
+                let one = b.declare_var(types::I64);
+                let [text, other, on] = [(); 3].map(|()| b.create_block());
+                b.set_cold_block(other);
+                if b.is_cold() {
+                    b.set_cold_block(text);
+                    b.set_cold_block(on);
+                }
+                let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+                b.ins().brif(is_text, text, other);
+                b.switch_to_block(text);
+                let v = Self::only_byte(b, bits);
+                b.def_var(one, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(other);
+                let none = b.ins().iconst(types::I64, NO_BYTE);
+                b.def_var(one, none);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                let is = b.use_var(one);
+                self.vars.insert(is.index(), one);
+                self.picture.bytes.push((what, is));
+                self.read_anew(b);
+                return self.picture.bytes.last().map(|(_, byte)| *byte);
+            }
+            _ => return None,
+        };
+        self.picture.bytes.push((what, is));
+        Some(is)
+    }
+
     /// Whether `other` is the text at `x`.
     fn same_text(&mut self, b: &mut Builder, x: Value, other: What) -> Made<Value> {
+        let asked = match other {
+            What::Block(value::STR, y) if self.knows_byte(x) == Some(true) => {
+                self.knows_byte(y).is_none().then_some(other)
+            }
+            What::Block(value::STR, y) if self.knows_byte(y) == Some(true) => {
+                (self.knows_byte(x).is_none()).then_some(What::Block(value::STR, x))
+            }
+            What::Any(..) if self.knows_byte(x) == Some(true) => Some(other),
+            _ => None,
+        };
+        if let Some(what) = asked {
+            let letter = match (other, self.knows_byte(x)) {
+                (What::Block(_, y), None) => y,
+                _ => x,
+            };
+            let (letter, _) = self.byte_of(b, letter).ok_or("a character of no byte")?;
+            let byte = self.which_byte(b, what).ok_or("no text")?;
+            return Ok(b.ins().icmp(IntCC::Equal, byte, letter));
+        }
         match other {
             What::Block(value::STR, y) => {
                 self.by_the_byte(b, IntCC::Equal, (x, y), |w, b| w.says_as(b, x, other))
