@@ -46,7 +46,7 @@ So any function may be in there: one that raises, takes its own errors, calls ot
 - What the head of the loop knows is what the way into it is sure of. It takes nothing on a guess.
 - A turn may come to its end less sure, or sure of something else: a guess in front of the walk said that `xs` is a text, and in the function `over(xs)` asked whether it's a list. So the function's last instruction asks for what the head wants, while the body can still leave.
 - Whoever lets go of something may have to leave, if a value is lent that hangs on it. That a turn leaves nothing in a place that nobody reads is a guess of the estimate's. If it does leave something, and the turn's end would have to leave for that, the function is walked once more, and the head knows that the place has something.
-- What an earlier walk left in these registers goes in front of the first question, since whoever lets go of something may be the last holder of something else, and leaves.
+- What an earlier walk left in these registers goes in front of the first question, since whoever lets go of something may be the last holder of something else, and leaves. So does what lies behind a value that is read there: what its register had before waits for the place to be used. (That was missing at first. A loop in which a text grows, is emptied and `map` is called then had no walk in place, and a round of random programs said so on 1 January 2027.)
 
 Steps need no rule of their own: all of them are the function's, and where a loop begins none are ahead.
 
