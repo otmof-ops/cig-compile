@@ -73,7 +73,7 @@
 //! module **no mark and no wider set brings back a guess, a held
 //! register or a region the interpreter has.**
 //!
-//! Two things are outside that, and are bounded by `lost`:
+//! Three things are outside that, and are bounded by `lost`:
 //!
 //! - **The plan is asked again of what is left, and may find another
 //!   body pays:** an outer loop around a region that is now the
@@ -85,6 +85,10 @@
 //!   closed region, or give a guess where there was none. The region is
 //!   then compiled once more, without that guess, where it was the
 //!   interpreter's.
+//! - **The first `left` in a closed region with no guess and no records.** The
+//!   body left there for something that nothing had said. The next build knows,
+//!   and has another way for it (decision 0047, section 3). So the region is
+//!   compiled once more, where it was the interpreter's.
 //!
 //! ## A mark is a hint
 //!
