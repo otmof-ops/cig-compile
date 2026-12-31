@@ -80,6 +80,14 @@ A character whose byte is known takes 13 instructions, and a text that nobody kn
 
 (Since 2026-12-30.) `xs.pop()` is a length that is one less, and a value that moves with the holder that it had in the list. So nothing is counted. Whoever was lent an item of that list holds it from there on, since the variable's place may let go of it first. A list of nothing gives null. A map may have a function under that name, and is no list.
 
+### 9. A push without room asks for room and nothing else
+
+(Since 2026-12-31.) `xs.push(v)` puts the item there by itself where the list has room. Where it had none the whole instruction was the runtime's: a frame made whole, the method looked for by its name, the push, and behind it the second version of the code to the loop's next turn. That was some 330 instructions, each time that a list got longer than its room.
+
+Now the body asks for room for one item (`make_room`, `cig-native`'s interface 18), is told where the items lie from then on, and goes on as if there had been room. How much there will be is the runtime's to say, as for any list that grows. Nothing else in the code changes by it: no register is written home, and no second version begins there. Any other list that the body knows may be this one by another name, so what it knew of those ends there, as it does behind every push.
+
+Both halves as they ship, before and with this: a list that gets nine numbers one by one takes 0.62 of the instructions and 0.61 of the cycles, one that gets twenty lists of one number 0.83 and 0.79. Their machine code is 0.90 and 0.86 as long.
+
 ## What it gives
 
 In builds as they ship, beside the version before (0035), ten rounds on one performance core of a hybrid x86-64 processor, each number the median of the pairs' ratios with its 95% interval. It is this decision, [0032](0032-a-map-has-the-shape-of-the-literal-that-made-it.md) and [0033](0033-nobody-borrows-while-machine-code-runs.md) together, with the pinned cig:
