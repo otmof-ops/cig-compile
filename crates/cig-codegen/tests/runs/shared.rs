@@ -327,3 +327,104 @@ fn what_a_call_in_place_captured_may_be_the_functions_own() {
         drop(block);
     }
 }
+
+/// What a captured variable gets is written where that lies, and what it had is let go of.
+/// One that gets its first list, map or function is the runtime's to write, which remembers it
+/// from then on.
+#[test]
+fn a_captured_variable_gets_its_first_list_from_the_runtime() {
+    // (These tests have a text for a function.)
+    let values: [fn() -> Value; 6] = [
+        || Value::Null,
+        || Value::Int(3),
+        || Value::float(0.5),
+        || Value::str("text"),
+        || list_of(ints(&[1])),
+        || Value::map(Default::default()),
+    ];
+    let leads = |v: &Value| matches!(v, Value::List(_) | Value::Map(_));
+    let owns = |v: &Value| leads(v) || matches!(v, Value::Str(_));
+    let setup = Instr::abc(Op::SETUP, 0, 0, 0);
+    let mut main = function(6, 1, vec![steps(0, 1), setup, ret(0)]);
+    main.upvalues = vec![UpvalDesc {
+        kind: UpvalKind::ParentLocal,
+        index: 0,
+    }];
+    let m = module(main);
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        for (had, gets) in values
+            .iter()
+            .flat_map(|had| values.map(|gets| (had(), gets())))
+        {
+            let said = format!("{mode:?}: {} over {}", gets.repr(), had.repr());
+            let mut frame = vec![Value::Null; 6];
+            frame[0] = gets.clone();
+            let mut host = Recording {
+                captures: vec![had.clone()],
+                quick_returns: vec![(1, None)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(stop, Stop::At(2), "{said}");
+            let is_first = leads(&gets) && !leads(&had);
+            assert_eq!(host.quick_calls.len(), usize::from(is_first), "{said}");
+            if is_first {
+                continue;
+            }
+            assert_eq!(host.captures[0].repr(), gets.repr(), "{said}");
+            // This test has each, and the register and the variable have the new one.
+            if owns(&had) {
+                assert_eq!(holders(&had), 1, "{said}: the old one");
+            }
+            if owns(&gets) {
+                assert_eq!(holders(&gets), 3, "{said}: the new one");
+            }
+        }
+    }
+}
+
+/// `s = [x]`: the body knows that it's a list, since it made it, and has to ask what the
+/// variable had all the same.
+#[test]
+fn a_list_that_the_body_made_may_be_a_variables_first() {
+    let mut main = function(
+        6,
+        1,
+        vec![
+            steps(0, 1),
+            Instr::abc(Op::LISTOF, 1, 0, 0),
+            Instr::abc(Op::SETUP, 0, 1, 0),
+            Instr::abc(Op::RET, 0, 0, 0),
+        ],
+    );
+    main.lists = vec![vec![Operand::Reg(0)]];
+    main.upvalues = vec![captured_local(0)];
+    let m = module(main);
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        for (had, asks) in [
+            (Value::Null, 1),
+            (Value::str("text"), 1),
+            (list_of(vec![]), 0),
+            (Value::map(Default::default()), 0),
+        ] {
+            let said = format!("{mode:?}: over {}", had.repr());
+            let mut frame = vec![Value::Null; 6];
+            frame[0] = Value::Int(5);
+            let mut host = Recording {
+                captures: vec![had],
+                quick_returns: vec![(1, None)],
+                ..Recording::default()
+            };
+            let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert_eq!(
+                (stop, host.quick_calls.len()),
+                (Stop::At(3), asks),
+                "{said}"
+            );
+            let is = host.captures[0].repr();
+            assert_eq!(is == "[5]", asks == 0, "{said}: {is}");
+        }
+    }
+}

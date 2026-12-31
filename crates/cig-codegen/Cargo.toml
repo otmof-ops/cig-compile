@@ -37,3 +37,7 @@ cig-native = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Pages that nobody may read, beside the ones that a test's texts lie in.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
