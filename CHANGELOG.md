@@ -5,6 +5,15 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Each kind of a night's random programs has its turn** (`DIFF_MINUTES`). There are twenty-five
+  kinds by now, and a program is built some forty ways. On 29 December nine of the twelve parts on
+  Linux ran into their limit of 80 minutes, and on the 31st none of the six on x86-64 got past the
+  first seven kinds. Now the suite takes one of each kind after the other, begins no new one after 55
+  minutes, and says how many each kind had. One that had none is an error. (Internal.)
+- **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes
+  into a loop, what lies in several registers that nobody reads any more goes with one question.
+  The way out behind it still took those places for full. Nobody read them, and no build that
+  ships was wrong. A night's random programs found it. (Internal.)
 - **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
   `if a and b`, and a small function that says yes or no, put their answer into a register, and all
   ways came together where that is asked. Machine code goes on where its answer leads now, and what

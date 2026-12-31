@@ -202,6 +202,10 @@ impl Walk<'_> {
                 }
             }
         });
+        // The loop's head may ask for something behind this and leave, with this picture.
+        for r in regs {
+            self.picture.regs[r as usize].owns = false;
+        }
     }
 
     /// Where something that owns memory lies in the place of any of these registers,
