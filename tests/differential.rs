@@ -3972,6 +3972,11 @@ fn journals(home: &Path, order: &[String]) -> String {
         // The path is compared up to the pack; what the run packed is
         // compared by content below.
         mask_pack(&mut v);
+        // Which file it is that a rollback takes home it says by the number
+        // the file system has for it. Whose moves they are is compared.
+        if let Some(files) = v.get_mut("moved").and_then(|v| v.as_object_mut()) {
+            files.values_mut().for_each(|n| *n = "<number>".into());
+        }
         normal(&v.to_string())
     };
     let mut out = Vec::new();
