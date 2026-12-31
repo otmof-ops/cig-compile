@@ -119,7 +119,9 @@ impl Bodies {
     /// that keeps every register in the frame (the second also holds
     /// each type the compiler proved to the register's real value).
     /// `every-audited` is `every` with what the generator knows of the frame and of
-    /// lists and maps held to the memory it is of. `every-promoted` makes each body
+    /// lists and maps held to the memory it is of. `loops-audited` does that to what a build
+    /// makes: there the runtime comes into fewer places, and what is known of a loop is more.
+    /// `every-promoted` makes each body
     /// one instruction at a time, as a build makes the few it can't walk. A program
     /// records which functions were given one; `verify` reads the same variable for
     /// how.
@@ -133,6 +135,7 @@ impl Bodies {
             Ok("every-frame") => (Rule::Every, Mode::Frame),
             Ok("every-checked") => (Rule::Every, Mode::Checked),
             Ok("every-audited") => (Rule::Every, Mode::WalkedAudited),
+            Ok("loops-audited") => (Rule::Loops, Mode::WalkedAudited),
             _ => (Rule::Loops, Mode::SHIPS),
         };
         let declared = std::env::var("CIGCOMPILE_DECLARED").map_or(true, |v| v != "0");

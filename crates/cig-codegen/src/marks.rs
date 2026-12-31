@@ -14,15 +14,28 @@
 //!
 //! | the profile says | the build |
 //! |---|---|
-//! | a `left` at a pc | no register is held on a guess across that pc |
+//! | a `left` at a pc | no register is held on a guess across that pc, and the site there is no guess |
 //! | a `closed` pc, and its records give a guess in that point's region | the region with no guess |
-//! | a `closed` pc, and no guess in its region | the region is the interpreter's: no machine code and no resume point there |
+//! | the same, and no guess there, but records | the region as it is, which takes whatever comes now ("Lean first") |
+//! | the same, and no records either | the region is the interpreter's: no machine code and no resume point there |
 //! | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 //! | `lost` is 3 | no body |
 //!
 //! Where that leaves the plan with nothing that would run faster as
 //! machine code, the plan's own rule gives the function no body
 //! ([`crate::plan`]).
+//!
+//! ## Lean first
+//!
+//! A function is compiled lean: where runs recorded one kind of thing at a
+//! site, the body leaves with any other
+//! ([`crate::guess::Records::of_runs`]). A `left` ends that where it is, and a
+//! `closed` or a `lost` everywhere: the next build has a second version of
+//! what follows such a site, for whatever comes. So a closed point whose
+//! region has records is owed that build before the region goes to the
+//! interpreter. The records don't say whether the body that lost was lean
+//! there, since they're wider by now: one that lost for another reason has one
+//! build more to show it, and the second loss takes the region.
 //!
 //! ## A closed point's region
 //!
@@ -43,9 +56,10 @@
 //! operand guess at one of its pcs ([`guess::given`]), or a call written in
 //! place there ([`crate::calls`]). A point that
 //! closed under a guess is given one build without it. A point that
-//! closed with no guess to drop has no narrower build: a form compiled
-//! with no profile that closes its point is not put right by compiling
-//! it again, so its region goes to the interpreter at once.
+//! closed with no guess to drop, and no records by which its body can have
+//! been lean, has no narrower build: a form compiled with no profile that
+//! closes its point is not put right by compiling it again, so its region
+//! goes to the interpreter at once.
 //!
 //! ## Nothing comes back
 //!
@@ -67,9 +81,10 @@
 //!   not have. It is made under every mark the profile holds, so it
 //!   has no guess, held register or region a mark took, and what the
 //!   marks took may have been earned by another shape of body.
-//! - **A record of a site no run had reached** can give a guess in a
-//!   closed region that had none, and the region is then compiled once
-//!   more, without that guess, where it was the interpreter's.
+//! - **A record of a site no run had reached** can be the first one in a
+//!   closed region, or give a guess where there was none. The region is
+//!   then compiled once more, without that guess, where it was the
+//!   interpreter's.
 //!
 //! ## A mark is a hint
 //!
@@ -310,9 +325,14 @@ pub(crate) fn narrowed(
                     .iter()
                     .flatten()
                     .any(|d| (from..to).contains(&d.pc) && guessed_at(d));
-            let interp = !guess;
+            // The body that lost there may have been lean. The records were narrower then.
+            let lean = !bare && sites.has_any(from, to);
+            let interp = !guess && !lean;
             let run = pcs(flow, from, to);
             said.push(match (interp, bare) {
+                (false, _) if !guess => format!(
+                    "{run} compiled for whatever comes: the resume point at pc {closed} was closed"
+                ),
                 (false, _) => format!(
                     "{run} compiled with no guess: the resume point at pc {closed} was closed"
                 ),
@@ -348,11 +368,18 @@ pub(crate) fn narrowed(
                 registers(&regs)
             ));
         }
+        // What runs met there was a guess of its own, whoever has the value.
+        if records.at(*pc).is_some() {
+            said.push(format!(
+                "pc {pc} is compiled with no guess: a guess left there"
+            ));
+        }
     }
     deny.across.clone_from(&marks.left);
     deny.within = regions.iter().map(|r| (r.from, r.to)).collect();
     let (webs, types) = held(records, &deny);
-    let barred = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
+    let in_a_region = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
+    let barred = |pc: u32| marks.left.contains(&pc) || in_a_region(pc);
     Narrowed {
         sites: records.without(barred),
         webs,
