@@ -219,6 +219,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-functions-share"
     "walk/what-goes-as-another-comes"
     "walk/what-goes-in-front-of-a-loop"
+    "walk/what-goes-in-front-of-a-walk"
     "walk/what-grows-in-its-place"
     "walk/what-is-expected-is-no-proof"
     "walk/what-is-loaded-before-a-loop"

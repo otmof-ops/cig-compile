@@ -10,6 +10,11 @@ project follows semantic versioning.
   Linux ran into their limit of 80 minutes, and on the 31st none of the six on x86-64 got past the
   first seven kinds. Now the suite takes one of each kind after the other, begins no new one after 55
   minutes, and says how many each kind had. One that had none is an error. (Internal.)
+- **A loop that empties what it has gathered keeps its `map` in place** (decision 0044). With
+  `word += c`, then `word = none` and `xs.map(pack(x) => …)` in one turn, what the register had before
+  was still waiting in its place when the walk began. Nobody can leave a walk between two calls, and
+  letting go of something may need that. So the generator made the function the older way: right,
+  but with a call of the runtime for `map`. Now what waits goes in front of the walk.
 - **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes
   into a loop, what lies in several registers that nobody reads any more goes with one question.
   The way out behind it still took those places for full. Nobody read them, and no build that

@@ -94,7 +94,8 @@ impl Walk<'_> {
         }
         // What nobody reads any more goes here, and what an earlier walk left in the places of
         // this one's registers: the body can't leave where the walk begins, as whoever lets go
-        // of something may have to.
+        // of something may have to. So does what a register that is read had before.
+        self.makes_way_for_a_walk(b, d.pc, (d.a, behind));
         let is_left = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
             *r >= behind || reg.owns && !reg.is_left() && !self.is_live(d.pc, *r)
@@ -250,5 +251,30 @@ impl Walk<'_> {
         self.holds_too(b, next, Some(d.b_u), what);
         self.gets(b, next, d.a, what, Kinds::LIST);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tried::walked;
+    use cig_native::Rule;
+
+    /// What a register had before waits behind a value that is lent, and a walk begins. An audited
+    /// build says it if the body would have to leave between two calls ([`Walk::whole`]).
+    #[test]
+    fn what_waits_goes_in_front_of_a_walk() {
+        let turns = [
+            "s += str(i); s = none; if i { xs.map(pack(x) => x + 1) }",
+            "s += o.what; o.l = [i, i]; s = none; if i { o.l = xs.filter(pack(x) => x != i) }",
+        ];
+        for (n, turn) in turns.into_iter().enumerate() {
+            let name = format!("waits_{n}");
+            let src = format!(
+                "pull {name}(s, o, xs) {{\n  stick none = \"\"\n  roll i = 0\n  while i < 9 {{ {turn}; i += 1 }}\n  snuff s\n}}\n"
+            );
+            for rule in [Rule::Every, Rule::Loops] {
+                walked(&src, &name, rule);
+            }
+        }
     }
 }

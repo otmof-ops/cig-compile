@@ -622,6 +622,27 @@ impl Walk<'_> {
         self.makes_way_at(b, pc, (None, below, reads_it), below);
     }
 
+    /// The same in front of `pc`, where a builtin's walk in place begins: that is over the list
+    /// in register `list`, and its own registers begin at `behind`. Here the body can still
+    /// leave, as whoever lets go of something may have to, and in the walk it can't.
+    ///
+    /// So what a register is lent gets a holder here already, if something may lie in its place.
+    /// The head of the walk may want it to have one ([`Walk::fit`]), and that would go there.
+    pub(super) fn makes_way_for_a_walk(
+        &mut self,
+        b: &mut Builder,
+        pc: u32,
+        (list, behind): (u32, u32),
+    ) {
+        self.makes_way_at(b, pc, (None, list, true), behind.saturating_sub(1));
+        for r in 0..behind {
+            let reg = self.picture.regs[r as usize];
+            if reg.is_lent() && reg.owns && self.is_live(pc, r) {
+                self.store(b, pc, r);
+            }
+        }
+    }
+
     /// In front of `pc`, where the call `d` is, if it's one. The result goes to `a`, which the
     /// call reads or not.
     fn makes_way_at(
