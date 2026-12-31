@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
+  that every turn reads is read in front of the loop, with its kind and the shape of its record,
+  where the loop writes no field of that name. If it holds a list, so are the place of the items
+  and how many there are, and the list has its say in where a loop that counts stops. A call that
+  only some turns make costs those turns: they ask anew where their ways come together, and the
+  others ask for nothing. NBody takes 0.86 of its cycles and Queens 0.91.
 - **A register goes where it saves a read** (otmof-ops/cig-script#388; decision 0052). A processor
   reads three words a cycle, and a loop over lists does little else. In a loop that has none inside,
   what a turn reads of the frame gets a register that is left, an address and a word that was just

@@ -2334,6 +2334,7 @@ mod runs {
     mod quiet;
     mod repeats;
     mod shared;
+    mod stays;
     mod texts;
     mod tries;
     mod truth;
@@ -2427,6 +2428,8 @@ mod runs {
         builtin_holders: Vec<usize>,
         /// What each of them gives, in order. When none is left there is another way.
         builtin_returns: Vec<Came<Value>>,
+        /// A list that every builtin takes the last item off.
+        builtin_shortens: Option<Value>,
         /// The texts that a body handed over to be made longer: by what, what each was, and
         /// what is put behind it.
         grow_calls: Vec<(u32, Vec<String>)>,
@@ -2821,6 +2824,9 @@ mod runs {
             self.held_at_builtin
                 .extend(self.watched.iter().map(holders));
             self.move_list();
+            if let Some(Value::List(list)) = &self.builtin_shortens {
+                list.borrow_mut().pop();
+            }
             match self.builtin_returns.is_empty() {
                 true => Came::AnotherWay,
                 false => self.builtin_returns.remove(0),

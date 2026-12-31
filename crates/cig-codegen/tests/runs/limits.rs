@@ -225,3 +225,85 @@ fn an_index_inside_of_one_list_may_be_outside_of_another() {
         }
     }
 }
+
+/// `s = 0; for i in 0..n { s += xs[i]; if i == at { xs.remove(0) }; behind }; return s`.
+fn removes(at: i16, behind: &[Instr]) -> (Module, Profile) {
+    let far = behind.len() as i16 + 7;
+    let first = [
+        Instr::asbx(Op::LOADINT, 3, 0),
+        Instr::asbx(Op::LOADINT, 4, 0),
+        Instr::abc(Op::MOV, 5, 1, 0),
+        Instr::asbx(Op::LOADINT, 6, 1),
+        Instr::asbx(Op::FORPREP, 4, far),
+        steps(1, 1),
+        Instr::abc(Op::GETINDEX, 8, 0, 7),
+        Instr::abc(Op::ADD, 3, 3, 8),
+        Instr::asbx(Op::LOADINT, 9, at),
+        Instr::abc(Op::NEJ, 7, 9, 1),
+        Instr::abc(Op::CALLM_L, 8, 0, 0),
+    ];
+    let ends = [
+        Instr::asbx(Op::FORLOOP, 4, -far),
+        Instr::abc(Op::RET, 3, 0, 0),
+    ];
+    let mut main = function(10, 3, [&first[..], behind, &ends].concat());
+    main.constants = vec![Constant::Str("remove".into()), Constant::Int(0)];
+    main.lists = vec![vec![Operand::Reg(0), Operand::Const(1)]];
+    let seen = profile_of(0, vec![(6, operands(TagSet::LIST, TagSet::INT))]);
+    (module(main), seen)
+}
+
+/// The runtime makes the list shorter in the second turn, and that one asks for it once more before
+/// the next one begins. So the loop stops where the list ends by then, with nothing read behind its
+/// end. The other turns ask for nothing.
+#[test]
+fn a_list_that_a_turn_makes_shorter_stops_the_loop_sooner() {
+    let (m, seen) = removes(1, &[]);
+    for mode in MODES {
+        let (code, rows) = load_from(&m, Rule::Every, mode, Some(&seen));
+        // As long as the loop goes, longer by one, and by two.
+        for (len, stop, sum) in [(4, HEAD, 60), (5, 12, 100), (6, 12, 100)] {
+            let items: Vec<i64> = (1..=len).map(|k| 10 * k).collect();
+            let xs = list_of(ints(&items));
+            let mut frame = entering(&xs, 4, &Value::Null);
+            let mut host = Recording {
+                builtin_returns: vec![Came::Back(Value::Int(0))],
+                builtin_shortens: Some(xs.clone()),
+                ..Recording::default()
+            };
+            let (came, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            let said = format!("{mode:?}: {len} items");
+            let wanted = (Stop::At(stop), &*sum.to_string());
+            assert_eq!((came, &*frame[3].repr()), wanted, "{said}");
+            assert_eq!(host.builtin_calls.len(), 1, "{said}");
+            assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+            drop(host);
+            // Behind the loop nobody reads the register that had it.
+            let left = if stop == HEAD { 2 } else { 1 };
+            assert_eq!(holders(&xs), left, "{said}");
+        }
+    }
+}
+
+/// `xs[i] = s` behind it: a turn begins with an index that the list has, and where that turn has made
+/// it shorter it may have it no longer.
+#[test]
+fn a_turn_that_made_its_list_shorter_asks_for_its_own_index_again() {
+    let (m, seen) = removes(3, &[Instr::abc(Op::SETINDEX, 0, 7, 3)]);
+    const WRITES: u32 = 11;
+    for mode in MODES {
+        let (code, rows) = load_from(&m, Rule::Every, mode, Some(&seen));
+        for (len, stop, items) in [(4, WRITES, "[10, 30, 60]"), (5, 13, "[10, 30, 60, 100]")] {
+            let xs = list_of(ints(&(1..=len).map(|k| 10 * k).collect::<Vec<i64>>()));
+            let mut frame = entering(&xs, 4, &Value::Null);
+            let mut host = Recording {
+                builtin_returns: vec![Came::Back(Value::Int(0))],
+                builtin_shortens: Some(xs.clone()),
+                ..Recording::default()
+            };
+            let (came, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            let said = format!("{mode:?}: {len} items");
+            assert_eq!((came, &*xs.repr()), (Stop::At(stop), items), "{said}");
+        }
+    }
+}

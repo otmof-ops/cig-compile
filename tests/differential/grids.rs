@@ -10,13 +10,17 @@
 //! the smaller one is taken, by whichever index that has, or their order says what a number or two
 //! get, and so does an item that is true or false. A loop walks a row and writes to one, itself
 //! or by a function, and that may be its own. Another one counts, and reads one row or two by that,
-//! up to their end, past it, or not as far. The numbers are of both kinds, and so are
-//! their quotients, some of which are rounded. What raises is caught in between, or ends the
-//! function.
+//! up to their end, past it, or not as far. In one of its turns that row gets shorter or longer, by
+//! the loop itself or by a function that is given it, or another one takes its place. (Some of
+//! those functions are called by a value, so that nobody writes them in the loop.) Two records
+//! hold a row, a table, a number and a text, and may be one. A loop reads such a field in every
+//! turn, and one turn writes it, by this record's name or by the other's. The numbers are of both
+//! kinds, and so are their quotients, some of which are rounded. What raises is caught in between,
+//! or ends the function.
 //!
-//! What the programs look for is an item that machine code takes for what it was when it looked
-//! last, or for one that is there, and a number that it takes for one of the other kind. Every table
-//! is printed at the end.
+//! What the programs look for is an item or a field that machine code takes for what it was when it
+//! looked last, or for one that is there, and a number that it takes for one of the other kind.
+//! Every table is printed at the end.
 //!
 //! `DIFF_GRIDS_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk like
 //! `DIFF_RANDOM`'s when one differs.
@@ -47,12 +51,20 @@ const NUMBERS: [&str; 14] = [
 const TABLES: [&str; 3] = ["a", "b", "c"];
 const ROWS: [&str; 2] = ["p", "q"];
 const PLAIN: [&str; 3] = ["x", "y", "z"];
+const RECORDS: [&str; 2] = ["o", "w"];
+
+/// How a list gets shorter: machine code takes the last item itself, and asks the runtime for the
+/// first.
+const GOES: [&str; 2] = ["pop()", "remove(0)"];
+
+/// What makes the records, one that writes to a record now and then, and one that does nothing.
+const HOLDERS: &str = "pull spares(it, how) {\nsnuff 0\n}\npull holds(xs, rows, by) {\nsnuff {xs: xs, rows: rows, by: by, left: 3, name: \"ab\"}\n}\npull alters(r, how) {\nif how == 1 { r.left = r.left + 1 }\nif how == 2 { r.xs = [4, 3, 2, 1] }\nif how == 3 { r.by = 2.5 }\nif how == 4 { if r.xs.len() > 1 { r.xs.pop() } }\nif how == 5 { r.name = r.name + \"c\" }\nif how == 6 { if r.xs.len() > 1 { r.xs.remove(0) } }\nsnuff how\n}";
 
 /// Whoever raises is over, and what it did to the tables is there.
 const TRIED: &str = "pull tried(a, b, given, n) {\ntry { snuff work(a, b, given, n) } ashtray e { snuff [e.message, a, b, given] }\n}";
 
-/// Two that write to the list they are given, and one that has another one do it. No row gets long.
-const WRITERS: &str = "pull puts(l, v) {\nif l.len() < 7 { l.push(v) }\n}\npull sets(l, i, v) {\nif l.len() > 0 { l[i % l.len()] = v }\n}\npull both(v, l) {\nputs(l, v)\nsets(l, 1, v)\nsnuff l.len()\n}";
+/// Those that write to the list they are given, and one that has others do it. No row gets long.
+const WRITERS: &str = "pull cuts(l, how) {\nif l.len() > 1 { if how == 1 { l.pop() } else { l.remove(0) } }\nsnuff l.len()\n}\npull puts(l, v) {\nif l.len() < 7 { l.push(v) }\n}\npull sets(l, i, v) {\nif l.len() > 0 { l[i % l.len()] = v }\n}\npull both(v, l) {\nputs(l, v)\nsets(l, 1, v)\nsnuff l.len()\n}";
 
 /// The statements of program `seed`: dropping any of the last ones leaves a program.
 pub fn program(seed: u64) -> Vec<String> {
@@ -61,7 +73,11 @@ pub fn program(seed: u64) -> Vec<String> {
         counters: Vec::new(),
         kept: 0,
     };
-    let mut out = vec![WRITERS.to_string(), g.work(), TRIED.to_string()];
+    let made = [WRITERS, HOLDERS].map(str::to_string);
+    let mut out: Vec<String> = made
+        .into_iter()
+        .chain([g.work(), TRIED.to_string()])
+        .collect();
     for k in 0..2 + g.rng.below(2) {
         out.push(format!("stick t{k} = {}", g.table()));
         let other = match g.rng.chance(50) {
@@ -174,7 +190,8 @@ impl Gen {
     }
 
     fn test(&mut self) -> String {
-        match self.rng.below(6) {
+        match self.rng.below(7) {
+            6 => format!("{}.by > {}", self.one(&RECORDS), self.rng.below(4)),
             0..=2 => {
                 let is = self.one(&["<", "<=", "==", "!=", ">"]);
                 format!("{} {is} {}", self.number(1), self.number(1))
@@ -196,7 +213,7 @@ impl Gen {
 
     /// One statement, or a few that belong together.
     fn step(&mut self, deep: u64) -> String {
-        match self.rng.below(38) {
+        match self.rng.below(52) {
             0..=4 => {
                 let to = self.one(&PLAIN);
                 self.write(to)
@@ -237,8 +254,8 @@ impl Gen {
                 format!("{row}.push({})", self.number(1))
             }
             16 => {
-                let row = self.one(&ROWS);
-                format!("if {row}.len() > 3 {{ {row}.pop() }}")
+                let (row, goes) = (self.one(&ROWS), self.one(&GOES));
+                format!("if {row}.len() > 3 {{ {row}.{goes} }}")
             }
             17 if deep < 3 => {
                 let test = self.test();
@@ -265,8 +282,9 @@ impl Gen {
             }
             24..=26 => self.pick(),
             27..=29 => self.walk(),
-            30..=33 if deep < 3 && self.counters.len() < 3 => self.count(deep),
+            30..=33 | 43..=47 if deep < 3 && self.counters.len() < 3 => self.count(deep),
             34..=37 => self.choose(),
+            38..=42 | 48..=51 if deep < 3 && self.counters.len() < 3 => self.held(deep),
             _ => {
                 let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
                 format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
@@ -392,18 +410,131 @@ impl Gen {
             _ => format!("{sum} += {row}[{counter}]"),
         };
         self.counters.push(counter);
-        let more = match self.rng.below(6) {
+        let more = match self.rng.below(8) {
             0 | 1 => String::new(),
             2 => format!("\nif {} {{ break }}", self.test()),
-            3 => format!(
-                "\nif {} {{ {} }}",
-                self.test(),
-                self.one(&["p.pop()", "q.pop()", "p.push(1)", "q.push(2.5)"])
-            ),
+            3..=5 => {
+                let when = self.when(counter);
+                format!("\nif {when} {{ {} }}", self.other_length(&row))
+            }
             _ => format!("\n{}", self.steps(2, deep + 1)),
         };
         self.counters.pop();
-        format!("for {counter} in {first}..{end} {{\n{reads}{more}\n}}")
+        // Behind whatever changed the row: that may have no such item by then.
+        let again = match self.rng.below(6) {
+            0 => format!("\n{sum} += {row}[{counter}]"),
+            1 => format!("\n{row}[{counter}] = {sum} % 100"),
+            _ => String::new(),
+        };
+        format!("for {counter} in {first}..{end} {{\n{reads}{more}{again}\n}}")
+    }
+
+    /// A loop whose every turn reads fields of a record. What else a turn does may write one.
+    fn held(&mut self, deep: u64) -> String {
+        let of = self.one(&RECORDS);
+        let counted = self.rng.chance(75);
+        self.kept += u64::from(!counted);
+        let at = match counted {
+            true => ["i", "j"][self.counters.len() - 1].to_string(),
+            false => format!("k_{}", self.kept),
+        };
+        let sum = self.one(&PLAIN);
+        let reads = match self.rng.below(8) {
+            0..=2 => format!("{sum} += {of}.xs[{at}]"),
+            3 => format!("{sum} += {of}.xs[{at}] * {of}.left"),
+            4 => format!("{sum} += {of}.left + len({of}.name)"),
+            5 => format!("{sum} += {of}.rows[{at}][{}]", self.index()),
+            6 => format!("{sum} += {of}.xs[{at}] + {}[{at}]", self.one(&ROWS)),
+            _ => format!("{of}.xs[{at}] = {of}.xs[{at}] % 100 + {of}.by"),
+        };
+        let writes = self.alters();
+        let more = match self.rng.below(9) {
+            0..=2 => String::new(),
+            3 => format!("\nif {} {{ break }}", self.test()),
+            4..=6 => format!("\nif {} {{\n{writes}\n}}", self.when(&at)),
+            7 => format!("\n{writes}"),
+            _ if counted => {
+                self.counters.push(["i", "j"][self.counters.len() - 1]);
+                let steps = self.steps(2, deep + 1);
+                self.counters.pop();
+                format!("\n{steps}")
+            }
+            _ => String::new(),
+        };
+        if !counted {
+            return format!("roll {at} = 0\nwhile {at} < {of}.xs.len() {{\n{reads}\n{at} += 1{more}\nif {at} > 5 {{ break }}\n}}");
+        }
+        let end = match self.rng.below(4) {
+            0 | 1 => format!("{of}.xs.len()"),
+            _ => self.one(&["2", "3", "4"]).to_string(),
+        };
+        let again = match self.rng.below(6) {
+            0 => format!("\n{sum} += {of}.xs[{at}]"),
+            1 => format!("\n{of}.xs[{at}] = {sum} % 100"),
+            2 => format!("\n{sum} += {of}.left"),
+            _ => String::new(),
+        };
+        format!("for {at} in 0..{end} {{\n{reads}{more}{again}\n}}")
+    }
+
+    /// One field of a record gets another value, or its list another length, or the name gets
+    /// another record.
+    fn alters(&mut self) -> String {
+        let of = self.one(&RECORDS);
+        match self.rng.below(12) {
+            0 => format!("{of}.by = {}", self.one(&NUMBERS)),
+            1 => format!("{of}.left += 1"),
+            2 | 3 => format!("{of}.xs = {}", self.one(&ROWS)),
+            4 => format!("{of}.xs = {}", self.row_of_one()),
+            5 | 6 => self.other_length(&format!("{of}.xs")),
+            7 => format!("{of} = {}", self.one(&RECORDS)),
+            8 => format!("{of}.rows = {}", self.one(&TABLES)),
+            9 => format!("{of}.xs = {}", self.one(&["null", "7", "[2.5, 1, 0]"])),
+            _ => {
+                let how = match self.rng.chance(50) {
+                    true => self.one(&PLAIN).to_string(),
+                    false => (1 + self.rng.below(6)).to_string(),
+                };
+                let does = self.called("alters");
+                format!("{} += {does}({of}, {how})", self.one(&PLAIN))
+            }
+        }
+    }
+
+    /// Which turn of the loop that counts by `at` it is, or something else that is so now and then.
+    fn when(&mut self, at: &str) -> String {
+        match self.rng.below(4) {
+            0 | 1 => format!("{at} == {}", self.rng.below(3)),
+            2 => format!("{at} % 2 == {}", self.rng.below(2)),
+            _ => self.test(),
+        }
+    }
+
+    /// The function `name`, or one of two by the turn: that one nobody can write in its place.
+    fn called(&mut self, name: &str) -> String {
+        match self.rng.chance(60) {
+            true => name.to_string(),
+            false => format!("[{name}, spares][turn % 2]"),
+        }
+    }
+
+    /// The list `of` gets longer or shorter, mostly shorter, or another one is put in its place.
+    fn other_length(&mut self, of: &str) -> String {
+        match self.rng.below(10) {
+            0 | 1 => format!("{of}.remove(0)"),
+            2 => format!("{of}.pop()"),
+            3 | 4 => {
+                let (does, how) = (self.called("cuts"), self.one(&["1", "2", "x"]));
+                format!("{} += {does}({of}, {how})", self.one(&PLAIN))
+            }
+            5 | 6 => format!("{of} = {of}.slice({})", self.one(&["1", "0, 2", "0"])),
+            7 => {
+                let v = self.one(&NUMBERS);
+                format!("if {of}.len() < 7 {{ {of}.push({v}) }}")
+            }
+            8 => format!("puts({of}, {})", self.one(&NUMBERS)),
+            _ => format!("{of} = {}", self.one(&ROWS)),
+        }
     }
 
     fn steps(&mut self, most: u64, deep: u64) -> String {
@@ -420,6 +551,11 @@ impl Gen {
             false => self.row(),
         };
         let table = format!("[{}, given, {last}]", self.row());
+        let by = self.one(&["2", "2", "2.5"]);
+        let other = match self.rng.chance(40) {
+            true => "o".to_string(),
+            false => format!("holds({}, b, 1)", self.one(&["q", "q", "p", "a[1]"])),
+        };
         self.counters.push("turn % 3");
         let steps: Vec<String> = (0..4 + self.rng.below(5)).map(|_| self.step(1)).collect();
         self.counters.pop();
@@ -429,10 +565,11 @@ impl Gen {
             &format!("roll c = {table}"),
             "roll p = a[0]\nroll q = given",
             "roll x = 1\nroll y = 2.5\nroll z = n",
+            &format!("roll o = holds(p, a, {by})\nroll w = {other}"),
             "for turn in 0..n {",
             &steps.join("\n"),
             "if p.len() > 6 { p = [x, 1, 2] }\nif q.len() > 6 { q = [1, y, 2] }",
-            "}\nsnuff [a, b, c, p, q, x, y, z]\n}",
+            "}\nsnuff [a, b, c, p, q, x, y, z, o, w]\n}",
         ]
         .join("\n")
     }

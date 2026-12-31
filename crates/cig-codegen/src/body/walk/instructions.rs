@@ -302,8 +302,9 @@ impl Walk<'_> {
                 // Where a list that every turn reads ends in front of the limit, this one does
                 // too, and the VM goes on with the turn that has no such item.
                 let head = target()?;
-                let most = self.picture.most.filter(|(of, _)| *of == head);
-                let stop = most.map_or(limit, |(_, most)| most);
+                let most = self.picture.most.as_ref();
+                let most = most.filter(|least| least.pc == head).map(|least| least.is);
+                let stop = most.unwrap_or(limit);
                 let more = b.ins().icmp(IntCC::SignedLessThan, n, stop);
                 let (again, mut out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
