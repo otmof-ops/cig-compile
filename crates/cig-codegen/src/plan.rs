@@ -387,6 +387,21 @@ impl Weight {
         all
     }
 
+    /// Of a builtin that calls a function of this weight for one item of a list after another.
+    /// Nobody knows how long the list is, and most are short: it's taken for one of four items.
+    /// The runtime takes some 500 for it before the first call and behind the last, and 25 for
+    /// each beside the function's own instructions; and here the list that is made takes most.
+    pub(crate) fn walked(self) -> Weight {
+        const ITEMS: u32 = 4;
+        let c = &COSTS;
+        let own = self.interp.saturating_sub(c.call);
+        Weight {
+            native: 150 + ITEMS * self.native.saturating_add(8),
+            interp: 500 + ITEMS * own.saturating_add(25),
+            quiet: false,
+        }
+    }
+
     /// Of a call that goes to one of several functions, `of` each: the mean,
     /// since nobody counted how often each is called, and a question in front
     /// of each. `None` of none.

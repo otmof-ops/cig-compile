@@ -665,10 +665,8 @@ fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the
 /// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
 /// ends in an error.
-const LEFT: [&str; 5] = [
+const LEFT: [&str; 3] = [
     "concat, texts",
-    "filter, ints",
-    "map of items, ints",
     "reduce, ints",
     "try that calls what only raises, ints",
 ];

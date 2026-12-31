@@ -5,6 +5,14 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **`map` and `filter` are loops in machine code** (otmof-ops/cig-script#388; decision
+  0044). The runtime made the calls of `xs.map(pack(x) => x + 1)`, some 29 cycles an item and
+  450 for the call. Now the loop is made where the call is, with the function in it: 4 cycles
+  an item, and ten items in 100 cycles where they took 737. It's done where the function is
+  small and known: written in the call, or a name that has one function, as in
+  `row.map(quote)`. It may have a loop or a `try`, call others and write to the list. Of ten
+  everyday programs `table` takes 0.84 of the cycles and `template` 0.81. A walk is some 3 KB
+  of machine code: the largest script has 138, and 5% more.
 - **What one operation wants from memory it takes there itself, on x86-64**
   (otmof-ops/cig-script#388; decision 0045). `cmp r, [m]` stands for a read and a
   comparison, one more holder of a block is one instruction where it was three, and an item of

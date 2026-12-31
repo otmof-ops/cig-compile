@@ -219,6 +219,7 @@ mod tests {
             small: BTreeMap::new(),
             typed: BTreeMap::new(),
             bare: BTreeMap::new(),
+            walks: BTreeMap::new(),
             through: BTreeMap::new(),
             entered: BTreeMap::new(),
             functions: 0,

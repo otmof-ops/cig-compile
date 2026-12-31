@@ -418,10 +418,11 @@ impl Walk<'_> {
         let ways = self.ways.remove(&pc).unwrap_or_default();
         let turns = self.g.flow.loop_heads.contains(&pc);
         if ways.is_empty() {
-            if turns {
+            let comes_later = turns && self.comes_in_within(pc);
+            if comes_later {
                 self.begin_with_nobody(b, pc);
             }
-            return Ok(turns);
+            return Ok(comes_later);
         }
         if self.g.one.is_some_and(|one| one.is_seldom(pc)) {
             ways.iter().for_each(|way| b.set_cold_block(way.block));
@@ -452,6 +453,17 @@ impl Walk<'_> {
             self.again.push(pc);
         }
         Ok(true)
+    }
+
+    /// Whether anybody comes into the loop at `pc` further down than at its head: the VM, or a
+    /// way from in front of it. No other turn comes back to a head that nobody came to. A loop of
+    /// a function in place is such a one where it lies behind a catch: only the VM gets there,
+    /// and that goes on in the function's own body.
+    fn comes_in_within(&self, pc: u32) -> bool {
+        let own = pc..self.loop_end(pc);
+        let resumes = self.g.plan.resumes.iter().any(|at| own.contains(at));
+        let comes = |ways: &BTreeMap<u32, Vec<Way>>| ways.range(own.clone()).next().is_some();
+        resumes || comes(&self.ways) || comes(&self.seconds)
     }
 
     /// The first block of a loop that nothing has come to yet: a turn that begins

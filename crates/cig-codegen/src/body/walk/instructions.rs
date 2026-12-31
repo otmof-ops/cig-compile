@@ -117,6 +117,19 @@ impl Walk<'_> {
             self.makes_way_in_place(b, pc, to);
         }
         let target = || flow::target_of(d).ok_or("a jump to nowhere");
+        match self.g.one.and_then(|one| one.part(pc)) {
+            Some(Part::Asks { behind, filters }) => {
+                return self.asks_for_a_walk(b, d, (behind, filters));
+            }
+            Some(Part::Holds { filters }) if self.only_a_list_walks(filters) => {
+                return self.asks_for_its_function(b, d);
+            }
+            Some(Part::Makes { of, filters }) => return self.makes_for_a_walk(b, d, of, filters),
+            Some(Part::Gives { filters }) => return self.gives_a_walk(b, d, filters),
+            Some(Part::Made) => return self.ends_a_walk(b, d),
+            Some(Part::Ends { behind }) => self.leaves_a_walk(b, pc, behind),
+            Some(Part::Next { .. } | Part::Holds { .. }) | None => {}
+        }
         match d.op {
             Op::NOP => {}
             _ if self.g.flow.is_nothing(d) => {}
@@ -316,7 +329,13 @@ impl Walk<'_> {
                 let likely = self.g.leaves(pc);
                 let far = b.ins().imul_imm_s(n, value::SIZE as i64);
                 let at = b.ins().iadd(list.items, far);
-                let what = self.read(b, pc, at, likely, Holds::Nobody);
+                // What a builtin hands its function is whatever it is: only in the function can
+                // the body leave where that isn't as expected.
+                let asked = match self.g.is_sealed(pc) {
+                    true => Kinds::ANY,
+                    false => likely,
+                };
+                let what = self.read(b, pc, at, asked, Holds::Nobody);
                 let n = b.ins().iadd_imm_s(n, 1);
                 let from = self.picture.regs[d.a as usize + 1].root();
                 let of = self.block_in(d.a + 1);

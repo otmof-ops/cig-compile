@@ -25,6 +25,13 @@ impl Walk<'_> {
     /// Everything the runtime may look at is as the bytecode would have it at
     /// `pc`: the registers that are read again, and the steps.
     pub(super) fn whole(&mut self, b: &mut Builder, pc: u32) {
+        // Between two calls that a builtin makes there is nothing that the runtime could go on
+        // with. No body has a way out there: a function where one were is made without a walk.
+        if self.g.is_sealed(pc) {
+            self.refuses(format!(
+                "the body leaves at {pc}, between two calls of a walk"
+            ));
+        }
         self.audit(b, pc);
         if b.is_cold() {
             self.settle(b, pc);

@@ -59,7 +59,10 @@ impl Walk<'_> {
         // What nobody has looked at yet lies in the frame, and some of it is a constant that
         // the bytecode loaded in front of the loop.
         let unseen = |way: &&Way| way.picture.regs.iter().any(|reg| reg.what == What::Unseen);
-        let loaded = match turns && own.iter().any(unseen) {
+        // Between two calls of a builtin's no body leaves. So nothing is guessed there: the head
+        // has what every way is sure to bring.
+        let is_sealed = self.g.is_sealed(pc);
+        let loaded = match turns && !is_sealed && own.iter().any(unseen) {
             true => self.loaded_before(pc),
             false => loaded::Known::new(),
         };
@@ -75,8 +78,11 @@ impl Walk<'_> {
         // to put it there, and nothing that is read was lent it. Then the head has it for empty,
         // if no turn is known to leave anything there, and no turn has to ask.
         //
-        // The general version of a loop has none: no walk before this one has seen its turns.
-        let seen = self.g.seen.filter(|_| turns && !self.is_general);
+        // The general version of a loop has none: no walk before this one has seen its turns. And
+        // there's none where nobody can leave: who empties a place may be the last holder of
+        // something else.
+        let seen = self.g.seen;
+        let seen = seen.filter(|_| turns && !self.is_general && !is_sealed);
         let seen = seen.map(|seen| &seen.left);
         let can_be_empty = |w: &Self, r: u32, read: Option<Reg>| {
             let is_needed = |way: &Way| {
@@ -143,7 +149,7 @@ impl Walk<'_> {
                 (first.what, Kept::Same)
             } else if steady
                 && first.what == What::Unseen
-                && (!turns || tag_of(likely).is_none() || !looked_at)
+                && (!turns || is_sealed || tag_of(likely).is_none() || !looked_at)
             {
                 (What::Unseen, Kept::Frame)
             } else {
@@ -162,6 +168,7 @@ impl Walk<'_> {
                 let two = turns && first.what.tag().is_some() && is_number(kinds(first));
                 let tag = match steady {
                     true if two && ways.iter().any(brings_another) => None,
+                    true if is_sealed => first.what.tag(),
                     true => first.what.tag().or(tag_of(likely)),
                     false if turns => tag_of(likely),
                     false => {
@@ -171,10 +178,13 @@ impl Walk<'_> {
                     }
                 };
                 // Two that nobody has looked at may be anything.
-                let seen = steady && first.what != What::Unseen;
+                let seen = steady && first.what != What::Unseen && !is_sealed;
                 let shared = same.iter().find(|(what, ..)| seen && *what == first.what);
                 let shared = shared.map(|(_, is, kept)| (*is, *kept));
-                let has = || self.has_variables(first.what).filter(|_| steady);
+                let has = || {
+                    self.has_variables(first.what)
+                        .filter(|_| steady && !is_sealed)
+                };
                 let shared = shared.or_else(|| has().map(|kept| (first.what, kept)));
                 // A loop's variable is its index where a turn begins, and nobody writes it.
                 let index: Option<&(Reg, Kept)> = counts.and_then(|a| match r == a + 3 {
@@ -283,7 +293,7 @@ impl Walk<'_> {
         for (r, later, is_written) in left {
             let is_left = |way: &&Way| way.picture.regs[r as usize].is_left();
             let lends = |way: &Way| self.lends(&way.picture, pc, r, &is_plain);
-            let stays = lent || anew.contains(&r);
+            let stays = is_sealed || lent || anew.contains(&r);
             if stays || own.iter().any(is_left) || ways.iter().any(lends) {
                 if can_be_empty(self, r, None) {
                     empty.insert(r);
@@ -396,7 +406,7 @@ impl Walk<'_> {
                 true
             });
         }
-        if !self.is_aside {
+        if !self.is_aside && !is_sealed {
             self.each_knows_its_own(b, pc, &own, &mut head);
         }
         head
@@ -747,7 +757,12 @@ impl Walk<'_> {
             let is = self.starts(pc, r);
             is != Kinds::ANY && is.may_be(Kinds::MAP)
         };
+        let part = |d: &DecodedInstr| self.g.one.and_then(|one| one.part(d.pc));
         let runs = |d: &DecodedInstr| {
+            // The list that a walk makes is nobody's yet, and each turn knows it.
+            if part(d).is_some() {
+                return false;
+            }
             let of = length_of(self.g.f, d);
             let is_nobody = self.g.flow.is_nothing(d) || crate::alone::is_quiet(self.g.f, d);
             let is_somebody = !is_nobody && may_run_others(self.g.f, d);
@@ -763,6 +778,12 @@ impl Walk<'_> {
         let mut stored: BTreeSet<u32> = BTreeSet::new();
         let mut into: BTreeSet<u32> = BTreeSet::new();
         for d in self.turn(pc) {
+            match part(d) {
+                // Nothing in a walk writes to the list it is over.
+                Some(Part::Next { .. }) => into.insert(d.a + 1),
+                Some(Part::Gives { .. }) => into.insert(d.a),
+                _ => false,
+            };
             match d.op {
                 Op::SETFIELD => {
                     stored.insert(self.name(d.b_u));
@@ -811,8 +832,8 @@ impl Walk<'_> {
             // One that the loop may give a key it hasn't got has another shape in the turns
             // behind that. The head would wait for the literal's in each of them, and the
             // body would leave there. So nothing more is known of it than where its values
-            // lie, which every way back says anew.
-            let grows = like.is_some_and(|at| self.may_grow(pc, at));
+            // lie, which every way back says anew. Nor is more where nobody can leave.
+            let grows = self.g.is_sealed(pc) || like.is_some_and(|at| self.may_grow(pc, at));
             let (first, other) = match is {
                 value::LIST => self.variables_of_a_list(b, own, what),
                 _ => (b.declare_var(ADDRESS), b.declare_var(types::I32)),
@@ -873,7 +894,9 @@ impl Walk<'_> {
                 });
             }
         }
-        self.read_ahead(b, pc, writes, head);
+        if !self.g.is_sealed(pc) {
+            self.read_ahead(b, pc, writes, head);
+        }
     }
 
     /// The items that every turn of the loop at `pc` reads, of lists that the head knows and by
@@ -1096,10 +1119,11 @@ impl Walk<'_> {
                 return Self::brings_nothing(b, head);
             }
         }
-        if !b.is_cold() {
+        if !b.is_cold() && !self.g.is_sealed(pc) {
             // What this way knows to lie where nobody reads it goes here, also where another
             // way may have left something: whoever asks that place then seldom finds any.
-            // But what a loop makes anew waits.
+            // But what a loop makes anew waits. (And between two calls of a builtin's nothing
+            // goes: that was in front of the walk.)
             let regs = (0u32..).zip(&head.regs).zip(&self.picture.regs);
             //
             // So does what waits behind a value that is read there, unless the head knows of

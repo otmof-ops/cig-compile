@@ -325,6 +325,10 @@ one. Machine code reads and writes its **elements**:
   `iternext` takes the item at the count, where the list has one.
   Where nothing in the loop writes to a list, that's the list itself
   ([decision 0040](../../docs/decisions/0040-a-loop-over-a-list-begins-with-a-mov.md)).
+- **`xs.map(f)` and `xs.filter(f)` are such a loop too** where `f` is a
+  small function that is known, with the function in place in it and a
+  list that is made
+  ([decision 0044](../../docs/decisions/0044-a-builtin-walks-in-place.md)).
 - **An item that owns memory** (a string, a map in the list a loop
   walks) is put in its register by the runtime (`elem`), and the loop
   goes on in machine code.

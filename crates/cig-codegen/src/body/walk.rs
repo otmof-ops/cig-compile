@@ -56,6 +56,7 @@ pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
 mod values;
+mod walks;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +66,7 @@ use super::*;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
 use crate::reach::Kinds;
+use crate::splice::Part;
 use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
@@ -165,6 +167,11 @@ impl Given<'_> {
         }
     }
 
+    /// Whether `pc` lies between two calls that a builtin makes, where no body can leave.
+    fn is_sealed(&self, pc: u32) -> bool {
+        self.one.is_some_and(|one| one.is_sealed(pc))
+    }
+
     /// The function that the instruction at `pc` is of.
     fn function_at(&self, pc: u32) -> u32 {
         self.one
@@ -195,6 +202,11 @@ impl Given<'_> {
 
     /// The kinds of what the instruction at `pc` leaves.
     fn leaves(&self, pc: u32) -> Kinds {
+        match self.one.and_then(|one| one.part(pc)) {
+            Some(Part::Next { func }) => return self.reach.parameter(func, 0),
+            Some(Part::Makes { .. } | Part::Made) => return Kinds::LIST,
+            _ => {}
+        }
         let to = self.code.get(pc as usize).and_then(Option::as_ref);
         if let Some(kinds) = to.and_then(|d| kinds_of_type(self.types.after(pc, d.a))) {
             return kinds;
@@ -238,6 +250,7 @@ struct Walk<'a> {
     run_sig: Sig,
     one_sig: Sig,
     two_sig: Sig,
+    push_sig: Sig,
     carry_sig: Sig,
     /// Of who makes a block: how much room it is to have, and its address.
     made_sig: Sig,
@@ -369,6 +382,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let run_sig = sig(&[ADDRESS, types::I32, types::I32], types::I64);
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
     let two_sig = sig(&[ADDRESS, types::I32, types::I32], types::I32);
+    let push_sig = sig(&[ADDRESS, types::I32, types::I32, types::I32], types::I32);
     let carry_sig = sig(&[ADDRESS, types::I64], types::I64);
     let made_sig = sig(&[ADDRESS, types::I32], types::I64);
     let repeated_sig = sig(&[ADDRESS, types::I64, ADDRESS], types::I64);
@@ -420,6 +434,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         run_sig,
         one_sig,
         two_sig,
+        push_sig,
         carry_sig,
         made_sig,
         repeated_sig,
@@ -526,6 +541,8 @@ fn due(g: &Given<'_>) -> BTreeSet<(u32, u32)> {
     for d in g.code.iter().flatten() {
         let lent = || one.due(d.pc).iter().chain(one.framed(d.pc));
         all.extend(lent().map(|lent| (d.pc, lent.from)));
+        // What a builtin reads that has the rest of a walk.
+        all.extend(one.wants(d.pc).iter().map(|r| (d.pc, *r)));
         // Whoever runs the instruction instead reads them.
         all.extend(one.read(d.pc).iter().map(|lent| (d.pc, lent.from)));
         let functions = one.functions_around(d.pc);
@@ -578,6 +595,8 @@ fn growing(g: &Given<'_>, loops: &[(u32, u32)]) -> Vec<(u32, (u32, u32))> {
 fn written_by(g: &Given<'_>, d: &DecodedInstr, r: u32) -> Kinds {
     match d.op {
         Op::FORPREP | Op::FORLOOP => Kinds::INT,
+        // What a builtin hands its function is taken as it comes.
+        Op::ITERNEXT if r == d.a + 3 && g.is_sealed(d.pc) => Kinds::ANY,
         Op::ITERNEXT if r == d.a + 3 => g.leaves(d.pc),
         Op::ITERPREP if r == d.a + 1 => Kinds::LIST,
         Op::ITERPREP | Op::ITERNEXT if r == d.a + 2 => Kinds::INT,

@@ -785,9 +785,22 @@ fn bodies_knowing(
         let func = n as u32;
         let worth_it = |rings: &[plan::Ring]| worth_it(func, rings);
         let seldom = own.called <= Called::Seldom;
-        let one = compile_one(
-            fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
-        );
+        let compile = |own: Laid| {
+            compile_one(
+                fns[n], func, &flow, &callees, &records, &target, mode, own, &worth_it,
+            )
+        };
+        // A function that is not made by its picture has no builtin's walk in it.
+        let walks: BTreeSet<u32> = callees.bares.walks(func).map(|(pc, _)| pc).collect();
+        let without = (!own.placed.is_disjoint(&walks)).then(|| {
+            let mut without = own.clone();
+            without.placed.retain(|pc| !walks.contains(pc));
+            without
+        });
+        let one = match (compile(own), without) {
+            (Err(NoBody::Left(why)), Some(without)) if why == splice::NO_WALK => compile(without),
+            (one, _) => one,
+        };
         Ok::<_, String>((one, seldom))
     });
 
@@ -1549,6 +1562,7 @@ pub(crate) type Worth<'a> = &'a (dyn Fn(u32, &[plan::Ring]) -> bool + Sync);
 /// What one function is built from, before anything is emitted: its
 /// decoded instructions, what the profile's marks took, the types the
 /// body is compiled from and the plan made from them.
+#[derive(Clone)]
 struct Laid {
     code: Vec<Option<DecodedInstr>>,
     /// The records and registers the marks left ([`marks::narrowed`]).
@@ -1742,6 +1756,11 @@ impl<'m> Callees<'m> {
                 Some((pc, Weight::of_one_of(weights)?))
             });
             flow.through = through.collect();
+            let walks = self.bares.walks(func).filter_map(|(pc, of)| {
+                let weight = self.weights.get(&of).filter(|_| of != func)?;
+                Some((pc, weight.walked()))
+            });
+            flow.walks = walks.collect();
         }
         flow
     }
@@ -1833,7 +1852,8 @@ impl Laid {
             true => self.calls_of_itself(callees, func),
             false => BTreeSet::new(),
         };
-        if flow.bare.is_empty() && flow.through.is_empty() && itself.is_empty() {
+        let none = flow.bare.is_empty() && flow.through.is_empty() && flow.walks.is_empty();
+        if none && itself.is_empty() {
             return None;
         }
         splice::splice(&callees.bares, func, &self.placed, &itself)
@@ -2045,6 +2065,7 @@ fn lay_out_in_place(
         let formless = matches!(class, Class::Interp | Class::Call | Class::CallIndex)
             || matches!(class, Class::Called(_) | Class::Tried) && !is_made_there();
         let how = match (planned, class) {
+            _ if one.part(*pc).is_some() => How::Native,
             (How::Native, Class::Exit) => How::Leave,
             (How::Native, _) if formless => How::Stretch,
             _ => planned,
@@ -2060,7 +2081,9 @@ fn lay_out_in_place(
     // A body may be left inside a call, so it needs a way back into each of its
     // loops.
     let plan = Plan::of(flow, &code, how, resumes, cuts, end);
-    let mut plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
+    let plan = plan.with_loop_resumes(flow, |pc| one.is_own(pc));
+    // And there is none between two calls that a builtin makes.
+    let mut plan = plan.without_resumes(|pc| one.is_sealed(pc));
     plan.rings.clone_from(&own.plan.rings);
     Ok(known.laid(code, &class, plan, own.seen, own.called))
 }
@@ -2191,6 +2214,7 @@ fn classes(
                 Op::CALLF if flow.entered.contains_key(&d.c) => Class::Called(By::Index),
                 Op::CALL if flow.functions != 0 => Class::Called(By::Value),
                 Op::CALL => Class::Call,
+                Op::CALLM => class_of_others(f, flow, types, d),
                 _ => Class::CallIndex,
             };
         }
@@ -2412,6 +2436,9 @@ fn compile_one(
         (without, plan, alone)
     });
     let one_by_one = || -> Result<crate::ir::Function, String> {
+        if one.as_ref().is_some_and(Spliced::has_walks) {
+            return Err(splice::NO_WALK.to_string());
+        }
         let (flow, plan, alone) = match &shares_none {
             None => (flow, &plan, &alone),
             Some((flow, plan, alone)) => (flow, plan, alone),
@@ -7917,6 +7944,14 @@ fn has_one(f: &BcFunction, d: &DecodedInstr, name: &str) -> bool {
 /// gives up a body whose guesses keep failing, so a wrong estimate
 /// costs microseconds, where a guess not taken costs the loop.
 fn class_of(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
+    match flow.walks.get(&d.pc) {
+        Some(weight) => Class::Placed(*weight),
+        None => class_of_others(f, flow, types, d),
+    }
+}
+
+/// [`class_of`], whatever a builtin can have in its place.
+fn class_of_others(f: &BcFunction, flow: &Flow, types: &Types, d: &DecodedInstr) -> Class {
     if flow.is_nothing(d) {
         return Class::Nothing;
     }
