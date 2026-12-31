@@ -783,14 +783,21 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   fails the interpreter runs that instruction. An instruction that
   saw more than one type, or that the profile holds no record of, is
   compiled as it is without a profile.
+- **A body is for what the runs met.** Where the profile has one kind of
+  thing at an instruction, the body leaves with any other and has no
+  code for it (decision 0047). `--report` says at how many instructions
+  behind the body's size: `fn2 body 412; lean at 7 sites`. The marks
+  below end that, a `left` at its place and the others in the whole
+  function: the next body takes whatever comes there.
 - **A profile also says what earlier builds lost,** and a build is
   made without it (decision 0010, section 5):
-  - a pc at which a held guess kept leaving (`left`): no register is
-    held on a guess across that pc;
+  - a pc at which a guess kept leaving (`left`): no register is held on
+    a guess across that pc, and what the profile has of the instruction
+    there is no guess;
   - a resume point the runtime closed (`closed`): its region is
-    compiled with no guess, and where the profile gives no guess
-    there to drop, the region is left to the interpreter, with no
-    machine code and no way in. The region is the innermost loop that
+    compiled with no guess, and where the profile has nothing of it, the
+    region is left to the interpreter, with no machine code and no way
+    in. The region is the innermost loop that
     holds the pc, or from a pc outside every loop to the end of the
     first loop after it;
   - how many builds of a function lost (`lost`): at two it is compiled
@@ -865,9 +872,9 @@ is weighed by that (decision 0010, "What pays"):
   none: left out: its machine code does not pay by the profile's
   volume` where its body's line was. The other reasons are `it does
   not save 1.19 times what it carries`, `by the profile it would lose`,
-  `no sample can fall in it: it counts no step of its own`, `what calls
-  its typed entry is left out` and `the script's saving does not pay
-  for the warm`. The cost of an answer with no code has nothing for
+  `it counts no step of its own, and no builtin calls it often`, `what
+  calls its typed entry is left out` and `the script's saving does not
+  pay for the warm`. The cost of an answer with no code has nothing for
   keeping it.
 - It weighs the plan's rule: with `--rule every` it is a usage error,
   as it is without `--profile`.
