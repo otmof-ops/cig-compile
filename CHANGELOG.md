@@ -5,6 +5,133 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What one operation wants from memory it takes there itself, on x86-64**
+  (otmof-ops/cig-script#388; decision 0045). `cmp r, [m]` stands for a read and a
+  comparison, one more holder of a block is one instruction where it was three, and an item of
+  a list is read by its index where the loop writes none. A cold block that wants the same word
+  reads it again. A map's shape is compared where it lies. Fifteen programs take 0.97 of their
+  cycles and 0.93 of their instructions, two tables that are multiplied 0.90 of the cycles, and
+  a large program's machine code is 5% smaller. A build takes 2 to 5% fewer instructions, since
+  the passes of the back end change a function in its own place.
+- **A loop over a list begins in machine code though it writes to another list**
+  (otmof-ops/cig-script#388; decision 0040, amended). It looks once whether that's the one it
+  walks, and has the runtime copy it if so. Before, any write to any list, and any call that
+  wasn't written in place, made it a copy: five holders more and five less for a walk of five
+  objects. A script that finds its ways through a graph takes 0.86 of its cycles.
+- **Where two ways meet, each brings what it knows of its own item**
+  (otmof-ops/cig-script#388; decision 0041, amended). A heap looks for the smaller of two
+  children, `if heap[child + 1].n < heap[child].n { child += 1 }`, and then read
+  `heap[child].n` again, though either way had just read it. It stays known now, and
+  `child + 1` is worked out once and not three times.
+- **Literals with the same keys are one to a field** (otmof-ops/cig-script#388; decision
+  0032, amended). Where a map may come from two places that write the same keys, a field in
+  it asked its own place in the code for a shape and a distance. Both have one shape, so it
+  lies where the literal says. A script with a heap of such records takes 0.91 of its cycles.
+- **A loop over a range counts in one register** (otmof-ops/cig-script#388; decision 0043).
+  Its index and its variable were two, each turn asked whether the index was the last int
+  there is, and what a turn left was written behind the question whether there's another
+  one. `for i in 0..n { s += xs[i] }` takes 17 instructions a turn where it took 22, and the
+  small programs of `bench/compute` 0.98 of what they took.
+- **A function with a loop, or with a `try`, goes in place of its call**
+  (otmof-ops/cig-script#388; decision 0018, amended). One with a loop does if it calls nobody
+  and has sixty instructions at most. One with a loop that calls itself has its short way in
+  front of those calls, too. Of the ports of Are We Fast Yet, Permute takes 0.71 of the
+  instructions it took, List 0.82 and Sieve 0.96. The machine code of all twelve is 1.04 as
+  large. One with a `try` goes in as any other does. A loop that calls one takes 0.28 to 0.48
+  of the cycles it took, and 0.72 where one call in fifty raises. Where each one does it's
+  0.93 to 0.97: the loop is the bytecode's soon, as before. This needs a runtime of
+  `cig-native`'s interface 18.
+- **A small loop at the top of a script is machine code with what it calls**
+  (otmof-ops/cig-script#388; decision 0010, amended). `for i in 0..20000 { advance(0.01) }`
+  has no sample to speak of, so it took a second build. The first one has it now, and the
+  second run of `nbody` takes 0.73 of the cycles it took.
+- **What a run counted beside its samples says how hot a loop is**
+  (otmof-ops/cig-script#388; decision 0010, amended). A loop that only calls what is hot has
+  no sample, and neither has a sort key of one expression. The profile says how often such a
+  call went into machine code, and how often a builtin called such a function. Both are
+  weighed by that now, and are machine code from the next build on.
+- **What a hot function calls is machine code with it** (otmof-ops/cig-script#388; decision
+  0010, amended). A run asks for its machine code early, and by then no sample may have
+  fallen in a short function that a hot loop calls. The profile's rule took that for a
+  function nobody calls, and the VM made each call of it. Now the callers' samples count.
+  The second run of Are We Fast Yet's Json takes 0.43 of the instructions, that of Havlak
+  0.46 and that of CD 0.83. Building takes 1.07 of the time over the twelve ports (Havlak
+  1.49, the most) and 1.01 over nine everyday scripts.
+- **A number that may be an int or a float is taken for a float**
+  (otmof-ops/cig-script#388; decision 0042). A table of quotients has both, so each sum and
+  each product asked both of its numbers, and had two ways to go on. Now one question does,
+  and two ints go on in a general version of the loop, once, until that ends. Two tables
+  multiplied take 0.62 of the cycles they took, and a loop over ints what it took.
+- **What was asked of a list's item is known until somebody may have changed it**
+  (otmof-ops/cig-script#388; decision 0041). A swap of two items asked each index twice for
+  its bounds, and `a[i][k]` in a loop over `k` read the row `a[i]` in every turn. Now a
+  second look asks nothing, and what every turn reads is read in front of the loop. Two
+  tables multiplied take 0.86 of the cycles they took, Permute 0.95.
+- **`math.floor(a / b)` of two ints is one division** (otmof-ops/cig-script#388; decision
+  0028, amended). It was a division to see whether there's a rest, another one of two
+  floats, and the rounding of that, and `(i - 1) / 2` too, by which every heap finds its way
+  up. Now the quotient is rounded where it's made, by a shift if the divisor is a power of
+  two. So is `int(a / b)`. `math.floor(i / 2)` takes 0.8 cycles where it took 3.8, and a
+  script that finds its ways through a graph with a heap 0.95 of its cycles.
+- **What lies where nobody reads it is gone before a loop begins**
+  (otmof-ops/cig-script#388; decision 0030, amended). A variable's place in the frame may
+  have something from before the loop, and each turn asked again whether that owns memory,
+  as did each way out. A turn that leaves nothing in such a place asks no more. Machine code
+  of the ports of Are We Fast Yet is 0.96 as large, and that of 21 shorter programs 0.88. A
+  function whose turns do leave something there is walked twice, so building cig-orchestrator
+  takes a tenth more of the processor's time.
+- **A loop over a list looks once for where its items lie** (otmof-ops/cig-script#388;
+  decision 0040, amended), where nothing in it runs anybody else. It asked in each turn.
+  Bounce takes 0.97 of the instructions it took.
+- **`xs.pop()` is machine code's** (otmof-ops/cig-script#388; decision 0036, amended). It
+  was a request of the runtime, with a frame made for it where the list was somebody's
+  argument. Now the item goes from the list into the variable with the holder that it had
+  there. A script that finds its ways through a graph with a heap takes 0.82 of the cycles.
+- **A text that grows is made longer by machine code** (otmof-ops/cig-script#388;
+  decision 0036, amended). `field += c` was one request of the runtime for each character.
+  Where only the variable holds the text, up to fifteen bytes go behind it where it lies,
+  as long as they go into the last part of its block. A script that reads a table character
+  by character takes 0.7 of the cycles it took.
+- **What is known to be a number isn't asked again when it's written over**
+  (otmof-ops/cig-script#388; decision 0030, amended). `body.vx -= dx * mass` asked whether
+  the old value is a float or an int, and then asked the same tag whether it owns memory.
+  Nothing but a number has a difference, so it owns none. NBody takes 0.94 of the cycles it
+  took.
+- **One question about steps pays for whatever is sure to run behind it**
+  (otmof-ops/cig-script#388; decision 0030, amended). A block took its own steps, and one
+  begins wherever two ways come together. So the inner loop of Bounce asked seven times a
+  turn. Now it asks once, and once more where a ball comes to a wall: 0.88 of the cycles.
+  Ten ports of Are We Fast Yet take 0.967 of the instructions they took and 0.98 of the
+  cycles, and machine code is 0.98 as large.
+- **What a map has under a text is looked for once** (otmof-ops/cig-script#388; decision
+  0028, amended). `if m.has(k) { m[k] += 1 }` looked for the key three times, and had a
+  frame stand for each. Now the runtime says where the value lies, and machine code reads
+  and writes it there, `m.get(k)` and `m.inc(k)` as well. A loop that does this for 100 keys
+  takes 0.28 of the cycles it took, one with `m[k] += 1` 0.27 to 0.44, and one that only
+  reads 0.50 to 0.76. An everyday script that reads records with errors in them takes 0.75,
+  one that reads tokens 0.88.
+- **A builtin that looks at nothing but its arguments needs no frame**
+  (otmof-ops/cig-script#388; decision 0028, amended). `t.slice(0, 3)`, `m.has(k)`,
+  `counts.inc(w)`, `str(x)`: machine code had the interpreter run each such call, and
+  stood a frame up for it. Now it calls the builtin with the values as it has them. A text
+  in quotes with up to three parts that aren't constants, `"${name}: ${n}"`, is put together
+  the same way (decision 0027, amended).
+  `t.contains("x")` takes 35 cycles where it took 64, and 37 where it took 136, in a function
+  that machine code calls. Everyday scripts that count words and that read records with
+  errors in them take 0.74 and 0.73 of the cycles, one that fills a page 0.82. The machine
+  code of ten such scripts is 7% larger.
+- **What a text comes before is machine code's to say beside one of the program's**
+  (otmof-ops/cig-script#388; decision 0027, amended). `snuff c >= "0" and c <= "9"` was
+  the interpreter's, 170 instructions for each half, where `if c >= "0"` was not. And
+  beside a text of a single byte nobody is asked any more, whatever the other one says:
+  its first byte settles it.
+- **A `try` in a script's loop hides no more what its variables are**
+  (otmof-ops/cig-script#388; decision 0030, amended). Behind a catch every register was
+  expected to have whatever its place ever had. So a text that a script had read in
+  front of a loop was none any more behind the first `try` in it, nor in any function
+  that it was given to, and `text[i]` went to the runtime there. Now it's expected to be
+  what it was where the `try` began, or what that wrote. With both changes a script that
+  takes a small language apart by its characters takes 0.31 of the cycles it took.
 - **A loop over a list begins with a `mov`** (otmof-ops/cig-script#388; decision 0040).
   CigScript walks a list itself, and no copy of it, where nothing in the loop writes to
   one (its decision 0039). Machine code still had a frame stood up for the interpreter
@@ -51,20 +178,42 @@ project follows semantic versioning.
   it took, and one that checks records 0.58. A loop in a catch has machine code as any other
   does. An error that's caught ends the machine code it's raised in, which is entered again
   at the catch. So a loop that raises in each turn is the bytecode's after 64 errors, and
-  takes 1.05 to 1.06 of the cycles it took. A `try` with a `finally` or with a burn inside is
-  opened by the interpreter as before.
+  takes 1.05 to 1.06 of the cycles it took. A `try` with a burn inside is opened by the
+  interpreter as before.
 - **Machine code calls a function that has a `try`** (otmof-ops/cig-script#388; decision
   0038, amended). The interpreter made such calls, so a loop that calls one hardly ever got
   machine code. Such a loop takes 0.09 to 0.22 of the cycles it took, and 0.11 with an error
   in one call of fifty. With one in every second call it takes 0.90, and with one in every
   call 1.05 to 1.15: then the function's machine code is given up, and the loop's asks the
-  runtime for each call. A function with a `finally` is called as before.
+  runtime for each call.
+- **A function that writes a variable of the script's is written where it's called**
+  (otmof-ops/cig-script#388; decision 0018, amended). It has captured something, so it's
+  called through a value, and only a profile said which function that is. Where there's
+  none, the program does now. A loop that calls one takes 0.37 to 0.50 of the cycles it
+  took, and CD of Are We Fast Yet 0.88. Nobody has counted how often such a call comes, so
+  only functions of 20 instructions at most go in place by this, or 40 where a loop calls
+  them. Most scripts take 1.0 to 1.4 times the work to compile for it, Havlak among them.
+- **A function puts texts and lists into the script's variables by itself**
+  (otmof-ops/cig-script#388; decision 0030, amended). `last = line`, where `last` is a
+  variable around the function, had the runtime write it each time, unless it was a number.
+  Now only a variable's first list, map or function is the runtime's to write. A loop that
+  calls a function which does this takes 12 cycles a turn, where it took 152.
+- **A `finally` is no reason to leave a function to the interpreter**
+  (otmof-ops/cig-script#388; decisions 0008 and 0030, amended). CigScript writes the block
+  out once for each way out of its `try`, so what comes next is known on each. A loop with a
+  `finally` in each turn takes 0.022 of the cycles it took, and exactly the instructions of
+  the loop without one. A call of a function that counts a variable up, and down again in a
+  `finally`, takes 0.054: 24 cycles for 441. With an error in one turn of fifty it's 0.095,
+  and with one in every turn 1.09, since the loop is the bytecode's again then. An everyday
+  script that reads records with errors in them takes 0.62.
+  One that is long, or that has a function in it, is the interpreter's as before.
 - **A function that shares a variable with one inside it is made as any other**
   (otmof-ops/cig-script#388; decision 0030, amended). A script with one function that
   reads a variable of the script's was made one instruction at a time, and called
-  nothing by itself. Now only what names the variable is the interpreter's. In front of
-  the same 25 programs such a variable cost 1.16 times the cycles, in one of them 3.3
-  times. It costs 1.02 now.
+  nothing by itself. Now the variable is read and written where it lies, too: a loop
+  that adds to one takes 0.06 of the cycles it took. In front of the same 25 programs
+  such a variable cost 1.16 times the cycles, in one of them 3.3 times. It costs nothing
+  that can be measured now. This needs a runtime of `cig-native`'s interface 17.
 - **A function with a `try` is made as any other** (otmof-ops/cig-script#388; decision
   0030, amended). It was made one instruction at a time, with every register in the VM's
   frame, and so was a script's own code if it had a `try` anywhere. Now only what the
