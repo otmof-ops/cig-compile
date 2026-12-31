@@ -236,7 +236,7 @@ fn run(what: &Path, args: &[&OsStr], program: &Program, home: &Path, bodies: Bod
     run_with(what, args, program, home, bodies, &[]);
 }
 
-/// [`run`], with these in its environment, too.
+/// [`run`], with these in its environment, too: what it printed.
 fn run_with(
     what: &Path,
     args: &[&OsStr],
@@ -244,7 +244,7 @@ fn run_with(
     home: &Path,
     bodies: Bodies,
     more: &[(&str, &str)],
-) {
+) -> String {
     let mut c = Command::new(what);
     c.args(args)
         .current_dir(program.file.parent().expect("a folder"))
@@ -263,12 +263,9 @@ fn run_with(
     }
     let out = output_of(&mut c);
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "{}: {said}{}",
-        program.name,
-        String::from_utf8_lossy(&out.stdout)
-    );
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{}: {said}{printed}", program.name);
+    printed
 }
 
 /// What `c` says once it has run. A file that was written a moment ago can't be started while
@@ -314,15 +311,20 @@ fn runs_compiled(program: &Program, home: &Path, bodies: Bodies) {
     run(&made, &args, program, home, bodies);
 }
 
-/// `cig run` has run the program in `home`, with what `cig cherry warm` compiled from the
-/// profile of two runs.
-fn runs_warmed(program: &Program, home: &Path) {
-    // It finds its compiler beside itself.
+/// A `cig` in `home`, which finds its compiler beside itself.
+fn cig_in(home: &Path) -> PathBuf {
     let cig = home.join("cig-of-its-own");
     std::fs::create_dir(&cig).expect("a folder");
     std::fs::copy(CHERRY, cig.join("cig-cherry")).expect("its compiler");
     let cig = cig.join("cig");
     std::fs::copy(RUNTIME, &cig).expect("a cig");
+    cig
+}
+
+/// `cig run` has run the program in `home`, with what `cig cherry warm` compiled from the
+/// profile of two runs.
+fn runs_warmed(program: &Program, home: &Path) {
+    let cig = cig_in(home);
     let runs = ["run".as_ref(), program.file.as_os_str()];
     let warms = ["cherry".as_ref(), "warm".as_ref(), program.file.as_os_str()];
     for args in [&runs[..], &runs, &warms, &runs] {
@@ -660,6 +662,107 @@ fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same
     run_with(&cig, &args, &program, home.path(), Bodies::Planned, &turns);
     let off = sum(home.path(), "off");
     assert!(off >= 5, "off {off} times");
+}
+
+/// Functions of two values that give a number, and two pairs of values for each: what every run
+/// meets, until one meets both of them in turns.
+const TO_AND_FRO: [(&str, &str, &str, &str); 5] = [
+    ("two numbers", "snuff a + b", "[1, 2]", "[0.5, 0.25]"),
+    (
+        "a place in a list",
+        "snuff a[b]",
+        "[[4, 5, 6], 1]",
+        "[[4, 5, 6], -1]",
+    ),
+    (
+        "a field",
+        "snuff a.n + b",
+        "[{n: 4}, 1]",
+        "[{of: 1, n: 4.5}, 1]",
+    ),
+    (
+        "an order",
+        "if a < b { snuff 1 }\n  snuff 2",
+        "[1, 2]",
+        "[\"b\", \"a\"]",
+    ),
+    (
+        "a method",
+        "if a.contains(b) { snuff 1 }\n  snuff 2",
+        "[{contains: pack(x) => x > 0}, 5]",
+        "[[4, 5, 6], 5]",
+    ),
+];
+
+/// Machine code is for the kinds of things that the runs met. Where a site begins to go to and
+/// fro between two of them it loses once, and says where. The next build takes both. It loses
+/// nothing any more, so what it's made from stays as it is, and so does it.
+#[test]
+fn a_site_that_goes_to_and_fro_between_two_kinds_comes_to_rest_with_the_second_build() {
+    for (what, work, one, other) in TO_AND_FRO {
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+        let home = home.path();
+        let file = home.join("to-and-fro.cig");
+        let source = format!(
+            "pull work(a, b) {{\n  {work}\n}}\nstick kinds = [{one}, {other}]\n\
+             stick alike = int(args[0])\nstick turns = int(args[1])\nroll sum = 0\n\
+             for round in 0..alike + turns {{\n  roll kind = 0\n  \
+             if round >= alike {{ kind = round % 2 }}\n  stick pair = kinds[kind]\n  \
+             for i in 0..1000 {{\n    sum = (sum + work(pair[0], pair[1])) % 1000\n  }}\n}}\n\
+             exhale sum\n"
+        );
+        std::fs::write(&file, source).expect("the script is written");
+        let program = Program {
+            name: what.to_string(),
+            file,
+            args: Vec::new(),
+        };
+        let (cig, script) = (cig_in(home), program.file.as_os_str());
+        let does = |args: &[&OsStr]| run_with(&cig, args, &program, home, Bodies::Planned, &[]);
+        // The steps in machine code, and the ways into it that were closed.
+        let runs = |alike: &str, turns: &str| {
+            std::fs::write(home.join("stats"), "").expect("written over");
+            does(&[
+                "run".as_ref(),
+                script,
+                "--".as_ref(),
+                alike.as_ref(),
+                turns.as_ref(),
+            ]);
+            (sum(home, "steps"), sum(home, "closed"))
+        };
+        let warms = || does(&["cherry".as_ref(), "warm".as_ref(), script]);
+        // What the kept profile says that machine code lost, and where.
+        let marks = || {
+            let kept = does(&["__feedback".as_ref(), "--kept".as_ref(), script]);
+            let is_one = |line: &&str| {
+                ["lost=", " left ", " closed"]
+                    .iter()
+                    .any(|mark| line.contains(mark))
+            };
+            let lines = kept.lines().filter(is_one).map(str::to_string);
+            lines.collect::<Vec<String>>()
+        };
+        runs("400", "0");
+        warms();
+        let (steps, closed) = runs("400", "0");
+        assert_eq!((closed, marks()), (0, Vec::new()), "{what}: one kind");
+        // As many rounds, and nearly each of them in machine code.
+        let most = steps / 100 * 97;
+        let (steps, _) = runs("10", "390");
+        let lost = marks();
+        assert!(
+            steps < most && !lost.is_empty(),
+            "{what}: {steps} steps, {lost:?}"
+        );
+        let second = warms();
+        for again in 0..3 {
+            let (steps, closed) = runs("10", "390");
+            assert!(steps > most, "{what}, {again}: {steps} steps of {most}");
+            assert_eq!((closed, marks()), (0, lost.clone()), "{what}, {again}");
+            assert_eq!(warms(), second, "{what}, {again}: the same build");
+        }
+    }
 }
 
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the

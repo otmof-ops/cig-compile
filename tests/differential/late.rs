@@ -18,7 +18,9 @@
 //!   a tin holds nothing else. So the bodies are under the runtime's give-up
 //!   rule as a user's are. It is made once with no profile and once from the
 //!   one the run itself recorded, whose bodies hold their registers on guesses
-//!   that every way in has to check first.
+//!   that every way in has to check first. For every other script the record is
+//!   of the run's first [`BEGINNING`] steps alone. Such a body is for what came
+//!   until then (decision 0047), and leaves at whatever comes later.
 //! - **It comes at steps 1, 2, 3, 5, 8** and so on, each the sum of the two
 //!   before it, until a run is over before it came. With `DIFF_LATE=all` it
 //!   comes at each of the first [`EACH`] steps, and then as it does without: a
@@ -70,6 +72,10 @@ use super::{
 /// The steps `DIFF_LATE=all` has native code come at, one after the other,
 /// before it goes on in longer strides.
 const EACH: u64 = 300;
+
+/// The steps of a run that are recorded for every other script: enough to come to most of it,
+/// and few enough that something else comes later.
+const BEGINNING: &str = "60";
 
 /// The scripts native code came to while they ran, each counted once.
 #[derive(Default, Clone, Copy)]
@@ -343,13 +349,20 @@ pub fn native_code_comes_at_any_step(
     };
     (sandbox.lay_out)();
     let (want, _) = run_it(cig(), None);
-    // What that run sees, for the build with guesses.
+    // What that run sees, for the build with guesses, or what its beginning does.
     (sandbox.lay_out)();
     let mut c = cig();
     c.arg("__feedback").arg("--profile").arg(&recorded);
+    let guesses = match case.script.bytes().map(u32::from).sum::<u32>() % 2 {
+        0 => "on guesses",
+        _ => {
+            c.args(["--steps", BEGINNING]);
+            "on guesses of its beginning"
+        }
+    };
     run(c.args([script_name, "--"]).args(&step.args));
     let mut counts = Late::default();
-    for (build, profile) in [("every body", None), ("on guesses", Some(&recorded))] {
+    for (build, profile) in [("every body", None), (guesses, Some(&recorded))] {
         if profile.is_some_and(|at| !at.is_file()) {
             continue;
         }

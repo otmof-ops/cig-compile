@@ -525,7 +525,7 @@ impl Walk<'_> {
             kept,
             into: is_a_list.then(|| (var(ADDRESS), var(types::I64))),
             like: None,
-            is_certain: true,
+            or_second: !self.is_sure(d.pc),
         });
         Some(head.ahead.len() - 1)
     }
@@ -945,7 +945,7 @@ impl Walk<'_> {
                     kept,
                     into,
                     like: None,
-                    is_certain: false,
+                    or_second: false,
                 });
             }
             let goes = self.g.flow.succs.get(&d.pc);

@@ -2001,14 +2001,15 @@ fn a_profile_that_is_not_one_or_not_this_modules_is_refused() {
 }
 
 /// A body from a profile differs from the body with no profile only
-/// where the profile gives a guess: a record of one function's sites
+/// where the profile says what was there: a record of one function's sites
 /// changes that function's code and that of whoever has it in place, and
 /// no other body's, unless all calls of it say already what it gets. Every
 /// body is entered where it was. A record of two kinds, or of a pair with no inline form, gives
-/// no guess and still says what to expect there. One that is a field's, a
-/// call's or a method's changes no byte.
+/// no guess and still says what to expect there. One of a field or a method
+/// says nothing of an instruction that reads neither, and a call's nothing
+/// at all: those change no byte.
 #[test]
-fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
+fn a_body_from_a_profile_differs_only_where_the_profile_says_what_was_there() {
     let module = module_of(GUESSED);
     let plain = bodies(&module, host(), &["--rule", "every"]);
     let plain_bytes = answer(&plain).to_vec();
@@ -2061,7 +2062,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
     }
     let none: Vec<(&str, Says)> = vec![
         (
-            "a field's record",
+            "a field's record of an operation",
             Box::new(move |op| {
                 guessable(op).then(|| Seen::Field {
                     shapes: vec![vec!["x".to_string()]],
@@ -2079,7 +2080,7 @@ fn a_body_from_a_profile_differs_only_at_the_sites_it_gives_a_guess() {
             }),
         ),
         (
-            "a method's record",
+            "a method's record of an operation",
             Box::new(move |op| guessable(op).then_some(Seen::Method { receiver: int })),
         ),
         (
@@ -2192,24 +2193,26 @@ fn the_report_says_what_a_mark_took_and_where() {
         assert_eq!(r.code, Some(0), "{}", r.err);
         r.err.lines().map(str::to_string).collect::<Vec<_>>()
     };
-    // The control: with no mark a line is a body and its size, and of the
-    // top level, which calls the others, the calls it has in place.
+    // The control: with no mark a line is a body and its size, of the top
+    // level, which calls the others, the calls it has in place, and at how
+    // many sites it takes the runs at their word (decision 0047).
+    let sites = |n: usize| match n {
+        0 => String::new(),
+        1 => "; lean at 1 site".to_string(),
+        n => format!("; lean at {n} sites"),
+    };
+    let from = |p: &Profile| {
+        let (rule, ships) = (Rule::Every, cig_codegen::Mode::SHIPS);
+        cig_codegen::bodies_from(&parsed, rule, host(), ships, Some(p)).expect("the generator")
+    };
     let plain = report(&seen);
-    for (i, line) in plain.iter().take(4).enumerate() {
-        let said = line.strip_prefix(&format!("fn{i} body ")).expect("a body");
-        let size = said.strip_suffix("; 3 calls in place").filter(|_| i == 0);
-        let size = size.unwrap_or(said);
-        assert!(size.bytes().all(|b| b.is_ascii_digit()), "{line}");
-        assert_eq!(size == said, i != 0, "{line}");
+    for (i, (line, o)) in plain.iter().zip(&from(&seen).report).enumerate() {
+        let calls = if i == 0 { "; 3 calls in place" } else { "" };
+        assert!(!o.lean.is_empty(), "{o:?}");
+        let lean = sites(o.lean.len());
+        assert_eq!(*line, format!("fn{i} body {}{calls}{lean}", o.code_bytes));
     }
-    let made = cig_codegen::bodies_from(
-        &parsed,
-        Rule::Every,
-        host(),
-        cig_codegen::Mode::SHIPS,
-        Some(&marked),
-    )
-    .expect("the generator");
+    let made = from(&marked);
     let said = report(&marked);
     assert_eq!(said[0], plain[0], "the top level has no mark");
     let o = &made.report[1];
@@ -2218,11 +2221,14 @@ fn the_report_says_what_a_mark_took_and_where() {
         o.narrowed[0].contains("held on no guess: a guess left at pc "),
         "{o:?}"
     );
+    // A guess that left says where, and the sum is somewhere else.
+    let lean = sites(o.lean.len());
     assert_eq!(
         said[1],
-        format!("fn1 body {}; {}", o.code_bytes, o.narrowed[0])
+        format!("fn1 body {}{lean}; {}", o.code_bytes, o.narrowed[0])
     );
     let o = &made.report[2];
+    assert!(o.lean.is_empty(), "it lost a way in: {o:?}");
     assert_eq!(
         said[2],
         format!(

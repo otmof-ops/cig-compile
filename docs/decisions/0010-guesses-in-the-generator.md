@@ -99,9 +99,10 @@ There is no schedule of retries, and no value of the build is mixed in. While th
 
 | the profile says | the build |
 |---|---|
-| a `left` at a pc | no register is held on a guess across that pc |
+| a `left` at a pc | no register is held on a guess across that pc, and the record of the site there is no guess (amended 2026-12-31) |
 | a `closed` pc, and the records give a guess in that point's region | the region with no guess |
-| a `closed` pc, and no guess in its region | the region is the interpreter's: no machine code and no resume point there |
+| a `closed` pc, no guess in its region, and records of it | the region as it is, once more (amended 2026-12-31) |
+| a `closed` pc, no guess in its region, and no record of it | the region is the interpreter's: no machine code and no resume point there |
 | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 | `lost` is 3 | no body |
 
@@ -109,7 +110,7 @@ There is no schedule of retries, and no value of the build is mixed in. While th
 - **"Across that pc" is every value of a register that reaches the pc and is read again** (`Web::across` in `guess.rs`). A landing there compares exactly those, and the guard after an instruction is at the pc its result is first held across, so every guess that can leave at the pc is among them.
 - **A closed point's region is read from the bytecode, and not from a plan:** the innermost loop that holds the pc, whole; and for a pc outside every loop, the code from it to the end of the first loop after it, or to the function's end where no loop follows (`region` in `marks.rs`). The runtime counts a body's misses against the point it was entered at, so a closed point says that the code run from there lost, and not which instruction. "From that resume point to the next" would read the region from the build's own resume points, and those move with what the marks take: a region read from them could hand back to one build what an earlier build lost.
 - **"A guess in its region" is asked of the records with no mark read:** a register they hold on a guess that is held across a pc of the region or written in it, or an operand guess at one of its pcs. A guess that fails at every turn leaves a `left` and a `closed` in the same run. Asked after the `left` was read, the region would look as if it never had a guess, and would go to the interpreter where one build without the guess is owed.
-- **A region with no guess to drop goes to the interpreter at once.** A form compiled with no profile that closes its point is not put right by compiling it again. Its instructions get no inline form (a call and a return stay the VM's), so the plan can leave them or hold them in a stretch, and weighs what is left. Where nothing native then pays, the plan's own rule gives the function no body.
+- **A region with no guess to drop goes to the interpreter at once** (amended 2026-12-31: if no run recorded anything there). A form compiled with no profile that closes its point is not put right by compiling it again. Its instructions get no inline form (a call and a return stay the VM's), so the plan can leave them or hold them in a stretch, and weighs what is left. Where nothing native then pays, the plan's own rule gives the function no body.
 - **A mark at a pc the function does not have, or that starts no instruction, is nothing.**
 - **What `cig-cherry` takes is what `cig` hands over,** a profile with no judging and no maker's name (`Profile::for_compiler`): the bytes an entry's recorded hash is of. A profile with one of the two is refused, and so is a profile of another format, with both numbers. `cig-cherry --versions` says the format it reads (`profile 2`).
 - **What is held (`tests/marks.rs`, 2,000 pairs and more of a random profile and one grown from it, over the suite's scripts and generated programs):** a function with no body gets none; no value of a register is held that was not, and nothing rests on a guess that did not, but for the case below; an operand guess is new only where a register that is held no longer was held across the pc, and never in a closed region; a region with no guess and a region that is the interpreter's stay so. It holds for more marks and for wider sets.
@@ -153,6 +154,8 @@ Decision 0009's point 4 stands: `cig run` never starts `cig-cherry`. A guess tha
 - **Rule 8** (no memory is both writable and executable). The generator maps nothing. Its output is a section on standard output.
 - **Rule 9** (`unsafe` only in the one audited crate for the job). `cig-codegen` denies `unsafe`, and reading a profile is plain data from `cig-native`.
 - **Rule 10** (`cig` never links a compiler). The compiler is not in `cig`, and the profile reaches it as bytes.
+
+**Amended (2026-12-31): a build with no marks is lean** ([0047](0047-a-build-from-a-profile-holds-what-the-runs-met.md)). Where the runs met one kind of thing at a site, a body made from their profile leaves with any other, and has no second version of the block for it. A `left` ends that where it is, and a `closed` or a `lost` in the whole function. So a region that closed is owed one build that takes whatever comes, whether there's a guess in it or not, and the second loss takes it.
 
 ## What it costs
 

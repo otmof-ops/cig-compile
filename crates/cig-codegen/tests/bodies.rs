@@ -2323,6 +2323,7 @@ mod runs {
     mod growing;
     mod items;
     mod keyed;
+    mod lean;
     mod left;
     mod lengths;
     mod letters;
@@ -11387,10 +11388,14 @@ fn a_left_mark_takes_every_register_held_across_its_pc() {
     // The product then reads `k` from the frame, behind a test.
     assert_eq!(at_the_call.guessed, [6, 8]);
     // At pc 8, the pc after the read that is guarded: the element, `k`
-    // and the sum are held across it. The product is written there,
-    // and is held on what the sum saw of it.
+    // and the sum are held across it. The product is written there.
+    // What it was made of is in doubt, so what the sum saw of it is too.
+    // That leaves no guess to hold a register on.
     let after_the_read = scale_built(&scale_marked(&[8], &[], 0));
-    assert_eq!(held_regs(&after_the_read), [6, 8]);
+    assert_eq!(held_regs(&after_the_read), Vec::<u32>::new());
+    // It reads both from the frame now, and what runs met there is no
+    // guess either: that's what left.
+    assert_eq!(after_the_read.guessed, [6]);
     // The count is not read: one window is the threshold.
     let mut often = scale_marked(&[8], &[], 0);
     often.functions[0].left[0].count = u8::MAX;
@@ -11406,7 +11411,7 @@ fn a_left_mark_takes_every_register_held_across_its_pc() {
     assert_ne!(code(&scale_marked(&[8], &[], 0)), code(&scale_seen()));
     // And `held_guesses` says the same of the build.
     let held = cig_codegen::held_guesses(&scale(), &scale_marked(&[8], &[], 0));
-    assert!(held.iter().all(|g| g.reg == 8), "{held:?}");
+    assert!(held.is_empty(), "{held:?}");
 }
 
 /// A `closed` resume point whose region the records give a guess in:
@@ -11458,9 +11463,34 @@ fn a_closed_point_with_a_guess_in_its_region_is_compiled_without_it() {
     assert_eq!(before.closed, [3, 4, 5, 6, 7, 8, 9, 10]);
 }
 
-/// A `closed` resume point with no guess in its region: the region is
-/// the interpreter's, with no machine code and no resume point, and
-/// where nothing else pays the plan's own rule gives no body.
+/// A `closed` resume point whose region has records and no guess: the
+/// body that lost there may have been lean, so the region is compiled
+/// once more, for whatever comes. The second loss takes it.
+#[test]
+fn a_closed_point_with_records_in_its_region_is_compiled_for_whatever_comes() {
+    // The product met ints and floats, which is no guess: neither a
+    // register nor an operand is held to a kind.
+    let numbers = || TagSet::INT.join(TagSet::FLOAT);
+    let seen = || profile_of(0, vec![(8, operands(numbers(), numbers()))]);
+    let open = scale_built(&seen());
+    assert_eq!((&open.held[..], &open.guessed[..]), (&[][..], &[][..]));
+    for lost in [0, 1] {
+        let closed = scale_built(&marked(seen(), &[], &[5], lost));
+        assert_eq!(closed.interp, Vec::<u32>::new(), "{lost}");
+        assert_eq!(closed.closed, [5, 6, 7, 8, 9, 10], "{lost}");
+        assert_eq!(
+            (&closed.native, &closed.resumes),
+            (&open.native, &open.resumes)
+        );
+    }
+    let twice = scale_built(&marked(seen(), &[], &[5], 2));
+    assert_eq!(twice.interp, [5, 6, 7, 8, 9, 10]);
+    assert_eq!((twice.native, twice.resumes), (vec![], vec![]));
+}
+
+/// A `closed` resume point with no guess in its region, and no record:
+/// the region is the interpreter's, with no machine code and no resume
+/// point, and where nothing else pays the plan's own rule gives no body.
 #[test]
 fn a_closed_point_with_no_guess_in_its_region_is_the_interpreters() {
     let nothing_seen = || profile_of(0, Vec::new());
@@ -11828,7 +11858,11 @@ fn what_a_mark_took_is_said_with_the_mark_and_its_pc() {
     );
     assert_eq!(
         said(&scale_marked(&[8], &[], 0)),
-        ["R1, R2 and R7 are held on no guess: a guess left at pc 8"]
+        [
+            "R1, R2 and R7 are held on no guess: a guess left at pc 8",
+            "pc 8 is compiled with no guess: a guess left there",
+            "pc 9 is compiled with no guess: what is read there comes from where a guess left",
+        ]
     );
     // A `left` no held register is across took nothing, and says
     // nothing.
@@ -11841,6 +11875,13 @@ fn what_a_mark_took_is_said_with_the_mark_and_its_pc() {
     assert_eq!(
         said(&scale_marked(&[], &[11], 0)),
         ["pc 11 is compiled with no guess: the resume point at pc 11 was closed"]
+    );
+    // The body that lost there may have been lean.
+    let numbers = || TagSet::INT.join(TagSet::FLOAT);
+    let records = profile_of(0, vec![(8, operands(numbers(), numbers()))]);
+    assert_eq!(
+        said(&marked(records, &[], &[5], 1)),
+        ["pcs 5 to 10 are compiled for whatever comes: the resume point at pc 5 was closed"]
     );
     let nothing_seen = marked(profile_of(0, Vec::new()), &[], &[5], 0);
     let made = scale_from(Rule::Loops, Some(&nothing_seen));

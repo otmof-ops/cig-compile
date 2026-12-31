@@ -118,9 +118,11 @@ impl Walk<'_> {
     ) -> Made<bool> {
         const MOST: i64 = 1 << 52;
         let either = [self.is_of(x)?, self.is_of(y)?].contains(&Is::Either);
-        if either || !self.goes_on_with(b, d.pc, &[(x, value::INT), (y, value::INT)])? {
+        let ints = [(x, value::INT), (y, value::INT)];
+        if either || !self.goes_on_with(b, d.pc, &ints)? {
             return Ok(false);
         }
+        let sure = self.met(d.pc, &ints);
         let (What::Int(x), What::Int(y)) = (
             self.get(b, d.pc, x, value::INT)?,
             self.get(b, d.pc, y, value::INT)?,
@@ -139,7 +141,7 @@ impl Walk<'_> {
             let above = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
             fine = b.ins().band(fine, above);
         }
-        self.or_aside(b, fine, d.pc);
+        self.or_away(b, fine, d.pc, sure);
         let shift = known.filter(|y| y.count_ones() == 1 && *y < MOST);
         let v = if let Some(y) = shift {
             let up = match does {
@@ -203,7 +205,8 @@ impl Walk<'_> {
         b.switch_to_block(another);
         let (int, beside) = (is(b, tx, value::INT), is(b, ty, value::FLOAT));
         let fine = b.ins().band(int, beside);
-        self.or_aside(b, fine, pc);
+        let sure = self.met(pc, &[(x, value::FLOAT)]) || self.met(pc, &[(y, value::FLOAT)]);
+        self.or_away(b, fine, pc, sure);
         let v = b.ins().fcvt_from_sint(bx);
         b.def_var(gives, v);
         b.ins().jump(on, &[]);
@@ -249,7 +252,11 @@ impl Walk<'_> {
         let pc = d.pc;
         let is_number = |is: Is| matches!(is, Is::Either | Is::Number(_));
         let are_numbers = is_number(self.is_of(x)?) && is_number(self.is_of(y)?);
-        let only_numbers = self.is_aside && are_numbers && !matches!(d.op, Op::MOD | Op::MODK);
+        let is_rest = matches!(d.op, Op::MOD | Op::MODK);
+        // Or runs met nothing but numbers here, and of a remainder nothing but ints.
+        let met = |tag: u8| self.met(pc, &[(x, tag), (y, tag)]);
+        let met_numbers = met(value::INT) || !is_rest && self.met_numbers(pc);
+        let only_numbers = self.is_aside && are_numbers && !is_rest || met_numbers;
         let (x, y) = (self.whole_of(b, x)?, self.whole_of(b, y)?);
         let is_one = [x, y].iter().any(|what| {
             let is = matches!(what.tag(), Some(value::INT | value::FLOAT));
@@ -712,8 +719,12 @@ impl Walk<'_> {
         b.switch_to_block(miss);
         // Where both ways give one kind, so does the runtime.
         let same = kinds[0].filter(|tag| kinds[1] == Some(*tag));
-        self.aside_gives(b, d, to, same)?;
-        b.ins().jump(on, &[]);
+        if self.met_numbers(d.pc) {
+            self.guessed_wrong(b, d.pc);
+        } else {
+            self.aside_gives(b, d, to, same)?;
+            b.ins().jump(on, &[]);
+        }
         b.switch_to_block(on);
         let (tag, bits) = (b.use_var(to.0), b.use_var(to.1));
         Ok(match same {

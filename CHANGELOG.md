@@ -5,6 +5,18 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A build from a profile holds what the runs met, and the rest is the bytecode's**
+  (otmof-ops/cig-script#388; decision 0047). Every block of a function had a second version, for
+  whatever comes. Where the runs met one kind of thing at an instruction there's none now, and
+  machine code goes back to the bytecode with any other. If it does so often, the next build has
+  the second versions. A profile's build has 0.86 of the machine code, and the first run of a
+  script takes 0.94 of its time over 27 programs: Towers and CD of Are We Fast Yet two thirds,
+  NBody three quarters. `cigcompile build` makes what it made.
+- **A guess that failed at an instruction isn't made there again** (otmof-ops/cig-script#388;
+  decision 0047). A build from a profile held no register to a kind any more where a guess had
+  failed, and asked the same of the instruction's own operands. A script that multiplies two
+  tables, in which one number of a thousand is an int, left its machine code 60,000 times a run
+  in every build. It leaves twice, and takes 0.92 of the cycles.
 - **A value is made where it stays, and a turn asks at its end**
   (otmof-ops/cig-script#388; decision 0048). Two variables with a copy between them are one, a
   variable is written behind the step that makes the value, and a loop asks at the end of a turn

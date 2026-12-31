@@ -100,12 +100,24 @@ fn knows(pc: u32, o: &Value) -> Recording {
 }
 
 /// The bodies of a module of [`ways`], whose call is at `pc`.
-fn bodies_of((way, m, pc): (&str, &Module, u32), mode: Mode, arities: &[u32]) -> Bodies {
+fn bodies_of(it: (&str, &Module, u32), mode: Mode, arities: &[u32]) -> Bodies {
+    bodies_after(0, it, mode, arities)
+}
+
+/// The same, where machine code of `main` has lost so often.
+fn bodies_after(
+    lost: u8,
+    (way, m, pc): (&str, &Module, u32),
+    mode: Mode,
+    arities: &[u32],
+) -> Bodies {
     let maps = Seen::Method {
         receiver: TagSet::MAP,
     };
-    let record = is_shared(way).then(|| profile_of(0, vec![(pc, maps)]));
-    Bodies::from_a_record(m, mode, arities, record.as_ref())
+    let mut record = profile_of(0, vec![(pc, maps)]);
+    record.functions[0].lost = lost;
+    let record = is_shared(way).then_some(&record);
+    Bodies::from_a_record(m, mode, arities, record)
 }
 
 #[test]
@@ -303,15 +315,27 @@ fn a_maps_function_is_called_under_a_name_of_the_runtimes_too() {
 
 /// A map that has no function under the name, a list, a text: there the runtime has a method
 /// of its own under it, and runs that where the frame stands. The body goes on with what it
-/// gives, and with what it had: whoever comes is no guess that failed. Null and a number have
-/// no methods, and no block that anybody could look into: the error is the interpreter's.
+/// gives, and with what it had: whoever comes is no guess that failed, once one has. Null and a
+/// number have no methods, and no block that anybody could look into: the error is the
+/// interpreter's. Until then a body whose runs met nothing but maps leaves with any other.
 #[test]
 fn a_method_of_the_runtimes_own_is_called_where_no_map_has_a_function_for_it() {
     let f = apart(1, vec![Instr::abc(Op::NOP, 0, 0, 0)], (1, 0));
     let shared = ways(&f).into_iter().filter(|(way, ..)| is_shared(way));
     for (way, m, pc, _) in shared {
         for mode in [Mode::Walked, Mode::WalkedAudited] {
-            let bodies = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            let lean = bodies_of((&way, &m, pc), mode, &[0, 1]);
+            for other in [list_of(ints(&[1, 2])), Value::str("a text"), Value::Null] {
+                let said = format!("{way}, {mode:?}, lean: {}", other.repr());
+                let x = list_of(ints(&[8]));
+                let mut its = regs(vec![other, x.clone()]);
+                let mut host = knows(pc, &object(Value::Null));
+                let came = lean.enter(0, &mut its, PLENTY, &mut host);
+                assert_eq!((came.stop, came.steps), (Stop::At(pc), 999), "{said}");
+                was_left_alone(&host, &said);
+                is_accounted_for(&x, &its, 0, &said);
+            }
+            let bodies = bodies_after(1, (&way, &m, pc), mode, &[0, 1]);
             let none = record(&[("first", Value::Int(1))]);
             let all = [
                 (none, Some(Value::Null)),

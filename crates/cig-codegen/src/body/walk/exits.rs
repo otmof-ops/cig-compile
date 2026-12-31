@@ -215,7 +215,10 @@ impl Walk<'_> {
             b.switch_to_block(other);
             let done = self.picture.clone();
             self.picture.forget(|_| false);
-            self.goes_aside(b, next);
+            match self.is_sure(pc) {
+                true => self.guessed_wrong(b, next),
+                false => self.goes_aside(b, next),
+            }
             self.picture = done;
             b.switch_to_block(here);
         }
@@ -239,7 +242,8 @@ impl Walk<'_> {
                     // others have there.
                     let (is, bits) = self.look(b, d.a)?;
                     let fine = b.ins().icmp_imm_s(IntCC::Equal, is, i64::from(tag));
-                    self.or_aside(b, fine, next);
+                    let sure = self.is_sure(pc);
+                    self.or_away(b, fine, next, sure);
                     let v = narrowed(b, tag, bits);
                     self.is_seen_as(d.a, What::of(tag, v));
                     vec![(var, v)]

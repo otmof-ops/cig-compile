@@ -608,8 +608,9 @@ pub(super) struct Ahead {
     pub(super) into: Option<(Variable, Variable)>,
     /// As [`Map::like`], of an item that is a map.
     pub(super) like: Option<(u32, u32)>,
-    /// It's read right behind the head, whoever comes there.
-    pub(super) is_certain: bool,
+    /// Where the list has no such item the second version goes on: the item is read right behind
+    /// the head, whoever comes there, and no run says that it's always one of the list's.
+    pub(super) or_second: bool,
 }
 
 /// The start of a block that several ways lead to.

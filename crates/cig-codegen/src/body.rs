@@ -422,6 +422,10 @@ pub struct BodyOutcome {
     /// a small function's machine code where its `callf` was
     /// ([`crate::calls`]). Empty when nothing was compiled.
     pub in_place: Vec<u32>,
+    /// The pcs at which the body takes runs at their word, ascending: they met
+    /// one kind of thing there, and it leaves with any other
+    /// ([`Records::of_runs`]). Those of calls in place aren't among them.
+    pub lean: Vec<u32>,
 }
 
 /// What [`bodies`] gives back: the bodies' machine code, each body's
@@ -751,9 +755,12 @@ fn bodies_knowing(
         back_end: &*back_end,
         behind: &behind,
     };
-    let records = Records::of(profile);
-
     let fns = enumerate_functions(module);
+    let records = Records::of(profile);
+    let records = match frames.declared {
+        true => records,
+        false => records.of_runs(&fns),
+    };
     let captured_twice = captured_twice(module);
     let mut code = Vec::<u8>::new();
     let mut rows = Vec::<Body>::new();
@@ -819,6 +826,7 @@ fn bodies_knowing(
             weighed: false,
             narrowed: Vec::new(),
             in_place: Vec::new(),
+            lean: Vec::new(),
         };
         let top = func == 0;
         let (one, seldom) = match made {
@@ -908,6 +916,7 @@ fn bodies_knowing(
             weighed: false,
             narrowed,
             in_place: made.in_place,
+            lean: made.lean,
         });
     }
     while !code.len().is_multiple_of(align) {
@@ -1305,10 +1314,10 @@ pub fn built_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Vec<Built> {
-    let records = Records::of(profile);
+    let fns = enumerate_functions(module);
+    let records = Records::of(profile).of_runs(&fns);
     let captured_twice = captured_twice(module);
     let mut out = Vec::new();
-    let fns = enumerate_functions(module);
     let of = Settling {
         fns: &fns,
         rule,
@@ -1543,6 +1552,8 @@ struct OneBody {
     native: Vec<u32>,
     /// The pcs of the calls that are written in place.
     in_place: Vec<u32>,
+    /// The pcs at which it takes runs at their word.
+    lean: Vec<u32>,
     /// The pcs of the calls that go to a typed entry.
     to_entries: BTreeSet<u32>,
     /// Where the VM enters it: the plan's.
@@ -2318,6 +2329,7 @@ fn compile_one(
             inline: (0, 0),
             native: Vec::new(),
             in_place: Vec::new(),
+            lean: Vec::new(),
             to_entries: BTreeSet::new(),
             resumes: Vec::new(),
             calls: Vec::new(),
@@ -2340,6 +2352,8 @@ fn compile_one(
     };
     let own_native = native_of(&own);
     let inline = (own_native.len() as u32, flow.pcs.len() as u32);
+    let sure = |pc: &u32| own.narrowed.sites.is_sure(*pc);
+    let sure: Vec<u32> = own_native.iter().copied().filter(sure).collect();
     let one = own.in_place(callees, flow, func);
     // How another body enters this one, where it can.
     let door = callees
@@ -2942,6 +2956,8 @@ fn compile_one(
             return compile_one(f, func, flow, callees, records, target, mode, own, worth);
         }
     }
+    // Only the walk has a second version of anything to leave out.
+    let lean = made.as_ref().map(|_| sure).unwrap_or_default();
     let (made, refused) = match made {
         Some(it) => it,
         None => made_of(&one_by_one()?)?,
@@ -2970,6 +2986,7 @@ fn compile_one(
         inline,
         native: own_native,
         in_place,
+        lean,
         to_entries,
         // The VM knows the functions, and not the one made of them.
         resumes: match &one {

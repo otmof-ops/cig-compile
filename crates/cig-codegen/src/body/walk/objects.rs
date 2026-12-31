@@ -1298,9 +1298,9 @@ impl Walk<'_> {
     }
 
     /// [`Walk::item`] in front of the block at `pc`. With an index that isn't within the list the
-    /// body leaves there if that's a loop, and the bytecode finds out whether anybody wants the
-    /// item. Where it's certain that somebody does, the second version of the block goes on. That
-    /// knows of an index that counts from the end.
+    /// body leaves there, and the bytecode finds out whether anybody wants the item. Where it's
+    /// certain that somebody does, the second version of the block may go on ([`Ahead::or_second`]).
+    /// That knows of an index that counts from the end.
     pub(super) fn item_in_front(&mut self, b: &mut Builder, pc: u32, ahead: &Ahead) -> Made<Item> {
         let (What::Block(value::LIST, block), What::Int(index)) = (
             self.picture.regs[ahead.list as usize].what,
@@ -1313,7 +1313,7 @@ impl Walk<'_> {
             return Ok(known);
         }
         let list = self.ask_list(b, block);
-        if ahead.is_certain {
+        if ahead.or_second {
             let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, list.len);
             self.or_second(b, inside, pc);
         } else {
@@ -1392,6 +1392,11 @@ impl Walk<'_> {
             let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
             self.leave_if(b, outside, pc, false);
             return at;
+        }
+        if self.is_sure(pc) {
+            let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+            self.leave_if(b, outside, pc, true);
+            return index;
         }
         if !self.is_aside {
             let inside = b.ins().icmp(IntCC::UnsignedLessThan, index, len);
@@ -1528,7 +1533,8 @@ impl Walk<'_> {
         let byte = Self::only_byte(b, text);
         self.letters.insert(text.index(), (byte, false));
         let is_kept = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, byte, NO_BYTE);
-        self.or_aside(b, is_kept, next);
+        let sure = self.is_sure(d.pc);
+        self.or_away(b, is_kept, next, sure);
         self.is_the_kept_one(b, text, byte);
         // What its place holds of it is given back with whatever else was counted for this.
         let mut before = was.clone();

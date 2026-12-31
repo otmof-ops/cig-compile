@@ -276,9 +276,11 @@ impl Walk<'_> {
             let (is, bits) = self.look(b, r)?;
             seen.push((r, tag, is, bits));
         }
-        let fine = match &seen[..] {
+        let sure = self.met(pc, of);
+        let how = if sure { IntCC::NotEqual } else { IntCC::Equal };
+        let said = match &seen[..] {
             [] => return Ok(true),
-            [(_, tag, is, _)] => b.ins().icmp_imm_s(IntCC::Equal, *is, i64::from(*tag)),
+            [(_, tag, is, _)] => b.ins().icmp_imm_s(how, *is, i64::from(*tag)),
             all => {
                 let mut odd: Option<Value> = None;
                 for (_, tag, is, _) in all {
@@ -289,15 +291,57 @@ impl Walk<'_> {
                     });
                 }
                 let odd = odd.ok_or("nothing is asked")?;
-                b.ins().icmp_imm_s(IntCC::Equal, odd, 0)
+                b.ins().icmp_imm_s(how, odd, 0)
             }
         };
-        self.or_aside(b, fine, pc);
+        match sure {
+            true => self.leave_if(b, said, pc, true),
+            false => self.or_aside(b, said, pc),
+        }
         for (r, tag, _, bits) in seen {
             let v = narrowed(b, tag, bits);
             self.is_seen_as(r, What::of(tag, v));
         }
         Ok(true)
+    }
+
+    /// Whether runs met one kind of thing where the instruction at `pc` is
+    /// ([`Sites::is_sure`]). What takes whatever comes leaves with nothing.
+    pub(super) fn is_sure(&self, pc: u32) -> bool {
+        !self.is_aside && self.g.sites.is_sure(pc)
+    }
+
+    /// [`Walk::is_sure`], and each of these operands was of the tag beside it.
+    pub(super) fn met(&self, pc: u32, of: &[(Of, u8)]) -> bool {
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        let Some(d) = d.filter(|_| self.is_sure(pc)) else {
+            return false;
+        };
+        let seen = self.g.seen(&d);
+        of.iter().all(|(of, tag)| match of {
+            Of::Reg(r) => {
+                let mut its = seen.iter().filter(|(of, _)| of == r).peekable();
+                its.peek().is_some() && its.all(|(_, kinds)| *kinds == kinds_with(*tag))
+            }
+            Of::Const(_) => true,
+        })
+    }
+
+    /// [`Walk::is_sure`], and what the instruction read were ints or floats.
+    pub(super) fn met_numbers(&self, pc: u32) -> bool {
+        let d = self.g.code.get(pc as usize).copied().flatten();
+        let seen = d.filter(|_| self.is_sure(pc)).map(|d| self.g.seen(&d));
+        let is_number = |kinds: &Kinds| [Kinds::INT, Kinds::FLOAT].contains(kinds);
+        seen.is_some_and(|seen| !seen.is_empty() && seen.iter().all(|(_, of)| is_number(of)))
+    }
+
+    /// [`Walk::or_aside`], but that the body leaves at `pc` where it was `sure`.
+    pub(super) fn or_away(&mut self, b: &mut Builder, fine: Value, pc: u32, sure: bool) {
+        if !sure {
+            return self.or_aside(b, fine, pc);
+        }
+        let other = b.ins().icmp_imm_s(IntCC::Equal, fine, 0);
+        self.leave_if(b, other, pc, true);
     }
 
     /// Where `fine`, the code goes on. Where not, it goes on in the block's second
