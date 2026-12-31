@@ -84,7 +84,7 @@ cig-codegen = { path = "crates/cig-codegen" }
 # that `cigar check` is, and what `cigar run` runs, at a cigar-script commit.
 # cigar-script pins cigscript at the commit this workspace does, by `rev` as
 # here, so the build holds one cig: the two pins move together.
-cigarscript = { git = "https://github.com/otmof-ops/cigar-script", rev = "c34130092a09177d300f88c86b41495e51ef79d2" }
+cigarscript = { git = "https://github.com/otmof-ops/cigar-script", rev = "f39f5d8c1b90b473463633413b8809cf37fc73a0" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -521,7 +521,7 @@ dependencies = [
 [[package]]
 name = "cigarscript"
 version = "0.1.0"
-source = "git+https://github.com/otmof-ops/cigar-script?rev=c34130092a09177d300f88c86b41495e51ef79d2#c34130092a09177d300f88c86b41495e51ef79d2"
+source = "git+https://github.com/otmof-ops/cigar-script?rev=f39f5d8c1b90b473463633413b8809cf37fc73a0#f39f5d8c1b90b473463633413b8809cf37fc73a0"
 dependencies = [
  "cigscript",
  "clap",
