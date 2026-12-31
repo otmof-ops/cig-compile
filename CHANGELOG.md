@@ -5,6 +5,43 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Each kind of a night's random programs has its turn** (`DIFF_MINUTES`). There are twenty-five
+  kinds by now, and a program is built some forty ways. On 29 December nine of the twelve parts on
+  Linux ran into their limit of 80 minutes, and on the 31st none of the six on x86-64 got past the
+  first seven kinds. Now the suite takes one of each kind after the other, begins no new one after 55
+  minutes, and says how many each kind had. One that had none is an error. (Internal.)
+- **A loop that empties what it has gathered keeps its `map` in place** (decision 0044). With
+  `word += c`, then `word = none` and `xs.map(pack(x) => …)` in one turn, what the register had before
+  was still waiting in its place when the walk began. Nobody can leave a walk between two calls, and
+  letting go of something may need that. So the generator made the function the older way: right,
+  but with a call of the runtime for `map`. Now what waits goes in front of the walk.
+- **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes
+  into a loop, what lies in several registers that nobody reads any more goes with one question.
+  The way out behind it still took those places for full. Nobody read them, and no build that
+  ships was wrong. A night's random programs found it. (Internal.)
+- **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
+  `if a and b`, and a small function that says yes or no, put their answer into a register, and all
+  ways came together where that is asked. Machine code goes on where its answer leads now, and what
+  only one of the ways had found out isn't lost. Which character a value is, is looked up once,
+  however many it's held against. Json of Are We Fast Yet takes 0.95 of its cycles, and Queens 0.92,
+  since a loop's registers go to what most of its blocks ask for.
+- **A loop that reads an item from the end keeps its machine code** (otmof-ops/cig-script#388;
+  decision 0041, section 2). An item that every turn reads is read in front of the loop, and if its
+  index counted from the end, the body left there: `for i in 0..n { s += xs[-1] }` ran as bytecode
+  from its 64th call on, or from its 64th turn. A script had it back with its third run, and a
+  program that is compiled once never did. Now such an index is worked out in front of the loop. And
+  a list that has no such item is an error of whoever asked for it: it's no longer counted as a
+  guess that failed, unless a `try` in the loop takes it and the next turn asks again.
+- **A value that moves takes its holder along** (otmof-ops/cig-script#388; decision 0054). A list,
+  a map and a text say how many places hold them, so one that went from a place to another was
+  counted up for the one and down for the other. Where machine code sees both, nobody counts: two
+  items of a list that change places, the first record of a chain that goes in front of another
+  one, and what one function gives and the next one puts away. Towers of Are We Fast Yet, whose
+  disks are such chains, takes 0.62 of its cycles.
+- **The interface is 20** (otmof-ops/cig-script#388, cig-script's decision 0036). How much room a
+  list has lies in four bytes, twelve bytes further on. In front of it there's a length each for
+  whole numbers, floats and bools that lie in a list by themselves. No list has any yet, and machine
+  code is the same but for the place where it reads the room.
 - **A function that a script makes on the way costs much less** (otmof-ops/cig-script#388;
   decision 0036, section 10), like the one in `rows.filter(pack(r) => r.id == wanted.id)`, and
   each function of an object that is made with its own. The runtime looked for what such a
@@ -27,7 +64,9 @@ project follows semantic versioning.
   4,000 words did 18% of its steps in machine code from its second run on, and does all of them
   now, for 0.86 of the cycles. Found by loops that ask one such thing in each turn, run four
   times in one home. The tests hold what a script's fourth run does in machine code now, for all
-  the programs that they count the steps of (`tests/runs.tsv`).
+  the programs that they count the steps of (`tests/runs.tsv`). And where a function has lost its
+  machine code once, the next build doubts whatever the compiler reads in the program's text, so
+  that a wrong reading of it costs one build and not the function.
 - **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
   that every turn reads is read in front of the loop, with its kind and the shape of its record,
   where the loop writes no field of that name. If it holds a list, so are the place of the items
