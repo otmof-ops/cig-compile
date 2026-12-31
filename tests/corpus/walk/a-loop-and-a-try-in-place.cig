@@ -1,0 +1,150 @@
+# A function with a loop and a `try` in it goes in the place of its call: a frame of it is still its registers alone.
+# In how many loops it is the place in its code says, and an error goes to its own `try` first. So the catch runs on the
+# bytecode, in the middle of the function's loop and in that of whoever has it in place, and the loop goes on.
+
+# The `try` in the loop: each turn may raise, and the loop has its other turns all the same.
+pull each_turn(xs) {
+  roll t = 0
+  for x in xs {
+    try { t += x - 1 } ashtray e { t += 1000 }
+  }
+  snuff t
+}
+
+# The loop in the `try`: the first error ends it.
+pull whole(xs) {
+  roll seen = 0
+  try {
+    for x in xs { seen += 10 - x }
+  } ashtray e { snuff [seen, e.message] }
+  snuff seen
+}
+
+# Ways out of the loop through a `finally` that is written out: `snuff`, `break`, `continue`, and an error.
+pull ways(xs, n) {
+  roll i = 0
+  roll said = 0
+  while i < n {
+    try {
+      if xs[i] == 3 { i += 1; continue }
+      if xs[i] == 5 { break }
+      if xs[i] == 7 { snuff said }
+      said += xs[i] * 1.5
+    } finally { said += 1 }
+    i += 1
+  }
+  snuff [said, i]
+}
+
+# A loop in a loop, the `try` between them, and a variable of the caller's that both change.
+roll writes = 0
+pull nested(xs, n) {
+  roll t = 0
+  for i in 0..n {
+    try {
+      for x in xs { writes += 1; t += x * i - n }
+    } ashtray { t -= 1 }
+  }
+  snuff t
+}
+
+# No turn at all, and an error in front of the first one.
+pull none(xs, n) {
+  try { for i in 0..xs.len() - n { n -= xs[i] } } ashtray e { snuff -n }
+  snuff n
+}
+
+# A way back to the loop's beginning that starts in the catch, where no machine code ever comes from, and a loop that is
+# in the catch altogether.
+pull goes_on(xs, n) {
+  roll i = 0
+  roll t = 0
+  while i < n {
+    try { t += xs[i] - 1 } ashtray { t += 10; i += 2; continue }
+    i += 1
+  }
+  snuff t
+}
+pull counts_there(xs, k) {
+  try { snuff xs[k] - 1 } ashtray e {
+    roll t = 0
+    for x in xs { t += 1 }
+    snuff [t, e.message]
+  }
+}
+
+# What the caller's catch reads is what the call before gave. It may not go before this call has given something else,
+# and this one has made something large by the time it raises.
+pull makes(xs, k) {
+  roll got = []
+  for x in xs {
+    if x == k { cough "at ${x}" }
+    got = [x, got, "made ${x}"]
+  }
+  snuff got
+}
+pull keeps_the_last(xs, n) {
+  roll r = "none"
+  roll out = []
+  for i in 0..n {
+    try { r = makes(xs, i % 7) } ashtray e { out.push(r); out.push(e.message) }
+  }
+  snuff [out, r]
+}
+
+# What the function's own catch reads is what the last whole turn left. Every turn writes it anew, and nobody reads it
+# but behind the error: in the first turn it's null still.
+pull last_whole(xs, k) {
+  roll last = null
+  try {
+    for x in xs {
+      if x == k { cough "at ${x}" }
+      last = [x, last == null, "turn ${x}"]
+    }
+  } ashtray e { snuff last }
+  snuff xs
+}
+
+# A `finally` in the loop that makes the list longer which the loop walks and the caller has lent, or puts another one
+# there.
+pull grows(xs, most) {
+  roll t = 0
+  for x in xs {
+    try { t += x - 1 } ashtray { t += 100 } finally { if xs.len() < most { xs.push(t) } }
+  }
+  snuff t
+}
+pull drops(xs) {
+  roll t = 0
+  for x in xs {
+    try { t += x - 1 } ashtray { t += 100 } finally { xs = [t] }
+  }
+  snuff [t, xs]
+}
+
+stick fine = [1, 2, 4, 6]
+stick texts = [1, "two", 3, "four", 5]
+stick ends = [1, 3, 2, 5, 1]
+stick returns = [2, 3, 7, 1]
+roll sum = 0
+for i in 0..90 {
+  stick xs = [fine, texts, ends, returns][i % 4]
+  roll line = [i]
+  line.push(each_turn(xs))
+  line.push(whole(xs))
+  try { line.push(ways(xs, 3 + i % 4)) } ashtray e { line.push(e.message) }
+  line.push(nested(xs, i % 3))
+  line.push(none(xs, i % 6))
+  line.push(goes_on(xs, 3 + i % 3))
+  line.push(counts_there(xs, i % 6))
+  line.push(keeps_the_last(xs, i % 8))
+  line.push(last_whole(xs, i % 7))
+  stick mine = [1, "b", i]
+  line.push(grows(mine, 3 + i % 4))
+  line.push(mine)
+  line.push(drops(mine))
+  line.push(mine.len())
+  if type_of(line[1]) == "int" { sum += line[1] }
+  if i % 9 < 5 { exhale line }
+}
+exhale sum, writes

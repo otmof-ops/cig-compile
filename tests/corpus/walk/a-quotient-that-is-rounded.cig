@@ -1,0 +1,39 @@
+# `math.floor(a / b)` and `int(a / b)`: the quotient of two ints is rounded where it's made. What the program says is that
+# it's an int if `b` leaves no rest, and else a float, and that is rounded.
+pull down(a, b) { snuff math.floor(a / b) }
+pull cut(a, b) { snuff int(a / b) }
+pull half(a) { snuff [math.floor(a / 2), int(a / 2), math.floor(a / 1024), int(a / 1024)] }
+pull thirds(a) { snuff [math.floor(a / 3), int(a / 3), math.floor(a / 1), int(a / -3), math.floor(a / -3)] }
+# Somebody else reads the quotient too, or it goes to another function.
+pull kept(a, b) {
+  stick q = a / b
+  stick f = math.floor(q)
+  snuff [q, f, math.ceil(a / b), math.round(a / b)]
+}
+stick large = 4503599627370496
+stick tops = [0, 1, -1, 7, -7, 8, -8, 1023, -1024, 1000000007, large - 1, large, large + 1, -large, -large - 1,
+  9007199254740991, 9007199254740993, -9007199254740993, 9223372036854775807, -9223372036854775807]
+for turn in 0..4 {
+  for a in tops {
+    exhale half(a), thirds(a)
+    exhale [1, 2, 3, 10, -1, -7, 4294967296, large + 1, 9223372036854775807].map(pack(b) => [down(a, b), cut(a, b)])
+  }
+}
+exhale kept(7, 2), kept(8, 2), kept(-7, 2)
+# By zero, and with what is no int.
+pull tried(f, a, b) { try { snuff f(a, b) } ashtray e { snuff e.message } }
+for f in [down, cut, kept] {
+  exhale tried(f, 1, 0), tried(f, 7.5, 2), tried(f, 7, 2.5), tried(f, -7.5, 2), tried(f, "a", 2), tried(f, 4, null), tried(f, [1], 1)
+}
+# A heap finds the place above by it, in a loop, and the numbers of a text are cut off from behind.
+pull climbs(i) {
+  roll n = 0
+  while i > 0 { i = math.floor((i - 1) / 2); n += 1 }
+  snuff n
+}
+pull digits(n) {
+  roll out = ""
+  while n > 0 { out = "${n % 10}" + out; n = int(n / 10) }
+  snuff out
+}
+exhale climbs(1000), climbs(1), climbs(0), climbs(123456789), digits(1234567890123), digits(90071992547409931)

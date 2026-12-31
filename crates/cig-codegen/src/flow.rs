@@ -19,9 +19,12 @@
 //! - `jmp`, `loop`: the jump target only.
 //! - `test`, `testn`, `testset`, `eqj`, `nej`, `ltj`, `lej`, `forprep`,
 //!   `forloop`, `iternext`: fall-through and the jump target.
-//! - `try.leave A`: fall-through, and the `finally_pc` of every open handler
+//! - `try.leave 0`: fall-through, and the `finally_pc` of every open handler
 //!   whose body range contains the instruction, over-approximating a
-//!   pending finally's resumption (see "Handlers" below).
+//!   pending finally's resumption (see "Handlers" below). Nothing at the end of a
+//!   `finally` that only errors come into, which raises its error again
+//!   ([`Flow::only_raises`]). In a function that is quiet: that, or fall-through alone.
+//! - `try.leave` with any other `A`: fall-through. It closes its `try`.
 //! - Every other instruction: fall-through only.
 //!
 //! ## Handlers
@@ -37,7 +40,11 @@
 //! resumes to (`Pending::Next` holds a dynamic pc). Those are not in the map.
 //! [`crate::finally`] has them for whoever asks what is read behind one, and the
 //! passes that ask what a register holds take it for anything, all through a
-//! function with a `finally` ([`Flow::has_a_finally`]).
+//! function with such a `finally` ([`Flow::goes_on_unseen`]).
+//!
+//! In a function that is quiet ([`Quiet`]) only an error comes into a `finally`, as into
+//! a catch. The lowering has written a copy of it for every other way. A function that isn't
+//! may have such a one beside another that is one block for all ways.
 //!
 //! ## Loop heads
 //!
@@ -80,6 +87,7 @@ use cigscript::cig_bytecode::Quiet;
 use crate::body::Entered;
 use crate::calls::Small;
 use crate::entries::Entry;
+use crate::finally::finallys;
 use crate::names::{self, Names};
 use crate::plan::Weight;
 use crate::splice::Captured;
@@ -131,9 +139,12 @@ pub struct Flow {
     pub cells: BTreeSet<u32>,
     /// A call of the function's ends one of those cells ([`ends_a_cell`]).
     pub(crate) ends_a_cell: bool,
-    /// The `iterprep`s that machine code runs: of the loops that walk a list itself
-    /// ([`crate::walked`]).
-    pub(crate) begins: BTreeSet<u32>,
+    /// The `iterprep`s that machine code runs: of the loops that walk a list itself. Whoever
+    /// knows the module says them ([`crate::walked`]).
+    pub(crate) begins: crate::walked::Begins,
+    /// The `mov`s that machine code runs though one of their two registers carries a
+    /// cell ([`shares`]).
+    pub(crate) shares: BTreeSet<u32>,
     /// The function has a handler (a `try`).
     pub handlers: bool,
     /// The function's handlers, in the function's own handler-table order.
@@ -144,6 +155,9 @@ pub struct Flow {
     /// is in. So it waits for no `try.enter` and no `try.leave`
     /// ([`Flow::is_nothing`]).
     pub(crate) quiet: Option<Quiet>,
+    /// Of a function that isn't: the ends of its `finally`s that only errors come into, by
+    /// their pcs.
+    pub(crate) raised_again: BTreeSet<u32>,
     /// The functions it calls that only raise, by their numbers in its table of
     /// callees: nothing comes back from such a call ([`Flow::never_returns`]). None
     /// until somebody who knows the module says so.
@@ -171,6 +185,10 @@ pub struct Flow {
     /// profile saw there, by their pcs, with what one weighs. Empty as `bare`
     /// is.
     pub(crate) through: BTreeMap<u32, Weight>,
+    /// The calls of a list's `map` or `filter` that can be written there with the function
+    /// they are given ([`crate::splice`]), by their pcs, with what one weighs. Empty as
+    /// `bare` is.
+    pub(crate) walks: BTreeMap<u32, Weight>,
     /// The functions its `callf`s name whose body this function's can enter by
     /// itself ([`Entered`]), by their place in the function's `callees`. Empty
     /// as `small` is, and in a function that makes cells.
@@ -196,17 +214,37 @@ impl Flow {
         self.handler_entries.iter().any(|h| h.finally_pc == pc)
     }
 
-    /// Whether the function has a `finally`. Where one goes on to when it is through is none
-    /// of [`Flow::succs`] ([`crate::finally`]).
+    /// Whether the function has a `finally`.
     pub(crate) fn has_a_finally(&self) -> bool {
         let mut all = self.handler_entries.iter();
         all.any(|h| h.finally_pc != RESERVED_U32)
     }
 
+    /// Whether it has one that a way out of its `try` leads into. Where that goes on to when
+    /// it is through is none of [`Flow::succs`] ([`crate::finally`]).
+    pub(crate) fn goes_on_unseen(&self) -> bool {
+        self.quiet.is_none() && self.has_a_finally()
+    }
+
+    /// Whether the VM keeps a record of its tries.
+    pub(crate) fn keeps_records(&self) -> bool {
+        self.handlers && self.quiet.is_none()
+    }
+
     /// Whether `d` is nobody's to run: it opens or closes a `try` of a function that
-    /// is quiet.
+    /// is quiet. (At the end of a `finally` there an error waits, and somebody has it.)
     pub(crate) fn is_nothing(&self, d: &DecodedInstr) -> bool {
-        self.quiet.is_some() && matches!(d.op, Op::TRY_ENTER | Op::TRY_LEAVE)
+        self.quiet.as_ref().is_some_and(|quiet| match d.op {
+            Op::TRY_ENTER => true,
+            Op::TRY_LEAVE => !quiet.ends_a_finally(d.pc),
+            _ => false,
+        })
+    }
+
+    /// Whether `d` raises an error and does nothing else: a `throw`, or the end of a
+    /// `finally` that only errors come into.
+    pub(crate) fn only_raises(&self, d: &DecodedInstr) -> bool {
+        only_raises(self.quiet.as_ref(), d) || self.raised_again.contains(&d.pc)
     }
 
     /// Whether a `try` of the function takes an error that is raised at `pc`, in the
@@ -265,7 +303,12 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         let Some(Some(d)) = code.get(*pc as usize) else {
             continue;
         };
-        succs.insert(*pc, successors(d, &handler_entries));
+        let to = match d.op {
+            _ if only_raises(quiet.as_ref(), d) => Vec::new(),
+            Op::TRY_LEAVE if quiet.is_some() => vec![d.pc + d.width],
+            _ => successors(d, &handler_entries),
+        };
+        succs.insert(*pc, to);
     }
 
     // Cells: A of every cellnew.
@@ -328,6 +371,9 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
             op if is_call(op) => {
                 leader_set.insert(next);
             }
+            _ if only_raises(quiet.as_ref(), d) => {
+                leader_set.insert(next);
+            }
             Op::TRY_LEAVE if quiet.is_some() => {}
             Op::TRY_LEAVE => {
                 leader_set.insert(next);
@@ -379,10 +425,12 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         loop_heads,
         cells,
         ends_a_cell: ends_a_cell(&code),
-        begins: crate::walked::by_themselves(&code, &handler_entries),
+        shares: shares(&code),
+        begins: BTreeMap::new(),
         handlers,
         handler_entries,
         quiet,
+        raised_again: BTreeSet::new(),
         raises: BTreeSet::new(),
         pcs,
         reg_count: f.reg_count,
@@ -390,16 +438,37 @@ pub fn flow(f: &Function) -> Result<Flow, String> {
         typed: BTreeMap::new(),
         bare: BTreeMap::new(),
         through: BTreeMap::new(),
+        walks: BTreeMap::new(),
         entered: BTreeMap::new(),
         functions: 0,
         own: BTreeSet::new(),
         captured: Vec::new(),
         names: Names::default(),
     };
+    // An error that waits at the end of a `finally` goes on from there, and if nobody else
+    // comes into it, nobody goes on behind it.
+    if flow.goes_on_unseen() {
+        let ends = finallys(&code, &flow).map(|all| all.ends);
+        for (pc, (_, behind)) in ends.into_iter().flatten() {
+            if behind.is_empty() {
+                flow.raised_again.insert(pc);
+                flow.succs.insert(pc, Vec::new());
+            }
+        }
+    }
     // Last: a check is read from the flow itself, and from what is read
     // again in it.
     flow.names = names::names(f, &code, &flow);
     Ok(flow)
+}
+
+/// [`Flow::only_raises`], in a function that is as `quiet` says.
+fn only_raises(quiet: Option<&Quiet>, d: &DecodedInstr) -> bool {
+    match d.op {
+        Op::THROW => true,
+        Op::TRY_LEAVE if d.a == 0 => quiet.is_some_and(|quiet| quiet.ends_a_finally(d.pc)),
+        _ => false,
+    }
 }
 
 /// Whether `op` makes a frame the VM comes back from at the next pc: a
@@ -420,6 +489,34 @@ pub(crate) fn ends_a_cell(code: &[Option<DecodedInstr>]) -> bool {
     let last = cells.map(|d| d.a).max();
     let mut calls = all().filter(|d| is_call(d.op));
     last.is_some_and(|last| calls.any(|d| last > d.a))
+}
+
+/// The `mov`s between a register that has got a cell and one that never has any. The
+/// lowering reads a variable that a function inside shares by such a `mov`, and writes it by
+/// one. Whether the register carries its cell there is asked when the code runs: here the
+/// instruction that gives it one only has to stand in front. None in a function whose calls
+/// end cells, which are other ones later.
+fn shares(code: &[Option<DecodedInstr>]) -> BTreeSet<u32> {
+    let all = || code.iter().flatten();
+    let cells = all().filter(|d| d.op == Op::CELLNEW);
+    let cells: BTreeSet<u32> = cells.map(|d| d.a).collect();
+    if cells.is_empty() || ends_a_cell(code) {
+        return BTreeSet::new();
+    }
+    let mut made = BTreeSet::new();
+    let mut shares = BTreeSet::new();
+    for d in all() {
+        if d.op == Op::CELLNEW {
+            made.insert(d.a);
+        }
+        let (to, from) = (d.a, d.b_u);
+        let reads = made.contains(&from) && !cells.contains(&to);
+        let writes = made.contains(&to) && !cells.contains(&from);
+        if d.op == Op::MOV && (reads || writes) {
+            shares.insert(d.pc);
+        }
+    }
+    shares
 }
 
 /// The pcs an instruction can go on to.
@@ -454,9 +551,10 @@ pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32>
             out.push(next);
             // Where a try.leave's pending finally resumes to is dynamic. A
             // sound over-approximation: every finally_pc of a handler whose
-            // body range contains this instruction.
+            // body range contains this instruction. With `A != 0` it goes into none.
             for h in handlers {
-                if (h.pc_start..h.pc_end).contains(&d.pc)
+                if d.a == 0
+                    && (h.pc_start..h.pc_end).contains(&d.pc)
                     && h.finally_pc != RESERVED_U32
                     && !out.contains(&h.finally_pc)
                 {
@@ -472,15 +570,11 @@ pub(crate) fn successors(d: &DecodedInstr, handlers: &[HandlerFlow]) -> Vec<u32>
 }
 
 /// The blocks that begin at one of `leaders` and from which every way ends in an error
-/// (a `throw`) or with the program (`exit`). One runs once at most, unless somebody
-/// catches the error.
-pub(crate) fn lost(
-    code: &[Option<DecodedInstr>],
-    leaders: &[u32],
-    succs: &BTreeMap<u32, Vec<u32>>,
-) -> BTreeSet<u32> {
+/// ([`Flow::only_raises`]) or with the program (`exit`). One runs once at most, unless
+/// somebody catches the error.
+pub(crate) fn lost(code: &[Option<DecodedInstr>], leaders: &[u32], flow: &Flow) -> BTreeSet<u32> {
     let ends = |d: &DecodedInstr| match d.op {
-        Op::THROW => true,
+        _ if flow.only_raises(d) => true,
         Op::CALLB | Op::CALLB_L => {
             let builtin = cigscript::stdlib::builtin_catalogue().get(d.b_u as usize);
             builtin.is_some_and(|builtin| builtin.name == "exit")
@@ -492,7 +586,7 @@ pub(crate) fn lost(
         let to = leaders.get(n + 1).copied().unwrap_or(code.len() as u32);
         let own = code.get(*from as usize..to as usize).unwrap_or_default();
         let last = own.iter().flatten().last();
-        let on = last.and_then(|d| succs.get(&d.pc)).cloned();
+        let on = last.and_then(|d| flow.succs.get(&d.pc)).cloned();
         let is_end = own.iter().flatten().any(ends);
         (*from, (!is_end).then(|| on.unwrap_or_default()))
     });
@@ -581,10 +675,7 @@ mod tests {
         let f = &module.main.children[0];
         let (_, code) = decode_table(&f.instrs).expect("decodes");
         let flow = flow(f).expect("flows");
-        (
-            lost(&code, &flow.leaders, &flow.succs).len(),
-            flow.leaders.len(),
-        )
+        (lost(&code, &flow.leaders, &flow).len(), flow.leaders.len())
     }
 
     #[test]
@@ -762,6 +853,29 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_variable_is_read_and_written_by_a_mov() {
+        let mov = |to, from| Instr::abc(Op::MOV, to, from, 0);
+        let instrs = vec![
+            mov(1, 2),
+            Instr::abc(Op::CELLNEW, 1, 0, 0),
+            mov(1, 2),
+            mov(2, 1),
+            mov(1, 3),
+            Instr::abc(Op::CELLNEW, 3, 0, 0),
+            mov(1, 3),
+            Instr::abc(Op::ADD, 2, 1, 2),
+            Instr::abc(Op::RET, 2, 0, 0),
+        ];
+        // Not in front of the first `cellnew`, and none between two that carry a cell.
+        let shares = |instrs| flow(&mk(instrs, vec![])).expect("it flows").shares;
+        assert_eq!(shares(instrs.clone()), BTreeSet::from([2, 3]));
+        // A call at `R0` ends the cells above it.
+        let call = [Instr::abc(Op::CALLF, 0, 0, 0)];
+        let ends = [&instrs[..], &call].concat();
+        assert_eq!(shares(ends), BTreeSet::new());
+    }
+
+    #[test]
     fn a_handler_turns_the_flag_on_and_lists_its_pcs() {
         // Minimal shape: the try's body is one `nop`, then try.leave; the
         // handler_pc and finally_pc are later ret instructions. The verifier
@@ -826,11 +940,27 @@ mod tests {
             let fl = flow(&f).unwrap();
             assert_eq!((fl.handlers, fl.quiet.is_some()), (true, quiet));
             assert_eq!(fl.leaders.contains(&3), !quiet);
+            assert_eq!(fl.goes_on_unseen(), !quiet);
             let (_, table) = decode_table(&f.instrs).unwrap();
             let nothing = table.iter().flatten().filter(|d| fl.is_nothing(d));
             let nothing: Vec<u32> = nothing.map(|d| d.pc).collect();
             assert_eq!(nothing, if quiet { vec![0, 2, 5] } else { vec![] });
         }
+        // The way out of the body closes the `try`, and only an error comes into the
+        // `finally`: at its end that's raised again, and nothing goes on from there.
+        let mut f = code(5);
+        f.instrs[2] = Instr::abc(Op::TRY_LEAVE, 1, 0, 0);
+        let fl = flow(&f).unwrap();
+        assert!(fl.quiet.is_some() && fl.has_a_finally() && !fl.goes_on_unseen());
+        let (_, table) = decode_table(&f.instrs).unwrap();
+        let of = |is: &dyn Fn(&DecodedInstr) -> bool| -> Vec<u32> {
+            let all = table.iter().flatten().filter(|d| is(d));
+            all.map(|d| d.pc).collect()
+        };
+        assert_eq!(of(&|d| fl.is_nothing(d)), [0, 2]);
+        assert_eq!(of(&|d| fl.only_raises(d)), [5]);
+        assert_eq!([&fl.succs[&2][..], &fl.succs[&5]], [&[3][..], &[]]);
+        assert_eq!([3, 6].map(|pc| fl.leaders.contains(&pc)), [false, true]);
     }
 
     /// Machine code leaves out what the VM keeps no record of. If the VM waited for one of
@@ -844,7 +974,8 @@ pull two(x) {\n  try {\n    snuff 1 / x\n  } ashtray e {\n    x = 1\n  } finally
 pull three(x) {\n  for i in 0..x {\n    try {\n      burn {\n        exhale i\n        break\n      }\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
 pull four(x) {\n  burn {\n    try {\n      exhale 1 / x\n    } ashtray e {\n      exhale e.message\n    }\n  }\n}\n\
 pull five(x) {\n  stick f = pack(y) => 1 / y\n  while x > 0 {\n    x = x - 1\n    try {\n      try {\n        exhale f(x)\n      } ashtray e {\n        if x == 0 {\n          break\n        }\n      }\n    } ashtray e {\n      continue\n    }\n  }\n  snuff f\n}\n\
-exhale one(1), two(1), three(1), four(1), five(1)\n";
+pull six(x) {\n  try {\n    snuff x\n  } finally {\n    exhale [x].map(pack(y) => y)\n  }\n}\n\
+exhale one(1), two(1), three(1), four(1), five(1), six(1)\n";
         let program = cigscript::syntax::parse(source).expect("parses");
         let bytes = cigscript::lower::module_bytes(&program, "").expect("lowers");
         let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
@@ -856,8 +987,9 @@ exhale one(1), two(1), three(1), four(1), five(1)\n";
             assert_eq!(vm.is_quiet(said.len()), Some(own), "{}", f.name);
             said.push(own);
         }
-        // The top level has no `try` at all, nor has the function in `five`.
-        let quiet = [false, true, false, false, true, true, false];
+        // The top level has no `try` at all, nor have the functions in `five` and `six`. A
+        // `finally` with a function in it isn't written out.
+        let quiet = [false, true, true, false, true, true, false, false, false];
         assert_eq!(said, quiet);
         assert_eq!(vm.is_quiet(said.len()), None);
     }

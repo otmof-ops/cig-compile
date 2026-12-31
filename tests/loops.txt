@@ -59,6 +59,23 @@ less or equal: ints floats both texts words
       s += 1
     }
 
+less than a letter: texts words
+    if d[i % 5] < "t" {
+      s += 1
+    }
+
+a letter or less: texts words
+    stick a = "m" <= d[i % 5]
+    if a {
+      s += 1
+    }
+
+less than a word: texts words
+    stick a = d[i % 5] <= "the"
+    if a {
+      s += 1
+    }
+
 equal: ints floats both texts bools nulls lists maps
     stick a = d[i % 5]
     stick b = d[(i + 1) % 5]
@@ -292,6 +309,15 @@ call adds: ints floats both
 captured gets any: ints floats both
   before stick bump = pack(x) => count(x)
     bump(d[i % 5])
+
+captured gets one and has none: texts lists maps
+    count(d[i % 5])
+    count(null)
+    s += 1
+
+captured gets another: texts lists maps
+    count(d[i % 5])
+    s += 1
 
 captured sum: ints floats both
   before roll t = 0
@@ -693,3 +719,19 @@ pushed to another: ints texts lists
       out.push(x)
     }
     s += len(out)
+
+variable that a function reads too: ints floats both
+  before stick see = pack() => s
+    s += d[i % 5]
+
+variable that a function writes too: ints
+  before stick add = pack(x) { s += x }
+    add(d[i % 5])
+    s += 1
+
+shared list: ints
+  before roll l = [0]
+  before stick see = pack() { l = [1]; snuff l }
+  gives see()
+    l[0] = l[0] + d[i % 5]
+    s += l[0]

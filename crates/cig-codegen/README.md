@@ -316,17 +316,35 @@ one. Machine code reads and writes its **elements**:
   copies the tag and the payload to the register.
 - **A write** takes the same, a value that owns no memory, and an old
   element that owns none, so nothing is freed and nothing is shared.
+- **What was asked of an item is known** until somebody may have written
+  to a list, and one that every turn of a loop reads is read in front of
+  the loop. Where two ways meet, each may bring an item of its own
+  ([decision 0041](../../docs/decisions/0041-what-was-asked-of-an-item-is-known.md)).
 - **The next item of a `for` loop** is read the same way: `iterprep`
   leaves a list of what the loop walks and counts from zero, and
   `iternext` takes the item at the count, where the list has one.
   Where nothing in the loop writes to a list, that's the list itself
   ([decision 0040](../../docs/decisions/0040-a-loop-over-a-list-begins-with-a-mov.md)).
+- **`xs.map(f)` and `xs.filter(f)` are such a loop too** where `f` is a
+  small function that is known, with the function in place in it and a
+  list that is made
+  ([decision 0044](../../docs/decisions/0044-a-builtin-walks-in-place.md)).
 - **An item that owns memory** (a string, a map in the list a loop
   walks) is put in its register by the runtime (`elem`), and the loop
   goes on in machine code.
 - **Anything else is the runtime's first, then the interpreter's**
   (below): a map or a string in the register, an index past the end
   (its error), a string read out of a list or written into one.
+
+### A text, where it lies
+
+- **Two texts are compared** by their lengths and then eight bytes at a time, and one with a
+  text of the program with the bytes of that in the code
+  ([decision 0027](../../docs/decisions/0027-texts-in-machine-code.md)).
+- **One character is looked for** by the *finder* (`src/finder.rs`), a function behind the
+  body's code that takes 16 bytes at a time. So the runtime isn't asked for a `replace`, a
+  `contains` or a `find` that finds nothing
+  ([decision 0046](../../docs/decisions/0046-machine-code-looks-into-texts.md)).
 
 ### A map's fields, where they lie
 
