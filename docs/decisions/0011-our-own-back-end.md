@@ -108,6 +108,19 @@ A way aside is its arguments then, and a call or two. The size is 0.43 of Cranel
 
 Beside it, a way that surely ends in an error (`cough`, `exit`) is cold now, so that the way that goes on is laid straight.
 
+**Weighed again 2026-12-31, and not taken** (cig-script#388): ways out by a table, for the time that a compile takes. A check that fails would say which way out it is, and the runtime would write the frame from an entry: 12 bytes, and 4 for each register. What a compile takes then, in cycles and with today as 1:
+
+| | by a table | empty, the most possible | bytes by a table |
+|---|---:|---:|---:|
+| `errors` | 1.00 | 0.95 | 1.00 |
+| `tokens` | 0.91 | 0.87 | 0.95 |
+| `table`, `template`, `graph` | 0.95 | 0.90 | 0.93 to 0.96 |
+| cig-orchestrator's `run.cig` | 0.90 | 0.84 | 0.92 |
+
+The first column is a trial: a way out names each value once, where it takes four steps today, counts no holder and empties nothing. The bytes are reckoned. Only half of what is possible comes of it, because 39% of the values that ways out store are made nowhere but there, and that stays code.
+
+Two things speak against it. There would be two forms for good, since Cranelift doesn't say where a value is. And a wrong entry is a memory fault that no loader sees: it can check that a register is one of the frame's, and not that the value lies there.
+
 ### 6. Own encoders
 
 About 60 instructions a machine, one function for each shape. They are tested against tables that an assembler made once, every register in every place and the edges of every immediate, and that are checked in. No crate for encoding ships.

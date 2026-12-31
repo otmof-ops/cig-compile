@@ -1,0 +1,71 @@
+# A reader that looks up in a map who reads what comes next, as one of JSON does. Those functions are called through values,
+# and call the ones that called them again. So a call is made from inside of one that is in place. Machine code makes each
+# of them by itself (`tests/steps.rs` counts what it leaves to the VM).
+pull is_digit(c) { snuff c != null and c >= "0" and c <= "9" }
+
+pull goes_on(p) {
+  p.at += 1
+  if p.at < p.size { p.now = p.text[p.at] } else { p.now = null }
+}
+
+pull skips(p) {
+  while p.now == " " { goes_on(p) }
+}
+
+pull a_number(p) {
+  roll n = 0
+  while is_digit(p.now) {
+    n = n * 10 + p.digits[p.now]
+    goes_on(p)
+  }
+  p.numbers += 1
+  snuff n
+}
+
+pull a_list(p) {
+  goes_on(p)
+  roll sum = 0
+  skips(p)
+  while p.now != "]" {
+    sum += a_value(p)
+    skips(p)
+    if p.now == "," { goes_on(p) }
+    skips(p)
+  }
+  goes_on(p)
+  p.lists += 1
+  snuff sum
+}
+
+pull a_value(p) {
+  skips(p)
+  stick reads = p.readers[p.now]
+  snuff reads(p)
+}
+
+pull reader() {
+  roll readers = {"[": a_list}
+  roll digits = {}
+  for i in 0..10 {
+    readers["${i}"] = a_number
+    digits["${i}"] = i
+  }
+  snuff {text: "", size: 0, at: -1, now: null, readers: readers, digits: digits, numbers: 0, lists: 0}
+}
+
+pull reads_all(p, text) {
+  p.text = text
+  p.size = len(text)
+  p.at = -1
+  p.numbers = 0
+  p.lists = 0
+  goes_on(p)
+  snuff [a_value(p), p.numbers, p.lists]
+}
+
+roll text = "[12, 3, [4, 5, [607, 8]], [], [9, [10, [11]]]]"
+for i in 0..3 { text = "[${text}, ${text}, ${i}]" }
+stick p = reader()
+roll all = null
+for turn in 0..60 { all = reads_all(p, text) }
+exhale all
