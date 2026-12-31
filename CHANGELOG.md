@@ -41,6 +41,15 @@ project follows semantic versioning.
   of the cycles it took, and 0.72 where one call in fifty raises. Where each one does it's
   0.93 to 0.97: the loop is the bytecode's soon, as before. This needs a runtime of
   `cig-native`'s interface 18.
+- **A small loop at the top of a script is machine code with what it calls**
+  (otmof-ops/cig-script#388; decision 0010, amended). `for i in 0..20000 { advance(0.01) }`
+  has no sample to speak of, so it took a second build. The first one has it now, and the
+  second run of `nbody` takes 0.73 of the cycles it took.
+- **What a run counted beside its samples says how hot a loop is**
+  (otmof-ops/cig-script#388; decision 0010, amended). A loop that only calls what is hot has
+  no sample, and neither has a sort key of one expression. The profile says how often such a
+  call went into machine code, and how often a builtin called such a function. Both are
+  weighed by that now, and are machine code from the next build on.
 - **What a hot function calls is machine code with it** (otmof-ops/cig-script#388; decision
   0010, amended). A run asks for its machine code early, and by then no sample may have
   fallen in a short function that a hot loop calls. The profile's rule took that for a

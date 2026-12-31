@@ -53,6 +53,7 @@
 //! rule leaves functions out, whole. Typed entries are linked to one
 //! another, so they are made again of the set that is kept.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cig_native::profile::{Function, Profile};
@@ -62,6 +63,7 @@ use cigscript::cig_bytecode::opcode::Op;
 
 use crate::often::{Often, Runs};
 use crate::plan::{self, Ring, COSTS};
+use crate::reach::Reach;
 use crate::splice;
 use crate::tries::{Model, Try};
 
@@ -222,7 +224,8 @@ impl Judged {
 struct Span {
     start: u32,
     end: u32,
-    /// The turns a run; `None` with no sample at a `steps` of its own.
+    /// The turns a run; `None` with no sample at a `steps` of its own, and no call in it that
+    /// the profile has a count of ([`ran_at`]).
     turns: Option<u64>,
     /// The `steps` of its own, in none of the loops inside it: each
     /// one's pc and the steps it counts.
@@ -264,7 +267,7 @@ struct Volume {
     /// Its calls through a value and of functions that a map has, by pc, each with
     /// how often a run makes it.
     through: Vec<(u32, Option<u64>)>,
-    /// It has a `steps` that counts a step: a sample can fall in it.
+    /// It has a `steps` that counts a step: a sample can fall in it by the steps it takes.
     counts: bool,
 }
 
@@ -286,6 +289,8 @@ fn counted_by_all(steps: &[(u32, u32)], every: &[u32]) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Volumes {
     by_function: Vec<Volume>,
+    /// The top level's loops are compiled for what they call ([`Volumes::top_rides`]).
+    top_rides: bool,
 }
 
 /// How often a run executes the `steps` at `pc`, which counts
@@ -296,6 +301,25 @@ fn times(record: Option<&Function>, quantum: u64, pc: u32, counted: u32) -> Opti
     let samples = 1u64.checked_shl(u32::from(at.bucket))?;
     let steps = samples.saturating_mul(quantum);
     Some(steps / u64::from(counted.max(1)))
+}
+
+/// How often the most a run's bytecode ran each instruction of a function that the profile has
+/// a place for and that is no `steps`: the lower edge of its bucket.
+///
+/// - **A call that went into machine code.** `for i in 0..n { step() }` counts two steps a turn
+///   and `step` a hundred. So the loop has hardly a sample, and was left to the VM, which went
+///   into `step` and came out of it in each turn, for ten times what the call costs otherwise.
+/// - **The first instruction of a function that counts no step,** where builtins called it.
+fn ran_at(code: &[Option<DecodedInstr>], record: Option<&Function>) -> Vec<(u32, u64)> {
+    let is_other = |pc: u32| {
+        let d = code.get(pc as usize).and_then(Option::as_ref);
+        d.is_some_and(|d| d.op != Op::STEPS)
+    };
+    let places = record.into_iter().flat_map(|record| &record.loops);
+    let others = places.filter(|place| is_other(place.pc));
+    others
+        .filter_map(|place| Some((place.pc, 1u64.checked_shl(u32::from(place.bucket))?)))
+        .collect()
 }
 
 impl Volumes {
@@ -318,44 +342,112 @@ impl Volumes {
                 volume(&code, &f.callees, record, quantum, func == 0)
             })
             .collect();
-        let mut volumes = Volumes { by_function };
-        volumes.count_by_the_callers(functions, |func| records.contains_key(&func), quantum);
+        let mut volumes = Volumes {
+            by_function,
+            top_rides: false,
+        };
+        let has_run = |func: u32| func == 0 || records.contains_key(&func);
+        // Reading the program for this takes a while.
+        let reach = LazyCell::new(|| Often::reach_of(functions));
+        volumes.count_by_the_callers(&reach, has_run, quantum);
+        volumes.top_rides = volumes.top_rides(&reach, has_run);
         volumes
+    }
+
+    /// Whether the loops of the top level are compiled for what they call, with no sample in any.
+    ///
+    /// A script has its work at the top: `for i in 0..n { advance() }`. That counts two steps a
+    /// turn, and `advance` two hundred. So the loop may have turned 30,000 times with no sample
+    /// that a profile has. Left out, it goes into the machine code of `advance` from the bytecode
+    /// in each turn, until the runs have counted that ([`ran_at`]) and somebody makes another
+    /// build of everything.
+    ///
+    /// Such loops **ride along** where they are small beside what is compiled anyway: a quarter
+    /// of its instructions, or [`RIDES`] where that's more.
+    ///
+    /// - Somebody has to have more calls than the counted ones explain. Each count may be half of
+    ///   what it was. One that calls itself hides how often others do.
+    /// - The loops call nobody who has run and isn't machine code. The VM would make those calls
+    ///   for them, which is dearer than leaving the loops to it.
+    ///
+    /// Nobody believes a number here, and nothing of it is in the script's sum. Functions that
+    /// call what is hot don't ride. In a large program that's half of them, and the first build
+    /// of Havlak took five times as long with all of these.
+    fn top_rides<R: FnOnce() -> Reach>(
+        &self,
+        reach: &LazyCell<Reach, R>,
+        has_run: impl Fn(u32) -> bool,
+    ) -> bool {
+        let Some(top) = self.by_function.first().filter(|top| !top.is_hot(0)) else {
+            return false;
+        };
+        let numbered = || (0u32..).zip(&self.by_function);
+        let pays = |func: u32| self.at(func).is_some_and(|volume| volume.is_hot(func));
+        let theirs = numbered().filter(|(func, _)| pays(*func));
+        let theirs: u64 = theirs.map(|(_, volume)| volume.instrs).sum();
+        if top.in_loops() > (theirs / 4).max(RIDES) {
+            return false;
+        }
+        // Whose calls the counted ones don't explain.
+        let is_open = |func: u32| {
+            let others = numbered().filter(|(caller, _)| *caller != func);
+            let sites = others.flat_map(|(_, volume)| &volume.sites);
+            let its = sites.filter(|(_, callee, _)| *callee == func);
+            let counted: u64 = its.map(|(_, _, times)| times.unwrap_or(0)).sum();
+            let calls = self.at(func).and_then(|volume| volume.calls);
+            pays(func) && calls.is_none_or(|calls| calls > counted.saturating_mul(2))
+        };
+        let named = top.sites.iter().map(|site| (site.0, vec![site.1]));
+        let through = top.through.iter().map(|site| (site.0, Vec::new()));
+        let mut asks = false;
+        for (pc, mut to) in named.chain(through).filter(|(pc, _)| top.is_in_a_loop(*pc)) {
+            if to.is_empty() {
+                to.extend(reach.at(0, pc));
+            }
+            if to.is_empty() || to.iter().any(|callee| has_run(*callee) && !pays(*callee)) {
+                return false;
+            }
+            asks |= to.iter().any(|callee| is_open(*callee));
+        }
+        asks
     }
 
     /// The functions in which no sample fell are called as often as a run comes to the calls
     /// of them. Where one of these may reach several functions, as far as the program says
     /// ([`crate::reach`]), each has its part.
     ///
-    /// - **A function of one expression** counts no step: `pack(self) => self.name`. No
+    /// - **A function of one expression** counts no step: `pack(self) => self.name`. What
+    ///   builtins had of it the profile says ([`ran_at`]), and that is added to this. No
     ///   sample falls in it however often it is called.
     /// - **A short one that is called often** may have had none so far, and a run that asks
-    ///   for its machine code asks early. A sample falls at each step number `quantum`. So it
-    ///   counted about so many at the most, and was called no more often than that makes.
+    ///   for its machine code asks early. It counted about as many steps as may lie between two
+    ///   samples ([`UNSEEN`]) at the most, and was called no more often than that makes.
     ///   Only one that ran is meant, which the profile knows (`has_run`): a call that stands
     ///   behind a condition says nothing of how often that holds.
     ///
     /// Without this the callers became machine code and such a function didn't, and each call
     /// of it was one of the VM's: ten times what a call costs otherwise.
-    fn count_by_the_callers(
+    fn count_by_the_callers<R: FnOnce() -> Reach>(
         &mut self,
-        functions: &[&BcFunction],
+        reach: &LazyCell<Reach, R>,
         has_run: impl Fn(u32) -> bool,
         quantum: u64,
     ) {
+        let unseen = quantum.saturating_mul(UNSEEN);
         let most = |func: u32, v: &Volume| match v.counts {
-            _ if func == 0 || v.instrs == 0 || v.calls.is_some() => None,
+            _ if func == 0 || v.instrs == 0 => None,
             false => Some(u64::MAX),
-            true if has_run(func) => Some(quantum / counted_by_all(&v.steps, &v.every)),
+            true if v.calls.is_some() => None,
+            true if has_run(func) => Some(unseen / counted_by_all(&v.steps, &v.every)),
             true => None,
         };
+        let had: Vec<Option<u64>> = self.by_function.iter().map(|v| v.calls).collect();
         let numbered = (0u32..).zip(&self.by_function);
         let bare = numbered.filter_map(|(func, v)| Some((func, most(func, v)?)));
         let bare: BTreeMap<u32, u64> = bare.collect();
         if bare.is_empty() {
             return;
         }
-        let reach = Often::reach_of(functions);
         // One may call another: each round goes a call deeper.
         for _ in 0..splice::DEEP {
             let mut calls: BTreeMap<u32, u64> = BTreeMap::new();
@@ -376,11 +468,15 @@ impl Volumes {
                 }
             }
             let mut is_settled = true;
-            for (func, volume) in (0u32..).zip(&mut self.by_function) {
+            for ((func, volume), had) in (0u32..).zip(&mut self.by_function).zip(&had) {
                 let Some(most) = bare.get(&func) else {
                     continue;
                 };
                 let calls = calls.get(&func).map(|calls| *calls.min(most));
+                let calls = match (calls, had) {
+                    (Some(calls), Some(had)) => Some(calls.saturating_add(*had)),
+                    (calls, had) => calls.or(*had),
+                };
                 if volume.calls == calls {
                     continue;
                 }
@@ -510,6 +606,30 @@ impl Volumes {
 }
 
 impl Volume {
+    /// It is hot, as far as somebody can say so: function `func` is called often, or a loop of it
+    /// turns often.
+    fn is_hot(&self, func: u32) -> bool {
+        let calls = self.calls.filter(|_| func != 0);
+        let turns = self.spans.iter().filter_map(|span| span.turns);
+        turns.chain(calls).any(|times| times >= HOT)
+    }
+
+    fn is_in_a_loop(&self, pc: u32) -> bool {
+        let mut spans = self.spans.iter();
+        spans.any(|span| (span.start..span.end).contains(&pc))
+    }
+
+    /// About so many instructions of it stand in loops.
+    fn in_loops(&self) -> u64 {
+        let (mut all, mut end) = (0, 0);
+        // An outer one comes before those inside it.
+        for span in &self.spans {
+            all += u64::from(span.end.saturating_sub(span.start.max(end)));
+            end = end.max(span.end);
+        }
+        all
+    }
+
     /// Nobody knows how often it is called but by the calls of it: `calls`. Whatever stands
     /// in it runs as often. A loop turns as often in each call as the plan takes one to that
     /// nobody has seen, but no more often than makes a sample either. Where one of its loops
@@ -517,7 +637,7 @@ impl Volume {
     fn called(&mut self, calls: Option<u64>, quantum: u64) {
         let is_unseen = !self.spans.iter().any(Span::is_sampled);
         for span in self.spans.iter_mut().filter(|_| is_unseen) {
-            let most = quantum / counted_by_all(&span.steps, &span.every);
+            let most = quantum.saturating_mul(UNSEEN) / counted_by_all(&span.steps, &span.every);
             let turns = calls.map(|calls| calls.saturating_mul(u64::from(COSTS.turns)).min(most));
             span.turns = turns;
         }
@@ -613,7 +733,16 @@ fn volume(
     }
     let end = code.len() as u32;
     let every = every_turn(&line, &jumps, &ends, 0, end);
-    let (mut calls, greatest) = read(&line, &every);
+    let (mut calls, mut greatest) = read(&line, &every);
+    for (pc, times) in ran_at(code, record) {
+        let around = innermost(&spans, pc).and_then(|at| spans.get_mut(at));
+        let (turns, most) = match around {
+            Some(span) => (&mut span.turns, &mut span.greatest),
+            None => (&mut calls, &mut greatest),
+        };
+        *turns = (*turns).max(Some(times));
+        *most = (*most).max(Some(times));
+    }
     // The top level runs once, whatever a sample says.
     if top {
         calls = Some(1);
@@ -977,7 +1106,9 @@ impl<'a> Rule<'a> {
                 l += lo;
                 bytes = bytes.saturating_add(bo);
             }
-            pays_by_root.insert(func, given(func).unwrap_or_else(|| clears(s, l)));
+            let rings = self.rings.get(&func).map_or(&[][..], Vec::as_slice);
+            let pays = || clears(s, l) || Rule::rides_along(self.volumes, func, rings);
+            pays_by_root.insert(func, given(func).unwrap_or_else(pays));
             whole_of.insert(func, (s, bytes));
         }
         let kept = |func: u32| match pays_by_root.get(&func) {
@@ -1066,11 +1197,28 @@ impl<'a> Rule<'a> {
 
     /// Whether a body of `func` is worth compiling to be weighed, by
     /// its plan's `rings` alone: one that saves nothing clears no
-    /// rule, whatever its size.
+    /// rule, whatever its size. But it may ride along.
     pub(crate) fn worth_weighing(volumes: &Volumes, func: u32, rings: &[Ring]) -> bool {
-        volumes.body_saves(func, rings) > 0
+        volumes.body_saves(func, rings) > 0 || Rule::rides_along(volumes, func, rings)
+    }
+
+    /// Whether `func` is compiled for what it calls ([`Volumes::top_rides`]): a turn of it is
+    /// quicker as machine code, and nobody knows how many there are.
+    fn rides_along(volumes: &Volumes, func: u32, rings: &[Ring]) -> bool {
+        let gains = |ring: &Ring| ring.weighed.left > ring.weighed.planned;
+        func == 0 && volumes.top_rides && rings.iter().any(gains)
     }
 }
+
+/// So many quanta may lie between two samples of a run. The first few hundred of them are a
+/// quantum apart, and the others stand for eight (cig's `feedback::COUNTS`).
+const UNSEEN: u64 = 8;
+
+/// What happens so often in a run is hot ([`Volume::is_hot`]).
+const HOT: u64 = 1_000;
+
+/// The bytecode instructions that ride along at the least ([`Volumes::top_rides`]).
+const RIDES: u64 = 60;
 
 /// What the entries of `func` reach through calls: every function
 /// with an entry that one of them calls, and what those call. `func`
@@ -1094,11 +1242,13 @@ fn reached(
 
 /// Why a function that does not clear the rule is left out: by what
 /// it saves with what it calls, the bytes of all of that, and whether
-/// a sample can fall in it at all (`counts`).
+/// a step of its own can bring it a sample (`counts`).
 fn why_not(saves: Milli, bytes: u32, counts: bool) -> String {
     let e = FIGURES.error;
     match (saves, bytes) {
-        (0, _) if !counts => "no sample can fall in it: it counts no step of its own".to_string(),
+        (0, _) if !counts => {
+            "it counts no step of its own, and no builtin calls it often".to_string()
+        }
         (0, _) => "the profile has no sample in what would be machine code".to_string(),
         (s, _) if s < 0 => "by the profile it would lose".to_string(),
         _ => format!("it does not save 1.{e:02} times what it carries"),
@@ -1129,7 +1279,7 @@ mod tests {
     const HOT: u32 = 1;
     const COLD: u32 = 2;
     const BOTH: u32 = 3;
-    /// The quantum of a `cig run`.
+    /// The quantum of the profiles here. (That of a `cig run` is an eighth of it.)
     const QUANTUM: u32 = 16_381;
 
     fn lowered() -> cigscript::lower::Lowered {
@@ -1245,6 +1395,184 @@ mod tests {
         assert!(bare.iter().all(|func| v.calls(*func).is_none()));
     }
 
+    /// The bytecode calls machine code in a loop that no sample fell in, and the profile says how
+    /// often: so often the loop turned, and it is machine code beside the function that it calls.
+    /// Where the call stands in a function's own line, so often that function was called, and
+    /// whoever calls it is asked no more.
+    #[test]
+    fn a_call_that_went_into_machine_code_says_how_often_its_loop_turned() {
+        let script =
+            "pull work(xs, n) {\n  roll t = 0\n  for i in 0..n { t += xs[i % 3] }\n  snuff t\n}\n\
+            pull twice(xs) {\n  stick t = work(xs, 100)\n  snuff t + work(xs, 100)\n}\n\
+            roll s = 0\nfor i in 0..20000 { s += work([1, 2, 3], 200) }\n\
+            for i in 0..9 { s += twice([1, 2, 3]) }\nexhale s\n";
+        let lowered = lowered_of(script);
+        let module = module(&lowered);
+        let functions = crate::body::functions(&module);
+        let named = |name: &str| functions.iter().position(|f| f.name == name);
+        let named = |name: &str| named(name).expect("the function") as u32;
+        let (work, twice) = (named("work"), named("twice"));
+        let ((start, end), _) = head(&module, 0, 0);
+        let (second, _) = head(&module, 0, 1);
+        let (_, in_work) = head(&module, work, 0);
+        let none = Volumes::of(&functions, &profile(&lowered, QUANTUM, &[]));
+        let call = |func: u32, at: usize| none.by_function[func as usize].sites[at].0;
+        // The callee was sampled in its loop alone, so nobody can say how often it was called.
+        let sampled = |more: &[(u32, u32, u8)]| {
+            let mut p = profile(&lowered, QUANTUM, &[(work, in_work, 6)]);
+            for (func, pc, bucket) in more {
+                let mut f = Function::new(*func, Bucket::Reached);
+                f.loops.push(Loop {
+                    pc: *pc,
+                    bucket: *bucket,
+                });
+                p.functions.push(f);
+            }
+            p.functions.sort_by_key(|f| f.index);
+            p
+        };
+        let v = Volumes::of(&functions, &sampled(&[]));
+        assert_eq!((v.calls(work), v.turns(0, start, end)), (None, None));
+        let p = sampled(&[(0, call(0, 0), 14)]);
+        let v = Volumes::of(&functions, &p);
+        assert_eq!(v.turns(0, start, end), Some(1 << 14));
+        assert_eq!(v.turns(0, second.0, second.1), None, "it has no such call");
+        assert_eq!(v.calls(0), Some(1), "the top level runs once");
+        assert_eq!(v.calls_at(work, |_, _| true), 1 << 14);
+        let v = Volumes::of(&functions, &sampled(&[(twice, call(twice, 1), 13)]));
+        assert_eq!(v.calls(twice), Some(1 << 13));
+        assert_eq!(v.turns(0, start, end), None);
+        // (Without the count it would ride along with what it calls.)
+        for (p, is_kept) in [(p, true), (sampled(&[]), true)] {
+            let made = crate::script_section_auto(&lowered, Arch::X86_64, Mode::SHIPS, &p);
+            let (_, judged) = made.expect("made");
+            let kept = kept(&judged);
+            assert!(kept.contains(&work), "{judged:?}");
+            assert_eq!(kept.contains(&0), is_kept, "{judged:?}");
+        }
+    }
+
+    /// A loop at the top has no sample and calls what is hot, so nobody can say how often it
+    /// turned. It's machine code with that from the first build on, if it's small and calls nobody
+    /// who ran and isn't machine code. What nobody knows is no saving of the script's.
+    #[test]
+    fn a_small_loop_at_the_top_rides_along_with_what_it_calls() {
+        let script = |beside: &str, lines: usize| {
+            let more = "  s += i % 7\n".repeat(lines);
+            format!(
+                "pull work(xs, n) {{\n  roll t = 0\n  for i in 0..n {{ t += xs[i % 3] }}\n  snuff t\n}}\n\
+                 pull tiny(xs, i) {{\n  if i % 2 == 0 {{ snuff xs[1] }}\n  snuff xs[0]\n}}\n\
+                 stick xs = [1, 2, 3]\nroll s = 0\n\
+                 for i in 0..9000 {{\n  s += work(xs, 200) + {beside}\n{more}}}\n\
+                 exhale s + tiny(xs, 1)\n"
+            )
+        };
+        let judge = |text: &str, ran: &[&str], bucket: u8| {
+            let lowered = lowered_of(text);
+            let module = module(&lowered);
+            let functions = crate::body::functions(&module);
+            let index = |name: &str| functions.iter().position(|f| f.name == name);
+            let index = |name: &str| index(name).expect("the function") as u32;
+            let (_, in_work) = head(&module, index("work"), 0);
+            let mut p = profile(&lowered, QUANTUM, &[(index("work"), in_work, bucket)]);
+            let ran = ran
+                .iter()
+                .map(|name| Function::new(index(name), Bucket::Reached));
+            p.functions.extend(ran);
+            p.functions.sort_by_key(|f| f.index);
+            let made = crate::script_section_auto(&lowered, Arch::X86_64, Mode::SHIPS, &p);
+            let (_, judged) = made.expect("made");
+            (
+                kept(&judged).into_iter().collect::<Vec<u32>>(),
+                judged.saves,
+            )
+        };
+        let (plain, calls) = (script("i % 2", 0), script("tiny(xs, i)", 0));
+        let (kept, saves) = judge(&plain, &["tiny"], 6);
+        assert_eq!(kept, [0, 1]);
+        // `tiny` would be the VM's to call. If it has never run, no call of it is.
+        assert_eq!(judge(&calls, &["tiny"], 6), (vec![1], saves));
+        assert_eq!(judge(&calls, &[], 6).0, [0, 1]);
+        // A loop of thirty lines is no trifle beside `work`.
+        assert_eq!(judge(&script("i % 2", 30), &["tiny"], 6).0, [1]);
+        // It pays for nothing: where what is hot doesn't, nobody is compiled.
+        assert_eq!(judge(&plain, &["tiny"], 0).0, [0u32; 0]);
+    }
+
+    /// The loop at the top is asked for by whom the counted calls don't explain. One that calls
+    /// itself hides how often others do.
+    #[test]
+    fn a_loop_at_the_top_rides_for_calls_that_nobody_explains() {
+        let script =
+            "pull down(n) {\n  if n == 0 { snuff 0 }\n  snuff 1 + down(n - 1) + down(n - 1)\n}\n\
+            pull work(xs) {\n  if xs[0] == 0 { snuff 1 }\n  snuff xs[1]\n}\n\
+            pull calls(xs, n) {\n  roll t = 0\n  for i in 0..n { t += work(xs) }\n  snuff t\n}\n\
+            stick xs = [1, 2, 3]\nroll s = calls(xs, 1000000)\n";
+        let rides = |top: &str, sampled: &[(&str, bool, u8)]| {
+            let lowered = lowered_of(&format!("{script}{top}\nexhale s\n"));
+            let module = module(&lowered);
+            let functions = crate::body::functions(&module);
+            let index = |name: &str| functions.iter().position(|f| f.name == name);
+            let index = |name: &str| index(name).expect("the function") as u32;
+            let none = Volumes::of(&functions, &profile(&lowered, QUANTUM, &[]));
+            let at = |name: &str, in_a_loop: bool| match in_a_loop {
+                true => head(&module, index(name), 0).1,
+                false => none.by_function[index(name) as usize].every[0],
+            };
+            let sampled = sampled.iter();
+            let sampled = sampled.map(|(name, loops, n)| (index(name), at(name, *loops), *n));
+            let p = profile(&lowered, QUANTUM, &sampled.collect::<Vec<_>>());
+            Volumes::of(&functions, &p).top_rides
+        };
+        let down = "for i in 0..90 { s += down(9) }";
+        assert!(rides(down, &[("down", false, 5)]));
+        // As many calls of `work` as `calls` makes of it are explained, and twice as many could be.
+        let work = "for i in 0..90 { s += work(xs) }";
+        assert!(!rides(work, &[("calls", true, 6), ("work", false, 6)]));
+        assert!(rides(work, &[("calls", true, 6), ("work", false, 9)]));
+        assert!(rides(work, &[("work", false, 6)]));
+        // Nothing hot is called, or no loop does it.
+        assert!(!rides("for i in 0..90 { s += i }", &[("work", false, 6)]));
+        assert!(!rides("s += work(xs)", &[("work", false, 6)]));
+    }
+
+    /// A function of one expression that a builtin calls has how often in the profile, at its
+    /// first instruction. What the script calls itself comes to that.
+    #[test]
+    fn what_a_builtin_calls_is_called_as_often_as_the_profile_has_it() {
+        let script = "stick KEY = {of: pack(p) => [p.city, -p.age, p.name]}\n\
+            pull work(people, n) {\n  roll t = 0\n  for i in 0..n {\n    \
+            t += KEY.of(people[0]).len()\n  }\n  snuff t\n}\n\
+            stick people = [{city: \"a\", age: 1, name: \"b\"}]\n\
+            exhale people.sort_by(KEY.of).len() + work(people, 100000)\n";
+        let lowered = lowered_of(script);
+        let module = module(&lowered);
+        let functions = crate::body::functions(&module);
+        let work = functions.iter().position(|f| f.name == "work");
+        let work = work.expect("the function with the loop") as u32;
+        let ((start, end), pc) = head(&module, work, 0);
+        let v = Volumes::of(&functions, &profile(&lowered, QUANTUM, &[(work, pc, 2)]));
+        let turns = v.turns(work, start, end).expect("the loop turns");
+        let key = (1..functions.len() as u32).find(|func| !v.counts(*func));
+        let key = key.expect("the function of one expression");
+        assert_eq!(v.calls(key), Some(turns));
+        let by_builtins = |bucket: u8, more: &[(u32, u32, u8)]| {
+            let all: Vec<_> = more.iter().copied().chain([(key, 0, bucket)]).collect();
+            profile(&lowered, QUANTUM, &all)
+        };
+        let v = Volumes::of(&functions, &by_builtins(17, &[]));
+        assert_eq!(v.calls(key), Some(1 << 17));
+        let v = Volumes::of(&functions, &by_builtins(17, &[(work, pc, 2)]));
+        assert_eq!(v.calls(key), Some((1 << 17) + turns));
+        // It pays if that is often enough.
+        for (bucket, is_kept) in [(19, true), (4, false)] {
+            let p = by_builtins(bucket, &[]);
+            let made = crate::script_section_auto(&lowered, Arch::X86_64, Mode::SHIPS, &p);
+            let (_, judged) = made.expect("made");
+            assert_eq!(kept(&judged).contains(&key), is_kept, "{judged:?}");
+        }
+    }
+
     /// No sample may have fallen yet in a short function that a hot loop calls. The loop says
     /// how often that was. Had it been more than what makes a sample, one would have fallen. A
     /// function that the profile doesn't know has never run, though a loop has a call of it.
@@ -1279,7 +1607,7 @@ mod tests {
         let v = Volumes::of(&functions, &sampled(0, &[]));
         let of = &v.by_function[is_end as usize];
         let steps = counted_by_all(&of.steps, &of.every);
-        let most = u64::from(QUANTUM) / steps;
+        let most = UNSEEN * u64::from(QUANTUM) / steps;
         let (turns, is_called, is_not) = calls(7, &[is_end]);
         assert!(turns > most, "{turns} turns");
         assert_eq!((is_called, is_not), (Some(most), None));
@@ -1292,7 +1620,7 @@ mod tests {
         let ((start, end), _) = head(&module, sums, 0);
         let v = Volumes::of(&functions, &sampled(7, &[sums]));
         let span = &v.by_function[sums as usize].spans[0];
-        let most = u64::from(QUANTUM) / counted_by_all(&span.steps, &span.every);
+        let most = UNSEEN * u64::from(QUANTUM) / counted_by_all(&span.steps, &span.every);
         assert!(v.calls(sums).is_some_and(|calls| calls > most / 20));
         assert_eq!(v.turns(sums, start, end), Some(most));
         // So it is machine code like its caller, and what has never run is not.
@@ -1773,7 +2101,7 @@ mod tests {
         let said = why_not(0, 100, false);
         assert_eq!(
             said,
-            "no sample can fall in it: it counts no step of its own"
+            "it counts no step of its own, and no builtin calls it often"
         );
         let said = why_not(0, 100, true);
         assert_eq!(
