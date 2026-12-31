@@ -135,7 +135,7 @@ impl<'a> Records<'a> {
                 continue;
             };
             let marks = Marks::of(function);
-            if marks.lost != 0 || !marks.closed.is_empty() {
+            if marks.has_lost() {
                 continue;
             }
             let at = |pc: u32| cigscript::cig_bytecode::decode(&f.instrs, pc).ok();

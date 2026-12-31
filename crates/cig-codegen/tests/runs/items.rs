@@ -12,9 +12,14 @@ const MODES: [Mode; 2] = [Mode::Walked, Mode::WalkedAudited];
 /// two registers, `s` in `R3`, `k` in `R7`, the row in `R8` and `i` in `R10`. Behind the first
 /// line `a` is known to be a list.
 fn sums(i: i16, work: &[Instr]) -> Module {
+    sums_by(Instr::asbx(Op::LOADINT, 10, i), work)
+}
+
+/// The same with whatever `index` leaves in `R10`.
+fn sums_by(index: Instr, work: &[Instr]) -> Module {
     let far = work.len() as i16 + 5;
     let first = [
-        Instr::asbx(Op::LOADINT, 10, i),
+        index,
         Instr::asbx(Op::LOADINT, 3, 0),
         Instr::asbx(Op::LOADINT, 4, 0),
         Instr::abc(Op::MOV, 5, 1, 0),
@@ -80,6 +85,45 @@ fn what_every_turn_reads_is_read_in_front_of_the_loop() {
             super::called::was_left_alone(&host, &said);
             drop(frame);
             assert_eq!(holders(&a), 1, "{said}");
+        }
+    }
+}
+
+/// An index that counts from the end is worked out in front of the loop as well, whether the program
+/// says it or whoever calls. If the list has no such item the turn has an error: the body leaves for
+/// that, and the runtime doesn't count it as a guess that failed.
+#[test]
+fn an_index_from_the_end_is_found_in_front_of_the_loop() {
+    // `i` is the function's third argument, and was an int whenever somebody looked.
+    let given = sums_by(Instr::abc(Op::MOV, 10, 2, 0), &[]);
+    let seen = profile_of(0, vec![(HEAD + 1, operands(TagSet::LIST, TagSet::INT))]);
+    for mode in MODES {
+        for (i, stop, sum) in [
+            (-3, HEAD, "0"),
+            (-2, END, "6"),
+            (-1, END, "15"),
+            (0, END, "6"),
+            (1, END, "15"),
+            (2, HEAD, "0"),
+            (i64::MIN, HEAD, "0"),
+            (i64::MAX, HEAD, "0"),
+        ] {
+            let mut all = vec![load_from(&given, Rule::Every, mode, Some(&seen))];
+            all.extend(i16::try_from(i).map(|i| load(&sums(i, &[]), Rule::Every, mode)));
+            for (code, rows) in &all {
+                let said = format!("{mode:?} {i}");
+                let a = grid();
+                let mut frame = vec![Value::Null; 11];
+                (frame[0], frame[1], frame[2]) = (a.clone(), Value::Int(3), Value::Int(i));
+                let mut host = Recording::default();
+                let (is, ctx) = enter(code, rows, 0, &mut frame, 100, &mut host);
+                let ran = (is, frame[3].repr());
+                assert_eq!(ran, (Stop::At(stop), sum.into()), "{said}");
+                assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{said}");
+                super::called::was_left_alone(&host, &said);
+                drop(frame);
+                assert_eq!(holders(&a), 1, "{said}");
+            }
         }
     }
 }
