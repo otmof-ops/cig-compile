@@ -238,7 +238,9 @@ impl Walk<'_> {
             Operand::Reg(_) => None,
         };
         let names: Vec<u32> = pairs.iter().filter_map(name).collect();
-        if pairs.is_empty() || pairs.len() > MOST || names.len() != pairs.len() {
+        // (Its first map had no shape once, for which the body left behind it. Then none has.)
+        let has_none = self.g.sites.is_left(next);
+        if pairs.is_empty() || pairs.len() > MOST || names.len() != pairs.len() || has_none {
             return self.by_the_runtime(b, d);
         }
         let of: Vec<Operand> = pairs.iter().map(|[_, value]| *value).collect();
@@ -584,7 +586,7 @@ impl Walk<'_> {
             let shape = b.ins().ireduce(types::I32, shape);
             wrong.push(b.ins().icmp(IntCC::NotEqual, said, shape));
         } else {
-            let room = word(b, LIST_ROOM);
+            let room = b.ins().uload32(block, LIST_ROOM);
             wrong.push(b.ins().icmp_imm_s(IntCC::UnsignedLessThan, room, n as i64));
         }
         for wrong in wrong {

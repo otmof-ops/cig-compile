@@ -322,7 +322,7 @@ fn reads_and_writes_match_the_opcode_table() {
     // R(2) is written and never read.
     assert_eq!(reads(&d, &f), vec![3]);
     let w = writes(&d);
-    assert_eq!(w.regs, vec![(2, Ty::Any)]);
+    assert_eq!(w.regs[..], [(2, Ty::Any)]);
     // No row: everything above the result is undefined.
     assert_eq!(w.above, Some(3));
 }

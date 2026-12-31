@@ -121,6 +121,8 @@ pub(super) enum By {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Reg {
     pub(super) what: What,
+    /// The value as it was before somebody saw that it's null.
+    pub(super) null_of: Option<What>,
     /// Its place in the frame has this value, and holds it if it owns memory.
     /// Where it has not, the value is lent.
     pub(super) stored: bool,
@@ -261,6 +263,7 @@ impl Reg {
     pub(super) const fn found(likely: Kinds) -> Reg {
         Reg {
             what: What::Unseen,
+            null_of: None,
             stored: true,
             owns: true,
             likely,
@@ -275,6 +278,7 @@ impl Reg {
 
     pub(super) const NULL: Reg = Reg {
         what: What::Null,
+        null_of: None,
         stored: false,
         owns: false,
         likely: Kinds::NULL,
@@ -290,6 +294,7 @@ impl Reg {
     /// each such register where a block begins, and with all above a call that is made.
     pub(super) const DEAD: Reg = Reg {
         what: What::Dead,
+        null_of: None,
         stored: true,
         owns: false,
         likely: Kinds::ANY,
@@ -432,6 +437,17 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// What was reckoned of ints since ways came together.
     pub(super) sums: Vec<Sum>,
+    /// Values that lie in one place more than they have holders for: one was stored somewhere, and
+    /// the place where it lay gets something else in a moment. That one's holder is the new one's
+    /// then ([`Walk::moves_in`]).
+    pub(super) unheld: Vec<What>,
+    /// The registers that have a holder of their value in their own place, as far as anybody is
+    /// told, though it isn't written there yet: nothing that owns memory lies there.
+    pub(super) unwritten: Vec<u32>,
+    /// Indexes that name an item for certain, each with how many of them there are.
+    pub(super) inside: Vec<(Value, Value)>,
+    /// In a loop that counts: where its index stops ([`Most`]).
+    pub(super) most: Option<Least>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     /// The body has left by now, whatever a run brings: a register is of another kind than
@@ -492,6 +508,10 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
+            unheld: self.unheld.clone(),
+            unwritten: self.unwritten.clone(),
+            inside: Vec::new(),
+            most: None,
             ahead: self.ahead,
             is_over: self.is_over,
             called: self.called,
@@ -565,6 +585,7 @@ pub(super) enum Kept {
 }
 
 /// What is known of a list or a map that a register holds all through a loop.
+#[derive(Clone, Copy)]
 pub(super) struct Asked {
     pub(super) r: u32,
     pub(super) is: u8,
@@ -575,14 +596,17 @@ pub(super) struct Asked {
 }
 
 /// Which map a head knows a field of: the one in a register, or an item that it knows, by its
-/// number in [`Head::ahead`].
+/// number in [`Head::ahead`]. And which list it knows the length of: one of those, or one that
+/// lies in a field, by that one's number in [`Head::known`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Whose {
     Reg(u32),
     Item(usize),
+    Field(usize),
 }
 
 /// A field that is known all through a loop, or that every way to a block knows of its own map.
+#[derive(Clone, Copy)]
 pub(super) struct Known {
     pub(super) of: Whose,
     pub(super) name: u32,
@@ -593,6 +617,8 @@ pub(super) struct Known {
     pub(super) or_none: bool,
     pub(super) holds: Holds,
     pub(super) value: Option<Variable>,
+    /// Where its items lie and how many there are, of a list that it holds.
+    pub(super) into: Option<(Variable, Variable)>,
 }
 
 /// An item that every turn of a loop reads, of the list in one register and by the index in
@@ -611,6 +637,37 @@ pub(super) struct Ahead {
     /// Where the list has no such item the second version goes on: the item is read right behind
     /// the head, whoever comes there, and no run says that it's always one of the list's.
     pub(super) or_second: bool,
+    /// Where the list has no such item the body leaves, and the runtime counts that.
+    pub(super) counts: bool,
+}
+
+/// Where a loop that counts stops: at its limit, or at the length of a list that every turn reads
+/// at its index, if one of those is less. So no turn asks whether there's such an item. If it
+/// stops in front of its limit, the turn that has none is the VM's.
+///
+/// The loop's head has one, and so has the end of a turn whose ways don't all know the lists.
+pub(super) struct Most {
+    /// The loop's first pc.
+    pub(super) pc: u32,
+    /// Its first register: its index, and behind that its limit.
+    pub(super) a: u32,
+    pub(super) var: Variable,
+    /// The lists: those in registers, and items and fields that the head knows.
+    pub(super) of: Vec<Whose>,
+    /// And the lengths of others, which all the ways know as one value.
+    pub(super) same: Vec<Value>,
+    /// Whether a turn begins here. Its index is inside of the lists then.
+    pub(super) begins: bool,
+}
+
+/// The least of a limit and of some lengths, as [`Most`] says. It's the least of just those: of a
+/// list that has another length by now it says nothing.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Least {
+    /// The loop's first pc.
+    pub(super) pc: u32,
+    pub(super) is: Value,
+    pub(super) lens: Vec<Value>,
 }
 
 /// The start of a block that several ways lead to.
@@ -628,6 +685,11 @@ pub(super) struct Head {
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,
+    /// As [`Picture::inside`] and [`Picture::most`].
+    pub(super) inside: Vec<(Value, Value)>,
+    pub(super) stops: Option<Least>,
+    /// Of a loop that counts, or of the end of its turn.
+    pub(super) most: Option<Most>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
     pub(super) ahead: Vec<Ahead>,
@@ -640,6 +702,12 @@ pub(super) struct Head {
     /// The registers whose places the head takes for empty ones though a turn may leave
     /// something there, each way in having emptied them.
     pub(super) empty: BTreeSet<u32>,
+    /// Values that a register has on every way, though not each way asked what it is, and the
+    /// register. Where a field or an item is known to hold one of them, it holds what the
+    /// register's variable has.
+    pub(super) shared: Vec<(What, u32)>,
+    /// As [`Picture::unwritten`], if it's so on every way.
+    pub(super) unwritten: Vec<u32>,
     /// As [`Picture::called`].
     pub(super) called: bool,
 }

@@ -488,12 +488,17 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            inside: Vec::new(),
+            stops: None,
+            most: None,
             asked: Vec::new(),
             known: Vec::new(),
             ahead: Vec::new(),
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
+            shared: Vec::new(),
+            unwritten: Vec::new(),
             called: false,
         };
         b.switch_to_block(head.block);
