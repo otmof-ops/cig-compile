@@ -1197,8 +1197,13 @@ fn suite() {
         println!("differential: every second case, {} of them", jobs.len());
     }
     // The floors below are for a run that nothing was left out of. (What `DIFF_WITHOUT` leaves to
-    // another job is not so much that one of them would miss it.)
-    let has_all = filter.is_empty() && half.is_none();
+    // another job is not so much that one of them would miss it.) Half of the cases have to come
+    // to two fifths of each: they're dealt out one by one, and few kinds come out even.
+    let has_all = filter.is_empty();
+    let of_these = |floor: usize| match half {
+        Some(_) => floor * 2 / 5,
+        None => floor,
+    };
     let started = Instant::now();
     let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
     // A command stopped at the limit differs from everything it is
@@ -1326,6 +1331,7 @@ fn suite() {
                 "then ran with their native code and without it, to be timed both ways",
             ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "scripts_left_alone_really_warmed_themselves: {count} of the {} programs of bench/compute {did}, and the floor is {floor} (tests/differential.toml)",
@@ -1352,6 +1358,7 @@ fn suite() {
                 "ran a typed entry in a warmed run",
             ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "warmed_runs_really_ran_native_code: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
@@ -1391,6 +1398,7 @@ fn suite() {
                 "had a run whose machine code was all off for a while",
             ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "native_code_that_came_was_really_entered: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
@@ -1463,6 +1471,7 @@ fn suite() {
                 "had a build with part of what the plan compiles left out and part kept",
             ),
         ] {
+            let floor = of_these(floor);
             if from_profiles.contains(&side) && count < floor {
                 tally.failed.push(format!(
                     "builds_from_a_profile_really_compiled_guesses: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"

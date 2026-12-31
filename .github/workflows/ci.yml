@@ -91,9 +91,10 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), and on the Linux ones `checks`, `cigar` and three in two halves each
-          # (`walk`, `placed`, `objects`), `counted` in two halves and `fenced` on ubuntu-latest
-          # alone, and one (`all`) on macos-latest, so that a run starts five macOS jobs and no more.
+          # `warmed-random`), and on the Linux ones `checks`, `cigar` and four in two halves each
+          # (`scripts`, `walk`, `placed`, `objects`), `counted` in two halves and `fenced` on
+          # ubuntu-latest alone, and one (`all`) on macos-latest, so that a run starts five macOS
+          # jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -101,8 +102,8 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "generated", "typed", "calls", "cigar")}),
-                   ({os: ., part: ("walk", "placed", "objects"), half: ("even", "odd")}),
+                   ({os: ., part: ("generated", "typed", "calls", "cigar")}),
+                   ({os: ., part: ("scripts", "walk", "placed", "objects"), half: ("even", "odd")}),
                    (select(. == "ubuntu-latest") | ({os: ., part: "counted", half: ("even", "odd")}), {os: ., part: "fenced"})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
@@ -177,9 +178,10 @@ jobs:
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
   #              `cargo test --workspace` are in its `build` job.
-  # **In halves** (`matrix.half`, the suite's `DIFF_HALF`): `walk`, `placed`, `objects` and
-  # `counted` each took 50 minutes or were ended at 60 on ubuntu-latest, whose four processors are
-  # two with two threads each. Every second case is in the one leg and the others are in the other.
+  # **In halves** (`matrix.half`, the suite's `DIFF_HALF`): Linux's `scripts`, `walk`, `placed`,
+  # `objects` and `counted` each took 50 minutes or were ended at 60 on ubuntu-latest, whose four
+  # processors are two with two threads each. Every second case is in the one leg and the others
+  # are in the other. A half has its share of the suite's floors.
   # The two Linux systems compare the most by far: native code loads there, so each stage c
   # program is built again from the profiles below, some twenty minutes a leg on a runner.
   # Between them the legs run every case: `scripts` sets no seed and no filter, so it runs all
@@ -338,7 +340,7 @@ jobs:
           CIGARSCRIPT_SRC="$PWD/cigarscript-src" cargo test --release --locked --test cigar_corpus -- --nocapture
       # Whole programs, so optimized; `scripts` builds the compiler so for the suite below.
       - name: the steps that machine code counts
-        if: matrix.part == 'scripts' && runner.os == 'Linux'
+        if: matrix.part == 'scripts' && runner.os == 'Linux' && matrix.half == 'even'
         run: CIGSCRIPT_SRC="$PWD/cigscript-src" cargo test --release --locked --test steps -- --nocapture
       - name: the differential suite (#7)
         if: matrix.part != 'checks' && matrix.part != 'cigar' && matrix.part != 'fenced'
