@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 //! What machine code changes where it lies: a text that only its variable holds is made longer
-//! there, and a list's last item is taken out. The runtime makes a text longer that somebody
-//! else holds too, or whose block has no room, and needs no frame for that.
+//! there, a list gets an item, and a list's last item is taken out. The runtime makes a text
+//! longer that somebody else holds too, or whose block has no room, and gives a list room. It
+//! needs no frame for either.
 
 use super::*;
 use cig_native::text::Text;
@@ -318,4 +319,94 @@ fn the_last_item_goes_with_the_holder_that_it_had() {
         assert_eq!((stop, frame[1].repr()), (Stop::At(2), "null".to_string()));
         assert_eq!((list.repr(), holders(&list)), ("[]".to_string(), 2));
     }
+}
+
+/// `fn(xs, v) { xs.push(v); xs.push(v); return len(xs) }`, and the list stays in R0.
+fn pushes() -> Module {
+    let push = || {
+        [
+            Instr::abc(Op::MOV, 2, 0, 0),
+            Instr::abc(Op::MOV, 3, 1, 0),
+            Instr::abc(Op::CALLM, 2, 0, 1),
+        ]
+    };
+    let mut code = vec![steps(0, 1)];
+    code.extend(push());
+    code.extend(push());
+    code.push(Instr::abc(Op::RET, 0, 0, 0));
+    let mut f = function(4, 2, code);
+    f.constants = vec![Constant::Str("push".into())];
+    module(f)
+}
+
+/// A list without room gets some, once, and the item goes to where the items lie then. The body
+/// puts it there: nothing else is asked of the runtime, and no register goes to the frame for it.
+#[test]
+fn a_list_gets_an_item_whether_there_is_room_or_not() {
+    let m = pushes();
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        for n in [0usize, 1, 2, 3, 4, 5, 8, 100] {
+            for spare in [0usize, 1, 2, 7] {
+                for v in [
+                    Value::Int(-1),
+                    Value::float(0.5),
+                    Value::str("a text"),
+                    Value::list(vec![Value::Int(7)]),
+                ] {
+                    let mut items = cigscript::held::New::with_room(n + spare);
+                    (0..n).for_each(|i| items.push(Value::str(format!("item {i}"))));
+                    let room = items.capacity();
+                    let xs = Value::List(items.into());
+                    let said = format!("{mode:?}, {n} items, room for {room}, {}", v.repr());
+                    let was = elements(&xs);
+                    let held = holders_of(&v);
+                    let mut frame = vec![xs.clone(), v.clone(), Value::Null, Value::Null];
+                    let mut host = Recording::default();
+                    ROOM_MADE.set(0);
+                    let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                    assert_eq!(stop, Stop::At(7), "{said}");
+                    assert!(
+                        host.quick_calls.is_empty()
+                            && host.push_calls.is_empty()
+                            && host.run_calls.is_empty()
+                            && host.again_calls.is_empty(),
+                        "{said}"
+                    );
+                    // There's room for four at the least, or for as many again.
+                    let asked = match room - n {
+                        0 | 1 => 1,
+                        _ => 0,
+                    };
+                    assert_eq!(ROOM_MADE.get(), asked, "{said}");
+                    let now = elements(&xs);
+                    assert_eq!(now[..n], was[..], "{said}");
+                    assert_eq!(now[n..], [v.repr(), v.repr()], "{said}");
+                    // The two items hold it, and nobody else does more than before.
+                    drop(frame);
+                    if let Some(held) = held {
+                        assert_eq!(holders_of(&v), Some(held + 2), "{said}");
+                    }
+                    drop(xs);
+                    assert_eq!(holders_of(&v), held, "{said}");
+                }
+            }
+        }
+        // The list itself is an item like any other.
+        let xs = Value::list(vec![Value::Int(1)]);
+        let mut frame = vec![xs.clone(), xs.clone(), Value::Null, Value::Null];
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut Recording::default());
+        assert_eq!(stop, Stop::At(7), "{mode:?}");
+        drop(frame);
+        assert_eq!(holders_of(&xs), Some(3), "{mode:?}");
+        let Value::List(list) = &xs else { panic!() };
+        assert_eq!(list.borrow().len(), 3);
+        list.borrow_mut().clear();
+        assert_eq!(holders_of(&xs), Some(1), "{mode:?}");
+    }
+}
+
+/// How many holders the block of a value has, if it has one.
+fn holders_of(v: &Value) -> Option<usize> {
+    matches!(v, Value::Str(_) | Value::List(_)).then(|| holders(v))
 }

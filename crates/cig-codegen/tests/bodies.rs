@@ -3071,6 +3071,17 @@ mod runs {
             *value = Value::list(items.into_iter().cycle().take(all).collect());
             true
         }
+        fn make_room(list: &Value) -> u64 {
+            wreck_registers();
+            ROOM_MADE.set(ROOM_MADE.get() + 1);
+            let Value::List(list) = list else {
+                panic!("{} is no list", list.repr());
+            };
+            let mut list = list.borrow_mut();
+            assert_eq!(list.len(), list.capacity(), "there was room");
+            list.reserve(1);
+            list.as_ptr() as usize as u64
+        }
         fn at_key(how: ByKey, map: &Value, key: &Value) -> Lies<Value> {
             wreck_registers();
             LOOKED_FOR.with_borrow_mut(|all| all.push((how, key.repr())));
@@ -3111,6 +3122,8 @@ mod runs {
     thread_local! {
         /// How much room each list was to have that a body asked for, in order.
         static ROOMS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        /// How often a list was given room for one item more.
+        static ROOM_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// How often a body asked what the runtime says of two values.
         static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The keys that bodies asked for, in order, and what for.

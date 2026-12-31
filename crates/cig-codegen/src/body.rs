@@ -271,6 +271,7 @@ const HLP_REPEATED: i32 = cig_native::layout::HELPERS_REPEATED as i32;
 const HLP_COMPARES: i32 = cig_native::layout::HELPERS_COMPARES as i32;
 const HLP_BUILTIN: i32 = cig_native::layout::HELPERS_BUILTIN as i32;
 const HLP_AT_KEY: i32 = cig_native::layout::HELPERS_AT_KEY as i32;
+const HLP_MAKE_ROOM: i32 = cig_native::layout::HELPERS_MAKE_ROOM as i32;
 const CTX_LEFT: i32 = cig_native::layout::CONTEXT_LEFT as i32;
 /// In a field instruction's site cell: the shape, and the distance of the
 /// field's value from the map's first.
@@ -314,6 +315,7 @@ const _: () = {
     assert!(HLP_COMPARES == 168);
     assert!(HLP_BUILTIN == 176);
     assert!(HLP_AT_KEY == 184);
+    assert!(HLP_MAKE_ROOM == 192);
     assert!(CTX_LEFT == 24);
     assert!(CTX_RIGHT == 32);
 };

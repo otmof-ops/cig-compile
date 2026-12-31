@@ -261,6 +261,7 @@ struct Walk<'a> {
     /// Of who calls a builtin: which one, the tags, and the words of up to three values.
     builtin_sig: Sig,
     at_key_sig: Sig,
+    room_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
@@ -394,6 +395,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let (tag, bits) = (types::I32, types::I64);
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
+    let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let goes_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS], &[]);
@@ -447,6 +449,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         compares_sig,
         builtin_sig,
         at_key_sig,
+        room_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
