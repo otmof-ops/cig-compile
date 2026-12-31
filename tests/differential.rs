@@ -249,6 +249,8 @@ mod placed;
 mod profiled;
 #[path = "differential/real_world.rs"]
 mod real_world;
+#[path = "differential/rings.rs"]
+mod rings;
 #[path = "differential/shared.rs"]
 mod shared;
 #[path = "differential/sought.rs"]
@@ -817,6 +819,9 @@ fn main() -> ExitCode {
 }
 
 fn suite() {
+    // A function that the generator refuses is made the older way, and only slower. Here it's an
+    // error, in this process and in the builds that it starts (`CIGCOMPILE_REFUSED`).
+    cig_codegen::refusals_are_errors();
     let Some(src) = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from) else {
         println!("differential: CIGSCRIPT_SRC is not set; skipped (set it to a CigScript checkout of the version cigcompile pins)");
         return;
@@ -857,6 +862,7 @@ fn suite() {
     let late = late::asked().is_some();
     knows_a_run_left_to_warm_itself_that_differs();
     alive::knows_a_value_that_goes_too_late();
+    alive::knows_a_look_at_each_function(&tools.cig);
     alone::knows_a_call_that_is_made_again();
     // Whether scripts are left to warm themselves: where the warmed way
     // runs and this cig starts a compiler by itself on this system.
@@ -1131,6 +1137,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose objects have functions that hold them ([`rings`]):
+    // DIFF_RINGS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_RINGS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::RingsRandom(seed.wrapping_add(k)));
         }
     }
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
@@ -1480,8 +1496,9 @@ fn suite() {
         }
     }
     let on_the_fence = fenced::in_all(tally.passed + tally.failed.len());
-    if let Some((_, Some(wrong))) = &on_the_fence {
-        tally.failed.push(wrong.clone());
+    let counted = alive::summary();
+    for (_, wrong) in on_the_fence.iter().chain(&counted) {
+        tally.failed.extend(wrong.clone());
     }
     let cherry = if warmed == WarmedWay::Out {
         String::new()
@@ -1504,8 +1521,8 @@ fn suite() {
     if let Some((said, _)) = on_the_fence {
         println!("{said}");
     }
-    if let Some(line) = alive::summary() {
-        println!("{line}");
+    if let Some((said, _)) = counted {
+        println!("{said}");
     }
     if left.scripts > 0 {
         println!(
@@ -1777,6 +1794,8 @@ enum Job {
     OutlivesRandom(u64),
     /// `DIFF_GAINING_RANDOM`'s program of this seed.
     GainingRandom(u64),
+    /// `DIFF_RINGS_RANDOM`'s program of this seed.
+    RingsRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -1913,6 +1932,14 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
                 gaining::random_case as MakeCase,
             );
             let stmts = gaining::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::RingsRandom(seed) => {
+            let family = (
+                "program of objects that hold themselves",
+                rings::random_case as MakeCase,
+            );
+            let stmts = rings::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
@@ -2274,6 +2301,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .env("CIG_INTERNAL_TRACKER_DIR", sb.path().join("tracker"))
             .env("CIG_UPDATE_MANIFEST", sb.path().join("no-releases.json"))
             .env("CIGCOMPILE_RUNTIME", &tools.cig)
+            .env("CIGCOMPILE_REFUSED", "error")
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
@@ -2719,6 +2747,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
     }));
     // How many values a run had and left, in a build that counts them.
     let counts = alive::Counts::under(sb.path());
+    let pace = alive::Pace::of(&case.script);
     // The interpreter against itself, once for each mode.
     let mut controlled: Vec<String> = Vec::new();
     let only_budgets = std::env::var("DIFF_BUDGETS").is_ok_and(|v| v == "only");
@@ -2758,7 +2787,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                         }
                     }
                     c.arg("--").args(&step.args);
-                    counts.ask(&mut c);
+                    counts.ask(&mut c, pace);
                     outs.push(match other {
                         Some(Way::Warmed { by, start, .. }) => start(*by, &mut c),
                         Some(Way::Program(at)) if asked(at) => run_asked(&mut c, at),
@@ -2856,7 +2885,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
                 let of_the_bytecode = by_bytecode.iter().flatten().filter(|_| want == "vm");
                 let each = alive.iter().zip(of_the_bytecode);
                 let kept: Vec<String> = each
-                    .filter_map(|(its, bytecode)| alive::wrong(*its, *bytecode))
+                    .filter_map(|(its, bytecode)| alive::wrong(*its, *bytecode, pace))
                     .collect();
                 same &= kept.is_empty();
                 // The .out files are written with Unix paths (CigScript's own
@@ -4595,7 +4624,7 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
 /// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
-/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4619,6 +4648,7 @@ fn generated(case: &Case) -> bool {
         "wrapped-random/",
         "outlives-random/",
         "gaining-random/",
+        "rings-random/",
         "keyed-random/",
         "sought-random/",
         "looped-random/",

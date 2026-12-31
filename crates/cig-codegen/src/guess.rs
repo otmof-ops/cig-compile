@@ -82,7 +82,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use crate::calls::Smalls;
 use crate::flow::{self, Flow};
 use crate::live::{self, Live};
-use crate::marks::{self, Marks};
+use crate::marks::{self, Marks, Met};
 use crate::plan::Told;
 use crate::splice::Place;
 use crate::types::{self as typed, Seeds, Ty};
@@ -94,6 +94,8 @@ pub(crate) struct Records<'a> {
     /// By the function's index: the pcs of the sites that a body takes at their word
     /// ([`Records::of_runs`]).
     sure: BTreeMap<u32, BTreeSet<u32>>,
+    /// Runs made the profile, so there's a next build, which reads what this one loses.
+    is_of_runs: bool,
 }
 
 impl<'a> Records<'a> {
@@ -108,6 +110,7 @@ impl<'a> Records<'a> {
         Records {
             by_index,
             sure: BTreeMap::new(),
+            is_of_runs: false,
         }
     }
 
@@ -125,6 +128,7 @@ impl<'a> Records<'a> {
     ///
     /// A profile of declared types says nothing of what a run met.
     pub(crate) fn of_runs(mut self, functions: &[&BcFunction]) -> Records<'a> {
+        self.is_of_runs = !self.by_index.is_empty();
         let is_one = |set: &TagSet| set.len() == 1;
         for (index, function) in &self.by_index {
             let Some(f) = functions.get(*index as usize) else {
@@ -197,11 +201,25 @@ impl<'a> Records<'a> {
         })
     }
 
+    /// Where machine code of `func` has left, with what the runs met there.
+    fn left(&self, func: u32) -> BTreeMap<u32, Option<Met>> {
+        let Some(of) = self.by_index.get(&func) else {
+            return BTreeMap::new();
+        };
+        let met = |pc: u32| {
+            let mut sites = of.sites.iter().filter(|site| site.pc == pc);
+            sites.find_map(|site| marks::met_at(&site.seen))
+        };
+        of.left.iter().map(|left| (left.pc, met(left.pc))).collect()
+    }
+
     /// The operand sites of function `func`, and what its other
     /// records say of the value each reads.
     pub(crate) fn sites(&self, func: u32) -> Sites {
         let mut sites = Sites {
             sure: self.sure.get(&func).cloned().unwrap_or_default(),
+            left: self.left(func),
+            is_of_runs: self.is_of_runs,
             ..Sites::default()
         };
         let own = self.by_index.get(&func).into_iter();
@@ -246,6 +264,11 @@ pub(crate) struct Sites {
     fields: BTreeMap<u32, bool>,
     /// The pcs of those that a body takes at their word ([`Records::of_runs`]).
     sure: BTreeSet<u32>,
+    /// Where machine code has left, since somebody took something for granted there, and what
+    /// the runs met there by now, if a record says it.
+    left: BTreeMap<u32, Option<Met>>,
+    /// Runs made them, and what this build loses the next one reads.
+    is_of_runs: bool,
 }
 
 impl Sites {
@@ -270,6 +293,29 @@ impl Sites {
     /// Whether runs met one kind of thing at `pc`, so that a body leaves with any other.
     pub(crate) fn is_sure(&self, pc: u32) -> bool {
         self.sure.contains(&pc)
+    }
+
+    /// Whether a body that leaves for something rare is to say so, as at a guess that failed. The
+    /// next build has code for it then, where the mark is. Where there is no next one, since the
+    /// program is compiled once, the loop would only lose its machine code for it.
+    pub(crate) fn has_a_next(&self) -> bool {
+        self.is_of_runs
+    }
+
+    /// Whether machine code has left at `pc`: what was believed there wasn't so.
+    pub(crate) fn is_left(&self, pc: u32) -> bool {
+        self.left.contains_key(&pc)
+    }
+
+    /// Whether a record says what runs met at `pc`: some run has come by.
+    pub(crate) fn has_met(&self, pc: u32) -> bool {
+        self.at(pc).is_some() || self.met_where_left(pc).is_some()
+    }
+
+    /// What the runs met at `pc`, where machine code has left. The build has no guess of it any
+    /// more, and still it says what may come.
+    pub(crate) fn met_where_left(&self, pc: u32) -> Option<Met> {
+        self.left.get(&pc).copied().flatten()
     }
 
     /// Whether a run recorded an operation, a method or a field in the pcs `from..to`.
@@ -305,6 +351,10 @@ impl Sites {
         if of.is_sure(from) {
             self.sure.insert(pc);
         }
+        if let Some(met) = of.left.get(&from) {
+            self.left.insert(pc, *met);
+        }
+        self.is_of_runs |= of.is_of_runs;
     }
 
     /// The same records, less the operand record of every pc `barred`
@@ -623,7 +673,7 @@ pub(crate) fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) 
 /// so the record keeps no web from being held. A `callm.l`'s receiver is
 /// the first operand of its list, and of no register where that is a
 /// constant.
-fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
+pub(crate) fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
     match d.op {
         Op::GETFIELD => Some(d.b_u),
         Op::SETFIELD | Op::CALLM | Op::CALL | Op::TAILCALL => Some(d.a),
@@ -720,9 +770,11 @@ fn arguments<'a>(d: &DecodedInstr, flow: &'a Flow) -> impl Iterator<Item = (u32,
 struct Reaching {
     /// The pcs the rows are of, ascending.
     pcs: Vec<u32>,
-    /// One row a pc, a slot a register: a definition's pc, [`ENTRY`] or
-    /// [`UNSET`].
-    rows: Vec<Vec<u32>>,
+    /// One row a pc, one behind the other, a slot a register: a
+    /// definition's pc, [`ENTRY`] or [`UNSET`].
+    rows: Vec<u32>,
+    /// How many registers there are.
+    regs: usize,
     /// For a definition `(register, pc)` joined with another: the one
     /// it was joined to. A definition that is not here stands for
     /// itself.
@@ -730,6 +782,10 @@ struct Reaching {
 }
 
 impl Reaching {
+    fn row(&self, i: usize) -> &[u32] {
+        &self.rows[i * self.regs..][..self.regs]
+    }
+
     /// The definition that stands for the web of `def` of `reg`.
     fn web(&self, reg: u32, mut def: u32) -> u32 {
         while let Some(up) = self.parent.get(&(reg, def)) {
@@ -742,26 +798,28 @@ impl Reaching {
     /// where no definition reaches.
     fn read(&self, pc: u32, reg: u32) -> Option<u32> {
         let i = self.pcs.binary_search(&pc).ok()?;
-        let def = self.rows.get(i)?.get(reg as usize).copied()?;
+        let def = self.row(i).get(reg as usize).copied()?;
         (def != UNSET).then(|| self.web(reg, def))
     }
 
     fn of(flow: &Flow, code: &[Option<DecodedInstr>], live: &Live) -> Reaching {
-        let regs = flow.reg_count as usize;
+        let (regs, n) = (flow.reg_count as usize, flow.pcs.len());
         let mut this = Reaching {
             pcs: flow.pcs.clone(),
-            rows: vec![vec![UNSET; regs]; flow.pcs.len()],
+            rows: vec![UNSET; regs * n],
+            regs,
             parent: BTreeMap::new(),
         };
-        if let Some(first) = this.rows.first_mut() {
-            first.fill(ENTRY);
+        if n > 0 {
+            this.rows[..regs].fill(ENTRY);
         }
-        // Each slot is set once, so the list empties.
-        let mut work: std::collections::BTreeSet<u32> = flow.pcs.iter().copied().collect();
-        while let Some(pc) = work.pop_first() {
-            let Ok(i) = this.pcs.binary_search(&pc) else {
-                continue;
-            };
+        // Each slot is set once, so there comes a time when nobody waits.
+        let mut waits = vec![true; n];
+        let mut first = 0;
+        let mut out = Vec::with_capacity(regs);
+        while let Some(i) = (first..n).find(|i| waits[*i]) {
+            (waits[i], first) = (false, i);
+            let pc = this.pcs[i];
             let Some(d) = code.get(pc as usize).copied().flatten() else {
                 continue;
             };
@@ -770,7 +828,8 @@ impl Reaching {
                 let Ok(j) = this.pcs.binary_search(&to) else {
                     continue;
                 };
-                let mut out = this.rows[i].clone();
+                out.clear();
+                out.extend_from_slice(this.row(i));
                 for r in typed::written_on(&d, to) {
                     if let Some(slot) = out.get_mut(r as usize) {
                         *slot = pc;
@@ -781,16 +840,24 @@ impl Reaching {
                 if let Some(tail) = above.and_then(|a| out.get_mut(a as usize..)) {
                     tail.fill(pc);
                 }
+                let alive = live.row(to);
+                let is_live = |r: usize| {
+                    let word = alive.and_then(|row| row.get(r / 64));
+                    word.is_none_or(|word| word & (1 << (r % 64)) != 0)
+                };
                 let mut changed = false;
-                for (r, def) in out.into_iter().enumerate() {
+                for (r, def) in out.iter().copied().enumerate() {
                     let reg = r as u32;
-                    if def == UNSET || !live.before(to, reg) {
+                    if def == UNSET || !is_live(r) {
                         continue;
                     }
-                    let held = this.rows[j][r];
+                    let held = this.rows[j * regs + r];
                     if held == UNSET {
-                        this.rows[j][r] = def;
+                        this.rows[j * regs + r] = def;
                         changed = true;
+                        continue;
+                    }
+                    if held == def {
                         continue;
                     }
                     let (a, b) = (this.web(reg, held), this.web(reg, def));
@@ -801,7 +868,8 @@ impl Reaching {
                     }
                 }
                 if changed {
-                    work.insert(to);
+                    waits[j] = true;
+                    first = first.min(j);
                 }
             }
         }
@@ -930,8 +998,8 @@ pub(crate) fn webs(
     }
     // And the pcs each is held across: a row holds a definition only
     // where the register is read again.
-    for (pc, row) in reaching.pcs.iter().zip(&reaching.rows) {
-        for (reg, def) in (0u32..).zip(row) {
+    for (i, pc) in reaching.pcs.iter().enumerate() {
+        for (reg, def) in (0u32..).zip(reaching.row(i)) {
             if *def == UNSET {
                 continue;
             }
@@ -1058,7 +1126,10 @@ pub(crate) fn in_doubt(
 /// from its last.
 struct Reached {
     pcs: Vec<u32>,
-    before: Vec<Vec<bool>>,
+    /// One row a pc, one behind the other, a slot a register.
+    before: Vec<bool>,
+    /// How many registers there are.
+    regs: usize,
 }
 
 impl Reached {
@@ -1067,16 +1138,18 @@ impl Reached {
         let n = flow.pcs.len();
         let mut this = Reached {
             pcs: flow.pcs.clone(),
-            before: vec![vec![true; regs]; n],
+            before: vec![true; regs * n],
+            regs,
         };
         // What each instruction has a record of reading.
-        let mut reads = vec![vec![false; regs]; n];
+        let mut reads = vec![false; regs * n];
         for (i, pc) in flow.pcs.iter().enumerate() {
             let Some(d) = code.get(*pc as usize).copied().flatten() else {
                 continue;
             };
             let mut read = |reg: Option<u32>, set: TagSet| {
-                if let Some(slot) = reg.and_then(|r| reads[i].get_mut(r as usize)) {
+                let its = &mut reads[i * regs..][..regs];
+                if let Some(slot) = reg.and_then(|r| its.get_mut(r as usize)) {
                     *slot |= !set.is_empty();
                 }
             };
@@ -1092,46 +1165,49 @@ impl Reached {
                 read(Some(reg), set);
             }
         }
+        // What is reached behind one way on from an instruction, and before the instruction.
+        let (mut way, mut row) = (Vec::with_capacity(regs), Vec::with_capacity(regs));
         loop {
             let mut changed = false;
             for (i, pc) in flow.pcs.iter().enumerate().rev() {
-                let row = match code.get(*pc as usize).copied().flatten() {
-                    Some(d) => {
-                        let mut after: Option<Vec<bool>> = None;
-                        for to in flow.succs.get(pc).into_iter().flatten().copied() {
-                            // A counted loop's way past its turns.
-                            if d.op == Op::FORPREP && flow::target_of(&d) == Some(to) {
-                                continue;
-                            }
-                            let mut way = this.coming_to(code, *pc, to);
-                            // A copy is read for what it is of.
-                            let copied = d.op == Op::MOV && way.get(d.a as usize) == Some(&true);
-                            for r in typed::written_on(&d, to) {
-                                if let Some(slot) = way.get_mut(r as usize) {
-                                    *slot = false;
-                                }
-                            }
-                            if let Some(tail) = typed::writes(&d)
-                                .above
-                                .and_then(|a| way.get_mut(a as usize..))
-                            {
-                                tail.fill(false);
-                            }
-                            if let Some(slot) = way.get_mut(d.b_u as usize).filter(|_| copied) {
-                                *slot = true;
-                            }
-                            after = Some(match after {
-                                Some(met) => met.iter().zip(&way).map(|(a, b)| *a && *b).collect(),
-                                None => way,
-                            });
+                row.clear();
+                if let Some(d) = code.get(*pc as usize).copied().flatten() {
+                    for to in flow.succs.get(pc).into_iter().flatten().copied() {
+                        // A counted loop's way past its turns.
+                        if d.op == Op::FORPREP && flow::target_of(&d) == Some(to) {
+                            continue;
                         }
-                        let after = after.unwrap_or_else(|| vec![false; regs]);
-                        reads[i].iter().zip(&after).map(|(r, a)| *r || *a).collect()
+                        this.coming_to(code, *pc, to, &mut way);
+                        // A copy is read for what it is of.
+                        let copied = d.op == Op::MOV && way.get(d.a as usize) == Some(&true);
+                        for r in typed::written_on(&d, to) {
+                            if let Some(slot) = way.get_mut(r as usize) {
+                                *slot = false;
+                            }
+                        }
+                        if let Some(tail) = typed::writes(&d)
+                            .above
+                            .and_then(|a| way.get_mut(a as usize..))
+                        {
+                            tail.fill(false);
+                        }
+                        if let Some(slot) = way.get_mut(d.b_u as usize).filter(|_| copied) {
+                            *slot = true;
+                        }
+                        match row.is_empty() {
+                            true => row.extend_from_slice(&way),
+                            false => row.iter_mut().zip(&way).for_each(|(r, w)| *r &= *w),
+                        }
                     }
-                    None => vec![false; regs],
-                };
-                if row != this.before[i] {
-                    this.before[i] = row;
+                    // With no way on nothing is reached but what the instruction reads.
+                    row.resize(regs, false);
+                    let its = &reads[i * regs..][..regs];
+                    row.iter_mut().zip(its).for_each(|(r, reads)| *r |= *reads);
+                }
+                row.resize(regs, false);
+                let had = &mut this.before[i * regs..][..regs];
+                if row != *had {
+                    had.copy_from_slice(&row);
                     changed = true;
                 }
             }
@@ -1141,47 +1217,44 @@ impl Reached {
         }
     }
 
-    /// What is reached where the bytecode comes to `to` from `from`:
-    /// what is reached before `to`, but for a walk come to from before
-    /// it, which is taken to find an item.
-    fn coming_to(&self, code: &[Option<DecodedInstr>], from: u32, to: u32) -> Vec<bool> {
-        let row = |pc: u32| {
-            self.pcs
-                .binary_search(&pc)
-                .ok()
-                .and_then(|i| self.before.get(i))
-        };
-        let Some(before) = row(to) else {
-            return Vec::new();
+    fn row(&self, pc: u32) -> Option<&[bool]> {
+        let i = self.pcs.binary_search(&pc).ok()?;
+        self.before.get(i * self.regs..)?.get(..self.regs)
+    }
+
+    /// What is reached where the bytecode comes to `to` from `from`, put
+    /// into `way`: what is reached before `to`, but for a walk come to
+    /// from before it, which is taken to find an item.
+    fn coming_to(&self, code: &[Option<DecodedInstr>], from: u32, to: u32, way: &mut Vec<bool>) {
+        way.clear();
+        let Some(before) = self.row(to) else {
+            way.resize(self.regs, false);
+            return;
         };
         let walk = code
             .get(to as usize)
             .copied()
             .flatten()
             .filter(|d| d.op == Op::ITERNEXT && from < to);
-        let Some(d) = walk else {
-            return before.clone();
+        let found = walk.and_then(|d| Some((d, self.row(to + d.width)?)));
+        let Some((d, found)) = found else {
+            way.extend_from_slice(before);
+            return;
         };
-        let found = to + d.width;
-        let Some(mut way) = row(found).cloned() else {
-            return before.clone();
-        };
-        for r in typed::written_on(&d, found) {
+        way.extend_from_slice(found);
+        for r in typed::written_on(&d, to + d.width) {
             if let Some(slot) = way.get_mut(r as usize) {
                 *slot = false;
             }
         }
-        way
     }
 
     /// Whether a recorded read of `reg` is reached on every way from
     /// the function's first instruction.
     fn at_the_call(&self, reg: u32) -> bool {
-        self.before
-            .first()
-            .and_then(|row| row.get(reg as usize))
-            .copied()
-            .unwrap_or(false)
+        let first = self.before.get(..self.regs);
+        let slot = first.and_then(|row| row.get(reg as usize));
+        slot.copied().unwrap_or(false)
     }
 
     /// Whether one is reached on every way on from the instruction at
@@ -1191,10 +1264,9 @@ impl Reached {
         let Some(d) = code.get(pc as usize).copied().flatten() else {
             return false;
         };
-        self.coming_to(code, pc, pc + d.width)
-            .get(reg as usize)
-            .copied()
-            .unwrap_or(false)
+        let mut way = Vec::with_capacity(self.regs);
+        self.coming_to(code, pc, pc + d.width, &mut way);
+        way.get(reg as usize).copied().unwrap_or(false)
     }
 }
 
@@ -1250,7 +1322,7 @@ pub(crate) fn held_webs(
         if seeds.is_empty() {
             return (held, None);
         }
-        let types = typed::infer_with(f, flow, &seeds);
+        let types = typed::infer_given(f, flow, &seeds);
         let (entry, after) = types.taken();
         let keep: Vec<bool> = held
             .iter()
@@ -1263,7 +1335,8 @@ pub(crate) fn held_webs(
             })
             .collect();
         if keep.iter().all(|k| *k) {
-            return (held, Some(types).filter(typed::Types::guessed));
+            let types = Some(types).filter(typed::Types::guessed);
+            return (held, types.map(|types| types.and_proven(f, flow)));
         }
         let mut keep = keep.into_iter();
         held.retain(|_| keep.next().unwrap_or(false));
@@ -1658,6 +1731,30 @@ mod tests {
         Site {
             pc,
             seen: Seen::Operands { left, right },
+        }
+    }
+
+    /// A stretch of a function has a record where a run recorded an operation, a method or a
+    /// field in it, and nowhere else.
+    #[test]
+    fn a_record_of_each_kind_is_one_of_its_stretch() {
+        let shapes = vec![vec!["name".to_string()]];
+        let kinds = [
+            seen(5, INT, INT).seen,
+            Seen::Method {
+                receiver: TagSet::MAP,
+            },
+            Seen::Field {
+                shapes,
+                more: false,
+            },
+        ];
+        for seen in kinds {
+            let said = format!("{seen:?}");
+            let p = profile(vec![function(0, vec![Site { pc: 5, seen }])]);
+            let sites = Records::of(Some(&p)).sites(0);
+            let has = [(0, 5), (0, 6), (5, 6), (6, 9)].map(|(from, to)| sites.has_any(from, to));
+            assert_eq!(has, [false, true, true, false], "{said}");
         }
     }
 

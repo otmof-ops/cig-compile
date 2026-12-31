@@ -5,6 +5,7 @@
 //! everything that a pass from front to back cannot see yet.
 
 use super::fold::Constant;
+use super::lists::{Lists, Made};
 use super::live::{each_of, has, put, Live};
 use crate::ir::{Block, End, Function, Step, Value, Variable};
 
@@ -26,6 +27,8 @@ pub(super) struct Known {
     pub order: Vec<Block>,
     /// Where a way to each block goes: past those that only go on.
     goes: Vec<Block>,
+    /// The blocks that each block may go on in, one after another, and there.
+    pub ways: Lists<Block>,
     /// For each block the one it is entered from, where that one's code lies
     /// before it and what is known at that way's start is known here:
     ///
@@ -43,7 +46,7 @@ pub(super) struct Known {
     pub parted: Vec<Block>,
     /// For each block that is entered from one, the values made before it
     /// that are used in it, or in what is entered from it.
-    pub needs: Vec<Vec<Value>>,
+    pub needs: Made<Value>,
     /// How often each value is used by what is done.
     pub uses: Vec<u32>,
     /// The values that are used where nothing is known any more of the
@@ -71,34 +74,35 @@ impl Known {
         let first = f.filled().next().ok_or("nothing is filled")?;
         let blocks = f.blocks();
         let goes = goes(f, first);
+        let ways = Lists::of(blocks, first, |goes_on| {
+            for n in 0..blocks {
+                f.each_way(crate::ir::block(n as u32), |to| {
+                    goes_on(n, goes[to.index()]);
+                });
+            }
+        });
         let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
-            f.each_way(block, |to| way(goes[to.index()]));
+            ways[block.index()].iter().copied().for_each(way);
         };
 
         // The blocks a way leads to, each after all that it leads to but for
-        // the ways back of loops, and how many ways lead to each.
-        let (mut ways_in, mut after) = (vec![0u32; blocks], Vec::new());
+        // the ways back of loops.
+        let (mut reached, mut after) = (vec![false; blocks], Vec::new());
         let mut open = vec![(first, false)];
         while let Some((block, left)) = open.pop() {
             if left {
                 after.push(block);
                 continue;
             }
-            if std::mem::replace(&mut ways_in[block.index()], 1) > 0 {
+            if std::mem::replace(&mut reached[block.index()], true) {
                 continue;
             }
             open.push((block, true));
             each_way(block, &mut |to| {
-                if ways_in[to.index()] == 0 {
+                if !reached[to.index()] {
                     open.push((to, false));
                 }
             });
-        }
-        let reached: Vec<bool> = ways_in.iter().map(|n| *n > 0).collect();
-        ways_in.fill(0);
-        ways_in[first.index()] = 1;
-        for block in &after {
-            each_way(*block, &mut |to| ways_in[to.index()] += 1);
         }
 
         // The order the code lies in, and where each block is entered from.
@@ -190,9 +194,10 @@ impl Known {
 
         Ok(Known {
             goes,
+            ways,
             from: vec![None; blocks],
             rejoined: vec![false; blocks],
-            needs: vec![Vec::new(); blocks],
+            needs: Made::new(blocks),
             uses,
             changed: vec![Vec::new(); blocks],
             parted: vec![first; blocks],
@@ -208,8 +213,8 @@ impl Known {
     }
 
     /// The blocks a block may go on in, one after another.
-    pub fn each_way(&self, f: &Function, block: Block, mut way: impl FnMut(Block)) {
-        f.each_way(block, |to| way(self.goes(to)));
+    pub fn each_way(&self, _: &Function, block: Block, way: impl FnMut(Block)) {
+        self.ways[block.index()].iter().copied().for_each(way);
     }
 
     /// The block a way to `to` ends in.
@@ -221,10 +226,11 @@ impl Known {
     /// values. `alike` says of two blocks that their variables are in the
     /// same registers: only such a one is rejoined.
     pub fn connect(&mut self, f: &Function, alike: impl Fn(Block, Block) -> bool) {
-        let mut ways_in: Vec<Vec<Block>> = vec![Vec::new(); f.blocks()];
-        for block in &self.order {
-            self.each_way(f, *block, |to| ways_in[to.index()].push(*block));
-        }
+        let ways_in = Lists::of(f.blocks(), self.order[0], |goes| {
+            for block in &self.order {
+                self.each_way(f, *block, |to| goes(to.index(), *block));
+            }
+        });
         let before = |a: Block, b: Block| self.place[a.index()] < self.place[b.index()];
         // Of several ways in, the first in the order says where things are.
         let first_way = |block: Block| {
@@ -272,7 +278,7 @@ impl Known {
                 if next == self.order[0] {
                     continue;
                 }
-                let one = match (&ways[..], f.is_cold(next)) {
+                let one = match (ways, f.is_cold(next)) {
                     ([one], _) if before(*one, next) => Some(*one),
                     (_, true) => first_way(next),
                     // Its first way in that runs.
@@ -333,19 +339,26 @@ impl Known {
         // rejoins does. So each comes after all it leads to: the warm ones from
         // the last to the first, and a cold one before the last of those that
         // lead to it.
-        let mut hang: Vec<Vec<Block>> = vec![Vec::new(); f.blocks()];
-        for block in &self.order {
-            if let Some(from) = from[block.index()] {
-                hang[from.index()].push(*block);
+        let hang = Lists::of(f.blocks(), self.order[0], |hangs| {
+            for block in &self.order {
+                if let Some(from) = from[block.index()] {
+                    hangs(from.index(), *block);
+                }
             }
-        }
-        let mut needs: Vec<Vec<Value>> = vec![Vec::new(); f.blocks()];
+        });
+        let mut needs = Made::new(f.blocks());
+        let mut leads: Vec<Block> = Vec::new();
         let mut done = vec![false; f.blocks()];
         let mut begun = vec![false; f.blocks()];
         for start in self.order.iter().rev() {
             let mut open = vec![*start];
             while let Some(block) = open.last().copied() {
-                let mut leads = hang[block.index()].clone();
+                if done[block.index()] {
+                    open.pop();
+                    continue;
+                }
+                leads.clear();
+                leads.extend(&hang[block.index()]);
                 self.each_way(f, block, |to| {
                     if rejoined[to.index()] && from[to.index()] != Some(block) {
                         leads.push(to);
@@ -357,24 +370,23 @@ impl Known {
                     continue;
                 }
                 open.pop();
-                if done[block.index()] {
-                    continue;
-                }
                 done[block.index()] = true;
-                let mut own: Vec<Value> = Vec::new();
-                let mut add = |v: Value| {
+                let is_needed = |v: Value| {
                     let near = self.same[v.index()].is_none() && !far[v.index()];
-                    if near && made[v.index()] != block && !own.contains(&v) {
-                        own.push(v);
-                    }
+                    near && made[v.index()] != block
                 };
-                for at in f.steps_of(block).filter(|at| !self.idle[*at]) {
-                    f.step(at).0.each_use(&mut add);
-                }
-                for to in &leads {
-                    needs[to.index()].iter().copied().for_each(&mut add);
-                }
-                needs[block.index()] = own;
+                needs.make(block.index(), |own| {
+                    for at in f.steps_of(block).filter(|at| !self.idle[*at]) {
+                        f.step(at).0.each_use(|v| {
+                            if is_needed(v) {
+                                own.add(v);
+                            }
+                        });
+                    }
+                    for to in &leads {
+                        own.add_from(to.index(), is_needed);
+                    }
+                });
             }
         }
         self.from = from;
@@ -458,7 +470,9 @@ impl Known {
 /// which are asked for behind a call that runs ([`Known::lives`]).
 pub(super) struct Lives {
     words: usize,
-    /// For each variable those it meets, a bit each.
+    /// For each variable its number among those that are looked at.
+    number: Vec<u32>,
+    /// For each of those the ones it meets, a bit each.
     meet: Vec<u64>,
     over_a_call: Vec<bool>,
 }
@@ -466,19 +480,61 @@ pub(super) struct Lives {
 impl Lives {
     /// Whether somewhere both are asked for: one is written where the other
     /// is still to be read, or both are read before either is written.
+    #[cfg(test)]
     pub fn meet(&self, a: Variable, b: Variable) -> bool {
-        a == b || has(&self.meet[a.index() * self.words..][..self.words], b)
+        let mut own = Meets::default();
+        own.add(self, a);
+        a == b || own.any(self, b)
+    }
+
+    /// Those that `var` meets, by their numbers.
+    fn of(&self, var: Variable) -> &[u64] {
+        &self.meet[self.number[var.index()] as usize * self.words..][..self.words]
     }
 
     /// Whether the variable is asked for behind a call that may use the
     /// registers, in a block that runs.
     pub fn over_a_call(&self, var: Variable) -> bool {
-        self.over_a_call[var.index()]
+        self.over_a_call[self.number[var.index()] as usize]
     }
 }
 
+/// Whom some variables meet, any of them.
+#[derive(Default)]
+pub(super) struct Meets(Vec<u64>);
+
+impl Meets {
+    /// One variable more.
+    pub fn add(&mut self, lives: &Lives, var: Variable) {
+        let row = lives.of(var);
+        self.0.resize(row.len(), 0);
+        self.0
+            .iter_mut()
+            .zip(row)
+            .for_each(|(all, one)| *all |= one);
+    }
+
+    /// Whether `var`, which is none of them, meets any.
+    pub fn any(&self, lives: &Lives, var: Variable) -> bool {
+        !self.0.is_empty() && has(&self.0, crate::ir::variable(lives.number[var.index()]))
+    }
+}
+
+/// What a step has to do with the variables that are looked at, by their numbers among those,
+/// and with the values in their places, by theirs. A step's own come in this order.
+#[derive(Clone, Copy)]
+enum Does {
+    Uses(Variable),
+    Makes(Variable),
+    Reads(Variable),
+    Writes(Variable),
+    /// A call in a block that runs, which may use the registers.
+    Calls,
+}
+
 impl Known {
-    /// Which variables' lives meet.
+    /// Which variables' lives meet, of those that `is_asked` says yes to. Nothing is known of the
+    /// others.
     ///
     /// A variable's place is taken wherever the variable is asked for, and
     /// wherever a value is still to be used that lives in its place. The code
@@ -497,44 +553,60 @@ impl Known {
     /// place is taken, and where both are asked for from the function's first
     /// step on; and where two do not meet, nothing of the one is anywhere
     /// when the other is written. The emitters hold themselves to that.
-    pub fn lives(&self, f: &Function) -> Lives {
-        let count = f.variables().len();
-        let words = count.div_ceil(64);
-        let mut lives = Lives {
-            words,
-            meet: vec![0; words * count],
-            over_a_call: vec![false; count],
-        };
+    pub fn lives(&self, f: &Function, is_asked: impl Fn(Variable) -> bool) -> Lives {
+        const NONE: u32 = u32::MAX;
+        /// In the place of a variable that nobody asks about.
+        const OTHER: u32 = u32::MAX - 1;
+        let mut variable = vec![NONE; f.variables().len()];
+        let mut count = 0;
+        for (n, number) in variable.iter_mut().enumerate() {
+            if is_asked(crate::ir::variable(n as u32)) {
+                *number = count;
+                count += 1;
+            }
+        }
+        let its = |var: Variable| Some(variable[var.index()]).filter(|n| *n != NONE);
         // The values that live in a variable's place, each with a number of
         // its own for that, and for each number the variable. A value has up
         // to two: one for the variable it is the word of (it was read of it,
         // or narrowed of such a one), and one for the variable it is written
         // to by the step behind the one that makes it.
-        const NONE: u32 = u32::MAX;
         const WORD: usize = 0;
         const MADE: usize = 1;
         let mut number = vec![[NONE; 2]; f.values()];
         let mut place_of: Vec<Variable> = Vec::new();
-        let lives_in = |places: &mut Vec<Variable>, number: &mut u32, var: Variable| {
+        let lives_in = |places: &mut Vec<Variable>, number: &mut u32, var: Option<u32>| {
             if *number == NONE {
-                *number = places.len() as u32;
-                places.push(var);
+                *number = match var {
+                    Some(var) => {
+                        places.push(crate::ir::variable(var));
+                        places.len() as u32 - 1
+                    }
+                    None => OTHER,
+                };
             }
         };
+        // What is narrowed: the value, and of which one.
+        let mut narrowed: Vec<(u32, Value)> = Vec::new();
         for block in &self.order {
             let mut before: Option<usize> = None;
-            for at in f.steps_of(*block).filter(|at| !self.idle[*at]) {
-                match f.step(at) {
-                    (Step::Read(var), makes) => {
-                        makes.for_each(|v| {
-                            lives_in(&mut place_of, &mut number[v as usize][WORD], *var)
-                        });
-                    }
-                    (Step::Write(var, v), _) => {
+            for at in f.steps_of(*block) {
+                let (step, makes) = f.step(at);
+                if let Step::Op(crate::ir::Op::Narrow(_, x)) = step {
+                    narrowed.push((makes.start, *x));
+                }
+                if self.idle[at] {
+                    continue;
+                }
+                match step {
+                    Step::Read(var) => makes.for_each(|v| {
+                        lives_in(&mut place_of, &mut number[v as usize][WORD], its(*var))
+                    }),
+                    Step::Write(var, v) => {
                         let made = before.map(|at| f.step(at));
                         if matches!(&made, Some((Step::Op(_), makes)) if makes.contains(&(v.index() as u32)))
                         {
-                            lives_in(&mut place_of, &mut number[v.index()][MADE], *var);
+                            lives_in(&mut place_of, &mut number[v.index()][MADE], its(*var));
                         }
                     }
                     _ => {}
@@ -546,83 +618,107 @@ impl Known {
         // whatever order the blocks are in.
         loop {
             let mut more = false;
-            for at in self.order.iter().flat_map(|block| f.steps_of(*block)) {
-                if let (Step::Op(crate::ir::Op::Narrow(_, x)), makes) = f.step(at) {
-                    let v = makes.start as usize;
-                    let of = number[x.index()].into_iter().find(|n| *n != NONE);
-                    if let (Some(of), NONE) = (of, number[v][WORD]) {
-                        let var = place_of[of as usize];
-                        lives_in(&mut place_of, &mut number[v][WORD], var);
-                        more = true;
-                    }
+            for (v, x) in &narrowed {
+                let v = *v as usize;
+                let of = number[x.index()].into_iter().find(|n| *n != NONE);
+                if let (Some(of), NONE) = (of, number[v][WORD]) {
+                    let var = place_of.get(of as usize).map(|var| var.index() as u32);
+                    lives_in(&mut place_of, &mut number[v][WORD], var);
+                    more = true;
                 }
             }
             if !more {
                 break;
             }
         }
-        let numbered = |v: usize| {
-            let both = number[v].into_iter().filter(|n| *n != NONE);
-            both.map(crate::ir::variable)
-        };
-        let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
-            f.each_way(block, |to| way(self.goes[to.index()]));
-        };
+        // From here on nothing else of the function is looked at.
+        let mut does: Vec<Does> = Vec::new();
+        let mut own = vec![0..0; f.blocks()];
+        for block in &self.order {
+            let from = does.len();
+            let warm = !f.is_cold(*block);
+            for at in f.steps_of(*block) {
+                let numbered = |v: usize| {
+                    let both = number[v].into_iter().filter(|n| *n < OTHER);
+                    both.map(crate::ir::variable)
+                };
+                let (step, makes) = f.step(at);
+                step.each_use(|v| does.extend(numbered(v.index()).map(Does::Uses)));
+                does.extend(makes.flat_map(|v| numbered(v as usize)).map(Does::Makes));
+                let its = |var: &Variable| its(*var).map(crate::ir::variable);
+                does.extend(match step {
+                    Step::Write(var, _) => its(var).map(Does::Writes),
+                    Step::Read(var) => its(var).map(Does::Reads),
+                    Step::Op(op) if warm && may_use_registers(f, op) => Some(Does::Calls),
+                    _ => None,
+                });
+            }
+            own[block.index()] = from..does.len();
+        }
+        let of_block = |block: Block| does[own[block.index()].clone()].iter().copied();
         // Most of them are used in the block that makes them, and nowhere else. The others
         // are the far ones: each has a number of its own among those.
         let mut far = vec![NONE; place_of.len()];
         let mut far_ones: Vec<Variable> = Vec::new();
         let mut made_in: Vec<Option<Block>> = vec![None; place_of.len()];
         for block in &self.order {
-            for at in f.steps_of(*block) {
-                let (step, makes) = f.step(at);
-                step.each_use(|v| {
-                    for n in numbered(v.index()) {
-                        if made_in[n.index()] != Some(*block) && far[n.index()] == NONE {
+            for one in of_block(*block) {
+                match one {
+                    Does::Uses(n) if made_in[n.index()] != Some(*block) => {
+                        if far[n.index()] == NONE {
                             far[n.index()] = far_ones.len() as u32;
                             far_ones.push(n);
                         }
                     }
-                });
-                for n in makes.flat_map(|v| numbered(v as usize)) {
-                    made_in[n.index()] = Some(*block);
+                    Does::Makes(n) => made_in[n.index()] = Some(*block),
+                    _ => {}
                 }
             }
         }
-        let is_far = |n: Variable| Some(far[n.index()]).filter(|far| *far != NONE);
-        // Where each of the far ones is still to be used.
+        let is_far = |n: Variable| {
+            let far = Some(far[n.index()]).filter(|far| *far != NONE);
+            far.map(crate::ir::variable)
+        };
+        let each_way = |block: Block, way: &mut dyn FnMut(Block)| {
+            self.ways[block.index()].iter().copied().for_each(way);
+        };
+        // Where each of the far ones is still to be used, and where each variable is asked for.
         let after: Vec<Block> = self.order.iter().rev().copied().collect();
-        let used = Live::over(
-            far_ones.len(),
-            f.blocks(),
-            &after,
-            each_way,
-            |block, each| {
-                for at in f.steps_of(block).rev() {
-                    let (step, makes) = f.step(at);
-                    makes
-                        .flat_map(|v| numbered(v as usize))
-                        .filter_map(is_far)
-                        .for_each(|n| each(crate::ir::variable(n), false));
-                    step.each_use(|v| {
-                        let far = numbered(v.index()).filter_map(is_far);
-                        far.for_each(|n| each(crate::ir::variable(n), true));
-                    });
+        let blocks = f.blocks();
+        let used = Live::over(far_ones.len(), blocks, &after, each_way, |block, each| {
+            for one in of_block(block).rev() {
+                let (n, is_used) = match one {
+                    Does::Uses(n) => (n, true),
+                    Does::Makes(n) => (n, false),
+                    _ => continue,
+                };
+                is_far(n).into_iter().for_each(|n| each(n, is_used));
+            }
+        });
+        let live = Live::over(count as usize, blocks, &after, each_way, |block, each| {
+            for one in of_block(block).rev() {
+                match one {
+                    Does::Reads(var) => each(var, true),
+                    Does::Writes(var) => each(var, false),
+                    _ => {}
                 }
-            },
-        );
+            }
+        });
         // Behind an instruction a variable's place is taken where the variable is asked
         // for (`now`), or a value in its place (`held`). `var` meets all of those where
         // it is written; that they meet `var` too is said at the end, once.
-        let meets = |lives: &mut Lives, var: Variable, now: &[u64], held: &[u64]| {
-            let row = &mut lives.meet[var.index() * words..][..words];
+        let count = count as usize;
+        let words = count.div_ceil(64);
+        let mut meet = vec![0; words * count];
+        let meets = |meet: &mut [u64], var: Variable, now: &[u64], held: &[u64]| {
+            let row = &mut meet[var.index() * words..][..words];
             for ((row, now), held) in row.iter_mut().zip(now).zip(held) {
                 *row |= now | held;
             }
             put(row, var, false);
         };
-        let (mut now, mut far_still) = (self.live.none(), used.none());
-        let (mut held, mut over_a_call) = (self.live.none(), self.live.none());
+        let (mut now, mut far_still) = (live.none(), used.none());
+        let (mut held, mut over_a_call) = (live.none(), live.none());
         // Which values are still to be used, and for each variable how many of those in
         // its place are. At a block's start nothing is left but the far ones that are
         // used from there on, so what they take is given back, and the next block
@@ -630,7 +726,7 @@ impl Known {
         let mut still = vec![0u64; place_of.len().div_ceil(64)];
         let mut values = vec![0u32; count];
         for block in &self.order {
-            self.live.at_the_end(*block, each_way, &mut now);
+            live.at_the_end(*block, each_way, &mut now);
             used.at_the_end(*block, each_way, &mut far_still);
             for n in each_of(&far_still).map(|n| far_ones[n]) {
                 let var = place_of[n.index()];
@@ -638,40 +734,32 @@ impl Known {
                 values[var.index()] += 1;
                 put(&mut held, var, true);
             }
-            let warm = !f.is_cold(*block);
-            for at in f.steps_of(*block).rev() {
-                let (step, makes) = f.step(at);
-                match step {
-                    Step::Write(var, _) => {
-                        meets(&mut lives, *var, &now, &held);
-                        put(&mut now, *var, false);
+            for one in of_block(*block).rev() {
+                match one {
+                    Does::Writes(var) => {
+                        meets(&mut meet, var, &now, &held);
+                        put(&mut now, var, false);
                     }
-                    Step::Read(var) => put(&mut now, *var, true),
-                    Step::Op(op) if warm && may_use_registers(f, op) => {
+                    Does::Reads(var) => put(&mut now, var, true),
+                    Does::Calls => {
                         for ((over, now), held) in over_a_call.iter_mut().zip(&now).zip(&held) {
                             *over |= now | held;
                         }
                     }
-                    _ => {}
-                }
-                for n in makes.flat_map(|v| numbered(v as usize)) {
-                    if has(&still, n) {
+                    Does::Makes(n) if has(&still, n) => {
                         put(&mut still, n, false);
                         let var = place_of[n.index()];
                         values[var.index()] -= 1;
                         put(&mut held, var, values[var.index()] > 0);
                     }
-                }
-                step.each_use(|v| {
-                    for n in numbered(v.index()) {
-                        if !has(&still, n) {
-                            put(&mut still, n, true);
-                            let var = place_of[n.index()];
-                            values[var.index()] += 1;
-                            put(&mut held, var, true);
-                        }
+                    Does::Uses(n) if !has(&still, n) => {
+                        put(&mut still, n, true);
+                        let var = place_of[n.index()];
+                        values[var.index()] += 1;
+                        put(&mut held, var, true);
                     }
-                });
+                    Does::Makes(_) | Does::Uses(_) => {}
+                }
             }
             for n in each_of(used.of_block(*block)).map(|n| far_ones[n]) {
                 let var = place_of[n.index()];
@@ -685,20 +773,24 @@ impl Known {
         // What is read before it is written has what the function began with:
         // all of those are there from its first instruction on.
         if let Some(first) = self.order.first() {
-            let first = self.live.of_block(*first).to_vec();
-            let none = self.live.none();
+            let first = live.of_block(*first).to_vec();
+            let none = live.none();
             for var in variables().filter(|var| has(&first, *var)) {
-                meets(&mut lives, var, &first, &none);
+                meets(&mut meet, var, &first, &none);
             }
         }
         for var in variables() {
-            lives.over_a_call[var.index()] = has(&over_a_call, var);
-            let row = lives.meet[var.index() * words..][..words].to_vec();
+            let row = meet[var.index() * words..][..words].to_vec();
             for other in each_of(&row) {
-                put(&mut lives.meet[other * words..][..words], var, true);
+                put(&mut meet[other * words..][..words], var, true);
             }
         }
-        lives
+        Lives {
+            words,
+            number: variable,
+            meet,
+            over_a_call: variables().map(|var| has(&over_a_call, var)).collect(),
+        }
     }
 }
 
@@ -726,11 +818,11 @@ fn place(order: &[Block], blocks: usize) -> Vec<usize> {
 fn goes(f: &Function, first: Block) -> Vec<Block> {
     let on = |block: Block| {
         let steps = f.steps_of(block);
-        if block == first || !f.takes(block).is_empty() {
+        if steps.len() != 1 || block == first || !f.takes(block).is_empty() {
             return None;
         }
-        match (steps.len(), steps.clone().next().map(|at| f.step(at).0)) {
-            (1, Some(Step::End(End::Jump(to, with)))) if with.is_empty() => Some(*to),
+        match f.step(steps.start).0 {
+            Step::End(End::Jump(to, with)) if with.is_empty() => Some(*to),
             _ => None,
         }
     };

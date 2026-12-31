@@ -25,6 +25,7 @@
 
 use std::ops::Range;
 
+use super::chosen::chosen;
 use super::early::early;
 use super::fold::{Constant, Folded};
 use super::live::Live;
@@ -64,7 +65,7 @@ struct Late<'a> {
 }
 
 /// Whether the step may be done anywhere behind what it uses.
-fn moves(step: &Step) -> bool {
+pub(super) fn moves(step: &Step) -> bool {
     match step {
         Step::Op(op) => {
             let reads = matches!(
@@ -131,14 +132,25 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
     // What a block takes is a variable's. The steps are numbered anew by this, so from here on
     // what a block does is asked of `steps` alone.
     let taken = super::taken::taken(&mut f, &ways, &mut steps);
-    let turned = at_their_ends(&mut f, &ways, &mut steps, &mut types, &mut filled);
-    let ways = match turned {
-        0 => ways,
-        _ => Ways::from(steps.len(), ways.order[0], |block, way| {
+    let first = ways.order[0];
+    let anew = |steps: &[Vec<Said>]| {
+        Ways::from(steps.len(), first, |block, way| {
             if let Some((Step::End(end), _)) = steps[block.index()].last() {
                 end.each_way(way);
             }
-        }),
+        })
+    };
+    let chosen = chosen(&mut f, &ways, &mut steps, &mut types, &mut filled);
+    let ways = match chosen {
+        0 => ways,
+        _ => anew(&steps),
+    };
+    // Nobody comes to the ways of a question that is none any more, if they ask nothing.
+    filled.retain(|block| ways.passes(first, *block));
+    let turned = at_their_ends(&mut f, &ways, &mut steps, &mut types, &mut filled);
+    let ways = match turned {
+        0 => ways,
+        _ => anew(&steps),
     };
     let after: Vec<Block> = ways.order.iter().rev().copied().collect();
     // Of the steps that are left: one that is left out asks for nothing, and
@@ -181,6 +193,7 @@ pub(super) fn late(folded: Folded, idle: &[bool]) -> Folded {
         early,
         taken,
         copies,
+        chosen,
         turned,
     }
 }

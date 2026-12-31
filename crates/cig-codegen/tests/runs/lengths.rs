@@ -106,9 +106,9 @@ fn reads_a_maps(way: &str, mode: Mode) -> bool {
     way.starts_with("callb") && is_walked(mode)
 }
 
-/// Whether the body leaves for whatever is no list and no text: the walk does for the method,
-/// since a map may have a function of its own under that name.
-fn leaves_for_others(way: &str, mode: Mode) -> bool {
+/// Whether the body goes on aside with whatever is no list and no text: the walk does for the
+/// method, since a map may have a function of its own under that name.
+fn goes_aside_with_others(way: &str, mode: Mode) -> bool {
     way.starts_with("callm") && is_walked(mode)
 }
 
@@ -131,7 +131,7 @@ fn a_map_with_a_shape_has_its_size_beside_it() {
     for (way, m, pc) in ways() {
         for mode in MODES
             .into_iter()
-            .filter(|mode| !leaves_for_others(way, *mode))
+            .filter(|mode| !goes_aside_with_others(way, *mode))
         {
             for n in [0, 1, 2, 3, 31, 32, 33, 40] {
                 let (found, asked) = length(&m, mode, &of(n));
@@ -172,7 +172,7 @@ fn any_other_length_is_the_runtimes() {
             let is_the_runtimes = |v: &&Value| match v {
                 Value::Str(_) => true,
                 Value::Map(_) if reads_a_maps(way, mode) => false,
-                _ => !leaves_for_others(way, mode),
+                _ => !goes_aside_with_others(way, mode),
             };
             for v in values.iter().filter(is_the_runtimes) {
                 let (found, asked) = length(&m, mode, v);
@@ -350,31 +350,114 @@ fn what_a_maps_own_len_changes_is_read_anew() {
     }
 }
 
-/// Where nobody knows what `x` is, `x.len()` of a map isn't done beside the code that goes on:
-/// the body leaves, and the bytecode calls whatever the map has under that name.
+/// Where nobody knows what `x` is, `x.len()` of a map may run a function that the map has under
+/// that name, which is no part of the code that goes on. Machine code for it is made where a mark
+/// says that something came which was neither list nor text: aside, where the runtime does the
+/// call and a frame stands. It does so with what has no length, too, and raises.
+///
+/// Without a mark the body leaves. In one that's made from what runs met that counts, so the mark
+/// comes. A program that's compiled once has no next build, and would lose the loop for nothing.
 #[test]
-fn a_map_leaves_where_nobody_knows_what_has_the_length() {
+fn a_map_goes_on_aside_where_one_has_come_before() {
     for (way, m, pc) in ways() {
         for mode in MODES
             .into_iter()
-            .filter(|mode| leaves_for_others(way, *mode))
+            .filter(|mode| goes_aside_with_others(way, *mode))
         {
-            let (code, rows) = load(&m, Rule::Every, mode);
-            for (v, stops, given) in [
-                (record(&[("len", Value::Int(3))]), pc, None),
-                (record(&[]), pc, None),
-                (Value::Int(3), pc, None),
-                (Value::Null, pc, None),
-                (list_of(ints(&[1, 2])), pc + 1, Some("2")),
-                (text_of("abc", true), pc + 1, Some("3")),
-            ] {
-                let mut frame = vec![v, Value::Null, Value::Null, Value::Null];
+            let of_runs = profile_of(0, Vec::new());
+            let left = crate::marked(of_runs.clone(), &[pc], &[], 0);
+            for (seen, counts) in [(None, false), (Some(&of_runs), true), (Some(&left), false)] {
+                let (code, rows) = load_from(&m, Rule::Every, mode, seen);
+                for (v, given, is_other) in [
+                    (record(&[("len", Value::Int(3))]), Some(9), true),
+                    (record(&[]), Some(0), true),
+                    (Value::Int(3), None, true),
+                    (Value::Null, None, true),
+                    (list_of(ints(&[1, 2])), Some(2), false),
+                    (text_of("abc", true), Some(3), false),
+                ] {
+                    let mut frame = vec![v, Value::Null, Value::Null, Value::Null];
+                    let writes = given.map(|given| (1, Value::Int(given)));
+                    let mut host = Recording {
+                        run_returns: vec![given.map_or(Stop::Raised(pc), |_| Stop::At(pc + 1))],
+                        run_writes: vec![writes.into_iter().collect()],
+                        ..Recording::default()
+                    };
+                    let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                    let marks = seen.map(|seen| seen.functions[0].left.len());
+                    let of = format!("{way} {mode:?} of {}, marks {marks:?}", frame[0].repr());
+                    let on_a_guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+                    assert_eq!(on_a_guess, counts && is_other, "{of}");
+                    let by_the_runtime = is_other && marks == Some(1);
+                    assert_eq!(!host.run_calls.is_empty(), by_the_runtime, "{of}");
+                    if is_other && !by_the_runtime {
+                        assert_eq!(stop, Stop::At(pc), "{of}");
+                    } else if let Some(given) = given {
+                        assert_eq!(stop, Stop::At(pc + 1), "{of}");
+                        assert_eq!(frame[1].repr(), given.to_string(), "{of}");
+                    } else {
+                        assert_eq!(stop, Stop::Raised(pc), "{of}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `if m`: a map is a true one where it has keys. One whose block doesn't say how many has them
+/// elsewhere, or has lost its last. The runtime counts them where a mark says that such a one has
+/// come. Without one the body leaves, which counts if there's a next build to read it.
+#[test]
+fn the_runtime_says_whether_a_map_that_has_no_shape_is_a_true_one() {
+    let m = module(function(
+        2,
+        1,
+        vec![
+            Instr::asbx(Op::TESTN, 0, 2),
+            Instr::asbx(Op::LOADINT, 1, 7),
+            Instr::abc(Op::RET, 1, 0, 0),
+            Instr::asbx(Op::LOADINT, 1, 8),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+    ));
+    let of = |n: i64| {
+        let mut map = cigscript::shape::Entries::unshaped(0);
+        for k in 0..n {
+            map.insert(format!("k{k}").as_str().into(), Value::Int(k));
+        }
+        Value::record(map)
+    };
+    let of_runs = profile_of(0, Vec::new());
+    let left = crate::marked(of_runs.clone(), &[0], &[], 0);
+    for mode in [Mode::Walked, Mode::WalkedAudited] {
+        for (seen, counts) in [(None, false), (Some(&of_runs), true), (Some(&left), false)] {
+            let marks = seen.map(|seen| seen.functions[0].left.len());
+            let (code, rows) = load_from(&m, Rule::Every, mode, seen);
+            for (n, gives) in [(0, "8"), (40, "7")] {
+                let mut frame = vec![of(n), Value::Null];
+                let mut host = Recording {
+                    builtin_returns: vec![Came::Back(Value::Int(n))],
+                    ..Recording::default()
+                };
+                let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                let said = format!("{mode:?}: {n} keys, marks {marks:?}, {stop:?}");
+                let is_asked = marks == Some(1);
+                assert_eq!(host.builtin_calls.len(), usize::from(is_asked), "{said}");
+                let on_a_guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+                assert_eq!(on_a_guess, counts, "{said}");
+                if is_asked {
+                    assert_eq!(frame[1].repr(), gives, "{said}");
+                } else {
+                    assert_eq!(stop, Stop::At(0), "{said}");
+                }
+            }
+            // One with a shape says so itself, an empty one's too.
+            for (map, gives) in [(record(&[]), "8"), (record(&[("a", Value::Int(1))]), "7")] {
+                let mut frame = vec![map, Value::Null];
                 let mut host = Recording::default();
-                let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
-                let of = format!("{way} {mode:?} of {}", frame[0].repr());
-                assert_eq!(stop, Stop::At(stops), "{of}");
-                assert!(given.is_none_or(|given| frame[1].repr() == given), "{of}");
-                assert!(host.quick_calls.is_empty() && host.run_calls.is_empty());
+                enter(&code, &rows, 0, &mut frame, 100, &mut host);
+                assert_eq!(frame[1].repr(), gives, "{mode:?}, marks {marks:?}");
+                assert!(host.builtin_calls.is_empty(), "{mode:?}, marks {marks:?}");
             }
         }
     }

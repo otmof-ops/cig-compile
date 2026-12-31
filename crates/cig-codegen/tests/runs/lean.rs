@@ -296,6 +296,85 @@ fn a_field_of_another_kind_leaves_a_lean_body_behind_the_read() {
     }
 }
 
+/// `fn(o) { t = o.n; o.n = t; return t }` with a map of which nobody can say where the field lies: it
+/// got a key by `m[k] = v`, or has too many. The runtime reads it, and the body can't write it. So it
+/// leaves there, behind the read, whether it's lean or not: nobody has said that such a map may
+/// come. The mark says so, and the next build goes on. The runtime writes the field, too. A body
+/// that always left lost the function its machine code for good.
+#[test]
+fn a_field_that_lies_nobody_knows_where_is_written_by_the_runtime_once_a_mark_says_so() {
+    let mut f = function(
+        2,
+        1,
+        vec![
+            Instr::abc(Op::GETFIELD, 1, 0, 0),
+            Instr::abc(Op::SETFIELD, 0, 0, 1),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Str("n".into())];
+    let m = module(f);
+    let lean = profile_of(0, vec![(0, with_keys(&["n"])), (1, with_keys(&["n"]))]);
+    let left = marked(lean.clone(), &[1], &[], 0);
+    let others = profile_of(0, Vec::new());
+    for mode in MODES {
+        for (seen, goes_on) in [(&lean, false), (&left, true), (&others, false)] {
+            let (code, rows) = load_from(&m, Rule::Every, mode, Some(seen));
+            let o = record(&[("b", Value::Int(1)), ("n", Value::Int(2))]);
+            let mut frame = vec![o, Value::Null];
+            let mut host = Recording {
+                quick_returns: vec![(1, Some((1, Value::Int(2)))), (1, None)],
+                ..Recording::default()
+            };
+            let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            let on_a_guess = ctx.flags & Context::LEFT_ON_A_GUESS != 0;
+            let said = format!("{mode:?}, {} marks", seen.functions[0].left.len());
+            assert_eq!(on_a_guess, !goes_on, "{said}");
+            let (at, calls): (u32, &[u32]) = if goes_on { (2, &[0, 1]) } else { (1, &[0]) };
+            assert_eq!(
+                (stop, &host.quick_calls[..]),
+                (Stop::At(at), calls),
+                "{said}"
+            );
+            assert_eq!(frame[1].repr(), "2", "{said}");
+        }
+    }
+}
+
+/// `fn(o) { t = o?.n; o.n = t; return t }`: the code says that the key may be missing. So a body goes
+/// on aside from the first build on, whoever comes, and the runtime writes the field there.
+#[test]
+fn a_field_that_may_be_missing_is_written_by_the_runtime_from_the_first_build_on() {
+    let mut f = function(
+        2,
+        1,
+        vec![
+            Instr::abc(Op::GETFIELD, 1, 0, 0),
+            Instr::abc(Op::NOP, 1, 0, 0),
+            Instr::abc(Op::SETFIELD, 0, 0, 1),
+            Instr::abc(Op::RET, 1, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Str("n".into())];
+    let m = module(f);
+    for mode in MODES {
+        let (code, rows) = load_from(&m, Rule::Every, mode, None);
+        let mut frame = vec![record(&[("b", Value::Int(1))]), Value::Null];
+        let mut host = Recording {
+            quick_returns: vec![(1, Some((1, Value::Null))), (1, None)],
+            ..Recording::default()
+        };
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+        assert_eq!(
+            (stop, &host.quick_calls[..]),
+            (Stop::At(3), &[0, 2][..]),
+            "{mode:?}"
+        );
+        assert_eq!(frame[1].repr(), "null", "{mode:?}");
+    }
+}
+
 /// Where no run was recorded a body takes whatever comes: with no kind known, both ways are there.
 #[test]
 fn with_no_record_a_body_takes_whatever_comes() {
@@ -317,20 +396,16 @@ fn with_no_record_a_body_takes_whatever_comes() {
 /// A lean body is the smaller one, and a mark makes it what it was without all this.
 #[test]
 fn a_lean_body_is_smaller() {
-    let sites = [
-        (6, TagSet::LIST, TagSet::INT),
-        (8, TagSet::FLOAT, TagSet::FLOAT),
-    ];
-    let sites = sites.map(|(pc, left, right)| (pc, operands(left, right)));
+    let m = two_args(Op::ADD);
     let bytes = |p: &Profile| {
-        let made = bodies_from(&scale(), Rule::Loops, Arch::X86_64, Mode::Walked, Some(p));
+        let made = bodies_from(&m, Rule::Every, Arch::X86_64, Mode::Walked, Some(p));
         made.expect("bodies").code.len()
     };
-    let lean = profile_of(0, sites.to_vec());
-    let lost = marked(lean.clone(), &[], &[], 1);
-    let (lean, lost) = (bytes(&lean), bytes(&lost));
+    let lean = profile_of(0, vec![(0, operands(TagSet::INT, TagSet::INT))]);
+    let left = marked(lean.clone(), &[0], &[], 0);
+    let (lean, left) = (bytes(&lean), bytes(&left));
     assert!(
-        lean * 10 < lost * 9,
-        "{lean} bytes, and {lost} once it has lost"
+        lean * 10 < left * 9,
+        "{lean} bytes, and {left} once a guess has left there"
     );
 }
