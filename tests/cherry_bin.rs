@@ -171,25 +171,14 @@ fn bodies(module: &[u8], arch: Arch, more: &[&str]) -> Ran {
     cherry(&args, module)
 }
 
-/// What the generator gives for `module`, joined into a section that
-/// holds nothing else: `None` when no function gets a body.
+/// What the library gives for `module`, a section that holds bodies and
+/// nothing else: `None` when no function gets one.
 fn joined(module: &[u8], rule: Rule, arch: Arch) -> Option<Vec<u8>> {
     let parsed = bc::parse_module(module).expect("a module");
-    let made = cig_codegen::bodies(&parsed, rule, arch).expect("the generator");
-    if made.bodies.is_empty() {
-        return None;
-    }
-    let mut section = Section {
-        arch,
-        module: bc::module_hash(module).unwrap(),
-        code: Vec::new(),
-        entries: Vec::new(),
-        sites: Vec::new(),
-        bodies: Vec::new(),
-        rule: Rule::None,
-    };
-    made.join(&mut section).expect("the bodies join");
-    Some(section.to_bytes().expect("a section"))
+    let verified = bc::verify_module(&parsed).expect("it verifies");
+    let hash = bc::module_hash(module).unwrap();
+    let made = cig_codegen::body_section(&verified, hash, rule, arch).expect("the generator");
+    (!made.bytes.is_empty()).then_some(made.bytes)
 }
 
 /// How many functions a module holds, the top level among them.
@@ -727,9 +716,34 @@ fn built(script: &str, source: &str) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
+/// `ours` is what a run of the script gets and `theirs` what a compiled program has. The same
+/// functions have a body. A run may go without its native code for a moment and come back in the
+/// middle of any loop (otmof-ops/cig-script, decision 0012), so its bodies have a way in at each
+/// loop's head, and a program's have those that it takes. Where the two have the same ways in
+/// they are the same, byte for byte: that many are given back.
+fn a_programs_bodies_are_a_runs(script: &str, ours: &Section, theirs: &Section) -> usize {
+    let mut same = 0;
+    let (ours, theirs) = (body_codes(ours), body_codes(theirs));
+    let funcs = |all: &[(u32, Vec<u32>, Vec<u8>)]| all.iter().map(|b| b.0).collect::<Vec<_>>();
+    assert_eq!(funcs(&ours), funcs(&theirs), "{script}");
+    for (our, their) in ours.iter().zip(&theirs) {
+        let (func, ways) = (our.0, &our.1);
+        assert!(
+            their.1.iter().all(|pc| ways.contains(pc)),
+            "{script}, fn{func}: a program's ways in {:?}, a run's {ways:?}",
+            their.1
+        );
+        if *ways == their.1 {
+            assert!(our.2 == their.2, "{script}, fn{func}: other bytes");
+            same += 1;
+        }
+    }
+    same
+}
+
 /// The bodies are the compiled program's bodies: for five scripts, each
-/// body in the answer is, byte for byte, that function's body in the
-/// section `cigcompile build --stage c` makes of the same module.
+/// body in the answer is that function's body in the section `cigcompile
+/// build --stage c` makes of the same module ([`a_programs_bodies_are_a_runs`]).
 #[test]
 fn bodies_of_a_module_are_the_stage_c_bodies_byte_for_byte() {
     if !NATIVE {
@@ -743,6 +757,7 @@ fn bodies_of_a_module_are_the_stage_c_bodies_byte_for_byte() {
         ("nbody", include_str!("../bench/nbody.cig")),
         ("lists", include_str!("../bench/lists.cig")),
     ];
+    let mut same = 0;
     for (script, source) in scripts {
         let (module, native) = built(script, source);
         let theirs = Section::parse(&native).expect("the program's section");
@@ -752,13 +767,14 @@ fn bodies_of_a_module_are_the_stage_c_bodies_byte_for_byte() {
         let r = bodies(&module, host(), &[]);
         let ours = Section::parse(answer(&r)).expect("a section");
         assert_eq!(ours.module, theirs.module, "{script}");
-        assert_eq!(body_codes(&ours), body_codes(&theirs), "{script}");
+        same += a_programs_bodies_are_a_runs(script, &ours, &theirs);
         assert_eq!(
             Some(answer(&r)),
             joined(&module, Rule::Loops, host()).as_deref(),
             "{script}"
         );
     }
+    assert!(same >= 2, "{same} bodies are the same");
 }
 
 /// Whether strace is there, and a word where it isn't.
@@ -1048,7 +1064,8 @@ fn ty(t: cig_native::Ty) -> &'static str {
 /// and the bodies of the answer are those of the section in the program
 /// `cigcompile build --stage c` makes of the same text, and the two
 /// differ in nothing but the module their footers name (a program's
-/// module holds its script's name; the answer's holds `""`).
+/// module holds its script's name; the answer's holds `""`), and in the
+/// ways in that only a run takes ([`a_programs_bodies_are_a_runs`]).
 #[test]
 fn entries_of_a_script_are_the_stage_c_section() {
     if !NATIVE {
@@ -1056,16 +1073,15 @@ fn entries_of_a_script_are_the_stage_c_section() {
         return;
     }
     let (mut with_entries, mut with_bodies, mut with_both) = (0, 0, 0);
+    let (mut same, mut alike) = (0, 0);
     for (script, source) in SCRIPTS {
         let (module, native) = built(script, source);
         let theirs = Section::parse(&native).expect("the program's section");
         assert_eq!(Some(theirs.module), bc::module_hash(&module), "{script}");
         let r = entries(source.as_bytes(), host(), &[]);
         let ours = Section::parse(answer(&r)).expect("a section");
-        assert_eq!(ours.code, theirs.code, "{script}: the code");
-        assert_eq!(ours.entries, theirs.entries, "{script}: the entries");
-        assert_eq!(ours.sites, theirs.sites, "{script}: the sites");
-        assert_eq!(ours.bodies, theirs.bodies, "{script}: the bodies");
+        assert_eq!(ours.entries.len(), theirs.entries.len(), "{script}");
+        same += a_programs_bodies_are_a_runs(script, &ours, &theirs);
         assert_eq!(
             (ours.arch, ours.rule),
             (theirs.arch, theirs.rule),
@@ -1076,13 +1092,24 @@ fn entries_of_a_script_are_the_stage_c_section() {
             ours.module, theirs.module,
             "{script}: a program is lowered under its script's name"
         );
-        // Nothing else differs: with the program's module in its footer
-        // the answer is the program's section, byte for byte.
-        let renamed = Section {
-            module: theirs.module,
-            ..ours.clone()
+        // Where no body has another way in, nothing else differs: with
+        // the program's module in its footer the answer is the program's
+        // section, byte for byte.
+        let ways = |s: &Section| -> Vec<Vec<u32>> {
+            { body_codes(s).into_iter() }.map(|body| body.1).collect()
         };
-        assert_eq!(renamed.to_bytes().unwrap(), native, "{script}");
+        if ways(&ours) == ways(&theirs) {
+            assert_eq!(ours.code, theirs.code, "{script}: the code");
+            assert_eq!(ours.entries, theirs.entries, "{script}: the entries");
+            assert_eq!(ours.sites, theirs.sites, "{script}: the sites");
+            assert_eq!(ours.bodies, theirs.bodies, "{script}: the bodies");
+            let renamed = Section {
+                module: theirs.module,
+                ..ours.clone()
+            };
+            assert_eq!(renamed.to_bytes().unwrap(), native, "{script}");
+            alike += 1;
+        }
         with_entries += usize::from(!ours.entries.is_empty());
         with_bodies += usize::from(!ours.bodies.is_empty());
         with_both += usize::from(!ours.entries.is_empty() && !ours.bodies.is_empty());
@@ -1098,6 +1125,10 @@ fn entries_of_a_script_are_the_stage_c_section() {
     assert!(
         with_entries >= 3 && with_bodies >= 2 && with_both >= 1,
         "{with_entries} scripts with an entry, {with_bodies} with a body, {with_both} with both"
+    );
+    assert!(
+        same >= 1 && alike >= 3,
+        "{same} bodies and {alike} scripts are the same"
     );
 }
 
@@ -3105,10 +3136,14 @@ fn a_function_a_trial_found_faster_is_compiled_whatever_the_rule_says() {
         assert_eq!(compiled_in(&yes).1, [1, 2, 3], "{command}: {}", yes.err);
         assert_eq!(without_body(&yes.out, 2), answer(&never), "{command}");
         assert!(
-            yes.err.contains("fn2 auto saves 0 carries") && yes.err.contains(": compiled\n"),
+            yes.err.contains("fn2 auto saves ") && yes.err.contains(": compiled\n"),
             "{command}: {}",
             yes.err
         );
+        // (With a record it's a function that ran, and nobody knows how often its loop turned
+        // between two samples. The rule may say yes to that. So the others are held to the same
+        // record with no trial in it, and the top level, which has no loop, to its bytecode.)
+        let not_yet = weighed(command, VOLUME, &tried_as(2, Tried::Never), &[]);
         for other in [
             Tried::Unanswered(1),
             Tried::Unanswered(2),
@@ -3116,7 +3151,9 @@ fn a_function_a_trial_found_faster_is_compiled_whatever_the_rule_says() {
             Tried::No,
         ] {
             let ran = weighed(command, VOLUME, &tried_as(2, other), &[]);
-            assert_eq!(answer(&ran), answer(&never), "{command} {other:?}");
+            assert_eq!(answer(&ran), answer(&not_yet), "{command} {other:?}");
+            let top = weighed(command, VOLUME, &tried_as(0, other), &[]);
+            assert_eq!(compiled_in(&top).1, [1, 3], "{command} {other:?}");
         }
         // One the plan has nothing for gets the body `--rule every` gives:
         // the top level, which has no loop.
