@@ -69,3 +69,5 @@ Outside of innermost loops a bet that is lost is lost again in each turn. A loop
 ## What would undo it
 
 Lists that say what kind their items are, or a profile that every program brings along.
+
+And one thing would be worth a change if a program shows it. In the general version of a loop a call by a name that lists or texts have a method under, like `x.sum()`, is the runtime's in every turn if nobody knows there what `x` is. That version has no second way to turn to. Only a loop that lost a bet for another reason gets there.

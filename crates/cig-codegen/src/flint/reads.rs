@@ -260,7 +260,7 @@ impl Reads<'_> {
         if self.writes_between(at + 1, self.f.steps_of(from).end) {
             return false;
         }
-        let mut ways: Vec<Block> = self.ways.into[block.index()].clone();
+        let mut ways: Vec<Block> = self.ways.into[block.index()].to_vec();
         let mut n = 0;
         while let Some(way) = ways.get(n).copied() {
             n += 1;

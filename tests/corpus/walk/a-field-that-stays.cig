@@ -1,0 +1,194 @@
+
+# A field that every turn of a loop reads, and what may change it all the same: the loop itself, under this name or
+# under another one, a function that it calls now and then, one that is called in place, or a field of that name in
+# another record. It holds a number, a text, nothing, or a list that gets longer, shorter, or is another one.
+pull record(xs) {
+  snuff {of: xs, by: 3, half: 0.5, name: "ab", none: null, left: 0}
+}
+pull item(o, i) { snuff o.of[i] }
+pull sum(o, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[i] * o.by + o.half + len(o.name)
+  }
+  snuff sum
+}
+pull of_any(o, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[i] * o.by + o.half + len(o.name)
+  }
+  snuff sum
+}
+pull by_a_function(o, n) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + item(o, i) * 2
+  }
+  snuff sum
+}
+pull writes_it(o, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.by * i
+    if i == at { o.by = 100 }
+  }
+  snuff [sum, o.by]
+}
+pull another_name(o, other, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[i] + o.by
+    if i == at {
+      other.by = 1000
+      other.of = [9, 8, 7, 6, 5, 4]
+    }
+  }
+  snuff [sum, o.of.len()]
+}
+pull changes(o, how) {
+  if how == "by" { o.by = o.by + 1 }
+  if how == "of" { o.of = o.of.map(pack(x) => x + 1) }
+  if how == "none" { o.of = null }
+  if how == "longer" { o.of.push(7) }
+  if how == "shorter" { o.of.pop() }
+  if how == "gone" { o.of = [1] }
+  if how == "deep" { changes(o, "by") }
+  snuff o.left
+}
+pull now_and_then(o, n, every, how) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[i] * o.by
+    if i % every == 1 { sum = sum + changes(o, how) }
+  }
+  snuff sum
+}
+# The same, but nobody knows which function it calls: what that writes is nowhere in the loop.
+pull leaves(o, how) { snuff 0 }
+pull by_whom(o, n, every, how, all) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[i] * o.by
+    if i % every == 1 {
+      stick does = all[i % all.len()]
+      sum = sum + does(o, how)
+    }
+  }
+  snuff sum
+}
+# A field that is of another kind now and then, so that nobody knows what it holds.
+pull odd(o, how) {
+  if how == "text" { o.it = "text" }
+  if how == "float" { o.much = 2.5 }
+  if how == "none" { o.much = null }
+}
+pull kinds(o, n, every, how) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.it[i] * o.much
+    if i % every == 1 { odd(o, how) }
+  }
+  snuff sum
+}
+pull goes_deeper(o, n, deep) {
+  o.left = o.left + 1
+  roll sum = 0
+  for i in 0..n {
+    if o.of[i] > deep {
+      o.of[i] = o.of[i] - 1
+      sum = sum + goes_deeper(o, n, deep + 1)
+      if o.left > 60 { snuff sum }
+      o.of[i] = o.of[i] + 1
+    }
+    sum = sum + o.by
+  }
+  snuff sum
+}
+pull while_it_lasts(o) {
+  roll i = 0
+  while i < o.of.len() {
+    if o.of[i] == 4 { o.of.push(1) }
+    o.left = o.left + o.of[i]
+    i += 1
+  }
+  snuff [i, o.left]
+}
+pull another_record(all, n) {
+  roll o = all[0]
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.of[0] * o.by
+    o = all[(i + 1) % all.len()]
+  }
+  snuff sum
+}
+pull caught(o, n) {
+  roll seen = []
+  for i in 0..n {
+    try {
+      seen.push(o.of[i] + o.by)
+    } ashtray e {
+      seen.push(e.kind)
+      if i == 4 { o.of = [1, 2, 3, 4, 5, 6, 7] }
+    }
+  }
+  snuff seen
+}
+# Behind an error that was caught the variables are whatever lies in their places.
+pull says(e) { snuff "${e.kind}: ${e.message}" }
+pull caught_in_a_turn(all0, n) {
+  roll all = all0
+  roll sum = 0
+  roll said = []
+  for i in 0..n {
+    roll j = i % 3
+    try {
+      sum = sum + (all[j]?.by ?? 1) + all[j].of[i]
+    } ashtray e {
+      said.push(says(e))
+    }
+  }
+  snuff [sum, said]
+}
+pull called(f) {
+  try {
+    snuff f()
+  } ashtray e {
+    snuff [e.kind, e.message]
+  }
+}
+stick ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+roll all = 0
+for turn in 0..200 {
+  stick o = record(ten.slice(0))
+  all = all + sum(o, 10) + by_a_function(o, 10) + writes_it(o, 5, turn % 7)[0] + now_and_then(o, 10, 4, "by")
+  all = all + goes_deeper(record([3, 1, 2]), 3, turn % 3) + another_name(o, o, 6, 9)[0]
+  all = all + by_whom(o, 10, 4, "by", [leaves, changes])
+}
+exhale all
+for n in [0, 1, 10, 11] {
+  exhale n, called(pack() => sum(record(ten), n)), called(pack() => by_a_function(record(ten), n))
+}
+for how in ["by", "of", "none", "longer", "shorter", "gone", "deep", "not at all"] {
+  for every in [2, 3, 100] {
+    stick o = record(ten.slice(0))
+    exhale how, every, called(pack() => now_and_then(o, 8, every, how)), o.by
+    stick p = record(ten.slice(0))
+    exhale called(pack() => by_whom(p, 8, every, how, [leaves, changes])), called(pack() => by_whom(p, 8, every, how, [changes])), p.by
+  }
+}
+for how in ["text", "float", "none", "not at all"] {
+  exhale how, called(pack() => kinds({it: ten, much: 3}, 6, 2, how)), called(pack() => kinds({it: ten, much: 3}, 6, 5, how))
+}
+exhale writes_it(record(ten), 6, 0), writes_it(record(ten), 6, 3), writes_it(record(ten), 6, 7)
+stick one = record(ten.slice(0, 6))
+exhale another_name(one, one, 6, 2), another_name(one, record([1]), 6, 2)
+exhale goes_deeper(record([5, 4, 3, 2]), 4, 0), called(pack() => goes_deeper(record([]), 3, 0))
+exhale while_it_lasts(record([1, 4, 2, 4, 3])), while_it_lasts(record([]))
+exhale another_record([record([1]), record([2.5]), {of: [7], by: 2}], 9)
+exhale called(pack() => another_record([record([1]), {by: 2, of: ["a"]}], 5))
+exhale called(pack() => of_any({of: [1, 2], by: 2, half: 1, name: "", more: 1}, 2)), called(pack() => of_any(record([1, 2]), 2))
+exhale called(pack() => sum(record(null), 2)), called(pack() => kinds({it: "abc", much: 3}, 2, 5, "")), called(pack() => of_any(null, 1))
+exhale caught(record([1, 2, 3]), 8), caught(record(null), 6)
+exhale caught_in_a_turn([record([1, 2, 3]), record([4]), {by: 7}], 6), caught_in_a_turn([record(ten), null, record(ten)], 8)

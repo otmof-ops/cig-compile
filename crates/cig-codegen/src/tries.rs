@@ -35,9 +35,8 @@ use std::collections::BTreeSet;
 
 use cig_native::profile::{Profile, Tried};
 use cig_native::{Body, Rule};
-use cigscript::cig_bytecode::module::Module as BcModule;
 
-use crate::body::{self, Bodies, Frames, Mode};
+use crate::body::{self, Bodies, Frames, Mode, Source};
 use crate::entries::Entries;
 use crate::{Error, For};
 
@@ -113,11 +112,10 @@ pub(crate) fn given(model: Model, faster: &BTreeSet<u32>, func: u32) -> Option<b
 }
 
 /// The bodies no rule asked for, made when the first is wanted.
-pub(crate) struct Unasked<'a> {
-    pub(crate) parsed: &'a BcModule,
+pub(crate) struct Unasked<'a, 'f> {
+    pub(crate) of: Source<'a, 'f>,
     pub(crate) to: For,
     pub(crate) mode: Mode,
-    pub(crate) profile: &'a Profile,
     /// The module's bodies as [`Rule::Every`] gives them, once they were
     /// made.
     every: Option<Bodies>,
@@ -125,18 +123,12 @@ pub(crate) struct Unasked<'a> {
     typed: Entries,
 }
 
-impl<'a> Unasked<'a> {
-    pub(crate) fn of(
-        parsed: &'a BcModule,
-        (to, mode): (For, Mode),
-        profile: &'a Profile,
-        typed: Entries,
-    ) -> Self {
+impl<'a, 'f> Unasked<'a, 'f> {
+    pub(crate) fn of(of: Source<'a, 'f>, (to, mode): (For, Mode), typed: Entries) -> Self {
         Unasked {
-            parsed,
+            of,
             to,
             mode,
-            profile,
             every: None,
             typed,
         }
@@ -162,8 +154,7 @@ impl<'a> Unasked<'a> {
         };
         // No other function is compiled to find out.
         let worth = |other: u32, _: &[crate::plan::Ring]| other == func;
-        let (parsed, to, mode) = (self.parsed, self.to, self.mode);
-        let planned = body::bodies_worth(parsed, to, mode, self.profile, frames, &worth)?;
+        let planned = body::bodies_worth(self.of, self.to, self.mode, frames, &worth)?;
         Ok(put_in(bodies, &planned, func, self.align()?))
     }
 
@@ -171,7 +162,7 @@ impl<'a> Unasked<'a> {
     /// or why there is none.
     fn as_every(&mut self, bodies: &mut Bodies, func: u32) -> Result<Result<u32, String>, Error> {
         let align = self.align()?;
-        let (parsed, to, mode) = (self.parsed, self.to, self.mode);
+        let (of, to, mode) = (self.of, self.to, self.mode);
         let every = match &mut self.every {
             Some(every) => every,
             slot => {
@@ -179,15 +170,7 @@ impl<'a> Unasked<'a> {
                     typed: &self.typed,
                     ..Frames::NONE
                 };
-                let seen = Some(self.profile);
-                slot.insert(body::bodies_but(
-                    parsed,
-                    Rule::Every,
-                    to,
-                    mode,
-                    seen,
-                    frames,
-                )?)
+                slot.insert(body::bodies_but(of, Rule::Every, to, mode, frames)?)
             }
         };
         Ok(put_in(bodies, every, func, align).ok_or_else(|| {
@@ -278,6 +261,7 @@ mod tests {
     use cig_native::profile::{Bucket, Function};
     use cig_native::Arch;
     use cigscript::cig_bytecode as bc;
+    use cigscript::cig_bytecode::module::Module as BcModule;
 
     /// Three pulls with a loop each and a top level with none.
     const SCRIPT: &str = "pull one(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 7\n  }\n  snuff t + xs[0]\n}\npull two(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 5\n  }\n  snuff t + xs[0]\n}\npull three(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += i * i % 3\n  }\n  snuff t + xs[0]\n}\nexhale one([1], 9) + two([1], 9) + three([1], 9)\n";
@@ -303,7 +287,9 @@ mod tests {
     #[test]
     fn a_body_put_in_lies_where_it_would_if_it_had_never_been_left_out() {
         let (module, profile) = parsed();
-        let unasked = Unasked::of(&module, (host(), Mode::Promoted), &profile, Entries::NONE);
+        let functions = body::functions(&module);
+        let of = Source::of(&module, &functions, Some(&profile));
+        let unasked = Unasked::of(of, (host(), Mode::Promoted), Entries::NONE);
         let align = unasked.align().expect("the back end is there");
         let every = body::bodies_from(&module, Rule::Every, host(), Mode::Promoted, Some(&profile))
             .expect("bodies");
@@ -345,7 +331,9 @@ mod tests {
     #[test]
     fn a_function_no_rule_asked_for_gets_the_plans_body_or_everys() {
         let (module, profile) = parsed();
-        let mut unasked = Unasked::of(&module, (host(), Mode::Promoted), &profile, Entries::NONE);
+        let functions = body::functions(&module);
+        let of = Source::of(&module, &functions, Some(&profile));
+        let mut unasked = Unasked::of(of, (host(), Mode::Promoted), Entries::NONE);
         let mut bodies = Bodies::none(host().arch);
         // The plan has a body for a function with a loop, and none for a
         // top level without one.
