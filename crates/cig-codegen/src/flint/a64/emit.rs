@@ -1993,6 +1993,9 @@ impl Making<'_> {
                 self.used(*x);
             }
             Op::Select(c, x, y) => self.select(v, *c, *x, *y)?,
+            Op::LoadBy(..) | Op::AddTo(..) | Op::AddToCmp(..) => {
+                return Err("what only x86-64 says".to_string());
+            }
             Op::Load(ty, at, on) => {
                 let from = Mem::at(self.reg(*at)?, *on);
                 self.used(*at);
