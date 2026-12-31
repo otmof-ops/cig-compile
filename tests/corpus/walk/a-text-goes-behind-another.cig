@@ -1,0 +1,148 @@
+# `page += "${a}: ${b}"` puts its parts straight behind the page, and no text is made of them between. A page that nobody
+# else has gets longer where it lies, one that somebody has stays as it is for whoever that is. And a page that isn't a
+# text, a part that is the page itself, and a piece that is read again are what they are on the bytecode.
+
+stick EACH = [0, -7, 12345678901, 0.5, -0.0, true, null, "", "a", "é", "日本語 ", [1, "two"], {}, "x".repeat(40), "é".repeat(1100)]
+
+# No part in a register, one, two, three and four of them, in one text.
+pull rows(n) {
+  roll page = "<table>\n"
+  for i in 0..n {
+    stick x = EACH[i % EACH.len()]
+    stick y = EACH[i * 4 % EACH.len()]
+    page += "  <tr>"
+    page += "<td class=\"${i % 3}\">"
+    page += "${x}</td><td>${y}</td>"
+    page += "${i}${x}${y}"
+    page += "${x},${i},${y},${x}</tr>\n"
+    if page.len() > 9000 { page = page.slice(page.len() - 100) }
+  }
+  page += "</table>\n"
+  snuff page
+}
+exhale rows(8), rows(300).len(), rows(301).slice(0, 60)
+
+# Who has the page as it was keeps that: a list, another variable, a field, the one that called.
+pull kept(n) {
+  roll page = ""
+  roll had = []
+  roll row = {was: ""}
+  for i in 0..n {
+    stick was = page
+    if i % 13 == 0 { had.push(page) ; row.was = page }
+    page += "${i};"
+    if i % 13 == 5 { page += "${was.len()}|" }
+    if was + "${i};" != page.slice(0, was.len() + "${i};".len()) { exhale "wrong at ${i}" }
+  }
+  snuff [page, had, row]
+}
+exhale kept(60)
+pull adds(page, i) { page += "${i}+" ; snuff page }
+roll top = "top "
+for i in 0..40 {
+  stick longer = adds(top, i)
+  if longer != top + "${i}+" or top.len() != 4 + i { exhale "wrong at ${i}: ${top}" }
+  top += "${i % 10}"
+}
+exhale top
+
+# The page is a part of what goes behind it.
+roll twice = "ab"
+for i in 0..9 { twice += "${twice}|" ; if twice.len() > 200 { twice = "${i}" } ; twice += twice }
+exhale twice.len(), twice.slice(0, 40)
+roll both = "-"
+for i in 0..30 { stick same = both ; both += "${same}${i}${both}" ; if both.len() > 500 { both = same.slice(0, 3) } }
+exhale both
+
+# The piece is read again, or the page is not.
+pull again(n) {
+  roll page = ""
+  roll last = ""
+  for i in 0..n {
+    stick piece = "${i}/${last.len()} "
+    page += piece
+    last = piece
+    roll gone = "gone"
+    gone += "${i}"
+  }
+  snuff [page, last]
+}
+exhale again(50)
+
+# Two ways lead to the sum, and each brings a piece of its own. Or one of them leads around it.
+pull ways(n) {
+  roll page = ""
+  roll was = ""
+  for i in 0..n {
+    roll p = "${i}"
+    if i % 3 == 0 { p = "<${i}>" }
+    page += p
+    if i % 4 != 1 { page += "${i % 4}." }
+    if i % 5 == 0 { was = page ; page += "${was.len()}," ; continue }
+    if page.len() > 400 { page = "${was.len()}" }
+    page += "${i}" + "${p};"
+  }
+  snuff [page, was.len()]
+}
+exhale ways(90)
+
+# What is no text gets the error of the bytecode, and stays what it was.
+pull tried(x, y) {
+  try { x += "<${y}>" } ashtray e { snuff "${e.kind}: ${e.message}, ${x}" }
+  snuff x
+}
+for round in 0..3 { for x in ["t", 1, 0.5, null, [1], {a: 1}, true] { exhale tried(x, round), tried(x, [round, "é"]) } }
+
+# A function raises for a part, the page is shared with a function, and it lies in a field and in a list.
+pull part(i) { if i % 5 == 3 { cough "no ${i}" } ; snuff "p${i}" }
+pull guarded(n) {
+  roll page = ""
+  for i in 0..n { try { page += "${part(i)}," ; page += "${i}${part(i + 1)};" } ashtray e { page += "(${e.message})" } }
+  snuff page
+}
+exhale guarded(40)
+roll shared = "s"
+pull more(i) { shared += "${i}~" ; snuff shared.len() }
+roll sum = 0
+for i in 0..50 { sum += more(i) ; shared += "${sum % 7}" }
+exhale shared, sum
+stick box = {page: "", all: ["", "x"]}
+for i in 0..50 { box.page += "${i}," ; box.all[i % 2] += "${i}${box.page.len()}." }
+exhale box
+
+# Characters of several bytes, looked for by their places before and after.
+roll wide = "日本"
+roll seen = ""
+for i in 0..700 { wide += "${i % 10}é" ; if i % 97 == 0 { seen += "${wide[i]}${wide.len()} " } }
+exhale seen, wide.slice(1390), wide[2], wide.find("é")
+
+# Two ways lead to one sum: one brings a text that was there, the other the text in quotes. That one mustn't go behind the page before both have met.
+pull either(n) {
+  roll page = ""
+  roll others = ""
+  stick names = {there: "first", none: null}
+  for i in 0..n {
+    page += names.there ?? "<${i}>"
+    page += names.none ?? "<${i}>"
+    stick name = if_odd(i)
+    others += name ?? "${i}, "
+    if page.len() > 300 { page = "" }
+  }
+  snuff [page, others]
+}
+pull if_odd(i) { if i % 2 == 1 { snuff "odd " } }
+for round in 0..3 { exhale either(20 + 15 * round) }
+
+# A text in quotes that nobody reads, right in front of a sum of something else.
+pull beside(n) {
+  roll page = ""
+  roll unread = ""
+  for i in 0..n {
+    stick x = str(i % 3)
+    unread = "(${i})"
+    page += x
+    if page.len() > 50 { unread = "<${i}>" ; page += "${unread}" }
+  }
+  snuff page
+}
+exhale beside(120)
