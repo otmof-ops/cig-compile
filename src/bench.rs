@@ -2961,8 +2961,8 @@ pub fn auto(ctx: &Ctx, o: &AutoOpts) -> i32 {
             true => !NO_COMPUTE.contains(&b.name.as_str()),
             false => o.only.contains(&b.name),
         });
-    // The smallest script is timed in every run, for `cig run`'s later start,
-    // behind the programs that were asked for if it isn't one of them.
+    // One is timed in every run, for `cig run`'s later start, behind the programs
+    // that were asked for if it isn't one of them.
     let starts = others.into_iter().find(|b| b.name == autogate::START);
     let is_extra = starts.is_some();
     set.extend(starts);

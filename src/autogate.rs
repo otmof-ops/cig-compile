@@ -17,11 +17,11 @@
 //! - **`cig run` starts later than a compiled program does:** it finds the
 //!   script's module and its native code in cig's home. That takes as long
 //!   for any script, a few tenths of a millisecond, and beside a program of
-//!   five that's more than what the gate is about. So the smallest script
-//!   ([`START`]) is timed in the same run, and what its `run` takes longer
-//!   than its compiled program is taken off a `run` that is held to one.
-//!   The start is held as well, on that script's own line, so it has a row
-//!   of its own and can't grow unseen.
+//!   five that's more than what the gate is about. So [`START`] is timed in
+//!   every run, and what its `run` takes longer than its compiled program is
+//!   taken off any other `run` that is held to one. The start itself is held
+//!   on that script's own line, by a row like any other gap's, so it can't
+//!   grow unseen.
 //! - **Held:** a user side whose median is at most 1.05 of the best's.
 //! - **Over by the median:** the samples are asked. A one-sided
 //!   Mann-Whitney test at 5% that does not find them slower than the
@@ -72,8 +72,9 @@ pub const USERS: &[&str] = &["run", "build"];
 /// A script's first run ever, and what it is held to.
 pub const FIRST: &str = "first";
 pub const FIRST_VM: &str = "first-vm";
-/// The program that shows how much later `cig run` starts.
-pub const START: &str = "hello";
+/// The program that shows how much later `cig run` starts: the shortest of the
+/// set that its own runs have native code made for. (`hello` has none to load.)
+pub const START: &str = "loop";
 /// A user side at most this many times the best path is held.
 pub const HELD: f64 = 1.05;
 /// `first` at most this many times `first-vm` is held.
@@ -720,7 +721,8 @@ pub fn decide(run: &Run, gaps: &Gaps) -> Report {
         let best = prog.best().and_then(|(n, _)| prog.side(n).map(|t| (n, t)));
         for side in USERS {
             // The other paths are `cig run` as well, and start as late.
-            let is_later = *side == "run" && best.is_some_and(|(n, _)| n == "compiled");
+            let is_later =
+                *side == "run" && prog.name != START && best.is_some_and(|(n, _)| n == "compiled");
             let limit = Limit {
                 factor: HELD,
                 later: if is_later { run.later() } else { 0.0 },
@@ -1377,7 +1379,7 @@ mod tests {
         }
     }
 
-    const START_ROW: &str = "[[gap]]\nside = \"run\"\nprogram = \"hello\"\ncause = \"it looks for the module\"\nmost = 1.4\n";
+    const START_ROW: &str = "[[gap]]\nside = \"run\"\nprogram = \"loop\"\ncause = \"it looks for the module\"\nmost = 1.4\n";
 
     /// Over the limit by the median (1.06), with three of seven samples
     /// under the best's times 1.05: the test does not find it slower.
@@ -1584,6 +1586,21 @@ mod tests {
         );
     }
 
+    /// Where the program that shows the start is one of the run's, its own line is the
+    /// one that holds the start: nothing is taken off there, and there's one line of it.
+    #[test]
+    fn the_program_that_shows_the_start_has_nothing_taken_off() {
+        let mut run = short(about(5.0), 5.0);
+        let start = run.start.clone().expect("a start");
+        run.programs.push(start);
+        let report = decide(&run, &gaps(START_ROW));
+        let of_it = |l: &&Line| (l.program.as_str(), l.side.as_str()) == (START, "run");
+        let lines: Vec<&Line> = report.lines.iter().filter(of_it).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].later, &lines[0].verdict), (0.0, &Verdict::Known));
+        assert!((lines[0].ratio.unwrap() - 1.25).abs() < 1e-6);
+    }
+
     /// The start is held on a line of its own, by a row like any other gap's: it
     /// can't grow unseen behind what is taken off for it. One that is no later
     /// takes nothing off, and gives nothing.
@@ -1626,7 +1643,7 @@ mod tests {
             true,
         );
         assert!(
-            text.contains("`cig run` starts 0.30 ms later than a compiled program (`hello`: 1.50 ms and 1.20, known)"),
+            text.contains("`cig run` starts 0.30 ms later than a compiled program (`loop`: 1.50 ms and 1.20, known)"),
             "{text}"
         );
     }
