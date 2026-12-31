@@ -121,6 +121,8 @@ pub(super) enum By {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Reg {
     pub(super) what: What,
+    /// The value as it was before somebody saw that it's null.
+    pub(super) null_of: Option<What>,
     /// Its place in the frame has this value, and holds it if it owns memory.
     /// Where it has not, the value is lent.
     pub(super) stored: bool,
@@ -155,6 +157,12 @@ impl Reg {
     /// It has a value that owns memory, or may, and somebody else holds it.
     pub(super) fn is_lent(&self) -> bool {
         !self.stored && self.what.may_own()
+    }
+
+    /// Whether a register's place is one of those that hold what it has: its own, or that of the
+    /// register which lent it.
+    pub(super) fn is_ones_own(&self) -> bool {
+        self.stored || matches!(self.by, By::Place(_))
     }
 
     /// It is lent what a field, an item or nobody knows what has, which may go with
@@ -261,6 +269,7 @@ impl Reg {
     pub(super) const fn found(likely: Kinds) -> Reg {
         Reg {
             what: What::Unseen,
+            null_of: None,
             stored: true,
             owns: true,
             likely,
@@ -275,6 +284,7 @@ impl Reg {
 
     pub(super) const NULL: Reg = Reg {
         what: What::Null,
+        null_of: None,
         stored: false,
         owns: false,
         likely: Kinds::NULL,
@@ -290,6 +300,7 @@ impl Reg {
     /// each such register where a block begins, and with all above a call that is made.
     pub(super) const DEAD: Reg = Reg {
         what: What::Dead,
+        null_of: None,
         stored: true,
         owns: false,
         likely: Kinds::ANY,
@@ -300,6 +311,16 @@ impl Reg {
         counted: false,
         is_new: false,
     };
+}
+
+/// A list or a map that was made a moment ago.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Fresh {
+    pub(super) block: Value,
+    /// Others of these lie in it ([`Walk::parts_of`]).
+    pub(super) has_parts: bool,
+    /// Its state says that it leads nowhere ([`block::LEAF`]).
+    pub(super) says: bool,
 }
 
 /// A map that was looked into.
@@ -432,8 +453,24 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// What was reckoned of ints since ways came together.
     pub(super) sums: Vec<Sum>,
+    /// Values that lie in one place more than they have holders for: one was stored somewhere, and
+    /// the place where it lay gets something else in a moment. That one's holder is the new one's
+    /// then ([`Walk::moves_in`]).
+    pub(super) unheld: Vec<What>,
+    /// The registers that have a holder of their value in their own place, as far as anybody is
+    /// told, though it isn't written there yet: nothing that owns memory lies there.
+    pub(super) unwritten: Vec<u32>,
+    /// Bools that were asked on the way here, each with the answer.
+    pub(super) truths: Vec<(Value, bool)>,
+    /// Values that were held against a character of the program's, each with the byte that it is
+    /// itself, or [`NO_BYTE`] where it is no text of one byte.
+    pub(super) bytes: Vec<(What, Value)>,
     /// Indexes that name an item for certain, each with how many of them there are.
     pub(super) inside: Vec<(Value, Value)>,
+    /// The lists and the maps that this body made since ways came together, of numbers, texts and
+    /// one another, as long as nobody else can have a name for one ([`Walk::keeps_what_is_fresh`]).
+    /// So none of them leads anywhere else ([`Walk::tells`]).
+    pub(super) fresh: Vec<Fresh>,
     /// In a loop that counts: where its index stops ([`Most`]).
     pub(super) most: Option<Least>,
     /// How many steps were taken for what is still to come in this block.
@@ -496,7 +533,12 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
+            unheld: self.unheld.clone(),
+            unwritten: self.unwritten.clone(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
+            fresh: Vec::new(),
             most: None,
             ahead: self.ahead,
             is_over: self.is_over,
@@ -513,6 +555,7 @@ impl Picture {
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
+        self.fresh.clear();
         self.maps.clear();
         self.forget_lists();
         self.fields.clear();
@@ -623,6 +666,8 @@ pub(super) struct Ahead {
     /// Where the list has no such item the second version goes on: the item is read right behind
     /// the head, whoever comes there, and no run says that it's always one of the list's.
     pub(super) or_second: bool,
+    /// Where the list has no such item the body leaves, and the runtime counts that.
+    pub(super) counts: bool,
 }
 
 /// Where a loop that counts stops: at its limit, or at the length of a list that every turn reads
@@ -686,6 +731,15 @@ pub(super) struct Head {
     /// The registers whose places the head takes for empty ones though a turn may leave
     /// something there, each way in having emptied them.
     pub(super) empty: BTreeSet<u32>,
+    /// Values that a register has on every way, though not each way asked what it is, and the
+    /// register. Where a field or an item is known to hold one of them, it holds what the
+    /// register's variable has.
+    pub(super) shared: Vec<(What, u32)>,
+    /// As [`Picture::unwritten`], if it's so on every way.
+    pub(super) unwritten: Vec<u32>,
+    /// As [`Picture::truths`] and [`Picture::bytes`], if all of them say so.
+    pub(super) truths: Vec<(Value, bool)>,
+    pub(super) bytes: Vec<(What, Value)>,
     /// As [`Picture::called`].
     pub(super) called: bool,
 }

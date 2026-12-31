@@ -54,10 +54,14 @@ mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
+mod passing;
 mod picture;
 pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
+mod told;
+#[cfg(test)]
+mod tried;
 mod values;
 mod walks;
 
@@ -76,12 +80,13 @@ use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
 use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
+use cig_native::layout::{STORED_BY_ITS_HOLDER, STORED_IN_A_MAP, STORED_KIND};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
-    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Head, Holds, Is,
-    Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, Reg, Sum, Up, Way,
-    What, Whose,
+    tag_but_null, tag_of, tag_of_type, type_of, Ahead, Asked, By, Exit, Field, Fresh, Head, Holds,
+    Is, Item, Kept, Keyed, Keys, Known, Least, List, Map, Most, Of, Older, Picture, Reg, Sum, Up,
+    Way, What, Whose,
 };
 use values::{as_float, narrowed, one_more, only_if};
 
@@ -320,12 +325,15 @@ struct Walk<'a> {
     function_sig: Sig,
     at_key_sig: Sig,
     room_sig: Sig,
+    stored_sig: Sig,
     /// Of who lets values go: how many, and where they lie.
     goes_sig: Sig,
     picture: Picture,
     /// The first pc of the block that is filled, and the one that is made.
     from: u32,
     here: u32,
+    /// The register with the list or the map that the instruction in hand puts something into.
+    into: Option<u32>,
     ways: BTreeMap<u32, Vec<Way>>,
     heads: BTreeMap<u32, Head>,
     exits: Vec<Exit>,
@@ -367,8 +375,15 @@ struct Walk<'a> {
     /// By its payload, what each value was read out of: which list or map, and by which
     /// field or as an item.
     out_of: BTreeMap<usize, (Value, By)>,
+    /// The instruction that read a value out of a field, by the value.
+    read_at: BTreeMap<usize, u32>,
     /// The blocks that this body made itself.
     made: BTreeSet<Value>,
+    /// The lists and the maps in each literal that was made here ([`Fresh`]), and in what was filled
+    /// after it was made.
+    parts_of: BTreeMap<Value, Vec<Value>>,
+    /// What was fresh in front of the instruction that comes now, if it isn't any more behind it.
+    was_fresh: Vec<Fresh>,
     /// The lists of keys that maps have which were made here ([`Keys`]), each once: one of the
     /// others, or none, and a name more.
     keys_of: Vec<(Option<usize>, u32)>,
@@ -463,6 +478,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let compares_sig = sig(&[ADDRESS, types::I32, tag, bits, tag, bits], types::I32);
     let at_key_sig = sig(&[ADDRESS, types::I32, ADDRESS, ADDRESS], ADDRESS);
     let room_sig = sig(&[ADDRESS, ADDRESS], ADDRESS);
+    let stored_sig = Signature::new(&[ADDRESS, types::I32, ADDRESS, bits], &[]);
+    let stored_sig = b.import_signature(stored_sig);
     let takes = [ADDRESS, types::I32, types::I32, bits, bits, bits];
     let builtin_sig = b.import_signature(Signature::new(&takes, &[types::I64, types::I64]));
     let takes = [ADDRESS, types::I32, types::I32, ADDRESS];
@@ -520,6 +537,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         function_sig,
         at_key_sig,
         room_sig,
+        stored_sig,
         goes_sig,
         picture: Picture {
             regs: vec![Reg::DEAD; count],
@@ -531,7 +549,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             ups: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
+            unheld: Vec::new(),
+            unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
+            fresh: Vec::new(),
             most: None,
             ahead: 0,
             is_over: false,
@@ -539,6 +562,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         },
         from: 0,
         here: 0,
+        into: None,
         ways: BTreeMap::new(),
         heads: BTreeMap::new(),
         exits: Vec::new(),
@@ -562,7 +586,10 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         unasked: BTreeMap::new(),
         answers: BTreeMap::new(),
         out_of: BTreeMap::new(),
+        read_at: BTreeMap::new(),
         made: BTreeSet::new(),
+        parts_of: BTreeMap::new(),
+        was_fresh: Vec::new(),
         keys_of: Vec::new(),
         known_keys: BTreeMap::new(),
         ever,
@@ -598,8 +625,11 @@ impl Walk<'_> {
         self.begin_with_no_cell(b);
         self.read_shapes(b)?;
         self.read_texts(b)?;
+        // Whoever comes in may go past a question at once, to a block that wants steps brought.
+        let leaders = self.leaders();
+        self.pays(&leaders);
         self.enter(b, params, rows)?;
-        self.blocks(b)?;
+        self.blocks(b, &leaders)?;
         // The first walk has seen something, so there's another one. Nobody needs the ways out
         // of this one then.
         let is_first = self.g.seen.is_some_and(Seen::is_nothing);

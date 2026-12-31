@@ -114,6 +114,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-caller-that-shares-a-variable"
     "walk/a-character-from-two-ways"
     "walk/a-closure-in-place"
+    "walk/a-field-is-a-key-too"
     "walk/a-field-that-stays"
     "walk/a-finally-on-every-way-out"
     "walk/a-finally-for-errors-beside-one-for-all"
@@ -153,12 +154,17 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-text-grows-by-a-little"
     "walk/a-try-in-each-turn"
     "walk/a-way-aside-gives-it-back"
+    "walk/a-way-that-knows-the-answer"
     "walk/an-item-is-known"
     "walk/a-turn-ends-behind-a-catch"
+    "walk/a-value-that-moves"
+    "walk/a-value-too-large-is-an-error"
+    "walk/an-item-from-the-end"
     "walk/an-item-read-ahead"
     "walk/asked-on-one-way"
     "walk/asked-with-a-question-mark"
     "walk/captured-by-two"
+    "walk/data-that-holds-itself"
     "walk/equal-numbers"
     "walk/equal-things"
     "walk/functions-made-on-the-way"
@@ -198,7 +204,9 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-a-captured-variable-gets"
     "walk/a-text-in-quotes"
     "walk/back-to-a-call-of-a-value"
+    "walk/what-a-head-asks-again"
     "walk/what-a-map-has-under-a-text"
+    "walk/what-comes-now-and-then"
     "walk/what-is-looked-for-in-a-text"
     "walk/a-text-goes-behind-another"
     "walk/what-a-catch-finds"
@@ -207,9 +215,13 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/what-a-raise-takes-along"
     "walk/what-a-small-function-is-given"
     "walk/what-a-turn-leaves"
+    "walk/what-a-turn-manages-alone"
+    "walk/what-a-variable-has-in-hand"
     "walk/what-each-way-knows"
     "walk/what-functions-share"
     "walk/what-goes-as-another-comes"
+    "walk/what-goes-in-front-of-a-loop"
+    "walk/what-goes-in-front-of-a-walk"
     "walk/what-grows-in-its-place"
     "walk/what-is-expected-is-no-proof"
     "walk/what-is-loaded-before-a-loop"
@@ -231,6 +243,9 @@ pub fn cases() -> Vec<Case> {
     let case = |(name, text): &(&str, &str)| {
         let mut env = BTreeMap::new();
         env.insert("CIG_MAX_STEPS".to_string(), "1000000".to_string());
+        if *name == "walk/a-value-too-large-is-an-error" {
+            env.insert("CIG_MAX_ALLOC".to_string(), "100000".to_string());
+        }
         Case {
             script: format!("tests/corpus/{name}.cig"),
             inline: Some(text.to_string()),

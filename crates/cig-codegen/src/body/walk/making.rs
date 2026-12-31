@@ -260,11 +260,11 @@ impl Walk<'_> {
 
         b.switch_to_block(makes);
         let room = parts.len() + self.fields_to_come(d, &names);
-        let block = self.filled(b, next, (value::MAP, room.min(MOST)), (&of, &parts));
+        let here = self.filled(b, next, (value::MAP, room.min(MOST)), (&of, &parts));
         let shape = b.ins().ireduce(types::I32, shape);
-        b.ins().store(shape, block, SHAPE);
-        b.def_var(made, block);
-        self.gets(b, next, d.a, What::Block(value::MAP, block), Kinds::MAP);
+        b.ins().store(shape, here, SHAPE);
+        b.def_var(made, here);
+        self.gets(b, next, d.a, What::Block(value::MAP, here), Kinds::MAP);
         b.ins().jump(on, &[]);
         let after = std::mem::replace(&mut self.picture, before);
 
@@ -295,6 +295,14 @@ impl Walk<'_> {
         self.picture = after;
         let block = b.use_var(made);
         self.picture.regs[d.a as usize].what = What::Block(value::MAP, block);
+        // Whichever way it came, it was made a moment ago of the same parts.
+        let mut fresh = self.picture.fresh.iter_mut();
+        if let Some(fresh) = fresh.find(|fresh| fresh.block == here) {
+            fresh.block = block;
+        }
+        if let Some(parts) = self.parts_of.remove(&here) {
+            self.parts_of.insert(block, parts);
+        }
         self.knows_the_map(b, pc, block, &names, &parts);
         Ok(())
     }
@@ -456,6 +464,11 @@ impl Walk<'_> {
         };
         let given = b.ins().iconst(types::I32, room as i64);
         let block = self.helper(b, by, self.made_sig, &[given]);
+        self.picture.fresh.push(Fresh {
+            block,
+            has_parts: false,
+            says: false,
+        });
         self.gets(b, d.pc + d.width, d.a, What::Block(tag, block), kind);
         if tag == value::LIST {
             self.knows_the_list(b, block, &[], room);
@@ -555,6 +568,30 @@ impl Walk<'_> {
             let len = self.int(b, parts.len() as i64);
             b.ins().store(len, block, LIST_LEN);
         }
+        let inner = parts.iter().filter(|what| Self::may_lead_on(**what));
+        let inner: Option<Vec<Value>> = inner
+            .map(|what| self.is_fresh(what.at()).map(|part| part.block))
+            .collect();
+        if let Some(inner) = inner {
+            // Whoever puts it somewhere later needn't look into it. (What's empty will get more, and
+            // then it would have to take that back.)
+            let (has_parts, says) = (!inner.is_empty(), inner.is_empty() && !parts.is_empty());
+            if says {
+                self.is_born_a_leaf(b, block, (tag, room));
+            }
+            if has_parts || says {
+                self.parts_of.insert(block, inner);
+            }
+            self.picture.fresh.push(Fresh {
+                block,
+                has_parts,
+                says,
+            });
+        } else {
+            self.is_born_closed(b, block, (tag, room), parts);
+            // They have a name in something else now.
+            self.picture.fresh.clear();
+        }
         block
     }
 
@@ -586,7 +623,7 @@ impl Walk<'_> {
             let shape = b.ins().ireduce(types::I32, shape);
             wrong.push(b.ins().icmp(IntCC::NotEqual, said, shape));
         } else {
-            let room = word(b, LIST_ROOM);
+            let room = b.ins().uload32(block, LIST_ROOM);
             wrong.push(b.ins().icmp_imm_s(IntCC::UnsignedLessThan, room, n as i64));
         }
         for wrong in wrong {

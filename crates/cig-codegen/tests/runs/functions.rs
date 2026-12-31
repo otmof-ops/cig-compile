@@ -129,6 +129,57 @@ fn what_a_body_can_not_lay_down_is_made_from_a_frame() {
     }
 }
 
+/// So is a function over a variable that the one around it captured itself, and one that goes into a
+/// register that carries a cell: the first isn't in a register at all, and the second goes where
+/// the cell has its value.
+#[test]
+fn what_lies_in_no_register_is_the_runtimes() {
+    let around = {
+        let mut f = function(
+            6,
+            5,
+            vec![Instr::abx(Op::CLOSURE, 5, 0), Instr::abc(Op::RET, 5, 0, 0)],
+        );
+        f.upvalues = vec![UpvalDesc {
+            kind: UpvalKind::ParentLocal,
+            index: 0,
+        }];
+        f.children = vec![over(&[
+            (UpvalKind::ParentLocal, 1),
+            (UpvalKind::ParentUpvalue, 0),
+        ])];
+        module(f)
+    };
+    let into_a_cell = {
+        let mut f = function(
+            6,
+            5,
+            vec![
+                Instr::abc(Op::CELLNEW, 5, 0, 0),
+                Instr::abx(Op::CLOSURE, 5, 0),
+                Instr::abc(Op::RET, 5, 0, 0),
+            ],
+        );
+        f.children = vec![over_registers(&[1])];
+        module(f)
+    };
+    for mode in MODES {
+        for (m, at) in [(&around, 0), (&into_a_cell, 1)] {
+            let (code, rows) = load(m, Rule::Every, mode);
+            let mut host = Recording {
+                run_returns: vec![Stop::At(1); 2],
+                quick_returns: vec![(1, Some((5, a_function())))],
+                ..Recording::default()
+            };
+            let mut frame = five();
+            enter(&code, &rows, 0, &mut frame, 100, &mut host);
+            assert!(host.function_calls.is_empty(), "{mode:?}, at {at}");
+            let asked = host.quick_calls.contains(&at) || !host.run_calls.is_empty();
+            assert!(asked, "{mode:?}, at {at}: {:?}", host.quick_calls);
+        }
+    }
+}
+
 /// `x = <a cell>; snuff pack() => [y, x]`: what is laid down of a shared variable is the register
 /// that carries its cell. Nobody asks where its value lies.
 #[test]

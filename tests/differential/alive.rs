@@ -37,8 +37,8 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 pub(super) const LONGER: i64 = 16;
 
 /// How the searches come in a run, for what only a search lets go of: an object that holds itself
-/// by a longer way (cig-script's decision 0027). Nobody but the generated programs of such objects
-/// has many of those.
+/// by a longer way (cig-script's decision 0027), or data that does (0050). Nobody but the generated
+/// programs of such things has many of those.
 ///
 /// They come after so many functions that were made and so many variables whose call has ended. That
 /// is a clock, and native code's goes a little differently, since it lets go of a call's registers
@@ -46,8 +46,9 @@ pub(super) const LONGER: i64 = 16;
 /// be more at a time or less, as many as wait. That's no value that is kept too long.
 ///
 /// So every other one of these programs runs with a look at all of them at each function that is
-/// made (`CIG_LOOKS`, which a build that counts knows). Nothing waits then, and [`LONGER`] is what
-/// there may be, as for any other script. The rest run as they ship, and [`Pace::waits`] is.
+/// made, and at each list or map that is put where it may close a ring (`CIG_LOOKS`, which a build
+/// that counts knows). Nothing waits then, and [`LONGER`] is what there may be, as for any other
+/// script. The rest run as they ship, and [`Pace::waits`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pace {
     /// Any other script.
@@ -60,7 +61,8 @@ pub(super) enum Pace {
 
 impl Pace {
     pub(super) fn of(script: &str) -> Pace {
-        let seed = script.strip_prefix("rings-random/");
+        let families = ["rings-random/", "linked-random/"];
+        let seed = families.iter().find_map(|of| script.strip_prefix(of));
         match seed.map(|seed| seed.ends_with(['0', '2', '4', '6', '8'])) {
             None => Pace::Any,
             Some(true) => Pace::Always,
