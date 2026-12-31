@@ -86,12 +86,15 @@ use cigscript::lower::cir::ir::{FuncId, Module};
 
 use entries::Entries;
 
+mod alone;
 pub mod backend;
+mod behind;
 mod body;
 mod calls;
 pub mod cranelift;
 mod entries;
 mod finally;
+mod finder;
 pub mod flint;
 pub mod flow;
 mod guess;
@@ -630,6 +633,7 @@ fn section_from(
         running: &none_runs,
         typed: &typed,
         declared,
+        is_left: !declared,
     };
     let mut bodied = body::bodies_but(&parsed, rule, to, mode, profile, frames)?;
     let bodies = std::mem::take(&mut bodied.report);
@@ -915,6 +919,7 @@ fn script_section_kept(
             running,
             typed: &Entries::of(&made.section.entries),
             declared: false,
+            is_left: true,
         };
         body::bodies_worth(&parsed, to, mode, profile, frames, &worth)
     };
@@ -1129,6 +1134,7 @@ pub fn body_section_asked(
     };
     let frames = body::Frames {
         running,
+        is_left: true,
         ..body::Frames::NONE
     };
     let bodied = body::bodies_worth(module.module(), to, Mode::SHIPS, profile, frames, &worth)?;
