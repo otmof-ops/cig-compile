@@ -5,6 +5,12 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
+  `if a and b`, and a small function that says yes or no, put their answer into a register, and all
+  ways came together where that is asked. Machine code goes on where its answer leads now, and what
+  only one of the ways had found out isn't lost. Which character a value is, is looked up once,
+  however many it's held against. Json of Are We Fast Yet takes 0.95 of its cycles, and Queens 0.92,
+  since a loop's registers go to what most of its blocks ask for.
 - **A loop that reads an item from the end keeps its machine code** (otmof-ops/cig-script#388;
   decision 0041, section 2). An item that every turn reads is read in front of the loop, and if its
   index counted from the end, the body left there: `for i in 0..n { s += xs[-1] }` ran as bytecode

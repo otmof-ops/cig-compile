@@ -444,6 +444,11 @@ pub(super) struct Picture {
     /// The registers that have a holder of their value in their own place, as far as anybody is
     /// told, though it isn't written there yet: nothing that owns memory lies there.
     pub(super) unwritten: Vec<u32>,
+    /// Bools that were asked on the way here, each with the answer.
+    pub(super) truths: Vec<(Value, bool)>,
+    /// Values that were held against a character of the program's, each with the byte that it is
+    /// itself, or [`NO_BYTE`] where it is no text of one byte.
+    pub(super) bytes: Vec<(What, Value)>,
     /// Indexes that name an item for certain, each with how many of them there are.
     pub(super) inside: Vec<(Value, Value)>,
     /// In a loop that counts: where its index stops ([`Most`]).
@@ -510,6 +515,8 @@ impl Picture {
             sums: Vec::new(),
             unheld: self.unheld.clone(),
             unwritten: self.unwritten.clone(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
             most: None,
             ahead: self.ahead,
@@ -708,6 +715,9 @@ pub(super) struct Head {
     pub(super) shared: Vec<(What, u32)>,
     /// As [`Picture::unwritten`], if it's so on every way.
     pub(super) unwritten: Vec<u32>,
+    /// As [`Picture::truths`] and [`Picture::bytes`], if all of them say so.
+    pub(super) truths: Vec<(Value, bool)>,
+    pub(super) bytes: Vec<(What, Value)>,
     /// As [`Picture::called`].
     pub(super) called: bool,
 }

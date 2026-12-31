@@ -259,6 +259,8 @@ mod shared;
 mod sought;
 #[path = "differential/through.rs"]
 mod through;
+#[path = "differential/told.rs"]
+mod told;
 #[path = "differential/trees.rs"]
 mod trees;
 #[path = "differential/turning.rs"]
@@ -1082,6 +1084,16 @@ fn suite() {
             jobs.push(Job::MovedRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs that ask one thing after the other ([`told`]):
+    // DIFF_TOLD_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TOLD_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::ToldRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
@@ -1790,6 +1802,8 @@ enum Job {
     LendersRandom(u64),
     /// `DIFF_MOVED_RANDOM`'s program of this seed.
     MovedRandom(u64),
+    /// `DIFF_TOLD_RANDOM`'s program of this seed.
+    ToldRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
     /// `DIFF_TREES_RANDOM`'s program of this seed.
@@ -1920,6 +1934,11 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
         &Job::MovedRandom(seed) => {
             let family = ("program of moves", moved::random_case as MakeCase);
             let stmts = moved::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::ToldRandom(seed) => {
+            let family = ("program of questions", told::random_case as MakeCase);
+            let stmts = told::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::GridsRandom(seed) => {
@@ -4662,6 +4681,7 @@ fn generated(case: &Case) -> bool {
         "large-random/",
         "lenders-random/",
         "moved-random/",
+        "told-random/",
         "grids-random/",
         "trees-random/",
         "turning-random/",

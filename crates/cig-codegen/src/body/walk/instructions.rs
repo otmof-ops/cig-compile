@@ -259,6 +259,10 @@ impl Walk<'_> {
             Op::TEST if self.g.one.is_some_and(|one| one.asks_for(pc).is_some()) => {
                 self.ask(b, d)?;
             }
+            Op::TEST | Op::TESTN if self.is_told(d.a).is_some() => {
+                let jumps = self.is_told(d.a) == Some(d.op == Op::TEST);
+                self.go(b, if jumps { target()? } else { next })?;
+            }
             Op::TEST | Op::TESTN => match self.truth(b, pc, d.a)? {
                 Some(yes) => match d.op {
                     Op::TEST => self.branch(b, yes, target()?, next)?,

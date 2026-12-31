@@ -211,6 +211,24 @@ impl Walk<'_> {
                     _ => None,
                 });
                 let shared = shared.or(index.filter(|_| tag == Some(value::INT)));
+                // Two registers that have one value on each way, whatever each calls it, have one
+                // variable behind that.
+                let alike = |(reg, kept): &(Reg, Kept), q: u32| {
+                    let has = |way: &&Way, r: u32| way.picture.regs[r as usize].what;
+                    let is_kept = match kept {
+                        Kept::One(_) => tag.is_some() && reg.what.tag() == tag,
+                        Kept::Two(..) => tag.is_none(),
+                        Kept::Same | Kept::Frame => false,
+                    };
+                    is_kept && own.iter().all(|way| has(way, q) == has(way, r))
+                };
+                let is_looked_at = || all().all(|reg| reg.what != What::Unseen);
+                let shared = shared.or_else(|| {
+                    let mut before = regs.iter().zip(0u32..).filter(|_| !turns && !steady);
+                    let same = before.find(|(reg, q)| alike(reg, *q));
+                    same.map(|((reg, kept), _)| (reg.what, *kept))
+                        .filter(|_| is_looked_at())
+                });
                 match (shared, tag) {
                     (Some((is, kept @ Kept::One(_))), Some(_)) => (is, kept),
                     (Some((_, kept @ Kept::Two(..))), None) => (What::Any(zero, zero), kept),
@@ -356,6 +374,8 @@ impl Walk<'_> {
             empty,
             shared: Vec::new(),
             unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             // The VM may come in further down in a loop.
             called: !turns && ways.iter().all(|way| way.picture.called),
         };
@@ -448,6 +468,12 @@ impl Walk<'_> {
         };
         let unwritten = own[0].picture.unwritten.iter().copied();
         head.unwritten = unwritten.filter(is_so).collect();
+        head.truths = own[0].picture.truths.clone();
+        head.bytes = own[0].picture.bytes.clone();
+        for way in &own[1..] {
+            head.truths.retain(|told| way.picture.truths.contains(told));
+            head.bytes.retain(|known| way.picture.bytes.contains(known));
+        }
         let owns = |holds: Holds| holds.what().is_some_and(What::may_own);
         let is_known = head.items.iter().any(|item| owns(item.holds))
             || head.fields.iter().any(|field| owns(field.holds))
@@ -2051,6 +2077,8 @@ impl Walk<'_> {
         self.picture.sums.clear();
         self.picture.unheld.clear();
         self.picture.unwritten.clone_from(&head.unwritten);
+        self.picture.truths.clone_from(&head.truths);
+        self.picture.bytes.clone_from(&head.bytes);
         self.picture.inside = head.inside.clone();
         self.picture.most = head.stops.clone();
         for asked in &head.asked {
@@ -2212,6 +2240,9 @@ impl Walk<'_> {
         for reg in &mut self.picture.regs {
             all(b, &mut reg.what);
         }
+        for (what, _) in &mut self.picture.bytes {
+            all(b, what);
+        }
         for field in &mut self.picture.fields {
             if let Holds::This(what) = &mut field.holds {
                 all(b, what);
@@ -2236,6 +2267,12 @@ impl Walk<'_> {
             for v in [&mut reg.from, &mut reg.older].into_iter().flatten() {
                 anew(b, v);
             }
+        }
+        for (v, _) in &mut self.picture.truths {
+            anew(b, v);
+        }
+        for (_, byte) in &mut self.picture.bytes {
+            anew(b, byte);
         }
         for map in &mut self.picture.maps {
             for v in [&mut map.block, &mut map.first, &mut map.word] {

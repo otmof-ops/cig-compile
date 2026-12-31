@@ -153,6 +153,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-text-grows-by-a-little"
     "walk/a-try-in-each-turn"
     "walk/a-way-aside-gives-it-back"
+    "walk/a-way-that-knows-the-answer"
     "walk/an-item-is-known"
     "walk/a-turn-ends-behind-a-catch"
     "walk/a-value-that-moves"

@@ -39,6 +39,11 @@ impl Walk<'_> {
                     known.holds = Holds::This(what);
                 }
             }
+            for (known, _) in &mut self.picture.bytes {
+                if *known == was {
+                    *known = what;
+                }
+            }
             for unheld in &mut self.picture.unheld {
                 if *unheld == was {
                     *unheld = what;

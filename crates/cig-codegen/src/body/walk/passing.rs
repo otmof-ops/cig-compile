@@ -375,44 +375,25 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tried::{made_by, on_the_way, walked};
     use super::*;
     use crate::ir::{IntImmOp, Op as Does, Step};
-    use cigscript::cig_bytecode::parse_module;
 
     /// How often the body of `name`, a function of the script `src`, writes how many hold something,
     /// on the ways that mostly run.
     fn counts(src: &str, name: &str) -> usize {
-        let program = cigscript::syntax::parse(src).expect("the script parses");
-        let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("it lowers");
-        let module = parse_module(&bytes).expect("a module");
-        for mode in [Mode::WalkedAudited, Mode::Walked] {
-            crate::body::bodies_as(&module, Rule::Every, cig_native::Arch::X86_64, mode)
-                .expect("bodies");
-        }
-        let all = WALKED.lock().expect("nobody failed while it had this");
-        let f = all.iter().rev().find(|(of, _)| of == name);
-        let (_, f) = f.expect("the function has a body");
-        let runs = f.filled().filter(|block| !f.is_cold(*block));
-        // What each value is made by: a count is read, gets one more or one less, and is written there.
-        let mut made: BTreeMap<u32, &Step> = BTreeMap::new();
-        for (step, all) in f.steps() {
-            made.extend(all.map(|v| (v, step)));
-        }
-        let by = |v: Value| match made.get(&(v.index() as u32)) {
-            Some(Step::Op(op)) => Some(op.clone()),
-            _ => None,
-        };
-        let is_count = |at: &usize| {
-            let Step::Op(Does::Store(v, to, COUNT)) = f.step(*at).0 else {
+        let f = walked(src, name, Rule::Every);
+        // A count is read, gets one more or one less, and is written there.
+        let is_count = |step: &&Step| {
+            let Step::Op(Does::Store(v, to, COUNT)) = step else {
                 return false;
             };
-            let Some(Does::IntImmOp(IntImmOp::Add, had, 1 | -1)) = by(*v) else {
+            let Some(Does::IntImmOp(IntImmOp::Add, had, 1 | -1)) = made_by(&f, *v) else {
                 return false;
             };
-            matches!(by(had), Some(Does::Load(_, from, COUNT)) if from == *to)
+            matches!(made_by(&f, *had), Some(Does::Load(_, from, COUNT)) if from == to)
         };
-        let steps = runs.flat_map(|block| f.steps_of(block));
-        steps.filter(is_count).count()
+        on_the_way(&f).filter(is_count).count()
     }
 
     /// Records in a list, whose fields have a record each, too.

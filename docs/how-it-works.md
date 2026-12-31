@@ -384,6 +384,12 @@ front of another, items of a list are swapped, turned round, moved up by one or 
 heap, and between the two halves of a move something raises now and then, or is of another
 kind than before. Machine code takes the holder along with such a value (decision 0054).
 
+A **told random mode** (`DIFF_TOLD_RANDOM=<seed>:<count>`) makes programs that ask one
+thing after the other: conditions of several parts, small functions that say yes or no, and
+which character a text is, by several in a row. An answer is kept in a variable now and
+then and asked again, and a part of a condition may raise or change what the next one asks
+about. Machine code goes on where an answer leads (decision 0055).
+
 A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
 of numbers. Lists of lists have several names, two indexes are one now and then, and rows
 change places, get longer, or are put for others in the loop that reads them. The numbers

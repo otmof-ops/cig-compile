@@ -59,6 +59,9 @@ mod picture;
 pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
+mod told;
+#[cfg(test)]
+mod tried;
 mod values;
 mod walks;
 
@@ -534,6 +537,8 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             sums: Vec::new(),
             unheld: Vec::new(),
             unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
             most: None,
             ahead: 0,
@@ -601,8 +606,11 @@ impl Walk<'_> {
         self.begin_with_no_cell(b);
         self.read_shapes(b)?;
         self.read_texts(b)?;
+        // Whoever comes in may go past a question at once, to a block that wants steps brought.
+        let leaders = self.leaders();
+        self.pays(&leaders);
         self.enter(b, params, rows)?;
-        self.blocks(b)?;
+        self.blocks(b, &leaders)?;
         // The first walk has seen something, so there's another one. Nobody needs the ways out
         // of this one then.
         let is_first = self.g.seen.is_some_and(Seen::is_nothing);

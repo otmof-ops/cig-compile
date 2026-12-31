@@ -1622,7 +1622,7 @@ impl Walk<'_> {
     }
 
     /// The byte of a text that has just one, and [`NO_BYTE`] of any other.
-    fn only_byte(b: &mut Builder, text: Value) -> Value {
+    pub(super) fn only_byte(b: &mut Builder, text: Value) -> Value {
         let said = b.ins().load(types::I64, text, texts::SAID);
         let len = b.ins().ushr_imm_u(said, 1);
         let is = b.ins().icmp_imm_s(IntCC::Equal, len, 1);

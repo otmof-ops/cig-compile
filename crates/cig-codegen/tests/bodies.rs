@@ -2289,8 +2289,8 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 const SUM_LOOP: [(usize, u64); 4] = [
     (474, 2_084_872_378_980_709_504),
     (512, 3_689_769_131_942_577_762),
-    (480, 10_750_703_957_658_149_409),
-    (604, 17_223_292_333_755_898_541),
+    (480, 577_292_502_744_150_725),
+    (604, 11_657_768_151_403_192_379),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
