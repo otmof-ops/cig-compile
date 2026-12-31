@@ -1,0 +1,52 @@
+# A function that is written where it's called has no frame, until what it calls stops in the middle: then the runtime
+# makes one for it, with its closure, and all of that has to go again when the call is over. Here a function raises an
+# error, or ends on another way, for many of its calls. `m` is captured each time, and new in each turn: whatever keeps
+# a closure keeps that too, and a build that counts values sees it.
+
+# It's called, and not written in place: a loop in a loop.
+pull f0(xs, m, n, how) {
+  roll t = 0
+  roll u = [n]
+  for i in 0..n + 1 {
+    t = t + i
+    if i > 1 { continue }
+    for j in 0..n + 1 {
+      if m.a == j { m.l.push(t) }
+      if m.a == j { break }
+      if t > 5 { snuff "at ${j}" }
+    }
+  }
+  if how == "raise" and xs[0] % 2 == 1 { cough "odd" }
+  if how == "number" { snuff t * xs[0] }
+  snuff u
+}
+
+# In a walk, and the error is taken in there or leaves it.
+pull walks(m, how) {
+  roll n = 0
+  n += [2, 1, 4, 3].map(pack(k) { roll r = [0, 0]; try { r = f0([k], m, 2, how) } ashtray e { r = [k, k, k] }; snuff r }).len()
+  try { n += [2, 1].map(pack(k) => f0([k, m.a], m, 2, how)).len() } ashtray e { n += 100 }
+  n += [1, 2, 3].filter(pack(k) { try { snuff f0([k], m, 1, how) != null } ashtray e { snuff false } }).len()
+  snuff n
+}
+
+# As a value that captured the map, called in a loop.
+pull makes(m, how) { snuff pack(k) => f0([k, 2], m, 2, how) }
+pull apply(f, n) {
+  roll t = 0
+  for i in 0..n { try { t += type_of(f(i)).len() } ashtray e { t += e.message.len() } }
+  snuff t
+}
+
+# By its name in a function that captured nothing, and through two of them.
+pull inner(k, m, how) { snuff f0([k], m, 2, how) }
+pull outer(k, m, how) { try { snuff [inner(k, m, how)] } ashtray e { snuff [e.message] } }
+
+roll all = 0
+for turn in 0..300 {
+  stick how = ["raise", "number", "list"][turn % 3]
+  stick m = {a: turn % 2, l: []}
+  all += walks(m, how) + apply(makes(m, how), 6) + outer(turn, m, how).len()
+  if turn % 97 == 0 { exhale turn, all, m }
+}
+exhale all

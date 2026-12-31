@@ -14,15 +14,28 @@
 //!
 //! | the profile says | the build |
 //! |---|---|
-//! | a `left` at a pc | no register is held on a guess across that pc |
+//! | a `left` at a pc | no register is held on a guess across that pc, and nothing the runs met there is a guess, nor where the same value is read again ([`guess::in_doubt`]) |
 //! | a `closed` pc, and its records give a guess in that point's region | the region with no guess |
-//! | a `closed` pc, and no guess in its region | the region is the interpreter's: no machine code and no resume point there |
+//! | the same, and no guess there, but records or a `left` | the region as it is, which takes whatever comes now ("Lean first") |
+//! | the same, and no records either | the region is the interpreter's: no machine code and no resume point there |
 //! | `lost` is 2 | no guess anywhere in the function, and every closed region is the interpreter's |
 //! | `lost` is 3 | no body |
 //!
 //! Where that leaves the plan with nothing that would run faster as
 //! machine code, the plan's own rule gives the function no body
 //! ([`crate::plan`]).
+//!
+//! ## Lean first
+//!
+//! A function is compiled lean: where runs recorded one kind of thing at a
+//! site, the body leaves with any other
+//! ([`crate::guess::Records::of_runs`]). A `left` ends that where it is, and a
+//! `closed` or a `lost` everywhere: the next build has a second version of
+//! what follows such a site, for whatever comes. So a closed point whose
+//! region has records is owed that build before the region goes to the
+//! interpreter. The records don't say whether the body that lost was lean
+//! there, since they're wider by now: one that lost for another reason has one
+//! build more to show it, and the second loss takes the region.
 //!
 //! ## A closed point's region
 //!
@@ -43,9 +56,10 @@
 //! operand guess at one of its pcs ([`guess::given`]), or a call written in
 //! place there ([`crate::calls`]). A point that
 //! closed under a guess is given one build without it. A point that
-//! closed with no guess to drop has no narrower build: a form compiled
-//! with no profile that closes its point is not put right by compiling
-//! it again, so its region goes to the interpreter at once.
+//! closed with no guess to drop, and no records by which its body can have
+//! been lean, has no narrower build: a form compiled with no profile that
+//! closes its point is not put right by compiling it again, so its region
+//! goes to the interpreter at once.
 //!
 //! ## Nothing comes back
 //!
@@ -67,9 +81,10 @@
 //!   not have. It is made under every mark the profile holds, so it
 //!   has no guess, held register or region a mark took, and what the
 //!   marks took may have been earned by another shape of body.
-//! - **A record of a site no run had reached** can give a guess in a
-//!   closed region that had none, and the region is then compiled once
-//!   more, without that guess, where it was the interpreter's.
+//! - **A record of a site no run had reached** can be the first one in a
+//!   closed region, or give a guess where there was none. The region is
+//!   then compiled once more, without that guess, where it was the
+//!   interpreter's.
 //!
 //! ## A mark is a hint
 //!
@@ -78,16 +93,88 @@
 //! does: a mark only ever takes a guess or machine code away, and the
 //! interpreter is always right.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use cig_native::profile::{Function, LOST_MOST};
+use cig_native::profile::{Function, Profile, Seen, LOST_MOST};
+use cig_native::tagset::TagSet;
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::Function as BcFunction;
+use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::Flow;
 use crate::guess::{self, Deny, Sites, Web};
 use crate::plan;
 use crate::types::{self as typed, Types};
+
+/// Where machine code has left, in every function of a program, each place by its function and pc,
+/// and what the runs have met at the operations of those functions by now. Somebody had taken
+/// something for granted at such a place, and it wasn't so.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Left {
+    at: BTreeSet<(u32, u32)>,
+    /// An operation's two sets, and a method's receiver as the first.
+    met: BTreeMap<(u32, u32), Met>,
+}
+
+/// The sets of what the runs met on both sides of an operation. Of a method there's the receiver
+/// alone.
+pub(crate) type Met = (TagSet, TagSet);
+
+impl Left {
+    pub(crate) fn of(profile: Option<&Profile>) -> Left {
+        let mut all = Left::default();
+        for of in profile.into_iter().flat_map(|profile| &profile.functions) {
+            if of.left.is_empty() {
+                continue;
+            }
+            let at = of.left.iter().map(|left| (of.index, left.pc));
+            all.at.extend(at);
+            let met = of.sites.iter().filter_map(|site| {
+                let met = met_at(&site.seen)?;
+                Some(((of.index, site.pc), met))
+            });
+            all.met.extend(met);
+        }
+        all
+    }
+
+    pub(crate) fn is_at(&self, func: u32, pc: u32) -> bool {
+        self.at.contains(&(func, pc))
+    }
+
+    /// What the runs met in register `r` where `d` reads it, an instruction of `func`, whose code
+    /// `f` has. `None` where no record says.
+    pub(crate) fn met(
+        &self,
+        func: u32,
+        f: &BcFunction,
+        d: &DecodedInstr,
+        r: u32,
+    ) -> Option<TagSet> {
+        met_in(f, d, *self.met.get(&(func, d.pc))?, r)
+    }
+}
+
+/// What a record says of the kinds of what was there, if it says any.
+pub(crate) fn met_at(seen: &Seen) -> Option<Met> {
+    match seen {
+        Seen::Operands { left, right } => Some((*left, *right)),
+        Seen::Method { receiver } => Some((*receiver, TagSet::NONE)),
+        _ => None,
+    }
+}
+
+/// What `met`, the record of the instruction `d`, says of its register `r`.
+pub(crate) fn met_in(f: &BcFunction, d: &DecodedInstr, met: Met, r: u32) -> Option<TagSet> {
+    let (left, right) = match d.op {
+        Op::CALLM | Op::CALLM_L => (guess::object_register(d, f), None),
+        _ => guess::operand_registers(d),
+    };
+    let its = [(left, met.0), (right, met.1)];
+    let its = its.into_iter().filter(|(of, _)| *of == Some(r));
+    let met = its.fold(TagSet::NONE, |all, (_, met)| all.join(met));
+    Some(met).filter(|met| *met != TagSet::NONE)
+}
 
 /// The losing builds after which a function is compiled with no guess,
 /// and every closed region of it is the interpreter's.
@@ -223,7 +310,20 @@ fn pcs(flow: &Flow, from: u32, to: u32) -> String {
 
 /// Registers as the report says them: `R3`, `R3 and R5`, `R1, R3 and R5`.
 fn registers(regs: &BTreeSet<u32>) -> String {
-    let names: Vec<String> = regs.iter().map(|r| format!("R{r}")).collect();
+    all_of(regs.iter().map(|r| format!("R{r}")))
+}
+
+/// Single pcs as the report says them, with their verb: `pc 5 is`, `pcs 5, 8 and 11 are`.
+fn each_pc(pcs: &[u32]) -> String {
+    let all = all_of(pcs.iter().map(u32::to_string));
+    match pcs.len() {
+        1 => format!("pc {all} is"),
+        _ => format!("pcs {all} are"),
+    }
+}
+
+fn all_of(names: impl Iterator<Item = String>) -> String {
+    let names: Vec<String> = names.collect();
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -310,9 +410,16 @@ pub(crate) fn narrowed(
                     .iter()
                     .flatten()
                     .any(|d| (from..to).contains(&d.pc) && guessed_at(d));
-            let interp = !guess;
+            // The body that lost there may have been lean. The records were narrower then. And
+            // where it left somewhere in there, this one knows what it has to take there.
+            let is_told = marks.left.range(from..to).next().is_some();
+            let lean = !bare && (is_told || sites.has_any(from, to));
+            let interp = !guess && !lean;
             let run = pcs(flow, from, to);
             said.push(match (interp, bare) {
+                (false, _) if !guess => format!(
+                    "{run} compiled for whatever comes: the resume point at pc {closed} was closed"
+                ),
                 (false, _) => format!(
                     "{run} compiled with no guess: the resume point at pc {closed} was closed"
                 ),
@@ -348,13 +455,34 @@ pub(crate) fn narrowed(
                 registers(&regs)
             ));
         }
+        // What runs met there was a guess of its own, whoever has the value.
+        if records.at(*pc).is_some() {
+            said.push(format!(
+                "pc {pc} is compiled with no guess: a guess left there"
+            ));
+        }
+    }
+    let doubted = guess::in_doubt(f, flow, code, &marks.left);
+    let others = { doubted.iter() }.filter(|pc| !marks.left.contains(*pc));
+    let others: Vec<u32> = others
+        .filter(|pc| records.at(**pc).is_some())
+        .copied()
+        .collect();
+    if !others.is_empty() {
+        said.push(format!(
+            "{} compiled with no guess: what is read there comes from where a guess left",
+            each_pc(&others)
+        ));
     }
     deny.across.clone_from(&marks.left);
     deny.within = regions.iter().map(|r| (r.from, r.to)).collect();
-    let (webs, types) = held(records, &deny);
-    let barred = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
+    let in_a_region = |pc: u32| regions.iter().any(|r| (r.from..r.to).contains(&pc));
+    let barred = |pc: u32| doubted.contains(&pc) || in_a_region(pc);
+    let sites = records.without(barred);
+    // No register is held on what such a site saw of it either.
+    let (webs, types) = held(&sites, &deny);
     Narrowed {
-        sites: records.without(barred),
+        sites,
         webs,
         types,
         calls: believed(&deny),
