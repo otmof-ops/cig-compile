@@ -130,8 +130,21 @@ impl Walk<'_> {
         }
         let frame = b.use_var(self.frame);
         let mut wrong: Option<Value> = None;
+        // The tags of the places that own nothing, all in one. Each is below the first that owns
+        // memory, whose number is a power of two, so what they come to is below it too. A function
+        // has many such places and is asked at each block: a question for each of them was most of
+        // what an audited build is, and cig-orchestrator's came to more than a program may have.
+        const _: () = assert!(value::OWNS.is_power_of_two());
+        let mut nobodys: Option<Value> = None;
         for r in 0..self.g.flow.reg_count {
             let reg = self.picture.regs[r as usize];
+            let mut owns_nothing = |b: &mut Builder| {
+                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
+                nobodys = Some(match nobodys {
+                    None => tag,
+                    Some(so_far) => b.ins().bor(so_far, tag),
+                });
+            };
             let mut says = |b: &mut Builder, not_so: Value| {
                 wrong = Some(match wrong {
                     None => not_so,
@@ -139,16 +152,12 @@ impl Walk<'_> {
                 });
             };
             if !reg.owns {
-                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
-                let owns = Self::owns(b, tag);
-                says(b, owns);
+                owns_nothing(b);
             }
             let is_said = !matches!(reg.what, What::Unseen | What::Dead);
             if self.picture.unwritten.contains(&r) {
                 // The value has a holder, and lies nowhere in the frame.
-                let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
-                let owns = Self::owns(b, tag);
-                says(b, owns);
+                owns_nothing(b);
             } else if reg.stored && is_said && (reg.owns || self.is_live(pc, r)) {
                 let another = self.is_another(b, frame, Self::slot(r), reg.what);
                 says(b, another);
@@ -171,6 +180,13 @@ impl Walk<'_> {
                 let none = b.ins().icmp_imm_s(IntCC::NotEqual, most, 0);
                 says(b, none);
             }
+        }
+        if let Some(tags) = nobodys {
+            let owns = Self::owns(b, tags);
+            wrong = Some(match wrong {
+                None => owns,
+                Some(so_far) => b.ins().bor(so_far, owns),
+            });
         }
         // On its way out a body may have counted down the last one of these, too.
         let unheld = match self.leaves {

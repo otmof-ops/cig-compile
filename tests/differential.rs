@@ -1632,6 +1632,11 @@ fn suite() {
             tally.profiled.recorded, tally.profiled.guessed, tally.profiled.lied
         );
         println!(
+            "  the largest of those builds has {:.1} MiB of machine code (a program may have {} in all)",
+            profiled::LARGEST.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1048576.0,
+            cigscript::program::MAX_PAYLOAD2 >> 20
+        );
+        println!(
             "  calls written in place, from the profile a run recorded: {} in {} scripts with a body for every function, {} in {} as the plan builds them",
             tally.profiled.in_place,
             tally.profiled.with_calls,

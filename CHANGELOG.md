@@ -15,10 +15,15 @@ project follows semantic versioning.
   was still waiting in its place when the walk began. Nobody can leave a walk between two calls, and
   letting go of something may need that. So the generator made the function the older way: right,
   but with a call of the runtime for `map`. Now what waits goes in front of the walk.
-- **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes
-  into a loop, what lies in several registers that nobody reads any more goes with one question.
-  The way out behind it still took those places for full. Nobody read them, and no build that
-  ships was wrong. A night's random programs found it. (Internal.)
+- **A build that audits itself no longer stops for nothing.** Where a way that seldom runs goes into
+  a loop, what lies in several registers that nobody reads any more goes with one question. The way
+  out behind it still took those places for full. Nobody read them, and no build that ships was
+  wrong. A night's random programs found it. And where two ways out share a block, that one looked
+  at a bool that only the first of them had been told. Such a function got no body in an audited
+  build. Only a profile that says where guesses have failed leads there, and the nights had no
+  builds from such a one. Now they have. And an audit asks once for all the registers that own
+  nothing, where it had asked for each: `cig-orchestrator`'s audited build had come to more than the
+  64 MiB that a program may have, on aarch64. (Internal.)
 - **Who knows the answer goes past the question** (otmof-ops/cig-script#388; decision 0055).
   `if a and b`, and a small function that says yes or no, put their answer into a register, and all
   ways came together where that is asked. Machine code goes on where its answer leads now, and what

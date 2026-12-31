@@ -138,10 +138,11 @@ jobs:
         run: |
           set -o pipefail
           # And each stage c program built from a profile (decision 0010): the one a run of it
-          # recorded, one that lies at every operand site, and one a held guess at a time is lied
-          # about, with a body for every function and as the plan builds it, where native code loads.
+          # recorded, one that lies at every operand site, one a held guess at a time is lied
+          # about, with a body for every function and as the plan builds it, one with marks where
+          # guesses have failed, and one that leaves some functions out, where native code loads.
           # Each of them by cig Flint and by Cranelift (#144).
-          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan DIFF_BACKENDS=flint,cranelift; fi
+          if [ "$RUNNER_OS" = Linux ]; then export DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint,cranelift; fi
           case "$COUNT" in
             '' | *[!0-9]*) echo "::error::programs to run is not a whole number: '$COUNT'"; exit 1 ;;
           esac

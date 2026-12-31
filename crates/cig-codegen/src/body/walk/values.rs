@@ -437,9 +437,12 @@ impl Walk<'_> {
         };
         let mut last = self.exits.iter().enumerate().rev().take(8);
         if let Some(n) = last.find(|(_, exit)| same(exit)).map(|(n, _)| n) {
-            // It takes for a number what both ways to it do.
-            let (numbers, out) = (&self.picture.numbers, &mut self.exits[n]);
-            out.picture.numbers.retain(|tag| numbers.contains(tag));
+            // It takes for a number what both ways to it do. So it does with what was answered on the
+            // way, which a build that audits itself holds to what is there.
+            let (now, out) = (&self.picture, &mut self.exits[n]);
+            out.picture.numbers.retain(|tag| now.numbers.contains(tag));
+            out.picture.truths.retain(|told| now.truths.contains(told));
+            out.picture.bytes.retain(|known| now.bytes.contains(known));
             // What a call in place was lent is put where the call has it, and what lies there goes
             // first ([`Walk::give`]). If one of the ways has left something there, the exit looks.
             for lent in self.g.one.map_or(&[][..], |one| one.due(pc)) {
