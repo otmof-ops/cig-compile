@@ -12,7 +12,7 @@
 //! asks for nothing here.
 
 use super::known::Known;
-use crate::ir::{Function, Step, Value, Variable};
+use crate::ir::{Block, Function, Step, Value, Variable};
 
 /// What asks for something, by its place among the steps that run.
 #[derive(Default)]
@@ -24,6 +24,8 @@ pub(super) struct Later {
     from: Vec<(u32, u32)>,
     /// The places, each times two, and one more where it is a write.
     at: Vec<u32>,
+    /// For each block that runs the place of the last step in front of it.
+    begins: Vec<u32>,
 }
 
 /// When nothing that runs asks for it.
@@ -33,6 +35,13 @@ impl Later {
     pub fn of(f: &Function, known: &Known) -> Later {
         let values = f.values();
         let mut from = vec![(0u32, 0u32); values + f.variables().len()];
+        // To read a variable is no work. What was read of it is, where it's used.
+        let mut read: Vec<Option<Variable>> = vec![None; values];
+        for at in 0..f.len() {
+            if let (Step::Read(var), makes) = f.step(at) {
+                read[makes.start as usize] = Some(*var);
+            }
+        }
         let each = |found: &mut dyn FnMut(usize, u32)| {
             let mut place = 0;
             let runs = known.order.iter().filter(|block| !f.is_cold(**block));
@@ -41,13 +50,15 @@ impl Later {
                     continue;
                 }
                 place += 1;
-                match f.step(at).0 {
-                    Step::Read(var) => found(values + var.index(), 2 * place),
-                    Step::Write(var, v) => {
-                        found(v.index(), 2 * place);
-                        found(values + var.index(), 2 * place + 1);
+                let step = f.step(at).0;
+                step.each_use(|v| {
+                    found(v.index(), 2 * place);
+                    if let Some(var) = read[v.index()] {
+                        found(values + var.index(), 2 * place);
                     }
-                    step => step.each_use(|v| found(v.index(), 2 * place)),
+                });
+                if let Step::Write(var, _) = step {
+                    found(values + var.index(), 2 * place + 1);
                 }
             }
         };
@@ -58,13 +69,45 @@ impl Later {
             all += *end;
             *end = *start;
         }
+        let mut begins = vec![0; f.blocks()];
+        let mut place = 0;
+        for block in known.order.iter().filter(|block| !f.is_cold(**block)) {
+            begins[block.index()] = place;
+            place += f.steps_of(*block).filter(|at| !known.idle[*at]).count() as u32;
+        }
         let mut at = vec![0; all as usize];
         each(&mut |what, place| {
             let end = &mut from[what].1;
             at[*end as usize] = place;
             *end += 1;
         });
-        Later { values, from, at }
+        Later {
+            values,
+            from,
+            at,
+            begins,
+        }
+    }
+
+    /// How many steps from the beginning of a block, which lies ahead, until `what` is asked for.
+    fn first_in(&self, what: usize, block: Block) -> u32 {
+        let (from, end) = self.from[what];
+        let begins = self.begins[block.index()];
+        let ahead = &self.at[from as usize..end as usize];
+        match ahead.get(ahead.partition_point(|at| at / 2 <= begins)) {
+            Some(at) if at % 2 == 0 => at / 2 - begins,
+            _ => NEVER,
+        }
+    }
+
+    /// The same for a value.
+    pub fn value_in(&self, v: Value, block: Block) -> u32 {
+        self.first_in(v.index(), block)
+    }
+
+    /// The same for a variable, if none writes it before that.
+    pub fn variable_in(&self, var: Variable, block: Block) -> u32 {
+        self.first_in(self.values + var.index(), block)
     }
 
     /// The next one of `what` behind the step with that place.
