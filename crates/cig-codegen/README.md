@@ -344,7 +344,7 @@ one. Machine code reads and writes its **elements**:
 - **One character is looked for** by the *finder* (`src/finder.rs`), a function behind the
   body's code that takes 16 bytes at a time. So the runtime isn't asked for a `replace`, a
   `contains` or a `find` that finds nothing
-  ([decision 0044](../../docs/decisions/0044-machine-code-looks-into-texts.md)).
+  ([decision 0046](../../docs/decisions/0046-machine-code-looks-into-texts.md)).
 
 ### A map's fields, where they lie
 

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! A character that is looked for in a text, sixteen bytes at a time (decision 0044).
+//! A character that is looked for in a text, sixteen bytes at a time (decision 0046).
 //!
 //! `t.replace("&", "&amp;")` mostly finds nothing, and gives the text it was given. The
 //! runtime took some 40 cycles to say so, and 66 in a program that does more than that: for

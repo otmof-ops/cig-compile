@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile) -->
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 
-# 0044: Machine code looks for one character in a text by itself
+# 0046: Machine code looks for one character in a text by itself
 
 **Status:** accepted and built, 2026-12-31 (otmof-ops/cig-script#388)
 

@@ -6,7 +6,7 @@ project follows semantic versioning.
 ## Unreleased
 
 - **Machine code looks for one character in a text by itself** (otmof-ops/cig-script#388;
-  decision 0044). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
+  decision 0046). `t.replace("&", "&amp;")`, `t.contains(",")` and `t.find("=")` ask the
   runtime no more, but to put a new text together, to count characters that take several
   bytes, and to look through a text of over 384 bytes. Nor do `t.starts_with("#")` and
   `t.ends_with("\n")`. A `replace` that finds nothing gives the text it was given, and that

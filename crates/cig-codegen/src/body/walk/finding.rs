@@ -3,7 +3,7 @@
 
 //! What is looked for in a text, where the program says what: `t.replace("&", "&amp;")`,
 //! `t.contains(",")`, `t.find("=")`, `t.starts_with("#")` and `t.ends_with("\n")` (decision
-//! 0044).
+//! 0046).
 //!
 //! **One character** is looked for by the finder behind the body ([`crate::finder`]), and what
 //! a text begins or ends with is compared where it lies. The runtime is asked for three things
