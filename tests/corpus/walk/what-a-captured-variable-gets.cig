@@ -1,0 +1,86 @@
+# A function writes a variable that it has captured: texts, lists, maps and functions, over whatever lay there. The value
+# from before goes, unless somebody has it, and the runtime knows of each variable that may lead back to itself.
+
+roll v = null
+pull put(x) {
+  v = x
+  snuff v
+}
+pull was(x) {
+  stick had = v
+  v = x
+  snuff had
+}
+stick each = [1, "one", "two", [1], [2, "x"], {a: 1}, 2.5, null, true, [3], put, "three", {b: [4]}, false, ""]
+for turn in 0..3 {
+  for i in 0..each.len() {
+    stick x = each[i]
+    exhale put(x) == x, was(each[(i * 7 + turn) % each.len()]) == x, str(v).len()
+  }
+}
+
+# Of one kind from the first turn on, and nobody else has them.
+roll line = ""
+roll row = [0]
+roll last = {n: 0}
+pull notes(i) {
+  line = "line ${i}"
+  row = [i, line]
+  last = {n: i, row: row}
+}
+roll n = 0
+for i in 0..200 {
+  notes(i)
+  n += line.len() + row[0] + last.row[0]
+}
+exhale n, line, row, last
+
+# What the caller has from before stays its own, and what it walks goes on.
+roll words = ["a", "b", "c"]
+pull next(w) {
+  words = [w, "${w}${w}"]
+  snuff words[1]
+}
+for i in 0..4 {
+  stick before = words
+  stick first = words[0]
+  roll said = ""
+  for w in before { said = "${said}|${next(w)}" }
+  exhale said, before, first, words
+}
+
+# The variable gets something that holds the variable.
+roll f = null
+pull itself() {
+  f = pack() => f
+  snuff f
+}
+roll box = null
+pull boxed(i) {
+  box = [pack() => box, i]
+  snuff box[1]
+}
+roll links = null
+pull linked(i) {
+  links = {next: links, i: i, see: pack() => links}
+  snuff i
+}
+roll same = 0
+for i in 0..30 {
+  if itself()() == f { same += 1 }
+  same += boxed(i) + linked(i)
+  if i % 7 == 6 { links = null }
+}
+exhale same, box[1], links.i, links.see().i, links.next.i
+
+# An error with the variable half way through a function.
+roll state = "none"
+pull goes(i) {
+  state = "at ${i}"
+  if i % 5 == 4 { cough state }
+  state = [state, i]
+  snuff state
+}
+for i in 0..12 {
+  try { exhale goes(i)[0] } ashtray e { exhale e.message, state }
+}

@@ -74,7 +74,7 @@ impl Walk<'_> {
     /// whatever may happen in every turn of a loop says it. An error does where a `try`
     /// of the function takes it, and the body is entered again at the catch. One that
     /// none takes ends the function.
-    fn says(&mut self, b: &mut Builder, flag: Value) {
+    pub(super) fn says(&mut self, b: &mut Builder, flag: Value) {
         let ctx = b.use_var(self.ctx);
         let flags = b.ins().load(types::I32, ctx, CTX_FLAGS);
         let flags = b.ins().bor(flags, flag);
@@ -113,6 +113,26 @@ impl Walk<'_> {
         let flag = b.ins().select(two, nothing, guess);
         self.says(b, flag);
         self.stops_there(b, pc, &given, bits);
+        b.switch_to_block(ran);
+        self.is_outside(b, pc);
+        for (r, _) in typed::writes(d).regs {
+            self.has_another(r);
+            self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
+        }
+    }
+
+    /// [`Walk::done_aside`] of an instruction in a call in place that needs a frame of that
+    /// function: the interpreter runs it in one.
+    pub(super) fn run_aside(&mut self, b: &mut Builder, d: &DecodedInstr) {
+        let (pc, next) = (d.pc, d.pc + d.width);
+        self.whole(b, pc);
+        let given = self.given_there(pc, next);
+        self.give(b, pc, &given);
+        let stop = self.run(b, pc, next);
+        let ran = b.create_block();
+        b.set_cold_block(ran);
+        self.goes_on(b, stop, (pc, next), &given, ran, (|_, _| {}, |_, _| {}));
+        self.took_back(&given);
         b.switch_to_block(ran);
         self.is_outside(b, pc);
         for (r, _) in typed::writes(d).regs {
@@ -195,7 +215,10 @@ impl Walk<'_> {
             b.switch_to_block(other);
             let done = self.picture.clone();
             self.picture.forget(|_| false);
-            self.goes_aside(b, next);
+            match self.is_sure(pc) {
+                true => self.guessed_wrong(b, next),
+                false => self.goes_aside(b, next),
+            }
             self.picture = done;
             b.switch_to_block(here);
         }
@@ -203,10 +226,22 @@ impl Walk<'_> {
         let mut place = b.ins().iadd(first, distance);
         if d.op == Op::GETFIELD {
             // A map with too many keys for a shape has no place to tell, nor has one
-            // without this key. That matters to whoever writes the field.
+            // without this key, nor one that got a key by `m[k] = v`. That matters to whoever
+            // writes the field. Where a mark says that such a map has come, or the code that it
+            // may (`o?.name`, or where the map went), it goes on aside, and the runtime writes the
+            // field there. Elsewhere the body leaves: a second version of all that follows, behind
+            // each field that is written, is much for nobody.
             if self.is_written(self.name(d.c)) {
-                let unknown = b.ins().bxor_imm_s(known, 1);
-                self.leave_if(b, unknown, next, true);
+                let (func, own) = (self.g.function_at(pc), self.g.at(pc).pc);
+                let may_come = self.is_safe(d) || self.g.reach.may_have_no_place(func, own);
+                let has_come = self.g.sites.is_left(next);
+                if may_come || has_come {
+                    let sure = self.is_sure(pc) && !has_come;
+                    self.or_away(b, known, next, sure);
+                } else {
+                    let unknown = b.ins().bxor_imm_s(known, 1);
+                    self.leave_if(b, unknown, next, true);
+                }
             } else {
                 let nowhere = b.ins().iconst(ADDRESS, 0);
                 place = b.ins().select(known, place, nowhere);
@@ -219,7 +254,8 @@ impl Walk<'_> {
                     // others have there.
                     let (is, bits) = self.look(b, d.a)?;
                     let fine = b.ins().icmp_imm_s(IntCC::Equal, is, i64::from(tag));
-                    self.or_aside(b, fine, next);
+                    let sure = self.is_sure(pc);
+                    self.or_away(b, fine, next, sure);
                     let v = narrowed(b, tag, bits);
                     self.is_seen_as(d.a, What::of(tag, v));
                     vec![(var, v)]

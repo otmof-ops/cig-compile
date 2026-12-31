@@ -20,8 +20,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    called, fields, grids, held, lenders, mixed, nested, objects, placed, shared, through, wrapped,
-    Case,
+    called, fields, grids, held, lenders, mixed, moved, nested, objects, placed, shared, through,
+    trees, turning, wrapped, Case,
 };
 
 /// So many turns: the runtime gives machine code up after 64 guesses that failed, and a loop
@@ -30,8 +30,10 @@ const TURNS: u32 = 25;
 
 /// The statements of program `seed`, which another mode has written.
 pub fn program(seed: u64) -> Vec<String> {
-    const OTHERS: [fn(u64) -> Vec<String>; 12] = [
+    const OTHERS: [fn(u64) -> Vec<String>; 15] = [
         mixed::program,
+        trees::program,
+        turning::program,
         held::program,
         shared::program,
         wrapped::program,
@@ -43,6 +45,7 @@ pub fn program(seed: u64) -> Vec<String> {
         nested::program,
         lenders::program,
         grids::program,
+        moved::program,
     ];
     OTHERS[(seed % OTHERS.len() as u64) as usize](seed)
 }

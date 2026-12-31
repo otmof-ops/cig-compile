@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 
 use cigscript::cig_bytecode::instr::DecodedInstr;
+use cigscript::cig_bytecode::module::Constant;
 use cigscript::cig_bytecode::opcode::Op;
 
 use crate::flow::Flow;
@@ -28,6 +29,9 @@ pub(crate) enum Loaded {
     Int(i64),
     /// The function's constant of this number.
     Constant(u32),
+    /// Some int that isn't below zero: where a loop is that counts up from such a one, or a sum
+    /// or a product of two.
+    Natural,
 }
 
 /// What is known of some registers.
@@ -37,7 +41,18 @@ pub(crate) type Known = BTreeMap<u32, Loaded>;
 ///
 /// Going through the code once is enough: a way back leads to a loop's first instruction,
 /// where whatever a turn writes is not known.
-pub(crate) fn loaded(code: &[Option<DecodedInstr>], flow: &Flow) -> BTreeMap<u32, Known> {
+pub(crate) fn loaded(
+    code: &[Option<DecodedInstr>],
+    flow: &Flow,
+    constants: &[Constant],
+) -> BTreeMap<u32, Known> {
+    let is_natural_constant =
+        |k: u32| matches!(constants.get(k as usize), Some(Constant::Int(0..)));
+    let is_natural = |has: &Known, r: u32| match has.get(&r) {
+        Some(Loaded::Natural | Loaded::Int(0..)) => true,
+        Some(Loaded::Constant(k)) => is_natural_constant(*k),
+        _ => false,
+    };
     let spans = plan::loop_spans(code);
     let turn = |head: u32| {
         let own = spans.iter().filter(move |(start, _)| *start == head);
@@ -45,6 +60,9 @@ pub(crate) fn loaded(code: &[Option<DecodedInstr>], flow: &Flow) -> BTreeMap<u32
         let own = code.get(head as usize..end as usize);
         own.unwrap_or_default().iter().flatten()
     };
+    // The loops that count up by one from an int that isn't below zero, by their first pcs, each
+    // with its first register.
+    let mut natural: BTreeMap<u32, u32> = BTreeMap::new();
     let mut heads = BTreeMap::new();
     // What each way brings to where it leads. An error may bring anything to its handler.
     let mut ahead = BTreeMap::from([(0, Known::new())]);
@@ -57,6 +75,11 @@ pub(crate) fn loaded(code: &[Option<DecodedInstr>], flow: &Flow) -> BTreeMap<u32
         };
         if flow.loop_heads.contains(&d.pc) {
             turn(d.pc).for_each(|own| forget(&mut has, own));
+            let counts = natural.get(&d.pc).copied();
+            if let Some(a) = counts.filter(|a| is_left_alone(turn(d.pc), *a)) {
+                let its = [a, a + 3].into_iter().filter(|r| !flow.cells.contains(r));
+                has.extend(its.map(|r| (r, Loaded::Natural)));
+            }
             heads.insert(d.pc, has.clone());
         }
         let loads = match d.op {
@@ -65,9 +88,22 @@ pub(crate) fn loaded(code: &[Option<DecodedInstr>], flow: &Flow) -> BTreeMap<u32
             Op::LOADINT => Some(Loaded::Int(i64::from(d.b_s))),
             Op::LOADK => Some(Loaded::Constant(d.b_u)),
             Op::MOV => has.get(&d.b_u).copied(),
+            // An int, or an error.
+            Op::ADD | Op::MUL if [d.b_u, d.c].iter().all(|r| is_natural(&has, *r)) => {
+                Some(Loaded::Natural)
+            }
+            Op::ADDK | Op::MULK if is_natural(&has, d.b_u) && is_natural_constant(d.c) => {
+                Some(Loaded::Natural)
+            }
             _ => None,
         };
+        let start = has.get(&d.a).copied().filter(|_| is_natural(&has, d.a));
+        let by_one = has.get(&(d.a + 2)) == Some(&Loaded::Int(1));
         forget(&mut has, d);
+        if let (Op::FORPREP, Some(start), true) = (d.op, start, by_one) {
+            natural.insert(d.pc + d.width, d.a);
+            has.insert(d.a + 3, start);
+        }
         // A variable that a function inside shares is written where nobody sees it here.
         if let Some(what) = loads.filter(|_| !flow.cells.contains(&d.a)) {
             has.insert(d.a, what);
@@ -85,11 +121,24 @@ pub(crate) fn loaded(code: &[Option<DecodedInstr>], flow: &Flow) -> BTreeMap<u32
     heads
 }
 
+/// Whether no turn writes the four registers of its own loop, but for the instruction that goes on
+/// to the next one.
+fn is_left_alone<'a>(turn: impl Iterator<Item = &'a DecodedInstr>, a: u32) -> bool {
+    let its = |d: &DecodedInstr| d.op == Op::FORLOOP && d.a == a;
+    turn.filter(|d| !its(d)).all(|d| {
+        let writes = types::writes(d);
+        let own = |(r, _): &(u32, _)| (a..a + 4).contains(r);
+        writes.above.is_none_or(|above| above >= a + 4) && !writes.regs.iter().any(own)
+    })
+}
+
 /// `d` has run: what it writes on any of its ways is something else, and what lies above a
 /// call may be.
 fn forget(has: &mut Known, d: &DecodedInstr) {
     let its = types::writes(d);
-    has.retain(|r, _| its.above.is_none_or(|above| *r < above));
+    if let Some(above) = its.above {
+        has.retain(|r, _| *r < above);
+    }
     for (r, _) in its.regs {
         has.remove(&r);
     }
@@ -99,7 +148,6 @@ fn forget(has: &mut Known, d: &DecodedInstr) {
 mod tests {
     use super::*;
     use cigscript::cig_bytecode::instr::{decode_table, Instr};
-    use cigscript::cig_bytecode::module::Constant;
     use cigscript::cig_bytecode::parse_module;
 
     /// For each loop of the script's own code: the values its first variables hold where it
@@ -110,12 +158,14 @@ mod tests {
         let module = parse_module(&bytes).expect("reads");
         let f = &module.main;
         let (_, code) = decode_table(&f.instrs).expect("decodes");
-        let all = loaded(&code, &crate::flow::flow(f).expect("flows"));
+        let flow = crate::flow::flow(f).expect("flows");
+        let all = loaded(&code, &flow, &f.constants);
         let said = |has: &Known, r: u32| match has.get(&r) {
             None => "?".to_string(),
             Some(Loaded::Null) => "null".to_string(),
             Some(Loaded::Bool(is)) => is.to_string(),
             Some(Loaded::Int(n)) => n.to_string(),
+            Some(Loaded::Natural) => "natural".to_string(),
             Some(Loaded::Constant(k)) => match &f.constants[*k as usize] {
                 Constant::Str(text) => format!("\"{text}\""),
                 Constant::Float(n) => n.to_string(),
@@ -128,6 +178,70 @@ mod tests {
             each.collect::<Vec<_>>().join(", ")
         };
         all.values().map(of).collect()
+    }
+
+    /// Of each loop that counts whether its index and its variable are known for no less than zero.
+    fn natural(source: &str) -> Vec<bool> {
+        let program = cigscript::syntax::parse(source).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&program, "t.cig").expect("lowers");
+        let module = parse_module(&bytes).expect("reads");
+        let f = &module.main;
+        let (_, code) = decode_table(&f.instrs).expect("decodes");
+        let flow = crate::flow::flow(f).expect("flows");
+        let all = loaded(&code, &flow, &f.constants);
+        let begin = code.iter().flatten().filter(|d| d.op == Op::FORPREP);
+        let is = |d: &DecodedInstr| {
+            let has = all.get(&(d.pc + d.width)).expect("a loop begins there");
+            [d.a, d.a + 3].map(|r| has.get(&r) == Some(&Loaded::Natural))
+        };
+        let both = begin.map(is);
+        both.map(|[index, variable]| index && variable).collect()
+    }
+
+    #[test]
+    fn a_loop_that_counts_up_from_no_less_than_zero_stays_there() {
+        let is = |start: &str| natural(&format!("for i in {start}..9 {{ exhale i }}\n"));
+        for start in [
+            "0",
+            "7",
+            "3000000000",
+            "2 * args.len()",
+            "-1",
+            "0.5",
+            "args",
+        ] {
+            let known = !["2 * args.len()", "-1", "0.5", "args"].contains(&start);
+            assert_eq!(is(start), [known], "{start}");
+        }
+    }
+
+    /// The index of another loop, and what is worked out from it.
+    #[test]
+    fn what_begins_behind_another_index_stays_there_too() {
+        let two = |start: &str| {
+            let inner = format!("for k in {start}..9 {{ exhale k }}");
+            natural(&format!("for i in 0..9 {{ {inner} }}\n"))
+        };
+        for start in ["i", "i + 1", "2 * i", "i * i", "i + i * 3"] {
+            assert_eq!(two(start), [true, true], "{start}");
+        }
+        for start in [
+            "i - 1",
+            "i + -1",
+            "0 - i",
+            "i / 2",
+            "-i",
+            "i % 2",
+            "i + args.len()",
+        ] {
+            assert_eq!(two(start), [true, false], "{start}");
+        }
+        // The turn writes the variable, and the loop goes on from its index all the same.
+        let source = "for i in 0..9 { exhale i; i = -1; for k in i..9 { exhale k } }\n";
+        assert_eq!(natural(source), [false, false]);
+        // One that the script goes down by, or by any number.
+        let source = "for i in range(9, 0, -1) { exhale i }\n";
+        assert_eq!(natural(source), [false; 0]);
     }
 
     #[test]
@@ -158,7 +272,7 @@ mod tests {
         // `a` gets the first one behind it, and the second loop's range stands beside that.
         let source = "for i in 0..3 { exhale i }\nstick a = 6\nfor i in 1..4 { exhale a }\n";
         let known = known(source, &["a", "b", "c"]);
-        assert_eq!(known, ["a 0, b 3, c ?", "a 6, b 1, c 4"]);
+        assert_eq!(known, ["a 0, b 3, c natural", "a 6, b 1, c 4"]);
     }
 
     #[test]
@@ -195,7 +309,8 @@ mod tests {
             Instr::asbx(Op::JMP, 0, -2),
         ];
         let (_, code) = decode_table(&f.instrs).expect("decodes");
-        let all = loaded(&code, &crate::flow::flow(&f).expect("flows"));
+        let flow = crate::flow::flow(&f).expect("flows");
+        let all = loaded(&code, &flow, &f.constants);
         let known = Known::from([(1, Loaded::Int(10))]);
         assert_eq!(all, BTreeMap::from([(6, known)]));
     }

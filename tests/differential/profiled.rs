@@ -657,9 +657,11 @@ fn without_one(seen: TagSet, n: u32) -> TagSet {
 /// called ([`others_called`]): the one that it names may be compiled into
 /// the caller, and then a call of any other has to be told from it.
 ///
-/// A field's and a method's record are left as they are: no guess is
-/// compiled from one. `module` is the module the profile is of, read for
-/// which instruction each pc holds.
+/// A field's record says maps of one shape that nobody met, and that the
+/// field is in it. A method's says one kind of receiver that wasn't there. A
+/// lean body takes both at their word (cig-compile's decision 0047), and
+/// leaves with whatever comes. `module` is the module the profile is of,
+/// read for which instruction each pc holds.
 pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
     let functions = in_order(module);
     let mut lies = seen.clone();
@@ -669,16 +671,26 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
             .and_then(|function| bc::instr::decode_table(&function.instrs).ok())
             .map(|(_, code)| code);
         for site in &mut f.sites {
-            if let Seen::Call { callees, .. } = &mut site.seen {
-                others_called(callees, site.pc, &functions);
-            }
-            let Seen::Operands { left, right } = &mut site.seen else {
-                continue;
-            };
-            let op = code
+            let d = code
                 .as_ref()
-                .and_then(|code| code.get(site.pc as usize).copied().flatten())
-                .map(|d| d.op);
+                .and_then(|code| code.get(site.pc as usize).copied().flatten());
+            let (left, right) = match &mut site.seen {
+                Seen::Operands { left, right } => (left, right),
+                Seen::Call { callees, .. } => {
+                    others_called(callees, site.pc, &functions);
+                    continue;
+                }
+                Seen::Field { shapes, more } => {
+                    let name = d.and_then(|d| field_of(functions[f.index as usize], &d));
+                    (*shapes, *more) = (vec![another_shape(shapes, name)], false);
+                    continue;
+                }
+                Seen::Method { receiver } => {
+                    *receiver = never_seen(*receiver, &LIST_FIRST);
+                    continue;
+                }
+            };
+            let op = d.map(|d| d.op);
             let object = match op {
                 Some(bc::Op::GETINDEX | bc::Op::SETINDEX) => &LIST_FIRST,
                 _ => &NUMBERS_FIRST,
@@ -694,6 +706,30 @@ pub fn lying(seen: &Profile, module: &bc::Module) -> Profile {
         }
     }
     lies
+}
+
+/// The field that the instruction reads or writes.
+fn field_of<'a>(function: &'a bc::Function, d: &bc::DecodedInstr) -> Option<&'a str> {
+    let name = match d.op {
+        bc::Op::GETFIELD => d.c,
+        bc::Op::SETFIELD => d.b_u,
+        _ => return None,
+    };
+    match function.constants.get(name as usize) {
+        Some(bc::Constant::Str(name)) => Some(name),
+        _ => None,
+    }
+}
+
+/// A shape that no script here makes, like the first of `shapes` otherwise, and with the field
+/// `name`: where a run saw it being added the lie is that it was there.
+fn another_shape(shapes: &[Vec<String>], name: Option<&str>) -> Vec<String> {
+    let mut keys = vec!["nobody has this key".to_string()];
+    keys.extend(shapes.first().into_iter().flatten().cloned());
+    if let Some(name) = name.filter(|name| !keys.iter().any(|key| key == name)) {
+        keys.push(name.to_string());
+    }
+    keys
 }
 
 /// What a run that called other functions would have seen at the call at `pc`: in
@@ -1032,8 +1068,8 @@ pub fn program_with(from: &Path, module: &[u8], native: &[u8], to: &Path) -> Res
 /// every operand site one side is one tag that side never saw, of the
 /// kind that gives a guess, or several it saw without one of them, and the
 /// other is what was seen (the left lies at an even pc, the right at an odd
-/// one, a negation on its left);
-/// and a field's, a call's and a method's record are as they were.
+/// one, a negation on its left); a field's record says one shape that isn't
+/// anybody's, a method's another kind of receiver, and a call's another function.
 pub fn knows_a_profile_that_lies() {
     use cig_native::profile::{Bucket, Function, Site};
     let function = |instrs: Vec<bc::Instr>| bc::Function {
@@ -1060,8 +1096,11 @@ pub fn knows_a_profile_that_lies() {
         bc::Instr::abc(bc::Op::NOP, 0, 0, 0),
         bc::Instr::abc(bc::Op::NEG, 2, 0, 0),
         bc::Instr::abc(bc::Op::GETFIELD, 2, 0, 0),
+        bc::Instr::abc(bc::Op::SETFIELD, 0, 0, 1),
+        bc::Instr::abc(bc::Op::CALLM, 2, 0, 0),
         bc::Instr::abc(bc::Op::RET, 2, 0, 0),
     ]);
+    main.constants = vec![bc::Constant::Str("x".to_string())];
     main.children = vec![function(vec![
         bc::Instr::abc(bc::Op::SETINDEX, 0, 1, 2),
         bc::Instr::abc(bc::Op::LT, 2, 0, 1),
@@ -1081,13 +1120,20 @@ pub fn knows_a_profile_that_lies() {
         pc,
         seen: Seen::Operands { left, right },
     };
-    let field = Site {
-        pc: 4,
+    let field = |pc: u32, shapes: &[&[&str]]| Site {
+        pc,
         seen: Seen::Field {
-            shapes: vec![vec!["x".to_string()]],
+            shapes: { shapes.iter() }
+                .map(|keys| keys.iter().map(|key| key.to_string()).collect())
+                .collect(),
             more: false,
         },
     };
+    let method = |receiver: TagSet| Site {
+        pc: 6,
+        seen: Seen::Method { receiver },
+    };
+    let nobodys = "nobody has this key";
     let record = |index: u32, sites: Vec<Site>| Function {
         sites,
         ..Function::new(index, Bucket::Reached)
@@ -1100,7 +1146,9 @@ pub fn knows_a_profile_that_lies() {
                     operands(0, int, int),
                     operands(1, map, text),
                     operands(3, float, none),
-                    field.clone(),
+                    field(4, &[&["x"], &["y", "x"]]),
+                    field(5, &[&["y"]]),
+                    method(list),
                 ],
             ),
             record(
@@ -1128,7 +1176,12 @@ pub fn knows_a_profile_that_lies() {
                     operands(1, map, int),
                     // A float was negated: an int, and nothing beside it.
                     operands(3, int, none),
-                    field,
+                    // Maps of two shapes, and one that got the field there: of
+                    // another shape, and it has it.
+                    field(4, &[&[nobodys, "x"]]),
+                    field(5, &[&[nobodys, "y", "x"]]),
+                    // A list's method: a map's.
+                    method(map),
                 ],
             ),
             record(

@@ -12,7 +12,7 @@
 //! What was put together is still made where it was. Whoever makes code of
 //! the function leaves it out where nobody uses it any more.
 
-use crate::ir::{value, Block, End, Function, IntCC, IntImmOp, IntOp, Op, Step, Value};
+use crate::ir::{value, Block, End, Function, IntCC, IntImmOp, IntOp, Op, Said, Step, Value};
 
 /// How deep a question is taken apart.
 const DEEP: u32 = 8;
@@ -26,33 +26,29 @@ pub(super) fn parted(f: Function) -> Function {
         step.each_use(|v| uses[v.index()] += 1);
     }
     let mut parting = Parting { f, from, uses };
-    let mut filled = Vec::new();
-    let mut parts = false;
+    // The blocks that ask the other parts lie behind the one that asks the first.
+    let mut behind: Vec<(usize, Said)> = Vec::new();
     for block in parting.f.filled().collect::<Vec<_>>() {
-        let mut steps: Vec<_> = parting.f.steps_of(block).collect();
-        let last = steps.pop().map(|at| parting.f.step(at).0.clone());
-        let mut own: Vec<_> = steps.into_iter().map(|at| parting.f.said(at)).collect();
-        let Some(Step::End(end)) = last else {
+        let Some(last) = parting.f.steps_of(block).next_back() else {
             continue;
         };
-        let mut more = Vec::new();
-        let end = match end {
-            End::Branch(c, then, other) if then != other => {
-                let cold = parting.f.is_cold(block);
-                let asked = parting.ask(c, then, other, cold, DEEP, &mut more);
-                parts |= asked != End::Branch(c, then, other);
-                asked
-            }
-            end => end,
+        let Step::End(End::Branch(c, then, other)) = *parting.f.step(last).0 else {
+            continue;
         };
-        own.push((Step::End(end), 0..0));
-        filled.push((block, own));
+        if then == other {
+            continue;
+        }
+        let mut more = Vec::new();
+        let cold = parting.f.is_cold(block);
+        let asked = parting.ask(c, then, other, cold, DEEP, &mut more);
+        parting.f.put_step(last, Step::End(asked));
         for (block, end) in more {
-            filled.push((block, vec![(Step::End(end), 0..0)]));
+            behind.push((last + 1, (Step::To(block), 0..0)));
+            behind.push((last + 1, (Step::End(end), 0..0)));
         }
     }
-    if parts {
-        parting.f.fill_anew(filled);
+    if !behind.is_empty() {
+        parting.f.edit(Vec::new(), behind);
     }
     parting.f
 }
