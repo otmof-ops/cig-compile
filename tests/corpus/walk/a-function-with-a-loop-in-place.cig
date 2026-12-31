@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+
+# Functions with a loop that call nobody are written where they are called. The place in their code says in how many loops
+# a frame of one is, for whoever makes it when machine code is left in the middle.
+
+pull index_of(xs, x) {
+  for i in 0..len(xs) {
+    if xs[i] == x { snuff i }
+  }
+  snuff -1
+}
+
+pull pairs(n, most) {
+  roll t = 0
+  for i in 0..n {
+    for j in i..n {
+      if (i * j) % 3 == 1 { continue }
+      t += i * j
+      if t > most { break }
+    }
+    if t > most * 2 { snuff [t, i] }
+  }
+  snuff [t, n]
+}
+
+# It writes its argument, which its caller reads again.
+pull last(x) {
+  while x.next != null {
+    x = x.next
+  }
+  snuff x
+}
+
+pull squares(n) {
+  stick l = []
+  for i in 0..n { l.push(i * i) }
+  snuff l
+}
+
+pull spell(text, by) {
+  roll s = ""
+  for c in text {
+    if c == by { continue }
+    s += c + by
+  }
+  snuff s
+}
+
+pull sum(xs) {
+  roll t = 0
+  for x in xs { t += x }
+  snuff t
+}
+
+# Two that call somebody stay calls, and what they call goes in place there.
+pull total(rows) {
+  roll t = 0
+  for row in rows { t += sum(row) }
+  snuff t
+}
+
+pull apply(f, x, times) {
+  roll got = []
+  for k in 0..times { got.push(f(x)) }
+  snuff got
+}
+
+pull linked(n) {
+  roll x = {next: null, at: 0}
+  for i in 1..n { x = {next: x, at: i} }
+  snuff x
+}
+
+stick list = linked(5)
+for turn_ in 0..4 {
+  stick xs = squares(turn_ + 3)
+  exhale index_of(xs, 4), index_of(xs, turn_ * turn_), index_of(xs, "4"), xs
+  exhale pairs(turn_ * 3, 20), pairs(6, turn_)
+  exhale last(list).at, list.at
+  exhale spell("a-b${turn_}é-", "-"), sum(xs), total([xs, [turn_], [], xs])
+}
+
+# What a turn made goes before the next turn's call makes as much.
+roll kept = []
+for turn_ in 0..6 {
+  kept = squares(40)
+  roll twice = squares(turn_ + 1)
+  twice = squares(turn_ + 2)
+  exhale len(kept), twice
+}
+
+# An error in the middle: the frames of whoever is there are made, and a loop goes on behind it.
+roll log = []
+for bad in [[1, 2], [1, "x", 3], [null], [2.5, 4], [[1], 2]] {
+  for again in 0..2 {
+    try {
+      log.push(sum(bad))
+    } ashtray e {
+      log.push(e.message)
+      if again == 1 { break }
+    } finally {
+      log.push(again)
+    }
+  }
+}
+exhale log
+for n in [2, 0, 5] {
+  try { exhale last({next: {next: n}}) } ashtray e { exhale e.message, e.line }
+}
+
+# Through a value, and as what a builtin calls.
+exhale apply(sum, [1, 2, 3], 3), apply(squares, 3, 2), apply(last, list, 2) == [last(list), last(list)]
+exhale [[1, 2], [3], []].map(sum), ["a-b", "--"].map(pack(s) => spell(s, "-"))
+roll out = []
+for f in [sum, len, squares, sum] {
+  try { out.push(f([4, 5])) } ashtray e { out.push(e.message) }
+}
+exhale out

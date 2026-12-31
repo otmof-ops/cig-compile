@@ -139,6 +139,60 @@ fn parts(text: &[u8]) -> Vec<(u32, i32, u64)> {
 
 /// Whether the text at `at` is `text`: to `no` as soon as it can't be.
 pub(super) fn is_the_text(b: &mut Builder, at: Value, text: &str, no: Block) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let said = b.ins().bor_imm_s(said, text::ONE_BYTE as i64);
+    let len = (text.len() << 1 | text::ONE_BYTE) as i64;
+    let same = b.ins().icmp_imm_s(IntCC::Equal, said, len);
+    has_the_bytes(b, at, text, same, no)
+}
+
+/// Whether the text at `at` begins with `text`: to `no` as soon as it can't.
+pub(super) fn begins_with(b: &mut Builder, at: Value, text: &str, no: Block) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let len = (text.len() << 1) as i64;
+    let is_long = b
+        .ins()
+        .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, said, len);
+    has_the_bytes(b, at, text, is_long, no)
+}
+
+/// Whether [`ends_with`] can say of a text that it ends with `text`, which has eight bytes at
+/// the most, and none that is 0 or 1.
+pub(super) fn is_read_from_the_end(text: &str) -> bool {
+    matches!(text.len(), 1..=8) && text.bytes().all(|byte| byte > 1)
+}
+
+/// Whether the text at `at` ends with `text`. What is in front of a text that is shorter are
+/// upper bytes of its length, or all of that, and those are 0 or 1: so nobody asks how long it
+/// is.
+pub(super) fn ends_with(b: &mut Builder, at: Value, text: &str) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let len = b.ins().ushr_imm_u(said, 1);
+    let end = b.ins().iadd(at, len);
+    let bytes = text.len() as i32;
+    let has = match bytes {
+        1 => {
+            let byte = b.ins().load(types::I8, end, BYTES - 1);
+            b.ins().uextend(types::I64, byte)
+        }
+        2 => b.ins().uload16(end, BYTES - 2),
+        4 => b.ins().uload32(end, BYTES - 4),
+        _ => {
+            let word = b.ins().load(types::I64, end, BYTES - 8);
+            b.ins().ushr_imm_u(word, i64::from(64 - 8 * bytes))
+        }
+    };
+    let want = text
+        .bytes()
+        .rev()
+        .fold(0, |word, byte| word << 8 | u64::from(byte));
+    let want = b.ins().iconst(types::I64, want as i64);
+    b.ins().icmp(IntCC::Equal, has, want)
+}
+
+/// Where `fits`, whether the text at `at`, which is as long as `text` or longer, has the bytes
+/// of that one where it begins.
+fn has_the_bytes(b: &mut Builder, at: Value, text: &str, fits: Value, no: Block) -> Value {
     let on_if = |b: &mut Builder, yes: Value| {
         let on = b.create_block();
         if b.is_cold() {
@@ -147,10 +201,7 @@ pub(super) fn is_the_text(b: &mut Builder, at: Value, text: &str, no: Block) -> 
         b.ins().brif(yes, on, no);
         b.switch_to_block(on);
     };
-    let said = b.ins().load(types::I64, at, SAID);
-    let said = b.ins().bor_imm_s(said, text::ONE_BYTE as i64);
-    let len = (text.len() << 1 | text::ONE_BYTE) as i64;
-    let mut same = b.ins().icmp_imm_s(IntCC::Equal, said, len);
+    let mut same = fits;
     for (bytes, offset, want) in parts(text.as_bytes()) {
         on_if(b, same);
         let has = match bytes {
