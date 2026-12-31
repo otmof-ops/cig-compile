@@ -5,6 +5,24 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **What a register had goes when it gets something else, also where that's seldom.** In
+  `if len(kept) > 1000 { kept = kept.slice(500) }` machine code kept the old list until the next one
+  came, many turns later: a loop's head knew that some turn writes the variable, and left what it had
+  for the next one that does. So a program that cuts a long list now and then had it twice. Now only
+  what every turn writes waits for the next turn. What it costs is 1.0002 of the instructions, in
+  the mean of twelve programs.
+- **`[0].repeat(n)` makes one list, whatever `n` is** (otmof-ops/cig-script#388). Machine code asks for
+  the literal's list with room for all that it's to have, and did so where the number stood right
+  behind it. A count that is worked out came after the list, which had room for one, and was made a
+  second time for the others. cig works such a count out first now, where the one item is a
+  constant, and machine code takes the count from wherever it is. A loop that makes rows of a
+  computed length takes 0.77 of its cycles, and Storage of Are We Fast Yet 0.94.
+- **`cig-cherry` says who it is in 2 ms and not in 13** (otmof-ops/cig-script#388, cig-script's
+  decision 0015). Its answer to `--versions` ended with a hash of its own file, by which `cig` tells
+  a compiler from the launcher in front of it. `--versions --file <MARK>` names the file that was
+  started, by its length and times, and where that's the one that answers it says `image started`
+  and reads nothing. The first run of a script on a machine waited for that hash, while `cig` took
+  the same one beside it.
 - **What a script still reads no longer goes when it makes a function** (decision 0036, section 10).
   In `p = tree.to[0]`, where nobody keeps the tree and a function of its own has it in a list, `p`
   hangs on the tree alone. If the next function was made just when cig looked for what holds nothing

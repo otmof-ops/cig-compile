@@ -145,6 +145,11 @@ pub(super) struct Reg {
     /// reads it. If this isn't so the place may own something all the same: a run may have
     /// come in from the bytecode, which left it there.
     pub(super) waits: bool,
+    /// It was written over on the way here, and what it had is still in its place, as far as
+    /// anybody can say. Where that way comes to one on which it wasn't, it goes: nobody knows when
+    /// the place will be used again. (Of a loop's head: every turn writes it, and what one has put
+    /// there waits for the next.)
+    pub(super) is_late: bool,
     /// It is counted already, and what lies in its place is on its way out: it is
     /// about to be written there.
     pub(super) counted: bool,
@@ -239,6 +244,7 @@ impl Reg {
                     false => Kinds::ANY,
                 },
                 waits: self.has_older(),
+                is_late: false,
                 ..Reg::LEFT
             },
             false => Reg::DEAD,
@@ -271,6 +277,7 @@ impl Reg {
             from: None,
             older: None,
             waits: false,
+            is_late: false,
             counted: false,
             is_new: false,
         }
@@ -286,6 +293,7 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
@@ -302,6 +310,7 @@ impl Reg {
         from: None,
         older: None,
         waits: false,
+        is_late: false,
         counted: false,
         is_new: false,
     };
