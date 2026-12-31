@@ -226,10 +226,22 @@ impl Walk<'_> {
         let mut place = b.ins().iadd(first, distance);
         if d.op == Op::GETFIELD {
             // A map with too many keys for a shape has no place to tell, nor has one
-            // without this key. That matters to whoever writes the field.
+            // without this key, nor one that got a key by `m[k] = v`. That matters to whoever
+            // writes the field. Where a mark says that such a map has come, or the code that it
+            // may (`o?.name`, or where the map went), it goes on aside, and the runtime writes the
+            // field there. Elsewhere the body leaves: a second version of all that follows, behind
+            // each field that is written, is much for nobody.
             if self.is_written(self.name(d.c)) {
-                let unknown = b.ins().bxor_imm_s(known, 1);
-                self.leave_if(b, unknown, next, true);
+                let (func, own) = (self.g.function_at(pc), self.g.at(pc).pc);
+                let may_come = self.is_safe(d) || self.g.reach.may_have_no_place(func, own);
+                let has_come = self.g.sites.is_left(next);
+                if may_come || has_come {
+                    let sure = self.is_sure(pc) && !has_come;
+                    self.or_away(b, known, next, sure);
+                } else {
+                    let unknown = b.ins().bxor_imm_s(known, 1);
+                    self.leave_if(b, unknown, next, true);
+                }
             } else {
                 let nowhere = b.ins().iconst(ADDRESS, 0);
                 place = b.ins().select(known, place, nowhere);

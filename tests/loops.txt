@@ -735,3 +735,148 @@ shared list: ints
   gives see()
     l[0] = l[0] + d[i % 5]
     s += l[0]
+
+new map gets a key and its field grows: ints
+    stick m = {n: i}
+    m["a"] = i
+    m.n += 1
+    s += m.n
+
+map gets key after key and its field grows: ints
+  before roll m = {n: 0}
+  gives m.n
+    m["k${i}"] = i
+    m.n += 1
+
+map gets key after key and its field is read: ints
+  before roll m = {n: 3}
+    m["k${i}"] = i
+    s += m.n
+
+map of json and its field grows: ints
+    stick m = json.parse("{\"n\": 1, \"t\": \"x\"}")
+    m.n += 1
+    s += m.n
+
+map of json and its field is read: ints
+    s += json.parse("{\"n\": 1, \"t\": \"x\"}").n
+
+map of json gets a field: ints
+    stick m = json.parse("{\"n\": 1, \"t\": \"x\"}")
+    m.v = i
+    s += m.v
+
+map that lost a key and its field grows: ints
+  before roll m = {n: 0}
+  gives m.n
+    m["a"] = i
+    m.remove("a")
+    m.n += 1
+
+copy of a map and its field grows: maps
+    stick m = d[i % 5].copy()
+    m.n += 1
+    s += m.n
+
+two maps in one and its field grows: maps
+    stick m = d[i % 5].merge({v: i})
+    m.n += 1
+    s += m.n + m.v
+
+empty map is true: ints
+    stick m = {}
+    if m {
+      s += 1
+    }
+    s += 1
+
+empty map of json is true: ints
+    stick m = json.parse("{}")
+    if m {
+      s += 1
+    }
+    s += 1
+
+map without its last key is true: ints
+    stick m = {a: i}
+    m.remove("a")
+    if m {
+      s += 1
+    }
+    s += 1
+
+len of an empty map: ints
+    s += json.parse("{}").len() + 1
+
+field that is missing and is written: ints
+    stick m = json.parse("{\"t\": 1}")
+    if m?.n == null {
+      m.n = 0
+    }
+    m.n += 1
+    s += m.n
+
+another kind by a key: ints
+  before roll m = {n: 0}
+    m["n"] = "x"
+    if m.n == "x" {
+      s += 1
+    }
+    m["n"] = i
+
+null by a key: ints
+  before roll m = {n: 0}
+    m["n"] = null
+    if m.n == null {
+      s += 1
+    }
+    m["n"] = i
+
+text in a field that is read and written: ints
+    stick m = {t: "a"}
+    m["k"] = i
+    m.t = m.t + "b"
+    if m.t == "ab" {
+      s += 1
+    }
+
+list in a field that is read and written: ints
+    stick m = {l: [i]}
+    m["k"] = i
+    m.l = m.l + [i]
+    s += m.l.len()
+
+list in a field that is pushed to: ints
+    stick m = {l: [i]}
+    m["k"] = i
+    m.l.push(i)
+    s += m.l.len()
+
+children by a key: ints
+  before roll root = {count: 0}
+  gives root.count
+    if root.len() > 20 {
+      root = {count: 0}
+    }
+    stick k = "k${i % 23}"
+    if not root.has(k) {
+      root[k] = {count: 0}
+    }
+    root[k].count += 1
+    root.count += 1
+
+method of an item of any: ints
+  before stick xs = ["abc", [1, 2], {a: 1}]
+    s += xs[i % 3].len()
+
+large map is true: ints
+  before stick many = {}
+  before for k in 0..40 { many["k${k}"] = k }
+    if many {
+      s += 1
+    }
+
+inc by a half: ints
+  before roll m = {a: 0.5}
+  gives m.a
+    m.inc("a", 0.5)

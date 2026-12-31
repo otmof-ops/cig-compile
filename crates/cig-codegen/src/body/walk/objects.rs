@@ -383,7 +383,8 @@ impl Walk<'_> {
         let known = self.picture.maps.iter().find(|map| map.block == block);
         let at = known.and_then(|map| map.like).or_else(|| {
             let (func, own) = (self.g.function_at(pc), self.g.at(pc).pc);
-            self.g.reach.record(func, own).filter(|_| !self.is_aside)
+            let is_believed = !self.is_aside && !self.g.sites.is_left(pc);
+            self.g.reach.record(func, own).filter(|_| is_believed)
         });
         let Some(at) = at else { return Ok(None) };
         let place = self.g.reach.place(at, self.named(name));
@@ -1386,6 +1387,13 @@ impl Walk<'_> {
     /// is the second version's to do where nobody knows it. The body leaves at `pc`
     /// where there is no such item.
     fn index_in(&mut self, b: &mut Builder, pc: u32, index: Value, len: Value) -> Value {
+        if self.picture.inside.contains(&(index, len)) {
+            if self.g.audits {
+                let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+                self.is_so(b, outside);
+            }
+            return index;
+        }
         let known = self.constants.get(&index.index()).copied();
         if let Some(known) = known {
             let at = match known < 0 {
@@ -1890,7 +1898,8 @@ impl Walk<'_> {
     ///
     /// `x.len()` of a map may be a function of its own, which can change whatever this body
     /// knows. Of one that's known to be a map the runtime does it, and all that's known is
-    /// forgotten. Where nobody knows what `x` is, a map leaves the body.
+    /// forgotten. So where nobody knows what `x` is, the body leaves with a map. Where a mark says
+    /// that one has come before, the code goes on aside with it, and the runtime does it there.
     pub(super) fn length(&mut self, b: &mut Builder, d: &DecodedInstr) -> Made<()> {
         let of = length_of(self.g.f, d).ok_or("a length of nothing")?;
         let likely = tag_but_null(self.picture.regs[of as usize].likely);
@@ -1959,11 +1968,24 @@ impl Walk<'_> {
                     b.switch_to_block(map);
                     self.keys(b, at, n, (miss, on));
                 } else {
-                    let none = b
-                        .ins()
-                        .icmp_imm_s(IntCC::NotEqual, tag, i64::from(value::STR));
-                    self.leave_if(b, none, d.pc, true);
-                    b.ins().jump(text, &[]);
+                    let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+                    if !self.g.sites.is_left(d.pc) {
+                        let other = b.ins().bxor_imm_s(is_text, 1);
+                        self.leave_if(b, other, d.pc, self.g.sites.has_a_next());
+                        b.ins().jump(text, &[]);
+                    } else if self.is_aside {
+                        let other = b.create_block();
+                        b.set_cold_block(other);
+                        b.ins().brif(is_text, text, other);
+                        b.switch_to_block(other);
+                        let was = self.picture.clone();
+                        self.by_the_runtime(b, d)?;
+                        self.goes_aside(b, d.pc + d.width);
+                        self.picture = was;
+                    } else {
+                        self.or_aside(b, is_text, d.pc);
+                        b.ins().jump(text, &[]);
+                    }
                 }
                 b.switch_to_block(text);
                 self.letters(b, at, n, (miss, on));
@@ -1997,7 +2019,13 @@ impl Walk<'_> {
     /// block says so. One that has no shape may keep its entries elsewhere, and then its
     /// block has no length ([`block::SHAPE`]). The code goes to `miss` for that, and for one
     /// that is empty and has no shape either.
-    fn keys(&mut self, b: &mut Builder, map: Value, n: Variable, (miss, on): (Block, Block)) {
+    pub(super) fn keys(
+        &mut self,
+        b: &mut Builder,
+        map: Value,
+        n: Variable,
+        (miss, on): (Block, Block),
+    ) {
         self.nobody_borrows(b, map);
         self.told_where(b, map);
         let len = b.ins().uload32(map, MAP_LEN);

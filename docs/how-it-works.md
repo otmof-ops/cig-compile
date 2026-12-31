@@ -421,6 +421,12 @@ keys. They make objects field by field, from `{}`, from a literal, or from what 
 one from it, and somebody who asks for its keys in between. Machine code puts a new field behind
 the last one by itself, and from there on the map has another shape under each of its names.
 
+A **rings random mode** (`DIFF_RINGS_RANDOM=<seed>:<count>`) makes programs whose objects have
+functions that hold them. The functions are called on an object that nobody else has, kept when
+it's gone, replaced, taken out, and captured by other functions, and some let go of the variable
+that they were called through and go on. The runtime lets go of an object as soon as nobody but
+its own functions holds it, so somebody has to hold it as long as one of them runs.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out
@@ -429,6 +435,14 @@ program at the first touch of anything that was freed, so a turn that reads what
 let go of differs, and not only where the memory holds something else by then. Each block
 there ends where its last page does, and the page behind it is nobody's. So the program ends
 at a read behind a block's end as well.
+`CIG_LOOKS=always` in the environment has the runtime of such a build, and of one with
+`--features count-values`, look for what nobody can ask for any more at every function that a
+program makes, and at all that it remembers for that. What this lets go of too early is read
+soon. In a build that counts, every other program of objects that hold themselves
+(`DIFF_RINGS_RANDOM`) runs that way whatever the environment says. Nothing waits for a look
+then, so what machine code has more at a time is something that it keeps. The others run at the
+runtime's own pace, and may have as much more as may wait (cig-script's decision 0027). The
+suite says how many went each way.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
@@ -819,6 +833,15 @@ The table has the bytes of each program's machine code as well, for x86-64: more
 than anybody needs is work for whoever compiles and starts a program, and nothing
 else says so. A program may move by a tenth, and all of them together by a
 twentieth. Beyond that the test names the function that grew most.
+
+**A script's own runs have a table, too** (`tests/runs.tsv`). They get their machine
+code from a profile, and the next build from what that code lost. If a body leaves in
+every turn for something that no build can know, each build loses, and in the end the
+function has no machine code. A compiled program never shows that. So each of these
+programs runs four times in one home, and the compiler is asked behind each run. The
+table has how many steps the fourth run does in machine code. That may go up, and not
+down. The loops of `tests/loops.txt`, which do one thing each, have to come to machine
+code that way as well.
 
 ## The CigarScript comparison
 

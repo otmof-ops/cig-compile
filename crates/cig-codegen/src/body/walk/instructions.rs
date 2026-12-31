@@ -116,6 +116,16 @@ impl Walk<'_> {
             let reg = &mut self.picture.regs[r as usize];
             reg.likely = narrower(reg.likely, seen);
         }
+        // Machine code left here: one of these wasn't what somebody had taken it for. It may be
+        // what the runs have met here by now, or anything where no record says.
+        if self.g.sites.is_left(pc) {
+            let met = self.g.sites.met_where_left(pc);
+            for r in typed::reads(d, self.g.f) {
+                let met = met.and_then(|met| crate::marks::met_in(self.g.f, d, met, r));
+                let reg = &mut self.picture.regs[r as usize];
+                reg.likely = met.map_or(Kinds::ANY, |met| reg.likely.or(kinds_in(met)));
+            }
+        }
         if let Some(to) = self.g.one.and_then(|one| one.begins_to_turn(pc)) {
             self.makes_way_in_place(b, pc, to);
         }
@@ -299,9 +309,26 @@ impl Walk<'_> {
                     self.leave_if(b, over, pc, false);
                     n
                 };
-                let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
-                let (again, out) = (b.create_block(), b.create_block());
+                // Where a list that every turn reads ends in front of the limit, this one does
+                // too, and the VM goes on with the turn that has no such item.
+                let head = target()?;
+                let most = self.picture.most.as_ref();
+                let most = most.filter(|least| least.pc == head).map(|least| least.is);
+                let stop = most.unwrap_or(limit);
+                let more = b.ins().icmp(IntCC::SignedLessThan, n, stop);
+                let (again, mut out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
+                if most.is_some() {
+                    b.switch_to_block(out);
+                    let left = b.ins().icmp(IntCC::SignedLessThan, n, limit);
+                    let was = self.picture.clone();
+                    self.set(b, head, d.a, What::Int(n), Kinds::INT);
+                    self.set(b, head, d.a + 3, What::Int(n), Kinds::INT);
+                    self.leave_if(b, left, head, false);
+                    self.picture = was;
+                    out = b.create_block();
+                    b.ins().jump(out, &[]);
+                }
                 self.comes_to(b, next, out)?;
                 b.switch_to_block(again);
                 let was = self.picture.clone();
@@ -351,6 +378,7 @@ impl Walk<'_> {
             Op::MAPOF => self.mapof(b, d)?,
             Op::LISTOF => self.listof(b, d)?,
             Op::NEWMAP | Op::NEWLIST => self.new_one(b, d)?,
+            Op::CLOSURE => self.closure(b, d)?,
             Op::RET => self.returns(b, d)?,
             Op::CALLF | Op::CALL => self.call(b, d)?,
             Op::CALLM | Op::CALLM_L if self.g.flow.method(self.g.f, d).is_some() => {
