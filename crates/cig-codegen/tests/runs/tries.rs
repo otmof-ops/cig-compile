@@ -6,7 +6,7 @@
 //! the body begins there with nothing but what lies in it. Opening the `try` and closing it
 //! is nobody's to do where the function is quiet, and the interpreter's where it isn't.
 
-use super::called::{calls_once, regs, sum, Bodies, Room, PLENTY};
+use super::called::{calls_once, regs, sum, too_long, Bodies, Room, PLENTY};
 use super::*;
 use cigscript::cig_bytecode::module::{HandlerEntry, RESERVED_U32};
 
@@ -117,7 +117,7 @@ fn a_function_with_a_quiet_try_is_called_and_comes_back_with_what_its_catch_read
         let said = format!("{mode:?}, guarded up to {end}");
         let mut f = divider(Instr::abc(Op::ADDK, 2, 0, 0), end);
         f.kind = FuncKind::Pull;
-        let m = calls_once(f);
+        let m = calls_once(too_long(f));
         let bodies = Bodies::of(&m, mode, &[0, 2]);
         let mut its = regs(vec![Value::Int(7), Value::Int(2)]);
         let mut host = Recording {
@@ -149,6 +149,69 @@ fn a_function_with_a_quiet_try_is_called_and_comes_back_with_what_its_catch_read
         assert_eq!(host.carry_calls, [(Stop::At(4), 1)], "{said}");
         assert_eq!(host.carry_frames[0][2..4], ["8", "2"], "{said}");
         assert_eq!(its[2].repr(), "\"caught\"", "{said}");
+    }
+}
+
+/// `try { R2 = a + 1; R3 = R2 / b } finally { R2 += 1 }; return [R2, R3]`, with a copy of the
+/// `finally` where nothing is raised: only an error comes into the one at the handler's place.
+/// What that reads is in the frame then, and what it doesn't read needn't be. The body goes on
+/// there from the interpreter, as in a catch, and leaves where the error is raised again.
+#[test]
+fn a_finally_for_errors_is_a_way_in_and_its_end_a_way_out() {
+    let mut f = function(
+        6,
+        2,
+        vec![
+            Instr::asbx(Op::LOADINT, 2, 1),
+            Instr::asbx(Op::LOADINT, 3, 2),
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::abc(Op::ADDK, 2, 0, 0),
+            Instr::abc(Op::DIV, 3, 2, 1),
+            Instr::abc(Op::TRY_LEAVE, 1, 0, 0),
+            Instr::abc(Op::ADDK, 2, 2, 0), // pc 6, the copy
+            Instr::asbx(Op::JMP, 0, 2),
+            Instr::abc(Op::ADDK, 2, 2, 0), // pc 8, the errors' own
+            Instr::abc(Op::TRY_LEAVE, 0, 0, 0),
+            Instr::abc(Op::LISTOF, 5, 0, 0),
+            Instr::abc(Op::RET, 5, 0, 0),
+        ],
+    );
+    f.constants = vec![Constant::Int(1)];
+    f.lists = vec![vec![Operand::Reg(2), Operand::Reg(3)]];
+    f.handlers = vec![HandlerEntry {
+        pc_start: 3,
+        pc_end: 8,
+        handler_pc: 8,
+        catch_reg: RESERVED_U32,
+        finally_pc: 8,
+    }];
+    let m = module(f);
+    for mode in MODES {
+        let (code, rows) = load(&m, Rule::Every, mode);
+        assert_eq!(rows[0].resumes, [0, 8], "{mode:?}");
+        // Nothing is raised, and nobody is asked about the `try`.
+        let mut frame = called_with(Value::Int(7), Value::Int(2));
+        let mut host = Recording::default();
+        let (stop, _) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!((stop, frame[5].repr().as_str()), (Stop::At(11), "[9, 4]"));
+        assert!(host.run_calls.is_empty(), "{mode:?}");
+        // The division raises. It's this function's to take, and may come in each turn.
+        let mut frame = called_with(Value::Int(7), Value::Int(0));
+        let mut host = runs(false, Stop::At(7));
+        let (stop, ctx) = enter(&code, &rows, 0, &mut frame, 100, &mut host);
+        assert_eq!(
+            (stop, frame[2].repr().as_str()),
+            (Stop::At(4), "8"),
+            "{mode:?}"
+        );
+        assert_ne!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+        // The interpreter has the error wait, and comes in there. At the end it raises that
+        // again, and no `try` of the function takes it: nobody reads what the block wrote.
+        let mut host = Recording::default();
+        let (stop, ctx) = enter(&code, &rows, 8, &mut frame, 100, &mut host);
+        assert_eq!(stop, Stop::At(9), "{mode:?}");
+        assert_eq!(ctx.flags & Context::LEFT_ON_A_GUESS, 0, "{mode:?}");
+        assert!(host.run_calls.is_empty(), "{mode:?}");
     }
 }
 
@@ -472,7 +535,7 @@ fn a_loop_over_a_list(tries: bool) -> Module {
             of_the_try(Op::TRY_ENTER),
             Instr::abc(Op::GETINDEX, 6, 0, 4),
             Instr::abc(Op::ADD, 5, 5, 6),
-            Instr::abc(Op::INTERP, 7, 4, 0),
+            Instr::abc(Op::INTERP, 7, 4, 3),
             of_the_try(Op::TRY_LEAVE),
             Instr::asbx(Op::JMP, 0, 1),
             of_the_try(Op::TRY_LEAVE), // pc 13, the catch

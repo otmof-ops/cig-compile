@@ -51,7 +51,6 @@ const HLP_CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
 const FRAME_HOW: i32 = cig_native::layout::FRAME_HOW as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
-const FRAME_NEST: i32 = cig_native::layout::FRAME_NEST as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: u32 = cig_native::layout::FUNCTION_SIZE as u32;
 const ROW_CODE: i32 = cig_native::layout::FUNCTION_CODE as i32;
@@ -67,7 +66,6 @@ const _: () = {
     assert!(FRAME == 64);
     assert!(FRAME_HOW == 0);
     assert!(FRAME_MARKS == 4);
-    assert!(FRAME_NEST == 36);
     assert!(FRAME_ENTERED == 56);
     assert!(ROW == 48);
 };
@@ -166,11 +164,6 @@ pub(super) fn tag_of_result(b: &mut Builder, what: Value) -> Value {
 pub(crate) struct Entered {
     /// The function, by its number in the module.
     pub(crate) func: u32,
-    /// Its first instruction is a `steps`, which says how many loops it is in:
-    /// none.
-    starts: bool,
-    /// It has a loop, so it may be in one when it returns.
-    loops: bool,
 }
 
 /// Whether a body can call `f` by itself, whose instructions are `code`: a frame of it is its
@@ -183,14 +176,6 @@ fn holds_registers_alone(f: &BcFunction, code: &[Option<DecodedInstr>]) -> bool 
 }
 
 impl Entered {
-    pub(super) fn starts(&self) -> bool {
-        self.starts
-    }
-
-    pub(super) fn loops(&self) -> bool {
-        self.loops
-    }
-
     /// What there is to know of function `func`, `f`, where it can be called so.
     pub(crate) fn of(func: u32, f: &BcFunction) -> Option<Entered> {
         if func == 0 || row(func, ROW_CALLS).is_none() {
@@ -201,11 +186,7 @@ impl Entered {
         if has_a_cell || !holds_registers_alone(f, &code) {
             return None;
         }
-        Some(Entered {
-            func,
-            starts: matches!(code.first(), Some(Some(d)) if d.op == Op::STEPS),
-            loops: flow::has_loops(&code),
-        })
+        Some(Entered { func })
     }
 }
 
@@ -520,20 +501,6 @@ impl Emit<'_> {
         }
     }
 
-    /// How many loops the function is in at `pc`, where every way to there says
-    /// the same: what the last `steps` before it in its block said.
-    fn nest_at(&self, pc: u32) -> Option<u32> {
-        if !self.nests {
-            return Some(0);
-        }
-        let from = self.plan.leaders.partition_point(|leader| *leader <= pc);
-        let from = self.plan.leaders.get(from.checked_sub(1)?).copied()?;
-        let before = self.code.get(from as usize..pc as usize)?;
-        // One of a call in place says nothing of this function.
-        let own = |d: &&DecodedInstr| d.op == Op::STEPS && self.from(d.pc).within == 0;
-        Some(before.iter().flatten().rev().find(own)?.a)
-    }
-
     /// The address of the body that the call `d` enters: from the row of the
     /// function it names, or of the one the value in `R(A)` is of. To `other`
     /// where the runtime has to make the call: there is no body to enter, or
@@ -599,11 +566,8 @@ impl Emit<'_> {
         d: &DecodedInstr,
     ) -> Result<(), String> {
         let call = self.making(b, d)?;
-        let of = self.flow.entered.get(&d.c).filter(|_| d.op == Op::CALLF);
-        // Nobody knows what a value's function begins with, or has.
-        let of = of.map_or((false, true), |of| (of.starts, of.loops));
         let body = self.body_to_enter(b, d, call.runtimes)?;
-        self.goes_in(b, &call, body, of, (d.a, d.b_u, d.a))?;
+        self.goes_in(b, &call, body, (d.a, d.b_u, d.a))?;
         self.runtime_makes(b, &call)
     }
 
@@ -662,7 +626,7 @@ impl Emit<'_> {
             }
         }
         let lies = (above, args.len() as u32, d.a);
-        self.goes_in(b, &call, body, (false, true), lies)?;
+        self.goes_in(b, &call, body, lies)?;
         self.runtime_makes(b, &call)
     }
 
@@ -758,8 +722,10 @@ impl Emit<'_> {
     fn making(&mut self, b: &mut Builder, d: &DecodedInstr) -> Result<Making, String> {
         let (pc, next) = (d.pc, d.pc + d.width);
         // The calls in place around it, which have no frame.
-        let around = self.one.map_or(Some(Vec::new()), |one| one.around(pc));
-        let around = around.ok_or_else(|| format!("the call at pc {pc} is the runtime's"))?;
+        if self.one.is_some_and(|one| one.is_in_one_of_a_value(pc)) {
+            return Err(format!("the call at pc {pc} is the runtime's"));
+        }
+        let around = self.one.map_or(Vec::new(), |one| one.around(pc));
         let own = self.from(pc).pc;
         let too_far = around.iter().chain([&own]).any(|pc| *pc > MAX_CALL_PC);
         // A window holds what it is called with, and an operand of a list lies
@@ -868,15 +834,14 @@ impl Emit<'_> {
         b.switch_to_block(on);
     }
 
-    /// Into the body at `body`, whose function `starts` with a `steps` and has
-    /// `loops`: the register below its `R(0)` is `below`, behind which lie so many
-    /// arguments, and the result goes `to` another one or the same.
+    /// Into the body at `body`: the register below its function's `R(0)` is `below`,
+    /// behind which lie so many arguments, and the result goes `to` another one or the
+    /// same.
     fn goes_in(
         &mut self,
         b: &mut Builder,
         call: &Making,
         body: Value,
-        (starts, loops): (bool, bool),
         (below, arguments, to): (u32, u32, u32),
     ) -> Result<(), String> {
         let (pc, next, on) = (call.pc, call.next, call.on);
@@ -885,30 +850,16 @@ impl Emit<'_> {
         if deep != 0 {
             self.has_room_for(b, deep as u32, call.runtimes);
         }
-        let nest = self.nest_at(pc);
-        if self.nests || deep != 0 {
+        if deep != 0 {
             let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-            if self.nests {
-                let nest = match nest {
-                    Some(n) => b.ins().iconst(types::I32, i64::from(n)),
-                    None => b.ins().load(types::I32, ctx, CTX_NEST),
-                };
-                b.ins().store(nest, top, FRAME_NEST);
-            }
             let steps = b.use_var(self.steps);
             for (n, pc) in (1..).zip(&call.around) {
                 let marks = b.ins().iconst(types::I32, i64::from(NEW | IN_PLACE | pc));
                 b.ins().store(marks, top, n * FRAME as i32 + FRAME_MARKS);
                 b.ins().store(steps, top, n * FRAME as i32 + FRAME_ENTERED);
             }
-            if deep != 0 {
-                let last = b.ins().iadd_imm_s(top, deep * FRAME);
-                b.ins().store(last, ctx, CTX_TOP);
-            }
-        }
-        if nest != Some(0) && !starts {
-            let none = b.ins().iconst(types::I32, 0);
-            b.ins().store(none, ctx, CTX_NEST);
+            let last = b.ins().iadd_imm_s(top, deep * FRAME);
+            b.ins().store(last, ctx, CTX_TOP);
         }
         let handed = self.hands_over(b, pc, (below + 1, arguments));
         let frame = b.use_var(self.frame);
@@ -931,7 +882,6 @@ impl Emit<'_> {
 
         b.switch_to_block(back);
         self.is_back_from(b, deep);
-        self.is_in(b, nest, loops);
         let theirs = b.ins().load(ADDRESS, ctx, CTX_FRAME);
         let frame = b.ins().iadd_imm_s(theirs, -first);
         b.def_var(self.frame, frame);
@@ -966,7 +916,6 @@ impl Emit<'_> {
 
         b.switch_to_block(refused);
         self.is_back_from(b, deep);
-        self.is_in(b, nest, false);
         for of in &handed {
             if let (Tag::Is(tag), Some(r)) = (of.tag, of.from) {
                 self.takes(b, r, tag, of.bits);
@@ -995,24 +944,6 @@ impl Emit<'_> {
             let own = b.ins().iadd_imm_s(last, -deep * FRAME);
             b.ins().store(own, ctx, CTX_TOP);
         }
-    }
-
-    /// The context says again how many loops this function is in: `nest`, or
-    /// what its record has. Where that is none the function that was called has
-    /// left it so, unless it has a loop of its own (`loops`).
-    fn is_in(&mut self, b: &mut Builder, nest: Option<u32>, loops: bool) {
-        if nest == Some(0) && !loops {
-            return;
-        }
-        let ctx = b.use_var(self.ctx);
-        let nest = match nest {
-            Some(n) => b.ins().iconst(types::I32, i64::from(n)),
-            None => {
-                let top = b.ins().load(ADDRESS, ctx, CTX_TOP);
-                b.ins().load(types::I32, top, FRAME_NEST)
-            }
-        };
-        b.ins().store(nest, ctx, CTX_NEST);
     }
 
     /// `ret A`: where another body called the function, that one gets the result, and
