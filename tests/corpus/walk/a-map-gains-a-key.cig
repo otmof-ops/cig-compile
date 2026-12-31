@@ -1,0 +1,191 @@
+# A write to a field that a map hasn't got: the value goes behind the last one, and the map has another shape. The
+# code knows all keys of a map that was made in the same function. Elsewhere the place has met such a map before.
+pull by_fields(i) {
+  roll o = {}
+  o.x = i
+  o.y = i * 2
+  o.z = o.x + o.y
+  snuff o
+}
+# The fifth and the ninth have no room where the first four lie, or the first eight.
+pull many(i, s) {
+  roll o = {}
+  o.a = i
+  o.b = s
+  o.c = [i]
+  o.d = o.a + 1
+  o.e = o.c
+  o.f = "${s}!"
+  o.g = null
+  o.h = o.d / 2
+  o.i = o.f
+  o.j = o.e[0]
+  snuff o
+}
+pull behind_a_literal(i, s) {
+  stick o = {b: s, a: i}
+  o.c = o.a + 1
+  o.a = o.c + 1
+  if i % 3 == 0 { o.d = o.b }
+  o.e = [o.a, o?.d]
+  o.c = null
+  snuff o
+}
+# The text that was put there stays what it is, whatever becomes of the variable.
+pull keeps(i, s) {
+  roll t = s + "."
+  roll o = {}
+  o.first = t
+  t += "x"
+  o.second = t
+  t += "${i}"
+  o.third = t
+  roll all = [t]
+  o.all = all
+  all.push(i)
+  snuff [o, t]
+}
+pull by_two_names(i) {
+  roll o = {}
+  o.a = i
+  stick p = o
+  stick l = [o]
+  p.b = 1
+  o.c = 2
+  l[0].d = 3
+  o.e = p.d + o.b
+  p.a = 10
+  snuff [o.a, p.c, p.e, len(o), len(p), l[0].keys(), o]
+}
+# `p` is `o` every other time, and nothing here says so.
+pull out_of_a_list(i) {
+  roll o = {}
+  o.a = i
+  stick l = [{a: 0}, o]
+  stick p = l[i % 2]
+  stick before = p.a
+  o.z = 1
+  p.w = 2
+  o.y = 3
+  stick n = p.a + p.w
+  o.x = n
+  p.a = 9
+  snuff [before, n, o, p, l]
+}
+pull asks_a_made_one(i) {
+  roll o = {}
+  o.a = i
+  stick had = o.has("b")
+  stick none = o.get("b")
+  o.b = i + 1
+  stick has = o.has("b")
+  o.c = o.get("b")
+  snuff [had, none, has, o.get("b"), o["c"], o]
+}
+pull gives(m, i) {
+  m.given = i
+  snuff m
+}
+pull through_a_call(i) {
+  roll o = {}
+  o.a = i
+  gives(o, i + 1)
+  o.b = o.given
+  stick p = gives({a: 1, b: 2}, i)
+  p.c = p.given
+  stick q = gives(o, 5)
+  q.d = 1
+  snuff [o, p, q.d + o.d]
+}
+pull with_a_method(i) {
+  roll o = {}
+  o.a = i
+  stick before = o.len()
+  o.len = pack() => 7
+  stick there = o.len()
+  o.remove("len")
+  o.b = 1
+  snuff [before, there, o.len(), o]
+}
+pull asks_first(o, i) {
+  stick had = o?.n
+  stick has = o.has("n")
+  o.n = i
+  snuff [had, has, o?.n, o.has("n"), o["n"]]
+}
+pull while_it_is_walked(o, i) {
+  roll seen = ""
+  for k in o {
+    seen += k
+    o.last = k
+    o["k${i % 2}"] = seen
+  }
+  snuff [seen, o]
+}
+pull lost_and_found(i) {
+  roll o = {}
+  o.a = 1
+  o.b = 2
+  o.c = 3
+  o.remove("a")
+  o.a = i
+  o.d = o.c
+  snuff o
+}
+pull fails(o, i) {
+  try {
+    o.step = i
+    o.other = o.missing + 1
+    snuff "not here"
+  } ashtray e {
+    o.failed = e.message
+  }
+  snuff o
+}
+pull marks(o, i) {
+  o.mark = i
+  snuff o
+}
+# The half of an even number is an int, and the loop takes it for a float: what comes behind is made another way.
+pull after_a_lost_bet(n) {
+  roll s = 0
+  roll last = null
+  for i in 0..n {
+    roll o = {}
+    o.a = i
+    s += i * 2 / 2
+    o.b = s
+    if i % 2 == 0 { o.c = o.b }
+    o.d = [s]
+    last = o
+  }
+  snuff [s, last]
+}
+pull wide(i) {
+  roll o = {}
+  for n in 0..31 { o["k${n}"] = n }
+  o.one_more = i
+  o.and_one = i + 1
+  o.k3 = "three"
+  o.a_table = 1
+  snuff [len(o), o.one_more, o.and_one, o.k3, o.a_table]
+}
+stick kinds = [{x: 1}, {y: 1, z: 2}, {}, {x: 2}, {mark: 0, x: 3}, {x: 3, mark: 9}]
+pull all_of(i, s) {
+  exhale by_fields(i), many(i, s), behind_a_literal(i, s), keeps(i, s)
+  exhale by_two_names(i), out_of_a_list(i), through_a_call(i), with_a_method(i), lost_and_found(i)
+  exhale asks_first({}, i), asks_first({n: 5}, i), asks_first({a: 1, b: 2}, i), asks_a_made_one(i)
+  exhale while_it_is_walked({p: 1, q: 2}, i), fails({}, i), fails({a: s}, i), wide(i)
+  roll sum = 0
+  for n in 0..12 {
+    stick had = kinds[(n + i) % 6].copy()
+    sum += marks(had, n).mark
+    exhale had
+  }
+  stick read = json.parse("[{\"x\": 1}, {\"y\": \"é\", \"z\": 2}, {}, {\"mark\": 1}]")
+  for m in read { exhale marks(m, i), marks(m, s) }
+  exhale sum
+}
+for n in [0, 1, 2, 5, 40] { exhale after_a_lost_bet(n) }
+for i in 0..5 { all_of(i, "é${i}") }
+for i in 0..60 { all_of(i, "a text of more than sixteen bytes") }

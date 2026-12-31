@@ -1,0 +1,248 @@
+# A value goes from one place to another, and its holder goes along: nobody counts. The lists, records and texts here have one
+# holder each, so one too few lets go of what is read behind it, and one too many leaves something behind at the end.
+pull node(v, next) { snuff {v: v, next: next} }
+# The item that is written over is read again: the variable's own place has it from there on.
+pull goes_to_a_variable(l, i, y) {
+  stick was = l[i]
+  l[i] = y
+  snuff [was, l[i]]
+}
+pull goes_to_two(l, i, y) {
+  stick was = l[i]
+  stick too = was
+  stick inside = was.next
+  l[i] = y
+  snuff [too, was, inside, was.v]
+}
+# The first of a chain goes, and the next one has two places for a moment.
+pull take(l, i) {
+  stick top = l[i]
+  if top == null { cough "none in ${i}" }
+  l[i] = top.next
+  top.next = null
+  snuff top
+}
+pull put(l, i, one) {
+  stick top = l[i]
+  if top != null and one.v == top.v { cough "twice" }
+  one.next = top
+  l[i] = one
+}
+pull from_chain_to_chain(l, n) {
+  roll moved = 0
+  for k in 0..n { put(l, (k + 1) % 3, take(l, k % 3)); moved += 1 }
+  snuff moved
+}
+# Two items change places, and it may be one item.
+pull swap(l, i, j) {
+  stick was = l[i]
+  l[i] = l[j]
+  l[j] = was
+}
+pull swaps(l, n) {
+  for k in 0..n { swap(l, k % 4, (k * k) % 4); swap(l, 1, 1); swap(l, 0, 3) }
+  snuff l
+}
+pull round(o) {
+  stick x = o.x
+  o.x = o.y
+  o.y = o.z
+  o.z = x
+}
+pull rounds(o, n) { for k in 0..n { round(o) }; snuff o }
+# What stands between the two halves may raise, and then both places have a holder of their own.
+pull not_quite(a, b, l, i) {
+  a.next = b.next
+  stick x = l[i]
+  b.next = x
+  snuff x
+}
+pull caught(a, b, l, i) {
+  try { snuff not_quite(a, b, l, i) } ashtray e { snuff e.message }
+}
+pull too_large(a, b, k) {
+  stick n = k + 1
+  a.next = b.next
+  stick m = n + 9223372036854775800
+  b.next = m
+  snuff m
+}
+pull caught_too(a, b, k) {
+  try { snuff too_large(a, b, k) } ashtray e { snuff [a, b] }
+}
+# A text gets longer where it lies if nobody else has it. Here somebody has.
+pull longer(o, more) {
+  roll s = o.x
+  o.y = s
+  o.x = null
+  s = s + more
+  snuff [s, o.y]
+}
+pull longer_too(o, more) {
+  roll s = o.x
+  o.x = o.y
+  s = s + more
+  o.y = s
+  s = s + more
+  snuff [s, o.x, o.y]
+}
+# The last thing that a variable does is to give its value away, by a second name or by its own.
+pull given_away(l, i) {
+  stick one = [i, "g${i}"]
+  stick same = one
+  l[i] = same
+  stick other = {v: i, next: l[i]}
+  l[i] = other
+}
+# All of a list moves up by one, and down again.
+pull up(l) {
+  stick first = l[0]
+  for j in 0..3 { l[j] = l[j + 1] }
+  l[3] = first
+}
+pull down(l) {
+  stick last = l[3]
+  roll j = 3
+  while j > 0 { l[j] = l[j - 1]; j -= 1 }
+  l[0] = last
+}
+pull turned(one) {
+  roll last = null
+  roll at = one
+  while at != null {
+    stick next = at.next
+    at.next = last
+    last = at
+    at = next
+  }
+  snuff last
+}
+# The old value goes, and all that it holds is the new one.
+pull shorter(o, n) {
+  for k in 0..n { if o.x != null { o.x = o.x.next } }
+  snuff o.x
+}
+for turn in 0..6 {
+  roll l = [node("a${turn}", node("b", node([turn], null))), node("c", null), node("d", node("e", null)), null]
+  exhale goes_to_a_variable(l, 3, node("y", null)), goes_to_a_variable(l, 1, null), l
+  exhale goes_to_two(l, 0, "z"), l
+  l[0] = node("a", node("b", node("f${turn}", null)))
+  l[1] = null
+  try { exhale from_chain_to_chain(l, turn) } ashtray e { exhale e.message }
+  exhale l
+  exhale swaps(l, turn + 1), swaps(["a${turn}", [1], "ä", null], turn)
+  exhale rounds({x: "x${turn}", y: [turn], z: node(turn, null)}, turn)
+  stick a = node(1, null)
+  stick b = node(2, node(3, null))
+  exhale caught(a, b, [[turn], "x"], turn % 4), a, b
+  exhale caught_too(a, b, turn), caught_too(node(1, a), node(2, b), 9223372036854775000)
+  exhale longer({x: "ab${turn}", y: "cd"}, "!"), longer_too({x: "ab${turn}", y: "cd${turn}"}, "?")
+  roll g = [null, null, null, null, null, null]
+  given_away(g, turn); given_away(g, turn)
+  exhale g
+  up(l); up(l); down(l)
+  exhale l
+  exhale turned(node(1, node("t${turn}", node([3], null)))), shorter({x: node(1, node(2, node("s${turn}", null)))}, turn % 4)
+}
+# The two places may be one, by indexes that nobody knows to be equal, and what lies there may be all there is of it.
+pull hole_moves(l, i, j, y) {
+  l[i] = l[j]
+  l[j] = y
+}
+pull same_field(o, p, y) {
+  o.x = p.x
+  p.x = y
+  o.y = o.y
+}
+for turn in 0..6 {
+  roll l = [node("a${turn}", null), [turn], "ä${turn}", node("d", node(turn, null))]
+  for k in 0..5 { hole_moves(l, k % 4, (k * turn) % 4, [k, turn]) }
+  exhale l
+  stick o = {x: node("o${turn}", null), y: [turn]}
+  stick p = {x: node("p${turn}", null), y: "ö${turn}"}
+  same_field(o, p, "y"); same_field(p, p, [turn]); same_field(o, o, null)
+  exhale o, p
+}
+# What the runtime finds between the halves, since a record has its fields elsewhere, takes nothing along; nor does an index from
+# the end, which goes another way, and then there's no such item.
+pull looks_for_a_field(l, i, j, q) {
+  stick was = l[i]
+  l[i] = l[j]
+  stick x = q.v
+  l[j] = was
+  snuff [x, was.v]
+}
+pull from_the_end(l, j, one, q, n, m, k, y) {
+  stick first = m[0]
+  stick u = l[j]
+  stick x = q[n]
+  one.next = u
+  stick z = m[k]
+  l[j] = y
+  snuff [first, x, z]
+}
+pull caught_from_the_end(l, j, one, q, n, m, k, y) {
+  try { snuff from_the_end(l, j, one, q, n, m, k, y) } ashtray e { snuff [e.message, one, l] }
+}
+# The one that has it is asked what it is before it moves on, or gives it to another one and is read again.
+pull asked_on_the_way(a, b) {
+  stick u = b.next
+  a.next = u
+  stick x = u.v
+  b.next = null
+  snuff x
+}
+pull two_names(l, i, y) {
+  stick was = l[i]
+  l[i] = y
+  stick too = was
+  stick v = was.v
+  snuff [too, v, was]
+}
+pull tells(l, i, y) {
+  stick was = l[i]
+  l[i] = y
+  if was == null { snuff "none" }
+  snuff "some"
+}
+# The item is another one's by now, or it's the same one, and nobody knows which.
+pull again(l, i, j, x, y) {
+  l[i] = x
+  stick a = l[i]
+  l[j] = y
+  stick b = l[i]
+  snuff [a, b]
+}
+pull again_in_a_field(o, p, x, y) {
+  o.x = x
+  stick a = o.x
+  p.x = y
+  snuff [a, o.x]
+}
+pull one_of_two(l, k) {
+  stick t = l[0]
+  roll x = t
+  if k > 2 { x = l[1] }
+  stick back = l[0]
+  l[0] = x
+  l[1] = back
+  snuff [x, back]
+}
+for turn in 0..6 {
+  roll l = [node("a${turn}", node(turn, null)), node([turn], null), node("ä${turn}", null)]
+  for q in [{v: 1}, {w: 0, v: [turn]}, {a: 0, b: 0, v: "v"}, {v: 2, w: 0}] {
+    exhale looks_for_a_field(l, turn % 3, 2, q)
+  }
+  exhale l
+  stick one = {next: [turn], v: "one"}
+  stick n = 0 - turn % 2
+  exhale caught_from_the_end(l, turn % 3, one, [[1], "é${turn}"], n, [3, 4], turn, node("y", null)), one, l
+  stick a = node(1, null)
+  stick b = node(2, node("b${turn}", node(turn, null)))
+  exhale asked_on_the_way(a, b), a, b
+  exhale two_names(l, 1, node("n", null)), tells(l, 0, [turn]), tells(l, 0, null), tells(l, 0, "last"), l
+  l = [node("l${turn}", null), node(turn, null)]
+  exhale again(l, turn % 2, 1, [turn], "y${turn}"), l
+  exhale again_in_a_field(a, b, [1, turn], "f"), again_in_a_field(a, a, [2, turn], [3]), a, b
+  exhale one_of_two(l, turn), l
+}

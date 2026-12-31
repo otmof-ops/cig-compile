@@ -215,12 +215,16 @@ mod called;
 mod fenced;
 #[path = "differential/fields.rs"]
 mod fields;
+#[path = "differential/gaining.rs"]
+mod gaining;
 #[path = "differential/gen.rs"]
 mod gen;
 #[path = "differential/grids.rs"]
 mod grids;
 #[path = "differential/held.rs"]
 mod held;
+#[path = "differential/keyed.rs"]
+mod keyed;
 #[path = "differential/large.rs"]
 mod large;
 #[path = "differential/late.rs"]
@@ -233,6 +237,8 @@ mod log;
 mod looped;
 #[path = "differential/mixed.rs"]
 mod mixed;
+#[path = "differential/moved.rs"]
+mod moved;
 #[path = "differential/nested.rs"]
 mod nested;
 #[path = "differential/objects.rs"]
@@ -245,10 +251,18 @@ mod placed;
 mod profiled;
 #[path = "differential/real_world.rs"]
 mod real_world;
+#[path = "differential/rings.rs"]
+mod rings;
 #[path = "differential/shared.rs"]
 mod shared;
+#[path = "differential/sought.rs"]
+mod sought;
 #[path = "differential/through.rs"]
 mod through;
+#[path = "differential/trees.rs"]
+mod trees;
+#[path = "differential/turning.rs"]
+mod turning;
 #[path = "differential/typed.rs"]
 mod typed;
 #[path = "differential/wrapped.rs"]
@@ -274,13 +288,15 @@ struct Manifest {
 }
 
 /// The floors of the runs native code came to (`DIFF_LATE`): the fewest of the
-/// suite's own scripts that may have one that went on in it, and the fewest that
-/// may have one that gave a function up.
+/// suite's own scripts that may have one that went on in it, the fewest that may
+/// have one that gave a function up, and the fewest with one whose machine code was
+/// all off for a while.
 #[derive(Deserialize, Clone, Copy)]
 struct LateFloors {
     entered: usize,
     twice: usize,
     gave_up: usize,
+    were_off: usize,
 }
 
 /// The floors of the scripts left to warm themselves: the fewest of the
@@ -805,6 +821,9 @@ fn main() -> ExitCode {
 }
 
 fn suite() {
+    // A function that the generator refuses is made the older way, and only slower. Here it's an
+    // error, in this process and in the builds that it starts (`CIGCOMPILE_REFUSED`).
+    cig_codegen::refusals_are_errors();
     let Some(src) = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from) else {
         println!("differential: CIGSCRIPT_SRC is not set; skipped (set it to a CigScript checkout of the version cigcompile pins)");
         return;
@@ -992,6 +1011,26 @@ fn suite() {
             jobs.push(Job::FieldsRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs that look into maps by texts ([`keyed`]):
+    // DIFF_KEYED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_KEYED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::KeyedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs that look for something in texts ([`sought`]):
+    // DIFF_SOUGHT_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_SOUGHT_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::SoughtRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs that call builtins as values ([`builtins`]):
     // DIFF_BUILTINS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_BUILTINS_RANDOM").ok().and_then(|v| {
@@ -1032,6 +1071,16 @@ fn suite() {
             jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs in which values change places ([`moved`]):
+    // DIFF_MOVED_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_MOVED_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::MovedRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs over tables of numbers ([`grids`]):
     // DIFF_GRIDS_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
@@ -1040,6 +1089,26 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::GridsRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs of functions that call themselves ([`trees`]):
+    // DIFF_TREES_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TREES_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TreesRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs of functions with a loop ([`turning`]):
+    // DIFF_TURNING_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_TURNING_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::TurningRandom(seed.wrapping_add(k)));
         }
     }
     // Random programs whose values are of any kind ([`mixed`]):
@@ -1070,6 +1139,25 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::OutlivesRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose maps gain keys ([`gaining`]): DIFF_GAINING_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_GAINING_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::GainingRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs whose objects have functions that hold them ([`rings`]):
+    // DIFF_RINGS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_RINGS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::RingsRandom(seed.wrapping_add(k)));
         }
     }
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
@@ -1136,8 +1224,13 @@ fn suite() {
         println!("differential: every second case, {} of them", jobs.len());
     }
     // The floors below are for a run that nothing was left out of. (What `DIFF_WITHOUT` leaves to
-    // another job is not so much that one of them would miss it.)
-    let has_all = filter.is_empty() && half.is_none();
+    // another job is not so much that one of them would miss it.) Half of the cases have to come
+    // to two fifths of each: they're dealt out one by one, and few kinds come out even.
+    let has_all = filter.is_empty();
+    let of_these = |floor: usize| match half {
+        Some(_) => floor * 2 / 5,
+        None => floor,
+    };
     let started = Instant::now();
     let mut tally = compare(&tools, &src, &filter, &jobs, at_once);
     // A command stopped at the limit differs from everything it is
@@ -1265,6 +1358,7 @@ fn suite() {
                 "then ran with their native code and without it, to be timed both ways",
             ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "scripts_left_alone_really_warmed_themselves: {count} of the {} programs of bench/compute {did}, and the floor is {floor} (tests/differential.toml)",
@@ -1291,6 +1385,7 @@ fn suite() {
                 "ran a typed entry in a warmed run",
             ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "warmed_runs_really_ran_native_code: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
@@ -1324,7 +1419,13 @@ fn suite() {
                 if alone { late_floors.gave_up } else { 0 },
                 "had a run that gave a function up",
             ),
+            (
+                tally.late_own.were_off,
+                if alone { late_floors.were_off } else { 0 },
+                "had a run whose machine code was all off for a while",
+            ),
         ] {
+            let floor = of_these(floor);
             if count < floor {
                 tally.failed.push(format!(
                     "native_code_that_came_was_really_entered: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
@@ -1397,6 +1498,7 @@ fn suite() {
                 "had a build with part of what the plan compiles left out and part kept",
             ),
         ] {
+            let floor = of_these(floor);
             if from_profiles.contains(&side) && count < floor {
                 tally.failed.push(format!(
                     "builds_from_a_profile_really_compiled_guesses: {count} of the suite's own scripts {did}, and the floor is {floor} (tests/differential.toml)"
@@ -1471,18 +1573,21 @@ fn suite() {
             false => String::new(),
         };
         println!(
-            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, and {} gave a function up; of the suite's own scripts {} went on in it{}, {} got two builds{} and {} gave one up{}",
+            "  native code that came while a script ran: {} scripts, {} runs it came in, {} of them went on in it, {} got a second build, {} gave a function up, and {} had all of it off for a while; of the suite's own scripts {} went on in it{}, {} got two builds{}, {} gave one up{} and {} had it off{}",
             tally.late.scripts,
             tally.late.came,
             tally.late.inside,
             tally.late.twice,
             tally.late.given_up,
+            tally.late.off,
             tally.late_own.entered,
             floor_of(late_floors.entered),
             tally.late_own.had_two,
             floor_of(late_floors.twice),
             tally.late_own.gave_up,
             floor_of(late_floors.gave_up),
+            tally.late_own.were_off,
+            floor_of(late_floors.were_off),
         );
     }
     if !from_profiles.is_empty() {
@@ -1681,14 +1786,28 @@ enum Job {
     LargeRandom(u64),
     /// `DIFF_LENDERS_RANDOM`'s program of this seed.
     LendersRandom(u64),
+    /// `DIFF_MOVED_RANDOM`'s program of this seed.
+    MovedRandom(u64),
     /// `DIFF_GRIDS_RANDOM`'s program of this seed.
     GridsRandom(u64),
+    /// `DIFF_TREES_RANDOM`'s program of this seed.
+    TreesRandom(u64),
+    /// `DIFF_TURNING_RANDOM`'s program of this seed.
+    TurningRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
     MixedRandom(u64),
+    /// `DIFF_KEYED_RANDOM`'s program of this seed.
+    KeyedRandom(u64),
+    /// `DIFF_SOUGHT_RANDOM`'s program of this seed.
+    SoughtRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
     WrappedRandom(u64),
     /// `DIFF_OUTLIVES_RANDOM`'s program of this seed.
     OutlivesRandom(u64),
+    /// `DIFF_GAINING_RANDOM`'s program of this seed.
+    GainingRandom(u64),
+    /// `DIFF_RINGS_RANDOM`'s program of this seed.
+    RingsRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -1763,6 +1882,16 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = fields::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::KeyedRandom(seed) => {
+            let family = ("program of keys", keyed::random_case as MakeCase);
+            let stmts = keyed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::SoughtRandom(seed) => {
+            let family = ("program of searches", sought::random_case as MakeCase);
+            let stmts = sought::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::BuiltinsRandom(seed) => {
             let family = (
                 "program of builtins as values",
@@ -1786,14 +1915,48 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = lenders::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::MovedRandom(seed) => {
+            let family = ("program of moves", moved::random_case as MakeCase);
+            let stmts = moved::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::GridsRandom(seed) => {
             let family = ("program over tables", grids::random_case as MakeCase);
             let stmts = grids::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::TreesRandom(seed) => {
+            let family = ("program of trees", trees::random_case as MakeCase);
+            let stmts = trees::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::TurningRandom(seed) => {
+            let family = (
+                "program of functions with a loop",
+                turning::random_case as MakeCase,
+            );
+            let stmts = turning::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::GainingRandom(seed) => {
+            let family = (
+                "program of maps that gain keys",
+                gaining::random_case as MakeCase,
+            );
+            let stmts = gaining::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::RingsRandom(seed) => {
+            let family = (
+                "program of objects that hold themselves",
+                rings::random_case as MakeCase,
+            );
+            let stmts = rings::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::OutlivesRandom(seed) => {
@@ -2155,6 +2318,7 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
             .env("CIG_INTERNAL_TRACKER_DIR", sb.path().join("tracker"))
             .env("CIG_UPDATE_MANIFEST", sb.path().join("no-releases.json"))
             .env("CIGCOMPILE_RUNTIME", &tools.cig)
+            .env("CIGCOMPILE_REFUSED", "error")
             .env("TZ", "UTC")
             .env_remove("CI")
             .env_remove("CIG_MAX_STEPS")
@@ -2399,6 +2563,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         });
         for (mode, build, back_end) in plain.chain(tests) {
             let stage = back_end.stage(build);
+            if is_too_large(&case.script, mode) {
+                println!("left out   {} (built at stage {stage}): it has more machine code than a program file holds, and x86-64's leg has this build", case.script);
+                continue;
+            }
             let mut c = Command::new(&tools.cc);
             env(&mut c);
             let prog_m = prog_at(&format!("c-{mode}{}", back_end.nth));
@@ -2895,6 +3063,15 @@ const NATIVE_HERE: bool = cfg!(any(
     ),
     all(target_arch = "x86_64", windows)
 ));
+
+/// A program file holds 64 MB of machine code. The largest script here has 11 of it with a body for
+/// every function, and what `every-audited` holds to the memory makes that 61 on x86-64 and more
+/// than 64 on aarch64. What the generator knows, and so what is audited, is the same for both.
+fn is_too_large(script: &str, mode: &str) -> bool {
+    cfg!(target_arch = "aarch64")
+        && mode == "every-audited"
+        && script == "tests/corpus/cig-orchestrator/orchestrate.cig"
+}
 
 /// The compiler's test builds `DIFF_BODIES` names: what
 /// `CIGCOMPILE_BODIES` is set to, and what the program is called in a
@@ -4287,6 +4464,8 @@ struct NativeLine {
     /// The builds that came while it ran, where that's more than one, which it says
     /// then alone; else 0.
     builds: u64,
+    /// How often all of its machine code was off at once.
+    offs: u64,
 }
 
 /// `unit` in a stats line.
@@ -4306,7 +4485,7 @@ enum Unit {
 fn native_line(line: &str) -> Option<NativeLine> {
     let (mut attached, mut loaded, mut entered, mut steps) = (None, None, None, None);
     let (mut refused, mut entries, mut unit) = (None, None, None);
-    let (mut given_up, mut builds) = (0, 0);
+    let (mut given_up, mut builds, mut offs) = (0, 0, 0);
     for word in line.split_whitespace() {
         let (name, value) = word.split_once('=')?;
         match name {
@@ -4324,6 +4503,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
             "entries" => entries = Some(value.parse::<u64>().ok()?),
             "given_up" => given_up = value.parse::<u64>().ok()?,
             "builds" => builds = value.parse::<u64>().ok()?,
+            "off" => offs = value.parse::<u64>().ok()?,
             "unit" => {
                 unit = Some(match value {
                     "yes" => Unit::Ran,
@@ -4345,6 +4525,7 @@ fn native_line(line: &str) -> Option<NativeLine> {
         unit: unit?,
         given_up,
         builds,
+        offs,
     })
 }
 
@@ -4458,7 +4639,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
-/// `DIFF_GRIDS_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`,
+/// `DIFF_GRIDS_RANDOM`, `DIFF_TREES_RANDOM`, `DIFF_TURNING_RANDOM`, `DIFF_MIXED_RANDOM`,
+/// `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`, `DIFF_GAINING_RANDOM`, `DIFF_RINGS_RANDOM`, `DIFF_KEYED_RANDOM`, `DIFF_SOUGHT_RANDOM`,
 /// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
@@ -4475,10 +4657,17 @@ fn generated(case: &Case) -> bool {
         "held-random/",
         "large-random/",
         "lenders-random/",
+        "moved-random/",
         "grids-random/",
+        "trees-random/",
+        "turning-random/",
         "mixed-random/",
         "wrapped-random/",
         "outlives-random/",
+        "gaining-random/",
+        "rings-random/",
+        "keyed-random/",
+        "sought-random/",
         "looped-random/",
     ]
     .iter()
@@ -5637,11 +5826,12 @@ fn knows_what_warm_says() {
             unit: Unit::NotAsked,
             given_up: 0,
             builds: 0,
+            offs: 0,
         })
     );
     assert_eq!(
         native_line(
-            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3"
+            "attached=1 loaded=yes entered=0 steps=0 refused=0 entries=1 unit=yes closed=0 given_up=2 builds=3 off=4"
         ),
         Some(NativeLine {
             attached: 1,
@@ -5651,6 +5841,7 @@ fn knows_what_warm_says() {
             unit: Unit::Ran,
             given_up: 2,
             builds: 3,
+            offs: 4,
         })
     );
     assert_eq!(
@@ -5663,6 +5854,7 @@ fn knows_what_warm_says() {
             unit: Unit::Refused,
             given_up: 0,
             builds: 0,
+            offs: 0,
         })
     );
     for line in [

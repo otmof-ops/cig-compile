@@ -580,7 +580,8 @@ impl Walk<'_> {
     }
 
     /// Whether a value of any kind is a true one. A bool first, then what owns no
-    /// memory, and the others aside.
+    /// memory, and the others aside. Of a map alone the body may leave: where the runtime has to
+    /// count its keys, and no mark says that such a one has come before.
     fn is_true_whatever(&mut self, b: &mut Builder, pc: u32, tag: Value, bits: Value) -> Value {
         let holds = b.declare_var(types::I8);
         let is = |b: &mut Builder, one: u8| b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one));
@@ -629,7 +630,10 @@ impl Walk<'_> {
         let is_map = is(b, value::MAP);
         b.ins().brif(is_map, map, one);
         b.switch_to_block(map);
-        let v = self.is_true(b, pc, What::Block(value::MAP, bits));
+        let v = match self.g.sites.is_left(pc) {
+            true => self.is_true(b, pc, What::Block(value::MAP, bits)),
+            false => self.has_keys(b, pc, bits),
+        };
         gives(b, v, on);
         b.switch_to_block(one);
         let v = b.ins().iconst(types::I8, 1);
@@ -638,8 +642,19 @@ impl Walk<'_> {
         b.use_var(holds)
     }
 
-    /// Whether a value whose kind is known is a true one. The body leaves at `pc`
-    /// where only the runtime can say.
+    /// Whether the map at `at` has keys, as its block says. The body leaves at `pc` where that
+    /// says nothing.
+    fn has_keys(&mut self, b: &mut Builder, pc: u32, at: Value) -> Value {
+        let len = b.ins().uload32(at, MAP_LEN);
+        let word = self.word_of(b, at);
+        let shape = self.bare_shape(b, word);
+        let either = b.ins().bor(len, shape);
+        let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
+        self.leave_if(b, nobody_says, pc, self.g.sites.has_a_next());
+        b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
+    }
+
+    /// Whether a value whose kind is known is a true one.
     fn is_true(&mut self, b: &mut Builder, pc: u32, what: What) -> Value {
         match what {
             What::Null => b.ins().iconst(types::I8, 0),
@@ -658,15 +673,23 @@ impl Walk<'_> {
                 let len = b.ins().load(types::I64, at, LIST_LEN);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
+            // One that has no shape may keep its entries elsewhere, and then its block has no
+            // length ([`block::SHAPE`]): a dictionary of more than a few keys, or one that has
+            // lost its last. The runtime counts them.
             What::Block(value::MAP, at) => {
-                // One that has no shape may keep its entries elsewhere, and then its
-                // block has no length ([`block::SHAPE`]).
-                let len = b.ins().uload32(at, MAP_LEN);
-                let word = self.word_of(b, at);
-                let shape = self.bare_shape(b, word);
-                let either = b.ins().bor(len, shape);
-                let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
-                self.leave_if(b, nobody_says, pc, true);
+                let n = b.declare_var(types::I64);
+                let [miss, on] = [(); 2].map(|()| b.create_block());
+                b.set_cold_block(miss);
+                if b.is_cold() {
+                    b.set_cold_block(on);
+                }
+                self.keys(b, at, n, (miss, on));
+                b.switch_to_block(miss);
+                let (_, len) = self.called_alone(b, pc, crate::alone::len(), &[what]);
+                b.def_var(n, len);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                let len = b.use_var(n);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             _ => b.ins().iconst(types::I8, 1),
