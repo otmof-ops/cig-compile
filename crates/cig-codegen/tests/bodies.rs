@@ -2286,10 +2286,10 @@ fn the_generators_version_moved_with_the_guesses_it_compiles() {
 /// `sum_loop` under `Rule::Loops`: the body's length and fingerprint, as
 /// each of [`EACH`] makes it.
 const SUM_LOOP: [(usize, u64); 4] = [
-    (1467, 234_406_898_043_913_344),
-    (1360, 12_915_066_646_345_476_144),
-    (1312, 974_688_853_468_957_891),
-    (1488, 7_153_719_054_680_872_033),
+    (523, 2_206_508_380_866_071_196),
+    (560, 10_388_318_851_797_557_521),
+    (576, 8_819_275_521_185_195_459),
+    (672, 8_221_157_877_565_097_977),
 ];
 
 /// On Linux x86-64 and aarch64 a body is mapped and entered on a real
@@ -2305,11 +2305,16 @@ mod runs {
     use cig_native::{Compare, Context, Host, Item, Mapped, Section, Stop, Tables};
     use cigscript::value::Value;
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, LinkedList};
     use std::io::Write;
 
+    mod bets;
+    mod budgets;
     mod called;
     mod entry_calls;
+    mod growing;
+    mod items;
+    mod left;
     mod lengths;
     mod letters;
     mod methods;
@@ -2317,6 +2322,7 @@ mod runs {
     mod orders;
     mod quiet;
     mod repeats;
+    mod shared;
     mod texts;
     mod tries;
     mod truth;
@@ -2348,6 +2354,12 @@ mod runs {
         /// What it returns, and what it writes first into the body's register:
         /// one a call, in order.
         carry_returns: Vec<(Stop, Option<(u32, Value)>)>,
+        /// The cells that registers carry, the last one of each: `captured` says where that
+        /// holds its value. None moves when another comes.
+        cells: BTreeMap<u32, LinkedList<Value>>,
+        /// What `run` does to a cell, one a call: the register, whether it gets another one,
+        /// and what that holds then.
+        run_cells: Vec<Option<(u32, bool, Value)>>,
         /// What `run` returns, one a call, in order.
         run_returns: Vec<Stop>,
         run_calls: Vec<(u32, u32)>,
@@ -2388,6 +2400,10 @@ mod runs {
         /// each found it: every register as it prints.
         quick_calls: Vec<u32>,
         quick_frames: Vec<Vec<String>>,
+        /// The sixteen bytes that this register of the body's own had each time, where a
+        /// test names one.
+        looks_in: Option<usize>,
+        was_there: Vec<[u64; 2]>,
         /// What `quick` answers, one a call, in order, and the register
         /// it writes first when it says it ran. When none is left it
         /// answers 0, having done nothing: the interpreter is asked.
@@ -2725,6 +2741,15 @@ mod runs {
                     self.regs()[reg as usize] = value;
                 }
             }
+            if !self.run_cells.is_empty() {
+                if let Some((reg, is_new, value)) = self.run_cells.remove(0) {
+                    let cells = self.cells.entry(reg).or_default();
+                    match cells.back_mut().filter(|_| !is_new) {
+                        Some(cell) => *cell = value,
+                        None => cells.push_back(value),
+                    }
+                }
+            }
             if !self.run_captures.is_empty() {
                 let (up, value) = self.run_captures.remove(0);
                 self.captures[up] = value;
@@ -2854,6 +2879,13 @@ mod runs {
             wreck_registers();
             self.quick_calls.push(pc);
             self.held_at_quick.extend(self.watched.iter().map(holders));
+            if let Some(r) = self.looks_in {
+                let (_, frame) = self.own.expect("a body's own record");
+                // SAFETY: the body's own registers lie in front of those of the function
+                // that was called.
+                let there = unsafe { &*frame.cast::<Value>().add(r) };
+                self.was_there.push(called::words(there));
+            }
             if !self.reads_nothing {
                 let found = self.regs().iter().map(Value::repr).collect();
                 self.quick_frames.push(found);
@@ -2915,6 +2947,16 @@ mod runs {
         }
         fn captured(&mut self, up: u32) -> *const Value {
             wreck_registers();
+            if up & cig_native::layout::OWN_CELL != 0 {
+                self.captured_calls.push(up);
+                let own = up & !cig_native::layout::OWN_CELL;
+                if let Some(at) = self.captured_at.get(own as usize) {
+                    return *at as *const Value;
+                }
+                let cells = self.cells.get_mut(&own);
+                let cell = cells.and_then(LinkedList::back_mut);
+                return cell.map_or(std::ptr::null(), |cell| std::ptr::from_mut(cell));
+            }
             let calls = self.captured_calls.len();
             let moved = self.captured_moves_at.is_some_and(|n| calls >= n);
             self.captured_calls.push(up);
@@ -2938,6 +2980,9 @@ mod runs {
         fn captured_in(&mut self, reg: u32, up: u32) -> *const Value {
             wreck_registers();
             self.captured_in_calls.push((reg, up));
+            if let Some(at) = self.captured_at.get(up as usize) {
+                return *at as *const Value;
+            }
             let func = function_of(&self.regs()[reg as usize]);
             let closed = match self.shares {
                 true => func.map(|_| &mut self.captures),
@@ -8064,7 +8109,7 @@ mod runs {
     fn what_is_in_machine_registers_stays_there_over_a_call_that_is_seldom_made() {
         // In every turn of the loop outside ten floats start at `R1`. In
         // every turn of the loop inside each has a number of its own added,
-        // and `a - i`, with an `a` that is no number, asks the runtime, by
+        // and `a * i`, with an `a` that is a text, asks the runtime, by
         // `quick` or by `again`: all ten live over that. Then they are added
         // up. Nothing but calls that are seldom made lies between.
         let ten: Vec<u8> = (3..13).collect();
@@ -8080,8 +8125,8 @@ mod runs {
         code.push(Instr::asbx(Op::FORPREP, 17, 13));
         code.push(steps(2, 1));
         code.extend(ten.iter().map(|r| Instr::abc(Op::ADDK, *r, *r, *r)));
-        let minus = code.len() as u32;
-        code.push(Instr::abc(Op::SUB, 21, 0, 20));
+        let times = code.len() as u32;
+        code.push(Instr::abc(Op::MUL, 21, 0, 20));
         code.push(Instr::asbx(Op::FORLOOP, 17, -13));
         code.push(steps(1, 1));
         code.extend(ten.iter().map(|r| Instr::abc(Op::ADD, 2, 2, *r)));
@@ -8102,9 +8147,10 @@ mod runs {
                     // with the ten in the frame: the first turn has added each once.
                     let (code, bodies) = load(&m, Rule::Every, mode);
                     let (mut frame, mut host) = (vec![Value::Null; 22], Recording::default());
+                    frame[0] = Value::str("a");
                     let (stop, _) = enter(&code, &bodies, 0, &mut frame, 1_000, &mut host);
-                    assert_eq!(stop, Stop::At(minus), "{mode:?}");
-                    assert_eq!(host.quick_calls, [minus], "{mode:?}");
+                    assert_eq!(stop, Stop::At(times), "{mode:?}");
+                    assert_eq!(host.quick_calls, [times], "{mode:?}");
                     for r in &ten {
                         let has = Value::float(0.25 + k(*r)).repr();
                         assert_eq!(frame[usize::from(*r)].repr(), has, "{mode:?}: R{r}");
@@ -8116,12 +8162,13 @@ mod runs {
                 let mut host = Recording::default();
                 match by_again {
                     true => {
-                        host.again_returns = vec![Stop::At(minus + 1); 6];
+                        host.again_returns = vec![Stop::At(times + 1); 6];
                         host.again_writes = vec![(21, Value::Int(7)); 6];
                     }
                     false => host.quick_returns = vec![(1, Some((21, Value::Int(7)))); 6],
                 }
                 let mut frame = vec![Value::Null; 22];
+                frame[0] = Value::str("a");
                 let (stop, _) = enter(&code, &bodies, 0, &mut frame, 1_000, &mut host);
                 assert_eq!(
                     (stop, frame[2].repr()),

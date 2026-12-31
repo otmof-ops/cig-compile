@@ -22,12 +22,13 @@
 //! `every`, a body for every function, entered at every resume point;
 //! `every-frame`, the same with every register kept in the frame;
 //! `every-checked`, that with each type the compiler proved held to the
-//! register's real value; `none`, entries alone) and holds each to the
+//! register's real value; `loops`, what the plain one has, for an audit;
+//! `none`, entries alone) and holds each to the
 //! same `cig run`, modes and step budgets alike. A build makes bodies
 //! only where they pay; these make them everywhere, so every inline
 //! form and every way into a body runs on every script.
-//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`
-//! and those of `DIFF_PROFILE`: a body does not write a held register to
+//! `DIFF_AUDIT=1` audits the test builds that hold registers, `every`,
+//! `loops` and those of `DIFF_PROFILE`: a body does not write a held register to
 //! the frame where its place has the value already, and an audited body
 //! compares the two there, so that one it was wrong about stops the run
 //! (`Defect`) whether or not anything would have read it. What a user
@@ -216,6 +217,8 @@ mod fenced;
 mod fields;
 #[path = "differential/gen.rs"]
 mod gen;
+#[path = "differential/grids.rs"]
+mod grids;
 #[path = "differential/held.rs"]
 mod held;
 #[path = "differential/large.rs"]
@@ -234,6 +237,8 @@ mod mixed;
 mod nested;
 #[path = "differential/objects.rs"]
 mod objects;
+#[path = "differential/outlives.rs"]
+mod outlives;
 #[path = "differential/placed.rs"]
 mod placed;
 #[path = "differential/profiled.rs"]
@@ -1027,6 +1032,16 @@ fn suite() {
             jobs.push(Job::LendersRandom(seed.wrapping_add(k)));
         }
     }
+    // Random programs over tables of numbers ([`grids`]):
+    // DIFF_GRIDS_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_GRIDS_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::GridsRandom(seed.wrapping_add(k)));
+        }
+    }
     // Random programs whose values are of any kind ([`mixed`]):
     // DIFF_MIXED_RANDOM=<seed>:<count>.
     if let Some((seed, count)) = std::env::var("DIFF_MIXED_RANDOM").ok().and_then(|v| {
@@ -1045,6 +1060,16 @@ fn suite() {
     }) {
         for k in 0..count {
             jobs.push(Job::WrappedRandom(seed.wrapping_add(k)));
+        }
+    }
+    // Random programs where a value outlives the place it came from ([`outlives`]):
+    // DIFF_OUTLIVES_RANDOM=<seed>:<count>.
+    if let Some((seed, count)) = std::env::var("DIFF_OUTLIVES_RANDOM").ok().and_then(|v| {
+        let (a, b) = v.split_once(':')?;
+        Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+    }) {
+        for k in 0..count {
+            jobs.push(Job::OutlivesRandom(seed.wrapping_add(k)));
         }
     }
     // And with a loop around them ([`looped`]): DIFF_LOOPED_RANDOM=<seed>:<count>.
@@ -1656,10 +1681,14 @@ enum Job {
     LargeRandom(u64),
     /// `DIFF_LENDERS_RANDOM`'s program of this seed.
     LendersRandom(u64),
+    /// `DIFF_GRIDS_RANDOM`'s program of this seed.
+    GridsRandom(u64),
     /// `DIFF_MIXED_RANDOM`'s program of this seed.
     MixedRandom(u64),
     /// `DIFF_WRAPPED_RANDOM`'s program of this seed.
     WrappedRandom(u64),
+    /// `DIFF_OUTLIVES_RANDOM`'s program of this seed.
+    OutlivesRandom(u64),
     /// `DIFF_LOOPED_RANDOM`'s program of this seed.
     LoopedRandom(u64),
     /// `DIFF_TYPED_RANDOM`'s program of this seed.
@@ -1757,9 +1786,22 @@ fn run_job(tools: &Tools, src: &Path, filter: &str, job: &Job, tally: &mut Tally
             let stmts = lenders::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
+        &Job::GridsRandom(seed) => {
+            let family = ("program over tables", grids::random_case as MakeCase);
+            let stmts = grids::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
         &Job::MixedRandom(seed) => {
             let family = ("program of any kinds", mixed::random_case as MakeCase);
             let stmts = mixed::program(seed);
+            run_random(tools, src, filter, seed, stmts, family, tally);
+        }
+        &Job::OutlivesRandom(seed) => {
+            let family = (
+                "program of values that stay",
+                outlives::random_case as MakeCase,
+            );
+            let stmts = outlives::program(seed);
             run_random(tools, src, filter, seed, stmts, family, tally);
         }
         &Job::WrappedRandom(seed) => {
@@ -2871,6 +2913,8 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
                 ("every-audited", "c (a body for every function, audited)")
             }
             "every" => ("every", "c (a body for every function)"),
+            "loops" if profiled::audits() => ("loops-audited", "c (the plan's bodies, audited)"),
+            "loops" => ("loops", "c (the plan's bodies)"),
             "every-promoted" => (
                 "every-promoted",
                 "c (every body, one instruction at a time)",
@@ -2881,7 +2925,7 @@ fn bodies_builds() -> Vec<(&'static str, &'static str)> {
             other => {
                 panic!(
                     "DIFF_BODIES names `{other}`: every, every-promoted, every-frame, \
-                     every-checked or none"
+                     every-checked, loops or none"
                 )
             }
         })
@@ -3818,6 +3862,11 @@ fn journals(home: &Path, order: &[String]) -> String {
         // The path is compared up to the pack; what the run packed is
         // compared by content below.
         mask_pack(&mut v);
+        // Which file it is that a rollback takes home it says by the number
+        // the file system has for it. Whose moves they are is compared.
+        if let Some(files) = v.get_mut("moved").and_then(|v| v.as_object_mut()) {
+            files.values_mut().for_each(|n| *n = "<number>".into());
+        }
         normal(&v.to_string())
     };
     let mut out = Vec::new();
@@ -4409,8 +4458,8 @@ fn no_warmed_script_fell_back_to_its_loops_alone(
 /// `DIFF_PLACED_RANDOM`, `DIFF_THROUGH_RANDOM`, `DIFF_SHARED_RANDOM`,
 /// `DIFF_OBJECTS_RANDOM`, `DIFF_FIELDS_RANDOM`, `DIFF_BUILTINS_RANDOM`,
 /// `DIFF_HELD_RANDOM`, `DIFF_LARGE_RANDOM`, `DIFF_LENDERS_RANDOM`,
-/// `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`, `DIFF_LOOPED_RANDOM`) and
-/// not one of the suite's own scripts.
+/// `DIFF_GRIDS_RANDOM`, `DIFF_MIXED_RANDOM`, `DIFF_WRAPPED_RANDOM`, `DIFF_OUTLIVES_RANDOM`,
+/// `DIFF_LOOPED_RANDOM`) and not one of the suite's own scripts.
 fn generated(case: &Case) -> bool {
     [
         "random/",
@@ -4426,8 +4475,10 @@ fn generated(case: &Case) -> bool {
         "held-random/",
         "large-random/",
         "lenders-random/",
+        "grids-random/",
         "mixed-random/",
         "wrapped-random/",
+        "outlives-random/",
         "looped-random/",
     ]
     .iter()

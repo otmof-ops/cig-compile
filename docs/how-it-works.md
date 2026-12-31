@@ -360,6 +360,11 @@ Functions take a value out of a field while a variable has it still, errors are 
 between, and a loop leaves some of the variables as they were in front of it. Only `len`
 and `==` look at a value before the end, since machine code does these by itself.
 
+A **grids random mode** (`DIFF_GRIDS_RANDOM=<seed>:<count>`) makes programs over tables
+of numbers. Lists of lists have several names, two indexes are one now and then, and rows
+change places, get longer, or are put for others in the loop that reads them. The numbers
+are of both kinds, as their quotients are, and some of those are rounded.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from
@@ -372,16 +377,28 @@ and move values about.
 A **wrapped random mode** (`DIFF_WRAPPED_RANDOM=<seed>:<count>`) takes the programs of
 the other modes and changes them. Runs of statements go into a `try`, most of them with
 something that raises now and then, in one of eleven ways, and the catch shows variables as
-it finds them. And variables are shared: functions that read and write them stand behind
+it finds them. Some have a `finally`, with a catch or without. It writes a variable now and
+then, raises, leaves by a `break`, a `continue` or a `snuff` of its own, or has a `try` or a
+loop in it. And variables are shared: functions that read and write them stand behind
 their declarations, are called here and there, and some of them are kept until the program
 is nearly over. No other mode writes either, and everyday scripts have both all the time.
+
+An **outlives random mode** (`DIFF_OUTLIVES_RANDOM=<seed>:<count>`) makes programs where a
+value outlives the place it came from. After `last = s` machine code counts nobody: `last`
+is lent what lies in the place of `s`. Then `s` gets something new, on one way through a
+turn and not on the other, and `last` alone has the old one. So these programs have texts,
+lists and maps that go from one variable to another, into lists and maps and out of them,
+and whatever they came from is written again on one way out of two. A freed value often
+still reads right, so the heap with a fence is where this mode finds the most.
 
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out
 meets what the turn before has left. With `--features fence-heap` the suite's runtime ends a
 program at the first touch of anything that was freed, so a turn that reads what another one
-let go of differs, and not only where the memory holds something else by then.
+let go of differs, and not only where the memory holds something else by then. Each block
+there ends where its last page does, and the page behind it is nobody's. So the program ends
+at a read behind a block's end as well.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
@@ -392,7 +409,7 @@ machine code asks once or not at all
 other names, are walked, or are no lists; and `tests/corpus/shapes/` reads and
 writes fields of maps that differ in their keys, or change them on the way.
 
-**Bodies everywhere** (`DIFF_BODIES=every-checked,every`). A build
+**Bodies everywhere** (`DIFF_BODIES=every-checked,every,loops`). A build
 gives a body only to a loop that pays, so most of a script stays
 bytecode and most of the generator would never run. For the tests the
 compiler makes two other builds of each script's stage `c` program
@@ -403,6 +420,9 @@ instruction that relies on it. Each is one more program held to the
 same `cig run`, in every mode and through the step-budget sweep, so
 every inline form, every way into a body and every claim of the type
 pass meets every script in the corpus. Every pull request runs both.
+A third build, `loops`, has what the program that ships has, and is
+audited as the others are: where the runtime may come into any loop, a
+loop's head never knows enough to be wrong about it.
 
 **From a profile** (`DIFF_PROFILE=seen,lies,each,plan,some`). With a profile of a
 script's module, `cig-cherry` compiles an arithmetic, comparison or

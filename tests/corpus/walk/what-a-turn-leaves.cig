@@ -1,0 +1,87 @@
+# What lies in a variable's place when a loop begins, what a turn leaves there, and what the next one reads of it.
+stick rows = [[1], [2], [3, 4], [5]]
+# A value of its own in front of the loop, and one out of a list in each turn.
+pull lent_later(xs, n) {
+  roll w = [100]
+  roll sum = 0
+  for i in 0..n {
+    sum += w[0]
+    w = xs[i % xs.len()]
+  }
+  snuff [sum, w]
+}
+# The other way round, by turns, and at last neither.
+pull own_later(xs, n) {
+  roll w = xs[0]
+  roll sum = 0
+  for i in 0..n {
+    sum += w[0]
+    if i % 5 == 4 { w = [i, w[0]] } else if i % 7 == 6 { w = xs[i % xs.len()] }
+  }
+  w = null
+  snuff [sum, w]
+}
+# Each turn reads out of a list that the one before it made, and that lies where nobody reads it.
+pull out_of_the_last(xs, n) {
+  roll w = xs[0]
+  roll sum = 0
+  for i in 0..n {
+    sum += w[0]
+    stick made = [xs[i % xs.len()], [i]]
+    w = made[i % 2]
+  }
+  snuff [sum, w]
+}
+# A turn that ends in the middle: by a catch, and by a kind that the others don't have.
+pull caught(xs, n) {
+  roll w = xs[0]
+  roll sum = 0
+  roll i = -1
+  while i < n - 1 {
+    i += 1
+    sum += w[0]
+    try {
+      w = xs[i % xs.len()]
+      sum += w[0]
+    } ashtray e {
+      w = [i] + [len(e.message)]
+      continue
+    }
+    sum += 1
+  }
+  snuff [sum, w]
+}
+pull asides(xs, n) {
+  roll w = xs[0]
+  roll sum = 0
+  roll i = -1
+  while i < n - 1 {
+    i += 1
+    sum += w[0]
+    stick x = xs[i % xs.len()]
+    if type_of(x) == "map" { w = [x.a] + [i]; continue }
+    w = x
+  }
+  snuff [sum, w]
+}
+# Loops in loops: what the outer one left lies there when the inner one begins.
+pull nested(xs, n) {
+  roll sum = 0
+  roll w = [0]
+  for i in 0..n {
+    stick row = [i, i + 1]
+    for j in 0..3 {
+      w = xs[(i + j) % xs.len()]
+      sum += w[0] * row[j % 2]
+    }
+    for x in row { sum += x; w = [x] }
+    sum += w[0]
+  }
+  snuff [sum, w]
+}
+for turn in 0..3 {
+  exhale lent_later(rows, 9), own_later(rows, 23), out_of_the_last(rows, 9), nested(rows, 9)
+  exhale caught([[1], 2, [3], null, [5, 6]], 23), asides([[1], {a: 2}, [3], {a: 4}, [5, 6]], 23)
+}
+exhale lent_later(rows, 500), own_later(rows, 500), out_of_the_last(rows, 501), nested(rows, 200)
+exhale rows, lent_later(rows, 0), own_later(rows, 0), out_of_the_last(rows, 0), nested(rows, 0)

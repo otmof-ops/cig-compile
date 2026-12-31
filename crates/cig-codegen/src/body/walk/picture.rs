@@ -162,6 +162,20 @@ impl Reg {
         self.is_lent() && !matches!(self.by, By::Always | By::Place(_))
     }
 
+    /// Whether what register `r` is lent on a way to a head, as this says, has no holder there
+    /// that `head` knows of: the head may have been made of other ways, on which somebody else
+    /// lends it. What nobody is known to lend is held wherever anything goes, and so is what a
+    /// field or an item lends where something goes from any register's place.
+    pub(super) fn loses_its_holder(&self, r: u32, head: &Reg) -> bool {
+        let is_so = match head.by {
+            By::Nobody => true,
+            By::Always => [By::Always, By::Place(r)].contains(&self.by),
+            By::Field(_) | By::Item if matches!(self.by, By::Place(_)) => true,
+            by => [By::Always, by].contains(&self.by),
+        };
+        head.is_lent() && self.is_lent() && !is_so
+    }
+
     /// The list or the map that lies in its place, if anybody knows of one.
     pub(super) fn lies(&self) -> Option<Value> {
         match (self.stored, self.what) {
@@ -310,6 +324,15 @@ pub(super) struct List {
     pub(super) len: Value,
 }
 
+/// An item of a list that was looked at: the index is one of the list's, and it lies there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Item {
+    pub(super) block: Value,
+    pub(super) index: Value,
+    pub(super) at: Value,
+    pub(super) holds: Holds,
+}
+
 /// What is known of what a field holds.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Holds {
@@ -365,8 +388,12 @@ pub(super) struct Picture {
     pub(super) regs: Vec<Reg>,
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
+    pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
+    /// The tags of values that are ints or floats, whichever: something was reckoned with
+    /// them that nothing else can do, and the way goes on. They own no memory.
+    pub(super) numbers: Vec<Value>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     pub(super) nest: Nest,
@@ -400,6 +427,18 @@ impl Picture {
         }
     }
 
+    /// The value whose tag this is, is an int or a float.
+    pub(super) fn is_number(&mut self, tag: Value) {
+        if !self.numbers.contains(&tag) {
+            self.numbers.push(tag);
+        }
+    }
+
+    /// Whether a value is an int or a float for certain, though nobody knows which.
+    pub(super) fn is_a_number(&self, what: What) -> bool {
+        matches!(what, What::Any(tag, _) if self.numbers.contains(&tag))
+    }
+
     /// What a way out takes along: the registers. What is known of lists and maps is
     /// of no use there, but to a build that `audits` it.
     pub(super) fn of_a_way_out(&self, audits: bool) -> Picture {
@@ -410,8 +449,10 @@ impl Picture {
             regs: self.regs.clone(),
             maps: Vec::new(),
             lists: Vec::new(),
+            items: Vec::new(),
             fields: Vec::new(),
             ups: Vec::new(),
+            numbers: self.numbers.clone(),
             ahead: self.ahead,
             nest: self.nest,
             is_over: self.is_over,
@@ -419,16 +460,43 @@ impl Picture {
         }
     }
 
+    /// Some list has got longer or shorter, and any that is known may be that one.
+    pub(super) fn forget_lists(&mut self) {
+        self.lists.clear();
+        self.items.clear();
+    }
+
     /// Somebody ran who may have changed any list, map or variable: what is known
     /// of them is gone.
     pub(super) fn forget(&mut self, is_shared: impl Fn(u32) -> bool) {
         self.maps.clear();
-        self.lists.clear();
+        self.forget_lists();
         self.fields.clear();
         for up in &mut self.ups {
             if is_shared(up.up) {
                 up.holds = Holds::Nobody;
             }
+        }
+    }
+}
+
+/// What is known of a value that another is written over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Older {
+    Unknown,
+    /// It has this tag.
+    Is(u8),
+    /// An int or a float.
+    Number,
+}
+
+impl Older {
+    /// Whether it may own memory.
+    pub(super) fn may_own(self) -> bool {
+        match self {
+            Older::Unknown => true,
+            Older::Is(tag) => tag >= value::OWNS,
+            Older::Number => false,
         }
     }
 }
@@ -441,6 +509,8 @@ pub(super) struct Way {
     pub(super) unseen: bool,
     /// It comes from the second version of a block.
     pub(super) aside: bool,
+    /// It is the short way of a call, and goes on behind that ([`crate::splice`]).
+    pub(super) short: bool,
 }
 
 /// How a register's value is kept where ways come together.
@@ -478,6 +548,18 @@ pub(super) struct Known {
     pub(super) value: Option<Variable>,
 }
 
+/// An item that every turn of a loop reads, of the list in one register and by the index in
+/// another, both of which the loop leaves alone. Each way in reads it.
+pub(super) struct Ahead {
+    pub(super) list: u32,
+    pub(super) index: u32,
+    pub(super) likely: Kinds,
+    pub(super) at: Variable,
+    pub(super) kept: Kept,
+    /// Of an item that is a list: where its items lie, and how many there are.
+    pub(super) into: Option<(Variable, Variable)>,
+}
+
 /// The start of a block that several ways lead to.
 pub(super) struct Head {
     pub(super) block: Block,
@@ -485,16 +567,23 @@ pub(super) struct Head {
     /// What all the ways know of the same values.
     pub(super) maps: Vec<Map>,
     pub(super) lists: Vec<List>,
+    pub(super) items: Vec<Item>,
     pub(super) fields: Vec<Field>,
     pub(super) ups: Vec<Up>,
+    /// As [`Picture::numbers`].
+    pub(super) numbers: Vec<Value>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
+    pub(super) ahead: Vec<Ahead>,
     /// The registers in which every way has a character whose byte it knows, with a variable
     /// for that, and whether each of them is a byte for certain ([`Walk::letters`]).
     pub(super) letters: Vec<(u32, Variable, bool)>,
     /// The registers that nobody reads and that a turn makes something for. That waits in
     /// its place for the next one.
     pub(super) anew: BTreeSet<u32>,
+    /// The registers whose places the head takes for empty ones though a turn may leave
+    /// something there, each way in having emptied them.
+    pub(super) empty: BTreeSet<u32>,
     pub(super) nest: Nest,
     /// As [`Picture::called`].
     pub(super) called: bool,

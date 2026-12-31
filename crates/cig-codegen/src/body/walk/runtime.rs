@@ -65,7 +65,7 @@ impl Walk<'_> {
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
         let d = self.g.code.get(pc as usize).copied().flatten();
-        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+        if d.is_some_and(|d| self.g.flow.only_raises(&d)) && self.g.flow.catches(pc) {
             self.counts(b);
         }
         self.stops(b, Stop::At, pc);
@@ -244,11 +244,12 @@ impl Walk<'_> {
     /// The registers that the instructions at `ran` write are whatever their places
     /// have, where the bytecode goes on at `at`.
     ///
-    /// Where a `finally` begins there, what one of those who come into it reads behind it is
-    /// alive too, and the others have nothing of the kind ([`crate::live`]). It's whatever
-    /// lies in its place: nobody in the `finally` looks.
+    /// Where a `finally` begins there or began on the way, what one of those who come into it
+    /// reads behind it is alive too, and the others have nothing of the kind
+    /// ([`crate::live`]). It's whatever lies in its place: nobody in the `finally` looks.
     pub(super) fn was_run(&mut self, ran: &BTreeSet<u32>, at: u32) {
-        if self.g.flow.begins_a_finally(at) {
+        let mut behind = ran.iter().chain([&at]);
+        if behind.any(|pc| self.g.flow.begins_a_finally(*pc)) {
             for r in 0..self.g.flow.reg_count {
                 if self.picture.regs[r as usize].what == What::Dead && self.is_live(at, r) {
                     self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
@@ -376,6 +377,7 @@ impl Walk<'_> {
             self.is_outside(b, from);
             self.picture = was.clone();
             self.was_run(&inside, at);
+            self.cells_were_run(b, &inside);
             self.take_the_frame(b, at);
             self.go(b, at)?;
             b.switch_to_block(miss);
@@ -405,6 +407,7 @@ impl Walk<'_> {
         b.switch_to_block(on);
         self.is_outside(b, pc);
         self.was_run(&BTreeSet::from([pc]), next);
+        self.cells_were_run(b, &BTreeSet::from([pc]));
         // A map may have a function of its own under the name of a method, and then
         // the interpreter called that.
         if may_run_others(self.g.f, d) {
