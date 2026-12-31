@@ -91,9 +91,9 @@ jobs:
           fi
           # The legs of `test`: two a system (`scripts`, `generated`), two more on Windows and
           # both Linux systems (`typed`, `calls`), two more on Windows alone (`warmed`,
-          # `warmed-random`), four more on the Linux ones (`checks`, `placed`, `objects`, `cigar`), two
-          # (`counted`, `fenced`) on ubuntu-latest alone, and one (`all`) on macos-latest, so that a
-          # run starts five macOS jobs and no more.
+          # `warmed-random`), and on the Linux ones `checks`, `cigar` and three in two halves each
+          # (`walk`, `placed`, `objects`), `counted` in two halves and `fenced` on ubuntu-latest
+          # alone, and one (`all`) on macos-latest, so that a run starts five macOS jobs and no more.
           # `lints` marks the leg that has a system's own.
           # No document changes what a program does: for those `checks` is all.
           if [ "$code_changed" = true ]; then
@@ -101,8 +101,9 @@ jobs:
               '[$oses[] | if . == "macos-latest" then {os: ., part: "all"}
                  elif startswith("ubuntu") then
                    {os: ., part: "checks", lints: true},
-                   ({os: ., part: ("scripts", "walk", "generated", "typed", "calls", "placed", "objects", "cigar")}),
-                   (select(. == "ubuntu-latest") | {os: ., part: ("counted", "fenced")})
+                   ({os: ., part: ("scripts", "generated", "typed", "calls", "cigar")}),
+                   ({os: ., part: ("walk", "placed", "objects"), half: ("even", "odd")}),
+                   (select(. == "ubuntu-latest") | ({os: ., part: "counted", half: ("even", "odd")}), {os: ., part: "fenced"})
                  elif startswith("windows") then
                    {os: ., part: "scripts", lints: true},
                    ({os: ., part: ("generated", "typed", "calls", "warmed", "warmed-random")})
@@ -176,6 +177,9 @@ jobs:
   #              at once and a run starts five: three on macos-15-intel (the slowest system,
   #              so it has the three), two on macos-latest, whose fmt, clippy and
   #              `cargo test --workspace` are in its `build` job.
+  # **In halves** (`matrix.half`, the suite's `DIFF_HALF`): `walk`, `placed`, `objects` and
+  # `counted` each took 50 minutes or were ended at 60 on ubuntu-latest, whose four processors are
+  # two with two threads each. Every second case is in the one leg and the others are in the other.
   # The two Linux systems compare the most by far: native code loads there, so each stage c
   # program is built again from the profiles below, some twenty minutes a leg on a runner.
   # Between them the legs run every case: `scripts` sets no seed and no filter, so it runs all
@@ -222,7 +226,7 @@ jobs:
   #
   # A leg that is to run warmed rows fails where none ran (`warmed`, in the suite's step).
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.part }})
+    name: test (${{ matrix.os }}, ${{ matrix.part }}${{ matrix.half && format(' {0}', matrix.half) || '' }})
     needs: changes
     runs-on: ${{ matrix.os }}
     # A Mac can take twice as long as the next one: one was ended here with every step green.
@@ -341,8 +345,10 @@ jobs:
         shell: bash
         env:
           PART: ${{ matrix.part }}
+          HALF: ${{ matrix.half }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
+          if [ -n "$HALF" ]; then export DIFF_HALF="$HALF"; fi
           if [ "$RUNNER_OS" = macOS ] && [ -n "$PULL_REQUEST" ]; then
             if [ $((PULL_REQUEST % 2)) = 0 ]; then export DIFF_HALF=even; else export DIFF_HALF=odd; fi
           fi
