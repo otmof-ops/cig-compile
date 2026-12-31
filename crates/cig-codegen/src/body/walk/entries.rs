@@ -202,6 +202,10 @@ impl Walk<'_> {
                 }
             }
         });
+        // The loop's head may ask for something behind this and leave, with this picture.
+        for r in regs {
+            self.picture.regs[r as usize].owns = false;
+        }
     }
 
     /// Where something that owns memory lies in the place of any of these registers,
@@ -212,6 +216,7 @@ impl Walk<'_> {
         regs: &[u32],
         then: impl FnOnce(&mut Self, &mut Builder),
     ) {
+        regs.iter().for_each(|r| self.is_written_home(*r));
         let frame = b.use_var(self.frame);
         let mut all: Option<Value> = None;
         for r in regs {
@@ -246,6 +251,8 @@ impl Walk<'_> {
     /// that leaves the body is run once in a while, and there are very many of them: there
     /// the runtime is asked for that too, which is the least code.
     pub(super) fn let_lie_go(&mut self, b: &mut Builder, r: u32) {
+        self.all_are_held();
+        self.is_written_home(r);
         let frame = b.use_var(self.frame);
         let tag = b.ins().load(types::I8, frame, Self::slot(r) + TAG);
         let owns = Self::owns(b, tag);
@@ -322,29 +329,14 @@ impl Walk<'_> {
         };
         match tag_of(kinds) {
             Some(_) => kinds,
-            None => narrower(kinds, self.read_next_as(pc, r)),
+            None => narrower(kinds, self.g.next.reader(pc, r)),
         }
-    }
-
-    /// What the next instruction behind `pc` that reads register `r` has seen in it,
-    /// as the code lies there. Nothing where another value is written first.
-    fn read_next_as(&self, pc: u32, r: u32) -> Kinds {
-        for d in self.g.code.iter().skip(pc as usize).flatten() {
-            let seen = self.g.seen(d).into_iter().find(|(of, _)| *of == r);
-            if let Some((_, kinds)) = seen {
-                return kinds;
-            }
-            if typed::writes(d).regs.iter().any(|(of, _)| *of == r) {
-                break;
-            }
-        }
-        Kinds::default()
     }
 
     /// Whether anybody reads register `r` from `pc` on, before it is written. One that may
     /// carry a cell is always read ([`Walk::is_shared`]).
     pub(super) fn is_live(&self, pc: u32, r: u32) -> bool {
-        let is_read = self.g.live.before(pc, r) || self.due.contains(&(pc, r));
+        let is_read = self.g.live.before(pc, r) || self.due.has(pc, r);
         r < self.g.flow.reg_count && (is_read || self.is_shared(r))
     }
 

@@ -11,14 +11,15 @@
 //! bytecode:
 //!
 //! - it leaves as many, exactly;
-//! - it had [`LONGER`] more at a time and no more than that.
+//! - it had [`LONGER`] more at a time and no more than that, but for the programs whose objects
+//!   hold themselves, which have [`Pace`].
 //!
 //! The second says something of a program only where its bytecode has little else when it
 //! makes much: `one-large-list-*.cig` of tests/corpus/walk are made for that.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 /// How many more values native code may have at a time than the bytecode has.
 ///
@@ -34,6 +35,60 @@ use std::sync::atomic::{AtomicI64, Ordering};
 /// more has them for a reason, and one with ten thousand that has a hundred more keeps
 /// something.
 pub(super) const LONGER: i64 = 16;
+
+/// How the searches come in a run, for what only a search lets go of: an object that holds itself
+/// by a longer way (cig-script's decision 0027). Nobody but the generated programs of such objects
+/// has many of those.
+///
+/// They come after so many functions that were made and so many variables whose call has ended. That
+/// is a clock, and native code's goes a little differently, since it lets go of a call's registers
+/// at other places. So a search finds here what it finds some turns later there, and there may
+/// be more at a time or less, as many as wait. That's no value that is kept too long.
+///
+/// So every other one of these programs runs with a look at all of them at each function that is
+/// made (`CIG_LOOKS`, which a build that counts knows). Nothing waits then, and [`LONGER`] is what
+/// there may be, as for any other script. The rest run as they ship, and [`Pace::waits`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pace {
+    /// Any other script.
+    Any,
+    /// A look at each function that is made.
+    Always,
+    /// The runtime's own.
+    Its,
+}
+
+impl Pace {
+    pub(super) fn of(script: &str) -> Pace {
+        let seed = script.strip_prefix("rings-random/");
+        match seed.map(|seed| seed.ends_with(['0', '2', '4', '6', '8'])) {
+            None => Pace::Any,
+            Some(true) => Pace::Always,
+            Some(false) => Pace::Its,
+        }
+    }
+
+    /// How many more values native code may have at a time than the bytecode, which has `most`.
+    fn more(self, most: i64) -> i64 {
+        match self {
+            Pace::Any | Pace::Always => LONGER,
+            Pace::Its => Self::waits(most),
+        }
+    }
+
+    /// What waits is at most as much as what lives, and what sixteen functions are made for, which
+    /// is how long the first look takes to come (decision 0027 says why). So the bytecode's most is
+    /// one bound for it, and both ways have the same that lives. The generator's objects have a
+    /// dozen values, and at most one of them to a function.
+    fn waits(most: i64) -> i64 {
+        const FUNCTIONS: i64 = 16;
+        const AN_OBJECT: i64 = 12;
+        most + FUNCTIONS * AN_OBJECT
+    }
+}
+
+/// How many runs were held to their bytecode, by their [`Pace`].
+static HELD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// By how many the one that was furthest above its bytecode was above it.
 static FURTHEST: AtomicI64 = AtomicI64::new(0);
@@ -59,8 +114,11 @@ impl Counts {
         }
     }
 
-    /// The run that `c` starts is to say it.
-    pub(super) fn ask(&self, c: &mut Command) {
+    /// The run that `c` starts is to say it, and goes at this pace.
+    pub(super) fn ask(&self, c: &mut Command, pace: Pace) {
+        if cfg!(feature = "count-values") && pace == Pace::Always {
+            c.env("CIG_LOOKS", "always");
+        }
         let files = [
             ("CIG_INTERNAL_LIVE", &self.left),
             ("CIG_INTERNAL_MOST", &self.most),
@@ -84,8 +142,9 @@ impl Counts {
     }
 }
 
-/// What is wrong with a run that said `its`, where the same one on the bytecode said this.
-pub(super) fn wrong(its: Option<Alive>, bytecode: Option<Alive>) -> Option<String> {
+/// What is wrong with a run that said `its`, where the same one on the bytecode said this, both at
+/// this pace.
+pub(super) fn wrong(its: Option<Alive>, bytecode: Option<Alive>, pace: Pace) -> Option<String> {
     let (its, bytecode) = match (its, bytecode) {
         (None, None) => return None,
         (Some(its), Some(bytecode)) => (its, bytecode),
@@ -95,43 +154,114 @@ pub(super) fn wrong(its: Option<Alive>, bytecode: Option<Alive>) -> Option<Strin
             ))
         }
     };
+    HELD[pace as usize].fetch_add(1, Ordering::Relaxed);
     if its.left != bytecode.left {
         return Some(format!(
             "it leaves {} lists, maps and scopes behind, and the bytecode {}",
             its.left, bytecode.left
         ));
     }
-    let more = its.most - bytecode.most;
-    FURTHEST.fetch_max(more, Ordering::Relaxed);
-    (more > LONGER).then(|| {
+    let (more, may) = (its.most - bytecode.most, pace.more(bytecode.most));
+    if pace != Pace::Its {
+        FURTHEST.fetch_max(more, Ordering::Relaxed);
+    }
+    (more > may).then(|| {
         format!(
-            "it has {} lists, maps and scopes at a time, and the bytecode {}: {more} more, where {LONGER} may be",
+            "it has {} lists, maps and scopes at a time, and the bytecode {}: {more} more, where {may} may be",
             its.most, bytecode.most
         )
     })
 }
 
-/// The suite's line on it, in a build that counts.
-pub(super) fn summary() -> Option<String> {
-    cfg!(feature = "count-values").then(|| {
-        let more = FURTHEST.load(Ordering::Relaxed);
-        format!("  native code had at most {more} values more at a time than the bytecode, and {LONGER} may be")
-    })
+/// The suite's lines on it, in a build that counts, and what is wrong with them.
+///
+/// Nobody would see in a log of a thousand rows that none of them ran the way that can tell what is
+/// kept. So where some of the objects that hold themselves ran at their own pace and none with a
+/// look at each function, the suite is red. (Of two seeds, one after the other, each goes one way.)
+pub(super) fn summary() -> Option<(String, Option<String>)> {
+    if !cfg!(feature = "count-values") {
+        return None;
+    }
+    let more = FURTHEST.load(Ordering::Relaxed);
+    let held = |pace: Pace| HELD[pace as usize].load(Ordering::Relaxed);
+    let (always, its) = (held(Pace::Always), held(Pace::Its));
+    let mut said = format!(
+        "  native code had at most {more} values more at a time than the bytecode, and {LONGER} may be"
+    );
+    if always + its > 0 {
+        said += &format!(
+            "\n  objects that hold themselves: {always} runs with a look at each function that is made were held to that, and {its} at their own pace to what may wait"
+        );
+    }
+    let wrong = (its > 1 && always == 0).then(|| {
+        format!("nobody_is_kept_too_long: {its} runs of objects that hold themselves went at their own pace and none was always looked at (tests/differential/alive.rs)")
+    });
+    Some((said, wrong))
+}
+
+/// Objects that only a search lets go of: each has a function of its own in a map of its own.
+const WAITING: &str = "pull made(n) {
+  stick self = {n: n}
+  self.get = pack() => self.n
+  self.does = {get: self.get}
+  snuff self
+}
+roll t = 0
+for i in 0..60 { t += made(i).get() }
+exhale t
+";
+
+/// The runtime hears [`Pace::Always`]: the bytecode of a script with such objects has far fewer
+/// values at a time then. If nobody heard it, half of these programs would run at their own pace
+/// and be held to a number that isn't for that. They'd pass, but for one in some hundreds.
+pub(super) fn knows_a_look_at_each_function(cig: &Path) {
+    if !cfg!(feature = "count-values") {
+        return;
+    }
+    let at = tempfile::tempdir().expect("a folder");
+    let script = at.path().join("waiting.cig");
+    std::fs::write(&script, WAITING).expect("the script");
+    let most = |pace: Pace| {
+        let counts = Counts::under(at.path());
+        let mut c = Command::new(cig);
+        c.arg("run").arg(&script).current_dir(at.path());
+        c.env("HOME", at.path().join("h"))
+            .env("CIGSCRIPT_HOME", at.path().join("home"))
+            .envs([("CIG_SEAL_KEY", "file"), ("CIG_REPORTS", "never")])
+            .envs([("CIG_NATIVE", "0"), ("CIG_PROFILE", "off")])
+            .env_remove("CIG_ENGINE")
+            .env_remove("CIG_LOOKS");
+        counts.ask(&mut c, pace);
+        let done = c.output().expect("a run");
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(String::from_utf8_lossy(&done.stdout).trim(), "1770");
+        counts.said().expect("its counts").most
+    };
+    let (its, always) = (most(Pace::Its), most(Pace::Always));
+    assert!(
+        always + LONGER < its,
+        "{always} values at a time with a look at each function, and {its} without: nobody heard it"
+    );
 }
 
 /// It tells a value that is never freed and one that goes too late from what may be.
 pub(super) fn knows_a_value_that_goes_too_late() {
     let said = |left, most| Some(Alive { left, most });
     let bytecode = said(2, 40);
-    for (its, is_so) in [
-        (bytecode, None),
-        (said(2, 12), None),
-        (said(2, 40 + LONGER), None),
-        (said(2, 41 + LONGER), Some("at a time")),
-        (said(3, 40), Some("behind")),
-        (None, Some("didn't say")),
+    let waits = Pace::waits(40);
+    for (its, pace, is_so) in [
+        (bytecode, Pace::Any, None),
+        (said(2, 12), Pace::Any, None),
+        (said(2, 40 + LONGER), Pace::Any, None),
+        (said(2, 41 + LONGER), Pace::Any, Some("at a time")),
+        (said(3, 40), Pace::Any, Some("behind")),
+        (None, Pace::Any, Some("didn't say")),
+        (said(2, 41 + LONGER), Pace::Always, Some("at a time")),
+        (said(2, 40 + waits), Pace::Its, None),
+        (said(2, 41 + waits), Pace::Its, Some("at a time")),
+        (said(3, 40), Pace::Its, Some("behind")),
     ] {
-        let why = wrong(its, bytecode);
+        let why = wrong(its, bytecode, pace);
         let right = match (&why, is_so) {
             (None, None) => true,
             (Some(why), Some(what)) => why.contains(what),
@@ -139,6 +269,6 @@ pub(super) fn knows_a_value_that_goes_too_late() {
         };
         assert!(right, "{its:?} beside {bytecode:?}: {why:?}");
     }
-    assert_eq!(wrong(None, None), None, "nobody counts");
+    assert_eq!(wrong(None, None, Pace::Any), None, "nobody counts");
     FURTHEST.store(0, Ordering::Relaxed);
 }

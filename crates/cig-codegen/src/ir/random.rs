@@ -417,6 +417,7 @@ impl Making<'_> {
                     18..=21 => this.chain(),
                     22..=27 => this.wanted(),
                     28..=31 => this.counted(),
+                    32..=36 => this.tossed(),
                     _ => this.step(),
                 }
             }
@@ -1073,6 +1074,113 @@ impl Making<'_> {
         self.ins().jump(behind, &[]);
         self.there.truncate(known);
         self.b.switch_to_block(behind);
+    }
+
+    /// Two words of memory are compared by their order, or a byte is asked for being zero, and
+    /// either way writes a few variables: what `if a[i] < b[i] { … }` is in a loop. Mostly it's
+    /// just that, and sometimes nearly so (`flint::chosen`).
+    fn tossed(&mut self) {
+        let ints: Vec<usize> = (0..self.kinds.len())
+            .filter(|n| self.kinds[*n] == I64)
+            .collect();
+        if ints.is_empty() {
+            return self.step();
+        }
+        // An index that goes on, so that the place is another one whenever this is come to again.
+        let index = self.variables[self.random.of(&ints)];
+        let was = self.b.use_var(index);
+        if self.random.percent(85) {
+            let by = self.random.of(&[1, 1, 3, -1]);
+            let next = self.ins().iadd_imm_s(was, by);
+            self.b.def_var(index, next);
+        }
+        let ty = self.random.of(&[I64, I64, I64, F64, I8]);
+        let x = self.word_at(was, ty);
+        let c = match ty {
+            I8 => {
+                let cc = self.random.of(&[IntCC::Equal, IntCC::NotEqual]);
+                self.ins().icmp_imm_s(cc, x, 0)
+            }
+            F64 => {
+                let y = self.word_at(was, ty);
+                let cc = self.float_cc();
+                self.ins().fcmp(cc, x, y)
+            }
+            _ => {
+                let y = self.word_at(was, ty);
+                let cc = self.int_cc();
+                self.ins().icmp(cc, x, y)
+            }
+        };
+        let [yes, no, on] = [(); 3].map(|()| self.b.create_block());
+        self.as_cold(&[yes, no, on]);
+        let is_empty = self.random.percent(40);
+        self.ins().brif(c, yes, if is_empty { on } else { no });
+        let known = self.there.len();
+        for side in [yes, no] {
+            self.b.switch_to_block(side);
+            // A question of its own, whose seldom answer leaves.
+            if self.random.percent(30) {
+                let var = self.variables[self.random.of(&ints)];
+                let had = self.b.use_var(var);
+                let (made, none) = match self.random.percent(50) {
+                    true => {
+                        let less = self.ins().iadd_imm_s(had, -1);
+                        (less, self.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0))
+                    }
+                    false => {
+                        let y = self.value(I64);
+                        self.ins().sadd_overflow(had, y)
+                    }
+                };
+                let (cold, next) = (self.b.create_block(), self.b.create_block());
+                self.b.set_cold_block(cold);
+                self.as_cold(&[next]);
+                self.ins().brif(none, cold, next);
+                self.b.switch_to_block(cold);
+                self.step();
+                let out = self.out;
+                self.ins().jump(out, &[]);
+                self.there.truncate(known);
+                self.b.switch_to_block(next);
+                self.b.def_var(var, made);
+            }
+            for _ in 0..1 + self.random.below(3) {
+                let n = self.random.below(self.variables.len());
+                let mut v = self.value(self.kinds[n]);
+                if self.kinds[n] == I64 && self.random.percent(35) {
+                    let more = self.random.int();
+                    v = self.ins().iadd_imm_s(v, more);
+                }
+                self.b.def_var(self.variables[n], v);
+            }
+            // Or whatever else, which may have to stay behind the question.
+            if self.random.percent(10) {
+                self.step();
+            }
+            self.ins().jump(on, &[]);
+            self.there.truncate(known);
+        }
+        self.b.switch_to_block(on);
+    }
+
+    /// A word of the item that `n` says, or mostly so.
+    fn word_at(&mut self, n: Value, ty: Type) -> Value {
+        if self.random.percent(8) {
+            return self.value(ty);
+        }
+        let part = match ty {
+            F64 => arena::FLOATS,
+            _ => arena::INTS,
+        };
+        let mask = i64::from((part.end - part.start) / 16 - 1);
+        let mask = self.ins().iconst(I64, mask);
+        let item = self.ins().band(n, mask);
+        let far = self.ins().imul_imm_s(item, 16);
+        let at = self.b.use_var(self.arena);
+        let at = self.ins().iadd(at, far);
+        let on = part.start + self.random.of(&[0, 8]);
+        self.ins().load(ty, at, on)
     }
 
     /// What a cold block's question leads to is mostly cold as well, all of it.

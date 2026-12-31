@@ -6,6 +6,9 @@
 use super::*;
 use cig_native::layout::{EQUAL, LESS, LESS_OR_EQUAL, NO_ORDER};
 
+/// Of so many values at a time it's known which character they are.
+const ASKED: usize = 8;
+
 impl Walk<'_> {
     /// Whether what `d` asks of `x` and `y` holds: that they are equal, or in order.
     /// Nothing where the runtime has to say.
@@ -479,8 +482,69 @@ impl Walk<'_> {
         b.ins().bor(none, before)
     }
 
+    /// The byte that `what` is, if it's a text of one byte, and [`NO_BYTE`] if it's anything else. It is
+    /// looked up once: a script that asks which character it has asks for several.
+    fn which_byte(&mut self, b: &mut Builder, what: What) -> Option<Value> {
+        if let Some((_, byte)) = self.picture.bytes.iter().find(|(of, _)| *of == what) {
+            return Some(*byte);
+        }
+        if self.picture.bytes.len() >= ASKED {
+            self.picture.bytes.remove(0);
+        }
+        let is = match what {
+            What::Block(value::STR, text) => Self::only_byte(b, text),
+            What::Any(tag, bits) => {
+                let one = b.declare_var(types::I64);
+                let [text, other, on] = [(); 3].map(|()| b.create_block());
+                b.set_cold_block(other);
+                if b.is_cold() {
+                    b.set_cold_block(text);
+                    b.set_cold_block(on);
+                }
+                let is_text = b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(value::STR));
+                b.ins().brif(is_text, text, other);
+                b.switch_to_block(text);
+                let v = Self::only_byte(b, bits);
+                b.def_var(one, v);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(other);
+                let none = b.ins().iconst(types::I64, NO_BYTE);
+                b.def_var(one, none);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                let is = b.use_var(one);
+                self.vars.insert(is.index(), one);
+                self.picture.bytes.push((what, is));
+                self.read_anew(b);
+                return self.picture.bytes.last().map(|(_, byte)| *byte);
+            }
+            _ => return None,
+        };
+        self.picture.bytes.push((what, is));
+        Some(is)
+    }
+
     /// Whether `other` is the text at `x`.
     fn same_text(&mut self, b: &mut Builder, x: Value, other: What) -> Made<Value> {
+        let asked = match other {
+            What::Block(value::STR, y) if self.knows_byte(x) == Some(true) => {
+                self.knows_byte(y).is_none().then_some(other)
+            }
+            What::Block(value::STR, y) if self.knows_byte(y) == Some(true) => {
+                (self.knows_byte(x).is_none()).then_some(What::Block(value::STR, x))
+            }
+            What::Any(..) if self.knows_byte(x) == Some(true) => Some(other),
+            _ => None,
+        };
+        if let Some(what) = asked {
+            let letter = match (other, self.knows_byte(x)) {
+                (What::Block(_, y), None) => y,
+                _ => x,
+            };
+            let (letter, _) = self.byte_of(b, letter).ok_or("a character of no byte")?;
+            let byte = self.which_byte(b, what).ok_or("no text")?;
+            return Ok(b.ins().icmp(IntCC::Equal, byte, letter));
+        }
         match other {
             What::Block(value::STR, y) => {
                 self.by_the_byte(b, IntCC::Equal, (x, y), |w, b| w.says_as(b, x, other))
@@ -580,7 +644,8 @@ impl Walk<'_> {
     }
 
     /// Whether a value of any kind is a true one. A bool first, then what owns no
-    /// memory, and the others aside.
+    /// memory, and the others aside. Of a map alone the body may leave: where the runtime has to
+    /// count its keys, and no mark says that such a one has come before.
     fn is_true_whatever(&mut self, b: &mut Builder, pc: u32, tag: Value, bits: Value) -> Value {
         let holds = b.declare_var(types::I8);
         let is = |b: &mut Builder, one: u8| b.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(one));
@@ -629,7 +694,10 @@ impl Walk<'_> {
         let is_map = is(b, value::MAP);
         b.ins().brif(is_map, map, one);
         b.switch_to_block(map);
-        let v = self.is_true(b, pc, What::Block(value::MAP, bits));
+        let v = match self.g.sites.is_left(pc) {
+            true => self.is_true(b, pc, What::Block(value::MAP, bits)),
+            false => self.has_keys(b, pc, bits),
+        };
         gives(b, v, on);
         b.switch_to_block(one);
         let v = b.ins().iconst(types::I8, 1);
@@ -638,8 +706,19 @@ impl Walk<'_> {
         b.use_var(holds)
     }
 
-    /// Whether a value whose kind is known is a true one. The body leaves at `pc`
-    /// where only the runtime can say.
+    /// Whether the map at `at` has keys, as its block says. The body leaves at `pc` where that
+    /// says nothing.
+    fn has_keys(&mut self, b: &mut Builder, pc: u32, at: Value) -> Value {
+        let len = b.ins().uload32(at, MAP_LEN);
+        let word = self.word_of(b, at);
+        let shape = self.bare_shape(b, word);
+        let either = b.ins().bor(len, shape);
+        let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
+        self.leave_if(b, nobody_says, pc, self.g.sites.has_a_next());
+        b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
+    }
+
+    /// Whether a value whose kind is known is a true one.
     fn is_true(&mut self, b: &mut Builder, pc: u32, what: What) -> Value {
         match what {
             What::Null => b.ins().iconst(types::I8, 0),
@@ -658,15 +737,23 @@ impl Walk<'_> {
                 let len = b.ins().load(types::I64, at, LIST_LEN);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
+            // One that has no shape may keep its entries elsewhere, and then its block has no
+            // length ([`block::SHAPE`]): a dictionary of more than a few keys, or one that has
+            // lost its last. The runtime counts them.
             What::Block(value::MAP, at) => {
-                // One that has no shape may keep its entries elsewhere, and then its
-                // block has no length ([`block::SHAPE`]).
-                let len = b.ins().uload32(at, MAP_LEN);
-                let word = self.word_of(b, at);
-                let shape = self.bare_shape(b, word);
-                let either = b.ins().bor(len, shape);
-                let nobody_says = b.ins().icmp_imm_s(IntCC::Equal, either, 0);
-                self.leave_if(b, nobody_says, pc, true);
+                let n = b.declare_var(types::I64);
+                let [miss, on] = [(); 2].map(|()| b.create_block());
+                b.set_cold_block(miss);
+                if b.is_cold() {
+                    b.set_cold_block(on);
+                }
+                self.keys(b, at, n, (miss, on));
+                b.switch_to_block(miss);
+                let (_, len) = self.called_alone(b, pc, crate::alone::len(), &[what]);
+                b.def_var(n, len);
+                b.ins().jump(on, &[]);
+                b.switch_to_block(on);
+                let len = b.use_var(n);
                 b.ins().icmp_imm_s(IntCC::NotEqual, len, 0)
             }
             _ => b.ins().iconst(types::I8, 1),

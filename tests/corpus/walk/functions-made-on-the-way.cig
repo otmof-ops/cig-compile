@@ -1,0 +1,150 @@
+# Functions that a script makes while machine code runs it, over everything that one can
+# capture. The runtime makes each out of what machine code lays down for it, with no frame.
+
+pull apply(f, x) { snuff f(x) }
+pull down(n, f) {
+  if n == 0 { snuff f(n) }
+  snuff down(n - 1, f)
+}
+
+# None to seven values, of every kind.
+pull kinds(i) {
+  stick n = i
+  stick x = i * 0.5
+  stick t = "text ${i}"
+  stick b = i % 2 == 0
+  stick l = [i, i + 1]
+  stick m = {k: i}
+  stick z = null
+  stick none = pack() => 7
+  stick one = pack(y) => l[0] + y
+  stick two = pack() => "${t} ${m.k}"
+  stick three = pack() => [n, x, b]
+  stick four = pack() => [z, t, l, m]
+  stick five = pack(y) => "${n} ${x} ${t} ${b} ${l} ${y}"
+  stick seven = pack(y) => "${n} ${x} ${t} ${b} ${l} ${m} ${z} ${y}"
+  snuff [none(), one(i), two(), three(), four(), five(i), seven(i)]
+}
+
+# A variable that several share, and that is written on both sides.
+pull counter(start) {
+  roll n = start
+  pull more(by) {
+    n += by
+    snuff n
+  }
+  pull seen() { snuff n }
+  n += 1
+  snuff {more: more, seen: seen}
+}
+
+# One that calls itself, and two that call each other: each is in the variable that it captures.
+pull factorial(k) {
+  pull of(n) {
+    if n < 2 { snuff 1 }
+    snuff n * of(n - 1)
+  }
+  snuff of(k)
+}
+pull is_even(k) {
+  roll odd = null
+  pull even(n) {
+    if n == 0 { snuff true }
+    snuff odd(n - 1)
+  }
+  odd = pack(n) {
+    if n == 0 { snuff false }
+    snuff even(n - 1)
+  }
+  snuff even(k)
+}
+
+# Over what the function around it captured itself, two functions further in.
+pull nested(a) {
+  stick outer = pack(b) {
+    stick inner = pack(c) => a * 100 + b * 10 + c
+    snuff inner
+  }
+  snuff outer(a + 1)(a + 2)
+}
+
+# Handed to calls that machine code makes since, and made in the deepest of them.
+pull made_below(n, xs) {
+  if n > 0 { snuff made_below(n - 1, xs) }
+  stick wanted = xs[0]
+  snuff pack(x) => x == wanted
+}
+
+# An object with functions, one of which outlives it.
+pull account(sum) {
+  roll self = {sum: sum}
+  self.add = pack(by) {
+    self.sum += by
+    snuff self
+  }
+  self.text = pack() => "has ${self.sum}"
+  snuff self
+}
+
+# Made in front of an error, and by whoever catches it.
+pull careful(i) {
+  stick name = "case ${i}"
+  try {
+    stick told = pack(why) => "${name}: ${why}"
+    if i % 3 == 0 { cough told("a third") }
+    snuff told("fine")
+  } ashtray e {
+    stick again = pack() => [name, e.message]
+    snuff again()
+  }
+}
+
+roll sums = 0
+roll kept = []
+for i in 0..200 {
+  stick all = kinds(i)
+  sums += all[0] + all[1] + all[3][0]
+  if i % 50 == 0 { exhale all }
+  stick c = counter(i)
+  sums += c.more(2) + c.more(3) + c.seen()
+  sums += factorial(i % 10)
+  if is_even(i) { sums += 1 }
+  sums += nested(i % 7)
+  stick xs = [i, i + 1]
+  stick is_it = made_below(i % 5, xs)
+  if is_it(i) and not is_it(i + 1) { sums += down(4, pack(n) => xs.len() + n) }
+  stick own = account(i)
+  own.add(1).add(2)
+  if i % 40 == 0 { kept.push(own.text) }
+  sums += xs.map(pack(x) => x * i).len() + apply(pack(x) => x + sums % 2, 1)
+  if i < 4 { exhale careful(i) }
+  # A variable of the loop's body that is shared: it's another one in each turn, and in each of
+  # the turns inside.
+  roll own_of_turn = i
+  pull next() {
+    own_of_turn += 1
+    snuff own_of_turn
+  }
+  sums += next() + next()
+  if i % 60 == 0 { kept.push(next) }
+  for k in 0..3 {
+    roll inner = k
+    stick both = pack() {
+      inner += own_of_turn
+      snuff inner
+    }
+    sums += both() + both()
+    if i % 90 == 0 { kept.push(both) }
+  }
+  # One over the variable of this very loop, and one that nobody calls.
+  kept.push(pack() => i)
+  stick never = pack() => xs.nothing
+}
+exhale sums
+exhale kept.len(), kept[0](), kept[1](), kept[3]()
+roll all = 0
+for f in kept {
+  stick v = f()
+  if type_of(v) == "int" { all += v }
+}
+exhale all
