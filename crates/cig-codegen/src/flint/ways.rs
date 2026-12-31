@@ -182,6 +182,17 @@ impl Ways {
         }
     }
 
+    /// Whether a way leads to the block.
+    pub fn is_reached(&self, block: Block) -> bool {
+        self.place[block.index()] != usize::MAX
+    }
+
+    /// Whether the one comes before the other in [`Ways::order`]. A way from one to another that
+    /// doesn't goes back.
+    pub fn is_before(&self, a: Block, b: Block) -> bool {
+        self.place[a.index()] < self.place[b.index()]
+    }
+
     /// The last block that every way to this one passes before it. The first one's is itself.
     pub fn above(&self, block: Block) -> Block {
         self.above[block.index()]

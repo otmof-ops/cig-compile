@@ -1,0 +1,56 @@
+# `[x].repeat(n)` makes a list of one and then a longer one of that. Machine code asks for a list with room for all
+# of it at once, where it's known how long it is to be when the list is made: by a number that stands there, by a
+# variable, by a sum. What comes of it is the same with any count, and so is what each item holds.
+stick thing = {n: 0}
+
+pull row(n) { snuff [0].repeat(n) }
+pull of(x, n) { snuff [x].repeat(n) }
+pull two_of(x, n) { snuff [x, "and"].repeat(n) }
+
+pull lengths(from, to) {
+  roll all = 0
+  for i in from..to {
+    stick numbers = [1].repeat(i)
+    stick texts = ["a text that is no single character"].repeat(i)
+    stick nothing = [null].repeat((i % 9) + 1)
+    stick things = [thing].repeat(i)
+    all += numbers.sum() + texts.len() * 1000 + nothing.len() * 1000000
+    if i > 0 {
+      things[i - 1] = i
+      numbers[0] = 7
+      texts[i - 1] = "another"
+      all += numbers[0] + texts[0].len()
+    }
+    for t in texts { all += t.len() }
+  }
+  snuff all
+}
+
+pull tables(n) {
+  roll sum = 0
+  for i in 0..n {
+    stick table = [false].repeat(i + 1)
+    table[i] = true
+    stick rows = [row(i % 5)].repeat(3)
+    rows[0].push(i)
+    sum += rows[2].len() * 100 + table.len()
+    if table[0] { sum += 1 }
+  }
+  snuff sum
+}
+
+# A count that is none, or less, or no whole number.
+pull refused(n) {
+  try { snuff [1].repeat(n).len() } ashtray e { snuff e.message }
+}
+
+exhale lengths(0, 40), lengths(1020, 1028), tables(60)
+for n in [0, 1, 2, 32, 33, 1024, 1025] { exhale n, row(n).len(), of("x", n).len(), two_of(n, n).len() }
+for n in [-1, 0, 2.0, 2.5, "3", null] { exhale n, refused(n) }
+roll kept = []
+for i in 0..200 {
+  stick l = [thing].repeat(i % 4)
+  if i % 50 == 3 { kept.push(l) }
+}
+thing.n = 5
+exhale kept

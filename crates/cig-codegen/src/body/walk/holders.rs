@@ -29,6 +29,8 @@ impl Walk<'_> {
         let reg = &mut self.picture.regs[r as usize];
         let (owns, was, older) = (reg.owns, reg.what, reg.lies());
         let waits = reg.has_something();
+        // What it had may lie there though not every way has brought it so.
+        let is_late = waits || reg.owns && reg.is_lent();
         *reg = Reg {
             what,
             null_of: None,
@@ -39,6 +41,7 @@ impl Walk<'_> {
             from: None,
             older,
             waits,
+            is_late,
             counted: false,
             is_new: false,
         };
@@ -184,7 +187,7 @@ impl Walk<'_> {
 
     /// The registers that are lent what they have, and are read from `next` on. One that is
     /// counted and about to be written has its holder already.
-    fn all_lent(&self, next: u32) -> Vec<u32> {
+    pub(super) fn all_lent(&self, next: u32) -> Vec<u32> {
         let is = |r: &u32| {
             let reg = &self.picture.regs[*r as usize];
             reg.is_lent() && !reg.counted && self.is_live(next, *r)
@@ -194,7 +197,7 @@ impl Walk<'_> {
 
     /// Each of the registers `due`, which are lent what they have, gets a holder of its own.
     /// The bytecode goes on at `at` if the body has to leave.
-    fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
+    pub(super) fn hold(&mut self, b: &mut Builder, at: u32, due: Vec<u32>) {
         let owns = |r: &u32| self.picture.regs[*r as usize].owns;
         if b.is_cold() && due.iter().any(owns) {
             let due = self.with_what_hangs_there(at, due);
@@ -409,6 +412,7 @@ impl Walk<'_> {
             from: None,
             older: was.lies(),
             waits: was.has_something(),
+            is_late: false,
             counted: true,
             is_new: false,
         };

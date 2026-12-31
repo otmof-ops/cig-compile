@@ -121,21 +121,44 @@ impl Walk<'_> {
         self.set(b, next, d.a, what, likely);
     }
 
-    /// The variable `up` was written, and holds `holds`. Another may be the same one, in a
-    /// call in place: nobody knows what that has.
-    fn up_holds(&mut self, up: u32, holds: Holds) {
+    /// Whether the variables `up` and `other` may be one: in a call in place.
+    fn may_be_one(&self, up: u32, other: u32) -> bool {
         let of = |up: u32| self.g.flow.captured(up);
         // What a call in place captured may be a variable of the function's own.
         let is_own = |up: u32| up & OWN_CELL != 0;
         let may_be = |own: u32, other: u32| is_own(own) && of(other).closure.is_some();
-        for known in &mut self.picture.ups {
-            let other = known.up;
-            if other == up {
+        of(other).same == of(up).same || may_be(up, other) || may_be(other, up)
+    }
+
+    /// The variable `up` was written, and holds `holds`. Another may be the same one, in a
+    /// call in place: nobody knows what that has.
+    fn up_holds(&mut self, up: u32, holds: Holds) {
+        let mut all = std::mem::take(&mut self.picture.ups);
+        for known in &mut all {
+            if known.up == up {
                 known.holds = holds;
-            } else if of(other).same == of(up).same || may_be(up, other) || may_be(other, up) {
+            } else if self.may_be_one(up, known.up) {
                 known.holds = Holds::Nobody;
             }
         }
+        self.picture.ups = all;
+    }
+
+    /// The variable `up` is about to get something else by the instruction `d`, and what it has
+    /// goes. Whatever register was lent that and is read again holds it from here on. A function in
+    /// place writes over a variable while the function that calls it still reads what it was given
+    /// from there. That mostly had no other holder, and the body would leave in every turn.
+    fn hold_what_it_has(&mut self, b: &mut Builder, d: &DecodedInstr, up: u32) {
+        let all = self.picture.ups.iter();
+        let its = all.filter(|known| known.up == up || self.may_be_one(up, known.up));
+        let its: Vec<What> = its.filter_map(|known| known.holds.what()).collect();
+        let is_due = |r: &u32| {
+            let what = self.picture.regs[*r as usize].what;
+            its.contains(&what) && !self.picture.is_a_number(what)
+        };
+        let lent = self.all_lent(d.pc + d.width).into_iter();
+        let due = lent.filter(is_due).collect();
+        self.hold(b, d.pc, due);
     }
 
     /// Nobody has asked yet where the cells' values lie. Whoever enters the body begins so:
@@ -199,6 +222,7 @@ impl Walk<'_> {
         self.look_if_unseen(b, d.b_u)?;
         let what = self.what(d.b_u)?;
         let (up, at) = (OWN_CELL | d.a, self.ask_cell(b, d.pc, d.a));
+        self.hold_what_it_has(b, d, up);
         let known = self.picture.ups.iter().find(|known| known.up == up);
         let had = known.map_or(Older::Unknown, |known| self.older(known.holds));
         self.replaces(b, d, (at, had), what, (Some(d.b_u), None));
@@ -239,6 +263,7 @@ impl Walk<'_> {
         self.look_if_unseen(b, d.b_u)?;
         let what = self.what(d.b_u)?;
         let at = self.ask_up(b, d.pc, d.a)?;
+        self.hold_what_it_has(b, d, d.a);
         let known = self.picture.ups.iter().find(|known| known.up == d.a);
         let had = known.map_or(Older::Unknown, |known| self.older(known.holds));
         let leads = |tag: u8| LEADS.contains(&tag);
