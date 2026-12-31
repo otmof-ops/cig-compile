@@ -501,7 +501,9 @@ fn back(old: Value, v: Value, step: &Step) -> Option<Back> {
                 _ => return None,
             }
         }
-        Op::Checked(CheckedOp::Sub, x, y) | Op::IntOp(IntOp::Sub, x, y) if *x == old && x != y => {
+        Op::Checked(CheckedOp::Sub | CheckedOp::Take, x, y) | Op::IntOp(IntOp::Sub, x, y)
+            if *x == old && x != y =>
+        {
             Op::IntOp(IntOp::Add, v, *y)
         }
         _ => return None,

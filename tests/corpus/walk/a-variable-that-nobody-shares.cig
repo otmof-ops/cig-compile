@@ -1,0 +1,151 @@
+# A variable that a function captures and writes to belongs to two. Where that function goes in place with the walk
+# that it's handed, and nobody makes a value of it, the variable is the function's around alone. Whoever goes on in
+# the middle finds it as it is by then, and shares it with whoever is made there.
+
+pull each(xs, f) { for x in xs { f(x) } }
+
+pull each_at(xs, f) {
+  for i in 0..xs.len() { f(xs[i], i) }
+}
+
+pull until(xs, f) {
+  for x in xs { if f(x) { snuff x } }
+  snuff null
+}
+
+# A number that becomes another kind, a text and a list that grow, and one that is only written to.
+pull adds_up(xs) {
+  roll n = 0
+  roll s = ""
+  roll all = []
+  roll last = null
+  each(xs, pack(x) {
+    n += x
+    s += "<${x}>"
+    all.push(n)
+    last = [x, last]
+  })
+  snuff [n, s, all, last]
+}
+
+# A new one in each turn, and one that is an argument.
+pull in_turns(xs, k) {
+  roll out = []
+  for i in 0..k {
+    roll t = i
+    each(xs, pack(x) { t += x })
+    each(xs, pack(x) { k += t })
+    out.push([t, k])
+  }
+  snuff out
+}
+
+# An error in the middle: in the function, caught there, by the walk's caller, or by nobody in here.
+pull caught(xs) {
+  roll n = 0
+  roll bad = 0
+  each(xs, pack(x) {
+    n += 1
+    try { if x > 2 { cough "no ${x}" } } ashtray e { bad += x }
+  })
+  try {
+    each(xs, pack(x) {
+      n += 10
+      if x > 2 { cough "at ${n}" }
+    })
+  } ashtray e { snuff [n, bad, e.message] }
+  snuff [n, bad]
+}
+
+pull raises(xs) {
+  roll n = 0
+  each_at(xs, pack(x, i) {
+    n += x
+    if n > 7 { cough "over ${n} at ${i}" }
+  })
+  snuff n
+}
+
+# Somebody keeps a function that has one of the two, now and then: that one stays shared.
+stick kept = []
+pull now_and_then(xs, round) {
+  roll seen = 0
+  roll own = 0
+  if round % 3 == 0 { kept.push(pack(x) {
+    seen += x
+    snuff seen
+  }) }
+  each(xs, pack(x) {
+    seen += x
+    own += 1
+  })
+  snuff [seen, own]
+}
+
+# One that is kept for a call behind the walk.
+pull asked_later(xs) {
+  roll n = 0
+  stick now = pack() => n
+  roll out = []
+  each(xs, pack(x) {
+    n += x
+    out.push(now())
+  })
+  n += 100
+  snuff [out, now()]
+}
+
+# Another kind than ever before comes in the middle of a walk, and the machine goes on without the rest.
+pull another_kind(rounds) {
+  roll out = []
+  for i in 0..rounds {
+    roll t = 0
+    roll seen = 0
+    each([1, 2, if_last(i, rounds), 4], pack(x) {
+      seen += 1
+      t = t + x
+    })
+    out.push([t, seen])
+  }
+  snuff out
+}
+pull if_last(i, rounds) {
+  if i == rounds - 1 { snuff 0.5 }
+  snuff 3
+}
+
+# Lists' own walks: the function that is written there counts.
+pull counted(xs) {
+  roll n = 0
+  roll odd = 0
+  stick twice = xs.map(pack(x) {
+    n += 1
+    snuff x * 2
+  })
+  stick some = xs.filter(pack(x) {
+    if x % 2 != 0 { odd += 1 }
+    snuff x > 1
+  })
+  snuff [n, odd, twice, some]
+}
+
+# Whoever ends early leaves it as it is.
+pull ends(xs) {
+  roll n = 0
+  stick at = until(xs, pack(x) {
+    n += x
+    snuff n > 3
+  })
+  snuff [at, n]
+}
+
+for round in 0..40 {
+  stick xs = [round, 1, 2, 3]
+  stick said = [adds_up(xs), in_turns(xs, 3), caught(xs), now_and_then(xs, round), asked_later(xs), counted(xs), ends(xs)]
+  if round % 13 == 0 { exhale said }
+  if round % 13 == 1 { exhale adds_up([1, 2.5, round]), another_kind(4 + round) }
+  try { exhale raises([round, 1, 2, 3]) } ashtray e { if round % 13 == 2 { exhale e.message, e.line } }
+}
+exhale kept.map(pack(f) => f(1)), kept.map(pack(f) => f(2))
+exhale adds_up([]), in_turns([], 2), caught([]), counted([]), ends([])
+try { adds_up([1, "x"]) } ashtray e { exhale e.message }

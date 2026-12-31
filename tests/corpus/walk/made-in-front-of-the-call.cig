@@ -1,0 +1,92 @@
+# The bytecode makes a function in front of the call that it's for. Where nobody makes it in machine
+# code, a variable that it shares has no cell there. So a body can't begin between the two: it would
+# take the variable out of the cell, and the function that is there already would find it empty.
+#
+# Machine code makes a function by itself that captures up to four variables. The plan for a function
+# without its calls in place leaves one with five to the bytecode where there is more of the kind, and
+# comes in behind it, at the call.
+pull each(xs, f) {
+  for x in xs { f(x) }
+}
+pull adds_up(l, n) {
+  roll t = 0
+  roll s = ""
+  roll v = null
+  roll k = null
+  stick g = [[1, 2], [3, 4], [5, 6]]
+  for i in 0..n {
+    try {
+      v = each(l, pack(x) {
+        if g[i % 3][t % 2] < x { s = s + "-" }
+        snuff v
+      })
+      try { t += 1 } finally { k = pack(x) => x }
+    } ashtray e { exhale e.message }
+  }
+  snuff [t, s, v, k(3)]
+}
+exhale adds_up([1, 2, 30], 18)
+
+# With an error out of it, and with what the walk gives.
+pull total(xs, f) {
+  roll t = 0
+  for x in xs { t += f(x) }
+  snuff t
+}
+pull with_an_error(l, m, n) {
+  roll sum = 0
+  roll last = null
+  roll k = null
+  for i in 0..n {
+    try {
+      last = total(l, pack(x) {
+        sum = sum + m.a + i
+        if sum % 7 == 6 { cough "six" }
+        snuff sum + x + l.len() + n
+      })
+      try { sum += 1 } finally { k = pack(x) => x }
+    } ashtray e { last = e.message }
+  }
+  snuff [sum, last]
+}
+exhale with_an_error([1, 2, 3], {a: 2}, 18)
+
+# The same with a list's own walk.
+pull in_a_map(l, m, n) {
+  roll sum = 0
+  roll texts = []
+  roll k = null
+  for i in 0..n {
+    try {
+      texts = l.map(pack(x) {
+        sum = sum + x + m.a + i + n
+        snuff "${x}:${sum}:${l.len()}"
+      })
+      try { sum += 1 } finally { k = pack(x) => x }
+    } ashtray e { exhale e.message }
+  }
+  snuff [sum, texts]
+}
+exhale in_a_map([1, 2, 3], {a: 2}, 18)
+
+# With another function in front of it, and an argument that is copied between.
+pull both(xs, f, x, g) {
+  for y in xs { f(y) }
+  snuff g(x)
+}
+pull of_two(l, m, n) {
+  roll s = 0
+  roll t = 1
+  roll k = null
+  for i in 0..n {
+    try {
+      t = both(l, pack(x) { s = s + x + m.a + i + n + l.len() }, i, pack(x) {
+        t = t + m.a + i + n + l.len()
+        snuff t + x
+      })
+      try { s += 1 } finally { k = pack(x) => x }
+    } ashtray e { exhale e.message }
+  }
+  snuff [s, t]
+}
+exhale of_two([1, 2, 3], {a: 2}, 18)

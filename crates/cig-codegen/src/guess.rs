@@ -213,14 +213,22 @@ impl<'a> Records<'a> {
         of.left.iter().map(|left| (left.pc, met(left.pc))).collect()
     }
 
+    /// The records of a function that takes each of its instructions' from the function that one is of
+    /// ([`Sites::take`]): none yet. What's true of all of them, whose records they are, is said here.
+    pub(crate) fn none(&self) -> Sites {
+        Sites {
+            is_of_runs: self.is_of_runs,
+            ..Sites::default()
+        }
+    }
+
     /// The operand sites of function `func`, and what its other
     /// records say of the value each reads.
     pub(crate) fn sites(&self, func: u32) -> Sites {
         let mut sites = Sites {
             sure: self.sure.get(&func).cloned().unwrap_or_default(),
             left: self.left(func),
-            is_of_runs: self.is_of_runs,
-            ..Sites::default()
+            ..self.none()
         };
         let own = self.by_index.get(&func).into_iter();
         for site in own.flat_map(|f| &f.sites) {
@@ -354,7 +362,6 @@ impl Sites {
         if let Some(met) = of.left.get(&from) {
             self.left.insert(pc, *met);
         }
-        self.is_of_runs |= of.is_of_runs;
     }
 
     /// The same records, less the operand record of every pc `barred`
@@ -1944,6 +1951,9 @@ mod tests {
         for lost in [0, 1] {
             p.functions[0].lost = lost;
             let records = Records::of(Some(&p)).of_runs(&[&caller, &callee]);
+            // Whether there's a next build is known before any of the records are taken.
+            assert!(records.none().has_a_next());
+            assert!(!Records::of(Some(&p)).none().has_a_next());
             let mut sites = records.sites(0);
             sites.take(5, &records.sites(1), 0);
             assert_eq!((sites.is_sure(0), sites.is_sure(5)), (lost == 0, true));

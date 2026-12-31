@@ -25,7 +25,9 @@
 //! than a machine has registers for, in code that is in no loop too, and
 //! return in more places than one. The others hardly ever run out of them.
 //! Another eighth is of a kind of its own, with many ways that meet and many
-//! variables that live over them ([`super::dense`]).
+//! variables that live over them ([`super::dense`]). And in one more eighth the first
+//! function is a body, and so are most of the others: they call each other by the convention
+//! that bodies have ([`Signature::of_a_body`]), the way cig's code does it, and otherwise.
 //!
 //! What a function did shows: every variable is written to the arena where
 //! it ends, and the functions it calls by address are the caller's own.
@@ -38,22 +40,26 @@ use super::check::{passed, Ways};
 use super::{
     types::{F64, I32, I64, I8},
     Block, Builder, Callee, FloatCC, Function, Ins, IntCC, Sig, Signature, Slot, Type, Value,
-    Variable, ADDRESS, TWO_TO_63,
+    Variable, ADDRESS, COMMON, COMMON_CONTEXT, COMMON_FRAME, COMMON_RECORD, COMMON_STEPS,
+    TWO_TO_63,
 };
 
 /// What the first argument of every function points at, by bytes from there.
 pub mod arena {
     use std::ops::Range;
 
+    /// The steps that a body has left: to one it is the context. The words behind it are
+    /// nobody's.
+    pub const STEPS: Range<i32> = 0..8;
     /// The addresses of the functions it may call ([`super::called`]), a
     /// word each.
-    pub const CALLED: Range<i32> = 0..64;
+    pub const CALLED: Range<i32> = 64..128;
     /// Ints of every width.
-    pub const INTS: Range<i32> = 64..192;
+    pub const INTS: Range<i32> = 128..256;
     /// Floats. A NaN there may be any NaN.
-    pub const FLOATS: Range<i32> = 192..256;
+    pub const FLOATS: Range<i32> = 256..320;
     /// How long it is.
-    pub const BYTES: usize = 256;
+    pub const BYTES: usize = 320;
 }
 
 /// The functions a random one calls by address: what each takes and gives.
@@ -166,6 +172,9 @@ impl Random {
     }
 }
 
+/// Which eighth of the units begin with a body.
+pub(crate) const BODIES: u64 = 3;
+
 /// Functions that call each other: the first is called from outside, and
 /// each calls ([`Callee::Unit`]) none but those behind it.
 pub fn unit(seed: u64) -> Vec<Function> {
@@ -173,9 +182,15 @@ pub fn unit(seed: u64) -> Vec<Function> {
     if seed % 8 == 5 {
         return super::dense::unit(&mut random);
     }
-    let count = random.of(&[1, 1, 1, 2, 2, 3]);
+    let bodies = seed % 8 == BODIES;
+    let count = random.of(if bodies {
+        &[2, 2, 3, 4]
+    } else {
+        &[1, 1, 1, 2, 2, 3]
+    });
     let signatures: Vec<Signature> = (0..count)
         .map(|n| match n > 0 && random.percent(25) {
+            _ if bodies && (n == 0 || random.percent(75)) => Signature::of_a_body(random.below(5)),
             true => Signature::that_keeps_registers(&[ADDRESS, I64]),
             false => {
                 let most = random.of(&[2, 3, 5, 9]);
@@ -228,6 +243,8 @@ struct Making<'a> {
     units: Vec<(super::Func, Signature)>,
     /// It asks for more values at once than a machine has registers for.
     wide: bool,
+    /// Of a body, the variables that have what all bodies have in common.
+    common: Option<[Variable; COMMON]>,
 }
 
 impl Making<'_> {
@@ -330,7 +347,10 @@ impl Making<'_> {
         let addressed = addressed
             .map(|(n, sig)| (n, b.import_signature(sig)))
             .collect();
+        // Only a body calls bodies.
+        let may_call = |n: &usize| unit[own].is_a_body || !unit[*n].is_a_body;
         let units = (own + 1..unit.len())
+            .filter(may_call)
             .map(|n| {
                 let sig = b.import_signature(unit[n].clone());
                 let func = b.import_function(Callee::Unit(n as u32), sig);
@@ -349,6 +369,7 @@ impl Making<'_> {
             addressed,
             units,
             wide,
+            common: None,
         };
 
         // The first block: what the function was given, and what it needs.
@@ -356,6 +377,17 @@ impl Making<'_> {
         this.b.switch_to_block(first);
         this.b.def_var(arena, params[0]);
         this.there = params[1..].to_vec();
+        if unit[own].is_a_body {
+            // Its context is the arena.
+            let mut common = [arena; COMMON];
+            for n in 1..COMMON {
+                let ty = this.b.type_of(params[n]);
+                common[n] = this.b.declare_var(ty);
+                this.b.def_var(common[n], params[n]);
+            }
+            this.b.have_in_common(common);
+            this.common = Some(common);
+        }
         let turns = 2 + this.random.below(if deep { 3 } else { 14 });
         let turns = this.b.ins().iconst(I64, turns as i64);
         this.b.def_var(left, turns);
@@ -410,6 +442,9 @@ impl Making<'_> {
             if wide && this.random.percent(60) {
                 this.many();
             }
+            if this.common.is_some() && this.random.percent(60) {
+                this.takes_steps();
+            }
             for _ in 0..this.random.below(if deep { 5 } else { 9 }) {
                 match this.random.below(100) {
                     0..=11 => this.aside(2),
@@ -448,9 +483,65 @@ impl Making<'_> {
             };
             self.b.ins().store(v, at, from.start + 8 * (n % 8) as i32);
         }
-        let gives = self.b.f.signature.returns.clone();
+        let mut gives = self.b.f.signature.returns.clone();
+        if self.common.is_some() {
+            gives.truncate(gives.len() - COMMON);
+        }
         let with: Vec<Value> = gives.iter().map(|ty| self.value(*ty)).collect();
+        if let Some(common) = self.common {
+            let [ctx, steps] = [COMMON_CONTEXT, COMMON_STEPS].map(|n| self.b.use_var(common[n]));
+            self.b.ins().hand_back(steps, ctx);
+        }
         self.b.ins().return_(&with);
+    }
+
+    /// A few steps are taken from those that are left.
+    fn takes_steps(&mut self) {
+        if let Some(common) = self.common {
+            let left = self.b.use_var(common[COMMON_STEPS]);
+            let less = -(1 + self.random.below(9) as i64);
+            let left = self.ins().iadd_imm_s(left, less);
+            self.b.def_var(common[COMMON_STEPS], left);
+        }
+    }
+
+    /// The body `func` of the unit is called with so many `words`. Mostly as cig's code does it:
+    /// it is given what this body has in common with it, so much further on, and the steps are
+    /// what it left. Or the call is given something else, and its results lie about.
+    fn calls_a_body(&mut self, func: super::Func, words: usize) -> Vec<Value> {
+        let common = self.common.expect("only a body calls one");
+        let words: Vec<Value> = (0..words).map(|_| self.value(I64)).collect();
+        let mut further = [0; COMMON];
+        if self.random.percent(90) {
+            further[COMMON_FRAME] = 16 * self.random.below(24) as i32;
+            further[COMMON_RECORD] = 64 * self.random.below(4) as i32;
+        }
+        if self.random.percent(40) {
+            further[COMMON_STEPS] = self.random.below(300) as i32;
+        }
+        let callee = self.b.f.callees[func.index()].0;
+        let sig = Signature::of_a_body(words.len()).called_further_on(further);
+        let sig = self.b.import_signature(sig);
+        let func = self.b.import_function(callee, sig);
+        let mut with = common.map(|var| self.b.use_var(var)).to_vec();
+        let as_cig_does = self.random.percent(75);
+        if !as_cig_does {
+            for n in [COMMON_FRAME, COMMON_STEPS, COMMON_RECORD] {
+                if self.random.percent(50) {
+                    with[n] = self.value(I64);
+                }
+            }
+        }
+        with.extend(words);
+        let gave = self.ins().call(func, &with);
+        let (own, theirs) = gave.split_at(gave.len() - COMMON);
+        if as_cig_does || self.random.percent(50) {
+            self.b.def_var(common[COMMON_STEPS], theirs[COMMON_STEPS]);
+        }
+        match as_cig_does && self.random.percent(80) {
+            true => own.to_vec(),
+            false => gave,
+        }
     }
 
     fn ins(&mut self) -> Ins<'_> {
@@ -666,10 +757,14 @@ impl Making<'_> {
             }
             31..=35 => {
                 let (x, y) = (self.value(I64), self.value(I64));
-                let (made, over) = match self.random.below(3) {
+                let (made, over) = match self.random.below(4) {
                     0 => self.ins().sadd_overflow(x, y),
                     1 => self.ins().ssub_overflow(x, y),
-                    _ => self.ins().smul_overflow(x, y),
+                    2 => self.ins().smul_overflow(x, y),
+                    _ => {
+                        let n = self.random.int();
+                        self.ins().take_away(x, n)
+                    }
                 };
                 self.keep(made);
                 over
@@ -1094,6 +1189,21 @@ impl Making<'_> {
             let next = self.ins().iadd_imm_s(was, by);
             self.b.def_var(index, next);
         }
+        // What a variable has, read in front of the question. Now and then something else is
+        // written there since.
+        let read = self.random.percent(50).then(|| {
+            let n = self.random.of(&ints);
+            let had = self.b.use_var(self.variables[n]);
+            if self.random.percent(40) {
+                let next = match self.random.percent(60) {
+                    true => self.ins().take_away(had, 2).0,
+                    false => self.value(I64),
+                };
+                self.b.def_var(self.variables[n], next);
+                return (n, if self.random.percent(60) { next } else { had });
+            }
+            (n, had)
+        });
         let ty = self.random.of(&[I64, I64, I64, F64, I8]);
         let x = self.word_at(was, ty);
         let c = match ty {
@@ -1114,8 +1224,16 @@ impl Making<'_> {
         };
         let [yes, no, on] = [(); 3].map(|()| self.b.create_block());
         self.as_cold(&[yes, no, on]);
-        let is_empty = self.random.percent(40);
-        self.ins().brif(c, yes, if is_empty { on } else { no });
+        // And a variable that gets just that on one way, and a sum of it on the other.
+        let both = read.filter(|_| self.random.percent(40));
+        let both = both.map(|(_, had)| (self.random.of(&ints), had));
+        // One way may leave all as it is, whichever it is.
+        let (then, other) = match self.random.below(10) {
+            0 | 1 => (on, no),
+            2 | 3 => (yes, on),
+            _ => (yes, no),
+        };
+        self.ins().brif(c, then, other);
         let known = self.there.len();
         for side in [yes, no] {
             self.b.switch_to_block(side);
@@ -1123,14 +1241,21 @@ impl Making<'_> {
             if self.random.percent(30) {
                 let var = self.variables[self.random.of(&ints)];
                 let had = self.b.use_var(var);
-                let (made, none) = match self.random.percent(50) {
-                    true => {
+                let (made, none) = match self.random.below(4) {
+                    0 => {
                         let less = self.ins().iadd_imm_s(had, -1);
                         (less, self.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0))
                     }
-                    false => {
+                    1 | 2 => {
+                        let n = self.random.of(&[1, 2, 9, 200]);
+                        self.ins().take_away(had, n)
+                    }
+                    _ => {
                         let y = self.value(I64);
-                        self.ins().sadd_overflow(had, y)
+                        match self.random.percent(50) {
+                            true => self.ins().sadd_overflow(had, y),
+                            false => self.ins().sadd_overflow(y, had),
+                        }
                     }
                 };
                 let (cold, next) = (self.b.create_block(), self.b.create_block());
@@ -1146,12 +1271,41 @@ impl Making<'_> {
                 self.b.def_var(var, made);
             }
             for _ in 0..1 + self.random.below(3) {
-                let n = self.random.below(self.variables.len());
+                let read = read.filter(|_| self.random.percent(40));
+                let n = match read {
+                    Some((n, _)) => n,
+                    None => self.random.below(self.variables.len()),
+                };
                 let mut v = self.value(self.kinds[n]);
                 if self.kinds[n] == I64 && self.random.percent(35) {
                     let more = self.random.int();
                     v = self.ins().iadd_imm_s(v, more);
                 }
+                // A sum of what the variable has, which the other way may leave as it is.
+                if read.is_some() || self.kinds[n] == I64 && self.random.percent(30) {
+                    let had = match read {
+                        Some((_, had)) => had,
+                        None => self.b.use_var(self.variables[n]),
+                    };
+                    v = match self.random.below(5) {
+                        0 => self.ins().iadd_imm_s(had, 1),
+                        1 => self.ins().iadd_imm_s(had, -1),
+                        2 => self.ins().iadd(had, v),
+                        3 => self.ins().iadd(v, had),
+                        _ => self.ins().isub(had, v),
+                    };
+                }
+                self.b.def_var(self.variables[n], v);
+            }
+            if let Some((n, had)) = both {
+                let v = match self.random.below(4) {
+                    0 | 1 => had,
+                    2 => self.ins().iadd_imm_s(had, 1),
+                    _ => {
+                        let v = self.value(I64);
+                        self.ins().isub(had, v)
+                    }
+                };
                 self.b.def_var(self.variables[n], v);
             }
             // Or whatever else, which may have to stay behind the question.
@@ -1348,7 +1502,7 @@ impl Making<'_> {
         let var = self.random.of(&ints);
         let old = self.b.use_var(var);
         let n = self.random.of(&[-1, 1, 1, 2, -7, 1 << 40]);
-        let (new, c) = match self.random.below(4) {
+        let (new, c) = match self.random.below(5) {
             0 | 1 => {
                 let new = self.ins().iadd_imm_s(old, n);
                 let cc = self.random.of(&[
@@ -1359,13 +1513,14 @@ impl Making<'_> {
                 let with = self.random.of(&[0, 0, 0, 5]);
                 (new, self.ins().icmp_imm_s(cc, new, with))
             }
+            2 => self.ins().take_away(old, n),
             which => {
                 let y = match self.random.percent(50) {
                     true => self.ins().iconst(I64, n),
                     false => self.value(I64),
                 };
                 match which {
-                    2 => self.ins().sadd_overflow(old, y),
+                    3 => self.ins().sadd_overflow(old, y),
                     _ => self.ins().ssub_overflow(old, y),
                 }
             }
@@ -1428,6 +1583,10 @@ impl Making<'_> {
             true => {
                 let n = self.random.below(self.units.len());
                 let (func, sig) = self.units[n].clone();
+                if sig.is_a_body {
+                    let made = self.calls_a_body(func, sig.params.len() - COMMON);
+                    return self.there.extend(made);
+                }
                 let more: Vec<Value> = sig.params[1..].iter().map(|ty| self.value(*ty)).collect();
                 self.ins().call(func, &[&[arena], &more[..]].concat())
             }
