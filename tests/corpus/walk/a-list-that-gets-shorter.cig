@@ -1,0 +1,151 @@
+# A loop counts up to a number, and reads a list at that index in every turn. One of its turns makes the list shorter:
+# the loop itself, by the runtime or without it, a function that is given the list, or an inner loop. Or another list
+# takes its place. The turns behind that go by the new length, and where the list ends first that's an error.
+pull cuts(l, how) {
+  if l.len() < 2 { snuff 0 }
+  if how == 0 { l.remove(0) }
+  if how == 1 { l.pop() }
+  if how == 2 { cuts(l, 0) }
+  snuff how
+}
+pull in_a_register(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i == at { xs.remove(0) }
+  }
+  snuff sum
+}
+pull in_a_field(o, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.xs[i]
+    if i == at { o.xs.remove(0) }
+  }
+  snuff sum
+}
+pull in_a_row(rows, n, at) {
+  roll sum = 0
+  for y in 0..rows.len() {
+    stick row = rows[y]
+    for x in 0..n {
+      sum = sum + row[x]
+      if x == at { row.remove(0) }
+    }
+  }
+  snuff sum
+}
+pull the_last_goes(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i == at { sum = sum + xs.pop() }
+  }
+  snuff sum
+}
+pull by_a_function(o, n, at, how) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.xs[i]
+    if i == at { sum = sum + cuts(o.xs, how) }
+  }
+  snuff sum
+}
+# Nobody knows which function that is, so it's called and not written in its place.
+pull by_whom(o, n, at, how, all) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.xs[i]
+    if i == at {
+      stick does = all[i % all.len()]
+      sum = sum + does(o.xs, how)
+    }
+  }
+  snuff sum
+}
+pull leaves(l, how) { snuff 0 }
+pull another_one(o, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + o.xs[i]
+    if i == at { o.xs = o.xs.slice(1) }
+  }
+  snuff sum
+}
+# This turn's own item may be gone behind that, too.
+pull read_again(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i == at { xs.remove(0) }
+    sum = sum * 2 + xs[i]
+  }
+  snuff sum
+}
+pull written_again(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i == at { xs.remove(0) }
+    xs[i] = sum
+  }
+  snuff [sum, xs]
+}
+pull by_an_inner_loop(xs, n, least) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    for k in 0..2 {
+      sum = sum + xs[k]
+      if xs.len() > least { xs.remove(0) }
+    }
+  }
+  snuff sum
+}
+pull longer_first(xs, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i]
+    if i == at { xs.push(7) } else { if i == at + 1 { xs.remove(1) } }
+    if i == at + 2 { xs.remove(0) }
+  }
+  snuff sum
+}
+pull two_of_them(xs, ys, n, at) {
+  roll sum = 0
+  for i in 0..n {
+    sum = sum + xs[i] * ys[i]
+    if i == at { ys.remove(0) }
+  }
+  snuff sum
+}
+pull called(f) {
+  try {
+    snuff f()
+  } ashtray e {
+    snuff e.message
+  }
+}
+pull six() { snuff [1, 2, 3, 4, 5, 6] }
+for turn in 0..140 {
+  stick at = turn % 7
+  stick n = 4 + (turn % 3)
+  stick xs = six()
+  stick all = [
+    called(pack() => in_a_register(six(), n, at)),
+    called(pack() => in_a_field({by: 1, xs: six()}, n, at)),
+    called(pack() => in_a_row([six(), [6, 5, 4, 3, 2, 1], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5]], n, at)),
+    called(pack() => the_last_goes(six(), n, at)),
+    called(pack() => by_a_function({by: 1, xs: six()}, n, at, turn % 4)),
+    called(pack() => by_whom({by: 1, xs: six()}, n, at, turn % 4, [cuts])),
+    called(pack() => by_whom({by: 1, xs: six()}, n, at, turn % 4, [cuts, leaves])),
+    called(pack() => another_one({by: 1, xs: six()}, n, at)),
+    called(pack() => read_again(six(), n, at)),
+    called(pack() => written_again(six(), n, at)),
+    called(pack() => by_an_inner_loop(six(), n, 2 + turn % 4)),
+    called(pack() => longer_first(six(), n, at)),
+    called(pack() => two_of_them(six(), six(), n, at)),
+    called(pack() => two_of_them(xs, xs, n, at)),
+  ]
+  if turn % 5 == 0 { exhale at, n, all }
+}

@@ -1220,8 +1220,8 @@ const NATIVE_HERE: bool = cfg!(all(
 /// The `run` side settles until the script has warmed itself: its five
 /// settling runs are told to wait for the compiler they start, the first
 /// starts it while it runs (it lasts long enough), and it has ended before
-/// the second starts. Its runs go on, told the same, until they have
-/// decided whether that code is faster, which five have not. Every other
+/// the second starts. If those five haven't decided whether that code is
+/// faster, its runs go on, told the same, until they have. Every other
 /// run of every side is told to start none, and the caller's own
 /// `CIG_WARM` reaches no run.
 #[cfg(unix)]
@@ -1241,10 +1241,11 @@ fn auto_settles_run_until_the_script_has_warmed_itself() {
     let starts = fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = starts.lines().collect();
     // The `run` side's own runs, in order: five that settle, those that
-    // decide, then one round that is thrown away and three that are timed.
+    // decide where the five haven't, then one round that is thrown away and
+    // three that are timed.
     let deciding = v["programs"][0]["deciding_runs"].as_u64().unwrap() as usize;
     if NATIVE_HERE {
-        assert!((1..=100).contains(&deciding), "{deciding}: {err}");
+        assert!(deciding < 100, "not decided after {deciding}: {err}");
     } else {
         assert_eq!(deciding, 0, "{err}");
     }

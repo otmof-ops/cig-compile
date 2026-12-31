@@ -48,7 +48,7 @@ mod dense;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod held;
+pub(crate) mod held;
 pub mod interpret;
 pub mod random;
 
@@ -144,6 +144,8 @@ pub enum Callee {
     Unit(u32),
     /// The body's own keeper ([`crate::keeper`]).
     Keeper,
+    /// The body's own finder ([`crate::finder`]).
+    Finder,
 }
 
 /// How two ints are compared.
@@ -285,9 +287,19 @@ pub enum Op {
     Load16(Value, i32),
     /// Four bytes there, in an `i64` with zeros above them.
     Load32(Value, i32),
+    /// What lies at an address, eight times an `i64` and so many bytes on. Only x86-64's back
+    /// end says so, of what was a sum before (`flint::places`).
+    LoadBy(Type, Value, Value, i32),
     /// The first value is put at the address that is the second, and so many
     /// bytes on.
     Store(Value, Value, i32),
+    /// The word at an address and so many bytes on gets a constant added to it, wrapped around.
+    /// This and the next are said by x86-64's back end alone, of what was a read, a sum and a
+    /// store (`flint::counts`).
+    AddTo(Value, i32, i64),
+    /// The same, and whether it holds of what lies there then and zero: an `i8`. Only of
+    /// whether they are equal, or not.
+    AddToCmp(IntCC, Value, i32, i64),
     /// The word of a slot that starts so many bytes on.
     SlotLoad(Slot, i32),
     /// The `i64` is put there.
@@ -377,13 +389,16 @@ macro_rules! each_use {
                 | Op::Load(_, x, _)
                 | Op::Load16(x, _)
                 | Op::Load32(x, _)
+                | Op::AddTo(x, ..)
+                | Op::AddToCmp(_, x, ..)
                 | Op::SlotStore(x, ..) => used(x),
                 Op::IntOp(_, x, y)
                 | Op::Checked(_, x, y)
                 | Op::FloatOp(_, x, y)
                 | Op::IntCmp(_, x, y)
                 | Op::FloatCmp(_, x, y)
-                | Op::Store(x, y, _) => {
+                | Op::Store(x, y, _)
+                | Op::LoadBy(_, x, y, _) => {
                     used(x);
                     used(y);
                 }
@@ -420,7 +435,12 @@ impl Step {
             Step::Read(_) => true,
             Step::Op(op) => !matches!(
                 op,
-                Op::Store(..) | Op::SlotStore(..) | Op::Call(..) | Op::CallAt(..)
+                Op::Store(..)
+                    | Op::AddTo(..)
+                    | Op::AddToCmp(..)
+                    | Op::SlotStore(..)
+                    | Op::Call(..)
+                    | Op::CallAt(..)
             ),
             _ => false,
         }
@@ -546,6 +566,61 @@ impl Function {
         self.steps[number].0 = step;
     }
 
+    /// The step with a number, to change what it uses.
+    pub(crate) fn step_mut(&mut self, number: usize) -> &mut Step {
+        &mut self.steps[number].0
+    }
+
+    /// The step with that number is taken in hand. Whoever does so puts one there again.
+    pub(crate) fn take_step(&mut self, number: usize) -> Step {
+        std::mem::replace(&mut self.steps[number].0, Step::To(Block(0)))
+    }
+
+    /// The steps with the numbers in `gone` go, and those of `more` are put in, each in front of
+    /// the one whose number it has. A block may be among them, with its steps behind it. The
+    /// steps are numbered anew by this.
+    pub(crate) fn edit(&mut self, mut gone: Vec<usize>, mut more: Vec<(usize, Said)>) {
+        gone.sort_unstable();
+        gone.dedup();
+        more.sort_by_key(|(at, _)| *at);
+        let room = self.steps.len() + more.len() - gone.len();
+        let old = std::mem::replace(&mut self.steps, Vec::with_capacity(room));
+        let (mut old, mut at) = (old.into_iter(), 0);
+        let (mut gone, mut more) = (gone.into_iter().peekable(), more.into_iter().peekable());
+        // From one change to the next all go over as they are.
+        loop {
+            let next = match (more.peek(), gone.peek()) {
+                (Some((to, _)), Some(out)) => *to.min(out),
+                (Some((to, _)), None) => *to,
+                (None, Some(out)) => *out,
+                (None, None) => break,
+            };
+            self.steps.extend(old.by_ref().take(next - at));
+            at = next;
+            while let Some((_, said)) = more.next_if(|(to, _)| *to == at) {
+                self.steps.push(said);
+            }
+            if gone.next_if_eq(&at).is_some() {
+                old.next();
+                at += 1;
+            }
+        }
+        self.steps.extend(old);
+        self.blocks.iter_mut().for_each(|block| block.steps = 0..0);
+        let mut filling = None;
+        for (at, (step, _)) in self.steps.iter().enumerate() {
+            match step {
+                Step::To(block) => filling = Some((block.index(), at + 1)),
+                Step::End(_) => {
+                    if let Some((block, from)) = filling.take() {
+                        self.blocks[block].steps = from..at + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// One block more, which nothing fills yet.
     pub(crate) fn add_block(&mut self, cold: bool) -> Block {
         self.blocks.push(Filled {
@@ -582,6 +657,8 @@ impl Function {
     pub(crate) fn fill_anew(&mut self, blocks: Vec<(Block, Vec<Said>)>) {
         let takes = |(step, _): &Said| matches!(step, Step::Params(_) | Step::Param(..));
         self.steps.retain(takes);
+        let room = blocks.iter().map(|(_, steps)| steps.len() + 1).sum();
+        self.steps.reserve_exact(room);
         self.blocks.iter_mut().for_each(|block| block.steps = 0..0);
         for (block, steps) in blocks {
             self.steps.push((Step::To(block), 0..0));
@@ -609,6 +686,11 @@ impl Function {
     /// Whether a block is hardly ever run.
     pub fn is_cold(&self, block: Block) -> bool {
         self.blocks[block.index()].cold
+    }
+
+    /// The block is hardly ever run from here on.
+    pub(crate) fn make_cold(&mut self, block: Block) {
+        self.blocks[block.index()].cold = true;
     }
 
     /// Whether a block lies behind the other code that runs.
@@ -701,9 +783,18 @@ impl Builder {
         self.f
     }
 
+    /// There will be about so many steps. Room that nobody comes to costs nothing.
+    pub fn expects(&mut self, steps: usize) {
+        self.f.steps.reserve(steps);
+        self.f.values.reserve(steps);
+    }
+
     fn say(&mut self, step: Step, makes: &[Type]) -> u32 {
         let first = self.f.values.len() as u32;
-        self.f.values.extend(makes);
+        // Most make one or none, for which a copy of a slice is much.
+        for ty in makes {
+            self.f.values.push(*ty);
+        }
         let makes = first..self.f.values.len() as u32;
         self.f.steps.push((step, makes));
         first

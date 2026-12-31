@@ -59,7 +59,18 @@ impl Walk<'_> {
         // What nobody has looked at yet lies in the frame, and some of it is a constant that
         // the bytecode loaded in front of the loop.
         let unseen = |way: &&Way| way.picture.regs.iter().any(|reg| reg.what == What::Unseen);
-        let loaded = match turns && own.iter().any(unseen) {
+        // Between two calls of a builtin's no body leaves. So nothing is guessed there: the head
+        // has what the way into the loop is sure of, and the end of a turn asks for that while it
+        // still can ([`Walk::asks_for_the_head`]).
+        let is_sealed = self.g.is_sealed(pc);
+        // Nor may the end of a turn have to leave there to let go of what lies in a place that nobody
+        // reads. That nothing does is a guess, and the walk before this one has seen whether it's
+        // right ([`Walk::fit`]).
+        let was_left = |r: u32| match self.g.seen {
+            Some(seen) => seen.left.contains(&(pc, r)),
+            None => true,
+        };
+        let loaded = match turns && !is_sealed && own.iter().any(unseen) {
             true => self.loaded_before(pc),
             false => loaded::Known::new(),
         };
@@ -75,8 +86,11 @@ impl Walk<'_> {
         // to put it there, and nothing that is read was lent it. Then the head has it for empty,
         // if no turn is known to leave anything there, and no turn has to ask.
         //
-        // The general version of a loop has none: no walk before this one has seen its turns.
-        let seen = self.g.seen.filter(|_| turns && !self.is_general);
+        // The general version of a loop has none: no walk before this one has seen its turns. And
+        // there's none where nobody can leave: who empties a place may be the last holder of
+        // something else.
+        let seen = self.g.seen;
+        let seen = seen.filter(|_| turns && !self.is_general && !is_sealed);
         let seen = seen.map(|seen| &seen.left);
         let can_be_empty = |w: &Self, r: u32, read: Option<Reg>| {
             let is_needed = |way: &Way| {
@@ -87,6 +101,7 @@ impl Walk<'_> {
             seen.is_some_and(|seen| !seen.contains(&(pc, r))) && !ways.iter().any(is_needed)
         };
         let mut empty: BTreeSet<u32> = BTreeSet::new();
+        let counts = turns.then(|| self.counted_by(pc)).flatten();
         for r in 0..self.picture.regs.len() as u32 {
             if self.is_shared(r) {
                 regs.push((Reg::found(Kinds::ANY), Kept::Frame));
@@ -116,6 +131,7 @@ impl Walk<'_> {
                     continue;
                 }
                 let later = is_written && (written == Kinds::default() || may_own(written));
+                let later = later || is_sealed && was_left(r);
                 if owns || later {
                     left.push((r, later, is_written));
                 }
@@ -142,7 +158,7 @@ impl Walk<'_> {
                 (first.what, Kept::Same)
             } else if steady
                 && first.what == What::Unseen
-                && (!turns || tag_of(likely).is_none() || !looked_at)
+                && (!turns || is_sealed || tag_of(likely).is_none() || !looked_at)
             {
                 (What::Unseen, Kept::Frame)
             } else {
@@ -161,6 +177,7 @@ impl Walk<'_> {
                 let two = turns && first.what.tag().is_some() && is_number(kinds(first));
                 let tag = match steady {
                     true if two && ways.iter().any(brings_another) => None,
+                    true if is_sealed => first.what.tag(),
                     true => first.what.tag().or(tag_of(likely)),
                     false if turns => tag_of(likely),
                     false => {
@@ -170,11 +187,24 @@ impl Walk<'_> {
                     }
                 };
                 // Two that nobody has looked at may be anything.
-                let seen = steady && first.what != What::Unseen;
+                let seen = steady && first.what != What::Unseen && !is_sealed;
                 let shared = same.iter().find(|(what, ..)| seen && *what == first.what);
                 let shared = shared.map(|(_, is, kept)| (*is, *kept));
-                let has = || self.has_variables(first.what).filter(|_| steady);
+                let has = || {
+                    self.has_variables(first.what)
+                        .filter(|_| steady && !is_sealed)
+                };
                 let shared = shared.or_else(|| has().map(|kept| (first.what, kept)));
+                // A loop's variable is its index where a turn begins, and nobody writes it.
+                let index: Option<&(Reg, Kept)> = counts.and_then(|a| match r == a + 3 {
+                    true => regs.get(a as usize),
+                    false => None,
+                });
+                let index = index.and_then(|(reg, kept)| match (reg.what, *kept) {
+                    (What::Int(_), Kept::One(_)) => Some((reg.what, *kept)),
+                    _ => None,
+                });
+                let shared = shared.or(index.filter(|_| tag == Some(value::INT)));
                 match (shared, tag) {
                     (Some((is, kept @ Kept::One(_))), Some(_)) => (is, kept),
                     (Some((_, kept @ Kept::Two(..))), None) => (What::Any(zero, zero), kept),
@@ -272,7 +302,7 @@ impl Walk<'_> {
         for (r, later, is_written) in left {
             let is_left = |way: &&Way| way.picture.regs[r as usize].is_left();
             let lends = |way: &Way| self.lends(&way.picture, pc, r, &is_plain);
-            let stays = lent || anew.contains(&r);
+            let stays = is_sealed || lent || anew.contains(&r);
             if stays || own.iter().any(is_left) || ways.iter().any(lends) {
                 if can_be_empty(self, r, None) {
                     empty.insert(r);
@@ -297,10 +327,6 @@ impl Walk<'_> {
                 };
             }
         }
-        let nest = own[0].picture.nest;
-        let same = own.iter().all(|way| way.picture.nest.is == nest.is);
-        let same = same && !(turns && nest.is.is_some_and(|n| self.is_deeper_later(pc, n)));
-        let said = own.iter().all(|way| way.picture.nest.said);
         let mut head = Head {
             block: b.create_block(),
             regs,
@@ -308,33 +334,34 @@ impl Walk<'_> {
             lists: Vec::new(),
             items: Vec::new(),
             fields: Vec::new(),
+            keys: Vec::new(),
+            placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            inside: Vec::new(),
+            stops: None,
+            most: None,
             asked: Vec::new(),
             known: Vec::new(),
             ahead: Vec::new(),
             letters: Vec::new(),
             anew,
             empty,
-            nest: match nest.is.filter(|_| same) {
-                Some(n) => Nest {
-                    is: Some(n),
-                    said: said && !turns && own.len() == ways.len(),
-                },
-                None => Nest {
-                    is: None,
-                    said: true,
-                },
-            },
             // The VM may come in further down in a loop.
             called: !turns && ways.iter().all(|way| way.picture.called),
         };
         if turns {
             self.keep_known(b, pc, &own, &writes, &mut head);
+            if let Some(a) = counts.filter(|_| !self.is_general && !is_sealed) {
+                head.most = self.stops_early(b, pc, a, &head);
+            }
         } else {
             head.letters = self.known_letters(b, ways, &head.regs);
         }
         if apart {
+            if !turns && !self.is_aside && !is_sealed {
+                self.keep_for_the_turn(b, pc, &own, &mut head);
+            }
             return head;
         }
         // Ways that parted a moment ago: what they all know is the same values.
@@ -343,10 +370,17 @@ impl Walk<'_> {
         head.lists = first.lists.clone();
         head.items = first.items.clone();
         head.fields = first.fields.clone();
+        head.keys = first.keys.clone();
         head.ups = first.ups.clone();
         head.numbers = first.numbers.clone();
+        head.inside = first.inside.clone();
+        head.stops = first.most.clone();
         for way in &own[1..] {
             let other = &way.picture;
+            head.inside.retain(|is| other.inside.contains(is));
+            head.stops = head
+                .stops
+                .filter(|least| other.most.as_ref() == Some(least));
             head.numbers.retain(|tag| other.numbers.contains(tag));
             head.ups.retain_mut(|up| {
                 let is = |x: &&Up| (x.up, x.at) == (up.up, up.at);
@@ -365,6 +399,7 @@ impl Walk<'_> {
                     return false;
                 };
                 map.like = map.like.filter(|_| same.like == map.like);
+                map.keys = map.keys.filter(|_| same.keys == map.keys);
                 true
             });
             head.lists.retain(|list| other.lists.contains(list));
@@ -387,8 +422,404 @@ impl Walk<'_> {
                 field.or_none |= same.or_none;
                 true
             });
+            head.keys.retain_mut(|known| {
+                let is = |x: &&Keyed| (x.block, x.key, x.at) == (known.block, known.key, known.at);
+                let Some(same) = other.keys.iter().find(is) else {
+                    return false;
+                };
+                known.holds = self.by_both(known.holds, same.holds);
+                known.is_there &= same.is_there;
+                true
+            });
+        }
+        if !is_sealed {
+            head.placed = self.placed_by_each(b, pc, &own, &head);
+        }
+        if !self.is_aside && !is_sealed {
+            self.each_knows_its_own(b, pc, &own, &mut head);
+            self.keep_for_the_turn(b, pc, &own, &mut head);
         }
         head
+    }
+
+    /// The loop whose turn ends here: from `pc` on nothing but steps that run nobody lead to it.
+    fn ends_a_turn(&self, pc: u32) -> Option<u32> {
+        let mut at = pc;
+        loop {
+            let d = self.g.code.get(at as usize).copied().flatten()?;
+            let goes = self.g.flow.succs.get(&d.pc)?;
+            let is_head = |to: &&u32| **to <= d.pc && self.g.flow.loop_heads.contains(to);
+            if let Some(head) = goes.iter().find(is_head) {
+                return Some(*head);
+            }
+            let is_quiet = self.g.flow.is_nothing(&d) || !may_run_others(self.g.f, &d);
+            if !is_quiet || goes[..] != [d.pc + d.width] {
+                return None;
+            }
+            at = d.pc + d.width;
+        }
+    }
+
+    /// Ways come together at the end of a turn, and some of them have run somebody: those have to
+    /// say anew what the loop's head knows of its maps and lists. They do so before they come
+    /// together, if one way knows it still. So a turn that ran nobody asks for nothing.
+    ///
+    /// All of it has variables of its own here. The head's are what the turn began with, and a value
+    /// that was read from one of them is taken to be there still.
+    fn keep_for_the_turn(&self, b: &mut Builder, pc: u32, own: &[&Way], head: &mut Head) {
+        let turn = self.ends_a_turn(pc);
+        let Some(want) = turn.and_then(|turn| self.heads.get(&turn)) else {
+            return;
+        };
+        // The map or the list in a register: the one of each way, and the one that all have.
+        let its = |way: &Way, r: u32| way.picture.regs[r as usize].what.at();
+        let one = |r: u32| {
+            let what = own[0].picture.regs[r as usize].what;
+            let same = |way: &&Way| way.picture.regs[r as usize].what == what;
+            what.at().filter(|_| own.iter().all(same))
+        };
+        // Where an error is caught the registers are whatever lies in their places, and a head that
+        // was made of such a way doesn't say that this one has a map or a list.
+        let is_one = |head: &Head, r: u32, is: u8| matches!(head.regs[r as usize].0.what, What::Block(tag, _) if tag == is);
+        for asked in &want.asked {
+            let r = asked.r;
+            if !is_one(head, r, asked.is) {
+                continue;
+            }
+            let map = |at: Option<Value>, maps: &[Map]| {
+                let is = |map: &Map| Some(map.block) == at && map.like == asked.like;
+                maps.iter().any(is)
+            };
+            let list =
+                |at: Option<Value>, lists: &[List]| lists.iter().any(|list| Some(list.block) == at);
+            let is_a_map = asked.is == value::MAP;
+            let by_one = own.iter().any(|way| match is_a_map {
+                true => map(its(way, r), &way.picture.maps),
+                false => list(its(way, r), &way.picture.lists),
+            });
+            let by_all = match is_a_map {
+                true => map(one(r), &head.maps),
+                false => list(one(r), &head.lists),
+            };
+            if by_one && !by_all && !head.asked.iter().any(|other| other.r == r) {
+                head.maps.retain(|map| Some(map.block) != one(r));
+                let other = match is_a_map {
+                    true => types::I32,
+                    false => types::I64,
+                };
+                head.asked.push(Asked {
+                    first: b.declare_var(ADDRESS),
+                    other: b.declare_var(other),
+                    ..*asked
+                });
+            }
+        }
+        for known in &want.known {
+            let Whose::Reg(r) = known.of else {
+                continue;
+            };
+            if !is_one(head, r, value::MAP) {
+                continue;
+            }
+            let has = |at: Option<Value>, fields: &[Field], lists: &[List]| {
+                let is = |x: &&Field| (Some(x.block), x.name) == (at, known.name);
+                let Some(field) = fields.iter().find(is) else {
+                    return false;
+                };
+                let what = field.holds.what();
+                let is_there = known.value.is_none() || what.is_some();
+                let list = what.and_then(|what| what.at());
+                let has_list = || lists.iter().any(|x| Some(x.block) == list);
+                is_there && (known.into.is_none() || has_list())
+            };
+            let by_one = |way: &&Way| has(its(way, r), &way.picture.fields, &way.picture.lists);
+            let by_all = has(one(r), &head.fields, &head.lists);
+            let again = |other: &Known| (other.of, other.name) == (known.of, known.name);
+            if own.iter().any(by_one) && !by_all && !head.known.iter().any(again) {
+                let is = |x: &Field| (Some(x.block), x.name) == (one(r), known.name);
+                head.fields.retain(|x| !is(x));
+                let tag = known.holds.tag().unwrap_or(value::INT);
+                let list = known.into.is_some();
+                head.known.push(Known {
+                    at: b.declare_var(ADDRESS),
+                    value: known.value.map(|_| b.declare_var(type_of(tag))),
+                    into: list.then(|| (b.declare_var(ADDRESS), b.declare_var(types::I64))),
+                    ..*known
+                });
+            }
+        }
+        // Where the loop stops has to do with how long the lists are by now.
+        let Some(most) = &want.most else {
+            return;
+        };
+        let (mut of, mut same) = (Vec::new(), Vec::new());
+        for whose in &most.of {
+            let (r, field) = match *whose {
+                Whose::Reg(r) => (r, None),
+                Whose::Field(n) => match want.known[n].of {
+                    Whose::Reg(r) => (r, Some(want.known[n].name)),
+                    _ => return,
+                },
+                Whose::Item(_) => return,
+            };
+            let anew = match field {
+                None => {
+                    let is = |asked: &Asked| (asked.r, asked.is) == (r, value::LIST);
+                    head.asked.iter().any(is).then_some(Whose::Reg(r))
+                }
+                Some(name) => {
+                    let is = |x: &Known| (x.of, x.name) == (Whose::Reg(r), name);
+                    let n = head.known.iter().position(|x| is(x) && x.into.is_some());
+                    n.map(Whose::Field)
+                }
+            };
+            if let Some(whose) = anew {
+                of.push(whose);
+                continue;
+            }
+            let at = match field {
+                None => one(r),
+                Some(name) => {
+                    let is = |x: &&Field| (Some(x.block), x.name) == (one(r), name);
+                    let field = head.fields.iter().find(is);
+                    let what = field.and_then(|field| field.holds.what());
+                    what.and_then(|what| what.at())
+                }
+            };
+            let Some(list) = head.lists.iter().find(|list| Some(list.block) == at) else {
+                return;
+            };
+            same.push(list.len);
+        }
+        if !of.is_empty() {
+            head.stops = None;
+            head.most = Some(Most {
+                pc: most.pc,
+                a: most.a,
+                var: b.declare_var(types::I64),
+                of,
+                same,
+                begins: false,
+            });
+        }
+    }
+
+    /// What is read right behind `pc` of an item or of a map, where the ways here know it, each of
+    /// its own: by another index, or in another map.
+    ///
+    /// `if heap[child + 1].n < heap[child].n { child += 1 }` is such a place. What comes next
+    /// looks at `heap[child]`, and either way has. One way may not have, and looks at its end:
+    /// that is no more code than looking here, and it's looked at for certain.
+    fn each_knows_its_own(&self, b: &mut Builder, pc: u32, own: &[&Way], head: &mut Head) {
+        let mut written: BTreeSet<u32> = BTreeSet::new();
+        // The registers that got an item since `pc` which the head knows, by its number.
+        let mut items: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            let mut item = None;
+            match d.op {
+                Op::GETINDEX if !written.contains(&d.b_u) && !written.contains(&d.c) => {
+                    item = self.an_item_of_each(b, &d, own, head);
+                }
+                Op::GETFIELD if !written.contains(&d.b_u) => {
+                    self.a_field_of_each(b, &d, Whose::Reg(d.b_u), own, head);
+                }
+                Op::GETFIELD => {
+                    if let Some(n) = items.get(&d.b_u) {
+                        self.a_field_of_each(b, &d, Whose::Item(*n), own, head);
+                    }
+                }
+                Op::SETINDEX | Op::SETFIELD => return,
+                _ if !self.g.flow.is_nothing(&d) && may_run_others(self.g.f, &d) => return,
+                _ => {}
+            }
+            let its = typed::writes(&d);
+            if its.above.is_some() {
+                return;
+            }
+            for (r, _) in its.regs {
+                written.insert(r);
+                items.remove(&r);
+            }
+            items.extend(item.map(|n| (d.a, n)));
+            let goes = self.g.flow.succs.get(&d.pc);
+            if goes.is_none_or(|to| to[..] != [d.pc + d.width]) {
+                return;
+            }
+            at = d.pc + d.width;
+        }
+    }
+
+    /// `d` reads an item where ways have come together: whether the head knows it from them, and
+    /// by which number.
+    fn an_item_of_each(
+        &self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        own: &[&Way],
+        head: &mut Head,
+    ) -> Option<usize> {
+        let (list, index) = (d.b_u, d.c);
+        let again = |ahead: &Ahead| (ahead.list, ahead.index) == (list, index);
+        if let Some(n) = head.ahead.iter().position(again) {
+            return Some(n);
+        }
+        let can_ask = |way: &&Way| {
+            let regs = &way.picture.regs;
+            let is_a_list = regs[list as usize].what.tag() == Some(value::LIST);
+            is_a_list && regs[index as usize].what.tag() == Some(value::INT)
+        };
+        if !own.iter().all(can_ask) {
+            return None;
+        }
+        let its = |way: &&Way| self.item_in(&way.picture, list, index);
+        let all: Vec<Option<Item>> = own.iter().map(its).collect();
+        let whats: Vec<Option<What>> = (all.iter())
+            .map(|item| item.and_then(|item| item.holds.what()))
+            .collect();
+        let known = |item: &Option<Item>| item.map(|item| (item.block, item.index));
+        let is_one = all.iter().all(|item| known(item) == known(&all[0]));
+        let kinds = self.g.leaves(d.pc);
+        let expected = match self.is_looked_into(d) {
+            true => tag_but_null(kinds),
+            false => tag_of(kinds),
+        };
+        let tag = same_tag(&whats, expected)?;
+        if is_one {
+            return None;
+        }
+        let mut var = |of: Type| b.declare_var(of);
+        let kept = match tag {
+            Some(tag) => Kept::One(var(type_of(tag))),
+            None => Kept::Two(var(types::I8), var(types::I64)),
+        };
+        // A list that all of them have looked into, or all that have the item.
+        let is_known = |(way, what): (&&Way, &Option<What>)| {
+            let mut lists = way.picture.lists.iter();
+            what.is_none_or(|what| lists.any(|list| what.at() == Some(list.block)))
+        };
+        let is_a_list = tag == Some(value::LIST) && own.iter().zip(&whats).all(is_known);
+        head.ahead.push(Ahead {
+            list,
+            index,
+            likely: tag.map_or(Kinds::ANY, kinds_with),
+            at: var(ADDRESS),
+            kept,
+            into: is_a_list.then(|| (var(ADDRESS), var(types::I64))),
+            like: None,
+            or_second: !self.is_sure(d.pc),
+        });
+        Some(head.ahead.len() - 1)
+    }
+
+    /// Whether a field or an item of what `d` reads is read right behind it, which is an error if
+    /// that is null.
+    fn is_looked_into(&self, d: &DecodedInstr) -> bool {
+        let mut at = d.pc + d.width;
+        while let Some(next) = self.g.code.get(at as usize).copied().flatten() {
+            if !matches!(next.op, Op::NOP | Op::STEPS) {
+                let is_in = matches!(next.op, Op::GETFIELD | Op::GETINDEX) && next.b_u == d.a;
+                return is_in && !self.is_safe(&next);
+            }
+            at = next.pc + next.width;
+        }
+        false
+    }
+
+    /// `d` reads a field of a map where ways have come together: if they know the literal that
+    /// it goes by, and what the field holds, the head does.
+    fn a_field_of_each(
+        &self,
+        b: &mut Builder,
+        d: &DecodedInstr,
+        of: Whose,
+        own: &[&Way],
+        head: &mut Head,
+    ) {
+        let name = self.name(d.c);
+        let own_pc = (self.g.function_at(d.pc), self.g.at(d.pc).pc);
+        let Some(like) = self.g.reach.record(own_pc.0, own_pc.1) else {
+            return;
+        };
+        let again = |known: &Known| (known.of, known.name) == (of, name);
+        if !self.shapes.contains_key(&like) || head.known.iter().any(again) {
+            return;
+        }
+        // The map that each has there: of an item, where it knows that.
+        let maps: Vec<Option<What>> = (own.iter())
+            .map(|way| self.brought(&way.picture, head, of))
+            .collect();
+        let is_a_map = |what: &What| what.tag() == Some(value::MAP);
+        let has_all = match of {
+            Whose::Reg(_) => !maps.contains(&None),
+            Whose::Item(n) => tag_of(head.ahead[n].likely) == Some(value::MAP),
+            Whose::Field(_) => false,
+        };
+        if !has_all || !maps.iter().flatten().all(is_a_map) {
+            return;
+        }
+        let what = |(way, map): (&&Way, &Option<What>)| {
+            let map = (*map)?;
+            if like_in(&way.picture, map) != Some(like) {
+                return None;
+            }
+            let is = |x: &&Field| Some(x.block) == map.at() && x.name == name && !x.or_nowhere;
+            way.picture.fields.iter().find(is)?.holds.what()
+        };
+        let whats: Vec<Option<What>> = own.iter().zip(&maps).map(what).collect();
+        let is_one = maps.iter().all(|what| *what == maps[0]);
+        let Some(Some(tag)) = same_tag(&whats, tag_of(self.g.leaves(d.pc))) else {
+            return;
+        };
+        if is_one && whats.iter().all(|what| *what == whats[0]) {
+            return;
+        }
+        match of {
+            Whose::Item(n) => head.ahead[n].like = Some(like),
+            Whose::Reg(r) if head.asked.iter().any(|asked| asked.r == r) => {}
+            Whose::Reg(r) => head.asked.push(Asked {
+                r,
+                is: value::MAP,
+                like: Some(like),
+                first: b.declare_var(ADDRESS),
+                other: b.declare_var(types::I32),
+            }),
+            Whose::Field(_) => return,
+        }
+        head.known.push(Known {
+            of,
+            name,
+            at: b.declare_var(ADDRESS),
+            or_nowhere: false,
+            or_none: false,
+            holds: Holds::This(What::of(tag, crate::ir::value(0))),
+            value: Some(b.declare_var(type_of(tag))),
+            into: None,
+        });
+    }
+
+    /// The item that the list in one register has at the index in another, where it is known.
+    fn item_in(&self, picture: &Picture, list: u32, index: u32) -> Option<Item> {
+        let regs = &picture.regs;
+        let (What::Block(value::LIST, block), What::Int(index)) =
+            (regs[list as usize].what, regs[index as usize].what)
+        else {
+            return None;
+        };
+        let is = |item: &&Item| item.block == block && self.is_same(item.index, index);
+        picture.items.iter().find(is).copied()
+    }
+
+    /// What `picture` has for a map that `head` knows a field of.
+    fn brought(&self, picture: &Picture, head: &Head, of: Whose) -> Option<What> {
+        match of {
+            Whose::Reg(r) => Some(picture.regs[r as usize].what),
+            Whose::Item(n) => {
+                let ahead = head.ahead.get(n)?;
+                self.item_in(picture, ahead.list, ahead.index)?.holds.what()
+            }
+            Whose::Field(_) => None,
+        }
     }
 
     /// Which registers have their own places for holders in a head that is made of `regs`,
@@ -487,7 +918,7 @@ impl Walk<'_> {
     /// same value, and only one way asked for its kind, it is the value as it was before
     /// anybody asked: without it the next one to read the field would need the place where
     /// it lies, and not every map says that.
-    fn by_both(&self, one: Holds, other: Holds) -> Holds {
+    pub(super) fn by_both(&self, one: Holds, other: Holds) -> Holds {
         let unasked = |holds: Holds| match holds {
             Holds::This(what) => {
                 let was = payload(what).and_then(|v| self.unasked.get(&v.index()));
@@ -503,18 +934,6 @@ impl Walk<'_> {
         }
         let tag = one.tag().filter(|tag| other.tag() == Some(*tag));
         tag.map_or(Holds::Nobody, Holds::One)
-    }
-
-    /// Whether a way back to the loop at `pc` comes from another depth of loops than
-    /// `n`, which the ways into it bring: where the loop itself says how deep it is.
-    fn is_deeper_later(&self, pc: u32, n: u32) -> bool {
-        let mut is = n;
-        self.turn(pc).any(|d| {
-            if d.op == Op::STEPS && self.g.at(d.pc).within == 0 {
-                is = d.a;
-            }
-            flow::target_of(d) == Some(pc) && is != n
-        })
     }
 
     /// What is known of the lists and maps that registers hold all through the
@@ -535,15 +954,29 @@ impl Walk<'_> {
             let is = self.starts(pc, r);
             is != Kinds::ANY && is.may_be(Kinds::MAP)
         };
+        let part = |d: &DecodedInstr| self.g.one.and_then(|one| one.part(d.pc));
         let runs = |d: &DecodedInstr| {
+            // The list that a walk makes is nobody's yet, and each turn knows it.
+            if part(d).is_some() {
+                return false;
+            }
             let of = length_of(self.g.f, d);
-            let is_somebody = !self.g.flow.is_nothing(d) && may_run_others(self.g.f, d);
+            let is_nobody = self.g.flow.is_nothing(d) || crate::alone::is_quiet(self.g.f, d);
+            let is_somebody = !is_nobody && may_run_others(self.g.f, d);
             let is_somebody = is_somebody && !self.is_seldom(d.pc);
             is_somebody && of.is_none_or(|r| of_a_map(r, d.pc))
         };
-        if self.turn(pc).any(runs) {
+        let mut calls = self.turn(pc).filter(|d| runs(d)).peekable();
+        let is_now_and_then = calls.peek().is_some();
+        if calls.any(|d| self.is_in_every_turn(pc, d.pc)) {
             return;
         }
+        // A turn that runs somebody says anew what is known, all of it. So there it's only what
+        // every turn looks into.
+        let straight = match is_now_and_then {
+            true => self.straight_on(pc),
+            false => u32::MAX,
+        };
         // The fields that the loop has something to do with, and the ones it
         // writes; and the registers whose list or map it looks into.
         let mut used: BTreeSet<u32> = BTreeSet::new();
@@ -554,23 +987,22 @@ impl Walk<'_> {
                 Op::SETFIELD => {
                     stored.insert(self.name(d.b_u));
                     used.insert(self.name(d.b_u));
-                    into.insert(d.a);
                 }
                 Op::GETFIELD => {
                     used.insert(self.name(d.c));
-                    into.insert(d.b_u);
-                }
-                Op::GETINDEX => {
-                    into.insert(d.b_u);
-                }
-                Op::ITERNEXT => {
-                    into.insert(d.a + 1);
-                }
-                Op::SETINDEX => {
-                    into.insert(d.a);
                 }
                 _ => {}
             }
+            let of = match (part(d), d.op) {
+                // Nothing in a walk writes to the list it is over.
+                (Some(Part::Next { .. }), _) => Some(d.a + 1),
+                (Some(Part::Gives { .. }), _) => Some(d.a),
+                (_, Op::ITERNEXT) => Some(d.a + 1),
+                (_, Op::GETFIELD | Op::GETINDEX) => Some(self.copied_from(pc, writes, d.b_u)),
+                (_, Op::SETFIELD | Op::SETINDEX) => Some(self.copied_from(pc, writes, d.a)),
+                _ => None,
+            };
+            into.extend(of.filter(|_| d.pc < straight));
         }
         for r in into {
             let what = own[0].picture.regs[r as usize].what;
@@ -598,11 +1030,11 @@ impl Walk<'_> {
             // One that the loop may give a key it hasn't got has another shape in the turns
             // behind that. The head would wait for the literal's in each of them, and the
             // body would leave there. So nothing more is known of it than where its values
-            // lie, which every way back says anew.
-            let grows = like.is_some_and(|at| self.may_grow(pc, at));
+            // lie, which every way back says anew. Nor is more where nobody can leave.
+            let grows = self.g.is_sealed(pc) || like.is_some_and(|at| self.may_grow(pc, at));
             let (first, other) = match is {
                 value::LIST => self.variables_of_a_list(b, own, what),
-                _ => (b.declare_var(ADDRESS), b.declare_var(types::I64)),
+                _ => (b.declare_var(ADDRESS), b.declare_var(types::I32)),
             };
             head.asked.push(Asked {
                 r,
@@ -650,17 +1082,150 @@ impl Walk<'_> {
                     _ => None,
                 };
                 head.known.push(Known {
-                    r,
+                    of: Whose::Reg(r),
                     name: field.name,
                     at: b.declare_var(ADDRESS),
                     or_nowhere,
                     or_none,
                     holds,
                     value,
+                    into: None,
                 });
             }
         }
-        self.read_ahead(b, pc, writes, head);
+        if !self.g.is_sealed(pc) {
+            self.read_ahead(b, pc, writes, head);
+            self.fields_ahead(b, pc, writes, &stored, head);
+        }
+    }
+
+    /// The register that `r` is a copy of all through the loop at `pc`, which `writes` those: a
+    /// function that is called in place has its arguments in registers of its own. It's `r` where
+    /// it's no copy, or one of another in some turns.
+    fn copied_from(&self, pc: u32, writes: &BTreeMap<u32, Kinds>, r: u32) -> u32 {
+        if !writes.contains_key(&r) {
+            return r;
+        }
+        let write = |d: &&DecodedInstr| typed::writes(d).regs.iter().any(|(of, _)| *of == r);
+        let mut from = None;
+        for d in self.turn(pc).filter(write) {
+            if d.op != Op::MOV || writes.contains_key(&d.b_u) || from.is_some_and(|x| x != d.b_u) {
+                return r;
+            }
+            from = Some(d.b_u);
+        }
+        from.unwrap_or(r)
+    }
+
+    /// Where the code that is run without a question from `pc` on ends.
+    fn straight_on(&self, pc: u32) -> u32 {
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            at = d.pc + d.width;
+            let goes = self.g.flow.succs.get(&d.pc);
+            if goes.is_none_or(|to| to[..] != [at]) {
+                break;
+            }
+        }
+        at
+    }
+
+    /// Whether no turn of the loop at `head` goes past the instruction at `pc`.
+    fn is_in_every_turn(&self, head: u32, pc: u32) -> bool {
+        let own = head..self.loop_end(head);
+        let (mut seen, mut open) = (BTreeSet::from([pc]), vec![head]);
+        while let Some(at) = open.pop() {
+            if at == pc || !seen.insert(at) {
+                continue;
+            }
+            for to in self.g.flow.succs.get(&at).into_iter().flatten() {
+                if *to == head {
+                    return false;
+                }
+                if own.contains(to) {
+                    open.push(*to);
+                }
+            }
+        }
+        true
+    }
+
+    /// The fields that every turn of the loop at `pc` reads, of maps that the head knows, where
+    /// the loop writes none of that name. A list that lies in one is looked into there as well.
+    ///
+    /// Whoever comes back from a call that may have written it reads it again.
+    fn fields_ahead(
+        &self,
+        b: &mut Builder,
+        pc: u32,
+        writes: &BTreeMap<u32, Kinds>,
+        stored: &BTreeSet<u32>,
+        head: &mut Head,
+    ) {
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            if d.op == Op::GETFIELD {
+                let of = self.copied_from(pc, writes, d.b_u);
+                self.a_field_ahead(b, pc, (&d, of), stored, head);
+            }
+            let goes = self.g.flow.succs.get(&d.pc);
+            if goes.is_none_or(|to| to[..] != [d.pc + d.width]) {
+                return;
+            }
+            at = d.pc + d.width;
+        }
+    }
+
+    fn a_field_ahead(
+        &self,
+        b: &mut Builder,
+        pc: u32,
+        (d, r): (&DecodedInstr, u32),
+        stored: &BTreeSet<u32>,
+        head: &mut Head,
+    ) {
+        let (of, name) = (Whose::Reg(r), self.name(d.c));
+        let by = (self.g.function_at(d.pc), self.g.at(d.pc).pc);
+        let Some(like) = self.g.reach.record(by.0, by.1) else {
+            return;
+        };
+        if stored.contains(&name) || !self.shapes.contains_key(&like) || self.may_grow(pc, like) {
+            return;
+        }
+        // One that is null where a list or a map is looked into is an error in the first turn.
+        let kinds = self.g.leaves(d.pc);
+        let tag = match self.is_looked_into(d) {
+            true => tag_but_null(kinds),
+            false => tag_of(kinds),
+        };
+        let Some(tag) = tag.filter(|tag| *tag != value::NULL) else {
+            return;
+        };
+        let mut asked = head.asked.iter_mut();
+        let Some(asked) = asked.find(|asked| (asked.r, asked.is) == (r, value::MAP)) else {
+            return;
+        };
+        if asked.like.is_some_and(|other| other != like) {
+            return;
+        }
+        let into =
+            (tag == value::LIST).then(|| (b.declare_var(ADDRESS), b.declare_var(types::I64)));
+        let it = Known {
+            of,
+            name,
+            at: b.declare_var(ADDRESS),
+            or_nowhere: false,
+            or_none: false,
+            holds: Holds::This(What::of(tag, crate::ir::value(0))),
+            value: Some(b.declare_var(type_of(tag))),
+            into,
+        };
+        match head.known.iter_mut().find(|x| (x.of, x.name) == (of, name)) {
+            Some(known) if known.value.is_some() => known.into = known.into.or(into),
+            Some(known) => *known = it,
+            None => head.known.push(it),
+        }
+        asked.like = Some(like);
     }
 
     /// The items that every turn of the loop at `pc` reads, of lists that the head knows and by
@@ -698,6 +1263,8 @@ impl Walk<'_> {
                     at: var(ADDRESS),
                     kept,
                     into,
+                    like: None,
+                    or_second: false,
                 });
             }
             let goes = self.g.flow.succs.get(&d.pc);
@@ -706,6 +1273,77 @@ impl Walk<'_> {
             }
             at = d.pc + d.width;
         }
+    }
+
+    /// The lists that every turn of the loop at `pc` reads at its index, which counts up in
+    /// register `a` from an int that isn't below zero, if `head` knows how long they are all
+    /// through it. Those that only some turns read are none of them: the others go on behind
+    /// their end.
+    fn stops_early(&mut self, b: &mut Builder, pc: u32, a: u32, head: &Head) -> Option<Most> {
+        if self.loaded_before(pc).get(&a) != Some(&Loaded::Natural) {
+            return None;
+        }
+        let mut of: Vec<Whose> = Vec::new();
+        // The registers that have an item or a field which the head knows, by its number.
+        let mut items: BTreeMap<u32, Whose> = BTreeMap::new();
+        let mut written: BTreeSet<u32> = BTreeSet::new();
+        // And those that are copies of others: a function that is called in place has its
+        // arguments in registers of its own.
+        let mut copies: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            let (list, index) = match d.op {
+                Op::GETINDEX => (d.b_u, d.c),
+                Op::SETINDEX => (d.a, d.b_u),
+                _ => (u32::MAX, u32::MAX),
+            };
+            let copy = |r: u32| copies.get(&r).copied().unwrap_or(r);
+            let (list, index) = (copy(list), copy(index));
+            let is_asked = |asked: &Asked| (asked.r, asked.is) == (list, value::LIST);
+            let whose = match items.get(&list) {
+                Some(whose) => Some(*whose),
+                None => (!written.contains(&list) && head.asked.iter().any(is_asked))
+                    .then_some(Whose::Reg(list)),
+            };
+            let whose = whose.filter(|whose| index == a + 3 && !of.contains(whose));
+            of.extend(whose);
+            let known = |ahead: &Ahead| {
+                let same = d.op == Op::GETINDEX && (ahead.list, ahead.index) == (list, index);
+                same && ![list, index].iter().any(|r| written.contains(r))
+            };
+            let item = head.ahead.iter().position(known);
+            let item = item.filter(|n| head.ahead[*n].into.is_some());
+            let of_field = |known: &Known| {
+                let is = (Whose::Reg(copy(d.b_u)), self.name(d.c));
+                let same = d.op == Op::GETFIELD && (known.of, known.name) == is;
+                same && known.into.is_some()
+            };
+            let field = head.known.iter().position(of_field);
+            let from = (d.op == Op::MOV).then(|| (d.a, copy(d.b_u)));
+            let its = typed::writes(&d);
+            for (r, _) in its.regs {
+                written.insert(r);
+                items.remove(&r);
+                copies.retain(|to, from| *to != r && *from != r);
+            }
+            copies.extend(from);
+            items.extend(item.map(|n| (d.a, Whose::Item(n))));
+            items.extend(field.map(|n| (d.a, Whose::Field(n))));
+            let goes = self.g.flow.succs.get(&d.pc);
+            if its.above.is_some() || goes.is_none_or(|to| to[..] != [d.pc + d.width]) {
+                break;
+            }
+            at = d.pc + d.width;
+        }
+        let var = (!of.is_empty()).then(|| b.declare_var(types::I64));
+        var.map(|var| Most {
+            pc,
+            a,
+            var,
+            of,
+            same: Vec::new(),
+            begins: true,
+        })
     }
 
     /// The variables that say where the items of a list lie and how many there are, all through a
@@ -815,10 +1453,73 @@ impl Walk<'_> {
         }
     }
 
+    /// Register `r` has the very value `want`, which is one of the program's constants, or the
+    /// body leaves at `pc`.
+    fn is_that_one(&mut self, b: &mut Builder, pc: u32, r: u32, want: What) -> Made<()> {
+        let tag = want.tag().ok_or("ways that bring different values")?;
+        let v = self.as_one(b, pc, r, tag)?;
+        let (is, known) = match want {
+            What::Int(n) => (v, self.constants.get(&n.index()).copied()),
+            What::Bool(n) => (v, self.others.get(&n.index()).map(|bits| *bits as i64)),
+            What::Float(n) => (
+                b.ins().bitcast(types::I64, v),
+                self.others.get(&n.index()).map(|bits| *bits as i64),
+            ),
+            _ => (v, None),
+        };
+        let other = match want {
+            What::Null => None,
+            // One of the program's texts is always the same block.
+            What::Block(value::STR, text) => Some(b.ins().icmp(IntCC::NotEqual, v, text)),
+            _ => {
+                let known = known.ok_or("ways that bring different values")?;
+                Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
+            }
+        };
+        if let Some(other) = other {
+            self.leave_if(b, other, pc, true);
+        }
+        Ok(())
+    }
+
+    /// The end of a turn of a builtin's walk that comes to `head`. There nobody can leave
+    /// ([`Given::is_sealed`]), but in the function that is called he can: so what the head wants of
+    /// a register, and this way doesn't know, is asked for at `pc`, which is the function's last.
+    /// If this way knows it to be something else no run comes to its end.
+    pub(super) fn asks_for_the_head(&mut self, b: &mut Builder, pc: u32, head: &Head) -> Made<()> {
+        if b.is_cold() {
+            self.are_all(b, pc, head);
+        }
+        for (r, (want, kept)) in (0u32..).zip(&head.regs) {
+            let now = self.picture.regs[r as usize].what;
+            match (kept, want.what.tag()) {
+                (Kept::One(_), Some(tag)) => {
+                    self.as_one(b, pc, r, tag)?;
+                }
+                (Kept::Same, Some(_)) if now != want.what => {
+                    self.is_that_one(b, pc, r, want.what)?;
+                    self.is_seen_as(r, want.what);
+                }
+                _ => {}
+            }
+            if self.picture.is_over {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The end of a way to `head` at `pc`: the registers are made what its picture
     /// says, and the block is left for it. If it `turns` the way comes back to a loop.
     pub(super) fn fit(&mut self, b: &mut Builder, pc: u32, head: &Head, turns: bool) -> Made<()> {
         self.audit(b, pc);
+        // The function may say no to an item, and the next turn begins.
+        if turns && self.g.is_sealed(pc) && !self.g.is_sealed(self.here) {
+            self.asks_for_the_head(b, self.here, head)?;
+            if self.picture.is_over {
+                return Self::brings_nothing(b, head);
+            }
+        }
         // Asking for the kind of one register says it of others with the same value.
         let brought: Vec<What> = self.picture.regs.iter().map(|reg| reg.what).collect();
         if b.is_cold() {
@@ -835,33 +1536,7 @@ impl Walk<'_> {
                     }
                 }
                 Kept::Same if [now.what, brought[r as usize]].contains(&want.what) => {}
-                Kept::Same => {
-                    let tag = want.what.tag().ok_or("ways that bring different values")?;
-                    let v = self.as_one(b, pc, r, tag)?;
-                    let (is, known) = match want.what {
-                        What::Int(n) => (v, self.constants.get(&n.index()).copied()),
-                        What::Bool(n) => (v, self.others.get(&n.index()).map(|bits| *bits as i64)),
-                        What::Float(n) => (
-                            b.ins().bitcast(types::I64, v),
-                            self.others.get(&n.index()).map(|bits| *bits as i64),
-                        ),
-                        _ => (v, None),
-                    };
-                    let other = match want.what {
-                        What::Null => None,
-                        // One of the program's texts is always the same block.
-                        What::Block(value::STR, text) => {
-                            Some(b.ins().icmp(IntCC::NotEqual, v, text))
-                        }
-                        _ => {
-                            let known = known.ok_or("ways that bring different values")?;
-                            Some(b.ins().icmp_imm_s(IntCC::NotEqual, is, known))
-                        }
-                    };
-                    if let Some(other) = other {
-                        self.leave_if(b, other, pc, true);
-                    }
-                }
+                Kept::Same => self.is_that_one(b, pc, r, want.what)?,
                 Kept::One(var) => {
                     let tag = want.what.tag().ok_or("one variable for what has two")?;
                     gives.push((*var, self.as_one(b, pc, r, tag)?));
@@ -881,10 +1556,11 @@ impl Walk<'_> {
                 return Self::brings_nothing(b, head);
             }
         }
-        if !b.is_cold() {
+        if !b.is_cold() && !self.g.is_sealed(pc) {
             // What this way knows to lie where nobody reads it goes here, also where another
             // way may have left something: whoever asks that place then seldom finds any.
-            // But what a loop makes anew waits.
+            // But what a loop makes anew waits. (And between two calls of a builtin's nothing
+            // goes: that was in front of the walk.)
             let regs = (0u32..).zip(&head.regs).zip(&self.picture.regs);
             //
             // So does what waits behind a value that is read there, unless the head knows of
@@ -906,6 +1582,11 @@ impl Walk<'_> {
             };
             let (byte, _) = byte.ok_or("a character whose byte a way lost")?;
             gives.push((*var, byte));
+        }
+        for (key, var) in &head.placed {
+            let mut all = self.picture.keys.iter();
+            let known = all.find(|x| (x.block, x.key) == (key.block, key.key));
+            gives.push((*var, known.ok_or("a key whose place a way lost")?.at));
         }
         // The places that have something, and mustn't for `head`.
         let owners = |w: &Self| -> Vec<u32> {
@@ -933,7 +1614,17 @@ impl Walk<'_> {
             // One question for all.
             self.clean(b, all);
         } else {
-            self.lie_empty(b, pc, all);
+            self.lie_empty(b, pc, all.clone());
+            // Whoever lets go of the last holder of something may have to leave, if a value is lent
+            // that hangs on it. Where a builtin's walk turns nobody can. So nothing goes there then,
+            // and the next walk knows that these places have something.
+            let would_leave = |w: &Self| w.exits.iter().any(|exit| exit.pc == pc);
+            if turns && self.g.is_sealed(pc) && would_leave(self) {
+                self.seen.left.extend(all.into_iter().map(|r| (pc, r)));
+                self.broken = Some(LEFT_BEHIND.to_string());
+                Self::ends(b, self.g.at(self.here).pc);
+                return Ok(());
+            }
             // Whoever got a holder by that has one that `head` knows nothing of.
             let more = owners(self);
             if self.leaves_behind(b, pc, head, &more, turns) {
@@ -949,6 +1640,17 @@ impl Walk<'_> {
                 return Err("a list or a map that a loop lost".to_string());
             };
             let (first, other) = match tag {
+                // An analysis that is wrong may say a map on one way and a list on another.
+                // Nobody comes here then, and if anybody did: no map's word is zero, and no
+                // index is below it.
+                _ if tag != asked.is => match asked.is {
+                    value::MAP => {
+                        let none = b.ins().iconst(types::I32, 0);
+                        gives.push((asked.other, none));
+                        continue;
+                    }
+                    _ => (b.ins().iconst(ADDRESS, 0), b.ins().iconst(types::I64, 0)),
+                },
                 value::MAP => {
                     let map = match asked.like {
                         Some(at) => self.ask_record(b, pc, block, at)?,
@@ -966,7 +1668,7 @@ impl Walk<'_> {
             gives.extend([(asked.first, first), (asked.other, other)]);
         }
         for ahead in &head.ahead {
-            let item = self.item_or_leave(b, pc, ahead.list, ahead.index)?;
+            let item = self.item_in_front(b, pc, ahead)?;
             let what = match item.holds {
                 Holds::This(what) => what,
                 holds => self.read(b, pc, item.at, ahead.likely, holds),
@@ -986,6 +1688,9 @@ impl Walk<'_> {
                         }
                     };
                     gives.push((var, v.ok_or("an item of nothing")?));
+                    if let Some(at) = ahead.like {
+                        self.ask_record(b, pc, v.ok_or("an item of nothing")?, at)?;
+                    }
                     if let Some((items, len)) = ahead.into {
                         let list = self.ask_list(b, v.ok_or("an item of nothing")?);
                         gives.extend([(items, list.items), (len, list.len)]);
@@ -995,7 +1700,7 @@ impl Walk<'_> {
             }
         }
         for known in &head.known {
-            let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
+            let Some(What::Block(_, block)) = self.brought(&self.picture, head, known.of) else {
                 return Err("a map that a loop lost".to_string());
             };
             let (at, is) = match self.field_of(block, known.name) {
@@ -1043,17 +1748,50 @@ impl Walk<'_> {
                     None => b.ins().load(type_of(tag), at, PAYLOAD),
                 };
                 gives.push((var, v));
-            }
-        }
-        match head.nest.is {
-            Some(n) if self.picture.nest.is.is_some_and(|is| is != n) => {
-                return Err(format!("a way to {pc} from another loop"));
-            }
-            is => {
-                if is.is_none() || head.nest.said {
-                    self.say_nest(b);
+                if let Some((items, len)) = known.into {
+                    let list = self.ask_list(b, v);
+                    gives.extend([(items, list.items), (len, list.len)]);
                 }
             }
+        }
+        if let Some(most) = &head.most {
+            let limit = self.as_one(b, pc, most.a + 1, value::INT)?;
+            let mut lens = most.same.clone();
+            for whose in &most.of {
+                let var = match whose {
+                    Whose::Reg(r) => {
+                        let mut asked = head.asked.iter();
+                        asked.find(|asked| asked.r == *r).map(|asked| asked.other)
+                    }
+                    Whose::Item(n) => head.ahead[*n].into.map(|(_, len)| len),
+                    Whose::Field(n) => head.known[*n].into.map(|(_, len)| len),
+                };
+                let var = var.ok_or("a list that a loop lost")?;
+                let len = gives.iter().rev().find(|(to, _)| *to == var);
+                lens.push(len.ok_or("a length that a loop lost")?.1);
+            }
+            // A turn that left all of them alone has asked already ([`Op::FORLOOP`]).
+            let is_of_these = |least: &&Least| {
+                least.pc == most.pc && lens.iter().all(|len| least.lens.contains(len))
+            };
+            let in_hand = self.picture.most.as_ref().filter(is_of_these);
+            let least = match in_hand.map(|least| least.is) {
+                Some(least) => least,
+                None => {
+                    let mut least = limit;
+                    for len in lens {
+                        let less = b.ins().icmp(IntCC::SignedLessThan, len, least);
+                        least = b.ins().select(less, len, least);
+                    }
+                    if most.begins {
+                        let index = self.as_one(b, pc, most.a, value::INT)?;
+                        let over = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, index, least);
+                        self.leave_if(b, over, pc, false);
+                    }
+                    least
+                }
+            };
+            gives.push((most.var, least));
         }
         // Two registers have one variable where the ways that `head` was made of
         // brought one value for both. This way may bring two.
@@ -1103,7 +1841,12 @@ impl Walk<'_> {
             }
         }
         for asked in &head.asked {
-            all.extend([(asked.first, ADDRESS), (asked.other, types::I64)]);
+            // The word of a map's shape, or how long a list is.
+            let of = match asked.is {
+                value::MAP => types::I32,
+                _ => types::I64,
+            };
+            all.extend([(asked.first, ADDRESS), (asked.other, of)]);
         }
         for ahead in &head.ahead {
             all.push((ahead.at, ADDRESS));
@@ -1119,11 +1862,15 @@ impl Walk<'_> {
                     .flat_map(|(at, n)| [(*at, ADDRESS), (*n, types::I64)]),
             );
         }
+        all.extend(head.most.iter().map(|most| (most.var, types::I64)));
         all.extend(head.letters.iter().map(|(_, var, _)| (*var, types::I64)));
+        all.extend(head.placed.iter().map(|(_, var)| (*var, ADDRESS)));
         for known in &head.known {
             all.push((known.at, ADDRESS));
             let tag = known.holds.tag().unwrap_or(value::INT);
             all.extend(known.value.map(|var| (var, type_of(tag))));
+            let into = known.into.iter();
+            all.extend(into.flat_map(|(at, n)| [(*at, ADDRESS), (*n, types::I64)]));
         }
         for (var, of) in all {
             let nothing = match of {
@@ -1199,15 +1946,23 @@ impl Walk<'_> {
                 self.letters.insert(text.index(), (byte, *sure));
             }
         }
-        (self.picture.ahead, self.picture.nest) = (0, head.nest);
+        self.picture.ahead = 0;
         self.picture.is_over = false;
         self.picture.called = head.called;
         self.picture.maps = head.maps.clone();
         self.picture.lists = head.lists.clone();
         self.picture.items = head.items.clone();
         self.picture.fields = head.fields.clone();
+        self.picture.keys = head.keys.clone();
+        for (known, var) in &head.placed {
+            let at = value(b, *var);
+            self.picture.keys.push(Keyed { at, ..*known });
+        }
         self.picture.ups = head.ups.clone();
         self.picture.numbers = head.numbers.clone();
+        self.picture.sums.clear();
+        self.picture.inside = head.inside.clone();
+        self.picture.most = head.stops.clone();
         for asked in &head.asked {
             let What::Block(_, block) = self.picture.regs[asked.r as usize].what else {
                 continue;
@@ -1218,6 +1973,7 @@ impl Walk<'_> {
                     first: b.ins().iadd_imm_s(block, i64::from(VALUES)),
                     word: value(b, asked.other),
                     like: asked.like,
+                    keys: None,
                 }),
                 _ => self.picture.lists.push(List {
                     block,
@@ -1226,7 +1982,8 @@ impl Walk<'_> {
                 }),
             }
         }
-        for ahead in &head.ahead {
+        let mut items = vec![What::Unseen; head.ahead.len()];
+        for (n, ahead) in head.ahead.iter().enumerate() {
             let (What::Block(_, block), What::Int(index)) = (
                 self.picture.regs[ahead.list as usize].what,
                 self.picture.regs[ahead.index as usize].what,
@@ -1241,11 +1998,22 @@ impl Walk<'_> {
                 }
                 _ => continue,
             };
+            items[n] = what;
             if let (What::Block(_, block), Some((items, len))) = (what, ahead.into) {
                 self.picture.lists.push(List {
                     block,
                     items: value(b, items),
                     len: value(b, len),
+                });
+            }
+            let shape = ahead.like.and_then(|at| self.shapes.get(&at));
+            if let (What::Block(_, block), Some(shape)) = (what, shape) {
+                self.picture.maps.push(Map {
+                    block,
+                    first: b.ins().iadd_imm_s(block, i64::from(VALUES)),
+                    word: b.use_var(*shape),
+                    like: ahead.like,
+                    keys: None,
                 });
             }
             self.picture.items.push(Item {
@@ -1255,8 +2023,14 @@ impl Walk<'_> {
                 holds: Holds::This(what),
             });
         }
-        for known in &head.known {
-            let What::Block(_, block) = self.picture.regs[known.r as usize].what else {
+        let mut held = vec![What::Unseen; head.known.len()];
+        for (n, known) in head.known.iter().enumerate() {
+            let what = match known.of {
+                Whose::Reg(r) => self.picture.regs[r as usize].what,
+                Whose::Item(n) => items[n],
+                Whose::Field(_) => continue,
+            };
+            let What::Block(_, block) = what else {
                 continue;
             };
             let holds = match (known.holds, known.value) {
@@ -1267,6 +2041,16 @@ impl Walk<'_> {
                 (holds, _) => holds,
             };
             let at = value(b, known.at);
+            if let (Holds::This(what @ What::Block(_, block)), Some((items, len))) =
+                (holds, known.into)
+            {
+                held[n] = what;
+                self.picture.lists.push(List {
+                    block,
+                    items: value(b, items),
+                    len: value(b, len),
+                });
+            }
             self.picture.fields.push(Field {
                 block,
                 name: known.name,
@@ -1274,6 +2058,28 @@ impl Walk<'_> {
                 or_nowhere: known.or_nowhere,
                 or_none: known.or_none,
                 holds,
+            });
+        }
+        if let Some(most) = &head.most {
+            let list_of = |whose: &Whose| {
+                let what = match whose {
+                    Whose::Reg(r) => self.picture.regs[*r as usize].what,
+                    Whose::Item(n) => items[*n],
+                    Whose::Field(n) => held[*n],
+                };
+                let mut lists = self.picture.lists.iter();
+                lists.find(|list| what == What::Block(value::LIST, list.block))
+            };
+            let own: Option<Vec<Value>> = most.of.iter().map(|x| Some(list_of(x)?.len)).collect();
+            if let (true, What::Int(index)) = (most.begins, self.picture.regs[most.a as usize].what)
+            {
+                let all = own.iter().flatten().map(|len| (index, *len));
+                self.picture.inside.extend(all);
+            }
+            self.picture.most = own.map(|own| Least {
+                pc: most.pc,
+                is: value(b, most.var),
+                lens: [&most.same[..], &own].concat(),
             });
         }
     }
@@ -1321,6 +2127,11 @@ impl Walk<'_> {
                 all(b, what);
             }
         }
+        for known in &mut self.picture.keys {
+            if let Holds::This(what) = &mut known.holds {
+                all(b, what);
+            }
+        }
         for up in &mut self.picture.ups {
             if let Holds::This(what) = &mut up.holds {
                 all(b, what);
@@ -1356,9 +2167,31 @@ impl Walk<'_> {
                 anew(b, v);
             }
         }
+        for known in &mut self.picture.keys {
+            for v in [&mut known.block, &mut known.key, &mut known.at] {
+                anew(b, v);
+            }
+        }
         for up in &mut self.picture.ups {
             anew(b, &mut up.at);
         }
+        for (index, len) in &mut self.picture.inside {
+            anew(b, index);
+            anew(b, len);
+        }
+        if let Some(least) = &mut self.picture.most {
+            anew(b, &mut least.is);
+            least.lens.iter_mut().for_each(|len| anew(b, len));
+        }
+        // A sum that no register has would only be kept for whoever may want it again.
+        let regs = &self.picture.regs;
+        let is_there = |sum: &Sum| regs.iter().any(|reg| reg.what == What::Int(sum.is));
+        self.picture.sums.retain_mut(|sum| {
+            for v in [&mut sum.of.0, &mut sum.of.1, &mut sum.is] {
+                anew(b, v);
+            }
+            is_there(sum)
+        });
         // A character's byte is known by the number of its value, which is another one now.
         for (reg, known) in self.picture.regs.iter().zip(bytes) {
             if let (Some(text), Some((mut byte, sure))) = (payload(reg.what), known) {
