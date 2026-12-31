@@ -2509,6 +2509,10 @@ fn run_case(tools: &Tools, src: &Path, case: &Case, tally: &mut Tally) {
         });
         for (mode, build, back_end) in plain.chain(tests) {
             let stage = back_end.stage(build);
+            if is_too_large(&case.script, mode) {
+                println!("left out   {} (built at stage {stage}): it has more machine code than a program file holds, and x86-64's leg has this build", case.script);
+                continue;
+            }
             let mut c = Command::new(&tools.cc);
             env(&mut c);
             let prog_m = prog_at(&format!("c-{mode}{}", back_end.nth));
@@ -3005,6 +3009,15 @@ const NATIVE_HERE: bool = cfg!(any(
     ),
     all(target_arch = "x86_64", windows)
 ));
+
+/// A program file holds 64 MB of machine code. The largest script here has 11 of it with a body for
+/// every function, and what `every-audited` holds to the memory makes that 61 on x86-64 and more
+/// than 64 on aarch64. What the generator knows, and so what is audited, is the same for both.
+fn is_too_large(script: &str, mode: &str) -> bool {
+    cfg!(target_arch = "aarch64")
+        && mode == "every-audited"
+        && script == "tests/corpus/cig-orchestrator/orchestrate.cig"
+}
 
 /// The compiler's test builds `DIFF_BODIES` names: what
 /// `CIGCOMPILE_BODIES` is set to, and what the program is called in a

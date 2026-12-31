@@ -31,9 +31,10 @@ use crate::ir::{types, Builder, Callee, Func, Signature, ADDRESS};
 const SAID: i32 = text::SAID as i32;
 const BYTES: i32 = text::BYTES as i32;
 
-/// So many bytes are asked at once. A text's head is as long.
+/// So many bytes are asked at once. A text's head is as long, on the machines that code is made
+/// for. (The compiler itself may run on one whose addresses are shorter.)
 const AT_ONCE: i32 = 16;
-const _: () = assert!(BYTES == AT_ONCE);
+const _: () = assert!(!cfg!(target_pointer_width = "64") || BYTES == AT_ONCE);
 
 /// What the finder says where the text has no such byte, and where it's so long that the
 /// runtime is quicker, which looks at more bytes at a time.
