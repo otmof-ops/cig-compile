@@ -317,20 +317,16 @@ fn with_no_record_a_body_takes_whatever_comes() {
 /// A lean body is the smaller one, and a mark makes it what it was without all this.
 #[test]
 fn a_lean_body_is_smaller() {
-    let sites = [
-        (6, TagSet::LIST, TagSet::INT),
-        (8, TagSet::FLOAT, TagSet::FLOAT),
-    ];
-    let sites = sites.map(|(pc, left, right)| (pc, operands(left, right)));
+    let m = two_args(Op::ADD);
     let bytes = |p: &Profile| {
-        let made = bodies_from(&scale(), Rule::Loops, Arch::X86_64, Mode::Walked, Some(p));
+        let made = bodies_from(&m, Rule::Every, Arch::X86_64, Mode::Walked, Some(p));
         made.expect("bodies").code.len()
     };
-    let lean = profile_of(0, sites.to_vec());
-    let lost = marked(lean.clone(), &[], &[], 1);
-    let (lean, lost) = (bytes(&lean), bytes(&lost));
+    let lean = profile_of(0, vec![(0, operands(TagSet::INT, TagSet::INT))]);
+    let left = marked(lean.clone(), &[0], &[], 0);
+    let (lean, left) = (bytes(&lean), bytes(&left));
     assert!(
-        lean * 10 < lost * 9,
-        "{lean} bytes, and {lost} once it has lost"
+        lean * 10 < left * 9,
+        "{lean} bytes, and {left} once a guess has left there"
     );
 }

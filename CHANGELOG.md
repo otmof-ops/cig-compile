@@ -5,6 +5,13 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A loop that counts stops where its shortest list does** (otmof-ops/cig-script#388;
+  decision 0049). `for k in 0..n { total += a[i][k] * b[k][j] }` asked in each turn whether there
+  is such an item. The least of the limit and of the lists' lengths is worked out in front of the
+  loop, and the turn that has no item, if there is one, is the interpreter's. It holds where every
+  turn reads the list at the loop's index and nothing in the loop changes its length, and where
+  the loop begins with an int that's known not to be below zero: a number, another such loop's
+  index, or a sum or a product of those. Two tables that are multiplied take 0.95 of the cycles.
 - **A release of the compiler is built from a profile of its own work**
   (otmof-ops/cig-script#388; decision 0051), as cig is. It's built with counters, compiles
   every script of this repository, is built again from the counts, and has to give the same

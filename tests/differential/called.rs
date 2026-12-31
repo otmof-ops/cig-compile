@@ -125,6 +125,7 @@ const CORPUS: &[(&str, &str)] = corpus![
     "walk/a-list-from-data-with-two-holders"
     "walk/a-list-or-a-map"
     "walk/a-list-that-begins-further-on"
+    "walk/a-list-ends-before-its-loop"
     "walk/a-list-that-is-walked"
     "walk/a-loop-and-a-try-in-place"
     "walk/a-loop-that-counts"

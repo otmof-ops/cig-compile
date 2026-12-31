@@ -8,12 +8,14 @@
 //! comes of some sum, and two indexes are one now and then as well. Items and rows change places,
 //! rows get longer and shorter, and one is put for another in the loop that reads it. Of two items
 //! the smaller one is taken, by whichever index that has. A loop walks a row and writes to one, itself
-//! or by a function, and that may be its own. The numbers are of both kinds, and so are
+//! or by a function, and that may be its own. Another one counts, and reads one row or two by that,
+//! up to their end, past it, or not as far. The numbers are of both kinds, and so are
 //! their quotients, some of which are rounded. What raises is caught in between, or ends the
 //! function.
 //!
 //! What the programs look for is an item that machine code takes for what it was when it looked
-//! last, and a number that it takes for one of the other kind. Every table is printed at the end.
+//! last, or for one that is there, and a number that it takes for one of the other kind. Every table
+//! is printed at the end.
 //!
 //! `DIFF_GRIDS_RANDOM=<seed>:<count>` adds `count` of them from seed `seed`, shrunk like
 //! `DIFF_RANDOM`'s when one differs.
@@ -193,7 +195,7 @@ impl Gen {
 
     /// One statement, or a few that belong together.
     fn step(&mut self, deep: u64) -> String {
-        match self.rng.below(30) {
+        match self.rng.below(34) {
             0..=4 => {
                 let to = self.one(&PLAIN);
                 self.write(to)
@@ -262,6 +264,7 @@ impl Gen {
             }
             24..=26 => self.pick(),
             27..=29 => self.walk(),
+            30..=33 if deep < 3 && self.counters.len() < 3 => self.count(deep),
             _ => {
                 let (to, row) = (self.one(&PLAIN), self.one(&ROWS));
                 format!("{to} = {row}.len() + {}", self.one(&NUMBERS))
@@ -318,6 +321,52 @@ impl Gen {
             }
         };
         format!("for v in {of} {{\n{turn}\n{sum} += v\n}}")
+    }
+
+    /// A loop whose every turn reads a row at its index, and often a second one. It begins at the
+    /// row's first item or further on, or below zero, which counts from the end. Some end where
+    /// the row does, and some know nothing of that. What else a turn does may change the row.
+    fn count(&mut self, deep: u64) -> String {
+        let counter = ["i", "j"][self.counters.len() - 1];
+        let row = match self.rng.chance(60) {
+            true => self.one(&ROWS).to_string(),
+            false => self.row_of_one(),
+        };
+        let first = match self.rng.below(10) {
+            0..=4 => "0".to_string(),
+            5 => "1".to_string(),
+            6 => self.one(&["-1", "-2", "-3"]).to_string(),
+            7 => format!("{} % 3", self.one(&PLAIN)),
+            _ => format!("({}) + 1", self.counters[self.counters.len() - 1]),
+        };
+        let end = match self.rng.below(6) {
+            0 | 1 => format!("{row}.len()"),
+            2 => format!("{row}.len() + 1"),
+            _ => self.one(&["2", "3", "3", "4"]).to_string(),
+        };
+        let sum = self.one(&PLAIN);
+        let reads = match self.rng.below(5) {
+            0 => format!("{sum} += {}[{counter}] * {row}[{counter}]", self.one(&ROWS)),
+            1 => format!("{row}[{counter}] = {row}[{counter}] % 100 + 1"),
+            2 => format!(
+                "{row}[{counter}] = {sum} % 100\n{sum} += {}[{counter}]",
+                self.one(&ROWS)
+            ),
+            _ => format!("{sum} += {row}[{counter}]"),
+        };
+        self.counters.push(counter);
+        let more = match self.rng.below(6) {
+            0 | 1 => String::new(),
+            2 => format!("\nif {} {{ break }}", self.test()),
+            3 => format!(
+                "\nif {} {{ {} }}",
+                self.test(),
+                self.one(&["p.pop()", "q.pop()", "p.push(1)", "q.push(2.5)"])
+            ),
+            _ => format!("\n{}", self.steps(2, deep + 1)),
+        };
+        self.counters.pop();
+        format!("for {counter} in {first}..{end} {{\n{reads}{more}\n}}")
     }
 
     fn steps(&mut self, most: u64, deep: u64) -> String {

@@ -432,6 +432,10 @@ pub(super) struct Picture {
     pub(super) numbers: Vec<Value>,
     /// What was reckoned of ints since ways came together.
     pub(super) sums: Vec<Sum>,
+    /// Indexes that name an item for certain, each with how many of them there are.
+    pub(super) inside: Vec<(Value, Value)>,
+    /// In a loop that counts, which its first pc says: where its index stops ([`Most`]).
+    pub(super) most: Option<(u32, Value)>,
     /// How many steps were taken for what is still to come in this block.
     pub(super) ahead: i64,
     /// The body has left by now, whatever a run brings: a register is of another kind than
@@ -492,6 +496,8 @@ impl Picture {
             ups: Vec::new(),
             numbers: self.numbers.clone(),
             sums: Vec::new(),
+            inside: Vec::new(),
+            most: None,
             ahead: self.ahead,
             is_over: self.is_over,
             called: self.called,
@@ -613,6 +619,19 @@ pub(super) struct Ahead {
     pub(super) or_second: bool,
 }
 
+/// Where a loop that counts stops: at its limit, or at the length of a list that every turn reads
+/// at its index, if one of those is less. So no turn asks whether there's such an item. If it
+/// stops in front of its limit, the turn that has none is the VM's.
+pub(super) struct Most {
+    /// The loop's first pc.
+    pub(super) pc: u32,
+    /// Its first register: its index, and behind that its limit.
+    pub(super) a: u32,
+    pub(super) var: Variable,
+    /// The lists: those in registers, and items that the head knows.
+    pub(super) of: Vec<Whose>,
+}
+
 /// The start of a block that several ways lead to.
 pub(super) struct Head {
     pub(super) block: Block,
@@ -628,6 +647,11 @@ pub(super) struct Head {
     pub(super) ups: Vec<Up>,
     /// As [`Picture::numbers`].
     pub(super) numbers: Vec<Value>,
+    /// As [`Picture::inside`] and [`Picture::most`].
+    pub(super) inside: Vec<(Value, Value)>,
+    pub(super) stops: Option<(u32, Value)>,
+    /// Of a loop that counts.
+    pub(super) most: Option<Most>,
     pub(super) asked: Vec<Asked>,
     pub(super) known: Vec<Known>,
     pub(super) ahead: Vec<Ahead>,

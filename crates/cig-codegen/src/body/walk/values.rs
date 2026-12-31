@@ -172,7 +172,7 @@ impl Walk<'_> {
 
     /// The constants that registers hold wherever the loop at `head` begins ([`loaded`]).
     pub(super) fn loaded_before(&mut self, head: u32) -> loaded::Known {
-        let all = || loaded::loaded(self.g.code, self.g.flow);
+        let all = || loaded::loaded(self.g.code, self.g.flow, &self.g.f.constants);
         let all = self.loaded.get_or_insert_with(all);
         all.get(&head).cloned().unwrap_or_default()
     }
@@ -183,6 +183,7 @@ impl Walk<'_> {
         let number = |w: &Self, tag: u8, bits: u64| w.everywhere.get(&(tag, bits)).copied();
         let constant = match loaded {
             Loaded::Null => return Some(What::Null),
+            Loaded::Natural => return None,
             Loaded::Bool(is) => Constant::Bool(is),
             Loaded::Int(n) => Constant::Int(n),
             Loaded::Constant(k) => match self.g.f.constants.get(k as usize)? {

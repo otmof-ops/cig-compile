@@ -338,6 +338,9 @@ impl Walk<'_> {
             placed: Vec::new(),
             ups: Vec::new(),
             numbers: Vec::new(),
+            inside: Vec::new(),
+            stops: None,
+            most: None,
             asked: Vec::new(),
             known: Vec::new(),
             ahead: Vec::new(),
@@ -349,6 +352,9 @@ impl Walk<'_> {
         };
         if turns {
             self.keep_known(b, pc, &own, &writes, &mut head);
+            if let Some(a) = counts.filter(|_| !self.is_general && !is_sealed) {
+                head.most = self.stops_early(b, pc, a, &head);
+            }
         } else {
             head.letters = self.known_letters(b, ways, &head.regs);
         }
@@ -364,8 +370,12 @@ impl Walk<'_> {
         head.keys = first.keys.clone();
         head.ups = first.ups.clone();
         head.numbers = first.numbers.clone();
+        head.inside = first.inside.clone();
+        head.stops = first.most;
         for way in &own[1..] {
             let other = &way.picture;
+            head.inside.retain(|is| other.inside.contains(is));
+            head.stops = head.stops.filter(|_| other.most == head.stops);
             head.numbers.retain(|tag| other.numbers.contains(tag));
             head.ups.retain_mut(|up| {
                 let is = |x: &&Up| (x.up, x.at) == (up.up, up.at);
@@ -960,6 +970,55 @@ impl Walk<'_> {
         }
     }
 
+    /// The lists that every turn of the loop at `pc` reads at its index, which counts up in
+    /// register `a` from an int that isn't below zero, if `head` knows how long they are all
+    /// through it. Those that only some turns read are none of them: the others go on behind
+    /// their end.
+    fn stops_early(&mut self, b: &mut Builder, pc: u32, a: u32, head: &Head) -> Option<Most> {
+        if self.loaded_before(pc).get(&a) != Some(&Loaded::Natural) {
+            return None;
+        }
+        let mut of: Vec<Whose> = Vec::new();
+        // The registers that have an item which the head knows, by its number.
+        let mut items: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut written: BTreeSet<u32> = BTreeSet::new();
+        let mut at = pc;
+        while let Some(d) = self.g.code.get(at as usize).copied().flatten() {
+            let (list, index) = match d.op {
+                Op::GETINDEX => (d.b_u, d.c),
+                Op::SETINDEX => (d.a, d.b_u),
+                _ => (u32::MAX, u32::MAX),
+            };
+            let is_asked = |asked: &Asked| (asked.r, asked.is) == (list, value::LIST);
+            let whose = match items.get(&list) {
+                Some(n) if head.ahead[*n].into.is_some() => Some(Whose::Item(*n)),
+                Some(_) => None,
+                None => (!written.contains(&list) && head.asked.iter().any(is_asked))
+                    .then_some(Whose::Reg(list)),
+            };
+            let whose = whose.filter(|whose| index == a + 3 && !of.contains(whose));
+            of.extend(whose);
+            let known = |ahead: &Ahead| {
+                let same = d.op == Op::GETINDEX && (ahead.list, ahead.index) == (list, index);
+                same && ![list, index].iter().any(|r| written.contains(r))
+            };
+            let item = head.ahead.iter().position(known);
+            let its = typed::writes(&d);
+            for (r, _) in its.regs {
+                written.insert(r);
+                items.remove(&r);
+            }
+            items.extend(item.map(|n| (d.a, n)));
+            let goes = self.g.flow.succs.get(&d.pc);
+            if its.above.is_some() || goes.is_none_or(|to| to[..] != [d.pc + d.width]) {
+                break;
+            }
+            at = d.pc + d.width;
+        }
+        let var = (!of.is_empty()).then(|| b.declare_var(types::I64));
+        var.map(|var| Most { pc, a, var, of })
+    }
+
     /// The variables that say where the items of a list lie and how many there are, all through a
     /// loop: those that have it already, if all ways know it from them.
     fn variables_of_a_list(
@@ -1364,6 +1423,38 @@ impl Walk<'_> {
                 gives.push((var, v));
             }
         }
+        if let Some(most) = &head.most {
+            let index = self.as_one(b, pc, most.a, value::INT)?;
+            let limit = self.as_one(b, pc, most.a + 1, value::INT)?;
+            let is_as_it_was =
+                |(var, v): &(Variable, Value)| self.vars.get(&v.index()) == Some(var);
+            let mut lens: Vec<(Variable, Value)> = Vec::new();
+            for whose in &most.of {
+                let var = match whose {
+                    Whose::Reg(r) => {
+                        let mut asked = head.asked.iter();
+                        asked.find(|asked| asked.r == *r).map(|asked| asked.other)
+                    }
+                    Whose::Item(n) => head.ahead[*n].into.map(|(_, len)| len),
+                };
+                let var = var.ok_or("a list that a loop lost")?;
+                let len = gives.iter().rev().find(|(to, _)| *to == var);
+                lens.push((var, len.ok_or("a length that a loop lost")?.1));
+            }
+            // A turn that left all of them alone has asked already ([`Op::FORLOOP`]).
+            let stops = self.picture.most.filter(|(of, _)| *of == pc);
+            let same = stops.filter(|(_, v)| is_as_it_was(&(most.var, *v)));
+            if same.is_none() || !lens.iter().all(is_as_it_was) {
+                let mut least = limit;
+                for (_, len) in lens {
+                    let less = b.ins().icmp(IntCC::SignedLessThan, len, least);
+                    least = b.ins().select(less, len, least);
+                }
+                let over = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, index, least);
+                self.leave_if(b, over, pc, false);
+                gives.push((most.var, least));
+            }
+        }
         // Two registers have one variable where the ways that `head` was made of
         // brought one value for both. This way may bring two.
         let mut given: BTreeMap<usize, Value> = BTreeMap::new();
@@ -1433,6 +1524,7 @@ impl Walk<'_> {
                     .flat_map(|(at, n)| [(*at, ADDRESS), (*n, types::I64)]),
             );
         }
+        all.extend(head.most.iter().map(|most| (most.var, types::I64)));
         all.extend(head.letters.iter().map(|(_, var, _)| (*var, types::I64)));
         all.extend(head.placed.iter().map(|(_, var)| (*var, ADDRESS)));
         for known in &head.known {
@@ -1529,6 +1621,8 @@ impl Walk<'_> {
         self.picture.ups = head.ups.clone();
         self.picture.numbers = head.numbers.clone();
         self.picture.sums.clear();
+        self.picture.inside = head.inside.clone();
+        self.picture.most = head.stops;
         for asked in &head.asked {
             let What::Block(_, block) = self.picture.regs[asked.r as usize].what else {
                 continue;
@@ -1588,6 +1682,21 @@ impl Walk<'_> {
                 at: value(b, ahead.at),
                 holds: Holds::This(what),
             });
+        }
+        if let Some(most) = &head.most {
+            self.picture.most = Some((most.pc, value(b, most.var)));
+            for whose in &most.of {
+                let what = match whose {
+                    Whose::Reg(r) => self.picture.regs[*r as usize].what,
+                    Whose::Item(n) => items[*n],
+                };
+                let mut lists = self.picture.lists.iter();
+                let list = lists.find(|list| what == What::Block(value::LIST, list.block));
+                let index = self.picture.regs[most.a as usize].what;
+                if let (Some(list), What::Int(index)) = (list, index) {
+                    self.picture.inside.push((index, list.len));
+                }
+            }
         }
         for known in &head.known {
             let what = match known.of {
@@ -1706,6 +1815,13 @@ impl Walk<'_> {
         }
         for up in &mut self.picture.ups {
             anew(b, &mut up.at);
+        }
+        for (index, len) in &mut self.picture.inside {
+            anew(b, index);
+            anew(b, len);
+        }
+        if let Some((_, most)) = &mut self.picture.most {
+            anew(b, most);
         }
         // A sum that no register has would only be kept for whoever may want it again.
         let regs = &self.picture.regs;

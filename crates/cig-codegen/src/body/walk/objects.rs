@@ -1386,6 +1386,13 @@ impl Walk<'_> {
     /// is the second version's to do where nobody knows it. The body leaves at `pc`
     /// where there is no such item.
     fn index_in(&mut self, b: &mut Builder, pc: u32, index: Value, len: Value) -> Value {
+        if self.picture.inside.contains(&(index, len)) {
+            if self.g.audits {
+                let outside = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+                self.is_so(b, outside);
+            }
+            return index;
+        }
         let known = self.constants.get(&index.index()).copied();
         if let Some(known) = known {
             let at = match known < 0 {

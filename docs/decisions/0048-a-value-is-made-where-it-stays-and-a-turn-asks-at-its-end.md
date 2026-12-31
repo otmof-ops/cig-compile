@@ -85,7 +85,7 @@ Sieve and Mandelbrot show what an instruction less is worth where nothing else g
 
 **A program may be unlucky by the size of a frame.** With one form of these passes the tokens of a text took 1.06 of their cycles, over all layouts of the stack and the heap, and 1.01 with a frame of any other size (16, 32, 48, 64, 128 or 256 bytes more). The time was lost in the runtime, by loads that had to wait for a store to an address with the same low twelve bits. Nothing here chooses such a size.
 
-The parts one after the other, each on top of the ones before, in the mean of the 15:
+The parts one after the other, each on top of the ones before, in the mean of the 15 (over five layouts, the third row and the fourth over two):
 
 | | instructions | cycles |
 |---|---:|---:|

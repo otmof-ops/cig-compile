@@ -299,9 +299,25 @@ impl Walk<'_> {
                     self.leave_if(b, over, pc, false);
                     n
                 };
-                let more = b.ins().icmp(IntCC::SignedLessThan, n, limit);
-                let (again, out) = (b.create_block(), b.create_block());
+                // Where a list that every turn reads ends in front of the limit, this one does
+                // too, and the VM goes on with the turn that has no such item.
+                let head = target()?;
+                let most = self.picture.most.filter(|(of, _)| *of == head);
+                let stop = most.map_or(limit, |(_, most)| most);
+                let more = b.ins().icmp(IntCC::SignedLessThan, n, stop);
+                let (again, mut out) = (b.create_block(), b.create_block());
                 b.ins().brif(more, again, out);
+                if most.is_some() {
+                    b.switch_to_block(out);
+                    let left = b.ins().icmp(IntCC::SignedLessThan, n, limit);
+                    let was = self.picture.clone();
+                    self.set(b, head, d.a, What::Int(n), Kinds::INT);
+                    self.set(b, head, d.a + 3, What::Int(n), Kinds::INT);
+                    self.leave_if(b, left, head, false);
+                    self.picture = was;
+                    out = b.create_block();
+                    b.ins().jump(out, &[]);
+                }
                 self.comes_to(b, next, out)?;
                 b.switch_to_block(again);
                 let was = self.picture.clone();
