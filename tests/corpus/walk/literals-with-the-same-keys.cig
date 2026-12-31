@@ -1,0 +1,50 @@
+# Maps of several literals with the same keys in the same order have one shape, so a field is where it is whichever made the
+# map. That isn't so of other keys, of another order, or of a map that got a key more. A literal that never ran has no shape.
+pull near(n) { snuff {place: n, distance: n * 2} }
+pull far(n) { snuff {place: n, distance: n * 10.5} }
+pull never(n) { snuff {place: n, distance: "none"} }
+pull turned(n) { snuff {distance: n, place: "turned"} }
+pull grown(n) { stick o = {place: n, distance: 1}; o.more = n; snuff o }
+pull sums(all) {
+  roll s = 0
+  for o in all { s += o.distance; o.place = s }
+  snuff s
+}
+pull writes(all, v) {
+  for o in all { o.distance = v; o.place += 1 }
+  snuff all
+}
+pull asks(o) { try { snuff [o.place, o.distance] } ashtray e { snuff e.message } }
+# A body that runs long, and makes the first map of each literal itself.
+pull all_in_one(n) {
+  stick heap = []
+  roll total = 0
+  for i in 0..n {
+    heap.push({place: i, distance: 7})
+    if i % 3 == 0 { heap.push({place: -i, distance: i}) }
+    if i % 5 == 4 { heap[0] = {place: "first", distance: 0.5} }
+    stick last = heap[heap.len() - 1]
+    total += last.distance
+    last.distance = total
+    if heap.len() > 6 { stick o = heap.pop(); total -= o.distance }
+  }
+  snuff [total, heap]
+}
+# The literal that stands for the others lies in a function that isn't called until late.
+pull late(n) { snuff {x: n, y: 0} }
+pull early(n) { snuff {x: n, y: n + 1} }
+pull adds(o) { snuff o.x + o.y }
+exhale adds(early(1)), adds(early(2))
+for turn in 0..70 { adds(early(turn)); sums([near(1), far(2)]); all_in_one(5) }
+exhale adds(late(3)), adds(early(4)), adds(late(5))
+exhale sums([near(1), near(2)]), sums([far(1), far(2)]), sums([near(1), far(2), near(3)]), sums([])
+exhale sums([near(1), turned(2), far(3)]), sums([grown(1), near(2)]), sums([{place: 1, distance: 2, more: 3}])
+exhale writes([near(1), far(2)], "text"), writes([grown(5), near(1)], [1]), writes([json.parse("{\"distance\": 1, \"place\": 2}")], 0)
+exhale asks(near(1)), asks(turned(1)), asks({place: 1}), asks({distance: 1}), asks(null), asks([1])
+exhale all_in_one(3), all_in_one(20)
+if args.len() > 5 { exhale never(1) }
+# Many literals of the same keys, each in a place of its own.
+stick many = [{k: 1}, {k: 2}, {k: 3}, {k: 4}, {k: 5}, {k: 6}, {k: 7}, {k: 8}, {k: 9}, {k: 10}, {k: 11}, {k: 12}, {k: 13},
+  {k: 14}, {k: 15}, {k: 16}, {k: 17}, {k: 18}, {k: "last"}]
+pull each(all) { roll out = []; for o in all { out.push(o.k) }; snuff out }
+exhale each(many), each([many[0], many[18]])

@@ -52,6 +52,61 @@ pub(super) fn known_text(f: &BcFunction, k: Option<u32>) -> Option<&str> {
     }
 }
 
+/// The bytes of `text`, which stand in the code, are put where the bytes of the text at `at`
+/// begin.
+pub(super) fn puts(b: &mut Builder, at: Value, text: &[u8]) {
+    let (mut rest, mut far) = (text, BYTES);
+    while !rest.is_empty() {
+        let (ty, len) = match rest.len() {
+            8.. => (types::I64, 8),
+            4.. => (types::I32, 4),
+            _ => (types::I8, 1),
+        };
+        let (own, more) = rest.split_at(len);
+        let word = own
+            .iter()
+            .rev()
+            .fold(0u64, |word, byte| word << 8 | u64::from(*byte));
+        let word = b.ins().iconst(ty, word as i64);
+        b.ins().store(word, at, far);
+        (rest, far) = (more, far + len as i32);
+    }
+}
+
+/// The bytes of the text at `from`, `len` of them and no more than fifteen, are put where the
+/// bytes of the text at `to` begin, and none behind them. What is written in two or three
+/// parts goes over some twice.
+pub(super) fn copies(b: &mut Builder, from: Value, to: Value, len: Value) {
+    let [few, more, four, eight, on] = [(); 5].map(|()| b.create_block());
+    let is = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, len, 4);
+    b.ins().brif(is, few, more);
+    let ends = |b: &mut Builder| (b.ins().iadd(from, len), b.ins().iadd(to, len));
+    b.switch_to_block(few);
+    let first = b.ins().load(types::I8, from, BYTES);
+    b.ins().store(first, to, BYTES);
+    let half = b.ins().ushr_imm_u(len, 1);
+    let (p, q) = (b.ins().iadd(from, half), b.ins().iadd(to, half));
+    let middle = b.ins().load(types::I8, p, BYTES);
+    b.ins().store(middle, q, BYTES);
+    let (p, q) = ends(b);
+    let last = b.ins().load(types::I8, p, BYTES - 1);
+    b.ins().store(last, q, BYTES - 1);
+    b.ins().jump(on, &[]);
+    b.switch_to_block(more);
+    let is = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, len, 8);
+    b.ins().brif(is, four, eight);
+    for (block, ty, wide) in [(four, types::I32, 4), (eight, types::I64, 8)] {
+        b.switch_to_block(block);
+        let first = b.ins().load(ty, from, BYTES);
+        let (p, q) = ends(b);
+        let last = b.ins().load(ty, p, BYTES - wide);
+        b.ins().store(first, to, BYTES);
+        b.ins().store(last, q, BYTES - wide);
+        b.ins().jump(on, &[]);
+    }
+    b.switch_to_block(on);
+}
+
 /// Whether a comparison with `text` has its bytes in the code.
 pub(super) fn is_in_the_code(text: &str) -> bool {
     text.len() <= IN_THE_CODE
@@ -84,6 +139,60 @@ fn parts(text: &[u8]) -> Vec<(u32, i32, u64)> {
 
 /// Whether the text at `at` is `text`: to `no` as soon as it can't be.
 pub(super) fn is_the_text(b: &mut Builder, at: Value, text: &str, no: Block) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let said = b.ins().bor_imm_s(said, text::ONE_BYTE as i64);
+    let len = (text.len() << 1 | text::ONE_BYTE) as i64;
+    let same = b.ins().icmp_imm_s(IntCC::Equal, said, len);
+    has_the_bytes(b, at, text, same, no)
+}
+
+/// Whether the text at `at` begins with `text`: to `no` as soon as it can't.
+pub(super) fn begins_with(b: &mut Builder, at: Value, text: &str, no: Block) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let len = (text.len() << 1) as i64;
+    let is_long = b
+        .ins()
+        .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, said, len);
+    has_the_bytes(b, at, text, is_long, no)
+}
+
+/// Whether [`ends_with`] can say of a text that it ends with `text`, which has eight bytes at
+/// the most, and none that is 0 or 1.
+pub(super) fn is_read_from_the_end(text: &str) -> bool {
+    matches!(text.len(), 1..=8) && text.bytes().all(|byte| byte > 1)
+}
+
+/// Whether the text at `at` ends with `text`. What is in front of a text that is shorter are
+/// upper bytes of its length, or all of that, and those are 0 or 1: so nobody asks how long it
+/// is.
+pub(super) fn ends_with(b: &mut Builder, at: Value, text: &str) -> Value {
+    let said = b.ins().load(types::I64, at, SAID);
+    let len = b.ins().ushr_imm_u(said, 1);
+    let end = b.ins().iadd(at, len);
+    let bytes = text.len() as i32;
+    let has = match bytes {
+        1 => {
+            let byte = b.ins().load(types::I8, end, BYTES - 1);
+            b.ins().uextend(types::I64, byte)
+        }
+        2 => b.ins().uload16(end, BYTES - 2),
+        4 => b.ins().uload32(end, BYTES - 4),
+        _ => {
+            let word = b.ins().load(types::I64, end, BYTES - 8);
+            b.ins().ushr_imm_u(word, i64::from(64 - 8 * bytes))
+        }
+    };
+    let want = text
+        .bytes()
+        .rev()
+        .fold(0, |word, byte| word << 8 | u64::from(byte));
+    let want = b.ins().iconst(types::I64, want as i64);
+    b.ins().icmp(IntCC::Equal, has, want)
+}
+
+/// Where `fits`, whether the text at `at`, which is as long as `text` or longer, has the bytes
+/// of that one where it begins.
+fn has_the_bytes(b: &mut Builder, at: Value, text: &str, fits: Value, no: Block) -> Value {
     let on_if = |b: &mut Builder, yes: Value| {
         let on = b.create_block();
         if b.is_cold() {
@@ -92,10 +201,7 @@ pub(super) fn is_the_text(b: &mut Builder, at: Value, text: &str, no: Block) -> 
         b.ins().brif(yes, on, no);
         b.switch_to_block(on);
     };
-    let said = b.ins().load(types::I64, at, SAID);
-    let said = b.ins().bor_imm_s(said, text::ONE_BYTE as i64);
-    let len = (text.len() << 1 | text::ONE_BYTE) as i64;
-    let mut same = b.ins().icmp_imm_s(IntCC::Equal, said, len);
+    let mut same = fits;
     for (bytes, offset, want) in parts(text.as_bytes()) {
         on_if(b, same);
         let has = match bytes {

@@ -106,7 +106,8 @@ impl Early<'_> {
         };
         let (then, other) = (*then, *other);
         for (on, off) in [(then, other), (other, then)] {
-            if on == off || self.ways.into[on.index()][..] != [block] || self.f.is_cold(on) {
+            let (on, from) = self.end_of_a_turn(on, block);
+            if on == off || self.ways.into[on.index()][..] != [from] || self.f.is_cold(on) {
                 continue;
             }
             // What is written behind a loop is not written in each of its turns.
@@ -126,6 +127,28 @@ impl Early<'_> {
                 at += 1;
             }
         }
+    }
+
+    /// Where a turn ends that goes on in `on` behind the question of `before`: the block that
+    /// leads back to the loop's first one, and the one in front of it. The blocks between do
+    /// nothing but go on. If that's no turn's end, these are the two.
+    fn end_of_a_turn(&self, on: Block, before: Block) -> (Block, Block) {
+        let alone = |of: Block, from: Block| self.ways.into[of.index()][..] == [from];
+        let (mut at, mut from) = (on, before);
+        for _ in 0..NEAR {
+            let steps = &self.steps[at.index()];
+            let Some((Step::End(End::Jump(next, with)), _)) = steps.last() else {
+                break;
+            };
+            if self.ways.passes(*next, before) {
+                return (at, from);
+            }
+            if steps.len() > 1 || !with.is_empty() || !alone(at, from) || !alone(*next, at) {
+                break;
+            }
+            (from, at) = (at, *next);
+        }
+        (on, before)
     }
 
     /// Whether a step of the block, among the first so many, has to do with
