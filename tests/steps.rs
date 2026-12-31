@@ -451,31 +451,40 @@ struct Fourth {
     kept: bool,
 }
 
-/// The program's fourth run. Behind each run before that the compiler is asked, with what they
-/// have recorded, and with what machine code has lost. It may be `misled` by a number, in every
-/// build alike.
-fn fourth_run(program: &Program, misled: Option<u64>) -> Fourth {
+/// The program's fourth run with this `cig`. Behind each run before that the compiler is asked,
+/// with what they have recorded, and with what machine code has lost.
+fn fourth_run(program: &Program, cig: &Path) -> Fourth {
     let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
     let home = home.path();
-    let (cig, script) = (cig_in(home), program.file.as_os_str());
-    if let Some(seed) = misled {
-        mislead(&cig.with_file_name("cig-cherry"), seed);
-    }
+    let script = program.file.as_os_str();
     let mut runs: Vec<&OsStr> = vec!["run".as_ref(), script, "--".as_ref()];
     runs.extend(program.args.iter().map(AsRef::<OsStr>::as_ref));
     let warms = ["cherry".as_ref(), "warm".as_ref(), script];
     for _ in 1..4 {
-        run(&cig, &runs, program, home, Bodies::Planned);
-        run(&cig, &warms, program, home, Bodies::Planned);
+        run(cig, &runs, program, home, Bodies::Planned);
+        run(cig, &warms, program, home, Bodies::Planned);
     }
     std::fs::write(home.join("stats"), "").expect("written over");
-    run(&cig, &runs, program, home, Bodies::Planned);
+    run(cig, &runs, program, home, Bodies::Planned);
     let profiles = std::fs::read_dir(home.join("cig/tin/profiles"));
     Fourth {
         steps: sum(home, "steps"),
         closed: sum(home, "closed"),
         kept: profiles.is_ok_and(|mut all| all.next().is_some()),
     }
+}
+
+/// The fourth run of each program, all with one `cig`. A copy of it and of its compiler for each
+/// was 66 MB, and some hundred of those had a hosted machine's disk stand still for longer than
+/// `cig` waits for its compiler to say who it is. The compiler may be `misled` by a number, in
+/// every build alike.
+fn fourth_runs(programs: &[Program], misled: Option<u64>) -> Vec<Fourth> {
+    let own = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let cig = cig_in(own.path());
+    if let Some(seed) = misled {
+        mislead(&cig.with_file_name("cig-cherry"), seed);
+    }
+    of_each(programs, |program| fourth_run(program, &cig))
 }
 
 /// A compiler that is misled about what it reads in a program's text (`cig_codegen::misled`), in the
@@ -670,7 +679,7 @@ fn machine_code_counts_the_steps_it_did() {
 fn a_scripts_own_runs_come_to_machine_code() {
     let cig = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from);
     let programs = all_programs(cig.as_deref());
-    let now = of_each(&programs, |program| fourth_run(program, None));
+    let now = fourth_runs(&programs, None);
     if std::env::var_os("CIG_STEPS").is_some_and(|is| is == "write") {
         assert!(cig.is_some(), "the table has CigScript's programs too");
         let compiled = std::fs::read_to_string(TABLE).expect("the table of steps");
@@ -755,7 +764,7 @@ fn a_loop_that_does_one_thing_comes_to_machine_code_by_itself() {
 /// The programs whose fourth run does less in machine code than a step a turn, or closes a way in.
 /// Each has kept a profile. The compiler is `misled` about what the text says.
 fn left_by_runs(programs: &[Program], misled: Option<u64>) -> Vec<&str> {
-    let fourth = of_each(programs, |program| fourth_run(program, misled));
+    let fourth = fourth_runs(programs, misled);
     let mut left = Vec::new();
     for (program, run) in programs.iter().zip(fourth) {
         assert!(run.kept, "{}: no run has kept a profile", program.name);
@@ -806,7 +815,8 @@ fn a_literal_that_gets_no_shape_is_made_by_the_runtime_from_the_next_build_on() 
     std::fs::write(&file, script).expect("the script is written");
     let name = "many literals".to_string();
     let args = Vec::new();
-    let run = fourth_run(&Program { name, file, args }, None);
+    let all = fourth_runs(&[Program { name, file, args }], None);
+    let run = &all[0];
     assert!(run.kept && run.closed == 0, "{} ways closed", run.closed);
     assert!(run.steps > 3 * TURNS_OF_A_RUN, "{} steps", run.steps);
 }
