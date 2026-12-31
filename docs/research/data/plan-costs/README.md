@@ -52,6 +52,7 @@ The plan (`crates/cig-codegen/src/plan.rs`) decides which instructions of a loop
 | `making.txt`, `results/making-2026-12-29.tsv` | loops that make a list or a map of so many values in each turn, and their rows |
 | `raising.txt`, `results/raising-2026-12-30.tsv` | loops that raise in each turn, in one of ten or in none, and their rows |
 | `results/model-margin-2026-12-23.tsv` | what `--auto` predicts of 20 programs' kept profiles beside the count of a run with the code and without it, with a bucket of samples read at its lower edge and at its middle |
+| `results/first-builds-2026-12-30.tsv` | what a script's first build costs and what the next run gains, before and after a function without a sample was counted by its callers' samples: 38 programs, stopped after 600,000 and after 2,560,000 steps; user instructions, bodies and bytes |
 
 ## Run it
 

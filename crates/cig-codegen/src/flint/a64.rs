@@ -677,6 +677,50 @@ impl Asm {
         self.word(0x9e66_0000 | u32::from(from.0) << 5 | u32::from(to.0));
     }
 
+    // ----- sixteen bytes at once -----------------------------------------------------
+
+    /// `to` is the sixteen bytes at a place, whose distance sixteen divides:
+    /// 0 to 65,520.
+    pub fn load_whole(&mut self, to: D, from: Mem) {
+        debug_assert!(from.disp % 16 == 0 && (0..1 << 16).contains(&from.disp));
+        let at = (from.disp as u32 / 16) << 10 | u32::from(from.base.0) << 5;
+        self.word(0x3dc0_0000 | at | u32::from(to.0));
+    }
+
+    /// Each of the sixteen bytes of `to` is the lowest of `from`.
+    pub fn each_byte(&mut self, to: D, from: Reg) {
+        self.word(0x4e01_0c00 | u32::from(from.0) << 5 | u32::from(to.0));
+    }
+
+    /// Each of the sixteen bytes that is the same in `a` and `b` is 255 in
+    /// `to`, and each other 0.
+    pub fn same_bytes(&mut self, to: D, a: D, b: D) {
+        let three = u32::from(b.0) << 16 | u32::from(a.0) << 5 | u32::from(to.0);
+        self.word(0x6e20_8c00 | three);
+    }
+
+    /// Of each of the sixteen bytes of `from`, which are 255 or 0, `to` has
+    /// four bits, those of the first one lowest.
+    pub fn four_bits_each(&mut self, to: D, from: D) {
+        self.word(0x0f0c_8400 | u32::from(from.0) << 5 | u32::from(to.0));
+    }
+
+    /// `to` has the bits of `from` the other way round: the lowest one highest.
+    pub fn turn(&mut self, to: Reg, from: Reg) {
+        self.word(0xdac0_0000 | u32::from(from.0) << 5 | u32::from(to.0));
+    }
+
+    /// `to` is how many zeros `from` has above its highest bit that is one.
+    pub fn zeros_above(&mut self, to: Reg, from: Reg) {
+        self.word(0xdac0_1000 | u32::from(from.0) << 5 | u32::from(to.0));
+    }
+
+    /// `to = from >> by`, zeros behind it: `by` is 0 to 63.
+    pub fn lsr(&mut self, to: Reg, from: Reg, by: Reg) {
+        let three = u32::from(by.0) << 16 | u32::from(from.0) << 5 | u32::from(to.0);
+        self.word(0x9ac0_2400 | three);
+    }
+
     /// The rule for a float's constant: `to` is the float with these bits,
     /// in one instruction where it is zero or has few bits, and else by way
     /// of [`SPARE`].
@@ -1142,6 +1186,32 @@ mod tests {
             });
             t.one(format!("fcvtzs {}, {}", x(r), d(*a)), |asm| {
                 asm.int_of(r, *a)
+            });
+        }
+        t.shape("load_whole, each_byte, same_bytes, four_bits_each, turn, zeros_above, lsr");
+        for (n, (a, b, c)) in floats.iter().enumerate() {
+            let (n, base) = (n as u8, Reg(n as u8 % 32));
+            let disp = i32::from(n) * 2112 + 16 * i32::from(n % 3);
+            t.one(format!("ldr q{}, [{}, #{disp}]", a.0, s(X, base)), |asm| {
+                asm.load_whole(*a, Mem::at(base, disp))
+            });
+            t.one(format!("dup v{}.16b, {}", a.0, z(W, Reg(b.0))), |asm| {
+                asm.each_byte(*a, Reg(b.0))
+            });
+            t.one(
+                format!("cmeq v{}.16b, v{}.16b, v{}.16b", a.0, b.0, c.0),
+                |asm| asm.same_bytes(*a, *b, *c),
+            );
+            t.one(format!("shrn v{}.8b, v{}.8h, #4", a.0, b.0), |asm| {
+                asm.four_bits_each(*a, *b)
+            });
+        }
+        for (a, b, c) in &threes {
+            let (to, from) = (x(*a), x(*b));
+            t.one(format!("rbit {to}, {from}"), |asm| asm.turn(*a, *b));
+            t.one(format!("clz {to}, {from}"), |asm| asm.zeros_above(*a, *b));
+            t.one(format!("lsr {to}, {from}, {}", x(*c)), |asm| {
+                asm.lsr(*a, *b, *c)
             });
         }
         t.shape("float");
