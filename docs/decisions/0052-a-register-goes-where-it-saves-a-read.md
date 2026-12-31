@@ -47,6 +47,8 @@ A loop with others inside keeps counting uses, two at the least. Its own turns a
 
 `2 * i + 1` is the way down a heap, and there each turn waits for the one before. A product takes three cycles and a sum one. `2 * i` and `i + i` run over for the same numbers, so it's a sum.
 
+A float and itself is exactly twice the float, for the infinities, both zeros and what isn't a number too. The product takes four cycles there, and the sum three, or two right behind another one. The loop of Mandelbrot waits for `2.0 * zr * zi + ci` in each turn: by hand a turn takes 18.0 cycles with the product and 16.0 with the sum, and the compiled port of Are We Fast Yet takes 0.90 of its cycles.
+
 ## What it gives
 
 On the fast core, beside the same compiler without it, over five layouts of the stack and the heap for the compiled programs and three for those that `cig run` has made from what earlier runs met:
@@ -78,7 +80,7 @@ By itself the sum takes the way through a graph to 0.975. With the registers as 
 ## How it's held
 
 - **By hand** (`flint/loops.rs`): a loop with a word that is written, one that says where something lies, one that is read once and one that only a cold block asks for, and one register to four of them: each more goes to the next one in that order, and the last one wants none.
-- **By hand** (`flint/fold.rs`): a number times two is a sum, whichever of the two is which, and times three or minus two it's a product.
+- **By hand** (`flint/fold.rs`): a number times two is a sum, whichever of the two is which, and times three or minus two it's a product. Of a float it's the same, and the sum and the product have the same bits for zeros, the least and the greatest numbers, infinities and two kinds of NaN, each with both signs.
 - **The random functions** run as they are, with registers borrowed, and with a register for whatever a block uses, against the IR's interpreter. Which variable has a register changes what a function costs and never what it does.
 - **Planted mistakes:** nine, and a test sees each. A word that only a cold block asks for counts, an address counts once, or an index does, a write counts once, what is used once is left out, a loop with others inside goes by the same count; three times a number is a sum, or a difference is, or the wrong one of the two is doubled.
 

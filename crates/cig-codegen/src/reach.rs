@@ -40,6 +40,8 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use cig_native::tagset::TagSet;
+use cig_native::value;
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::{
     Constant, Function as BcFunction, Operand, UpvalKind, RESERVED_U32,
@@ -48,6 +50,8 @@ use cigscript::cig_bytecode::opcode::Op;
 
 use crate::body;
 use crate::flow::{self, HandlerFlow};
+use crate::guess;
+use crate::marks::Left;
 use crate::methods;
 use crate::numbers::{self, Number};
 use crate::types::{self as typed, Ty};
@@ -135,6 +139,26 @@ impl Kinds {
         Kinds::ANY,
     ];
 
+    /// The kinds of the values that a record has seen.
+    fn of(met: TagSet) -> Kinds {
+        let each = (0..value::TAG_COUNT).filter(|tag| met.has(*tag));
+        each.fold(Kinds::default(), |all, tag| all.or(Kinds::with(tag)))
+    }
+
+    /// The kind of a value with this tag.
+    fn with(tag: u8) -> Kinds {
+        match tag {
+            value::NULL => Kinds::NULL,
+            value::BOOL => Kinds::BOOL,
+            value::INT => Kinds::INT,
+            value::FLOAT => Kinds::FLOAT,
+            value::STR => Kinds::TEXT,
+            value::LIST => Kinds::LIST,
+            value::MAP => Kinds::MAP,
+            _ => Kinds::ANY,
+        }
+    }
+
     pub(crate) const fn or(self, other: Kinds) -> Kinds {
         Kinds(self.0 | other.0)
     }
@@ -196,6 +220,9 @@ pub(crate) struct Reach {
     /// map has under it, by the function each is in and its pc: the kinds of what it's
     /// called on.
     own: BTreeMap<(u32, u32), Kinds>,
+    /// The field instructions that a map may come to in which the field has no place that a body
+    /// can find ([`Reach::may_have_no_place`]), by the function each is in and its pc.
+    without_a_place: BTreeSet<(u32, u32)>,
 }
 
 /// An instruction that puts a value into a map, which may get a key by that.
@@ -214,6 +241,13 @@ impl Reach {
     /// been another one with the same keys ([`Reach::alike`]).
     pub(crate) fn record(&self, func: u32, pc: u32) -> Option<(u32, u32)> {
         self.records.get(&(func, pc)).copied()
+    }
+
+    /// Whether a map may come to the field instruction at `pc` of `func` that got a key by
+    /// `m[k] = v`, as the node of a trie that counts, or a cache that knows its size. Such a one
+    /// has no shape, and only the runtime can say where a field of it lies.
+    pub(crate) fn may_have_no_place(&self, func: u32, pc: u32) -> bool {
+        self.without_a_place.contains(&(func, pc))
     }
 
     /// The other literals that the one at `at` stands for. Their maps have the same shape,
@@ -336,8 +370,22 @@ impl Reach {
     }
 
     /// What is so of the module whose functions are `parts`, in the VM's order.
-    pub(crate) fn of(parts: &[Part<'_>]) -> Reach {
-        let mut roads = Roads::between(parts);
+    /// What the code of `parts` says, and at the places in `left` what the runs met there as well:
+    /// machine code has left there, since something wasn't as somebody had said. Where no record
+    /// says what that was, what such an instruction reads may be of any kind, and what it gives
+    /// may be anything. All that comes of either may be the same, wherever it goes.
+    ///
+    /// The records are asked since the text may have been right. A table of floats with an int
+    /// among them has a record that said floats, and a text that says numbers.
+    ///
+    /// It's kinds that come in there. Which place in the code made a list that is read there stays
+    /// as it was: with any list of the program for an answer its items would be of any kind, too.
+    /// (Either of the two makes a product of two tables ask each number what it is, for 1.8 times
+    /// the instructions.) A map whose field is asked is another thing. The body may have left since
+    /// it came from somewhere else, and would leave at the next field again. So from there on it
+    /// may be any map of the program, and its fields have what anybody puts under their names.
+    pub(crate) fn of(parts: &[Part<'_>], left: &Left) -> Reach {
+        let mut roads = Roads::between(parts, left);
         for func in 0..parts.len() as u32 {
             roads.read(func);
         }
@@ -399,7 +447,9 @@ impl Reach {
             let each = (0..roads.arity(func)).map(|n| kinds(roads.parameter(func, n)));
             reach.parameters.push(each.collect());
         }
-        (reach.records, reach.alike) = roads.records();
+        let (grown, without_a_place) = roads.grown();
+        (reach.records, reach.alike) = roads.records(&grown);
+        reach.without_a_place = without_a_place;
         let into = |(by, place, name): &((u32, u32), Place, Option<&str>)| {
             let held = roads.held.get(*place);
             let literal = |n: &u32| Some(roads.literals.get(*n as usize)?.0);
@@ -445,6 +495,9 @@ impl Reach {
             let have: Vec<(u32, u32)> = have.map(|(literal, _)| *literal).collect();
             if !have.is_empty() && wrong.below(4) > 0 {
                 self.records.insert(at, have[wrong.below(have.len())]);
+            }
+            if wrong.below(2) > 0 && !self.without_a_place.remove(&at) {
+                self.without_a_place.insert(at);
             }
         }
     }
@@ -642,6 +695,8 @@ struct Method<'f> {
 
 struct Roads<'f> {
     parts: &'f [Part<'f>],
+    /// Where machine code has left ([`Reach::of`]).
+    left: &'f Left,
     /// The function around each.
     around: Vec<Option<u32>>,
     /// The place of whatever each function's register 0 holds at any time. The
@@ -675,6 +730,8 @@ struct Roads<'f> {
     /// The places that hold a value of one kind each, in the order of
     /// [`Kinds::EACH`].
     kinds: Place,
+    /// The places of what runs met where machine code left: kinds, and nothing else.
+    kinds_alone: Vec<(Place, Kinds)>,
     worked: Vec<Worked>,
     /// Those that rest on what is in a place.
     rests: BTreeMap<Place, Vec<usize>>,
@@ -693,6 +750,9 @@ struct Roads<'f> {
     /// Where maps are that lose a key, or get one that the code doesn't name, and where
     /// that key is if there is one: a number is a list's.
     other_keys: Vec<(Place, Option<Place>)>,
+    /// The names that `m["key"] = v` puts something under. A map that gets a key by that has no
+    /// shape behind it, unlike one that gets it by `m.key = v`.
+    by_a_key: BTreeSet<&'f str>,
     /// Each instruction that puts something into a map, by its function and pc, with where
     /// the map is, and the name if the code says it.
     puts: Vec<((u32, u32), Place, Option<&'f str>)>,
@@ -710,13 +770,36 @@ struct Roads<'f> {
     or_the_method: Vec<(Place, &'f str, (Place, Place))>,
 }
 
+/// The text that a register holds wherever it is read: of each that gets one constant in one place,
+/// and nothing else ever. A loop has its constants loaded in front of it.
+fn texts_for_good<'f>(part: Part<'f>) -> BTreeMap<u32, &'f str> {
+    let mut all: BTreeMap<u32, Option<&'f str>> = BTreeMap::new();
+    let mut above = u32::MAX;
+    for d in part.code.iter().flatten().take_while(|d| d.pc < part.end) {
+        let text = match (d.op, part.f.constants.get(d.b_u as usize)) {
+            (Op::LOADK, Some(Constant::Str(text))) => Some(text.as_str()),
+            _ => None,
+        };
+        let writes = typed::writes(d);
+        for (r, _) in writes.regs {
+            match all.entry(r) {
+                Entry::Vacant(free) => _ = free.insert(text),
+                Entry::Occupied(mut its) => _ = its.insert(None),
+            }
+        }
+        above = above.min(writes.above.unwrap_or(above));
+    }
+    let own = u32::from(part.f.arity)..above;
+    let all = all.into_iter().filter(|(r, _)| own.contains(r));
+    all.filter_map(|(r, text)| Some((r, text?))).collect()
+}
+
 impl<'f> Roads<'f> {
     /// The one literal that made what each field instruction looks into, or the first of
     /// several with the same keys, and for each such first one the others. A literal whose
     /// maps somebody gives a key that it hasn't got, or takes one from, is none: they have
     /// other shapes later.
-    fn records(&self) -> (Records, Alike) {
-        let grown = self.grown();
+    fn records(&self, grown: &BTreeSet<u32>) -> (Records, Alike) {
         let mut same: BTreeMap<&[String], Vec<u32>> = BTreeMap::new();
         for (n, (_, keys, _)) in (0u32..).zip(&self.literals) {
             if !grown.contains(&n) {
@@ -749,12 +832,12 @@ impl<'f> Roads<'f> {
     }
 
     /// The literals whose maps somebody gives a key that they haven't got, or takes one
-    /// from.
+    /// from. And the field instructions that a map without a shape may come to.
     ///
     /// Of what comes out of a list of anything, any map is possible to this. Where a
     /// program writes `x.level = 1` to that, it means those that have a level. So a name
     /// that some literal has is no new key there.
-    fn grown(&self) -> BTreeSet<u32> {
+    fn grown(&self) -> (BTreeSet<u32>, BTreeSet<(u32, u32)>) {
         // Each name's number. 0 is a key that the code doesn't name, or one that goes. It
         // is a field's, or an item's under a text that the code says: `m.key`, `m["key"]`.
         let mut names: BTreeMap<&str, usize> = BTreeMap::new();
@@ -782,7 +865,36 @@ impl<'f> Roads<'f> {
             let mut new = comes.of(*place).filter(|n| !own.contains(n));
             new.next().map(|_| n)
         };
-        (0u32..).zip(&self.literals).filter_map(is_grown).collect()
+        let grown = (0u32..).zip(&self.literals).filter_map(is_grown);
+        // The numbers of what takes a map its shape. An empty one has no place of its own: all
+        // that begin as one count as one.
+        let mut takes_it: BTreeSet<usize> = [0].into();
+        takes_it.extend(self.by_a_key.iter().filter_map(|name| names.get(name)));
+        let loses_it = |(keys, place): (&[String], Place)| {
+            let has = |n: &usize| keys.iter().any(|key| names.get(key.as_str()) == Some(n));
+            let mut new = comes.of(place).filter(|n| takes_it.contains(n) && !has(n));
+            new.next().map(|_| place)
+        };
+        let made = self.literals.iter();
+        let made = made.map(|(_, keys, place)| (keys.as_slice(), *place));
+        let made = made.chain([(&[][..], self.of_kind(Kinds::MAP))]);
+        let without = self.looks_into(made.filter_map(loses_it).collect());
+        (grown.collect(), without)
+    }
+
+    /// The field instructions that a map may come to which is in one of `places` now: along the
+    /// roads from there to all the others.
+    fn looks_into(&self, mut places: Vec<Place>) -> BTreeSet<(u32, u32)> {
+        let mut comes = vec![false; self.to.len()];
+        while let Some(place) = places.pop() {
+            if let Some(is) = comes.get_mut(place).filter(|is| !**is) {
+                *is = true;
+                places.extend(self.to.get(place).into_iter().flatten());
+            }
+        }
+        let is_there = |place: &Place| comes.get(*place).is_some_and(|is| *is);
+        let looks = self.objects.iter().filter(|(_, map, _)| is_there(map));
+        looks.map(|(at, ..)| *at).collect()
     }
 
     /// For each place, which of the things that are `done` somewhere, under numbers less
@@ -906,7 +1018,7 @@ impl<'f> Roads<'f> {
         roads
     }
 
-    fn between(parts: &'f [Part<'f>]) -> Roads<'f> {
+    fn between(parts: &'f [Part<'f>], left: &'f Left) -> Roads<'f> {
         let mut around = vec![None; parts.len()];
         for (func, part) in (0u32..).zip(parts) {
             for child in part.children {
@@ -930,6 +1042,7 @@ impl<'f> Roads<'f> {
         let kinds = take(Kinds::EACH.len());
         let mut roads = Roads {
             parts,
+            left,
             around,
             registers,
             parameters,
@@ -946,6 +1059,7 @@ impl<'f> Roads<'f> {
             sites: Vec::new(),
             called: BTreeMap::new(),
             kinds,
+            kinds_alone: Vec::new(),
             worked: Vec::new(),
             rests: BTreeMap::new(),
             hangs: BTreeMap::new(),
@@ -955,6 +1069,7 @@ impl<'f> Roads<'f> {
             literals: Vec::new(),
             objects: Vec::new(),
             other_keys: Vec::new(),
+            by_a_key: BTreeSet::new(),
             puts: Vec::new(),
             fields: BTreeMap::new(),
             lists: Vec::new(),
@@ -1114,6 +1229,38 @@ impl<'f> Roads<'f> {
         place
     }
 
+    /// The place of what the runs met, by this record. Of anything where there is none.
+    fn met(&mut self, by: Option<TagSet>) -> Place {
+        match by {
+            Some(met) => self.of_kinds_alone(Kinds::of(met)),
+            None => self.of_kind(Kinds::ANY),
+        }
+    }
+
+    /// A place with something of these kinds. If it's a list or a map, nobody says which.
+    fn of_kinds_alone(&mut self, kinds: Kinds) -> Place {
+        let place = self.from(&[]);
+        self.kinds_alone.push((place, kinds));
+        place
+    }
+
+    /// What the runs met in register `r` of `func` where it's read next, from `pc` on as the code
+    /// lies there. `None` where no record says, or where another value is written first.
+    fn met_next(&self, func: u32, pc: u32, r: u32) -> Option<TagSet> {
+        let part = self.parts.get(func as usize)?;
+        for d in part.code.iter().skip(pc as usize).flatten() {
+            if let Some(met) = self.left.met(func, part.f, d, r) {
+                return Some(met);
+            }
+            let writes = typed::writes(d);
+            let is_gone = writes.above.is_some_and(|above| r >= above);
+            if is_gone || writes.regs.iter().any(|(of, _)| *of == r) {
+                break;
+            }
+        }
+        None
+    }
+
     /// The place of a value of these kinds, which are one of [`Kinds::EACH`].
     fn of_kind(&self, kinds: Kinds) -> Place {
         let n = Kinds::EACH.iter().position(|k| *k == kinds);
@@ -1181,6 +1328,11 @@ impl<'f> Roads<'f> {
         let own = self.register(func, 0);
         for n in 0..self.arity(func) {
             self.road(self.parameter(func, n), own + n);
+            if self.left.is_at(func, 0) {
+                let met = self.met_next(func, 0, n as u32);
+                let place = self.met(met);
+                self.road(place, self.parameter(func, n));
+            }
         }
         let elsewhere = (func, 0)..=(func, u32::MAX);
         let elsewhere = self.written.range(elsewhere).map(|(_, r)| *r);
@@ -1190,6 +1342,8 @@ impl<'f> Roads<'f> {
         // text it holds.
         let mut now: BTreeMap<u32, Place> = BTreeMap::new();
         let mut texts: BTreeMap<u32, &'f str> = BTreeMap::new();
+        let mut for_good = texts_for_good(part);
+        for_good.retain(|r, _| !elsewhere.contains(r));
         // The `try`s that the code is in, and how many it has come to.
         let (mut open, mut begun): (Vec<usize>, usize) = (Vec::new(), 0);
         // The registers that a function made so far has captured. Before that
@@ -1226,13 +1380,30 @@ impl<'f> Roads<'f> {
                     free.insert(self.at_the_start_of(block, r, &mut ways));
                 }
             }
+            // Machine code left there: one of these wasn't what somebody had taken it for.
+            if self.left.is_at(func, d.pc) {
+                let object = guess::object_register(d, f);
+                for r in typed::reads(d, f) {
+                    let place = now.get(&r).copied().unwrap_or(NOWHERE);
+                    let met = self.left.met(func, f, d, r).map(Kinds::of);
+                    let other = match object == Some(r) {
+                        // Any map of the program, and whatever else the runs met.
+                        true => [
+                            self.of_kind(Kinds::MAP),
+                            self.of_kinds_alone(met.unwrap_or_default()),
+                        ],
+                        false => [self.of_kinds_alone(met.unwrap_or(Kinds::ANY)), NOWHERE],
+                    };
+                    now.insert(r, self.from(&[place, other[0], other[1]]));
+                }
+            }
             let read = |r: u32| now.get(&r).copied().unwrap_or(NOWHERE);
             let operand = |o: &Operand| match o {
                 Operand::Reg(r) => read(u32::from(*r)),
                 Operand::Const(k) => konst(u32::from(*k)),
             };
             let window = |from: u32, n: u32| (from..from.saturating_add(n)).map(read).collect();
-            let text = |r: u32| texts.get(&r).copied();
+            let text = |r: u32| texts.get(&r).or_else(|| for_good.get(&r)).copied();
             // Where the value is that the instruction leaves in its `A`.
             let mut gives = anything;
             match d.op {
@@ -1328,7 +1499,10 @@ impl<'f> Roads<'f> {
                     let from = read(d.c);
                     self.puts.push(((func, d.pc), read(d.a), text(d.b_u)));
                     match text(d.b_u) {
-                        Some(name) => self.look(read(d.a), Look::Put(name, from)),
+                        Some(name) => {
+                            self.by_a_key.insert(name);
+                            self.look(read(d.a), Look::Put(name, from));
+                        }
                         None => {
                             self.other_keys.push((read(d.a), Some(read(d.b_u))));
                             self.look(read(d.a), Look::Into(from));
@@ -1498,12 +1672,26 @@ impl<'f> Roads<'f> {
                 }
                 _ => {}
             }
+            // Machine code left there, or right behind it with what it gave. (What is worked out
+            // of the operands is known by theirs.)
+            let next = d.pc + d.width;
+            let is_left = [d.pc, next].map(|pc| self.left.is_at(func, pc));
+            let is_left = is_left.contains(&true);
+            let is_worked_out = self.worked.last().is_some_and(|by| by.gives == gives);
+            if is_left && !is_worked_out {
+                let met = self.met(self.met_next(func, next, d.a));
+                gives = self.from(&[gives, met]);
+            }
             // What it leaves goes to the register for whoever reads that after
             // the code came together.
             for (r, ty) in typed::writes(d).regs {
                 let place = match (d.op, ty) {
                     (Op::ITERNEXT, _) if r == d.a + 3 => {
-                        let item = turns.get(&d.a).copied().unwrap_or(anything);
+                        let mut item = turns.get(&d.a).copied().unwrap_or(anything);
+                        if is_left {
+                            let met = self.met(self.met_next(func, next, r));
+                            item = self.from(&[item, met]);
+                        }
                         self.leaves.insert((func, d.pc), item);
                         item
                     }
@@ -1556,6 +1744,14 @@ impl<'f> Roads<'f> {
     fn lead_together(&mut self, func: u32, ways: &mut Ways) {
         while let Some((block, r)) = ways.left.pop() {
             let to = self.at_the_start_of(block, r, ways);
+            // (What nobody has a record of here is as it was: some instruction that gave it has a
+            // mark of its own, if it was that.)
+            let met = self.left.is_at(func, block);
+            let met = met.then(|| self.met_next(func, block, r)).flatten();
+            if met.is_some() {
+                let place = self.met(met);
+                self.road(place, to);
+            }
             let from = ways.come_from.get(&block).cloned().unwrap_or_default();
             if block == 0 {
                 let parameter = self.parameter(func, r as usize);
@@ -1755,6 +1951,8 @@ impl<'f> Roads<'f> {
         for (n, kinds) in Kinds::EACH.iter().enumerate() {
             on_their_way.extend(any_of(*kinds).map(|goes| (self.kinds + n, goes)));
         }
+        let alone = self.kinds_alone.iter();
+        on_their_way.extend(alone.map(|(place, kinds)| (*place, Goes::Kinds(*kinds))));
         for (n, (_, made)) in (0u32..).zip(&self.lists) {
             on_their_way.push((*made, Goes::Kinds(Kinds::LIST)));
             on_their_way.push((*made, Goes::List(n)));
@@ -2097,6 +2295,7 @@ impl Ways {
 mod tests {
     use super::*;
     use crate::often::Often;
+    use cig_native::profile::{self, Profile, Seen};
     use cigscript::cig_bytecode::instr::decode_table;
 
     /// Every call of a value that `src` makes, in the order of the code and the
@@ -2496,6 +2695,215 @@ mod tests {
             ("snuff math.min(x, 2.5)", "f(1)", "if"),
             ("snuff math.floor(x)", "f(1.5)", "i"),
         ]);
+    }
+
+    /// A loop's constants are loaded in front of it. So the key of a write in the loop is in a
+    /// register that the loop never writes, and the field has what was put there all the same.
+    #[test]
+    fn a_key_that_a_register_holds_all_through_is_a_name() {
+        let turns = |line: &str, gives: &str| {
+            format!(
+                "pull f(x) {{\n  roll m = {{n: 0, t: 0}}\n  roll k = \"n\"\n  for i in 0..x {{\n    {line}\n  }}\n  \
+                 snuff {gives}\n}}\nf(3)\n"
+            )
+        };
+        for (line, field, kinds) in [
+            ("m[\"n\"] = \"x\"", "m.n", "it"),
+            ("m[\"n\"] = \"x\"", "m.t", "i"),
+            ("m[\"n\"] = null", "m.n", "ni"),
+            ("m[k] = 0.5", "m.n", "if"),
+            // Two texts, or one that anybody else puts there, are no name.
+            ("m[k] = \"x\"\n    k = \"t\"", "m.n", "i"),
+            ("m[str(i)] = \"x\"", "m.n", "i"),
+        ] {
+            let src = turns(line, field);
+            assert_eq!(gives(&src), kinds, "{src}");
+        }
+    }
+
+    /// A map that got a key by `m[k] = v` has no shape, and a field of it no place that a body could
+    /// find. Whoever reads one is told so, wherever the map went in between, and nobody else is: a
+    /// second version of all that follows is made for each such read of a field that is written.
+    #[test]
+    fn a_field_of_a_map_that_got_a_key_by_an_index_may_have_no_place() {
+        let told = |src: &str| -> String {
+            let ast = cigscript::syntax::parse(src).expect("parses");
+            let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+            let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+            let functions = crate::body::functions(&module);
+            let mut all: Vec<&str> = Vec::new();
+            for (func, f) in (0u32..).zip(functions.iter()) {
+                let (_, code) = decode_table(&f.instrs).expect("decodes");
+                let reads = code.iter().flatten().filter(|d| d.op == Op::GETFIELD);
+                let told = reads.filter(|d| functions.reach().may_have_no_place(func, d.pc));
+                all.extend(told.filter_map(|d| match f.constants.get(d.c as usize) {
+                    Some(Constant::Str(name)) => Some(name.as_str()),
+                    _ => None,
+                }));
+            }
+            all.sort_unstable();
+            all.dedup();
+            all.join(" ")
+        };
+        for (src, fields) in [
+            // The node of a trie that counts, in a function that is given the first one.
+            (
+                "pull learn(root, word) {\n  roll at = root\n  for x in word {\n    \
+                 if not at.has(x) { at[x] = {count: 0} }\n    at = at[x]\n    at.count += 1\n  }\n}\n\
+                 stick root = {count: 0, all: 0}\nlearn(root, [\"a\"])\nstick o = {n: 1}\n\
+                 exhale root.all, o.n\n",
+                "all count",
+            ),
+            // The code may name the key. It's the way it is put there that takes the shape.
+            ("stick m = {n: 1}\nm[\"a\"] = 2\nexhale m.n\n", "n"),
+            ("stick m = {n: 1}\nm[\"n\"] = 2\nexhale m.n\n", ""),
+            ("stick m = {n: 1}\nm.a = 2\nexhale m.n, m.a\n", ""),
+            ("stick m = {n: 1}\nm.set(str(2), 2)\nexhale m.n\n", "n"),
+            ("stick m = {}\nm[str(2)] = 2\nm.t = 1\nexhale m.t\n", "t"),
+            // What such a map has in it, or a list, is as it was.
+            (
+                "stick all = {n: 1}\nfor w in [\"a\"] {\n  all[w] = {t: 1}\n  stick one = all[w]\n  \
+                 one.t += 1\n}\nexhale all.n\n",
+                "n",
+            ),
+            ("stick l = [1]\nl[0] = {n: 1}\nstick o = l[0]\nexhale o.n\n", ""),
+        ] {
+            assert_eq!(told(src), fields, "{src}");
+        }
+    }
+
+    /// Machine code left at an instruction: what the program's text says of it gets what the runs
+    /// met there, and so does all that comes of it. Where no record says what that was it may be
+    /// anything. The rest is as it was, and so is all where the runs met what the text says.
+    #[test]
+    fn a_place_that_machine_code_left_may_have_what_the_runs_met_there() {
+        let src = "pull g(y) {\n  snuff y\n}\npull f(x) {\n  roll m = {n: 0, t: 0}\n  roll all = []\n  for i in 0..x {\n    \
+                   m.t = g(m.n)\n    all.push(m.t + 1)\n  }\n  snuff all[0]\n}\nf(3)\n";
+        let ast = cigscript::syntax::parse(src).expect("parses");
+        let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+        let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+        let functions = crate::body::functions(&module);
+        let named = |name: &str| functions.iter().position(|f| f.name == name);
+        let (f, g) = (named("f").expect("an f"), named("g").expect("a g"));
+        let (_, code) = decode_table(&functions[f].instrs).expect("decodes");
+        let all = |op: Op| -> Vec<DecodedInstr> {
+            let of = code.iter().flatten().filter(|d| d.op == op);
+            of.copied().collect()
+        };
+        let (reads, calls, adds) = (all(Op::GETFIELD), all(Op::CALLF), all(Op::ADDK));
+        let ([n, t], [calls], [adds]) = (&reads[..], &calls[..], &adds[..]) else {
+            panic!("two fields, a call and a sum: {reads:?} {calls:?} {adds:?}");
+        };
+        // What the text says of the first field, of what `g` is given and gives, of the second
+        // field and what is under its name, of the sum, and of what `f` gives.
+        let says = |left: &[(usize, u32)], met: Option<TagSet>| {
+            let mut all: BTreeMap<u32, profile::Function> = BTreeMap::new();
+            for (func, pc) in left {
+                let of = all.entry(*func as u32).or_insert_with(|| {
+                    profile::Function::new(*func as u32, profile::Bucket::Reached)
+                });
+                of.left.push(profile::Left { pc: *pc, count: 1 });
+            }
+            if let Some(met) = met {
+                let of = all.get_mut(&(f as u32)).expect("a mark in f");
+                of.sites.push(profile::Site {
+                    pc: adds.pc,
+                    seen: Seen::Operands {
+                        left: met,
+                        right: TagSet::NONE,
+                    },
+                });
+            }
+            let profile = Profile {
+                functions: all.into_values().collect(),
+                ..Profile::new([0; 32], 0, 0, 0)
+            };
+            let functions = crate::body::functions(&module).after(Some(&profile));
+            let reach = functions.reach();
+            let of = |d: &DecodedInstr| said(reach.leaves(f as u32, d.pc));
+            let given = said(reach.parameter(g as u32, 0));
+            let (under_t, under_n) = (said(reach.name("t")), said(reach.name("n")));
+            let result = said(reach.result(f as u32));
+            assert_eq!(under_n, "i", "nobody has put anything else there");
+            [of(n), given, of(calls), of(t), under_t, of(adds), result].join(" ")
+        };
+        assert_eq!(says(&[], None), "i i i i i i i");
+        for left in [n.pc, n.pc + n.width] {
+            let now = says(&[(f, left)], None);
+            assert_eq!(now, "? ? ? ? ? ? ?", "left at {left}");
+        }
+        // The sum behind it says what the runs met in the second field.
+        let ints = TagSet::INT;
+        for left in [t.pc, t.pc + t.width] {
+            assert_eq!(says(&[(f, left)], Some(ints)), "i i i i i i i", "{left}");
+            let now = says(&[(f, left)], Some(ints.join(TagSet::FLOAT)));
+            assert_eq!(now, "i i i if i if if", "left at {left}");
+            // (There's no sum of a text and an int.)
+            let now = says(&[(f, left)], Some(ints.join(TagSet::STR)));
+            assert_eq!(now, "i i i it i i i", "left at {left}");
+        }
+        // At the sum itself it's one of its operands, and what it gives.
+        let now = says(&[(f, adds.pc)], Some(ints.join(TagSet::FLOAT)));
+        assert_eq!(now, "i i i if i if if");
+        // A mark at a pc that the function hasn't got says nothing, and one where a function
+        // begins says that anything may come in.
+        assert_eq!(says(&[(g, 60_000)], None), "i i i i i i i");
+        assert_eq!(says(&[(g, 0)], None), "i ? ? ? ? ? ?");
+    }
+
+    /// Runs have met a list where machine code left. Then it is the one that the text says: what
+    /// is read of it next is what is in there, and not in any list of the program. A map may have
+    /// been another one there, which has its fields elsewhere. But what is under a name is what the
+    /// text says.
+    #[test]
+    fn a_list_that_is_read_where_machine_code_left_is_the_same_one() {
+        let after = |src: &str, op: Op, n: usize, met: Option<TagSet>| {
+            let ast = cigscript::syntax::parse(src).expect("parses");
+            let bytes = cigscript::lower::module_bytes(&ast, "").expect("lowers");
+            let module = cigscript::cig_bytecode::parse_module(&bytes).expect("reads");
+            let functions = crate::body::functions(&module);
+            let f = functions.iter().position(|f| f.name == "f").expect("an f");
+            let (_, code) = decode_table(&functions[f].instrs).expect("decodes");
+            let mut of = profile::Function::new(f as u32, profile::Bucket::Reached);
+            if let Some(d) = code.iter().flatten().filter(|d| d.op == op).nth(n) {
+                of.left.push(profile::Left { pc: d.pc, count: 1 });
+                of.sites.extend(met.map(|left| profile::Site {
+                    pc: d.pc,
+                    seen: Seen::Operands {
+                        left,
+                        right: TagSet::INT,
+                    },
+                }));
+            }
+            let profile = Profile {
+                functions: vec![of],
+                ..Profile::new([0; 32], 0, 0, 0)
+            };
+            let functions = crate::body::functions(&module).after(Some(&profile));
+            let reach = functions.reach();
+            let known = reach.records.keys().filter(|(func, _)| *func == f as u32);
+            (said(reach.result(f as u32)), known.count())
+        };
+        let lists = "pull f(x) {\n  roll a = x[0]\n  roll b = x[1]\n  snuff b\n}\nf([0.5, 1.5])\n\
+                     roll other = [\"t\", 1]\nexhale other[0]\n";
+        let (index, list) = (Op::GETINDEX, TagSet::LIST);
+        assert_eq!(after(lists, index, 9, None).0, "f", "no mark at all");
+        assert_eq!(after(lists, index, 0, Some(list)).0, "f");
+        assert_eq!(
+            after(lists, index, 0, None).0,
+            "?",
+            "it may have been a map"
+        );
+        assert_eq!(
+            after(lists, index, 1, Some(list)).0,
+            "?",
+            "nobody says what it gave"
+        );
+        let maps = "pull f(x) {\n  roll a = x.n\n  roll b = x.t\n  snuff b\n}\nf({n: 1, t: 0.5})\n";
+        let known = |n: usize| after(maps, Op::GETFIELD, n, None);
+        assert_eq!(known(9), ("f".to_string(), 2), "both of the one literal");
+        assert_eq!(known(0), ("f".to_string(), 0), "neither is any more");
+        assert_eq!(known(1).1, 1, "the first was asked before");
     }
 
     #[test]

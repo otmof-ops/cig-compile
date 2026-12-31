@@ -607,7 +607,7 @@ pub fn bodies_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Result<Bodies, Error> {
-    let functions = functions(module);
+    let functions = functions(module).after(profile);
     let of = Source::of(module, &functions, profile);
     bodies_but(of, rule, arch.into(), mode, Frames::NONE)
 }
@@ -668,12 +668,16 @@ pub(crate) struct Source<'a, 'f> {
 }
 
 impl<'a, 'f> Source<'a, 'f> {
-    /// `functions` are those of `module`.
+    /// `functions` are those of `module`, [`Functions::after`] the runs that made `profile`.
     pub(crate) fn of(
         module: &'a BcModule,
         functions: &'a Functions<'f>,
         profile: Option<&'a Profile>,
     ) -> Source<'a, 'f> {
+        debug_assert!(
+            functions.are_after(profile),
+            "nobody told them of the marks"
+        );
         Source {
             module,
             functions,
@@ -1339,7 +1343,7 @@ pub fn built_from(
     mode: Mode,
     profile: Option<&Profile>,
 ) -> Vec<Built> {
-    let fns = functions(module);
+    let fns = functions(module).after(profile);
     let records = Records::of(profile).of_runs(&fns);
     let captured_twice = captured_twice(module);
     let mut out = Vec::new();
@@ -1492,7 +1496,7 @@ pub fn body_section_as(
         is_left: true,
         ..Frames::NONE
     };
-    let functions = functions(module.module());
+    let functions = functions(module.module()).after(profile);
     let of = Source::of(module.module(), &functions, profile);
     let mut made = bodies_but(of, rule, to, mode, frames)?;
     let report = std::mem::take(&mut made.report);

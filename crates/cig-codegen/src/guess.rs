@@ -82,7 +82,7 @@ use cigscript::cig_bytecode::opcode::Op;
 use crate::calls::Smalls;
 use crate::flow::{self, Flow};
 use crate::live::{self, Live};
-use crate::marks::{self, Marks};
+use crate::marks::{self, Marks, Met};
 use crate::plan::Told;
 use crate::splice::Place;
 use crate::types::{self as typed, Seeds, Ty};
@@ -94,6 +94,8 @@ pub(crate) struct Records<'a> {
     /// By the function's index: the pcs of the sites that a body takes at their word
     /// ([`Records::of_runs`]).
     sure: BTreeMap<u32, BTreeSet<u32>>,
+    /// Runs made the profile, so there's a next build, which reads what this one loses.
+    is_of_runs: bool,
 }
 
 impl<'a> Records<'a> {
@@ -108,6 +110,7 @@ impl<'a> Records<'a> {
         Records {
             by_index,
             sure: BTreeMap::new(),
+            is_of_runs: false,
         }
     }
 
@@ -125,6 +128,7 @@ impl<'a> Records<'a> {
     ///
     /// A profile of declared types says nothing of what a run met.
     pub(crate) fn of_runs(mut self, functions: &[&BcFunction]) -> Records<'a> {
+        self.is_of_runs = !self.by_index.is_empty();
         let is_one = |set: &TagSet| set.len() == 1;
         for (index, function) in &self.by_index {
             let Some(f) = functions.get(*index as usize) else {
@@ -197,11 +201,25 @@ impl<'a> Records<'a> {
         })
     }
 
+    /// Where machine code of `func` has left, with what the runs met there.
+    fn left(&self, func: u32) -> BTreeMap<u32, Option<Met>> {
+        let Some(of) = self.by_index.get(&func) else {
+            return BTreeMap::new();
+        };
+        let met = |pc: u32| {
+            let mut sites = of.sites.iter().filter(|site| site.pc == pc);
+            sites.find_map(|site| marks::met_at(&site.seen))
+        };
+        of.left.iter().map(|left| (left.pc, met(left.pc))).collect()
+    }
+
     /// The operand sites of function `func`, and what its other
     /// records say of the value each reads.
     pub(crate) fn sites(&self, func: u32) -> Sites {
         let mut sites = Sites {
             sure: self.sure.get(&func).cloned().unwrap_or_default(),
+            left: self.left(func),
+            is_of_runs: self.is_of_runs,
             ..Sites::default()
         };
         let own = self.by_index.get(&func).into_iter();
@@ -246,6 +264,11 @@ pub(crate) struct Sites {
     fields: BTreeMap<u32, bool>,
     /// The pcs of those that a body takes at their word ([`Records::of_runs`]).
     sure: BTreeSet<u32>,
+    /// Where machine code has left, since somebody took something for granted there, and what
+    /// the runs met there by now, if a record says it.
+    left: BTreeMap<u32, Option<Met>>,
+    /// Runs made them, and what this build loses the next one reads.
+    is_of_runs: bool,
 }
 
 impl Sites {
@@ -270,6 +293,29 @@ impl Sites {
     /// Whether runs met one kind of thing at `pc`, so that a body leaves with any other.
     pub(crate) fn is_sure(&self, pc: u32) -> bool {
         self.sure.contains(&pc)
+    }
+
+    /// Whether a body that leaves for something rare is to say so, as at a guess that failed. The
+    /// next build has code for it then, where the mark is. Where there is no next one, since the
+    /// program is compiled once, the loop would only lose its machine code for it.
+    pub(crate) fn has_a_next(&self) -> bool {
+        self.is_of_runs
+    }
+
+    /// Whether machine code has left at `pc`: what was believed there wasn't so.
+    pub(crate) fn is_left(&self, pc: u32) -> bool {
+        self.left.contains_key(&pc)
+    }
+
+    /// Whether a record says what runs met at `pc`: some run has come by.
+    pub(crate) fn has_met(&self, pc: u32) -> bool {
+        self.at(pc).is_some() || self.met_where_left(pc).is_some()
+    }
+
+    /// What the runs met at `pc`, where machine code has left. The build has no guess of it any
+    /// more, and still it says what may come.
+    pub(crate) fn met_where_left(&self, pc: u32) -> Option<Met> {
+        self.left.get(&pc).copied().flatten()
     }
 
     /// Whether a run recorded an operation, a method or a field in the pcs `from..to`.
@@ -305,6 +351,10 @@ impl Sites {
         if of.is_sure(from) {
             self.sure.insert(pc);
         }
+        if let Some(met) = of.left.get(&from) {
+            self.left.insert(pc, *met);
+        }
+        self.is_of_runs |= of.is_of_runs;
     }
 
     /// The same records, less the operand record of every pc `barred`
@@ -623,7 +673,7 @@ pub(crate) fn operand_registers(d: &DecodedInstr) -> (Option<u32>, Option<u32>) 
 /// so the record keeps no web from being held. A `callm.l`'s receiver is
 /// the first operand of its list, and of no register where that is a
 /// constant.
-fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
+pub(crate) fn object_register(d: &DecodedInstr, f: &BcFunction) -> Option<u32> {
     match d.op {
         Op::GETFIELD => Some(d.b_u),
         Op::SETFIELD | Op::CALLM | Op::CALL | Op::TAILCALL => Some(d.a),

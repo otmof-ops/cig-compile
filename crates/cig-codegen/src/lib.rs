@@ -636,7 +636,7 @@ fn section_from(
         declared,
         is_left: !declared,
     };
-    let functions = body::functions(&parsed);
+    let functions = body::functions(&parsed).after(profile);
     let of = body::Source::of(&parsed, &functions, profile);
     let mut bodied = body::bodies_but(of, rule, to, mode, frames)?;
     let bodies = std::mem::take(&mut bodied.report);
@@ -901,7 +901,7 @@ fn script_section_kept(
     let given = |func: u32| tries::given(asked.model, &faster, func);
     let cir = &lowered.cir;
     let runs = body::runs(&parsed);
-    let functions = body::functions(&parsed);
+    let functions = body::functions(&parsed).after(Some(profile));
     let volumes = pays::Volumes::of(&functions, profile);
     let of = body::Source {
         volumes: Some(&volumes),
@@ -1133,7 +1133,7 @@ pub fn body_section_asked(
     }
     let faster = tries::found_faster(profile);
     let given = |func: u32| tries::given(asked.model, &faster, func);
-    let functions = body::functions(module.module());
+    let functions = body::functions(module.module()).after(Some(profile));
     let volumes = pays::Volumes::of(&functions, profile);
     let of = body::Source {
         volumes: Some(&volumes),

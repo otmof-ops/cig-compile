@@ -612,6 +612,8 @@ impl Walk<'_> {
     /// that is no more code than looking here, and it's looked at for certain.
     fn each_knows_its_own(&self, b: &mut Builder, pc: u32, own: &[&Way], head: &mut Head) {
         let mut written: BTreeSet<u32> = BTreeSet::new();
+        // A way has left here before: of a map that isn't the one literal's, say.
+        let is_left = self.g.sites.is_left(pc);
         // The registers that got an item since `pc` which the head knows, by its number.
         let mut items: BTreeMap<u32, usize> = BTreeMap::new();
         let mut at = pc;
@@ -621,6 +623,7 @@ impl Walk<'_> {
                 Op::GETINDEX if !written.contains(&d.b_u) && !written.contains(&d.c) => {
                     item = self.an_item_of_each(b, &d, own, head);
                 }
+                Op::GETFIELD if is_left => {}
                 Op::GETFIELD if !written.contains(&d.b_u) => {
                     self.a_field_of_each(b, &d, Whose::Reg(d.b_u), own, head);
                 }
@@ -971,6 +974,14 @@ impl Walk<'_> {
         if calls.any(|d| self.is_in_every_turn(pc, d.pc)) {
             return;
         }
+        // A turn has left here before: something that the head wanted wasn't so. What a turn may
+        // fail to find again isn't wanted any more, and whoever needs it asks. That's where a
+        // map's fields lie, and all of it where a turn may run somebody. The items and the length
+        // of a list are there for every turn that runs nobody.
+        let is_left = self.g.sites.is_left(pc);
+        if is_left && is_now_and_then {
+            return;
+        }
         // A turn that runs somebody says anew what is known, all of it. So there it's only what
         // every turn looks into.
         let straight = match is_now_and_then {
@@ -1031,7 +1042,8 @@ impl Walk<'_> {
             // behind that. The head would wait for the literal's in each of them, and the
             // body would leave there. So nothing more is known of it than where its values
             // lie, which every way back says anew. Nor is more where nobody can leave.
-            let grows = self.g.is_sealed(pc) || like.is_some_and(|at| self.may_grow(pc, at));
+            let grows = like.is_some_and(|at| self.may_grow(pc, at));
+            let grows = grows || is_left || self.g.is_sealed(pc);
             let (first, other) = match is {
                 value::LIST => self.variables_of_a_list(b, own, what),
                 _ => (b.declare_var(ADDRESS), b.declare_var(types::I32)),
@@ -1242,7 +1254,11 @@ impl Walk<'_> {
                 it.is_some_and(|(reg, _)| reg.what.tag() == Some(value::INT))
             };
             let again = |ahead: &Ahead| (ahead.list, ahead.index) == (d.b_u, d.c);
+            // Where a turn has left at the head it may have been for an item that the list hasn't
+            // got, and that no turn reads.
+            let is_read = !self.g.sites.is_left(pc) || self.g.sites.has_met(d.pc);
             if d.op == Op::GETINDEX
+                && is_read
                 && head.asked.iter().any(is_list)
                 && !writes.contains_key(&d.c)
                 && is_int(d.c)

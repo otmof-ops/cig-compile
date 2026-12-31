@@ -826,6 +826,15 @@ than anybody needs is work for whoever compiles and starts a program, and nothin
 else says so. A program may move by a tenth, and all of them together by a
 twentieth. Beyond that the test names the function that grew most.
 
+**A script's own runs have a table, too** (`tests/runs.tsv`). They get their machine
+code from a profile, and the next build from what that code lost. If a body leaves in
+every turn for something that no build can know, each build loses, and in the end the
+function has no machine code. A compiled program never shows that. So each of these
+programs runs four times in one home, and the compiler is asked behind each run. The
+table has how many steps the fourth run does in machine code. That may go up, and not
+down. The loops of `tests/loops.txt`, which do one thing each, have to come to machine
+code that way as well.
+
 ## The CigarScript comparison
 
 `cigar run` is the reference for a `.cigar` file, as `cig run` is for a

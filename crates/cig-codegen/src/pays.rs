@@ -857,7 +857,7 @@ pub struct Turns {
 /// the volumes are held to exact counts
 /// (`docs/research/data/plan-costs`).
 pub fn volumes(module: &BcModule, profile: &Profile) -> Vec<Turns> {
-    let functions = crate::body::functions(module);
+    let functions = crate::body::functions(module).after(Some(profile));
     let volumes = Volumes::of(&functions, profile);
     let mut out = Vec::new();
     for (volume, func) in volumes.by_function.iter().zip(0u32..) {

@@ -5,6 +5,17 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **A function keeps its machine code when something comes that no build could foresee**
+  (otmof-ops/cig-script#388, decision 0047, section 3). Machine code leaves when a guess fails,
+  and the next build is made without that guess. But some ways out hung on no guess that could be
+  taken away. So the next build left as well, and after two that had lost the function had no
+  machine code any more. That hit a trie whose nodes count, a cache that knows its size (any map
+  with both computed keys and fields), a function that takes whatever has a length, and a loop
+  over records that are read from JSON one by one. What a script printed was right. A trie of
+  4,000 words did 18% of its steps in machine code from its second run on, and does all of them
+  now, for 0.86 of the cycles. Found by loops that ask one such thing in each turn, run four
+  times in one home. The tests hold what a script's fourth run does in machine code now, for all
+  the programs that they count the steps of (`tests/runs.tsv`).
 - **What stays the same in a loop is read once** (otmof-ops/cig-script#388; decision 0053). A field
   that every turn reads is read in front of the loop, with its kind and the shape of its record,
   where the loop writes no field of that name. If it holds a list, so are the place of the items
@@ -18,7 +29,7 @@ project follows semantic versioning.
   compiled and 0.84 from a profile, NBody 0.96.
 - **Twice a number is a sum** (decision 0052). It runs over for the same numbers as the product, in
   a third of the time. The way down a heap goes by it, and a script that finds its ways through a
-  graph takes 0.97 of its cycles.
+  graph takes 0.97 of its cycles. Twice a float is one as well, bit for bit: Mandelbrot takes 0.90.
 - **A question that only chooses is no jump** (otmof-ops/cig-script#388; decision 0050).
   `if heap[child + 1].n < heap[child].n { child += 1 }` is a coin toss, and a processor that
   guessed wrong starts again some twenty cycles later. Where the order of two words that this turn

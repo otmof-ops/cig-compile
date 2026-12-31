@@ -16,7 +16,7 @@ use cig_native::value;
 use cigscript::cig_bytecode::instr::DecodedInstr;
 use cigscript::cig_bytecode::module::{Constant, Function as BcFunction, Operand};
 use cigscript::cig_bytecode::opcode::Op;
-use cigscript::stdlib::Alone;
+use cigscript::stdlib::{builtin_catalogue, Alone};
 use cigscript::value::Builtin;
 
 use crate::body::length_of;
@@ -164,6 +164,15 @@ impl Asks {
                 .any(changes),
         }
     }
+}
+
+/// What the runtime knows `len(x)` by: it counts a map's keys wherever they lie. (Zero is nobody's
+/// number. With that the runtime does nothing, and the body leaves.)
+pub(crate) fn len() -> u32 {
+    let at = builtin_catalogue().iter().position(|b| b.name == "len");
+    let at = at.and_then(|at| u32::try_from(at).ok());
+    at.and_then(|at| Alone::function(at, 1))
+        .map_or(0, Alone::number)
 }
 
 /// Whether `d` is such a call and may change a list or a map, as `m.inc(k)` does. `None` where

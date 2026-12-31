@@ -30,6 +30,15 @@
 //! every kind of value. They have no table: machine code counts at least one step a turn,
 //! and closes no way.
 //!
+//! **A script's own runs have a table, too** (`tests/runs.tsv`), and so are the loops held to
+//! theirs. A compiled program is made once. A script gets its machine code from what its runs
+//! have recorded, and the next build from what that one lost. A body that leaves for something
+//! which nobody guessed leaves there in the next build as well, and after the second one that
+//! lost the function has no machine code any more. A loop over records that were read from JSON
+//! was such a one, in every script's second run, while the compiled programs were as fast as
+//! ever. So each program runs four times here, and what the fourth run does in machine code is a
+//! number.
+//!
 //! A call that machine code leaves to the VM is as quiet: the function that is called has
 //! its machine code all the same, so not a step is missing. The run says how many calls it
 //! was, and one program is held to a number here, compiled and by a warmed `cig run`.
@@ -76,6 +85,16 @@ const LARGEST: usize = 8;
 
 /// What stands there where no function has machine code.
 const NONE: &str = "-";
+
+/// The table of what a script's own runs come to, and its first lines.
+const RUNS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/runs.tsv");
+const RUNS_HEAD: &str = "\
+# To write this anew, with a checkout of CigScript at the version that is pinned:
+# CIG_STEPS=write CIGSCRIPT_SRC=... cargo test --release --test steps a_scripts_own_runs
+# `run` is how many steps the script's fourth run does in machine code, and `compiled` how many its
+# compiled program does (tests/steps.tsv). What is missing stays on the bytecode in each run.
+program\tcompiled\trun\tclosed
+";
 
 /// The ports, by file: what each calls itself and how much it is asked to do, a size
 /// that it knows the right result of.
@@ -413,26 +432,67 @@ fn made(program: &Program, bodies: Bodies) -> Made {
     }
 }
 
-/// Each of them, four at a time.
 fn all_made(programs: &[Program], bodies: Bodies) -> Vec<Made> {
+    of_each(programs, |program| made(program, bodies))
+}
+
+/// What the program's fourth run in a home of its own does: the steps that its machine code
+/// counts, and the ways into it that are closed. Behind each run before that the compiler is
+/// asked, with what they have recorded, and with what machine code has lost.
+fn fourth_run(program: &Program) -> (u64, u64) {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let home = home.path();
+    let (cig, script) = (cig_in(home), program.file.as_os_str());
+    let mut runs: Vec<&OsStr> = vec!["run".as_ref(), script, "--".as_ref()];
+    runs.extend(program.args.iter().map(AsRef::<OsStr>::as_ref));
+    let warms = ["cherry".as_ref(), "warm".as_ref(), script];
+    for _ in 1..4 {
+        run(&cig, &runs, program, home, Bodies::Planned);
+        run(&cig, &warms, program, home, Bodies::Planned);
+    }
+    std::fs::write(home.join("stats"), "").expect("written over");
+    run(&cig, &runs, program, home, Bodies::Planned);
+    (sum(home, "steps"), sum(home, "closed"))
+}
+
+/// What `of` says of each program, four at a time.
+fn of_each<T: Send>(programs: &[Program], of: impl Fn(&Program) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let take = || {
         let mut some = Vec::new();
         loop {
             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match programs.get(n) {
-                Some(program) => some.push((n, made(program, bodies))),
+                Some(program) => some.push((n, of(program))),
                 None => return some,
             }
         }
     };
-    let mut all: Vec<(usize, Made)> = std::thread::scope(|scope| {
+    let mut all: Vec<(usize, T)> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..4).map(|_| scope.spawn(take)).collect();
         let each = threads.into_iter().map(|t| t.join().expect("a thread"));
         each.flatten().collect()
     });
     all.sort_unstable_by_key(|(n, _)| *n);
     all.into_iter().map(|(_, made)| made).collect()
+}
+
+/// The programs that both tables have: the scripts of `tests/corpus/walk`, and those of `cig`
+/// where the environment names a checkout.
+fn all_programs(cig: Option<&Path>) -> Vec<Program> {
+    let own = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/walk");
+    let mut programs = scripts(Path::new(own), "walk");
+    match cig {
+        Some(cig) => programs.extend(cigs(cig)),
+        None => eprintln!(
+            "note: the scripts of tests/corpus/walk alone; \
+             CIGSCRIPT_SRC does not name a checkout of CigScript"
+        ),
+    }
+    programs.sort_by(|a, b| a.name.cmp(&b.name));
+    let least = if cig.is_some() { 60 } else { 30 };
+    assert!(programs.len() >= least, "{} programs", programs.len());
+    programs
 }
 
 /// A program's row of the table.
@@ -492,19 +552,8 @@ impl<'t> Row<'t> {
 
 #[test]
 fn machine_code_counts_the_steps_it_did() {
-    let own = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus/walk");
-    let mut programs = scripts(Path::new(own), "walk");
     let cig = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from);
-    match &cig {
-        Some(cig) => programs.extend(cigs(cig)),
-        None => eprintln!(
-            "note: the scripts of tests/corpus/walk alone; \
-             CIGSCRIPT_SRC does not name a checkout of CigScript"
-        ),
-    }
-    programs.sort_by(|a, b| a.name.cmp(&b.name));
-    let least = if cig.is_some() { 60 } else { 30 };
-    assert!(programs.len() >= least, "{} programs", programs.len());
+    let programs = all_programs(cig.as_deref());
     let now = all_made(&programs, Bodies::Planned);
 
     let mut table = String::from(HEAD);
@@ -575,6 +624,97 @@ fn machine_code_counts_the_steps_it_did() {
          compiles and starts a program. What do they buy? If it's meant, or if it's better now, \
          `CIG_STEPS=write` puts the new numbers in:\n{}",
         moved.join("\n")
+    );
+}
+
+/// What a script's runs come to by themselves: from what they have recorded comes machine code,
+/// and from what that lost the next. The fourth run is as good as any later one. It may do more
+/// in machine code than the table says, and not less, but for what a clock or a sample moves.
+#[test]
+fn a_scripts_own_runs_come_to_machine_code() {
+    let cig = std::env::var_os("CIGSCRIPT_SRC").map(PathBuf::from);
+    let programs = all_programs(cig.as_deref());
+    let now = of_each(&programs, fourth_run);
+    if std::env::var_os("CIG_STEPS").is_some_and(|is| is == "write") {
+        assert!(cig.is_some(), "the table has CigScript's programs too");
+        let compiled = std::fs::read_to_string(TABLE).expect("the table of steps");
+        let compiled: BTreeMap<&str, Row> = compiled.lines().filter_map(Row::of).collect();
+        let mut table = String::from(RUNS_HEAD);
+        for (program, (steps, closed)) in programs.iter().zip(&now) {
+            let name = program.name.as_str();
+            let compiled = compiled.get(name).map_or(0, |row| row.steps);
+            let _ = writeln!(table, "{name}\t{compiled}\t{steps}\t{closed}");
+        }
+        std::fs::write(RUNS, table).expect("the table is written");
+        return;
+    }
+    let was = std::fs::read_to_string(RUNS).expect("the table");
+    let row = |line| {
+        let mut columns = str::split(line, '\t');
+        let name = columns.next()?;
+        let mut number = || columns.next()?.parse::<u64>().ok();
+        let _compiled = number()?;
+        Some((name, (number()?, number()?)))
+    };
+    let rows: BTreeMap<&str, (u64, u64)> = was.lines().filter_map(row).collect();
+    let mut moved = Vec::new();
+    for (program, (steps, closed)) in programs.iter().zip(&now) {
+        let name = program.name.as_str();
+        let Some((before, closed_before)) = rows.get(name) else {
+            moved.push(format!("{name} isn't in the table"));
+            continue;
+        };
+        let least = before - (before / 100).max(100).min(*before);
+        if *steps < least || closed > closed_before {
+            moved.push(format!(
+                "{name}: {steps} steps in machine code and {closed} ways closed, not {before} and \
+                 {closed_before}"
+            ));
+        }
+    }
+    let rows = rows.keys();
+    let rows = rows.filter(|name| cig.is_some() || name.starts_with("walk/"));
+    let rows = rows.count();
+    if rows != programs.len() {
+        moved.push(format!("{rows} rows, and {} programs", programs.len()));
+    }
+    assert!(
+        moved.is_empty(),
+        "a script does less in machine code by its fourth run than it did. Where a function loses \
+         build after build, nothing brings it back. If it's meant, `CIG_STEPS=write` puts the new \
+         numbers in:\n{}",
+        moved.join("\n")
+    );
+}
+
+/// The loops that a script's own runs leave to the bytecode, and it's as well: those of [`LEFT`],
+/// and three that raise an error in each turn.
+const LEFT_BY_RUNS: [&str; 6] = [
+    "concat, texts",
+    "reduce, ints",
+    "try that calls what only raises, ints",
+    "try that calls what raises, ints",
+    "try that catches, ints",
+    "try with what it caught, ints",
+];
+
+/// Whatever a loop does, a script that has it comes to machine code for it, and stays there. If
+/// a body leaves in each turn for something that no record of the profile is behind, and no mark
+/// takes away, the function has none by its fourth run.
+#[test]
+fn a_loop_that_does_one_thing_comes_to_machine_code_by_itself() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let programs = loops(folder.path());
+    let mut left = Vec::new();
+    for (program, (steps, closed)) in programs.iter().zip(of_each(&programs, fourth_run)) {
+        if steps < TURNS || closed > 0 {
+            left.push(program.name.as_str());
+        }
+    }
+    left.sort_unstable();
+    assert_eq!(
+        left, LEFT_BY_RUNS,
+        "loops whose fourth run goes on as bytecode"
     );
 }
 
@@ -666,7 +806,7 @@ fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same
 
 /// Functions of two values that give a number, and two pairs of values for each: what every run
 /// meets, until one meets both of them in turns.
-const TO_AND_FRO: [(&str, &str, &str, &str); 5] = [
+const TO_AND_FRO: [(&str, &str, &str, &str); 8] = [
     ("two numbers", "snuff a + b", "[1, 2]", "[0.5, 0.25]"),
     (
         "a place in a list",
@@ -692,6 +832,21 @@ const TO_AND_FRO: [(&str, &str, &str, &str); 5] = [
         "[{contains: pack(x) => x > 0}, 5]",
         "[[4, 5, 6], 5]",
     ),
+    // A map of so many keys has no shape. Nobody can say where its field lies, or how many keys
+    // it has, but the runtime.
+    (
+        "a field that is read and written",
+        "a.n = a.n + b\n  snuff a.n % 7",
+        "[{n: 4}, 1]",
+        "[{n: 4}.merge(many), 1]",
+    ),
+    ("a length", "snuff a.len() + b", "[[4, 5], 1]", "[many, 1]"),
+    (
+        "whether there's anything",
+        "if a { snuff b }\n  snuff 2",
+        "[[4, 5], 1]",
+        "[many, 1]",
+    ),
 ];
 
 /// Machine code is for the kinds of things that the runs met. Where a site begins to go to and
@@ -704,7 +859,8 @@ fn a_site_that_goes_to_and_fro_between_two_kinds_comes_to_rest_with_the_second_b
         let home = home.path();
         let file = home.join("to-and-fro.cig");
         let source = format!(
-            "pull work(a, b) {{\n  {work}\n}}\nstick kinds = [{one}, {other}]\n\
+            "pull work(a, b) {{\n  {work}\n}}\nstick many = {{}}\n\
+             for k in 0..40 {{ many[\"k${{k}}\"] = k }}\nstick kinds = [{one}, {other}]\n\
              stick alike = int(args[0])\nstick turns = int(args[1])\nroll sum = 0\n\
              for round in 0..alike + turns {{\n  roll kind = 0\n  \
              if round >= alike {{ kind = round % 2 }}\n  stick pair = kinds[kind]\n  \
