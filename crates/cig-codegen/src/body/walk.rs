@@ -54,10 +54,14 @@ mod keyed;
 mod making;
 pub(super) use making::made_here;
 mod objects;
+mod passing;
 mod picture;
 pub(super) use picture::kinds_in;
 mod roads;
 mod runtime;
+mod told;
+#[cfg(test)]
+mod tried;
 mod values;
 mod walks;
 
@@ -67,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::called::Door;
 use super::texts;
 use super::*;
+use crate::auditor;
 use crate::few::Few;
 use crate::loaded::{self, Loaded};
 use crate::numbers::Number;
@@ -75,7 +80,7 @@ use crate::splice::Part;
 use called::Tag;
 use cig_native::block;
 use cig_native::frames::{IN_PLACE, MAX_CALL_PC, NEW};
-use cig_native::layout::{ARGUMENTS, CALLED, REFUSED, RETURNED};
+use cig_native::layout::{ARGUMENTS, REFUSED, RETURNED};
 use cig_native::tagset::TagSet;
 use picture::{
     kinds_of_type, kinds_with, like_in, makes_one, may_own, narrower, payload, same_tag,
@@ -100,13 +105,13 @@ const VALUES: i32 = block::VALUES as i32;
 const TAG: i32 = value::TAG as i32;
 const PAYLOAD: i32 = value::PAYLOAD as i32;
 const FRAME: i64 = cig_native::layout::FRAME_SIZE as i64;
+const FRAME_HOW: i32 = cig_native::layout::FRAME_HOW as i32;
 const FRAME_MARKS: i32 = cig_native::layout::FRAME_MARKS as i32;
 const FRAME_ENTERED: i32 = cig_native::layout::FRAME_ENTERED as i32;
 const ROW: i64 = cig_native::layout::FUNCTION_SIZE as i64;
 const ROW_CODE: i32 = cig_native::layout::FUNCTION_CODE as i32;
 const ROW_ARITY: i32 = cig_native::layout::FUNCTION_ARITY as i32;
 const ROW_CONSTS: i32 = cig_native::layout::FUNCTION_CONSTS as i32;
-const REGS_END: i32 = cig_native::layout::CONTEXT_REGS_END as i32;
 const CARRY: i32 = cig_native::layout::HELPERS_CARRY as i32;
 const SLOTS: i32 = cig_native::layout::CONTEXT_SLOTS as i32;
 const LEFT_ON_A_GUESS: i64 = cig_native::Context::LEFT_ON_A_GUESS as i64;
@@ -294,8 +299,11 @@ struct Walk<'a> {
     /// The blocks from which every way ends in an error ([`flow::lost`]).
     lost: BTreeSet<u32>,
     ctx: Variable,
-    /// How the body was entered ([`called::entered_as`]).
-    at: Value,
+    /// The record of the call that the body runs, whoever made it.
+    record: Variable,
+    /// The block in which the body said last in the context that this record is the innermost,
+    /// with no function called there since ([`Walk::is_innermost`]).
+    said_in: Option<Block>,
     frame: Variable,
     steps: Variable,
     /// Where the site cells of the function are, and the table of functions.
@@ -306,6 +314,8 @@ struct Walk<'a> {
     closure: Variable,
     keeper: crate::ir::Func,
     finder: crate::ir::Func,
+    /// Of a build that audits itself.
+    auditor: Option<crate::ir::Func>,
     run_sig: Sig,
     one_sig: Sig,
     two_sig: Sig,
@@ -437,12 +447,13 @@ const LEFT_BEHIND: &str = "a turn left what the next one reads";
 pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut Seen) -> Made<()> {
     let keeper = keeper::import(b);
     let finder = crate::finder::import(b);
+    let auditor = g.audits.then(|| auditor::import(b));
     let kept = |b: &mut Builder, v: Value| {
         let var = b.declare_var(ADDRESS);
         b.def_var(var, v);
         var
     };
-    let ctx = kept(b, params[0]);
+    let [ctx, frame, steps, record] = called::in_common(b, params);
     let functions = cig_native::layout::CONTEXT_FUNCTIONS as i32;
     let rows = b.ins().load(ADDRESS, params[0], functions);
     let at = called::row(g.func, cig_native::layout::FUNCTION_SITES as i32);
@@ -450,7 +461,6 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
     let cells = b.ins().load(ADDRESS, rows, at);
     let cells = kept(b, cells);
     let rows_of = kept(b, rows);
-    let (frame, steps) = (b.declare_var(ADDRESS), b.declare_var(types::I64));
     let mut sig = |takes: &[Type], gives: Type| b.import_signature(Signature::new(takes, &[gives]));
     let run_sig = sig(&[ADDRESS, types::I32, types::I32], types::I64);
     let one_sig = sig(&[ADDRESS, types::I32], types::I32);
@@ -495,12 +505,12 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             *all = Kinds::ANY;
         }
     }
-    let at = called::entered_as(b, params[1]);
     let loops = plan::loop_spans(g.code);
     let mut w = Walk {
         g,
         ctx,
-        at,
+        record,
+        said_in: None,
         frame,
         steps,
         cells,
@@ -508,6 +518,7 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
         closure,
         keeper,
         finder,
+        auditor,
         run_sig,
         one_sig,
         two_sig,
@@ -531,11 +542,15 @@ pub(super) fn body(b: &mut Builder, params: &[Value], g: &Given<'_>, seen: &mut 
             ups: Vec::new(),
             numbers: Vec::new(),
             sums: Vec::new(),
+            unheld: Vec::new(),
+            unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
             inside: Vec::new(),
             most: None,
             ahead: 0,
             is_over: false,
-            called: false,
+            innermost: false,
         },
         from: 0,
         here: 0,
@@ -598,8 +613,11 @@ impl Walk<'_> {
         self.begin_with_no_cell(b);
         self.read_shapes(b)?;
         self.read_texts(b)?;
+        // Whoever comes in may go past a question at once, to a block that wants steps brought.
+        let leaders = self.leaders();
+        self.pays(&leaders);
         self.enter(b, params, rows)?;
-        self.blocks(b)?;
+        self.blocks(b, &leaders)?;
         // The first walk has seen something, so there's another one. Nobody needs the ways out
         // of this one then.
         let is_first = self.g.seen.is_some_and(Seen::is_nothing);

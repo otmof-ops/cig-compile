@@ -1,0 +1,98 @@
+# A catch leads into the `finally` of its `try`, like the end of the `try` itself. Whoever is
+# behind it reads what the `finally` wrote. (A function stands in each of these, so that the
+# `finally` is one piece of code for all who come.)
+stick seen = {n: 0}
+
+pull shown(v) { snuff str(v) }
+
+pull counted(n) {
+  roll d = n
+  roll t = "t" + str(n)
+  try {
+    if n % 2 == 0 { cough "no" }
+    d = n * 10
+  } ashtray e {
+    d = n * 100
+    t = "caught " + str(n)
+    exhale shown(d), t
+  } finally {
+    d = [d].map(pack(v) => v + 1)[0]
+    t = "in the end " + str(d)
+  }
+  snuff t
+}
+
+pull twice(n) {
+  roll d = n
+  roll t = "t" + str(n)
+  try {
+    if n % 2 == 0 { cough "no" }
+    d = n * 10
+  } ashtray e {
+    d = n * 100
+    t = "caught " + str(n)
+    exhale shown(d), t, shown(t)
+  } finally {
+    d = [d].map(pack(v) => v + 1)[0]
+    t = "in the end " + str(d)
+  }
+  snuff d
+}
+
+pull three_times(n) {
+  roll d = n
+  roll l = [n]
+  try {
+    if n % 2 == 0 { cough "no" }
+    d = n * 10
+  } ashtray e {
+    l = ["caught", str(n)]
+    d = n * 100
+    exhale shown(d), shown(l), shown(n)
+  } finally {
+    l = ["in the end", str(d)]
+    d = [d].map(pack(v) => v + 1)[0]
+  }
+  snuff l
+}
+
+pull by_a_loop(n) {
+  roll d = n
+  roll sum = 0
+  try {
+    if n % 2 == 0 { cough "no" }
+    d = n * 10
+  } ashtray e {
+    d = n * 100
+    exhale shown(d), shown(n)
+  } finally {
+    d = [d].map(pack(v) => v + 1)[0]
+    seen.n += 1
+  }
+  for i in 0..5 { sum += d + i }
+  snuff sum
+}
+
+pull and_out(n) {
+  roll d = n
+  while true {
+    d += 1
+    try {
+      if d % 3 == 0 { cough "no" }
+      if d > 20 { break }
+    } ashtray e {
+      d += 2
+      exhale shown(d), shown(n)
+      if d > 10 { snuff d }
+    } finally {
+      d = [d].map(pack(v) => v + 5)[0]
+    }
+    d += 1
+  }
+  snuff d
+}
+
+for n in 0..6 {
+  exhale counted(n), twice(n), three_times(n)
+  exhale by_a_loop(n), and_out(n), seen
+}

@@ -301,7 +301,7 @@ Flags:
 | `--budgets` | exit `1` when a budget that applies to this stage is missed |
 | `--orchestrate <script>` | also time a full build of this script (#14's 10 s budget for `orchestrate.cig`) |
 | `--only a,b,c` | only these benchmarks of the set (the pull request job's fast set) |
-| `--alloc <runtime>` | allocation counts: one interpreted run of each benchmark under a runtime built with `--features alloc-count`, as an `allocs` column (a runtime that does not count gives a dash, never a zero) |
+| `--alloc <runtime>` | allocation counts: one run of each benchmark, interpreted and compiled, under a runtime built with `--features alloc-count`: how many allocations (the `allocs` column), how many bytes, and the most bytes at one time. A runtime that does not count gives a dash, never a zero, and where no benchmark has a count `bench` exits `1` |
 | `--count <valgrind>` | the instructions each program executes, interpreted and compiled: three runs of each under this valgrind, the one in the middle. `--against` reads them: a row over the limit that does no more work than `main`'s (2%) lies elsewhere in memory, and is said and not gated, up to twice the limit |
 | `--against <json>` | the regression gate: compare with a result saved from `main` by `--json`; repeat the flag to pool interleaved rounds. Exit `1` when it trips (below) |
 | `--current <json>` | with `--against`: this pull request's saved results instead of a run; nothing is run |
@@ -675,7 +675,7 @@ generator stage `c` uses (`crates/cig-codegen`), with a bytecode module
 or a script's text going in and a section of machine code coming out.
 
 ```
-cig-cherry --versions
+cig-cherry --versions [--file <MARK>]
 cig-cherry bodies --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 cig-cherry entries --arch <x86-64|aarch64> [--backend <cranelift|own>] [--rule <loops|every>] [--profile <N>] [--auto [--running <I,J,...>] [--try <I>]] [--report]
 ```
@@ -722,6 +722,11 @@ makes code for the machine this runs on: its name, as `--backend` takes
 it, and the `generator` of what it makes; the `generator` line above
 them is of the one that is taken without the option. `image` is the BLAKE3 hash of the executable that
 answers, by which cig tells two compilers apart behind one launcher.
+
+`--file <MARK>` names the file that was started, by its mark: its length, the time it was written and
+the time it last changed, as `1:2.3:4.5`. Where that is the executable that answers, the line is
+`image started`. Whoever started it has the file's bytes and needs no hash of them, and the answer is
+there after 2 ms instead of 13. Behind a launcher the line is the hash, as without the option.
 
 **`bodies`** reads one bytecode module, whole, from standard input: the
 bytes cig keeps for a script, as a program's `bytecode` section holds
@@ -808,9 +813,8 @@ script's text for `entries`. N is a count of bytes in decimal digits.
     a guess across that pc, and what the profile has of the instruction
     there is no guess;
   - a resume point the runtime closed (`closed`): its region is
-    compiled with no guess, and where the profile has nothing of it, the
-    region is left to the interpreter, with no machine code and no way
-    in. The region is the innermost loop that
+    compiled with no guess, and nothing that the program's text says of
+    the function is taken for granted. The region is the innermost loop that
     holds the pc, or from a pc outside every loop to the end of the
     first loop after it;
   - how many builds of a function lost (`lost`): at two it is compiled
@@ -823,9 +827,8 @@ script's text for `entries`. N is a count of bytes in decimal digits.
   guess, a held register or a region that one that says less took.
 - `--report` says what a mark took after the function's line, each
   clause behind a semicolon: `fn2 body 412; R3 is held on no guess: a
-  guess left at pc 12`, `fn4 none: it would not run faster as machine
-  code; pcs 5 to 19 are the interpreter's: the resume point at pc 5
-  was closed with no guess to drop`, `fn5 none: 3 builds of it lost,
+  guess left at pc 12`, `fn4 body 380; pcs 5 to 19 are compiled for
+  whatever comes: the resume point at pc 5 was closed`, `fn5 none: 3 builds of it lost,
   so it gets no body`.
 - The profile changes no typed entry and no site. With no mark in it,
   it does not change which functions get a body, and adds a way in
@@ -901,7 +904,7 @@ is weighed by that (decision 0010, "What pays"):
 
 Either command's answer depends on standard input and the arguments
 alone. Neither opens a file (`--versions` reads one, the executable
-itself, for its `image` line) and neither reads an environment variable
+itself, for its `image` line, where that isn't the file that was started) and neither reads an environment variable
 (`CIGCOMPILE_BODIES` is `cigcompile build`'s, and changes nothing
 here) and no clock, so the same input gives the same bytes on any
 machine. Nothing is written to standard output until the whole answer

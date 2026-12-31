@@ -9,7 +9,7 @@ impl Walk<'_> {
     /// Where a block begins: the plan's blocks, but for those that only the one before
     /// goes on to and nobody enters. The steps of such a one are taken with the first's,
     /// so that a straight way asks for its steps once.
-    fn leaders(&self) -> Vec<u32> {
+    pub(super) fn leaders(&self) -> Vec<u32> {
         let (flow, plan) = (&self.g.flow, &self.g.plan);
         let is_native = |pc: u32| matches!(plan.how(pc), How::Native);
         let begins = |pc: &u32| {
@@ -23,9 +23,7 @@ impl Walk<'_> {
         plan.leaders.iter().copied().filter(begins).collect()
     }
 
-    pub(super) fn blocks(&mut self, b: &mut Builder) -> Made<()> {
-        let leaders = self.leaders();
-        self.pays(&leaders);
+    pub(super) fn blocks(&mut self, b: &mut Builder, leaders: &[u32]) -> Made<()> {
         for (i, from) in leaders.iter().enumerate() {
             if self.is_too_long(b) {
                 return Err(TOO_LONG.to_string());
@@ -50,7 +48,7 @@ impl Walk<'_> {
             let next = to.unwrap_or(u32::MAX);
             for pc in std::mem::take(&mut self.again) {
                 match self.loop_end(pc) <= next {
-                    true => self.turns_again(b, pc, &leaders)?,
+                    true => self.turns_again(b, pc, leaders)?,
                     false => self.again.push(pc),
                 }
             }
@@ -154,7 +152,7 @@ impl Walk<'_> {
             let d = self.instr(pc)?;
             self.instruction(b, &d)?;
             if self.picture.is_over && !self.filled {
-                Self::ends(b, self.g.at(self.here).pc);
+                self.ends(b, self.g.at(self.here).pc);
                 self.filled = true;
             }
             pc += d.width;
@@ -166,9 +164,9 @@ impl Walk<'_> {
     }
 
     /// The block being filled ends here, since no run comes to it ([`Picture::is_over`]).
-    pub(super) fn ends(b: &mut Builder, pc: u32) {
+    pub(super) fn ends(&mut self, b: &mut Builder, pc: u32) {
         let bits = b.ins().iconst(types::I64, Stop::Defect(pc).bits() as i64);
-        called::comes_back(b, bits);
+        self.comes_back(b, bits);
     }
 
     fn way(&self, block: Block) -> Way {
@@ -186,7 +184,7 @@ impl Walk<'_> {
     /// bytecode's block, which takes whatever comes.
     pub(super) fn goes_aside(&mut self, b: &mut Builder, pc: u32) {
         if self.picture.is_over {
-            return Self::ends(b, self.g.at(self.here).pc);
+            return self.ends(b, self.g.at(self.here).pc);
         }
         let block = b.create_block();
         b.set_cold_block(block);
@@ -216,7 +214,7 @@ impl Walk<'_> {
             self.picture = way.picture.clone();
             return Ok(());
         }
-        let ahead = ways.first().map_or(0, |way| way.picture.ahead);
+        let ahead = Self::steps_brought(pc, &ways)?;
         let cold = ways.iter().all(|way| b.is_cold_block(way.block));
         let head = self.meet(b, pc, &ways, false);
         if cold {
@@ -234,6 +232,16 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// How many steps are ahead where these ways come to `pc`: as many on each. What comes behind
+    /// counts on it, and with one way that brings another number every other would count wrongly.
+    fn steps_brought(pc: u32, ways: &[Way]) -> Made<i64> {
+        let ahead = ways.first().map_or(0, |way| way.picture.ahead);
+        match ways.iter().all(|way| way.picture.ahead == ahead) {
+            true => Ok(ahead),
+            false => Err(format!("the ways to {pc} don't bring the same steps")),
+        }
+    }
+
     pub(super) fn instr(&self, pc: u32) -> Made<DecodedInstr> {
         let d = self.g.code.get(pc as usize).copied().flatten();
         d.ok_or_else(|| format!("nothing at pc {pc}"))
@@ -247,7 +255,7 @@ impl Walk<'_> {
     }
 
     /// Which steps each block takes ([`ahead`]).
-    fn pays(&mut self, leaders: &[u32]) {
+    pub(super) fn pays(&mut self, leaders: &[u32]) {
         let (flow, plan) = (self.g.flow, self.g.plan);
         let mut parts = BTreeMap::new();
         for (i, from) in leaders.iter().enumerate() {
@@ -289,7 +297,7 @@ impl Walk<'_> {
     }
 
     /// The steps that the block at `from` takes, if there are so many.
-    fn take_steps(&mut self, b: &mut Builder, from: u32) {
+    pub(super) fn take_steps(&mut self, b: &mut Builder, from: u32) {
         let n = self.paid.get(&from).map_or(0, |(_, takes)| *takes);
         if n != 0 {
             self.takes(b, n, from);
@@ -299,8 +307,7 @@ impl Walk<'_> {
     /// `n` steps more are ahead, or the body leaves at `pc` where there aren't so many.
     fn takes(&mut self, b: &mut Builder, n: i64, pc: u32) {
         let left = b.use_var(self.steps);
-        let less = b.ins().iadd_imm_s(left, -n);
-        let short = b.ins().icmp_imm_s(IntCC::SignedLessThan, less, 0);
+        let (less, short) = b.ins().take_away(left, n);
         self.hand_over_if(b, short, pc);
         b.def_var(self.steps, less);
         self.picture.ahead += n;
@@ -353,7 +360,9 @@ impl Walk<'_> {
             }
         }
         b.ins().brif(c, then, other);
+        self.was_told(c, false);
         self.comes_to(b, no, other)?;
+        self.was_told(c, true);
         self.said_yes(c);
         self.comes_to(b, yes, then)?;
         self.filled = true;
@@ -364,7 +373,7 @@ impl Walk<'_> {
     pub(super) fn comes_to(&mut self, b: &mut Builder, to: u32, block: Block) -> Made<()> {
         if self.picture.is_over {
             b.switch_to_block(block);
-            Self::ends(b, self.g.at(self.here).pc);
+            self.ends(b, self.g.at(self.here).pc);
             return Ok(());
         }
         let was = self.picture.clone();
@@ -382,6 +391,11 @@ impl Walk<'_> {
             }
         };
         let block = self.brings_steps(b, to, block);
+        if let Some((question, leads)) = self.leads_past(to) {
+            self.goes_past(b, (to, question, leads), block)?;
+            self.picture = was;
+            return Ok(());
+        }
         // Whoever has gone aside in a loop with a second version goes on in that one.
         let again = match self.is_aside {
             true => self.again_heads.remove(&to),
@@ -432,6 +446,7 @@ impl Walk<'_> {
             self.come_together(b, pc, ways)?;
             return Ok(true);
         }
+        Self::steps_brought(pc, &ways)?;
         let head = self.meet(b, pc, &ways, true);
         for way in ways {
             b.switch_to_block(way.block);
@@ -497,7 +512,11 @@ impl Walk<'_> {
             letters: Vec::new(),
             anew: BTreeSet::new(),
             empty: BTreeSet::new(),
-            called: false,
+            shared: Vec::new(),
+            unwritten: Vec::new(),
+            truths: Vec::new(),
+            bytes: Vec::new(),
+            innermost: false,
         };
         b.switch_to_block(head.block);
         self.stand_at(b, &head);

@@ -12,6 +12,7 @@
 //! numbers as if the emitter had called it.
 
 use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::entity::packed_option::ReservedValue;
 use cranelift_codegen::ir::{
     self as clif, condcodes, types, AbiParam, BlockArg, ExtFuncData, ExternalName, InstBuilder,
     JumpTableData, MemFlagsData, StackSlotData, StackSlotKind, TrapCode, UserExternalName,
@@ -112,7 +113,7 @@ impl Backend for Cranelift {
 
     fn compile(&self, f: &Function) -> Result<Made, String> {
         debug_assert_eq!(f.check(), Ok(()));
-        self.finished(self.translated(f))
+        self.finished(self.translated(&f.by_the_system()))
     }
 }
 
@@ -122,6 +123,7 @@ fn name(callee: Callee) -> UserExternalName {
         Callee::Unit(index) => UserExternalName::new(0, index),
         Callee::Keeper => UserExternalName::new(1, 0),
         Callee::Finder => UserExternalName::new(2, 0),
+        Callee::Auditor => UserExternalName::new(3, 0),
     }
 }
 
@@ -130,7 +132,8 @@ fn callee(name: &UserExternalName) -> Callee {
     match name.namespace {
         0 => Callee::Unit(name.index),
         1 => Callee::Keeper,
-        _ => Callee::Finder,
+        2 => Callee::Finder,
+        _ => Callee::Auditor,
     }
 }
 
@@ -229,15 +232,17 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
     }
 
     // Cranelift's value for each of the function's, by number.
-    let mut values: Vec<clif::Value> = Vec::new();
-    for (step, _) in f.steps() {
+    let mut values = vec![clif::Value::reserved_value(); f.values()];
+    for (step, makes) in f.steps() {
+        let makes = makes.start as usize..makes.end as usize;
         let v = |v: &crate::ir::Value| values[v.index()];
         let all = |vs: &[crate::ir::Value]| vs.iter().map(v).collect::<Vec<_>>();
         let block = |to: &crate::ir::Block| blocks[to.index()];
         let made = match step {
             Step::Params(first) => {
                 b.append_block_params_for_function_params(block(first));
-                values.extend(b.block_params(block(first)));
+                let params = b.block_params(block(first));
+                values[makes].copy_from_slice(params);
                 continue;
             }
             Step::Param(of, t) => b.append_block_param(block(of), ty(*t)),
@@ -301,8 +306,12 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                         CheckedOp::Add => b.ins().sadd_overflow(x, y),
                         CheckedOp::Sub => b.ins().ssub_overflow(x, y),
                         CheckedOp::Mul => b.ins().smul_overflow(x, y),
+                        CheckedOp::Take => {
+                            let less = b.ins().icmp(condcodes::IntCC::SignedLessThan, x, y);
+                            (b.ins().isub(x, y), less)
+                        }
                     };
-                    values.extend([made, over]);
+                    values[makes].copy_from_slice(&[made, over]);
                     continue;
                 }
                 Op::FloatOp(op, x, y) => {
@@ -348,6 +357,7 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                     b.ins().store(there, v(x), v(at), *offset);
                     continue;
                 }
+                Op::HandBack(..) => unreachable!("only a body does, and this is none"),
                 Op::SlotLoad(slot, offset) => {
                     let slot = slots[slot.index()];
                     b.ins().stack_load(ptr, types::I64, slot, *offset)
@@ -358,18 +368,18 @@ fn translated(f: &Function, isa: &dyn TargetIsa) -> clif::Function {
                 }
                 Op::Call(func, with) => {
                     let call = b.ins().call(callees[func.index()], &all(with));
-                    values.extend(b.inst_results(call));
+                    values[makes].copy_from_slice(b.inst_results(call));
                     continue;
                 }
                 Op::CallAt(sig, at, with) => {
                     let sig = signatures[sig.index()];
                     let call = b.ins().call_indirect(sig, v(at), &all(with));
-                    values.extend(b.inst_results(call));
+                    values[makes].copy_from_slice(b.inst_results(call));
                     continue;
                 }
             },
         };
-        values.push(made);
+        values[makes].fill(made);
     }
     b.seal_all_blocks();
     b.finalize(isa.frontend_config());

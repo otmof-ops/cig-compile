@@ -28,7 +28,11 @@ Each by its list and its index: where it lies, and what it holds, as of a field.
 
 That's so if the list is known all through the loop ([0030](0030-a-body-is-made-from-a-picture-of-its-frame.md)), if no turn writes the register with the index, if nothing in the loop writes to a list or runs anybody else, and if the instruction stands on the straight way from the loop's beginning, where every turn passes. Each way into the loop reads the item then. If it's a list itself, where its items lie and how many there are is read with it.
 
-**The body leaves at the loop's beginning where that goes wrong:** the index isn't within the list, or the item is of another kind than the program is seen to put there. The bytecode goes on from there and finds out whether anybody wants the item. A `for` loop with no turn to run never comes to its beginning, so nobody asks for it.
+**The body leaves at the loop's beginning where that goes wrong:** the list has no such item, or it's of another kind than the program is seen to put there. The bytecode goes on from there and finds out whether anybody wants the item. A `for` loop with no turn to run never comes to its beginning, so nobody asks for it.
+
+**Amended 2026-12-31: a head never leaves for what the turn would have managed.** `xs[-1]` is the last item, and the turn itself knows that: it goes on in the second version of its block. The loop's beginning has none, so it left, each time that somebody came. After 64 times the way in was closed, and a program that's compiled once has no next build to learn it in. Now an index below zero is worked out in front of the loop, once for all turns. A list without such an item is an error in the turn, whichever way that's read. So the body leaves, and nobody counts it as a guess that failed. If a `try` takes errors in the loop it does count, as everywhere: there's a next turn then, and it would leave as well.
+
+What else a loop's beginning asks for was gone through by the same rule: a map's fields, the kinds of what lies in them and in items, how long the lists are that a counter reads, and what a call in the loop may have taken away. All of that leaves where the turn would have left as well, or the turn has an error there.
 
 ### 3. A sum of ints that was asked is known too
 
