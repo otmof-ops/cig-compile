@@ -1,0 +1,73 @@
+# Whatever a difference, a quotient or a remainder was made of is a number, and so is what a number was added to. Where
+# such a value lies in a field and the result goes there, nobody asks whether the old one owns memory. A product isn't
+# proof (`"ab" * 2`), nor is a sum of two values that nobody knows.
+pull lowers(o, by) { o.at -= by; snuff o.at }
+pull halves(o, by) { o.at /= by; snuff o.at }
+pull leaves(o, by) { o.at = o.at % by; snuff o.at }
+pull raises(o, by) { o.at += by; snuff o.at }
+pull grows(o, by) { o.at *= by; snuff o.at }
+pull turns(o) { o.at = -o.at; snuff o.at }
+stick values = json.parse("[7, 7.5, \"ab\", [1, 2], {\"k\": 1}, null, true, 0, -3, 2.0]")
+for does in [lowers, halves, leaves, raises, grows] {
+  stick said = []
+  for by in [2, 2.5, 1, "x", [3], null] {
+    for v in values {
+      stick o = {name: "one", at: v}
+      try {
+        for i in 0..3 { does(o, by) }
+        said.push(o.at)
+      } ashtray e { said.push(e.message, o.at) }
+    }
+  }
+  exhale said
+}
+exhale [7, 2.5, -1].map(pack(v) => turns({at: v}))
+# In a loop that runs long: ints and floats by turns in one field, and then a text, a list and a map that somebody else
+# holds and that nobody else holds.
+pull walks(n, given) {
+  stick body = {x: 0, v: 1.5, kept: given}
+  stick other = {x: 0.5, v: -1, kept: null}
+  for i in 0..n {
+    body.x -= other.v * 0.5
+    other.x -= body.v * 2
+    body.v = body.v - other.x / 100
+    if i % 7 == 0 { body.v = i }
+    if i % 11 == 3 { other.x = 3 }
+    body.kept = other.x - body.x
+    other.kept = body.kept
+    if i % 5 == 0 { body.kept = "text ${i}"; other.kept = [i, body.kept] }
+    if i % 5 == 1 { body.kept = other.kept }
+  }
+  snuff [body.x, body.v, other.x, other.v, body.kept, other.kept, given]
+}
+for turn in 0..3 { walks(20, [1]) }
+exhale walks(4000, "a text that is long enough"), walks(4001, [1, 2])
+# The same for items and for what functions share.
+roll total = 0
+pull adds(v) { total -= v; snuff total }
+for v in [1, 2.5, 3, -0.5] { for i in 0..40 { adds(v) } }
+exhale total
+pull items(n) {
+  stick xs = [1, 2.5, 3, 4.5]
+  for i in 0..n { xs[i % 4] = xs[i % 4] - xs[(i + 1) % 4] / 3 }
+  snuff xs
+}
+exhale items(41)
+# A sum that nobody knows beforehand: of texts it is a text, and the old one goes.
+pull joins(o, more) { o.at = o.at + more; snuff o.at }
+pull leads(o, more) { o.at = more + o.at; snuff o.at }
+for does in [joins, leads] {
+  stick text = {at: "a"}
+  stick number = {at: 1}
+  stick list = {at: [1]}
+  for i in 0..30 { does(text, "b${i}"); does(number, 0.5); does(list, [i]) }
+  exhale text.at, number.at, list.at
+}
+# Two ways out of one instruction are one, which takes for a number what both know to be one.
+pull goes_up(o) {
+  o.n += 2
+  exhale 4
+  roll l = o.l
+}
+goes_up({n: 0.0, l: [2, 1]})
+goes_up({n: 1, l: [2, 1]})

@@ -316,11 +316,19 @@ one. Machine code reads and writes its **elements**:
   copies the tag and the payload to the register.
 - **A write** takes the same, a value that owns no memory, and an old
   element that owns none, so nothing is freed and nothing is shared.
+- **What was asked of an item is known** until somebody may have written
+  to a list, and one that every turn of a loop reads is read in front of
+  the loop. Where two ways meet, each may bring an item of its own
+  ([decision 0041](../../docs/decisions/0041-what-was-asked-of-an-item-is-known.md)).
 - **The next item of a `for` loop** is read the same way: `iterprep`
   leaves a list of what the loop walks and counts from zero, and
   `iternext` takes the item at the count, where the list has one.
   Where nothing in the loop writes to a list, that's the list itself
   ([decision 0040](../../docs/decisions/0040-a-loop-over-a-list-begins-with-a-mov.md)).
+- **`xs.map(f)` and `xs.filter(f)` are such a loop too** where `f` is a
+  small function that is known, with the function in place in it and a
+  list that is made
+  ([decision 0044](../../docs/decisions/0044-a-builtin-walks-in-place.md)).
 - **An item that owns memory** (a string, a map in the list a loop
   walks) is put in its register by the runtime (`elem`), and the loop
   goes on in machine code.

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-compile)
 // SPDX-License-Identifier: FSL-1.1-ALv2
-//! How many of a run's steps machine code counts, and how many ways into it are
-//! closed for the rest of the run, held to a table (`tests/steps.tsv`).
+//! How many of a run's steps machine code counts, how many ways into it are closed for the
+//! rest of the run, and how many bytes it has, held to a table (`tests/steps.tsv`).
 //!
 //! A body whose guesses fail too often is given up, and the run goes on as bytecode.
 //! What it prints is right, so nothing that compares output sees it: once a change
@@ -9,6 +9,13 @@
 //! clock said so. But a run has the same steps whoever makes its machine code. So how
 //! many of them machine code counts is a number, the same one in every run, and it
 //! moves only where a change moved work to the bytecode or away from it.
+//!
+//! Its size is as quiet. A limit on what goes in place of a call was once raised a little, and
+//! Havlak had twice the machine code, which took twice as long to compile and ran no faster. So
+//! a program may have a tenth more or less than the table says, and all of them together a
+//! twentieth. The table has each program's largest functions, too, so that whoever goes over
+//! that reads which one grew most. The bytes are those for x86-64. On other machines nobody
+//! asks for them.
 //!
 //! The programs are the scripts of `tests/corpus/walk`, and CigScript's: its ports of Are
 //! We Fast Yet and `bench/compute`, from the checkout that `CIGSCRIPT_SRC` names, which is
@@ -22,19 +29,53 @@
 //! And there are loops that do one thing each (`tests/loops.txt`), some hundred things to
 //! every kind of value. They have no table: machine code counts at least one step a turn,
 //! and closes no way.
+//!
+//! A call that machine code leaves to the VM is as quiet: the function that is called has
+//! its machine code all the same, so not a step is missing. The run says how many calls it
+//! was, and one program is held to a number here, compiled and by a warmed `cig run`.
 
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use cig_native::Section;
+use cigscript::cig_bytecode::module::Function;
+use cigscript::cig_bytecode::parse_module;
 
 const COMPILER: &str = env!("CARGO_BIN_EXE_cigcompile");
 const RUNTIME: &str = env!("CARGO_BIN_EXE_cig-runtime");
+const CHERRY: &str = env!("CARGO_BIN_EXE_cig-cherry");
 const TABLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/steps.tsv");
+
+/// The table's bytes are of machine code for x86-64.
+fn asks_for_bytes() -> bool {
+    cfg!(target_arch = "x86_64")
+}
+
+/// The first lines of the table: how it's written anew, and what its columns are.
+const HEAD: &str = "\
+# To write this anew, on x86-64 and with a checkout of CigScript at the version that is pinned:
+# CIG_STEPS=write CIGSCRIPT_SRC=... cargo test --release --test steps machine_code_counts
+# More bytes are work for whoever compiles and starts a program. So before you write them down
+# look at the function that grew, which the test names, and at what it buys.
+program\tsteps\tclosed\tbytes\tlargest functions
+";
+
+/// So many of a program's functions the table has, the largest.
+const LARGEST: usize = 8;
+
+/// What stands there where no function has machine code.
+const NONE: &str = "-";
 
 /// The ports, by file: what each calls itself and how much it is asked to do, a size
 /// that it knows the right result of.
@@ -189,37 +230,77 @@ enum Bodies {
     Every,
 }
 
-/// The steps that the program's machine code counted in one run, and the ways into it
-/// that the run closed.
-fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
-    let dir = tempfile::tempdir().expect("a folder");
-    let (made, stats) = (dir.path().join("program"), dir.path().join("stats"));
-    let from = program.file.parent().expect("a folder");
-    let run = |what: &Path, args: &[&std::ffi::OsStr]| {
-        let mut c = Command::new(what);
-        c.args(args)
-            .current_dir(from)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.path())
-            .env("CIGSCRIPT_HOME", dir.path().join("cig"))
-            .env("CIG_SEAL_KEY", "file")
-            .env("CIG_WARM", "off")
-            .env("CIG_MAX_STEPS", "0")
-            .env("CIG_INTERNAL_NATIVE_STATS", &stats)
-            .stdin(Stdio::null());
-        if bodies == Bodies::Every {
-            c.env("CIGCOMPILE_BODIES", "every");
+/// Runs `what` with `args` where the program lies, with `home` for a home. What it says of its
+/// machine code goes into the file `stats` there.
+fn run(what: &Path, args: &[&OsStr], program: &Program, home: &Path, bodies: Bodies) {
+    run_with(what, args, program, home, bodies, &[]);
+}
+
+/// [`run`], with these in its environment, too.
+fn run_with(
+    what: &Path,
+    args: &[&OsStr],
+    program: &Program,
+    home: &Path,
+    bodies: Bodies,
+    more: &[(&str, &str)],
+) {
+    let mut c = Command::new(what);
+    c.args(args)
+        .current_dir(program.file.parent().expect("a folder"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("CIGSCRIPT_HOME", home.join("cig"))
+        .env("CIG_SEAL_KEY", "file")
+        .env("CIG_WARM", "off")
+        .env("CIG_MAX_STEPS", "0")
+        .env("CIG_INTERNAL_NATIVE_STATS", home.join("stats"))
+        .envs(more.iter().copied())
+        .stdin(Stdio::null());
+    if bodies == Bodies::Every {
+        c.env("CIGCOMPILE_BODIES", "every");
+    }
+    let out = output_of(&mut c);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{}: {said}{}",
+        program.name,
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// What `c` says once it has run. A file that was written a moment ago can't be started while
+/// anybody has it open to write, and a child that another thread of this test forked meanwhile
+/// has it, up to where that child starts its own program. So such a start is tried again.
+fn output_of(c: &mut Command) -> Output {
+    let begun = Instant::now();
+    loop {
+        match c.output() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && begun.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            out => return out.expect("it runs"),
         }
-        let out = c.output().expect("it runs");
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "{}: {said}{}",
-            program.name,
-            String::from_utf8_lossy(&out.stdout)
-        );
-    };
+    }
+}
+
+/// So long at the most: a fork is over in milliseconds, on a busy machine too.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The sum of what a run said in `home` under this name. A program without machine code says
+/// nothing of it.
+fn sum(home: &Path, name: &str) -> u64 {
+    let said = std::fs::read_to_string(home.join("stats")).unwrap_or_default();
+    let words = said.split_whitespace();
+    let of = words.filter_map(|word| word.strip_prefix(name)?.strip_prefix('='));
+    of.map(|n| n.parse::<u64>().expect("a number")).sum()
+}
+
+/// The program is compiled, and has run in `home`.
+fn runs_compiled(program: &Program, home: &Path, bodies: Bodies) {
+    let made = home.join("program");
     let args = [
         "build".as_ref(),
         program.file.as_os_str(),
@@ -228,39 +309,183 @@ fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
         "--runtime".as_ref(),
         RUNTIME.as_ref(),
     ];
-    run(Path::new(COMPILER), &args);
-    let args: Vec<&std::ffi::OsStr> = program.args.iter().map(AsRef::as_ref).collect();
-    run(&made, &args);
-    // A program without machine code says nothing of it.
-    let said = std::fs::read_to_string(&stats).unwrap_or_default();
-    let sum = |name: &str| {
-        let words = said.split_whitespace();
-        let of = words.filter_map(|word| word.strip_prefix(name)?.strip_prefix('='));
-        of.map(|n| n.parse::<u64>().expect("a number")).sum()
+    run(Path::new(COMPILER), &args, program, home, bodies);
+    let args: Vec<&OsStr> = program.args.iter().map(AsRef::as_ref).collect();
+    run(&made, &args, program, home, bodies);
+}
+
+/// `cig run` has run the program in `home`, with what `cig cherry warm` compiled from the
+/// profile of two runs.
+fn runs_warmed(program: &Program, home: &Path) {
+    // It finds its compiler beside itself.
+    let cig = home.join("cig-of-its-own");
+    std::fs::create_dir(&cig).expect("a folder");
+    std::fs::copy(CHERRY, cig.join("cig-cherry")).expect("its compiler");
+    let cig = cig.join("cig");
+    std::fs::copy(RUNTIME, &cig).expect("a cig");
+    let runs = ["run".as_ref(), program.file.as_os_str()];
+    let warms = ["cherry".as_ref(), "warm".as_ref(), program.file.as_os_str()];
+    for args in [&runs[..], &runs, &warms, &runs] {
+        run(&cig, args, program, home, Bodies::Planned);
+    }
+}
+
+/// What a program's machine code did in one run, and how much of it there is.
+struct Made {
+    steps: u64,
+    /// The ways into it that the run closed.
+    closed: u64,
+    bytes: u64,
+    /// The bytes of each function that has some, the largest first.
+    functions: Vec<(String, u64)>,
+}
+
+/// The names of a module's functions in the order of their numbers: one, and then those that
+/// are written in it.
+fn names(of: &Function, all: &mut Vec<String>) {
+    // A `pack` has no name. Those are told apart by their numbers, and so are two of a name.
+    let name = of.name.as_str();
+    all.push(match all.len() {
+        0 => "the-top-level".to_string(),
+        n if name.is_empty() => format!("pack/{n}"),
+        n if all.iter().any(|other| other == name) => format!("{name}/{n}"),
+        _ => name.to_string(),
+    });
+    of.children.iter().for_each(|child| names(child, all));
+}
+
+/// The bytes of machine code that the program has which was compiled in `home`, and those of
+/// each function, the largest first.
+fn bytes_of(home: &Path) -> (u64, Vec<(String, u64)>) {
+    let mut file = std::fs::File::open(home.join("program")).expect("the program");
+    let program = cigscript::program::read(&mut file).expect("it reads");
+    let sections = program.and_then(|program| {
+        let native = program.body(&mut file, "native").ok()?;
+        Some((program.bytecode(&mut file).ok()?, native))
+    });
+    let Some((module, native)) = sections else {
+        return (0, Vec::new());
     };
-    (sum("steps"), sum("closed"))
+    let section = Section::parse(&native).expect("a section");
+    let mut called = Vec::new();
+    names(&parse_module(&module).expect("a module").main, &mut called);
+    // The section has no lengths: what begins somewhere ends where the next one does.
+    let bodies = section.bodies.iter().map(|body| (body.offset, body.func));
+    let entries = section
+        .entries
+        .iter()
+        .map(|entry| (entry.offset, entry.func));
+    let mut begins: Vec<(u32, u32)> = bodies.chain(entries).collect();
+    begins.sort_unstable();
+    let ends = begins.iter().skip(1).map(|(at, _)| *at);
+    let ends = ends.chain([section.code.len() as u32]);
+    let mut each: BTreeMap<u32, u64> = BTreeMap::new();
+    for ((at, func), end) in begins.iter().zip(ends) {
+        *each.entry(*func).or_default() += u64::from(end - at);
+    }
+    let named = each.into_iter().map(|(func, bytes)| {
+        let name = called.get(func as usize).expect("a function of the module");
+        (name.clone(), bytes)
+    });
+    let mut functions: Vec<(String, u64)> = named.collect();
+    functions.sort_by_key(|(_, bytes)| Reverse(*bytes));
+    (section.code.len() as u64, functions)
+}
+
+/// The steps that the program's machine code counted in one run, and the ways into it
+/// that the run closed.
+fn counted(program: &Program, bodies: Bodies) -> (u64, u64) {
+    let made = made(program, bodies);
+    (made.steps, made.closed)
+}
+
+fn made(program: &Program, bodies: Bodies) -> Made {
+    let home = tempfile::tempdir().expect("a folder");
+    runs_compiled(program, home.path(), bodies);
+    let (bytes, functions) = bytes_of(home.path());
+    Made {
+        steps: sum(home.path(), "steps"),
+        closed: sum(home.path(), "closed"),
+        bytes,
+        functions,
+    }
 }
 
 /// Each of them, four at a time.
-fn all_counted(programs: &[Program], bodies: Bodies) -> Vec<(u64, u64)> {
+fn all_made(programs: &[Program], bodies: Bodies) -> Vec<Made> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let take = || {
         let mut some = Vec::new();
         loop {
             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match programs.get(n) {
-                Some(program) => some.push((n, counted(program, bodies))),
+                Some(program) => some.push((n, made(program, bodies))),
                 None => return some,
             }
         }
     };
-    let mut all: Vec<(usize, (u64, u64))> = std::thread::scope(|scope| {
+    let mut all: Vec<(usize, Made)> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..4).map(|_| scope.spawn(take)).collect();
         let each = threads.into_iter().map(|t| t.join().expect("a thread"));
         each.flatten().collect()
     });
-    all.sort_unstable();
-    all.into_iter().map(|(_, counted)| counted).collect()
+    all.sort_unstable_by_key(|(n, _)| *n);
+    all.into_iter().map(|(_, made)| made).collect()
+}
+
+/// A program's row of the table.
+struct Row<'t> {
+    steps: u64,
+    closed: u64,
+    bytes: u64,
+    /// Its largest functions, at most [`LARGEST`].
+    functions: Vec<(&'t str, u64)>,
+}
+
+impl<'t> Row<'t> {
+    /// The row that `line` is, with the program's name.
+    fn of(line: &'t str) -> Option<(&'t str, Row<'t>)> {
+        let mut columns = line.split('\t');
+        let name = columns.next()?;
+        let mut number = || columns.next()?.parse::<u64>().ok();
+        let (steps, closed, bytes) = (number()?, number()?, number()?);
+        let functions = columns.next()?.split_whitespace();
+        let functions = functions
+            .filter(|function| *function != NONE)
+            .map(|function| {
+                let (name, bytes) = function.rsplit_once(':')?;
+                Some((name, bytes.parse().ok()?))
+            });
+        let functions = functions.collect::<Option<_>>()?;
+        let row = Row {
+            steps,
+            closed,
+            bytes,
+            functions,
+        };
+        Some((name, row))
+    }
+
+    /// The function of `now` that grew most since this was written, by how many bytes, and what
+    /// there is to say of it. One that the row doesn't have was no larger than the least one it
+    /// has.
+    fn grew_most(&self, now: &Made) -> Option<(u64, String)> {
+        let had = |name: &str| self.functions.iter().find(|(is, _)| *is == name);
+        let least = match self.functions.len() < LARGEST {
+            true => 0,
+            false => self.functions.iter().map(|(_, bytes)| *bytes).min()?,
+        };
+        let grew = now.functions.iter().map(|(name, bytes)| {
+            let (before, most) = match had(name) {
+                Some((_, bytes)) => (*bytes, ""),
+                None => (least, "at most "),
+            };
+            let said = format!("{name} has {bytes} bytes and had {most}{before}");
+            (bytes.saturating_sub(before), said)
+        });
+        grew.max_by_key(|(more, _)| *more)
+            .filter(|(more, _)| *more > 0)
+    }
 }
 
 #[test]
@@ -278,71 +503,172 @@ fn machine_code_counts_the_steps_it_did() {
     programs.sort_by(|a, b| a.name.cmp(&b.name));
     let least = if cig.is_some() { 60 } else { 30 };
     assert!(programs.len() >= least, "{} programs", programs.len());
-    let now = all_counted(&programs, Bodies::Planned);
+    let now = all_made(&programs, Bodies::Planned);
 
-    let mut table = String::from("program\tsteps\tclosed\n");
-    for (program, (steps, closed)) in programs.iter().zip(&now) {
-        let _ = writeln!(table, "{}\t{steps}\t{closed}", program.name);
+    let mut table = String::from(HEAD);
+    for (program, made) in programs.iter().zip(&now) {
+        let (steps, closed, bytes) = (made.steps, made.closed, made.bytes);
+        let largest = made.functions.iter().take(LARGEST);
+        let largest: Vec<String> = largest.map(|(name, n)| format!("{name}:{n}")).collect();
+        let (name, mut largest) = (&program.name, largest.join(" "));
+        if largest.is_empty() {
+            largest.push_str(NONE);
+        }
+        let _ = writeln!(table, "{name}\t{steps}\t{closed}\t{bytes}\t{largest}");
     }
     if std::env::var_os("CIG_STEPS").is_some_and(|is| is == "write") {
         assert!(cig.is_some(), "the table has CigScript's programs too");
+        assert!(asks_for_bytes(), "the table has the bytes for x86-64");
         std::fs::write(TABLE, table).expect("the table is written");
         return;
     }
     let was = std::fs::read_to_string(TABLE).expect("the table");
-    let of = |name: &str| {
-        let row = was.lines().map(|line| line.split('\t').collect::<Vec<_>>());
-        let row = row.into_iter().find(|row| row[0] == name)?;
-        Some((row[1].parse::<u64>().ok()?, row[2].parse::<u64>().ok()?))
-    };
+    let rows: BTreeMap<&str, Row> = was.lines().filter_map(Row::of).collect();
     let mut moved = Vec::new();
-    for (program, (steps, closed)) in programs.iter().zip(&now) {
+    let (mut all, mut all_before) = (0, 0);
+    let mut grew_most = None;
+    for (program, made) in programs.iter().zip(&now) {
         let name = &program.name;
-        match of(name) {
-            None => moved.push(format!("{name} isn't in the table")),
-            // A trial or a clock moves none of them: a hundredth is for a change that
-            // moves an instruction from one block to the next, and a hundred steps for
-            // the scripts that count few.
-            Some((s, c)) if steps.abs_diff(s) > (s / 100).max(100) || *closed != c => {
-                let is = format!("{steps} steps in machine code and {closed} ways closed");
-                moved.push(format!("{name}: {is}, not {s} and {c}"));
-            }
-            Some(_) => {}
+        let Some(row) = rows.get(name.as_str()) else {
+            moved.push(format!("{name} isn't in the table"));
+            continue;
+        };
+        // A trial or a clock moves none of them: a hundredth is for a change that
+        // moves an instruction from one block to the next, and a hundred steps for
+        // the scripts that count few.
+        let (steps, closed) = (made.steps, made.closed);
+        if steps.abs_diff(row.steps) > (row.steps / 100).max(100) || closed != row.closed {
+            let is = format!("{steps} steps in machine code and {closed} ways closed");
+            moved.push(format!(
+                "{name}: {is}, not {} and {}",
+                row.steps, row.closed
+            ));
         }
+        let grew = row.grew_most(made).filter(|_| made.bytes > row.bytes);
+        // A small one has a kilobyte to move in.
+        if asks_for_bytes() && made.bytes.abs_diff(row.bytes) > (row.bytes / 10).max(1024) {
+            let is = format!("{} bytes of machine code, not {}", made.bytes, row.bytes);
+            let who = grew.as_ref().map(|(_, said)| format!(" ({said})"));
+            moved.push(format!("{name}: {is}{}", who.unwrap_or_default()));
+        }
+        let grew = grew.map(|(more, said)| (more, format!("in {name}: {said}")));
+        grew_most = grew.max(grew_most);
+        (all, all_before) = (all + made.bytes, all_before + row.bytes);
     }
-    let rows = was.lines().skip(1);
-    let rows = rows.filter(|row| cig.is_some() || row.starts_with("walk/"));
+    if asks_for_bytes() && all.abs_diff(all_before) > all_before / 20 {
+        let who = grew_most.map_or(String::new(), |(_, said)| format!(", most of all {said}"));
+        moved.push(format!(
+            "all together: {all} bytes of machine code, not {all_before}{who}"
+        ));
+    }
+    let rows = rows.keys();
+    let rows = rows.filter(|name| cig.is_some() || name.starts_with("walk/"));
     let rows = rows.count();
     if rows != programs.len() {
         moved.push(format!("{rows} rows, and {} programs", programs.len()));
     }
     assert!(
         moved.is_empty(),
-        "fewer steps are work that went back to the bytecode. Is it meant, or are there more? \
-         Then `CIG_STEPS=write` puts the new numbers in:\n{}",
+        "fewer steps are work that went back to the bytecode, and more bytes are work for whoever \
+         compiles and starts a program. What do they buy? If it's meant, or if it's better now, \
+         `CIG_STEPS=write` puts the new numbers in:\n{}",
         moved.join("\n")
     );
+}
+
+/// The first call of a function is the VM's, which finds its machine code then. A program that
+/// calls through values has some ten thousand more of them here, most from inside of a function
+/// that is in place. Each that is left to the VM costs ten times what it costs otherwise, and
+/// neither what the program prints nor its steps say so.
+#[test]
+fn readers_that_call_each_other_through_a_map_leave_no_call_to_the_vm() {
+    let own = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/walk/who-reads-what-comes-next.cig"
+    );
+    let program = Program {
+        name: "walk/who-reads-what-comes-next".to_string(),
+        file: PathBuf::from(own),
+        args: Vec::new(),
+    };
+    const FUNCTIONS: u64 = 10;
+    for warmed in [false, true] {
+        // Where a program may be started from.
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+        match warmed {
+            false => runs_compiled(&program, home.path(), Bodies::Planned),
+            true => runs_warmed(&program, home.path()),
+        }
+        let (steps, carried) = (sum(home.path(), "steps"), sum(home.path(), "carried"));
+        assert!(steps > 200_000, "{steps} steps in machine code: {warmed}");
+        assert!(carried <= FUNCTIONS, "{carried} calls by the VM: {warmed}");
+    }
+}
+
+/// A run leaves its machine code now and then, wherever that is, and looks what is due. Nobody
+/// gets back into a loop of a call in place, so the function's own machine code goes on there.
+#[test]
+fn a_loop_of_a_call_in_place_that_is_left_goes_on_as_machine_code() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let file = home.path().join("turns.cig");
+    // It reads a list, or it would have a typed entry. That one can't be left in the middle.
+    let source = "pull work(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 31 + xs[i % 4]) % 1009\n  }\n  \
+                  snuff t\n}\nstick xs = [3, 1, 4, 1]\nroll all = 0\nfor k in 0..60 {\n  \
+                  all += work(xs, 5000)\n}\nexhale all\n";
+    std::fs::write(&file, source).expect("the script is written");
+    let program = Program {
+        name: "turns".to_string(),
+        file,
+        args: Vec::new(),
+    };
+    runs_warmed(&program, home.path());
+    let (whole, stats) = (sum(home.path(), "steps"), home.path().join("stats"));
+    assert!(whole > 550_000, "{whole} steps in machine code");
+    // Once more, with a stop in each of the calls.
+    std::fs::write(&stats, "").expect("written over");
+    let cig = home.path().join("cig-of-its-own").join("cig");
+    let slices = [("CIG_INTERNAL_SLICE", "3000")];
+    let args = ["run".as_ref(), program.file.as_os_str()];
+    run_with(&cig, &args, &program, home.path(), Bodies::Planned, &slices);
+    let steps = sum(home.path(), "steps");
+    assert!(steps > whole / 100 * 98, "{steps} steps of {whole}");
+}
+
+/// And it does so from a loop that has the runtime run something in every turn, which counts
+/// steps of its own. Such a run never came by once.
+#[test]
+fn a_loop_that_has_the_runtime_call_a_function_in_each_turn_is_left_all_the_same() {
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a folder");
+    let file = home.path().join("maps.cig");
+    let source = "pull work(d, n) {\n  roll s = 0\n  for i in 0..n {\n    roll t = i\n    for k in 0..40 {\n      \
+                  t = (t * 31 + k) % 1009\n    }\n    s += t + d.map(len).len()\n  }\n  snuff s\n}\n\
+                  exhale work([\"a\", \"bc\"], 5000)\n";
+    std::fs::write(&file, source).expect("the script is written");
+    let program = Program {
+        name: "maps".to_string(),
+        file,
+        args: Vec::new(),
+    };
+    runs_warmed(&program, home.path());
+    let (whole, stats) = (sum(home.path(), "steps"), home.path().join("stats"));
+    assert!(whole > 200_000, "{whole} steps in machine code");
+    // Its machine code is off and on in turns of 5,000 steps, from the first ones on.
+    std::fs::write(&stats, "").expect("written over");
+    let cig = home.path().join("cig-of-its-own").join("cig");
+    let turns = [("CIG_INTERNAL_TRYING", "5000:5000:whole")];
+    let args = ["run".as_ref(), program.file.as_os_str()];
+    run_with(&cig, &args, &program, home.path(), Bodies::Planned, &turns);
+    let off = sum(home.path(), "off");
+    assert!(off >= 5, "off {off} times");
 }
 
 /// Loops that the plan leaves to the bytecode, and machine code would take as long: the
 /// runtime does nearly all that they do, or each turn opens a `try` with a `finally`, or
 /// ends in an error.
-const LEFT: [&str; 15] = [
+const LEFT: [&str; 3] = [
     "concat, texts",
-    "filter, ints",
-    "first and last, ints",
-    "in a text, ints",
-    "in a text, texts",
-    "join, texts",
-    "map of items, ints",
-    "method sum, both",
-    "method sum, floats",
-    "method sum, ints",
     "reduce, ints",
-    "sorted, ints",
-    "try and finally, ints",
     "try that calls what only raises, ints",
-    "upper, words",
 ];
 
 /// Whatever a loop does and whichever kind of value it does it to: it stays in machine
@@ -354,7 +680,8 @@ fn a_loop_that_does_one_thing_stays_in_machine_code() {
     let programs = loops(folder.path());
     assert!(programs.len() >= 270, "{} programs", programs.len());
     let mut left = Vec::new();
-    for (program, (steps, closed)) in programs.iter().zip(all_counted(&programs, Bodies::Every)) {
+    for (program, made) in programs.iter().zip(all_made(&programs, Bodies::Every)) {
+        let (steps, closed) = (made.steps, made.closed);
         if steps < TURNS || closed > 0 {
             let name = &program.name;
             left.push(format!(
@@ -370,8 +697,8 @@ fn a_loop_that_does_one_thing_stays_in_machine_code() {
         left.len()
     );
     // And in a build as anybody's, but for the ones it's as well to leave.
-    let planned = programs.iter().zip(all_counted(&programs, Bodies::Planned));
-    let planned = planned.filter(|(_, (steps, _))| *steps == 0);
+    let planned = programs.iter().zip(all_made(&programs, Bodies::Planned));
+    let planned = planned.filter(|(_, made)| made.steps == 0);
     let mut planned: Vec<&str> = planned.map(|(program, _)| program.name.as_str()).collect();
     planned.sort_unstable();
     assert_eq!(

@@ -865,9 +865,9 @@ is weighed by that (decision 0010, "What pays"):
   none: left out: its machine code does not pay by the profile's
   volume` where its body's line was. The other reasons are `it does
   not save 1.19 times what it carries`, `by the profile it would lose`,
-  `no sample can fall in it: it counts no step of its own`, `what calls
-  its typed entry is left out` and `the script's saving does not pay
-  for the warm`. The cost of an answer with no code has nothing for
+  `it counts no step of its own, and no builtin calls it often`, `what
+  calls its typed entry is left out` and `the script's saving does not
+  pay for the warm`. The cost of an answer with no code has nothing for
   keeping it.
 - It weighs the plan's rule: with `--rule every` it is a usage error,
   as it is without `--profile`.
@@ -1187,8 +1187,8 @@ note: tool.cig is a stage b program: none of its loops would run faster as nativ
   at a time without its interpreter's loop (a string, a field that
   holds one, a list or a map made, a builtin that calls no function of
   the script), and the interpreter runs the rest (a `burn`, a call, a
-  `try` with a `finally` or with a burn inside). Any other `try` is
-  nothing to run: cig's runtime finds the one that takes an error by
+  `try` with a burn inside or with a long `finally`). Any other `try`
+  is nothing to run: cig's runtime finds the one that takes an error by
   where that was raised.
 - **A function's own code, loops or not**, when there is enough
   arithmetic in it to pay for entering it: a helper a hot loop calls.
