@@ -1,0 +1,13 @@
+# The call of `map` with a function written in it, on whatever there is: a list, a map that has
+# a function of its own under that name, and values that have none.
+pull double(of, k) { snuff of.map(pack(x) => x + k) }
+pull some(of, k) { snuff of.filter(pack(x) => x > k) }
+
+roll sum = 0
+for i in 0..200 { sum += double([i, 1], 2)[0] + some([i, 100], 50).len() }
+exhale sum
+stick own = {map: pack(f) => f(20) + 1, filter: pack(f) => [f(1), f(90)]}
+for of in [own, [1, 2, 60], [], {a: 1}, "text", null, 7, 0..3] {
+  try { exhale double(of, 3) } ashtray e { exhale e.message }
+  try { exhale some(of, 50) } ashtray e { exhale e.message }
+}

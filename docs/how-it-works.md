@@ -66,6 +66,10 @@ has every byte; cig-compile's record 0004 has the reasons):
   a file offset that is a multiple of 65,536, and cig maps its code from
   the program's own file, read and execute and never writable, and
   enters it from the VM ([decisions 0006 and 0007](decisions/0006-native-code-in-a-program.md)).
+  Beside it lies a section `pieces` with the hash of each 16 KiB of that
+  code, which cig's own `append2` makes: so on Linux a function's code is
+  read, checked and mapped when the function is first called (cig-script's
+  decision 0051).
   The same input gives the same bytes, which is what lets
   `cigcompile verify` hold a program's native code to its script.
 - **Stage `a`** programs carry `source` alone, and the tree-walker runs
@@ -332,6 +336,20 @@ over five names, with some of them in any order. They pass through variables, li
 fields and calls. Half of the programs have functions that give a map another name or
 take one from it, and the reads are somewhere else.
 
+A **keyed random mode** (`DIFF_KEYED_RANDOM=<seed>:<count>`) makes programs that look
+into maps by texts. Machine code asks once where the value under a key lies, and reads and
+writes it there until some map may have got a key or lost one. So the loops here ask, read
+and write the same few maps by keys and by the fields' names. Two variables may have one
+map, and two texts the same letters. In between keys come and go, in functions that the
+loop calls too, and some maps grow into tables.
+
+A **sought random mode** (`DIFF_SOUGHT_RANDOM=<seed>:<count>`) makes programs that look
+for something in texts. Machine code looks for one character by itself, eight bytes at a
+time, and a `replace` that finds nothing gives the text it was given. So the texts here
+have every length about a few words, with characters of several bytes in them and the few
+that could be taken for a text's length. What comes back is written over the old text,
+kept beside it, made longer and looked into again.
+
 A **builtins random mode** (`DIFF_BUILTINS_RANDOM=<seed>:<count>`) makes programs
 that call builtins as values: `len` in a variable, in a list or a map, given to a
 function, captured, and as what a list is mapped with. A function of the script's
@@ -365,6 +383,16 @@ of numbers. Lists of lists have several names, two indexes are one now and then,
 change places, get longer, or are put for others in the loop that reads them. The numbers
 are of both kinds, as their quotients are, and some of those are rounded.
 
+A **trees random mode** (`DIFF_TREES_RANDOM=<seed>:<count>`) makes programs of functions
+that call themselves twice or more and soon end for some arguments. Such a function has
+its short way in front of each call of itself (decision 0018), and whatever it does before
+its first question it has to do once, on either way.
+
+A **turning random mode** (`DIFF_TURNING_RANDOM=<seed>:<count>`) makes programs of
+functions with a loop that call nobody, which go in place of their calls (decision 0018).
+A turn writes to what the function was given, goes on early, returns or raises, and the
+call is in a loop itself, in a `try` or in neither.
+
 A **mixed random mode** (`DIFF_MIXED_RANDOM=<seed>:<count>`) makes programs whose
 values are of any kind, one after another at the same place: ints, floats,
 texts, bools, null, lists and maps, from lists of all of them and from
@@ -391,6 +419,18 @@ lists and maps that go from one variable to another, into lists and maps and out
 and whatever they came from is written again on one way out of two. A freed value often
 still reads right, so the heap with a fence is where this mode finds the most.
 
+A **gaining random mode** (`DIFF_GAINING_RANDOM=<seed>:<count>`) makes programs whose maps gain
+keys. They make objects field by field, from `{}`, from a literal, or from what a function or
+`json.parse` gave them, with a second name for the same map, functions that give it a key or take
+one from it, and somebody who asks for its keys in between. Machine code puts a new field behind
+the last one by itself, and from there on the map has another shape under each of its names.
+
+A **rings random mode** (`DIFF_RINGS_RANDOM=<seed>:<count>`) makes programs whose objects have
+functions that hold them. The functions are called on an object that nobody else has, kept when
+it's gone, replaced, taken out, and captured by other functions, and some let go of the variable
+that they were called through and go on. The runtime lets go of an object as soon as nobody but
+its own functions holds it, so somebody has to hold it as long as one of them runs.
+
 A **looped random mode** (`DIFF_LOOPED_RANDOM=<seed>:<count>`) puts a loop of 25 turns around
 the programs of the other modes, but for their functions and what those name. A program that
 runs once hardly comes back to where its machine code began. In a loop every way in and out
@@ -399,6 +439,10 @@ program at the first touch of anything that was freed, so a turn that reads what
 let go of differs, and not only where the memory holds something else by then. Each block
 there ends where its last page does, and the page behind it is nobody's. So the program ends
 at a read behind a block's end as well.
+`CIG_LOOKS=always` in the environment has the runtime of such a build, and of one with
+`--features count-values`, look for what nobody can ask for any more at every function that a
+program makes, and at all that it remembers for that. What this lets go of too early is read
+soon.
 `DIFF_KEEP=<folder>` writes each random program there, to be read or run by
 hand.
 
@@ -784,6 +828,20 @@ CIGSCRIPT_SRC=../cig-script cargo test --release --test steps
 
 It fails where a number has moved by more than a hundredth, up or down. A
 change that means to move one puts the new ones in with `CIG_STEPS=write`.
+
+The table has the bytes of each program's machine code as well, for x86-64: more
+than anybody needs is work for whoever compiles and starts a program, and nothing
+else says so. A program may move by a tenth, and all of them together by a
+twentieth. Beyond that the test names the function that grew most.
+
+**A script's own runs have a table, too** (`tests/runs.tsv`). They get their machine
+code from a profile, and the next build from what that code lost. If a body leaves in
+every turn for something that no build can know, each build loses, and in the end the
+function has no machine code. A compiled program never shows that. So each of these
+programs runs four times in one home, and the compiler is asked behind each run. The
+table has how many steps the fourth run does in machine code. That may go up, and not
+down. The loops of `tests/loops.txt`, which do one thing each, have to come to machine
+code that way as well.
 
 ## The CigarScript comparison
 

@@ -598,6 +598,32 @@ mod tests {
         assert_eq!(super::profile(&p.types, &module), Some(profile));
     }
 
+    /// A body made from what runs met leaves with anything else (decision 0047). What a file
+    /// declares says nothing of a run: that body has code for whatever comes.
+    #[test]
+    fn a_body_made_from_what_is_declared_is_not_lean() {
+        use cig_codegen::{script_section_declared, script_section_from};
+        let (p, module) = built(TOTAL);
+        let profile = profile(&p.types, &module).expect("a guess comes of it");
+        let program = cigscript::syntax::parse(&p.source).unwrap();
+        let level = cigscript::lower::DEFAULT_LEVEL;
+        let lowered = cigscript::lower::lowered_with_cir(&program, "", level)
+            .unwrap_or_else(|stop| panic!("it is not lowered: {}", stop.what));
+        let (rule, mode) = (cig_native::Rule::Every, cig_codegen::Mode::SHIPS);
+        for arch in [cig_native::Arch::X86_64, cig_native::Arch::Aarch64] {
+            let lean_at = |made: cig_codegen::ScriptSection| {
+                let compiled = made.bodies.iter().filter(|o| o.compiled);
+                let lean = compiled.map(|o| o.lean.len()).collect::<Vec<usize>>();
+                assert!(!lean.is_empty(), "no body: {:?}", made.bodies);
+                lean.iter().sum::<usize>()
+            };
+            let declared = script_section_declared(&lowered, arch, rule, mode, Some(&profile));
+            assert_eq!(lean_at(declared.unwrap()), 0, "{arch:?}");
+            let as_a_runs = script_section_from(&lowered, arch, rule, mode, Some(&profile));
+            assert!(lean_at(as_a_runs.unwrap()) > 0, "{arch:?}: the control");
+        }
+    }
+
     /// A loop's variable and a field of a record.
     #[test]
     fn a_loops_variable_and_a_field_are_declared_too() {
