@@ -154,7 +154,8 @@ mod spoiled {
 
 /// Blocks in pages of their own. Freed, they are given back to the system, and their
 /// addresses stay taken for as long as the process runs: a read or a write there is a
-/// fault, at the instruction that makes it.
+/// fault, at the instruction that makes it. So is one behind the end of a block that is
+/// there: it ends where its last page does, and the page behind that is nobody's.
 ///
 /// Each block that is there costs the system up to two mappings, its own and what was
 /// freed beside it. Linux gives a process 65,530 of them if nobody says otherwise. So no
@@ -169,8 +170,8 @@ mod fenced {
     /// Each page of a block is one that the system has to find and to clear. Of larger ones a
     /// program has few, and they have a heap like any other.
     const LARGEST: usize = 1 << 20;
-    /// So many addresses are taken from the system, and no memory. It's two hundred million
-    /// small blocks.
+    /// So many addresses are taken from the system, and no memory. It's a hundred and
+    /// thirty million small blocks.
     const SPACE: usize = 1 << 40;
     const ALIVE: usize = 24_000;
 
@@ -255,8 +256,10 @@ mod fenced {
         }
     }
 
-    fn pages_of(layout: Layout) -> usize {
-        layout.size().max(1).next_multiple_of(page())
+    /// How long the block is, and how long its pages are.
+    fn sizes(layout: Layout) -> (usize, usize) {
+        let size = layout.size().max(1).next_multiple_of(layout.align());
+        (size, size.next_multiple_of(page()))
     }
 
     pub fn alloc(layout: Layout) -> Option<*mut u8> {
@@ -269,18 +272,18 @@ mod fenced {
         if layout.size() > LARGEST || layout.align() > page() || NOW.load(Relaxed) >= ALIVE {
             return None;
         }
-        let (from, len) = (from(), pages_of(layout));
-        let at = TAKEN.fetch_add(len, Relaxed);
+        let (from, (size, len)) = (from(), sizes(layout));
+        let at = TAKEN.fetch_add(len + page(), Relaxed);
         if at + len > SPACE {
             return None;
         }
-        let ptr = (from + at) as *mut u8;
+        let pages = (from + at) as *mut libc::c_void;
         // SAFETY: these addresses are this block's from now on, and nobody else's ever.
         let is_there =
-            unsafe { libc::mprotect(ptr.cast(), len, libc::PROT_READ | libc::PROT_WRITE) == 0 };
+            unsafe { libc::mprotect(pages, len, libc::PROT_READ | libc::PROT_WRITE) == 0 };
         is_there.then(|| {
             NOW.fetch_add(1, Relaxed);
-            ptr
+            (from + at + len - size) as *mut u8
         })
     }
 
@@ -291,10 +294,12 @@ mod fenced {
             return false;
         }
         NOW.fetch_sub(1, Relaxed);
+        // It begins in the first of its pages.
+        let pages = ptr as usize / page() * page();
         // SAFETY: the block's own pages: whoever frees it has no use for them any more.
         unsafe {
-            let (len, how) = (pages_of(layout), NOBODYS | libc::MAP_FIXED);
-            libc::mmap(ptr.cast(), len, libc::PROT_NONE, how, -1, 0);
+            let (len, how) = (sizes(layout).1, NOBODYS | libc::MAP_FIXED);
+            libc::mmap(pages as *mut _, len, libc::PROT_NONE, how, -1, 0);
         }
         true
     }

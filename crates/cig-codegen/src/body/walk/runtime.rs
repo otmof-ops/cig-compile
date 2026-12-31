@@ -25,11 +25,17 @@ impl Walk<'_> {
     /// Everything the runtime may look at is as the bytecode would have it at
     /// `pc`: the registers that are read again, and the steps.
     pub(super) fn whole(&mut self, b: &mut Builder, pc: u32) {
+        // Between two calls that a builtin makes there is nothing that the runtime could go on
+        // with. No body has a way out there: a function where one were is made without a walk.
+        if self.g.is_sealed(pc) {
+            self.refuses(format!(
+                "the body leaves at {pc}, between two calls of a walk"
+            ));
+        }
         self.audit(b, pc);
         if b.is_cold() {
             self.settle(b, pc);
         }
-        self.say_nest(b);
         let read = (0..self.g.flow.reg_count).filter(|r| self.is_live(pc, *r));
         let read: Vec<u32> = read.collect();
         if let Some(r) = read
@@ -49,23 +55,12 @@ impl Walk<'_> {
         b.ins().store(left, ctx, CTX_STEPS_LEFT);
     }
 
-    /// The context says how many loops the function is in.
-    pub(super) fn say_nest(&mut self, b: &mut Builder) {
-        let Nest { is, said } = self.picture.nest;
-        if let (Some(n), false) = (is, said) {
-            let ctx = b.use_var(self.ctx);
-            let n = b.ins().iconst(types::I32, i64::from(n));
-            b.ins().store(n, ctx, CTX_NEST);
-            self.picture.nest.said = true;
-        }
-    }
-
     /// The body leaves here, and the bytecode goes on at `pc`. A `cough` there is an error
     /// like any other: where it's caught, the runtime counts it.
     pub(super) fn leave(&mut self, b: &mut Builder, pc: u32) {
         self.whole(b, pc);
         let d = self.g.code.get(pc as usize).copied().flatten();
-        if d.is_some_and(|d| d.op == Op::THROW) && self.g.flow.catches(pc) {
+        if d.is_some_and(|d| self.g.flow.only_raises(&d)) && self.g.flow.catches(pc) {
             self.counts(b);
         }
         self.stops(b, Stop::At, pc);
@@ -226,6 +221,22 @@ impl Walk<'_> {
         b.ins().call_indirect(sig, f, &all)[0]
     }
 
+    /// The same of one that gives two words.
+    pub(super) fn helper_of_two(
+        &mut self,
+        b: &mut Builder,
+        at: i32,
+        sig: Sig,
+        args: &[Value],
+    ) -> (Value, Value) {
+        let ctx = b.use_var(self.ctx);
+        let helpers = b.ins().load(ADDRESS, ctx, CTX_HELPERS);
+        let f = b.ins().load(ADDRESS, helpers, at);
+        let all = [&[ctx], args].concat();
+        let gave = b.ins().call_indirect(sig, f, &all);
+        (gave[0], gave[1])
+    }
+
     /// The interpreter runs from `from` while it is in front of `to`: the stop it
     /// gives. The frame has to be whole.
     pub(super) fn run(&mut self, b: &mut Builder, from: u32, to: u32) -> Value {
@@ -244,11 +255,12 @@ impl Walk<'_> {
     /// The registers that the instructions at `ran` write are whatever their places
     /// have, where the bytecode goes on at `at`.
     ///
-    /// Where a `finally` begins there, what one of those who come into it reads behind it is
-    /// alive too, and the others have nothing of the kind ([`crate::live`]). It's whatever
-    /// lies in its place: nobody in the `finally` looks.
+    /// Where a `finally` begins there or began on the way, what one of those who come into it
+    /// reads behind it is alive too, and the others have nothing of the kind
+    /// ([`crate::live`]). It's whatever lies in its place: nobody in the `finally` looks.
     pub(super) fn was_run(&mut self, ran: &BTreeSet<u32>, at: u32) {
-        if self.g.flow.begins_a_finally(at) {
+        let mut behind = ran.iter().chain([&at]);
+        if behind.any(|pc| self.g.flow.begins_a_finally(*pc)) {
             for r in 0..self.g.flow.reg_count {
                 if self.picture.regs[r as usize].what == What::Dead && self.is_live(at, r) {
                     self.picture.regs[r as usize] = Reg::found(Kinds::ANY);
@@ -307,12 +319,6 @@ impl Walk<'_> {
             .any(|d| matches!(d.op, Op::SETFIELD | Op::SETINDEX))
         {
             self.picture.forget(|_| false);
-        }
-        if own.iter().any(|d| d.op == Op::STEPS) {
-            self.picture.nest = Nest {
-                is: None,
-                said: true,
-            };
         }
     }
 
@@ -376,6 +382,7 @@ impl Walk<'_> {
             self.is_outside(b, from);
             self.picture = was.clone();
             self.was_run(&inside, at);
+            self.cells_were_run(b, &inside);
             self.take_the_frame(b, at);
             self.go(b, at)?;
             b.switch_to_block(miss);
@@ -405,6 +412,7 @@ impl Walk<'_> {
         b.switch_to_block(on);
         self.is_outside(b, pc);
         self.was_run(&BTreeSet::from([pc]), next);
+        self.cells_were_run(b, &BTreeSet::from([pc]));
         // A map may have a function of its own under the name of a method, and then
         // the interpreter called that.
         if may_run_others(self.g.f, d) {

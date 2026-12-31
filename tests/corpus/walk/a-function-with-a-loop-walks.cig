@@ -1,0 +1,43 @@
+# Functions with a loop or a `try` of their own, handed to `map` and `filter`: a turn of the
+# walk has the other loop in it. What is raised in there is caught in there: the bytecode ends
+# that call, and the builtin has the rest of the walk. One loop lies behind a catch, where no
+# machine code comes.
+pull of_rows(rows, k) {
+  stick sums = rows.map(pack(row) { roll s = 0; for x in row { s += x * k }; snuff s })
+  stick most = rows.map(pack(row) { roll m = null; for x in row { if m == null or x > m { m = x } }; snuff m })
+  stick some = rows.filter(pack(row) { for x in row { if x == k { snuff true } }; snuff false })
+  snuff [sums, most, some.len()]
+}
+pull halves(xs) {
+  snuff xs.map(pack(x) { roll n = 0; while x > 1 { x = x / 2; n += 1 }; snuff [n, x] })
+}
+pull numbers(texts, other) {
+  snuff texts.map(pack(t) { try { snuff int(t) } ashtray e { snuff other } })
+}
+pull shares(xs, all) {
+  snuff xs.map(pack(x) { try { x = all / x } ashtray e { x = e.message } finally { x = [x, all] }; snuff x })
+}
+pull behind(xs, k) {
+  snuff xs.filter(pack(x) {
+    try { stick u = x + 0.5; snuff u > k } ashtray e { x = [e.message.len()] }
+    roll last = []
+    for q in [1, x] { if q == k { snuff last }; last = [q] }
+    snuff last
+  })
+}
+
+stick rows = (0..9).map(pack(i) => (0..i).map(pack(j) => i * j % 7))
+roll n = 0
+for i in 0..150 {
+  n += of_rows(rows, i % 5)[2] + halves([i, 40, 1]).len()
+  n += numbers(["1", "22", str(i)], 0)[2] + shares([1, 2, i + 1], 60).len() + behind([1, 2, i], 2).len()
+}
+exhale n, of_rows(rows, 3), halves([0, 1, 7, 64, 2.5])
+exhale numbers(["1", "x", "", "4"], null), shares([1, 0, 5, "a", null, 2], 60)
+exhale behind([1, 2, "a", 3, null, {a: 1}], 2), behind([[0], 9, 0.25], 1)
+# Rows of other kinds, one that is none, and items that a loop can't add.
+stick others = [[1.5, 2], ["a"], [], 5, [[1], 2], [null], {b: 1}]
+for last in others {
+  try { exhale of_rows(rows.slice(0, 3) + [last], 1) } ashtray e { exhale e.message }
+  try { exhale halves([3, last]) } ashtray e { exhale e.message }
+}
