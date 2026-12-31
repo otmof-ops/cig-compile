@@ -4619,25 +4619,47 @@ fn bench_only_runs_the_named_benchmarks() {
 }
 
 /// `--alloc` with a runtime that does not count says nothing for the
-/// column: a dash, and a null in the JSON, never a zero.
+/// column: a dash, and a null in the JSON, never a zero. And it fails: a column
+/// that nobody filled looks like one that was looked at. One that is not there
+/// is a usage error.
 #[test]
-fn a_runtime_that_does_not_count_gives_no_allocation_numbers() {
+fn a_runtime_that_does_not_count_gives_no_allocation_numbers_and_fails() {
     let s = Sandbox::new();
     s.write("set/one.cig", "exhale 1\n");
     s.write("set/one.expect", "1\n");
-    let v: serde_json::Value = serde_json::from_str(
-        ok(&s.cc(&[
-            "bench", "--set", "set", "--runs", "2", "--alloc", RT, "--json",
-        ]))
-        .trim(),
-    )
-    .unwrap();
+    // The programs run in folders of their own: the path is the one from here.
+    std::fs::copy(RT, s.path().join("counts")).unwrap();
+    let bench = |rt: &str| {
+        s.cc(&[
+            "bench", "--set", "set", "--runs", "2", "--alloc", rt, "--json",
+        ])
+    };
+    let o = bench("counts");
+    let v: serde_json::Value = serde_json::from_str(text(&o.stdout).trim()).unwrap();
     let counting = cfg!(feature = "alloc-count");
-    assert_eq!(v["programs"][0]["allocs"].is_object(), counting, "{v}");
-    if counting {
-        assert!(v["programs"][0]["allocs"]["count"].as_u64().unwrap() > 0);
-        assert!(v["programs"][0]["allocs"]["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(o.status.code(), Some(if counting { 0 } else { 1 }));
+    let said = text(&o.stderr).contains("no benchmark left a count");
+    assert_eq!(said, !counting, "{}", text(&o.stderr));
+    for allocs in [
+        &v["programs"][0]["allocs"],
+        &v["programs"][0]["compiled"]["allocs"],
+    ] {
+        assert_eq!(allocs.is_object(), counting, "{v}");
+        if counting {
+            let n = |what: &str| allocs[what].as_u64().unwrap();
+            assert!(
+                n("count") > 0 && n("most") > 0 && n("bytes") >= n("most"),
+                "{v}"
+            );
+        }
     }
+    let o = bench("nowhere");
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("--alloc nowhere"),
+        "{}",
+        text(&o.stderr)
+    );
 }
 
 /// The references are said with their versions, or as not installed, and

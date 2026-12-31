@@ -5,6 +5,15 @@ project follows semantic versioning.
 
 ## Unreleased
 
+- **The bench gate counts allocations, and looks at memory in eight layouts.** It gave `--alloc` a
+  path from where it stood, and a benchmark runs in a folder of its own, so nothing was found there.
+  The cell has said `-` on every pull request since there is a gate, and nobody noticed. The path is
+  a whole one now, and a `bench --alloc` that counts nothing at all fails. It counts the compiled
+  programs too, and the most bytes that a program has at one time: an exact number, which the gate
+  holds to 10% over `main`'s. What a program holds of its own is another matter. Where its blocks
+  come to lie hangs on lengths as small as that of its own path: `json` held 12.9 MiB in folders of
+  some lengths and 14.7 in others, on one and the same build. So the gate's rounds are eight, each
+  in a folder of another length, and a difference has to show in all of them. (Internal.)
 - **Each kind of a night's random programs has its turn** (`DIFF_MINUTES`). There are twenty-five
   kinds by now, and a program is built some forty ways. On 29 December nine of the twelve parts on
   Linux ran into their limit of 80 minutes, and on the 31st none of the six on x86-64 got past the

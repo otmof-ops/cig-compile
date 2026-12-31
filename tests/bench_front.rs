@@ -207,7 +207,12 @@ fn cigcompile_bench_flags_still_work() {
     let o = s.cc(&[
         "--json", "bench", "--set", "set", "--runs", "2", "--alloc", RT,
     ]);
-    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    // This runtime counts nothing, and says so behind its results.
+    let counts = cfg!(feature = "alloc-count");
+    let code = Some(if counts { 0 } else { 1 });
+    assert_eq!(o.status.code(), code, "{}", text(&o.stderr));
+    let v: serde_json::Value = serde_json::from_str(text(&o.stdout).trim()).unwrap();
+    assert_eq!(v["programs"].as_array().unwrap().len(), 2, "{v}");
     let o = s.cc(&[
         "bench",
         "--set",

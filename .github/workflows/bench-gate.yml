@@ -5,8 +5,9 @@ name: bench-gate
 # ...), so a runner that drifts drifts under both; the rounds are pooled and
 # `bench --against` decides: a non-noisy benchmark more than 5% slower, the
 # set's geometric mean more than 2% slower, each by a Mann-Whitney test of the
-# samples, or what a benchmark touched or its allocations more than 10% over
-# main's. The heavy suites, the references and the trend are nightly (bench.yml).
+# samples, or its own memory, its allocations or the most bytes it asked for at
+# one time more than 10% over main's. The heavy suites, the references and the
+# trend are nightly (bench.yml).
 #
 # What each program executes is counted too (`bench --count`). A row over the
 # limit that does no more work than main's lies otherwise in memory, and is said
@@ -16,7 +17,10 @@ name: bench-gate
 # On glibc's, whose large blocks come from the system one by one, a map's new index
 # cost `maps` 11% that no release had (#174, otmof-ops/cig-script#406). And each round
 # runs files of its own, written anew: where a file comes to lie in memory is worth up
-# to 9% for as long as it lies there (#161).
+# to 9% for as long as it lies there (#161). And each round has a folder whose name is
+# longer than the last one's, the same for both sides: a program's own path is among the
+# first blocks of its heap, and where the later ones come to lie hangs on that. `json`
+# held 12.9 MiB in folders of some lengths and 14.7 in others, on one and the same build.
 on:
   pull_request:
     branches: [main]
@@ -38,7 +42,7 @@ env:
   CC_x86_64_unknown_linux_musl: musl-gcc
   # The fast set: each runs in well under half a second interpreted.
   FAST: "hello,loop,fib,strings,maps,lists,json,csv,closures,dispatch,words,regex-ish,json-deep,strbuild,startup-0,startup-1,startup-10"
-  ROUNDS: "3"
+  ROUNDS: "8"
 
 jobs:
   gate:
@@ -97,10 +101,14 @@ jobs:
           fi
           count target/release/cigcompile "$pr_cig" > rounds/pr-0.json
           for r in $(seq 1 "$ROUNDS"); do
-            # Allocation counts do not vary: one round has them.
+            TMPDIR="$RUNNER_TEMP/$(printf 'r%.0s' $(seq 1 $((r * 20))))"
+            export TMPDIR
+            mkdir -p "$TMPDIR"
+            # Allocation counts do not vary: one round has them. The paths are whole ones, since a
+            # benchmark runs in a folder of its own.
             if [ "$r" = 1 ]; then
-              main_alloc="--alloc main-src/target-alloc/release/cig-runtime"
-              pr_alloc="--alloc target-alloc/release/cig-runtime"
+              main_alloc="--alloc $PWD/main-src/target-alloc/release/cig-runtime"
+              pr_alloc="--alloc $PWD/target-alloc/release/cig-runtime"
             else
               main_alloc=""; pr_alloc=""
             fi
